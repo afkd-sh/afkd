@@ -858,7 +858,8 @@ fn plant_exec(home: &Path, body: &str) {
 /// A `daemon.afkd` importing each of `imports`, declaring `agent` (a whole `bot :: agent(…)
 /// { … }` definition), and an interval `cards` service rooted at `home` whose body sends
 /// `bot` one prompt, under the sentinel-guard idiom every e2e run uses: the marker is
-/// touched **before** the send, so exactly one run reaches the agent however it ends.
+/// touched **before** the send, so exactly one run reaches the agent however it ends. A
+/// failed reply fails the run, naming the agent and why (§7.9).
 ///
 /// The prompt is the adversarial one — multi-line, wide/unicode, and backtick- and
 /// brace-bearing, so a double fence — and what crosses to the agent is the text that breaks
@@ -880,10 +881,11 @@ cards :: service(interval) {{
   on_run(run: core.Run) {{
     if sh("test ! -f ran.marker").ok {{
       $ touch ran.marker
-      bot <- ``
+      reply := bot <- ``
         デプロイ done
           - touched `src/{{a,b}}.rs`
         ``
+      if !reply.ok {{ fail("agent bot did not finish: #{{reply.error}}") }}
     }}
   }}
 }}
@@ -1073,8 +1075,8 @@ fn a_broken_plugin_worker_faults_the_step_naming_the_plugin() {
 
     // The sentence itself reaches the operator through `status.json`'s `last_error` —
     // what the dashboard's info view shows as the service's last error, and the only
-    // surface that carries the *reason* rather than the `(no reply)` shape. The send's
-    // reply goes unused, so its failure fails the run in v2's words (lang-v2 §7.9).
+    // surface that carries the *reason* rather than the `(no reply)` shape. The config
+    // checks the send's reply and fails the run with its error (lang-v2 §7.9).
     let status = std::fs::read_to_string(state_dir(dir.path()).join("status.json"))
         .expect("the daemon wrote its status");
     assert!(

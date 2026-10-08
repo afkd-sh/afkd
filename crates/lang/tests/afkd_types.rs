@@ -550,6 +550,10 @@ daemon.afkd:10:10: error: expected bool, found fs.Error?
   return fs.make_dir("d")
          ^^^^^^^^^^^^^^^^
   note: made returns bool (daemon.afkd:9)
+daemon.afkd:15:5: warning: the daemon.Error? that daemon.stop returns is never used
+    daemon.stop(builder)
+    ^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := daemon.stop(…) then if err != nil { fail(err.message) }, or drop it with _ = daemon.stop(…)
 daemon.afkd:15:17: error: expected core.Service, found claude.Agent
     daemon.stop(builder)
                 ^^^^^^^
@@ -622,7 +626,6 @@ daemon.afkd:25:16: error: expected string, found int
 
 #[test]
 fn package_errors_are_optional_returns() {
-    // A proc returning one stands alone on its line as the call it wraps does.
     assert_types(
         r##"import "core"; import "core:daemon"; import "core:fs"; import "core:git"; import "core:schedule"
 import "@test/kanban"
@@ -659,7 +662,7 @@ develop :: service(kanban) {
       $ echo "cannot move #{card.title}: #{move_err.message}"
     }
     tried := Tried{ last: daemon.stop(site), moved: move_err, fetched: nil }
-    make("out/日本")
+    _ = make("out/日本")
     code := exited(sh("make"))
     $ echo "#{text} #{code} #{tried.moved == nil} #{tried.last == nil}"
   }

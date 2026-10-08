@@ -578,6 +578,10 @@ apps/empty.afkd:12:8: error: cannot infer the item type of an empty list
   z := [ ] + [ ]
        ^^^
   hint: write it where its type is known, such as an argument or an assignment to a typed local
+apps/empty.afkd:13:3: warning: the core.Process_Result that sh returns is never used
+  sh("true", env={ })
+  ^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in r := sh(…) then if !r.ok { fail(r.error) }, or drop it with _ = sh(…)
 "#,
     );
 }
@@ -624,6 +628,10 @@ apps/interp.afkd:10:12: error: cannot interpolate a list[string]
   $ echo #{repos}
            ^^^^^
   hint: #{…} takes a string, int, duration or bool
+apps/interp.afkd:12:3: warning: the claude.Reply that builder <- … returns is never used
+  builder <- "summarise #{r} and #{ports}"
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in r := builder <- … then if !r.ok { fail(r.error) }, or drop it with _ = builder <- …
 apps/interp.afkd:12:27: error: cannot interpolate a core.Process_Result
   builder <- "summarise #{r} and #{ports}"
                           ^
@@ -632,6 +640,10 @@ apps/interp.afkd:12:36: error: cannot interpolate a map[int]
   builder <- "summarise #{r} and #{ports}"
                                    ^^^^^
   hint: #{…} takes a string, int, duration or bool
+apps/interp.afkd:13:3: warning: the claude.Reply that builder <- … returns is never used
+  builder <- `
+  ^^^^^^^^^^^^
+  hint: check it, as in r := builder <- … then if !r.ok { fail(r.error) }, or drop it with _ = builder <- …
 apps/interp.afkd:15:15: error: cannot interpolate a list[string]
     日本語のメモ: #{repos} is not text.
                     ^^^^^
@@ -1138,6 +1150,10 @@ deploy :: proc(n: int, site: core.Service) {
   for i in 0..<"3" {
                ^^^
   hint: write 3 without quotes
+apps/loops.afkd:11:5: warning: the daemon.Error? that daemon.stop returns is never used
+    daemon.stop(root)
+    ^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := daemon.stop(…) then if err != nil { fail(err.message) }, or drop it with _ = daemon.stop(…)
 apps/loops.afkd:11:17: error: expected core.Service, found string
     daemon.stop(root)
                 ^^^^

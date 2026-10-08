@@ -464,7 +464,7 @@ daemon.afkd:3:8: error: pair returns 2 values, where one value is expected
   y := pair()
        ^^^^^^
   hint: destructure them first, one name per value: a, b := pair(…)
-daemon.afkd:6:3: error: the 2 values that pair returns are discarded
+daemon.afkd:6:3: warning: the 2 values that pair returns are never used
   pair()
   ^^^^^^
   hint: use them: a, b := pair(…), or drop them with _ = pair(…)
@@ -565,6 +565,10 @@ nightly :: service(daily) {
           ^^^^^^^^^
   note: agent "groomer" is used by service "nightly" (daemon.afkd:13), and service(daily) claims nothing
   hint: drop session per_claim, or use the agent only under a claiming trigger
+daemon.afkd:8:3: warning: the claude.Reply that groomer <- … returns is never used
+  groomer <- "groom the board — 日本"
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in r := groomer <- … then if !r.ok { fail(r.error) }, or drop it with _ = groomer <- …
 "#,
     );
 }

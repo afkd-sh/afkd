@@ -45,25 +45,29 @@ repo_only :: sandbox {
 // has no context of its own: it runs in its caller's `work_dir`, `env` and sandbox.
 ship_task :: proc() {
   // 1) Plan the work (no code yet). A backtick fence holds a multi-line string.
-  agents.planner <- `
+  // A send returns its reply; a failed one is checked, so it fails the run.
+  planned := agents.planner <- `
     Read the task description, explore the repository, and write a concise
     implementation plan to plan.md. Do not write code yet.
     `
+  if !planned.ok { fail("planner: #{planned.error}") }
 
   // 2) Implement inside a throwaway worktree cut from origin/main, up to 3 tries.
   // `with` runs a block inside a scope and always tears it down after.
   with git.worktree("origin/main") {
     for _ in 0..<3 {
-      agents.coder <- "Implement the plan in plan.md. Keep changes minimal and tested."
-      // `sh` returns a result; reading `.ok` never fails the run. Stop once the
-      // tests pass.
+      built := agents.coder <- "Implement the plan in plan.md. Keep changes minimal and tested."
+      if !built.ok { fail("coder: #{built.error}") }
+      // `sh` returns a result and never fails the run by itself. Stop once the tests
+      // pass.
       if sh("cargo test").ok {
         break
       }
     }
 
     // 3) Review before handing the work off, with the read-only reviewer.
-    agents.reviewer <- "Review the diff for correctness and clarity. Be strict: do not modify anything."
+    reviewed := agents.reviewer <- "Review the diff for correctness and clarity. Be strict: do not modify anything."
+    if !reviewed.ok { fail("reviewer: #{reviewed.error}") }
   }
 }
 
@@ -95,22 +99,25 @@ nightly_docs :: service(interval) {
   // `on_start` runs ONCE when the service starts, before the trigger arms: setup
   // the runs assume is done (make a directory, load secrets, warm a tool).
   on_start() {
-    fs.make_dir("cache", parents=true)
+    err := fs.make_dir("cache", parents=true)
+    if err != nil { fail("cannot make cache: #{err.message}") }
     if fs.is_file(".env") {
       $ ./scripts/load-secrets.sh
     }
   }
 
   on_run(run: core.Run) {
-    agents.codexer <- "Scan the docs/ folder for anything stale and list the fixes."
+    reply := agents.codexer <- "Scan the docs/ folder for anything stale and list the fixes."
+    if !reply.ok { fail("codexer: #{reply.error}") }
   }
 
   // `on_stop` runs ONCE when the service stops, on every exit path, including a
   // failed `on_start`, so it tolerates a half-finished setup: with `force=true`
-  // both removals succeed when the target is absent.
+  // both removals succeed when the target is absent, and `_ =` drops any other failure
+  // on purpose.
   on_stop() {
-    fs.remove_file("cache/.lock", force=true)
-    fs.remove_dir("cache/tmp", recursive=true, force=true)
+    _ = fs.remove_file("cache/.lock", force=true)
+    _ = fs.remove_dir("cache/tmp", recursive=true, force=true)
   }
 }
 
@@ -125,7 +132,8 @@ standup_prep :: service(daily) {
   work_dir REPO
 
   on_run(run: core.Run) {
-    agents.reviewer <- "Summarize what changed since the last run and flag anything urgent."
+    reply := agents.reviewer <- "Summarize what changed since the last run and flag anything urgent."
+    if !reply.ok { fail("reviewer: #{reply.error}") }
   }
 }
 

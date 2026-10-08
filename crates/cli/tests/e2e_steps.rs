@@ -389,8 +389,8 @@ worker :: service(interval) {
 /// creates a nested directory, `fs.remove_dir(…, recursive=true)` removes a **non-empty**
 /// tree `on_start` seeded (the recursive reading, distinct from a bare `rmdir` that would
 /// fault on it), and `fs.remove_file(…, force=true)` on a missing path is a no-op rather
-/// than a fault. Each is a statement, so a failure would fail the run before the marker
-/// (lang-v2 §7.9): the marker is only reached once all three returned cleanly.
+/// than a fault. Each error is checked and fails the run before the marker (lang-v2 §7.9):
+/// the marker is only reached once all three returned cleanly.
 #[test]
 fn fs_make_dir_remove_dir_and_remove_file_act_on_the_disk() {
     let dir = dir_with_config(
@@ -406,9 +406,12 @@ worker :: service(interval) {
 
   on_run(run: core.Run) {
     if sh("test ! -f done.marker").ok {
-      fs.make_dir("made/deep", parents=true)
-      fs.remove_dir("tree", recursive=true)
-      fs.remove_file("nope.txt", force=true)
+      made := fs.make_dir("made/deep", parents=true)
+      if made != nil { fail("fs.make_dir: #{made.message}") }
+      removed := fs.remove_dir("tree", recursive=true)
+      if removed != nil { fail("fs.remove_dir: #{removed.message}") }
+      gone := fs.remove_file("nope.txt", force=true)
+      if gone != nil { fail("fs.remove_file: #{gone.message}") }
       $ touch done.marker
     }
   }

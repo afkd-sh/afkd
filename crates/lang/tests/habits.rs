@@ -450,7 +450,7 @@ fn a_habit_word_gets_one_hint_in_code_in_a_setting_and_as_a_bare_word() {
     };
     let bare = |word: &str| {
         hint_of(&format!(
-            "import \"core:fs\"\ngo :: proc() {{\n  fs.make_dir(\"/srv/キャッシュ\", parents={word})\n}}\n"
+            "import \"core:fs\"\ngo :: proc() {{\n  _ = fs.make_dir(\"/srv/キャッシュ\", parents={word})\n}}\n"
         ))
     };
     for word in ["yes", "no", "True", "False", "null", "None", "undefined"] {

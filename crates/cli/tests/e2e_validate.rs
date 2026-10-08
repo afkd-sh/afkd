@@ -412,11 +412,59 @@ b :: sandbox {
     );
 }
 
+#[test]
+fn an_unused_call_value_warns_and_validate_still_passes() {
+    // §7.9, §18.3: no call fails the run by itself, so a call or send whose value is never
+    // used is a load warning in the §18.1 shape, its hint naming the check and `_ =`, and
+    // a warning never changes the exit code. Checked or dropped with `_ =`, nothing warns.
+    let bare = main(&format!(
+        "bot :: agent(claude) {{\n  model \"opus\"\n}}\n\n{}",
+        service(
+            "s",
+            "manual",
+            "",
+            "    git.fetch(\"origin\", \"feat/日本 — ünï\")\n    bot <- `\n      review the tree ✓\n      `\n    $ echo after\n",
+        )
+    ));
+    let dir = dir_with_config(&bare);
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(
+        code,
+        Some(0),
+        "a warning never changes the exit code:\n{stderr}"
+    );
+    assert!(stdout.contains(": valid"), "{stdout}");
+    assert_eq!(
+        stderr,
+        "daemon.afkd:10:5: warning: the core.Process_Result that git.fetch returns is never used\n    \
+         git.fetch(\"origin\", \"feat/日本 — ünï\")\n    \
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  \
+         hint: check it, as in r := git.fetch(…) then if !r.ok { fail(r.error) }, or drop it with _ = git.fetch(…)\n\
+         daemon.afkd:11:5: warning: the claude.Reply that bot <- … returns is never used\n    \
+         bot <- `\n    \
+         ^^^^^^^^\n  \
+         hint: check it, as in r := bot <- … then if !r.ok { fail(r.error) }, or drop it with _ = bot <- …\n"
+    );
+
+    let checked = bare
+        .replace("    git.fetch(", "    _ = git.fetch(")
+        .replace("    bot <- `", "    reply := bot <- `")
+        .replace(
+            "      `\n    $ echo after",
+            "      `\n    if !reply.ok { fail(\"bot: #{reply.error}\") }\n    $ echo after",
+        );
+    assert_ne!(checked, bare);
+    std::fs::write(daemon_afkd(dir.path()), &checked).expect("rewrite");
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert_eq!(stderr, "", "a used value warns nothing:\n{checked}");
+}
+
 /// An agent `bot` on `model`, and a manual service sending to it.
 fn agent_on_model(model: &str) -> String {
     main(&format!(
         "bot :: agent(claude) {{\n  model \"{model}\"\n}}\n\n{}",
-        service("s", "manual", "", "    bot <- \"x\"\n")
+        service("s", "manual", "", "    _ = bot <- \"x\"\n")
     ))
 }
 

@@ -65,12 +65,20 @@ release :: service(manual) {
   work_dir "/path/to/repo"
 
   on_run(run: core.Run) {
-    daemon.stop(background_worker, wait=true) // drain in-flight jobs first
-    daemon.set_capacity(build, 1)             // hold the shared lane down for the swap
+    // Each call returns a `daemon.Error?`; a refused one is checked, so it stops the
+    // release there.
+    err := daemon.stop(background_worker, wait=true) // drain in-flight jobs first
+    if err != nil { fail("daemon.stop: #{err.message}") }
+    err = daemon.set_capacity(build, 1)              // hold the shared lane down for the swap
+    if err != nil { fail("daemon.set_capacity: #{err.message}") }
     $ ./scripts/swap-release.sh
-    daemon.reset_capacity(build)              // and put its declared capacity back
-    daemon.restart(api_server)                // bounce onto the new release
-    daemon.start(background_worker)           // resume background jobs
-    daemon.run(api_server)                    // an immediate post-deploy run
+    err = daemon.reset_capacity(build)               // and put its declared capacity back
+    if err != nil { fail("daemon.reset_capacity: #{err.message}") }
+    err = daemon.restart(api_server)                 // bounce onto the new release
+    if err != nil { fail("daemon.restart: #{err.message}") }
+    err = daemon.start(background_worker)            // resume background jobs
+    if err != nil { fail("daemon.start: #{err.message}") }
+    err = daemon.run(api_server)                     // an immediate post-deploy run
+    if err != nil { fail("daemon.run: #{err.message}") }
   }
 }

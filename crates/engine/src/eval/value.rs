@@ -48,11 +48,9 @@ pub(crate) enum Val {
     Values(Vec<Val>),
 }
 
-/// A `core.Process_Result` (§5.4), plus the message its failure fails the run with when
-/// nothing uses it (§7.9).
+/// A `core.Process_Result` (§5.4).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CallResult {
-    pub(crate) failure: String,
     pub(crate) ok: bool,
     pub(crate) code: i64,
     pub(crate) stdout: String,
@@ -62,20 +60,17 @@ pub(crate) struct CallResult {
 }
 
 /// A package's error (§5.4): `fs.Error`, `daemon.Error`, `git.Error`, `strconv.Error` or a
-/// plugin's `<leaf>.Error`, which the checker tells apart, plus the message it fails the run with when nothing
-/// uses it (§7.9).
+/// plugin's `<leaf>.Error`, which the checker tells apart.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CallError {
-    pub(crate) failure: String,
     /// Always `message`; `path` for an `fs.Error`, `service` for a `daemon.Error`.
     pub(crate) fields: BTreeMap<String, Val>,
 }
 
 impl CallError {
-    /// An error whose `message` is `message`, failing the run with `failure` when unused.
-    pub(crate) fn new(failure: String, message: String) -> Self {
+    /// An error whose `message` is `message`.
+    pub(crate) fn new(message: String) -> Self {
         CallError {
-            failure,
             fields: BTreeMap::from([("message".to_string(), Val::Str(message))]),
         }
     }
@@ -87,11 +82,9 @@ impl CallError {
     }
 }
 
-/// A reply of any kind (§9.3), plus the message its failure fails the run with when
-/// nothing uses it (§7.9).
+/// A reply of any kind (§9.3).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Reply {
-    pub(crate) failure: String,
     pub(crate) ok: bool,
     pub(crate) text: String,
     pub(crate) duration_ms: i64,

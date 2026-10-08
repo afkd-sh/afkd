@@ -42,15 +42,14 @@ impl Evaluator<'_, '_> {
             Ok(text) => vec![Val::Str(text), Val::Nil],
             Err(err) => {
                 let reason = read_reason(&err);
-                let failure = format!("fs.read_file: cannot read {}: {reason}", path.display());
-                let error = CallError::new(failure, reason).with("path", given);
+                let error = CallError::new(reason).with("path", given);
                 vec![Val::Str(String::new()), Val::Error(Box::new(error))]
             }
         }))
     }
 
     /// `fs.write_file(path, text)` (§14.2) as its own node: `nil`, or the `fs.Error` of why
-    /// `text` could not be written, which fails the run when unused.
+    /// `text` could not be written.
     fn fs_write_file(
         &self,
         frame: &mut Frame,
@@ -81,10 +80,7 @@ impl Evaluator<'_, '_> {
             Ok(()) => Val::Nil,
             Err(err) => {
                 let reason = write_reason(&err);
-                let failure = format!("fs.write_file: cannot write {}: {reason}", path.display());
-                Val::Error(Box::new(
-                    CallError::new(failure, reason).with("path", given),
-                ))
+                Val::Error(Box::new(CallError::new(reason).with("path", given)))
             }
         })
     }
@@ -104,17 +100,12 @@ impl Evaluator<'_, '_> {
             (Some("strconv"), "parse_int") => {
                 let [text] = self.bind(frame, args, ["s"], ctx)?;
                 let text = string(frame, text, "strconv.parse_int's argument")?;
-                Ok(parsed(
-                    "strconv.parse_int",
-                    parse_int(&text).map(Val::Int),
-                    Val::Int(0),
-                ))
+                Ok(parsed(parse_int(&text).map(Val::Int), Val::Int(0)))
             }
             (Some("strconv"), "parse_float") => {
                 let [text] = self.bind(frame, args, ["s"], ctx)?;
                 let text = string(frame, text, "strconv.parse_float's argument")?;
                 Ok(parsed(
-                    "strconv.parse_float",
                     parse_float(&text).map(Val::Float),
                     Val::Float(Float::from_int(0)),
                 ))
@@ -198,12 +189,12 @@ impl Evaluator<'_, '_> {
             (Some("daemon"), "reload") => {
                 self.bind(frame, args, [], ctx)?;
                 let fault = self.stepped(&Step::AfkdReload { line: frame.line }, ctx);
-                Ok(fault.map_or(Val::Nil, |fault| daemon_error("", fault.clone(), fault)))
+                Ok(fault.map_or(Val::Nil, |fault| daemon_error("", fault)))
             }
             (Some("daemon"), "quit") => {
                 self.bind(frame, args, [], ctx)?;
                 let fault = self.stepped(&Step::AfkdQuit { line: frame.line }, ctx);
-                Ok(fault.map_or(Val::Nil, |fault| daemon_error("", fault.clone(), fault)))
+                Ok(fault.map_or(Val::Nil, |fault| daemon_error("", fault)))
             }
             (Some("daemon"), "set_capacity") => {
                 let [queue, capacity] = self.bind(frame, args, ["q", "capacity"], ctx)?;
@@ -212,7 +203,7 @@ impl Evaluator<'_, '_> {
                     Some(Val::Int(capacity)) => capacity,
                     other => return Err(frame.fault(expected_opt("capacity", "an int", other))),
                 };
-                Ok(self.set_capacity("daemon.set_capacity", queue, capacity, frame, ctx))
+                Ok(self.set_capacity(queue, capacity, frame, ctx))
             }
             (Some("daemon"), "reset_capacity") => {
                 let [queue] = self.bind(frame, args, ["q"], ctx)?;
@@ -221,11 +212,11 @@ impl Evaluator<'_, '_> {
                 Ok(match declared {
                     Some(declared) => {
                         let capacity = i64::try_from(declared.parallelism).unwrap_or(i64::MAX);
-                        self.set_capacity("daemon.reset_capacity", queue, capacity, frame, ctx)
+                        self.set_capacity(queue, capacity, frame, ctx)
                     }
                     None => {
                         let error = format!("no queue {queue} is declared");
-                        daemon_error("", format!("daemon.reset_capacity: {error}"), error)
+                        daemon_error("", error)
                     }
                 })
             }
@@ -373,26 +364,18 @@ impl Evaluator<'_, '_> {
         let Some(error) = error else {
             return Ok(Val::Nil);
         };
-        let failure = format!("daemon.{verb} {name}: {error}");
-        Ok(daemon_error(&name, failure, error))
+        Ok(daemon_error(&name, error))
     }
 
-    /// Sets `queue`'s capacity to `capacity` through v1's `afkd_queue`, or fails `function`
-    /// outside `0..=MAX_QUEUE_PARALLELISM` (§14.4).
-    fn set_capacity(
-        &self,
-        function: &str,
-        queue: String,
-        capacity: i64,
-        frame: &Frame,
-        ctx: &RunContext,
-    ) -> Val {
+    /// Sets `queue`'s capacity to `capacity` through v1's `afkd_queue`, or returns a
+    /// `daemon.Error` outside `0..=MAX_QUEUE_PARALLELISM` (§14.4).
+    fn set_capacity(&self, queue: String, capacity: i64, frame: &Frame, ctx: &RunContext) -> Val {
         let parallelism = usize::try_from(capacity)
             .ok()
             .filter(|&capacity| capacity <= MAX_QUEUE_PARALLELISM);
         let Some(parallelism) = parallelism else {
             let error = format!("capacity must be 0 to {MAX_QUEUE_PARALLELISM}, not {capacity}");
-            return daemon_error("", format!("{function}: {error}"), error);
+            return daemon_error("", error);
         };
         let step = Step::AfkdQueue {
             queue,
@@ -401,7 +384,7 @@ impl Evaluator<'_, '_> {
         };
         match self.stepped(&step, ctx) {
             None => Val::Nil,
-            Some(fault) => daemon_error("", fault.clone(), fault),
+            Some(fault) => daemon_error("", fault),
         }
     }
 
@@ -432,21 +415,19 @@ pub(super) fn captured(cmd: String) -> ShellRequest {
 }
 
 /// What an `fs` call on `path`, as the call was given it, returns: `nil`, or the
-/// `fs.Error` of its step's `fault`, which also fails the run when unused.
+/// `fs.Error` of its step's `fault`.
 fn fs_error(path: String, fault: Option<String>) -> Val {
     match fault {
         None => Val::Nil,
-        Some(fault) => Val::Error(Box::new(
-            CallError::new(fault.clone(), fault).with("path", path),
-        )),
+        Some(fault) => Val::Error(Box::new(CallError::new(fault).with("path", path))),
     }
 }
 
 /// A `daemon.Error` naming `service` (empty for a call on no service), whose `message`
-/// is `message` and which fails the run with `failure` when unused.
-fn daemon_error(service: &str, failure: String, message: String) -> Val {
+/// is `message`.
+fn daemon_error(service: &str, message: String) -> Val {
     Val::Error(Box::new(
-        CallError::new(failure, message).with("service", service.to_string()),
+        CallError::new(message).with("service", service.to_string()),
     ))
 }
 
@@ -504,7 +485,7 @@ fn is_merged(result: &CallResult) -> Val {
                 message.push_str(": ");
                 message.push_str(stderr);
             }
-            let error = CallError::new(format!("git.is_merged: {message}"), message);
+            let error = CallError::new(message);
             vec![Val::Bool(false), Val::Error(Box::new(error))]
         }
     })
@@ -518,11 +499,11 @@ const OUT_OF_RANGE: &str = "out of range";
 
 /// A parse's two values (§14.9): the number and `nil`, or `zero` and a `strconv.Error`
 /// whose `message` is the bare reason.
-fn parsed(call: &str, number: Result<Val, &'static str>, zero: Val) -> Val {
+fn parsed(number: Result<Val, &'static str>, zero: Val) -> Val {
     Val::Values(match number {
         Ok(number) => vec![number, Val::Nil],
         Err(reason) => {
-            let error = CallError::new(format!("{call}: {reason}"), reason.to_string());
+            let error = CallError::new(reason.to_string());
             vec![zero, Val::Error(Box::new(error))]
         }
     })

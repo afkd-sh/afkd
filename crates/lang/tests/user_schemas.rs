@@ -420,7 +420,7 @@ Target :: schema {
 staging :: Target {
   host "staging.example.com"
   on_done() {
-    groomer <- "groom the deploy of #{staging.host} — 日本"
+    _ = groomer <- "groom the deploy of #{staging.host} — 日本"
   }
 }
 

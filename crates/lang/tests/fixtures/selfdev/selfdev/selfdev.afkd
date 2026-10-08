@@ -85,7 +85,8 @@ repo_jail :: sandbox {
 
 // Fresh marker state each run, and a tree that starts where master is.
 prep :: proc() {
-  git.fetch("origin", "master")
+  fetched := git.fetch("origin", "master")
+  if !fetched.ok { fail("git fetch: #{fetched.error}") }
   $ git reset --hard
   $ git checkout -B master origin/master
   $ rm -f $AFKD_SCRATCH_DIR/plan.md $AFKD_SCRATCH_DIR/*.ok \
@@ -105,10 +106,12 @@ prompt :: proc(name: string) -> string {
 // Build, then critique, up to three times.
 gate :: proc(run: core.Run, phase: string, build: string, critique: string) -> Verdict {
   for _ in 0..<3 {
-    builder <- prompt(build)
+    built := builder <- prompt(build)
+    if !built.ok { fail("builder: #{built.error}") }
     if fs.is_file("#{run.scratch_dir}/#{phase}.blocked") { return .blocked }
 
-    critic <- prompt(critique)
+    critiqued := critic <- prompt(critique)
+    if !critiqued.ok { fail("critic: #{critiqued.error}") }
     if fs.is_file("#{run.scratch_dir}/#{phase}.ok") { return .approved }
   }
   return .rejected
@@ -134,12 +137,14 @@ implement :: proc(run: core.Run) {
 
 // Commit the approved work, then check the fact rather than the agent's word.
 commit :: proc(run: core.Run) {
-  builder <- prompt("40-commit.md")
+  committed := builder <- prompt("40-commit.md")
+  if !committed.ok { fail("builder: #{committed.error}") }
   if fs.is_file("#{run.scratch_dir}/commit.blocked") {
     fail("commit blocked: approval stale, real change needed - see card comment")
   }
 
-  git.fetch("origin", "master")
+  fetched := git.fetch("origin", "master")
+  if !fetched.ok { fail("git fetch: #{fetched.error}") }
   merged, err := git.is_merged("HEAD", into="origin/master")
   if err != nil { fail("cannot tell whether HEAD reached origin/master: #{err.message}") }
   if !merged { fail("the commit never reached origin/master - the push did not land") }
@@ -162,22 +167,29 @@ develop :: service(kanban) {
   poll_interval 1m~3m
 
   on_claim(card: kanban.Card) {
-    kanban.add_member(card, "me")
-    kanban.move_to(card, "In Progress", at=.top)
+    added := kanban.add_member(card, "me")
+    if added != nil { fail("kanban.add_member: #{added.message}") }
+    moved := kanban.move_to(card, "In Progress", at=.top)
+    if moved != nil { fail("kanban.move_to: #{moved.message}") }
   }
 
   on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
-    kanban.move_to(card, "Review", at=.top)
-    kanban.comment(card, "afkd landed this card in #{outcome.duration}.")
+    moved := kanban.move_to(card, "Review", at=.top)
+    if moved != nil { fail("kanban.move_to: #{moved.message}") }
+    commented := kanban.comment(card, "afkd landed this card in #{outcome.duration}.")
+    if commented != nil { fail("kanban.comment: #{commented.message}") }
   }
 
   on_park(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
-    kanban.comment(card, "parked after #{outcome.duration}: waiting for a reply.")
+    commented := kanban.comment(card, "parked after #{outcome.duration}: waiting for a reply.")
+    if commented != nil { fail("kanban.comment: #{commented.message}") }
   }
 
   on_fail(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
-    kanban.move_to(card, "Backlog", at=.bottom)
-    kanban.add_label(card, "Problem")
+    moved := kanban.move_to(card, "Backlog", at=.bottom)
+    if moved != nil { fail("kanban.move_to: #{moved.message}") }
+    labelled := kanban.add_label(card, "Problem")
+    if labelled != nil { fail("kanban.add_label: #{labelled.message}") }
   }
 
   work_dir    REPO
@@ -209,9 +221,11 @@ discusser :: agent(claude) {
 
 // Fetch refs in the shared checkout, read inside a throwaway worktree.
 discuss_task :: proc() {
-  git.fetch("origin", "master")
+  fetched := git.fetch("origin", "master")
+  if !fetched.ok { fail("git fetch: #{fetched.error}") }
   with git.worktree("origin/master") {
-    discusser <- DISCUSS_PROMPT
+    reply := discusser <- DISCUSS_PROMPT
+    if !reply.ok { fail("discusser: #{reply.error}") }
   }
 }
 

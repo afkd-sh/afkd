@@ -240,7 +240,7 @@ daemon.afkd:23:8: error: split returns 2 values, where one value is expected
   z := split(x)
        ^^^^^^^^
   hint: destructure them first, one name per value: a, b := split(…)
-daemon.afkd:24:3: error: the 2 values that split returns are discarded
+daemon.afkd:24:3: warning: the 2 values that split returns are never used
   split(x)
   ^^^^^^^^
   hint: use them: a, b := split(…), or drop them with _ = split(…)
@@ -360,7 +360,7 @@ go :: proc(p: string) {
     $ echo "#{err.message} — #{err.path}"
   }
   prompt, _ := fs.read_file("#{NOTES}/prompt.md")
-  builder <- prompt
+  _ = builder <- prompt
   text, _ := (fs.read_file(p))
   a, e := fs.read_file(p)
   a, e = fs.read_file("#{NOTES}/日本.md")
@@ -432,7 +432,7 @@ daemon.afkd:23:10: error: expected string, found fs.Error?
   _, s = fs.read_file(p)
          ^^^^^^^^^^^^^^^
   note: s is declared here (daemon.afkd:22)
-daemon.afkd:24:3: error: the 2 values that fs.read_file returns are discarded
+daemon.afkd:24:3: warning: the 2 values that fs.read_file returns are never used
   fs.read_file(p)
   ^^^^^^^^^^^^^^^
   hint: use them: text, err := fs.read_file(…), or drop them with _ = fs.read_file(…)
@@ -440,6 +440,10 @@ daemon.afkd:26:8: error: fs.read_file returns 2 values, where one value is expec
   x := fs.read_file(p)
        ^^^^^^^^^^^^^^^
   hint: destructure them first, one name per value: text, err := fs.read_file(…)
+daemon.afkd:27:3: warning: the claude.Reply that builder <- … returns is never used
+  builder <- fs.read_file("#{NOTES}/プロンプト ✓.md")
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in r := builder <- … then if !r.ok { fail(r.error) }, or drop it with _ = builder <- …
 daemon.afkd:27:14: error: fs.read_file returns 2 values, where one value is expected
   builder <- fs.read_file("#{NOTES}/プロンプト ✓.md")
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

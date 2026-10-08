@@ -23,6 +23,7 @@ reindex_search :: service(manual) {
   work_dir "/path/to/repo"
 
   on_run(run: core.Run) {
-    maintainer <- "Rebuild the search index from scratch and report the new document count."
+    reply := maintainer <- "Rebuild the search index from scratch and report the new document count."
+    if !reply.ok { fail("maintainer: #{reply.error}") }
   }
 }

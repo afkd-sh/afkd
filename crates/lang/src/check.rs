@@ -1947,52 +1947,25 @@ impl<'a> Checker<'a> {
             .push(local);
     }
 
-    /// §7.9: an expression statement is a call or a send, and discards no plain value.
+    /// §7.9: an expression statement is a call or a send, and a value it never uses is a
+    /// warning (§18.3).
     fn expr_stmt(&mut self, sc: &mut Scope<'a>, value: &'a Expr) {
         let inner = strip_parens(value);
-        match &inner.kind {
+        let (rets, who, form, callee) = match &inner.kind {
             ExprKind::Call { callee, args } => {
                 let rets = self.call(sc, inner, callee, args, VALUE);
                 let shown = self.text(sc.file, callee.span);
-                let (message, hint) = match rets.as_slice() {
-                    // `fail(…)` on its own line.
-                    [] | [Type::Never] => return,
-                    [ty] => {
-                        let fallible = match ty {
-                            Type::Optional(inner) => matches!(**inner, Type::Error(_)),
-                            ty => matches!(
-                                ty,
-                                Type::ProcessResult
-                                    | Type::Error(_)
-                                    | Type::Reply(_)
-                                    | Type::Scope
-                                    | Type::Unknown
-                            ),
-                        };
-                        if fallible {
-                            return;
-                        }
-                        (
-                            format!("the {ty} that {shown} returns is discarded"),
-                            "use it, as in a condition or an assignment, or drop the call"
-                                .to_string(),
-                        )
-                    }
-                    rets => (
-                        format!(
-                            "the {} values that {shown} returns are discarded",
-                            rets.len()
-                        ),
-                        format!(
-                            "use them: {} := {shown}(…), or drop them with _ = {shown}(…)",
-                            self.destructure_names(sc, callee, rets.len())
-                        ),
-                    ),
-                };
-                self.push(sc.file, Diagnostic::error(value.span, message).hint(hint));
+                (
+                    rets,
+                    shown.to_string(),
+                    format!("{shown}(…)"),
+                    Some(&**callee),
+                )
             }
-            ExprKind::Send { .. } => {
-                self.expr(sc, inner, None, VALUE);
+            ExprKind::Send { agent, .. } => {
+                let reply = self.expr(sc, inner, None, VALUE);
+                let form = format!("{} <- …", self.text(sc.file, agent.span));
+                (vec![reply], form.clone(), form, None)
             }
             _ => {
                 self.expr(sc, value, None, VALUE);
@@ -2004,8 +1977,33 @@ impl<'a> Checker<'a> {
                     )
                     .hint("assign it to a local with :=, or remove it"),
                 );
+                return;
             }
-        }
+        };
+        let (message, hint) = match rets.as_slice() {
+            // `fail(…)` on its own line, a call of no value, one whose type an error
+            // already stands for, and a withable, which the scope error already reports.
+            [] | [Type::Never | Type::Unknown | Type::Scope] => return,
+            [ty] => (
+                format!("the {ty} that {who} returns is never used"),
+                unused_hint(ty, &form),
+            ),
+            rets if rets.contains(&Type::Unknown) => return,
+            rets => {
+                let names = match callee {
+                    Some(callee) => self.destructure_names(sc, callee, rets.len()),
+                    None => names_for(rets.len()),
+                };
+                (
+                    format!(
+                        "the {} values that {who} returns are never used",
+                        rets.len()
+                    ),
+                    format!("use them: {names} := {form}, or drop them with _ = {form}"),
+                )
+            }
+        };
+        self.push(sc.file, Diagnostic::warning(value.span, message).hint(hint));
     }
 
     fn assign(&mut self, sc: &mut Scope<'a>, target: &'a Expr, op: ast::AssignOp, value: &'a Expr) {
@@ -5755,6 +5753,26 @@ fn and_list(items: &[&str]) -> String {
         [] => String::new(),
         [one] => one.to_string(),
         [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// The hint for a call or send, written back as `form`, whose `ty` value is never used
+/// (§7.9): a result or reply is checked through `.ok`, an error against `nil`.
+fn unused_hint(ty: &Type, form: &str) -> String {
+    let error = match ty {
+        Type::Optional(inner) => matches!(**inner, Type::Error(_)),
+        ty => matches!(ty, Type::Error(_)),
+    };
+    if matches!(ty, Type::ProcessResult | Type::Reply(_)) {
+        format!(
+            "check it, as in r := {form} then if !r.ok {{ fail(r.error) }}, or drop it with _ = {form}"
+        )
+    } else if error {
+        format!(
+            "check it, as in err := {form} then if err != nil {{ fail(err.message) }}, or drop it with _ = {form}"
+        )
+    } else {
+        format!("use it, as in a condition or an assignment, or drop it with _ = {form}")
     }
 }
 

@@ -43,6 +43,10 @@ widen :: proc() {
            ^^^^^
   note: setting "capacity" takes an int
   note: "LIMIT" is a string, declared here (apps/lanes.afkd:2)
+apps/lanes.afkd:13:3: warning: the daemon.Error? that daemon.set_capacity returns is never used
+  daemon.set_capacity(heavy, LIMIT)
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := daemon.set_capacity(…) then if err != nil { fail(err.message) }, or drop it with _ = daemon.set_capacity(…)
 "#,
     );
 }
@@ -320,6 +324,10 @@ apps/a.afkd:9:9: error: greet has no parameter "xyz"
   greet(xyz="x")
         ^^^
   hint: its parameters are name
+apps/a.afkd:10:3: warning: the daemon.Error? that daemon.set_capacity returns is never used
+  daemon.set_capacity(heavy, LIMIT)
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := daemon.set_capacity(…) then if err != nil { fail(err.message) }, or drop it with _ = daemon.set_capacity(…)
 apps/a.afkd:10:30: error: expected int, found string
   daemon.set_capacity(heavy, LIMIT)
                              ^^^^^

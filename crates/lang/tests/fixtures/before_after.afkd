@@ -26,8 +26,10 @@ critic :: agent(claude) {
 
 task :: proc(run: core.Run) {
   for _ in 0..<3 {
-    builder <- "Implement the next item in TODO.md."
-    critic <- "Review the tree. Write review.ok to $AFKD_SCRATCH_DIR if sound."
+    built := builder <- "Implement the next item in TODO.md."
+    if !built.ok { fail("builder: #{built.error}") }
+    critiqued := critic <- "Review the tree. Write review.ok to $AFKD_SCRATCH_DIR if sound."
+    if !critiqued.ok { fail("critic: #{critiqued.error}") }
     if fs.is_file("#{run.scratch_dir}/review.ok") { break }
   }
   if !fs.is_file("#{run.scratch_dir}/review.ok") {

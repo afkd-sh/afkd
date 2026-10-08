@@ -613,19 +613,21 @@ fn a_quit_with_nothing_in_flight_still_exits_promptly() {
     );
 }
 
-/// An `sh(…, timeout=…)` statement whose command wedges is torn down through the real
-/// escalation ladder (ADR-0037), faulting the run (lang-v2 §7.9: a timeout on anything
-/// not assigned fails the run): the statement *after* the timed-out one is skipped, but a
-/// later statement outside the faulting body still runs on the next run — so the run
-/// faulted rather than the whole service dying. This pins the timeout→fault→continue
-/// contract e2e (the escalation *signal* sequence itself is pinned deterministically at
+/// An `sh(…, timeout=…)` call whose command wedges is torn down through the real
+/// escalation ladder (ADR-0037), and its timeout is a failed result like any other (lang-v2
+/// §7.9): alone, the run goes past it; checked, it fails the run, so the statement *after*
+/// the check is skipped, but a later statement outside the faulting body still runs on the
+/// next run — so the run faulted rather than the whole service dying. This pins the
+/// timeout→fault→continue contract e2e (the escalation *signal* sequence itself is pinned deterministically at
 /// the `run_escalation` seam).
 ///
 /// The guard makes the slow statement run on the **first** run only; because interval
 /// runs are serial (no overlap), the next run can only start once run 1 has finished,
 /// which proves the 300 ms timeout fired rather than the 30 s sleep being waited out.
 #[test]
-fn sh_timeout_faults_the_run_but_the_service_keeps_running() {
+fn sh_timeout_is_a_result_and_a_checked_one_faults_the_run_but_not_the_service() {
+    // §7.9: a timed-out `sh` alone is a failed result the run goes past; checked, it
+    // fails the run, and the service keeps running.
     let dir = dir_with_config(
         r#"import "core"; import "core:schedule"
 
@@ -636,6 +638,9 @@ worker :: service(interval) {
     if sh("test ! -f slept.marker").ok {
       $ touch slept.marker
       sh("sleep 30", timeout=300ms)
+      $ touch bare-after.marker
+      r := sh("sleep 30", timeout=300ms)
+      if !r.ok { fail("sleep: #{r.error}") }
       $ touch after.marker
     }
     $ touch alive.marker
@@ -650,8 +655,12 @@ worker :: service(interval) {
 
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
     assert!(
+        dir.path().join("bare-after.marker").exists(),
+        "a bare timed-out sh does not fail the run"
+    );
+    assert!(
         !dir.path().join("after.marker").exists(),
-        "the statement after the timed-out sh was skipped (the run faulted)"
+        "the statement after the checked timed-out sh was skipped (the run faulted)"
     );
 }
 
@@ -1003,12 +1012,13 @@ deploy :: service(interval) {
 }
 
 /// ADR-0052 §4, lang-v2 §14.3: `timeout` bounds the wait, and on expiry the call
-/// **fails** — used as a statement, that fails the run (lang-v2 §7.9). `wait=true` is
-/// spelled out because a `timeout` with no wait to bound is a load error. The target's
-/// `on_stop` outlives the bound, so the driver's statement faults; the run ends there
-/// (`never.marker` is not written) and the daemon stays up and drains cleanly.
+/// **fails**: it returns a `daemon.Error`, which the driver checks and fails the run with
+/// (lang-v2 §7.9). `wait=true` is spelled out because a `timeout` with no wait to bound is
+/// a load error. The target's `on_stop` outlives the bound, so the driver's check fails the
+/// run; the run ends there (`never.marker` is not written) and the daemon stays up and
+/// drains cleanly.
 #[test]
-fn a_wait_that_times_out_faults_the_statement_and_the_daemon_survives() {
+fn a_checked_wait_that_times_out_faults_the_run_and_the_daemon_survives() {
     let dir = dir_with_config(
         r#"import "core"; import "core:daemon"; import "core:schedule"
 
@@ -1028,7 +1038,8 @@ driver :: service(interval) {
   on_run(run: core.Run) {
     if sh("test ! -f driven.marker").ok {
       $ touch driven.marker
-      daemon.stop(db, wait=true, timeout=300ms)
+      err := daemon.stop(db, wait=true, timeout=300ms)
+      if err != nil { fail("daemon.stop: #{err.message}") }
       $ touch never.marker
     }
   }
@@ -1050,11 +1061,11 @@ driver :: service(interval) {
     assert_eq!(
         out.status.code(),
         Some(0),
-        "a faulted statement downs the run, not the daemon"
+        "a failed run is not a failed daemon"
     );
     assert!(
         !dir.path().join("never.marker").exists(),
-        "the timed-out statement faulted, so the rest of the body was skipped",
+        "the timed-out wait was checked and failed the run, so the rest of the body was skipped",
     );
 }
 

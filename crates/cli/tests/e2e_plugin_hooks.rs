@@ -174,10 +174,11 @@ const HELLO_MARKS: &str = r#"{"ok":true,"proto":2,"calls":["release","classify",
 /// passing the card it is handed to each action. `on_run` records the unit it ran for,
 /// from the unit's environment and from the item it is passed, into `ran.txt` and fails
 /// for a unit whose environment says so. Each post-run hook's comment names the item's key
-/// and the outcome it is passed.
+/// and the outcome it is passed. Each action's error is checked and fails its hook, naming
+/// the action, since no call fails the run by itself (§7.9).
 fn config(home: &Path, on_claim: bool) -> String {
     let claim = if on_claim {
-        "  on_claim(card: kanban.Card) {\n    kanban.add_member(card)\n    kanban.move_to(card, \"In Progress — 進行中 ✓\", at=.top)\n  }\n"
+        "  on_claim(card: kanban.Card) {\n    added := kanban.add_member(card)\n    if added != nil { fail(\"@acme/kanban.add_member: #{added.message}\") }\n    moved := kanban.move_to(card, \"In Progress — 進行中 ✓\", at=.top)\n    if moved != nil { fail(\"@acme/kanban.move_to: #{moved.message}\") }\n  }\n"
     } else {
         ""
     };
@@ -196,13 +197,16 @@ develop :: service(kanban) {{
     $ test "$KANBAN_FATE" != fail
   }}
   on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {{
-    kanban.comment(card, "landed ✓ — 着地 #{{card.key}} ok=#{{outcome.ok}}")
+    err := kanban.comment(card, "landed ✓ — 着地 #{{card.key}} ok=#{{outcome.ok}}")
+    if err != nil {{ fail("@acme/kanban.comment: #{{err.message}}") }}
   }}
   on_fail(_: core.Run, card: kanban.Card, outcome: core.Outcome) {{
-    kanban.comment(card, "failed — 失敗 #{{card.key}} ok=#{{outcome.ok}}: #{{outcome.error}}")
+    err := kanban.comment(card, "failed — 失敗 #{{card.key}} ok=#{{outcome.ok}}: #{{outcome.error}}")
+    if err != nil {{ fail("@acme/kanban.comment: #{{err.message}}") }}
   }}
   on_park(run: core.Run, card: kanban.Card, outcome: core.Outcome) {{
-    kanban.comment(card, "parked ✓ #{{card.key}} ok=#{{outcome.ok}} error=#{{outcome.error}}")
+    err := kanban.comment(card, "parked ✓ #{{card.key}} ok=#{{outcome.ok}} error=#{{outcome.error}}")
+    if err != nil {{ fail("@acme/kanban.comment: #{{err.message}}") }}
   }}
 }}
 "#,
@@ -685,7 +689,7 @@ reviews :: service(kanban.pr) {
   poll_interval 100ms
 
   on_claim(pr: kanban.Pull_Request) {
-    kanban.move_to(pr, "Review — 査読")
+    _ = kanban.move_to(pr, "Review — 査読")
   }
   on_run(run: core.Run, pr: kanban.Pull_Request) {
     $ echo reviewing #{pr.key}
@@ -700,8 +704,8 @@ reviews :: service(kanban.pr) {
     assert_eq!(code, Some(1), "{out}{err}");
     assert_eq!(
         err,
-        "daemon.afkd:9:20: error: expected kanban.Card, found kanban.Pull_Request\n    \
-         kanban.move_to(pr, \"Review — 査読\")\n                   ^^\n  \
+        "daemon.afkd:9:24: error: expected kanban.Card, found kanban.Pull_Request\n    \
+         _ = kanban.move_to(pr, \"Review — 査読\")\n                       ^^\n  \
          note: parameter card of kanban.move_to takes a kanban.Card\n  \
          note: \"pr\" is a kanban.Pull_Request, declared here (daemon.afkd:8)\n",
         "{out}"

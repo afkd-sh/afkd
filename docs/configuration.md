@@ -541,9 +541,11 @@ MASTER    :: "master"
 AFKD_REPO :: Repo{ path: "/home/user/Projects/webshop", branch: MASTER, checks: [ "cargo test" ] }
 
 nightly :: proc(repo: Repo) {
-  git.fetch("origin", repo.branch)
+  fetched := git.fetch("origin", repo.branch)
+  if !fetched.ok { fail("git fetch: #{fetched.error}") }
   for check in repo.checks {
-    sh(check, timeout=30m)
+    r := sh(check, timeout=30m)
+    if !r.ok { fail("#{check}: #{r.error}") }
   }
 }
 ```
@@ -694,19 +696,25 @@ for _ in 0..<3 {
 
 ### Failure
 
-A **fallible** call returns a `core.Process_Result`, a package's error or a reply: `sh`, the `fs`
-actions, `git.fetch`, `daemon.*`, plugin actions, `<-`, the `strconv` parses and a `$` command
-used as a value. What its failure does depends only on how its value is used — **an unused failure
-fails the run, a used one does not**:
+**No call fails the run by itself.** A call that can fail returns its failure as a value,
+wherever it stands: a `core.Process_Result` (`sh`, `git.fetch`, a `$` command used as a value),
+a package's error (the `fs` actions, `daemon.*`, plugin actions) or a reply (`<-`). The run
+continues, and the caller decides — check it with `if` and call `fail` to stop, or drop it
+with `_ =` on purpose:
 
 | Use                                         | On failure                                      |
 |---------------------------------------------|-------------------------------------------------|
-| a statement on its own, or a `$` line       | the run fails                                   |
-| read: `if sh("cargo test").ok { … }`        | nothing; `.ok` is `false` and the run continues |
-| read: `if fs.make_dir(p) != nil { … }`      | nothing; the error is not `nil`, the run continues |
-| assigned: `r := sh(…)`, `err := fs.make_dir(p)` | nothing; inspect `r.ok`, `r.code`, `r.error`, or `err.message` |
-| discarded: `_ = sh(…)`, `_ = $ make lint`   | nothing; the value and its failure are dropped  |
-| passed, returned or stored: `check(sh(…))`  | nothing; the receiver decides                   |
+| read: `if sh("cargo test").ok { … }`        | `.ok` is `false` and the run continues          |
+| read: `if fs.make_dir(p) != nil { … }`      | the error is not `nil`, the run continues       |
+| assigned: `r := sh(…)`, `err := fs.make_dir(p)` | inspect `r.ok`, `r.code`, `r.error`, or `err.message` |
+| discarded: `_ = sh(…)`, `_ = $ make lint`   | the value and its failure are dropped           |
+| passed, returned or stored: `check(sh(…))`  | the receiver decides                            |
+| alone as a statement: `sh(…)`, `bot <- task` | dropped, and the load warns                    |
+
+A call or send whose value is never used, alone as a statement, is a **load warning** whatever
+it returns, with a hint suited to its type — `check it, as in r := git.fetch(…) then if !r.ok
+{ fail(r.error) }, or drop it with _ = git.fetch(…)`. A call that returns nothing never warns.
+An expression statement that is not a call or a send, such as `x + 1`, is an error.
 
 `fs.read_file`, `git.is_merged` and the `strconv` parses hand their failure back as a second
 value, the package's error: `text, err := fs.read_file(p)` uses it, so the run carries on
@@ -715,12 +723,12 @@ one-value form: `fs.read_file` always returns two values, so destructure it, or 
 error with `_`. Where one value is expected, as in `builder <- fs.read_file(p)`,
 `if !git.is_merged(c, into=b)` or `x := strconv.parse_int(s)`, it is a load error whose hint
 writes the destructuring, `text, err := fs.read_file(…)`, `merged, err := git.is_merged(…)`
-or `n, err := strconv.parse_int(…)`, and nothing about the call fails the run by itself.
+or `n, err := strconv.parse_int(…)`.
 
-Everything else fails the run outright: `fail(…)`, a proc whose body failed (a proc's failure
-propagates to its caller and cannot be caught), an index out of range, adding to a missing
-map key (`m[k] += v`), a division by zero, an overflow (a float that would be infinite too), and a
-timeout on anything not assigned.
+What fails the run: a `$` line on its own whose command fails or times out, `fail(…)`, a proc
+whose body failed (a proc's failure propagates to its caller and cannot be caught), an index
+out of range, adding to a missing map key (`m[k] += v`), a division by zero, and an overflow (a
+float that would be infinite too). A timed-out call is a failed result like any other.
 
 <!-- validate: steps -->
 ```conf
@@ -739,9 +747,10 @@ A line starting with `$` runs the rest of the line with `/bin/sh -c`. It is the 
 way to run a command.
 
 - **A statement, or a value.** On its own line a `$` command yields nothing, and a non-zero
-  exit fails the run. As the whole right side of `:=`, `=` (`_ =` included) or `return`,
-  its value is the `core.Process_Result` that `sh` returns: stdout and stderr are captured,
-  the output still reaches the run log, and a failure is used, so it does not fail the run.
+  exit fails the run — the one statement that does, where a bare `sh(…)` does not. As the
+  whole right side of `:=`, `=` (`_ =` included) or `return`, its value is the
+  `core.Process_Result` that `sh` returns: stdout and stderr are captured, the output still
+  reaches the run log, and its failure does not fail the run, as no call's does.
   Anywhere else — a condition, an argument, after `+=` — a `$` is a load error.
 - **The raw rest of the line.** Everything after `$ ` goes to the shell as written, with
   no quoting and no escapes; `//`, `/*`, `;` and `}` there are the shell's. So a `$` command
@@ -779,9 +788,10 @@ _ = $ docker stop web
 
 `parallel { … }` runs each direct statement as a branch, a bare block as one branch;
 `parallel for …` runs each iteration as one. `parallel(max=N)` starts at most `N` at once,
-in written or iteration order. The statement completes when every branch has; the first
-failing branch cancels the rest (a running command gets SIGTERM, then SIGKILL after 10s;
-an agent is stopped) and fails the run. A branch reads the outer locals as they were when
+in written or iteration order. The statement completes when every branch has. A branch fails
+only when something in it fails the run — a `$` line, `fail(…)`, a failed proc — not on a
+call's failed result it drops; the first failing branch cancels the rest (a running command
+gets SIGTERM, then SIGKILL after 10s; an agent is stopped) and fails the run. A branch reads the outer locals as they were when
 it started and may not assign them; `return` and `break` inside a branch are errors.
 
 <!-- validate: steps -->
@@ -795,7 +805,8 @@ parallel {
 }
 
 parallel(max=2) for check in [ "cargo test -p afkd-lang", "cargo test -p afkd-app" ] {
-  sh(check, timeout=15m)
+  r := sh(check, timeout=15m)
+  if !r.ok { fail("#{check}: #{r.error}") }
 }
 ```
 
@@ -821,11 +832,13 @@ settings are for. Wrapping some slots is how a scope covers part of a service.
 
 <!-- validate: steps -->
 ```conf
-git.fetch("origin", "main")
+fetched := git.fetch("origin", "main")
+if !fetched.ok { fail("git fetch: #{fetched.error}") }
 with git.worktree("origin/main") {
   with sandbox(repo_only) {
     with env.vars({ DEPLOY_ENV: "staging", RUST_LOG: "info" }) {
-      sh("./deploy.sh", timeout=15m)
+      r := sh("./deploy.sh", timeout=15m)
+      if !r.ok { fail("deploy: #{r.error}") }
     }
   }
 }
@@ -859,9 +872,11 @@ prompt :: proc(name: string) -> string {
 
 gate :: proc(run: core.Run, phase: string, build: string, critique: string) -> Verdict {
   for _ in 0..<3 {
-    builder <- prompt(build)
+    built := builder <- prompt(build)
+    if !built.ok { fail("builder: #{built.error}") }
     if fs.is_file("#{run.scratch_dir}/#{phase}.blocked") { return .blocked }
-    critic <- prompt(critique)
+    critiqued := critic <- prompt(critique)
+    if !critiqued.ok { fail("critic: #{critiqued.error}") }
     if fs.is_file("#{run.scratch_dir}/#{phase}.ok") { return .approved }
   }
   return .rejected
@@ -1022,16 +1037,18 @@ overrides afkd's choice.
 so the right side is a whole expression. `fs.read_file(path)` reads a prompt file at run time,
 handing back its text and an error; checking the error and calling `fail` stops the run on a
 missing file.
-A send is fallible like any call: as a statement a failed or timed-out agent fails the
-run; assigned, or read through `.ok`, it does not. There are no call-site overrides — a
+A send never fails the run by itself: a failed or timed-out agent is a reply whose `.ok` is
+`false`, so check it, `if !reply.ok { fail(reply.error) }`, or drop it with `_ =`. There are
+no call-site overrides — a
 different timeout or model for one send means declaring a second agent.
 
 <!-- validate: steps -->
 ```conf
-coder <- "Implement task.md in $AFKD_SCRATCH_DIR; try #{run.id}."
+built := coder <- "Implement task.md in $AFKD_SCRATCH_DIR; try #{run.id}."
+if !built.ok { fail("coder: #{built.error}") }
 prompt, err := fs.read_file("docs/agents/40-commit.md")
 if err != nil { fail("cannot read #{err.path}: #{err.message}") }
-builder <- prompt
+_ = builder <- prompt // a failed reply ignored on purpose
 reply := critic <- `
   Is this diff safe to ship? Answer yes or no, then one line why.
   Quote nothing longer than a line — 引用は一行まで.
@@ -1087,13 +1104,15 @@ opens one as a value, with the proc of the agent kind's package:
 <!-- validate: decl -->
 ```conf
 plan_and_build :: proc(coder: claude.Agent, key: string) {
-  chat := claude.session_open(coder) // a new conversation, for this run
-  chat <- "read task.md and plan the change"
-  chat <- "now implement the plan"   // the same conversation
+  chat := claude.session_open(coder)        // a new conversation, for this run
+  planned := chat <- "read task.md and plan the change"
+  if !planned.ok { fail(planned.error) }
+  built := chat <- "now implement the plan" // the same conversation
+  if !built.ok { fail(built.error) }
   review(chat)
 
   notes := claude.session_open(coder, key) // resumed across runs under this key
-  notes <- "record what changed — 変更点"
+  _ = notes <- "record what changed — 変更点"
 }
 
 review :: proc(chat: claude.Session) {
@@ -1177,7 +1196,8 @@ fix_flaky :: service(interval) {
   on_run(run: core.Run) {
     $ git fetch origin main
     with sandbox(repo_only) {
-      fixer <- "Fix the failing test; write what you changed to $AFKD_SCRATCH_DIR/fix.md."
+      reply := fixer <- "Fix the failing test; write what you changed to $AFKD_SCRATCH_DIR/fix.md."
+      if !reply.ok { fail("fixer: #{reply.error}") }
     }
   }
 }
@@ -1442,7 +1462,8 @@ Target :: enum { staging, production }
 
 ship :: proc(target: Target) {
   with env.vars({ DEPLOY_ENV: "#{target}" }) {
-    sh("./deploy.sh", timeout=15m)
+    r := sh("./deploy.sh", timeout=15m)
+    if !r.ok { fail("deploy #{target}: #{r.error}") }
   }
 }
 
@@ -1541,7 +1562,8 @@ vite :: service(interval) {
   autostart false
 
   on_start() {
-    sh("echo $$ > .vite.pid; exec vite --port 5173", detached=true)
+    server := sh("echo $$ > .vite.pid; exec vite --port 5173", detached=true)
+    if !server.ok { fail("vite did not launch: #{server.error}") }
     time.sleep(2s)
   }
 
@@ -1553,7 +1575,7 @@ vite :: service(interval) {
 
   on_stop() {
     $ kill -- -$(cat .vite.pid)
-    fs.remove_file(".vite.pid", force=true)
+    _ = fs.remove_file(".vite.pid", force=true) // best effort: vite is gone
   }
 }
 ```
@@ -1649,7 +1671,8 @@ design :: service(manual) {
   work_dir "/path/to/repo"
 
   on_run(run: core.Run) {
-    architect <- "Write your design to $AFKD_SCRATCH_DIR/design.md, in English or 日本語."
+    reply := architect <- "Write your design to $AFKD_SCRATCH_DIR/design.md, in English or 日本語."
+    if !reply.ok { fail("architect: #{reply.error}") }
     if !fs.is_file("#{run.scratch_dir}/design.md") {
       fail("the architect wrote no design in run #{run.id}")
     }
@@ -1896,7 +1919,8 @@ rebuild_docs :: service(fswatch) {
     for path in changes {
       $ ./render.sh #{path}
     }
-    sh("make docs", timeout=10m)
+    r := sh("make docs", timeout=10m)
+    if !r.ok { fail("make docs: #{r.error}") }
   }
 }
 ```
@@ -2079,7 +2103,8 @@ coder :: agent(claude) {
 }
 
 task :: proc(run: core.Run, card: trello.Card) {
-  coder <- "Implement the card in $AFKD_SCRATCH_DIR/task.md: #{card.title}."
+  reply := coder <- "Implement the card in $AFKD_SCRATCH_DIR/task.md: #{card.title}."
+  if !reply.ok { fail("coder: #{reply.error}") }
   $ cargo test
 }
 
@@ -2094,20 +2119,23 @@ develop :: service(trello) {
   work_dir "/path/to/widgets"
 
   on_claim(card: trello.Card) {
-    trello.add_member(card)
-    trello.move_to(card, "In Progress", at=.top)
+    added := trello.add_member(card)
+    if added != nil { fail("trello.add_member: #{added.message}") }
+    moved := trello.move_to(card, "In Progress", at=.top)
+    if moved != nil { fail("trello.move_to: #{moved.message}") }
   }
 
   on_run(run: core.Run, card: trello.Card) { task(run, card) }
 
   on_done(run: core.Run, card: trello.Card, outcome: core.Outcome) {
-    trello.move_to(card, "Review", at=.top)
-    trello.comment(card, "landed in #{outcome.duration}")
+    moved := trello.move_to(card, "Review", at=.top)
+    if moved != nil { fail("trello.move_to: #{moved.message}") }
+    _ = trello.comment(card, "landed in #{outcome.duration}")
   }
 
   on_fail(run: core.Run, card: trello.Card, outcome: core.Outcome) {
-    trello.move_to(card, "Backlog", at=.bottom)
-    trello.comment(card, "failed: #{outcome.error}")
+    _ = trello.move_to(card, "Backlog", at=.bottom)
+    _ = trello.comment(card, "failed: #{outcome.error}")
   }
 }
 ```
@@ -2202,8 +2230,8 @@ command `git.fetch`, `git.is_merged` or an `fs` action covers —
 | `fs.remove_file(path: string, ~force: bool = false) -> fs.Error?` | a missing file fails unless `force` |
 | `fs.remove_dir(path: string, ~recursive: bool = false, ~force: bool = false) -> fs.Error?` | plain `rmdir` by default; `recursive=true` removes a tree |
 
-The three predicates return `bool`, not an error: they cannot fail, only answer, so using
-one as a statement is an error. `fs.write_file`, `fs.make_dir`, `fs.remove_file` and
+The three predicates return `bool`, not an error: they cannot fail, only answer, so one alone
+as a statement is the unused-value warning. `fs.write_file`, `fs.make_dir`, `fs.remove_file` and
 `fs.remove_dir` return `nil` when they worked, else an `fs.Error`.
 
 ### `daemon`
@@ -2259,7 +2287,7 @@ watchdog :: service(interval) {
 
   on_run(run: core.Run) {
     if !sh("curl -fsS http://localhost:8080/health", timeout=10s).ok {
-      daemon.restart(web, timeout=5m)
+      _ = daemon.restart(web, timeout=5m)
     }
   }
 }
@@ -2272,16 +2300,18 @@ self_update :: service(monthly) {
 
   on_run(run: core.Run) {
     if sh("cargo install --path crates/cli").ok {
-      daemon.quit()
+      err := daemon.quit()
+      if err != nil { fail("daemon.quit: #{err.message}") }
     }
   }
 }
 
 release :: service(manual) {
   on_run(run: core.Run) {
-    daemon.set_capacity(build, 1) // hold the lane down for the swap
+    err := daemon.set_capacity(build, 1) // hold the lane down for the swap
+    if err != nil { fail("daemon.set_capacity: #{err.message}") }
     $ ./scripts/swap-release.sh
-    daemon.reset_capacity(build)  // and put it back
+    _ = daemon.reset_capacity(build)     // and put it back
   }
 }
 ```
@@ -2298,9 +2328,11 @@ Everything else stays `sh("git …")` or a `$` line.
 
 <!-- validate: steps -->
 ```conf
-git.fetch("origin", "master")
+fetched := git.fetch("origin", "master")
+if !fetched.ok { fail("git fetch: #{fetched.error}") }
 with git.worktree("origin/master") {
-  coder <- "Make `cargo test` pass. Keep changes minimal."
+  reply := coder <- "Make `cargo test` pass. Keep changes minimal."
+  if !reply.ok { fail("coder: #{reply.error}") }
   $ git commit -am 'automated change'
   $ git push origin HEAD:afkd/fix
 }
@@ -2774,7 +2806,7 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
 | names | an undefined name, duplicates across a package's files, case-only duplicates, a name not in its case, a reserved word used as a name, shadowing, assigning a constant, a definition or a loop variable |
 | types | every expression, argument, return and setting value; a member outside its enum, a `.member` with no enum expected, a string where an enum is expected; a condition that is not a `bool`; a `T?` used as a `T` before a `nil` check, `nil` where no `T?` is wanted, `x := nil`; `??` on a left side that is never `nil`, and `??` or `== nil` on a call that hands its failure back as a value; mixed lists and maps; untyped empty literals; interpolating what cannot be; a struct literal missing or inventing a field |
 | constants | a non-load-time expression, a cycle, a missing literal key of a constant map, in a constant or in code |
-| procs | a path missing its `return`, a value returned without `-> T`, a parameter with no type and no default, a required parameter after an optional one, recursion, a discarded non-call statement |
+| procs | a path missing its `return`, a value returned without `-> T`, a parameter with no type and no default, a required parameter after an optional one, recursion, an expression statement that is not a call or a send |
 | settings | unknown and duplicate keys, a missing required key, an unknown enum value, a single value where a list is wanted, a relative path, a jitter range where none is allowed or inverted |
 | services | a missing kind or `on_run`, an unknown kind, `priority` without `queue`, `instances` out of range, `description` and `icon` limits, a slot without parentheses or with more parameters than its kind passes, `self` outside a service's slots |
 | agents | a key invalid for the kind, `session per_claim` under a trigger that claims nothing, a reply field the kind lacks |
@@ -2786,8 +2818,8 @@ Warnings never change the exit code: a paused lane, a short webhook `secret`,
 `instances auto` behind a trigger that claims nothing or on a lane of capacity 1, a `monthly` day
 above 28 or a `fifth_<weekday>`, an unresolved skill, `password none`, a sandboxed service whose
 `work_dir` is not bound, a config file for a plugin that is not
-installed or takes no config, an `sh` command a std function covers, and code after
-`return`, `break` or `fail(…)` that never runs.
+installed or takes no config, an `sh` command a std function covers, code after
+`return`, `break` or `fail(…)` that never runs, and a call or send whose value is never used.
 
 ---
 

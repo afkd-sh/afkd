@@ -27,14 +27,14 @@ develop :: service(kanban) {
   pick_from "Up for Grabs"
   on_claim(card: kanban.Card) {
     chat := claude.session_open(coder)                 // a new conversation
-    chat <- "read task.md and plan the change"
-    chat <- "now implement the plan"                   // same conversation
+    _ = chat <- "read task.md and plan the change"
+    _ = chat <- "now implement the plan"               // same conversation
     review(chat)
 
     memory := claude.session_open(coder, card.key)     // resumes this card's conversation across runs
-    memory <- "the reviewer asked for changes, apply them"
+    _ = memory <- "the reviewer asked for changes, apply them"
 
-    coder <- "summarise the repo"                      // a plain send is unchanged
+    _ = coder <- "summarise the repo"                  // a plain send is unchanged
   }
   on_run(run: core.Run, card: kanban.Card) {
     $ echo "#{card.key}"
@@ -202,10 +202,10 @@ daemon.afkd:10:20: error: claude.Session has no field "text"
     $ echo "#{chat.text}"
                    ^^^^
   hint: a field is read off a struct, a handle, a map or an afkd value
-daemon.afkd:11:5: error: the claude.Session that claude.session_open returns is discarded
+daemon.afkd:11:5: warning: the claude.Session that claude.session_open returns is never used
     claude.session_open(coder, "notes")
     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: use it, as in a condition or an assignment, or drop the call
+  hint: use it, as in a condition or an assignment, or drop it with _ = claude.session_open(…)
 "##,
     );
 }

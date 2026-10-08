@@ -627,7 +627,7 @@ LIMIT     :: 3
 #[test]
 fn local_definitions_print_as_top_level_ones() {
     // Comments before, after and inside a local agent's body stay put; consecutive local
-    // constants align their `::`; a local proc's `sh(…)` is a `$` line and its block
+    // constants align their `::`; a local proc's `_ = sh(…)` is a `$` value and its block
     // breaks; a block holding only a constant may stay on one line (§4.4).
     let before = r##"import "vendor:claude"
 
@@ -640,7 +640,7 @@ review :: proc(diff: string) -> bool {
   }
   MAX_TRIES :: 3
   BACKOFF_SECONDS     ::     30
-  helper :: proc(text: string) { sh("echo ünï — 日本") }
+  helper :: proc(text: string) { _ = sh("echo ünï — 日本") }
   {
     LIMIT :: 1
   }
@@ -664,7 +664,7 @@ review :: proc(diff: string) -> bool {
   MAX_TRIES       :: 3
   BACKOFF_SECONDS :: 30
   helper :: proc(text: string) {
-    $ echo ünï — 日本
+    _ = $ echo ünï — 日本
   }
   {
     LIMIT :: 1
@@ -1423,7 +1423,9 @@ fn quoted_identifier_keys_unquote() {
 // --- sh calls as $ lines ---------------------------------------------------------------
 
 #[test]
-fn sh_statements_become_dollar_lines() {
+fn a_bare_sh_statement_stays_a_call() {
+    // A `$` line fails the run on a failure where a bare `sh(…)` does not (§7.9), so fmt
+    // leaves the statement a call, wherever it stands.
     let before = r##"ship :: proc() {
   sh("git fetch origin master")
   sh(  "mkdir -p /srv/キャッシュ"  )
@@ -1437,18 +1439,19 @@ fn sh_statements_become_dollar_lines() {
 }
 "##;
     let after = r##"ship :: proc() {
-  $ git fetch origin master
-  $ mkdir -p /srv/キャッシュ
-  $ echo "hi 日本" && printf 'a\tb' > "$AFKD_SCRATCH_DIR/out.txt"
+  sh("git fetch origin master")
+  sh("mkdir -p /srv/キャッシュ")
+  sh("echo \"hi 日本\" && printf 'a\\tb' > \"$AFKD_SCRATCH_DIR/out.txt\"")
   with git.worktree("origin/main") {
     parallel {
-      $ cargo build --release --target x86_64-unknown-linux-gnu
-      $ cargo doc --no-deps; echo } // done
+      sh("cargo build --release --target x86_64-unknown-linux-gnu")
+      sh("cargo doc --no-deps; echo } // done")
     }
   }
 }
 "##;
     assert_format(before, after);
+    assert_format(after, after);
 }
 
 #[test]
@@ -1580,12 +1583,12 @@ fn a_trailing_comment_moves_above_the_dollar_line() {
   fetch()
 
   // the build itself
-  sh("make") // runs the build
+  _ = sh("make") // runs the build
 
-  sh("make install") /* as root */
+  _ = sh("make install") /* as root */
   r := sh("make test") // the suite, 日本
   if !r.ok {
-    sh("make clean")   // start over
+    _ = sh("make clean")   // start over
   }
 }
 "##;
@@ -1594,23 +1597,23 @@ fn a_trailing_comment_moves_above_the_dollar_line() {
 
   // the build itself
   // runs the build
-  $ make
+  _ = $ make
 
   /* as root */
-  $ make install
+  _ = $ make install
   // the suite, 日本
   r := $ make test
   if !r.ok {
     // start over
-    $ make clean
+    _ = $ make clean
   }
 }
 "##;
     assert_format(before, after);
     // A blank line between the leading comment and the call stays before the moved one.
     assert_format(
-        "ship :: proc() {\n  // first\n\n  sh(\"make\") // why\n}\n",
-        "ship :: proc() {\n  // first\n\n  // why\n  $ make\n}\n",
+        "ship :: proc() {\n  // first\n\n  _ = sh(\"make\") // why\n}\n",
+        "ship :: proc() {\n  // first\n\n  // why\n  _ = $ make\n}\n",
     );
 }
 
@@ -1636,15 +1639,15 @@ fn a_comment_inside_the_call_keeps_the_call() {
 fn a_one_line_block_holding_the_call_expands() {
     let before = r##"nightly :: service(daily) {
   at [ "02:30" ]
-  on_run(run: core.Run) { sh("make") }
+  on_run(run: core.Run) { _ = sh("make") }
 }
 
-watch :: service(manual) { on_run(run: core.Run) { sh("make watch") } }
+watch :: service(manual) { on_run(run: core.Run) { _ = sh("make watch") } }
 
 ship :: proc(ok: bool) -> core.Process_Result? {
   if ok { return sh("make") }
   for _ in 0..<2 { _ = sh("cargo test -- --nocapture 名前") }
-  with git.worktree("origin/main") { parallel { sh("make a") } }
+  with git.worktree("origin/main") { parallel { _ = sh("make a") } }
   return nil
 }
 "##;
@@ -1652,13 +1655,13 @@ ship :: proc(ok: bool) -> core.Process_Result? {
   at "02:30"
 
   on_run(run: core.Run) {
-    $ make
+    _ = $ make
   }
 }
 
 watch :: service(manual) {
   on_run(run: core.Run) {
-    $ make watch
+    _ = $ make watch
   }
 }
 
@@ -1671,7 +1674,7 @@ ship :: proc(ok: bool) -> core.Process_Result? {
   }
   with git.worktree("origin/main") {
     parallel {
-      $ make a
+      _ = $ make a
     }
   }
   return nil

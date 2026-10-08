@@ -1465,7 +1465,7 @@ fn with_tears_down_on_every_exit() {
             status: NodeStatus::Failed,
         },
         Exit {
-            body: "with git.worktree(\"origin/master\") {\n  sh(\"cargo test\", timeout=1s)\n  $ echo never\n}",
+            body: "with git.worktree(\"origin/master\") {\n  r := sh(\"cargo test\", timeout=1s)\n  if !r.ok { fail(r.error) }\n  $ echo never\n}",
             rest: "",
             script: |commands| {
                 commands.push_shell(ShellOutcome {
@@ -1474,12 +1474,7 @@ fn with_tears_down_on_every_exit() {
                 })
             },
             stops: false,
-            signal: |h| {
-                h.fault(
-                    "sh(\"cargo test\"",
-                    "command failed: cargo test (timed out after 1s)",
-                )
-            },
+            signal: |h| h.fault("if !r.ok", "timed out after 1s"),
             status: NodeStatus::Failed,
         },
         Exit {
@@ -2020,6 +2015,26 @@ fn the_first_failing_branch_cancels_the_rest() {
 }
 
 #[test]
+fn a_bare_failed_sh_in_a_branch_neither_fails_nor_cancels() {
+    // §7.7, §7.9: a branch fails only when something in it faults, and a bare `sh` that
+    // failed does not, so its sibling still runs and the statement passes.
+    let h = Harness::new(
+        "parallel(max=1) {\n  sh(\"cargo test --workspace — 日本\")\n  $ echo sibling\n}\n$ echo after",
+        "",
+    );
+    h.commands.push_shell(exited(101));
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo sibling", "echo after"]);
+    assert_eq!(
+        h.closed("cargo test --workspace — 日本").0,
+        NodeStatus::Failed
+    );
+    assert_eq!(h.closed("branch 1").0, NodeStatus::Ok);
+    assert_eq!(h.closed("branch 2").0, NodeStatus::Ok);
+    assert_eq!(h.closed("parallel(max=1)").0, NodeStatus::Ok);
+}
+
+#[test]
 fn a_fail_in_an_expression_cancels_the_other_branches() {
     // A branch ended by a `fail(…)` inside an expression cancels its siblings as the
     // statement does (§7.7, §7.10).
@@ -2161,14 +2176,13 @@ fn a_worktree_in_each_branch_gets_its_own_branch() {
 // --- §7.9: a failure fails the run when nothing uses it ------------------------------
 
 #[test]
-fn an_unused_failed_sh_fails_the_run() {
-    let h = Harness::new("sh(\"make lint\")\n$ echo next", "");
+fn an_unused_failed_sh_lets_the_run_continue() {
+    // §7.9: no call fails the run by itself; a bare `sh` drops its failed result.
+    let h = Harness::new("sh(\"make lint — 日本\")\n$ echo next", "");
     h.commands.push_shell(exited(1));
-    assert_eq!(
-        h.run(),
-        h.fault("sh(", "command failed: make lint (exit status 1)")
-    );
-    assert!(h.commands.seen().is_empty(), "the next line must not run");
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo next"]);
+    assert_eq!(h.commands.shells()[0].req.cmd, "make lint — 日本");
 }
 
 #[test]
@@ -2202,16 +2216,14 @@ fn a_discarded_failed_sh_does_not_fail_the_run() {
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(h.commands.seen(), ["echo in pair", "echo next"]);
 
-    let bare = Harness::new("sh(\"false\")\n$ echo next", "");
+    // Bare, the same failure is dropped too.
+    let bare = Harness::new(
+        "sh(\"false\")\npair()\n$ echo next",
+        "pair :: proc() -> (string, int) {\n  $ echo in pair\n  return \"日本\", 1\n}\n",
+    );
     bare.commands.push_shell(exited(1));
-    assert_eq!(
-        bare.run(),
-        bare.fault("sh(", "command failed: false (exit status 1)")
-    );
-    assert!(
-        bare.commands.seen().is_empty(),
-        "the next line must not run"
-    );
+    assert_eq!(bare.run(), Signal::Proceed);
+    assert_eq!(bare.commands.seen(), ["echo in pair", "echo next"]);
 }
 
 #[test]
@@ -2259,27 +2271,30 @@ fn a_dollar_value_runs_as_sh_with_its_defaults() {
 
 #[test]
 fn an_sh_call_runs_as_the_dollar_line_afkd_fmt_writes_for_it() {
-    // `afkd fmt` writes these calls as `$` commands (§7.11): the program it prints runs
-    // the same commands, fails at the same line with the same reason, and hands the
-    // value form the same result. The statement form reaches the runner's `run`, the
-    // call its `run_shell`, so each side scripts the seam it takes, and the trace,
-    // which both write alike, says what ran.
+    // `afkd fmt` writes these calls as `$` values (§7.11): the program it prints runs
+    // the same commands and hands each value form the same result, a failed one too.
+    // Both reach the runner's `run_shell`, and the trace, which both write alike, says
+    // what ran. A bare `sh(…)` statement it leaves as written, since a `$` line would
+    // fail the run where the call does not (§7.9).
+    let bare = afkd_lang::format(&service("sh(\"make lint\")\n$ echo after", "")).unwrap();
+    assert!(
+        bare.contains("    sh(\"make lint\")\n    $ echo after\n"),
+        "{bare}"
+    );
     let written = service(
-        "sh(\"make lint 日本 && echo \\\"ok\\\"\")\nr := sh(\"cargo test --workspace\")\n$ echo #{r.ok} #{r.code}",
+        "_ = sh(\"make lint 日本 && echo \\\"ok\\\"\")\nr := sh(\"cargo test --workspace\")\n$ echo #{r.ok} #{r.code}",
         "",
     );
     let formatted = afkd_lang::format(&written).unwrap();
     assert!(
-        formatted
-            .contains("    $ make lint 日本 && echo \"ok\"\n    r := $ cargo test --workspace\n"),
+        formatted.contains(
+            "    _ = $ make lint 日本 && echo \"ok\"\n    r := $ cargo test --workspace\n"
+        ),
         "{formatted}"
     );
-    let run = |src: &str, statement_is_sh: bool, lint: i32, tests: i32| {
+    let run = |src: &str, lint: i32, tests: i32| {
         let h = Harness::files(&[("daemon.afkd", src)]);
-        match statement_is_sh {
-            true => h.commands.push_shell(exited(lint)),
-            false => h.commands.push(CommandStatus::code(lint)),
-        }
+        h.commands.push_shell(exited(lint));
         h.commands.push_shell(exited(tests));
         let signal = match h.run() {
             Signal::Fault(fault) => {
@@ -2297,33 +2312,20 @@ fn an_sh_call_runs_as_the_dollar_line_afkd_fmt_writes_for_it() {
         (signal, h.opened())
     };
     for (lint, tests) in [(0, 0), (2, 0), (0, 1)] {
-        let before = run(&written, true, lint, tests);
-        assert_eq!(
-            run(&formatted, false, lint, tests),
-            before,
-            "{lint} {tests}"
-        );
+        let before = run(&written, lint, tests);
+        assert_eq!(run(&formatted, lint, tests), before, "{lint} {tests}");
         let (signal, opened) = before;
         let labels: Vec<&str> = opened.iter().map(|(.., label)| label.as_str()).collect();
-        match lint {
-            0 => {
-                assert_eq!(signal, None);
-                let echo = format!("echo '{}' '{tests}'", tests == 0);
-                assert_eq!(
-                    labels,
-                    [
-                        "make lint 日本 && echo \"ok\"",
-                        "cargo test --workspace",
-                        echo.as_str()
-                    ]
-                );
-            }
-            _ => {
-                let reason = "command failed: make lint 日本 && echo \"ok\" (exit status 2)";
-                assert_eq!(signal.as_deref(), Some(reason));
-                assert_eq!(labels, ["make lint 日本 && echo \"ok\""]);
-            }
-        }
+        assert_eq!(signal, None);
+        let echo = format!("echo '{}' '{tests}'", tests == 0);
+        assert_eq!(
+            labels,
+            [
+                "make lint 日本 && echo \"ok\"",
+                "cargo test --workspace",
+                echo.as_str()
+            ]
+        );
     }
 }
 
@@ -2359,36 +2361,24 @@ fn a_passed_returned_or_stored_failure_does_not_fail_the_run() {
     assert_eq!(stored.run(), Signal::Proceed);
     assert_eq!(stored.commands.seen(), ["echo '1' 'exit status 2' 'false'"]);
 
-    // A proc that returns a result is a fallible call: on its own line its returned
-    // failure fails the run, as `sh` does; dropped with `_ =`, it does not.
+    // A proc that returns a result is a call like `sh`: on its own line or dropped with
+    // `_ =`, its returned failure does not fail the run either.
     let keep = "keep :: proc(r: core.Process_Result) -> core.Process_Result {\n  return r\n}\n";
     let bare = Harness::new("keep(sh(\"make lint\"))\n$ echo next", keep);
     bare.commands.push_shell(exited(1));
-    assert_eq!(
-        bare.run(),
-        bare.fault("keep(", "command failed: make lint (exit status 1)")
-    );
-    assert!(
-        bare.commands.seen().is_empty(),
-        "the next line must not run"
-    );
+    assert_eq!(bare.run(), Signal::Proceed);
+    assert_eq!(bare.commands.seen(), ["echo next"]);
     let dropped = Harness::new("_ = keep(sh(\"make lint\"))\n$ echo next", keep);
     dropped.commands.push_shell(exited(1));
     assert_eq!(dropped.run(), Signal::Proceed);
     assert_eq!(dropped.commands.seen(), ["echo next"]);
 
-    // So is a proc that returns a package's error: a non-nil one fails the run on its own
-    // line with the failure of the call it came from; assigned, it does not.
+    // So is a proc that returns a package's error: a non-nil one is dropped on its own
+    // line, and read when assigned.
     let make = "make :: proc(p: string) -> fs.Error? {\n  return fs.make_dir(p)\n}\n";
     let bare = Harness::new("make(\"logs/今日 ✓\")\n$ echo next", make);
-    assert_eq!(
-        bare.run(),
-        bare.fault("make(", "could not create logs/今日 ✓: parent missing")
-    );
-    assert!(
-        bare.commands.seen().is_empty(),
-        "the next line must not run"
-    );
+    assert_eq!(bare.run(), Signal::Proceed);
+    assert_eq!(bare.commands.seen(), ["echo next"]);
     let assigned = Harness::new(
         "err := make(\"logs/今日 ✓\")\nif err != nil {\n  $ echo #{err.path}\n}\n$ echo next",
         make,
@@ -2445,16 +2435,15 @@ fn other_failures_always_fail() {
         assert!(h.commands.seen().is_empty());
     }
 
-    // A timeout on a call nothing uses.
-    let h = Harness::new("sh(\"make slow\", timeout=5s)", "");
+    // A timed-out call is a failed result like any other: nothing using it does not
+    // fail the run.
+    let h = Harness::new("sh(\"make slow\", timeout=5s)\n$ echo after", "");
     h.commands.push_shell(ShellOutcome {
         end: ShellEnd::TimedOut,
         ..ShellOutcome::ok()
     });
-    assert_eq!(
-        h.run(),
-        h.fault("sh(", "command failed: make slow (timed out after 5s)")
-    );
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo after"]);
 }
 
 #[test]
@@ -3541,17 +3530,16 @@ fn reply_session_is_the_conversation_or_empty() {
 }
 
 #[test]
-fn a_failed_send_as_a_statement_fails_the_run() {
+fn a_failed_send_as_a_statement_lets_the_run_continue() {
+    // §7.9: a send on its own drops its reply, a failed one too; its node still records
+    // the failure.
     let h = Harness::new("builder <- \"fix the build ✓\"\n$ echo next", AGENTS);
     h.worker.push(RunOutcome::NoReply);
-    assert_eq!(
-        h.run(),
-        h.fault("builder <-", "agent builder did not finish: no reply")
-    );
-    assert!(h.commands.seen().is_empty(), "the next line must not run");
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo next"]);
     assert_eq!(h.closed("builder").0, NodeStatus::Failed);
 
-    // A finished one does not.
+    // A finished one continues the same way.
     let ok = Harness::new("builder <- \"fix the build\"\n$ echo next", AGENTS);
     ok.worker.push(RunOutcome::finished());
     assert_eq!(ok.run(), Signal::Proceed);
@@ -3805,21 +3793,15 @@ fn an_empty_session_key_fails_the_run() {
 #[test]
 fn a_failed_send_on_a_session_follows_7_9() {
     let h = Harness::new(
-        "chat := codex.session_open(reviewer, \"review ✓\")\nr := chat <- \"assigned\"\n$ echo #{r.ok} #{r.error}\nchat <- \"unused\"\n$ echo never",
+        "chat := codex.session_open(reviewer, \"review ✓\")\nr := chat <- \"assigned\"\n$ echo #{r.ok} #{r.error}\nchat <- \"unused\"\n$ echo after",
         CODERS,
     );
     h.worker.push(RunOutcome::Unfinished);
     h.worker.push(RunOutcome::NoReply);
-    assert_eq!(
-        h.run(),
-        h.fault(
-            "chat <- \"unused\"",
-            "agent reviewer did not finish: no reply"
-        )
-    );
+    assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(
         h.commands.seen(),
-        ["echo 'false' 'stopped at its turn limit'"]
+        ["echo 'false' 'stopped at its turn limit'", "echo after"]
     );
     assert_eq!(
         session_keys(&h),
@@ -4345,19 +4327,17 @@ fn fs_exists_answers_for_anything() {
 #[test]
 fn fs_make_dir_makes_a_directory() {
     let h = Harness::new(
-        "a := fs.make_dir(\"out/ünï 日本\", parents=true)\nb := fs.make_dir(\"logs/today\")\nif b != nil {\n    $ echo #{a == nil} #{b.path} #{b.message}\n}\nfs.make_dir(\"logs/today\")\n$ echo never",
+        "a := fs.make_dir(\"out/ünï 日本\", parents=true)\nb := fs.make_dir(\"logs/today\")\nif b != nil {\n    $ echo #{a == nil} #{b.path} #{b.message}\n}\nfs.make_dir(\"logs/today\")\n$ echo after",
         "",
     );
-    assert_eq!(
-        h.run(),
-        h.fault(
-            "    fs.make_dir(\"logs",
-            "could not create logs/today: parent missing"
-        )
-    );
+    // The bare one failed too, and the run went on (§7.9).
+    assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(
         h.commands.seen(),
-        ["echo 'true' 'logs/today' 'could not create logs/today: parent missing'"]
+        [
+            "echo 'true' 'logs/today' 'could not create logs/today: parent missing'",
+            "echo after"
+        ]
     );
     assert!(h.fs.is_dir(Path::new("/work/out/ünï 日本")));
     assert_eq!(h.opened()[0].2, NodeKind::Fs);
@@ -4447,7 +4427,7 @@ $ printf %s #{again}"##,
 }
 
 #[test]
-fn fs_write_file_into_a_missing_directory_is_an_error_and_alone_fails_the_run() {
+fn fs_write_file_into_a_missing_directory_is_an_error_and_alone_is_dropped() {
     let h = Harness::new(
         r#"err := fs.write_file("gone ünï/plan ✓.md", "x")
 if err != nil {
@@ -4459,26 +4439,25 @@ if d != nil {
 }
 _ = fs.write_file("gone ünï/plan ✓.md", "x")
 fs.write_file("gone ünï/bare ✓.md", "x")
-$ echo never"#,
+$ echo after"#,
         "",
     );
     tree(&h);
     h.fs.mkdir("/work");
-    assert_eq!(
-        h.run(),
-        h.fault(
-            "bare ✓",
-            "fs.write_file: cannot write /work/gone ünï/bare ✓.md: no such directory"
-        )
-    );
-    // Assigned, the error names the path as given and the bare reason; `_ =` drops it;
-    // alone, it fails the run.
+    assert_eq!(h.run(), Signal::Proceed);
+    // Assigned, the error names the path as given and the bare reason; `_ =` drops it,
+    // and so does a call alone (§7.9).
     assert_eq!(
         h.commands.seen(),
         [
             "printf %s 'gone ünï/plan ✓.md' 'no such directory'",
             "printf %s 'is a directory'",
+            "echo after",
         ]
+    );
+    assert_eq!(
+        h.closed("write_file gone ünï/bare ✓.md").0,
+        NodeStatus::Failed
     );
     assert_eq!(
         h.closed("write_file gone ünï/plan ✓.md").0,
@@ -4494,7 +4473,7 @@ $ echo never"#,
 #[test]
 fn git_fetch_runs_git_fetch() {
     let h = Harness::new(
-        "r := git.fetch(\"origin\", \"feat/ünï it's\")\n$ echo #{r.ok} #{r.code}\ngit.fetch(\"origin\", \"feat/ünï it's\")\n$ echo never",
+        "r := git.fetch(\"origin\", \"feat/ünï it's\")\n$ echo #{r.ok} #{r.code}\ngit.fetch(\"origin\", \"feat/ünï it's\")\n$ echo after",
         "",
     );
     h.commands.push_shell(ShellOutcome::ok());
@@ -4504,14 +4483,9 @@ fn git_fetch_runs_git_fetch() {
         ..ShellOutcome::ok()
     });
     let line = "git fetch 'origin' 'feat/ünï it'\\''s'";
-    assert_eq!(
-        h.run(),
-        h.fault(
-            "    git.fetch",
-            &format!("command failed: {line} (exit status 128)")
-        )
-    );
-    assert_eq!(h.commands.seen(), ["echo 'true' '0'"]);
+    // The bare one failed, and the run went on (§7.9).
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo 'true' '0'", "echo after"]);
     let shells = h.commands.shells();
     assert_eq!(
         shells[0].req,
@@ -4677,9 +4651,9 @@ fn daemon_restart_restarts_another_service_and_waits() {
 #[test]
 fn a_daemon_start_a_quitting_daemon_refuses_is_a_daemon_error() {
     // ADR-0026 (2026-10-07): the quit has stopped `web`, so the start is refused — an
-    // error the caller sees, its node failed — and an ignored one fails the run.
+    // error the caller sees, its node failed — and an ignored one is dropped (§7.9).
     let h = Harness::new(
-        "r := daemon.start(web)\nif r != nil {\n    $ echo #{r.service} #{r.message}\n}\ndaemon.start(web)\n$ echo never",
+        "r := daemon.start(web)\nif r != nil {\n    $ echo #{r.service} #{r.message}\n}\ndaemon.start(web)\n$ echo after",
         WEB,
     );
     let (ctx, rx) = h.controlled();
@@ -4696,16 +4670,10 @@ fn a_daemon_start_a_quitting_daemon_refuses_is_a_daemon_error() {
         }
         run.join().unwrap()
     });
-    assert_eq!(
-        signal,
-        h.fault(
-            "    daemon.start",
-            "daemon.start web: the daemon is shutting down"
-        )
-    );
+    assert_eq!(signal, Signal::Proceed);
     assert_eq!(
         h.commands.seen(),
-        ["echo 'web' 'the daemon is shutting down'"]
+        ["echo 'web' 'the daemon is shutting down'", "echo after"]
     );
     assert_eq!(h.closed("daemon.start web").0, NodeStatus::Failed);
 }
@@ -4713,16 +4681,17 @@ fn a_daemon_start_a_quitting_daemon_refuses_is_a_daemon_error() {
 #[test]
 fn daemon_stop_that_times_out_is_a_failed_result() {
     let mut h = Harness::new(
-        "r := daemon.stop(web, wait=true, timeout=30s)\nif r != nil {\n    $ echo #{r.service} #{r.message}\n}\ndaemon.stop(web, wait=true, timeout=30s)\n$ echo never",
+        "r := daemon.stop(web, wait=true, timeout=30s)\nif r != nil {\n    $ echo #{r.service} #{r.message}\n}\ndaemon.stop(web, wait=true, timeout=30s)\n$ echo after",
         WEB,
     );
     h.clock = SteppingClock::new([Tick::Elapsed, Tick::Elapsed], Duration::ZERO);
     let (ctx, rx) = h.controlled();
+    // The bare one timed out too, and the run went on (§7.9).
+    assert_eq!(h.run_over(&h.commands, &ctx), Signal::Proceed);
     assert_eq!(
-        h.run_over(&h.commands, &ctx),
-        h.fault("    daemon.stop", "daemon.stop web: timed out after 30s")
+        h.commands.seen(),
+        ["echo 'web' 'timed out after 30s'", "echo after"]
     );
-    assert_eq!(h.commands.seen(), ["echo 'web' 'timed out after 30s'"]);
     assert_eq!(
         h.clock.inner.waits(),
         [Duration::from_secs(30), Duration::from_secs(30)]
@@ -4831,23 +4800,20 @@ fn daemon_reload_asks_for_a_reload() {
 #[test]
 fn daemon_reload_while_quitting_is_a_daemon_error() {
     // ADR-0026 (2026-10-07): a quitting daemon queues no reload — the restart reads the
-    // config anyway — and says so to the body that asked; ignoring it fails the run.
+    // config anyway — and says so to the body that asked; ignoring it drops it (§7.9).
     let mut h = Harness::new(
-        "r := daemon.reload()\nif r != nil {\n    $ echo #{r.message}\n}\ndaemon.reload()\n$ echo never",
+        "r := daemon.reload()\nif r != nil {\n    $ echo #{r.message}\n}\ndaemon.reload()\n$ echo after",
         "",
     );
     h.reporter = Arc::new(RecordingReporter::new().refusing_reload(QUIT_REFUSAL));
-    assert_eq!(
-        h.run(),
-        h.fault(
-            "    daemon.reload",
-            "daemon.reload: the daemon is shutting down"
-        )
-    );
+    assert_eq!(h.run(), Signal::Proceed);
     assert!(h.reporter.saw("reload_requested:site"));
     assert_eq!(
         h.commands.seen(),
-        ["echo 'daemon.reload: the daemon is shutting down'"]
+        [
+            "echo 'daemon.reload: the daemon is shutting down'",
+            "echo after"
+        ]
     );
 }
 
@@ -4865,19 +4831,17 @@ const HEAVY: &str = "\nheavy :: queue {\n  capacity 3\n}\n";
 #[test]
 fn daemon_set_capacity_sets_a_lanes_capacity() {
     let h = Harness::new(
-        "daemon.set_capacity(heavy, 1)\ndaemon.set_capacity(heavy, 0)\nn := 40\nr := daemon.set_capacity(heavy, n)\nm := -1\nq := daemon.set_capacity(heavy, m)\nif r != nil && q != nil {\n    $ echo [#{r.service}] #{r.message} #{q.message}\n}\ndaemon.set_capacity(heavy, n)\n$ echo never",
+        "daemon.set_capacity(heavy, 1)\ndaemon.set_capacity(heavy, 0)\nn := 40\nr := daemon.set_capacity(heavy, n)\nm := -1\nq := daemon.set_capacity(heavy, m)\nif r != nil && q != nil {\n    $ echo [#{r.service}] #{r.message} #{q.message}\n}\ndaemon.set_capacity(heavy, n)\n$ echo after",
         HEAVY,
     );
-    assert_eq!(
-        h.run(),
-        h.fault(
-            "    daemon.set_capacity(heavy, n)",
-            "daemon.set_capacity: capacity must be 0 to 32, not 40"
-        )
-    );
+    // The bare one out of range is dropped, and the run goes on (§7.9).
+    assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(
         h.commands.seen(),
-        ["echo [''] 'capacity must be 0 to 32, not 40' 'capacity must be 0 to 32, not -1'"]
+        [
+            "echo [''] 'capacity must be 0 to 32, not 40' 'capacity must be 0 to 32, not -1'",
+            "echo after"
+        ]
     );
     let requested: Vec<String> = h
         .reporter
@@ -4907,20 +4871,14 @@ fn daemon_reset_capacity_restores_the_declared_capacity() {
 
     // An interpreter given no lanes cannot restore one.
     let mut h = Harness::new(
-        "r := daemon.reset_capacity(heavy)\nif r != nil {\n    $ echo [#{r.service}] #{r.message}\n}\ndaemon.reset_capacity(heavy)",
+        "r := daemon.reset_capacity(heavy)\nif r != nil {\n    $ echo [#{r.service}] #{r.message}\n}\ndaemon.reset_capacity(heavy)\n$ echo after",
         HEAVY,
     );
     h.queues.clear();
-    assert_eq!(
-        h.run(),
-        h.fault(
-            "    daemon.reset_capacity",
-            "daemon.reset_capacity: no queue heavy is declared"
-        )
-    );
+    assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(
         h.commands.seen(),
-        ["echo [''] 'no queue heavy is declared'"]
+        ["echo [''] 'no queue heavy is declared'", "echo after"]
     );
     assert!(!h.reporter.saw("queue_parallelism_requested"));
 }
@@ -5278,7 +5236,8 @@ pick :: proc(urgent: bool) -> Target {
 }
 
 #[test]
-fn an_unused_failed_action_fails_the_hook_naming_it() {
+fn an_unused_failed_action_lets_the_hook_continue() {
+    // §7.9: a refused action alone is dropped; the hook fails only when it checks.
     let h = Harness::files(&[(
         "daemon.afkd",
         &kanban(
@@ -5288,11 +5247,23 @@ fn an_unused_failed_action_fails_the_hook_naming_it() {
     )]);
     let plugin = RecordingActions::refusing("comment", "no such card");
     let ctx = h.ctx().with_actions(ActionHandle::new(plugin));
+    assert_eq!(h.run_hook("on_done", &ctx), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo after"]);
+
+    let checked = Harness::files(&[(
+        "daemon.afkd",
+        &kanban(
+            "import \"@test/kanban\"",
+            "  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {\n    err := kanban.comment(\"landed ✓\")\n    if err != nil { fail(\"kanban.comment: #{err.message}\") }\n    $ echo after\n  }",
+        ),
+    )]);
+    let plugin = RecordingActions::refusing("comment", "no such card");
+    let ctx = checked.ctx().with_actions(ActionHandle::new(plugin));
     assert_eq!(
-        h.run_hook("on_done", &ctx),
-        h.fault("kanban.comment", "@test/kanban.comment: no such card")
+        checked.run_hook("on_done", &ctx),
+        checked.fault("fail(", "kanban.comment: no such card")
     );
-    assert!(h.commands.seen().is_empty(), "{:?}", h.commands.seen());
+    assert!(checked.commands.seen().is_empty());
 }
 
 #[test]
@@ -5470,7 +5441,7 @@ fn a_triggers_own_plugin_goes_to_its_child_and_another_plugin_to_the_seam() {
 }
 
 #[test]
-fn a_failed_per_call_action_is_an_error_and_unused_fails_the_run() {
+fn a_failed_per_call_action_is_an_error_and_unused_is_dropped() {
     let h = Harness::files(&[(
         "daemon.afkd",
         r#"import "core"; import "core:schedule"
@@ -5493,16 +5464,11 @@ site :: service(manual) {
         "note",
         "the board is archived — 保管済み",
     ));
-    assert_eq!(
-        h.run(),
-        h.fault(
-            "kanban.note(\"unread",
-            "@test/kanban.note: the board is archived — 保管済み"
-        )
-    );
+    // Assigned, the error is read; alone, it is dropped and the run goes on (§7.9).
+    assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(
         h.commands.seen(),
-        ["echo 'the board is archived — 保管済み'"]
+        ["echo 'the board is archived — 保管済み'", "echo after"]
     );
     assert_eq!(h.per_calls().len(), 2);
 }

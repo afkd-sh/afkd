@@ -1302,11 +1302,6 @@ fn cases() -> Vec<Case> {
             "go :: proc() {\n  break\n}\n",
         ),
         main_case(
-            "check/discarded_return",
-            "is discarded",
-            "import \"core:fs\"\ngo :: proc() {\n  fs.is_file(\"/srv/日本/README.md\")\n}\n",
-        ),
-        main_case(
             "check/expression_statement",
             "must be a call or a send",
             "go :: proc(n: int) {\n  n + 1\n}\n",
@@ -1364,7 +1359,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/value_and_error_in_single_position",
             "fs.read_file returns 2 values, where one value is expected",
-            "import \"core:fs\"; import \"vendor:claude\"\nbuilder :: agent(claude)\n\ngo :: proc() {\n  builder <- fs.read_file(\"プロンプト — 40-commit ✓.md\")\n}\n",
+            "import \"core:fs\"; import \"vendor:claude\"\nbuilder :: agent(claude)\n\ngo :: proc() {\n  _ = builder <- fs.read_file(\"プロンプト — 40-commit ✓.md\")\n}\n",
         ),
         main_case(
             "check/is_merged_in_single_position",
@@ -1399,7 +1394,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/handle_from_a_literal",
             "a kanban.Card cannot be built from a literal",
-            "import \"@test/kanban\"\n\ngo :: proc() {\n  kanban.comment(\"card-1\", \"landed ✓\")\n}\n",
+            "import \"@test/kanban\"\n\ngo :: proc() {\n  _ = kanban.comment(\"card-1\", \"landed ✓\")\n}\n",
         )
         .installed(&[("@test/kanban", Provider)]),
         main_case(
@@ -1435,12 +1430,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/unknown_bare_word",
             "unknown name \"yes\"",
-            "import \"core:fs\"\ngo :: proc() {\n  fs.make_dir(\"/srv/キャッシュ\", parents=yes)\n}\n",
+            "import \"core:fs\"\ngo :: proc() {\n  _ = fs.make_dir(\"/srv/キャッシュ\", parents=yes)\n}\n",
         ),
         main_case(
             "check/unknown_bare_word_near_a_local",
             "unknown name \"txt\"",
-            "import \"@test/kanban\"\n\ngo :: proc(card: kanban.Card) {\n  text := \"landed — 着地 ✓\"\n  kanban.comment(card, txt)\n}\n",
+            "import \"@test/kanban\"\n\ngo :: proc(card: kanban.Card) {\n  text := \"landed — 着地 ✓\"\n  _ = kanban.comment(card, txt)\n}\n",
         )
         .installed(&[("@test/kanban", Provider)]),
         main_case(
@@ -1461,7 +1456,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/bare_enum_word",
             "unknown name \"top\"",
-            "import \"@test/kanban\"\n\ngo :: proc(card: kanban.Card) {\n  kanban.move_to(card, \"Review — 査読\", at=top)\n}\n",
+            "import \"@test/kanban\"\n\ngo :: proc(card: kanban.Card) {\n  _ = kanban.move_to(card, \"Review — 査読\", at=top)\n}\n",
         )
         .installed(&[("@test/kanban", Provider)]),
         main_case(
@@ -1663,12 +1658,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/positional_after_named",
             "a positional argument cannot follow a named one",
-            "go :: proc() {\n  sh(cwd=\"/tmp/日本\", \"ls\")\n}\n",
+            "go :: proc() {\n  _ = sh(cwd=\"/tmp/日本\", \"ls\")\n}\n",
         ),
         main_case(
             "check/named_only",
             "timeout is named-only",
-            "go :: proc() {\n  sh(\"cargo test\", 5m)\n}\n",
+            "go :: proc() {\n  _ = sh(\"cargo test\", 5m)\n}\n",
         ),
         main_case(
             "check/too_many_positional",
@@ -1705,27 +1700,27 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/detached_with_a_timeout",
             "detached=true cannot take a timeout",
-            "go :: proc() {\n  sh(\"./server --port 8788\", detached=true, timeout=1m)\n}\n",
+            "go :: proc() {\n  _ = sh(\"./server --port 8788\", detached=true, timeout=1m)\n}\n",
         ),
         main_case(
             "check/service_starts_itself",
             "a service cannot start itself",
-            "import \"core\"; import \"core:daemon\"; import \"core:schedule\"\nsite :: service(manual) {\n  on_run(run: core.Run) {\n    daemon.start(self)\n  }\n}\n",
+            "import \"core\"; import \"core:daemon\"; import \"core:schedule\"\nsite :: service(manual) {\n  on_run(run: core.Run) {\n    _ = daemon.start(self)\n  }\n}\n",
         ),
         main_case(
             "check/service_waits_on_itself",
             "a service cannot wait on itself",
-            "import \"core\"; import \"core:daemon\"; import \"core:schedule\"\nsite :: service(manual) {\n  on_run(run: core.Run) {\n    daemon.stop(self, wait=true)\n  }\n}\n",
+            "import \"core\"; import \"core:daemon\"; import \"core:schedule\"\nsite :: service(manual) {\n  on_run(run: core.Run) {\n    _ = daemon.stop(self, wait=true)\n  }\n}\n",
         ),
         main_case(
             "check/timeout_without_a_wait",
             "timeout bounds a wait",
-            "import \"core\"; import \"core:daemon\"; import \"core:schedule\"\nother :: service(manual) {\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n\nsite :: service(manual) {\n  on_run(run: core.Run) {\n    daemon.stop(other, wait=false, timeout=1m)\n  }\n}\n",
+            "import \"core\"; import \"core:daemon\"; import \"core:schedule\"\nother :: service(manual) {\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n\nsite :: service(manual) {\n  on_run(run: core.Run) {\n    _ = daemon.stop(other, wait=false, timeout=1m)\n  }\n}\n",
         ),
         main_case(
             "check/set_capacity_range",
             "capacity must be 0 to 32",
-            "import \"core:daemon\"\nheavy :: queue { capacity 1 }\n\ngo :: proc() {\n  daemon.set_capacity(heavy, 33)\n}\n",
+            "import \"core:daemon\"\nheavy :: queue { capacity 1 }\n\ngo :: proc() {\n  _ = daemon.set_capacity(heavy, 33)\n}\n",
         )
         .bare("the message names the range"),
         main_case(
@@ -1761,7 +1756,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/plugin_value_fills_a_defaulted_parameter",
             "plugin kanban has no value \"me\"",
-            "import \"@test/kanban\"\n\ngo :: proc(card: kanban.Card) {\n  kanban.add_member(card, kanban.me)\n}\n",
+            "import \"@test/kanban\"\n\ngo :: proc(card: kanban.Card) {\n  _ = kanban.add_member(card, kanban.me)\n}\n",
         )
         .installed(&[("@test/kanban", Provider)]),
         main_case(
@@ -2018,13 +2013,13 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/slot_run_before_the_run",
             "on_claim under service(kanban) takes no run",
-            "import \"@test/kanban\"; import \"core\"\n\nsite :: service(kanban) {\n  board     \"https://kanban.example/b/1\"\n  api_key   \"k\"\n  token     \"t\"\n  pick_from \"Up for Grabs — 募集中\"\n  on_claim(run: core.Run, card: kanban.Card) {\n    kanban.move_to(card, \"In Progress — 進行中\", at=.top)\n  }\n  on_run(run: core.Run, card: kanban.Card) {\n    $ make\n  }\n}\n",
+            "import \"@test/kanban\"; import \"core\"\n\nsite :: service(kanban) {\n  board     \"https://kanban.example/b/1\"\n  api_key   \"k\"\n  token     \"t\"\n  pick_from \"Up for Grabs — 募集中\"\n  on_claim(run: core.Run, card: kanban.Card) {\n    _ = kanban.move_to(card, \"In Progress — 進行中\", at=.top)\n  }\n  on_run(run: core.Run, card: kanban.Card) {\n    $ make\n  }\n}\n",
         )
         .installed(&[("@test/kanban", Provider)]),
         main_case(
             "settings/session_per_claim",
             "session per_claim needs a trigger that claims work",
-            "import \"core\"; import \"core:schedule\"; import \"vendor:claude\"\ngroomer :: agent(claude) {\n  session per_claim\n}\n\nnightly :: service(daily) {\n  at \"03:00\"\n  on_run(run: core.Run) {\n    groomer <- \"groom the backlog — 整理\"\n  }\n}\n",
+            "import \"core\"; import \"core:schedule\"; import \"vendor:claude\"\ngroomer :: agent(claude) {\n  session per_claim\n}\n\nnightly :: service(daily) {\n  at \"03:00\"\n  on_run(run: core.Run) {\n    _ = groomer <- \"groom the backlog — 整理\"\n  }\n}\n",
         ),
         main_case(
             "settings/plugin_without_a_manifest",
@@ -2129,9 +2124,14 @@ fn cases() -> Vec<Case> {
             "daemon {\n  listen   \"0.0.0.0:8788\"\n  password none\n}\n",
         ),
         main_case(
+            "warn/unused_value",
+            "is never used",
+            "import \"core:git\"\ngo :: proc() {\n  git.fetch(\"origin\", \"日本/master\")\n}\n",
+        ),
+        main_case(
             "warn/sh_duplicates_std",
             "this sh command duplicates fs.make_dir",
-            "go :: proc() {\n  sh(\"mkdir -p /srv/キャッシュ\")\n}\n",
+            "go :: proc() {\n  _ = sh(\"mkdir -p /srv/キャッシュ\")\n}\n",
         ),
         main_case(
             "warn/code_after_fail",

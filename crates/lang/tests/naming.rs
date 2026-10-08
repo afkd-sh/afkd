@@ -235,8 +235,8 @@ b :: agent(claude) {
 cards :: service(kanban) {
   BOARD
   on_run(run: core.Run, card: kanban.Card) {
-    kanban.move_to(card, "Review", at=.top)
-    daemon.run(hooks)
+    _ = kanban.move_to(card, "Review", at=.top)
+    _ = daemon.run(hooks)
   }
 }
 "##
@@ -415,6 +415,10 @@ daemon.afkd:10:5: error: constant "innerLimit" is not UPPER_SNAKE
     innerLimit :: 2
     ^^^^^^^^^^
   hint: rename it to "INNER_LIMIT"
+daemon.afkd:23:3: warning: the claude.Reply that critic <- … returns is never used
+  critic <- "review #{diff}, at most #{MAX_TRIES} times"
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in r := critic <- … then if !r.ok { fail(r.error) }, or drop it with _ = critic <- …
 "##,
     );
 }

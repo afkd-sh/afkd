@@ -84,7 +84,7 @@ develop :: service(kanban) {
     ship(.staging)
     t := Target.production
     $ echo shipped to #{t}
-    kanban.move_to(card, "Review — 着地", at=.bottom)
+    _ = kanban.move_to(card, "Review — 着地", at=.bottom)
     ship_all([ .staging, .production ], locale=.pt_br)
     mixed := [ Target.staging, .production ]
     x := pick(false)
@@ -173,7 +173,7 @@ fn an_enum_value_lowers_to_its_members_name() {
         panic!("t := Target.production");
     };
     assert_eq!(value, &text("production"));
-    let StmtKind::Expr(Expr::Call { callee, args }) = &code.body.stmts[3].kind else {
+    let StmtKind::Discard(Expr::Call { callee, args }) = &code.body.stmts[3].kind else {
         panic!("kanban.move_to is a call");
     };
     assert!(matches!(callee, Callee::Plugin { action, .. } if action == "move_to"));
@@ -351,11 +351,19 @@ apps/misuse.afkd:52:25: error: Stage has no member "canry"
     far := shared.Stage.canry
                         ^^^^^
   hint: did you mean shared.Stage.canary?
+apps/misuse.afkd:53:5: warning: the kanban.Error? that kanban.move_to returns is never used
+    kanban.move_to(card, "Review — 査読", at=top)
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…)
 apps/misuse.afkd:53:44: error: unknown name "top"
     kanban.move_to(card, "Review — 査読", at=top)
                                              ^^^
   note: an enum value is written with a leading dot
   hint: write .top
+apps/misuse.afkd:54:5: warning: the kanban.Error? that kanban.move_to returns is never used
+    kanban.move_to(card, "Review — 査読", at=.middle)
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…)
 apps/misuse.afkd:54:45: error: enum { top, bottom } has no member "middle"
     kanban.move_to(card, "Review — 査読", at=.middle)
                                               ^^^^^^

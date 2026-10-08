@@ -69,7 +69,6 @@ impl Evaluator<'_, '_> {
                 ..
             } => {
                 return Ok(Val::Reply(Box::new(Reply {
-                    failure: String::new(),
                     ok: true,
                     text,
                     duration_ms,
@@ -91,7 +90,6 @@ impl Evaluator<'_, '_> {
             | AgentEnd::NotRun(error) => error,
         };
         Ok(Val::Reply(Box::new(Reply {
-            failure: format!("agent {identity} did not finish: {error}"),
             ok: false,
             text: String::new(),
             duration_ms,

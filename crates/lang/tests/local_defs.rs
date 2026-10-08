@@ -399,6 +399,10 @@ apps/reads.afkd:15:12: error: local proc "helper" cannot capture parameter "mode
     return model
            ^^^^^
   hint: add a parameter to "helper" and pass model in
+apps/reads.afkd:18:3: warning: the claude.Reply that writer <- … returns is never used
+  writer <- "ship #{LABEL} to #{REGION_NAME}: #{helper()}"
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in r := writer <- … then if !r.ok { fail(r.error) }, or drop it with _ = writer <- …
 "#,
     );
 }
@@ -571,6 +575,10 @@ apps/likes.afkd:30:15: error: session per_claim needs a trigger that claims work
               ^^^^^^^^^
   note: agent "groomer" is used by service "nightly" (apps/likes.afkd:26), and service(daily) claims nothing
   hint: drop session per_claim, or use the agent only under a claiming trigger
+apps/likes.afkd:32:5: warning: the claude.Reply that groomer <- … returns is never used
+    groomer <- "groom"
+    ^^^^^^^^^^^^^^^^^^
+  hint: check it, as in r := groomer <- … then if !r.ok { fail(r.error) }, or drop it with _ = groomer <- …
 "#,
     );
 }
@@ -624,7 +632,7 @@ cards :: service(kanban) {
     groomer :: agent(claude) {
       session per_claim
     }
-    groomer <- "groom #{run.id}"
+    _ = groomer <- "groom #{run.id}"
   }
 }
 "##,

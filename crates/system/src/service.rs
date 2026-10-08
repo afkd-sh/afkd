@@ -2948,7 +2948,7 @@ mod tests {
 
     /// `sh(...)` over a real shell: its result carries the exit, both streams apart and
     /// the error; a relative `cwd` resolves against the working dir; a timeout stops
-    /// the call and is a result too; and a failure nothing uses fails the run.
+    /// the call and is a result too; and a failure nothing uses is dropped (§7.9).
     #[test]
     fn sh_returns_what_a_real_shell_did() {
         let work = TempDir::new().unwrap();
@@ -2960,7 +2960,7 @@ $ printf %s #{w.stdout} > where
 t := sh("sleep 30", timeout=200ms)
 $ printf '%s|%s|%s' #{t.ok} #{t.code} #{t.error} > timeout
 sh("exit 4")
-$ touch never"#;
+$ touch after"#;
         let runner = v2_runner(&work, &v2_site(body));
         let signal = runner.run_once(&base_in(&work));
         let read = |name: &str| std::fs::read_to_string(work.path().join(name)).unwrap();
@@ -2970,14 +2970,8 @@ $ touch never"#;
             format!("{}\n0\n", work.path().join("sub dir ✓").display())
         );
         assert_eq!(read("timeout"), "false|-1|timed out after 200ms");
-        let Signal::Fault(reason) = signal else {
-            panic!("an unused failed sh must fail the run: {signal:?}");
-        };
-        assert!(
-            reason.ends_with(": command failed: exit 4 (exit status 4)"),
-            "{reason}"
-        );
-        assert!(!work.path().join("never").exists());
+        assert_eq!(signal, Signal::Proceed, "an unused failed sh is dropped");
+        assert!(work.path().join("after").exists());
     }
 
     #[test]

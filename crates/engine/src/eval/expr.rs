@@ -268,8 +268,7 @@ impl Evaluator<'_, '_> {
         if end.ok {
             return Ok(Val::Nil);
         }
-        let failure = format!("{install}.{action}: {}", end.error);
-        Ok(Val::Error(Box::new(CallError::new(failure, end.error))))
+        Ok(Val::Error(Box::new(CallError::new(end.error))))
     }
 
     /// A string's text, each `#{…}` inserted as is (§2.6).

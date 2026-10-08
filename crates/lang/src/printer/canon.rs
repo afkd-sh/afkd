@@ -11,10 +11,10 @@
 //!   `name := value` is never given a type;
 //! - a quoted map key that is a plain identifier prints unquoted. A keyword is not one:
 //!   it lexes as the keyword, which no map key may be;
-//! - an `sh("…")` call becomes the `$` line or `$` value that runs the same command
-//!   (§7.11) when it is a statement, or the whole right side of a `:=`, `=` or a
-//!   one-value `return`, and its one argument is a plain `"…"` string a `$` line can
-//!   spell. Options, a constant, a backtick string, an interpolation (which `sh`
+//! - an `sh("…")` call becomes the `$` value that runs the same command (§7.11) when it
+//!   is the whole right side of a `:=`, `=` or a one-value `return`, and its one
+//!   argument is a plain `"…"` string a `$` line can spell. A bare statement stays a
+//!   call, since a `$` line fails the run where the call does not (§7.9). Options, a constant, a backtick string, an interpolation (which `sh`
 //!   inserts unquoted and a `$` line quotes), a comment inside the call, or any text a
 //!   `$` line reads differently keep the call. A comment trailing the statement moves to
 //!   the line above, since nothing may follow a `$` command on its line.
@@ -344,18 +344,11 @@ fn synthesized(kind: TypeKind) -> Type {
     }
 }
 
-/// Rewrites an `sh("…")` call `stmt` runs, as a statement or as the whole right side of
-/// a `:=`, `=` or `return`, into the `$` command that runs the same.
+/// Rewrites an `sh("…")` call that is the whole right side of a `:=`, `=` or `return`
+/// into the `$` command that runs the same. A bare statement stays a call, since a `$`
+/// line fails the run where the call does not (§7.9).
 fn dollar(stmt: &mut Stmt) {
     let value = match &mut stmt.kind {
-        StmtKind::Expr(call) => {
-            let Some(line) = command(call) else {
-                return;
-            };
-            stmt.kind = StmtKind::Shell(line);
-            stmt.trivia.lead_trailing();
-            return;
-        }
         StmtKind::Let { value, .. }
         | StmtKind::Assign {
             op: AssignOp::Set,

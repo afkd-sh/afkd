@@ -938,7 +938,7 @@ bot :: agent(claude) {
 s :: service(interval) {
   every 1s
   on_run(run: core.Run) {
-    bot <- "x"
+    _ = bot <- "x"
   }
 }
 "#,
@@ -1199,7 +1199,7 @@ discuss :: service(interval) {{
   work_dir "{root}"
 
   on_run(run: core.Run) {{
-    bot <- "x"
+    _ = bot <- "x"
   }}
 }}
 "#,
@@ -1513,7 +1513,7 @@ s :: service(interval) {
   work_dir "/tmp"
 
   on_run(run: core.Run) {
-    bot <- "x"
+    _ = bot <- "x"
   }
 }
 "#,

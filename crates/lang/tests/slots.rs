@@ -70,6 +70,10 @@ daemon.afkd:16:3: error: slot "on_done" needs parentheses
   on_done {
   ^^^^^^^
   hint: write on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) { … }
+daemon.afkd:17:5: warning: the kanban.Error? that kanban.comment returns is never used
+    kanban.comment(card, "landed in #{outcome.duration} ✓")
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := kanban.comment(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.comment(…)
 daemon.afkd:23:6: error: "env" is not a code slot: only a slot takes parameters
   env(run) { }
      ^^^^^
@@ -394,6 +398,14 @@ daemon.afkd:16:23: error: self is valid only in a service's own slots
   env         { NAME: self.name }
                       ^^^^
   hint: name the service instead
+daemon.afkd:10:3: warning: the daemon.Error? that daemon.stop returns is never used
+  daemon.stop(self)
+  ^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := daemon.stop(…) then if err != nil { fail(err.message) }, or drop it with _ = daemon.stop(…)
+daemon.afkd:19:5: warning: the daemon.Error? that daemon.stop returns is never used
+    daemon.stop(self)
+    ^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := daemon.stop(…) then if err != nil { fail(err.message) }, or drop it with _ = daemon.stop(…)
 "##,
     );
 }
@@ -453,6 +465,10 @@ daemon.afkd:23:13: error: unknown name "run"
       outer(run)
             ^^^
   hint: there is no run namespace: run data is a run slot's first parameter, as in on_run(run: core.Run) { … }, and a proc takes it as run: core.Run
+daemon.afkd:13:3: warning: the kanban.Error? that kanban.comment returns is never used
+  kanban.comment(card, "claimed in #{run.id} — 取得 ✓")
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := kanban.comment(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.comment(…)
 daemon.afkd:19:5: error: proc "plan" takes a core.Run, and on_start has no run
     plan(run, "start")
     ^^^^
@@ -463,6 +479,10 @@ daemon.afkd:23:7: error: proc "outer" takes a core.Run, and on_stop has no run
       ^^^^^
   note: on_start, on_stop and a hook run before the run, such as on_claim, are not part of any run (lang-v2 §12.6)
   hint: call it from a run slot, such as on_run
+daemon.afkd:35:5: warning: the kanban.Error? that kanban.move_to returns is never used
+    kanban.move_to(card, "進行中 🚧", at=.top)
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…)
 daemon.afkd:36:5: error: proc "claimed" takes a core.Run, and on_claim has no run
     claimed(card, card)
     ^^^^^^^
@@ -524,18 +544,34 @@ daemon.afkd:6:12: error: on_claim under service(kanban) takes no run: it runs be
   on_claim(run: core.Run, card: kanban.Card) {
            ^^^^^^^^^^^^^
   hint: write on_claim(card: kanban.Card)
+daemon.afkd:7:5: warning: the kanban.Error? that kanban.move_to returns is never used
+    kanban.move_to(card, "In Progress — 進行中 ✓", at=.top)
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…)
 daemon.afkd:15:12: error: on_claim under service(kanban) takes no run: it runs before any run exists
   on_claim(run: afkd.Run, card: kanban.Card) {
            ^^^^^^^^^^^^^
   hint: write on_claim(card: kanban.Card)
+daemon.afkd:16:5: warning: the kanban.Error? that kanban.comment returns is never used
+    kanban.comment(card, "取得 ✓ #{card.title}")
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := kanban.comment(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.comment(…)
 daemon.afkd:23:12: error: on_claim under service(kanban) takes no run: it runs before any run exists
   on_claim(_: core.Run, card: kanban.Card) {
            ^^^^^^^^^^^
   hint: write on_claim(card: kanban.Card)
+daemon.afkd:24:5: warning: the kanban.Error? that kanban.move_to returns is never used
+    kanban.move_to(card, "Doing", at=.top)
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…)
 daemon.afkd:31:31: error: on_claim under service(kanban) takes no run: it runs before any run exists
   on_claim(card: kanban.Card, run: core.Run) {
                               ^^^^^^^^^^^^^
   hint: write on_claim(card: kanban.Card)
+daemon.afkd:32:5: warning: the kanban.Error? that kanban.move_to returns is never used
+    kanban.move_to(card, "Doing", at=.top)
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…)
 "##,
     );
 }
@@ -601,6 +637,26 @@ daemon.afkd:17:11: error: per_claim is a bare word here
   session "per_claim"
           ^^^^^^^^^^^
   hint: write per_claim, without quotes
+daemon.afkd:21:3: warning: the claude.Reply that groomer <- … returns is never used
+  groomer <- "groom the card"
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in r := groomer <- … then if !r.ok { fail(r.error) }, or drop it with _ = groomer <- …
+daemon.afkd:28:5: warning: the claude.Reply that shared_bot <- … returns is never used
+    shared_bot <- "summarise"
+    ^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in r := shared_bot <- … then if !r.ok { fail(r.error) }, or drop it with _ = shared_bot <- …
+daemon.afkd:29:5: warning: the claude.Reply that quiet <- … returns is never used
+    quiet <- "summarise"
+    ^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in r := quiet <- … then if !r.ok { fail(r.error) }, or drop it with _ = quiet <- …
+daemon.afkd:36:5: warning: the claude.Reply that groomer <- … returns is never used
+    groomer <- "again"
+    ^^^^^^^^^^^^^^^^^^
+  hint: check it, as in r := groomer <- … then if !r.ok { fail(r.error) }, or drop it with _ = groomer <- …
+daemon.afkd:44:5: warning: the claude.Reply that odd <- … returns is never used
+    odd <- "x"
+    ^^^^^^^^^^
+  hint: check it, as in r := odd <- … then if !r.ok { fail(r.error) }, or drop it with _ = odd <- …
 "##,
     );
     // Under claiming services only, it is clean.
@@ -615,7 +671,7 @@ groomer :: agent(claude) {
 cards :: service(kanban) {
   BOARD
   on_run(run: core.Run, card: kanban.Card) {
-    groomer <- "groom #{run.id}"
+    _ = groomer <- "groom #{run.id}"
   }
 }
 "##,
@@ -717,7 +773,15 @@ cards :: service(kanban) {
   on_run(run: core.Run, card: kanban.Card) { }
 }
 "##,
-        r##"daemon.afkd:31:16: error: cannot interpolate a kanban.Card
+        r##"daemon.afkd:26:5: warning: the kanban.Error? that kanban.move_to returns is never used
+    kanban.move_to(item, "進行中 🚧", at=.top)
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…)
+daemon.afkd:29:5: warning: the kanban.Error? that kanban.comment returns is never used
+    kanban.comment(card, "landed in #{outcome.duration}: #{outcome.ok}")
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := kanban.comment(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.comment(…)
+daemon.afkd:31:16: error: cannot interpolate a kanban.Card
       $ echo #{card}
                ^^^^
   hint: interpolate one of its fields: #{card.<field>}

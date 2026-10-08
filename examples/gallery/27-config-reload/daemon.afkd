@@ -35,6 +35,7 @@ config_reload :: service(fswatch) {
 
   // Config-only reload: re-read and reconcile in place, no drain-and-bounce.
   on_run(run: core.Run, changes: list[string]) {
-    daemon.reload()
+    err := daemon.reload()
+    if err != nil { fail("daemon.reload: #{err.message}") }
   }
 }

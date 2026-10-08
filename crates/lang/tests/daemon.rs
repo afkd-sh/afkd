@@ -33,13 +33,13 @@ fn every_daemon_call_checks_and_lowers() {
 upkeep :: service(manual) {{
   on_run(run: core.Run) {{
     r := daemon.start(web)
-    daemon.stop(self)
-    daemon.restart(web, wait=true, timeout=5m)
-    daemon.run(web, wait=false)
-    daemon.set_capacity(heavy, 1)
-    daemon.reset_capacity(heavy)
+    _ = daemon.stop(self)
+    _ = daemon.restart(web, wait=true, timeout=5m)
+    _ = daemon.run(web, wait=false)
+    _ = daemon.set_capacity(heavy, 1)
+    _ = daemon.reset_capacity(heavy)
     q := daemon.reload()
-    daemon.quit()
+    _ = daemon.quit()
     $ echo "#{{r == nil}} — 再起動: #{{q == nil}}"
     if q != nil {{
       $ echo "#{{q.message}} #{{q.service}}"
@@ -70,7 +70,7 @@ upkeep :: service(manual) {{
                 value: Expr::Call { callee, .. },
                 ..
             }
-            | StmtKind::Expr(Expr::Call { callee, .. }) => Some(callee),
+            | StmtKind::Discard(Expr::Call { callee, .. }) => Some(callee),
             _ => None,
         })
         .map(|callee| match callee {
@@ -181,7 +181,7 @@ heavy :: queue { slots 2 }
 nightly :: service(manual) {
   queue heavy
   on_run(run: core.Run) {
-    daemon.set_slots(heavy, 1)            // 夜間: one at a time while the build runs
+    _ = daemon.set_slots(heavy, 1)        // 夜間: one at a time while the build runs
     $ ./build.sh --target "x86_64 ✓"
     widen()
   }
@@ -192,7 +192,7 @@ nightly :: service(manual) {
 const WIDEN_SLOTS: &str = r##"import "core:daemon" as d
 
 widen :: proc() {
-  d.set_slots(heavy, 2)
+  _ = d.set_slots(heavy, 2)
 }
 "##;
 
@@ -209,13 +209,13 @@ fn slots_and_set_slots_are_errors_naming_capacity_and_set_capacity() {
 heavy :: queue { slots 2 }
                  ^^^^^
   hint: write capacity
-daemon.afkd:9:5: error: daemon.set_slots is now daemon.set_capacity
-    daemon.set_slots(heavy, 1)            // 夜間: one at a time while the build runs
-    ^^^^^^^^^^^^^^^^
+daemon.afkd:9:9: error: daemon.set_slots is now daemon.set_capacity
+    _ = daemon.set_slots(heavy, 1)        // 夜間: one at a time while the build runs
+        ^^^^^^^^^^^^^^^^
   hint: write daemon.set_capacity
-widen.afkd:4:3: error: daemon.set_slots is now daemon.set_capacity
-  d.set_slots(heavy, 2)
-  ^^^^^^^^^^^
+widen.afkd:4:7: error: daemon.set_slots is now daemon.set_capacity
+  _ = d.set_slots(heavy, 2)
+      ^^^^^^^^^^^
   hint: write d.set_capacity
 "##,
     );

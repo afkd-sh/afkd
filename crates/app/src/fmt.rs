@@ -322,9 +322,9 @@ mod tests {
     fn check_reports_an_sh_call_a_dollar_line_spells() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
-        // Canonical but for the call: `afkd fmt` writes it as the `$` line.
+        // Canonical but for the call: `afkd fmt` writes it as the `$` value.
         let src = "import \"core\"\nimport \"core:schedule\"\n\nnightly :: service(manual) {\n  on_run(run: core.Run) {\n    \
-                   sh(\"cargo test -- 夜間 ✓\") // the suite\n  }\n}\n";
+                   _ = sh(\"cargo test -- 夜間 ✓\") // the suite\n  }\n}\n";
         write(root, "nightly.afkd", src);
         let args = [root.display().to_string()];
 
@@ -338,9 +338,20 @@ mod tests {
         assert_eq!(
             read(),
             "import \"core\"\nimport \"core:schedule\"\n\nnightly :: service(manual) {\n  on_run(run: core.Run) {\n    // the suite\n    \
-             $ cargo test -- 夜間 ✓\n  }\n}\n"
+             _ = $ cargo test -- 夜間 ✓\n  }\n}\n"
         );
         assert!(!format_paths(&args, true).changed());
+
+        // A bare `sh(…)` statement is canonical as written: a `$` line would fail the run
+        // where the call does not (§7.9).
+        let bare = "import \"core\"\nimport \"core:schedule\"\n\nnightly :: service(manual) {\n  on_run(run: core.Run) {\n    \
+                    sh(\"cargo test -- 夜間 ✓\") // the suite\n  }\n}\n";
+        write(root, "nightly.afkd", bare);
+        let report = format_paths(&args, true);
+        let outcomes: Vec<_> = report.files.iter().map(|f| &f.outcome).collect();
+        assert_eq!(outcomes, [&FmtOutcome::Unchanged], "{report:?}");
+        assert!(!format_paths(&args, false).changed());
+        assert_eq!(read(), bare);
     }
 
     #[test]

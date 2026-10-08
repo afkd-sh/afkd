@@ -248,12 +248,17 @@ apps/a.afkd:11:3: error: recursive call: apps.plan -> apps.review -> apps.revise
 }
 
 #[test]
-fn an_expression_statement_is_a_call_or_a_send() {
+fn every_unused_call_value_warns_with_a_hint_for_its_type() {
+    // §7.9: no call fails the run by itself, so a call or send whose value is never used
+    // is one warning, whatever it returns, with a hint for its type: a result or reply is
+    // checked through `.ok`, an error against `nil`, several values are destructured,
+    // anything else is used. A call of no value, of an unknown one, and a withable (the
+    // scope error's) do not warn; an expression that is not a call or a send is an error.
     let dir = config_dir(&[
         MAIN,
         (
             "apps/stmts.afkd",
-            r##"import "core:fs"; import "core:git"; import "core:time"; import "vendor:claude"
+            r##"import "core"; import "core:daemon"; import "core:fs"; import "core:git"; import "core:time"; import "vendor:claude"
 import "@test/kanban"
 
 critic :: agent(claude) { model "opus" }
@@ -262,8 +267,10 @@ is_ready :: proc() -> bool { return true }
 notify :: proc(msg: string) {
   $ echo #{msg}
 }
+checked :: proc() -> core.Process_Result { return sh("make lint — 日本") }
+wrapped :: proc(path: string) -> fs.Error? { return fs.make_dir(path) }
 
-checks :: proc(xs: list[string], path: string, card: kanban.Card) {
+checks :: proc(xs: list[string], path: string, card: kanban.Card, web: core.Service, m: map[int]) {
   len(xs)
   n := 1
   n + 1
@@ -277,10 +284,18 @@ checks :: proc(xs: list[string], path: string, card: kanban.Card) {
     Review the tree. 日本語でも可。
     `
   notify("x")
-  kanban.comment(card, "done")
+  kanban.comment(card, "done — 完了 ✓")
   (time.sleep(1s))
   y := notify("x")
   z := time.sleep(1s)
+  fs.make_dir("#{path}/ünï")
+  daemon.stop(web)
+  checked()
+  wrapped(path)
+  claude.session_open(critic)
+  delete_key(m, "k")
+  git.worktree("main")
+  nope()
 }
 "##,
         ),
@@ -290,38 +305,126 @@ checks :: proc(xs: list[string], path: string, card: kanban.Card) {
         dir.path(),
         &installed,
         &[],
-        r#"apps/stmts.afkd:12:3: error: the int that len returns is discarded
+        r##"apps/stmts.afkd:38:3: error: unknown name "nope"
+  nope()
+  ^^^^
+  hint: did you mean "core"?
+apps/stmts.afkd:14:3: warning: the int that len returns is never used
   len(xs)
   ^^^^^^^
-  hint: use it, as in a condition or an assignment, or drop the call
-apps/stmts.afkd:14:3: error: an expression statement must be a call or a send
+  hint: use it, as in a condition or an assignment, or drop it with _ = len(…)
+apps/stmts.afkd:16:3: error: an expression statement must be a call or a send
   n + 1
   ^^^^^
   hint: assign it to a local with :=, or remove it
-apps/stmts.afkd:15:3: error: the bool that fs.is_file returns is discarded
+apps/stmts.afkd:17:3: warning: the bool that fs.is_file returns is never used
   fs.is_file(path)
   ^^^^^^^^^^^^^^^^
-  hint: use it, as in a condition or an assignment, or drop the call
-apps/stmts.afkd:16:3: error: the bool that is_ready returns is discarded
+  hint: use it, as in a condition or an assignment, or drop it with _ = fs.is_file(…)
+apps/stmts.afkd:18:3: warning: the bool that is_ready returns is never used
   is_ready()
   ^^^^^^^^^^
-  hint: use it, as in a condition or an assignment, or drop the call
-apps/stmts.afkd:17:3: error: the 2 values that git.is_merged returns are discarded
+  hint: use it, as in a condition or an assignment, or drop it with _ = is_ready(…)
+apps/stmts.afkd:19:3: warning: the 2 values that git.is_merged returns are never used
   (git.is_merged("HEAD", into="origin/master"))
   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: use them: merged, err := git.is_merged(…), or drop them with _ = git.is_merged(…)
-apps/stmts.afkd:18:3: error: an expression statement must be a call or a send
+apps/stmts.afkd:20:3: error: an expression statement must be a call or a send
   "literal"
   ^^^^^^^^^
   hint: assign it to a local with :=, or remove it
-apps/stmts.afkd:27:8: error: notify returns nothing, so it is a statement only
+apps/stmts.afkd:21:3: warning: the core.Process_Result that sh returns is never used
+  sh("cargo test")
+  ^^^^^^^^^^^^^^^^
+  hint: check it, as in r := sh(…) then if !r.ok { fail(r.error) }, or drop it with _ = sh(…)
+apps/stmts.afkd:22:3: warning: the core.Process_Result that git.fetch returns is never used
+  git.fetch("origin", "master")
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in r := git.fetch(…) then if !r.ok { fail(r.error) }, or drop it with _ = git.fetch(…)
+apps/stmts.afkd:23:3: warning: the claude.Reply that critic <- … returns is never used
+  critic <- `
+  ^^^^^^^^^^^
+  hint: check it, as in r := critic <- … then if !r.ok { fail(r.error) }, or drop it with _ = critic <- …
+apps/stmts.afkd:27:3: warning: the kanban.Error? that kanban.comment returns is never used
+  kanban.comment(card, "done — 完了 ✓")
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := kanban.comment(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.comment(…)
+apps/stmts.afkd:29:8: error: notify returns nothing, so it is a statement only
   y := notify("x")
        ^^^^^^^^^^^
   hint: call it on a line of its own
-apps/stmts.afkd:28:8: error: time.sleep returns nothing, so it is a statement only
+apps/stmts.afkd:30:8: error: time.sleep returns nothing, so it is a statement only
   z := time.sleep(1s)
        ^^^^^^^^^^^^^^
   hint: call it on a line of its own
-"#,
+apps/stmts.afkd:31:3: warning: the fs.Error? that fs.make_dir returns is never used
+  fs.make_dir("#{path}/ünï")
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := fs.make_dir(…) then if err != nil { fail(err.message) }, or drop it with _ = fs.make_dir(…)
+apps/stmts.afkd:32:3: warning: the daemon.Error? that daemon.stop returns is never used
+  daemon.stop(web)
+  ^^^^^^^^^^^^^^^^
+  hint: check it, as in err := daemon.stop(…) then if err != nil { fail(err.message) }, or drop it with _ = daemon.stop(…)
+apps/stmts.afkd:33:3: warning: the core.Process_Result that checked returns is never used
+  checked()
+  ^^^^^^^^^
+  hint: check it, as in r := checked(…) then if !r.ok { fail(r.error) }, or drop it with _ = checked(…)
+apps/stmts.afkd:34:3: warning: the fs.Error? that wrapped returns is never used
+  wrapped(path)
+  ^^^^^^^^^^^^^
+  hint: check it, as in err := wrapped(…) then if err != nil { fail(err.message) }, or drop it with _ = wrapped(…)
+apps/stmts.afkd:35:3: warning: the claude.Session that claude.session_open returns is never used
+  claude.session_open(critic)
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: use it, as in a condition or an assignment, or drop it with _ = claude.session_open(…)
+apps/stmts.afkd:37:3: error: a core.Scope is valid only directly after with
+  git.worktree("main")
+  ^^^^^^^^^^^^^^^^^^^^
+  hint: enter it: with git.worktree("main") { … }
+"##,
     );
+}
+
+#[test]
+fn a_used_call_value_does_not_warn() {
+    // Assigned, to a name or to `_`, read in a condition, passed, returned or stored: each
+    // is a use, so none warns (§7.9).
+    let dir = config_dir(&[
+        MAIN,
+        (
+            "apps/used.afkd",
+            r##"import "core"; import "core:fs"; import "core:git"; import "vendor:claude"
+import "@test/kanban"
+
+critic :: agent(claude) { model "opus" }
+
+report :: proc(r: core.Process_Result) {
+  $ echo #{r.code}
+}
+
+uses :: proc(p: string, card: kanban.Card) -> core.Process_Result {
+  _ = sh("make lint — 日本")
+  _ = critic <- "review ✓"
+  _ = git.is_merged("HEAD", into="origin/master")
+  _ = kanban.comment(card, "done")
+  r := sh("cargo test --workspace")
+  err := fs.make_dir("#{p}/ünï")
+  reply := critic <- `
+    Review the tree. 日本語でも可。
+    `
+  if sh("make check").ok {
+    $ echo #{r.ok} #{err == nil} #{reply.ok}
+  }
+  if fs.make_dir(p) != nil {
+    report(sh("make clean"))
+  }
+  rs := [ sh("a"), sh("b") ]
+  $ echo #{len(rs)}
+  return sh("make")
+}
+"##,
+        ),
+    ]);
+    let installed = [provider(dir.path(), "@test/kanban")];
+    assert_typecheck(dir.path(), &installed, &[], "");
 }

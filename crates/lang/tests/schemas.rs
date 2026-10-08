@@ -57,7 +57,7 @@ fn the_complete_example_checks_clean_against_the_kanban_double() {
         dir.path(),
         &installed,
         &SELFDEV_ENV,
-        r#"selfdev/selfdev.afkd:156:1: error: missing required setting "board" for service(kanban)
+        r#"selfdev/selfdev.afkd:161:1: error: missing required setting "board" for service(kanban)
 develop :: service(kanban) {
 ^^^^^^^
   hint: add board "…"
@@ -581,6 +581,14 @@ apps/agents.afkd:28:22: error: plugin kanban marks no main agent kind
 main_worker :: agent(kanban) {
                      ^^^^^^
   hint: name one of its kinds: agent(kanban.fast)
+apps/agents.afkd:38:3: warning: the kanban.Fast_Reply that a <- … returns is never used
+  a <- "go"
+  ^^^^^^^^^
+  hint: check it, as in r := a <- … then if !r.ok { fail(r.error) }, or drop it with _ = a <- …
+apps/agents.afkd:42:3: warning: the claude.Reply that sessioned <- … returns is never used
+  sessioned <- "summarise the card"
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in r := sessioned <- … then if !r.ok { fail(r.error) }, or drop it with _ = sessioned <- …
 "#,
     );
 }
@@ -863,22 +871,50 @@ daemon.afkd:92:35: warning: skill "house-style" is not bundled or provided by an
   skills [ "@test/kanban/kanban", "house-style" ]
                                   ^^^^^^^^^^^^^
   note: afkd doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/
+daemon.afkd:96:3: warning: the core.Process_Result that sh returns is never used
+  sh("git fetch origin master")
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in r := sh(…) then if !r.ok { fail(r.error) }, or drop it with _ = sh(…)
 daemon.afkd:96:6: warning: this sh command duplicates git.fetch
   sh("git fetch origin master")
      ^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: call git.fetch(…), which needs no shell
+daemon.afkd:97:3: warning: the core.Process_Result that sh returns is never used
+  sh("rm -rf #{run.scratch_dir}/cache")
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in r := sh(…) then if !r.ok { fail(r.error) }, or drop it with _ = sh(…)
 daemon.afkd:97:6: warning: this sh command duplicates fs.remove_dir
   sh("rm -rf #{run.scratch_dir}/cache")
      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: call fs.remove_dir(…), which needs no shell
+daemon.afkd:98:3: warning: the core.Process_Result that sh returns is never used
+  sh("mkdir -p build/日本")
+  ^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in r := sh(…) then if !r.ok { fail(r.error) }, or drop it with _ = sh(…)
 daemon.afkd:98:6: warning: this sh command duplicates fs.make_dir
   sh("mkdir -p build/日本")
      ^^^^^^^^^^^^^^^^^^^^^
   hint: call fs.make_dir(…), which needs no shell
+daemon.afkd:99:3: warning: the core.Process_Result that sh returns is never used
+  sh("git merge-base --is-ancestor HEAD origin/master")
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in r := sh(…) then if !r.ok { fail(r.error) }, or drop it with _ = sh(…)
 daemon.afkd:99:6: warning: this sh command duplicates git.is_merged
   sh("git merge-base --is-ancestor HEAD origin/master")
      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: call git.is_merged(…), which needs no shell
+daemon.afkd:100:3: warning: the core.Process_Result that sh returns is never used
+  sh("rm -f $AFKD_SCRATCH_DIR/*.ok")
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in r := sh(…) then if !r.ok { fail(r.error) }, or drop it with _ = sh(…)
+daemon.afkd:101:3: warning: the core.Process_Result that sh returns is never used
+  sh("rm build/*.o")
+  ^^^^^^^^^^^^^^^^^^
+  hint: check it, as in r := sh(…) then if !r.ok { fail(r.error) }, or drop it with _ = sh(…)
+daemon.afkd:102:3: warning: the core.Process_Result that sh returns is never used
+  sh("git fetch origin master && git status")
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in r := sh(…) then if !r.ok { fail(r.error) }, or drop it with _ = sh(…)
 daemon.afkd:108:12: warning: password none binds the TCP endpoint unauthenticated
   password none
            ^^^^

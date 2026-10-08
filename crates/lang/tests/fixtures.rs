@@ -5,8 +5,8 @@
 mod support;
 
 use afkd_lang::ast::{
-    DeclValue, DefKind, ExprKind, ForIter, ImportKind, Item, SettingValue, StmtKind, TypeKind,
-    UnaryOp,
+    DeclValue, DefKind, ExprKind, ForIter, ImportKind, Item, SettingValue, Stmt, StmtKind,
+    TypeKind, UnaryOp,
 };
 use afkd_lang::{parse, Parsed};
 
@@ -163,12 +163,15 @@ fn the_complete_example_parses_clean() {
         .map(|p| (p.name.name.as_str(), p.ty.is_some()))
         .collect();
     assert_eq!(params, [("card", true)]);
-    assert_eq!(on_claim.body.stmts.len(), 2);
-    assert!(on_claim
-        .body
-        .stmts
-        .iter()
-        .all(|s| matches!(&s.kind, StmtKind::Expr(e) if matches!(e.kind, ExprKind::Call { .. }))));
+    // Each action's error is checked: `err := kanban.….(…)`, then `if err != nil { fail(…) }`.
+    assert_eq!(on_claim.body.stmts.len(), 4);
+    assert!(on_claim.body.stmts.chunks(2).all(|pair| matches!(
+        pair,
+        [
+            Stmt { kind: StmtKind::Let { value, .. }, .. },
+            Stmt { kind: StmtKind::If(_), .. },
+        ] if matches!(value.kind, ExprKind::Call { .. })
+    )));
     let SettingValue::Slot(on_done) = setting("on_done") else {
         panic!("on_done is a code slot")
     };
@@ -242,10 +245,14 @@ fn the_complete_example_reads_as_written() {
         excerpt(SELFDEV, "gate"),
         r##"gate :: proc(run: core.Run, phase: string, build: string, critique: string) -> Verdict
   for _ in 0..<3
-    (builder <- prompt(build))
+    built := (builder <- prompt(build))
+    if (!built.ok)
+      fail("builder: #{built.error}")
     if fs.is_file("#{run.scratch_dir}/#{phase}.blocked")
       return .blocked
-    (critic <- prompt(critique))
+    critiqued := (critic <- prompt(critique))
+    if (!critiqued.ok)
+      fail("critic: #{critiqued.error}")
     if fs.is_file("#{run.scratch_dir}/#{phase}.ok")
       return .approved
   return .rejected
@@ -255,7 +262,9 @@ fn the_complete_example_reads_as_written() {
     assert_eq!(
         excerpt(SELFDEV, "prep"),
         r##"prep :: proc()
-  git.fetch("origin", "master")
+  fetched := git.fetch("origin", "master")
+  if (!fetched.ok)
+    fail("git fetch: #{fetched.error}")
   $ git reset --hard
   $ git checkout -B master origin/master
   $ rm -f $AFKD_SCRATCH_DIR/plan.md $AFKD_SCRATCH_DIR/*.ok \\\n      $AFKD_SCRATCH_DIR/*.blocked $AFKD_SCRATCH_DIR/*-feedback.md
@@ -263,7 +272,15 @@ fn the_complete_example_reads_as_written() {
     );
     assert_eq!(
         excerpt(SELFDEV, "discuss_task"),
-        "discuss_task :: proc()\n  git.fetch(\"origin\", \"master\")\n  with git.worktree(\"origin/master\")\n    (discusser <- DISCUSS_PROMPT)\n"
+        r##"discuss_task :: proc()
+  fetched := git.fetch("origin", "master")
+  if (!fetched.ok)
+    fail("git fetch: #{fetched.error}")
+  with git.worktree("origin/master")
+    reply := (discusser <- DISCUSS_PROMPT)
+    if (!reply.ok)
+      fail("discusser: #{reply.error}")
+"##
     );
     // Slots name their parameters; the item is passed to each action explicitly.
     let develop = excerpt(SELFDEV, "develop");
@@ -276,16 +293,30 @@ fn the_complete_example_reads_as_written() {
     assert_eq!(
         hooks,
         r##"  on_claim(card: kanban.Card)
-    kanban.add_member(card, "me")
-    kanban.move_to(card, "In Progress", at=.top)
+    added := kanban.add_member(card, "me")
+    if (added != nil)
+      fail("kanban.add_member: #{added.message}")
+    moved := kanban.move_to(card, "In Progress", at=.top)
+    if (moved != nil)
+      fail("kanban.move_to: #{moved.message}")
   on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome)
-    kanban.move_to(card, "Review", at=.top)
-    kanban.comment(card, "afkd landed this card in #{outcome.duration}.")
+    moved := kanban.move_to(card, "Review", at=.top)
+    if (moved != nil)
+      fail("kanban.move_to: #{moved.message}")
+    commented := kanban.comment(card, "afkd landed this card in #{outcome.duration}.")
+    if (commented != nil)
+      fail("kanban.comment: #{commented.message}")
   on_park(run: core.Run, card: kanban.Card, outcome: core.Outcome)
-    kanban.comment(card, "parked after #{outcome.duration}: waiting for a reply.")
+    commented := kanban.comment(card, "parked after #{outcome.duration}: waiting for a reply.")
+    if (commented != nil)
+      fail("kanban.comment: #{commented.message}")
   on_fail(run: core.Run, card: kanban.Card, outcome: core.Outcome)
-    kanban.move_to(card, "Backlog", at=.bottom)
-    kanban.add_label(card, "Problem")
+    moved := kanban.move_to(card, "Backlog", at=.bottom)
+    if (moved != nil)
+      fail("kanban.move_to: #{moved.message}")
+    labelled := kanban.add_label(card, "Problem")
+    if (labelled != nil)
+      fail("kanban.add_label: #{labelled.message}")
 "##
     );
     assert!(
@@ -348,8 +379,12 @@ fn the_before_and_after_example_parses_clean() {
         excerpt(BEFORE_AFTER, "task"),
         r##"task :: proc(run: core.Run)
   for _ in 0..<3
-    (builder <- "Implement the next item in TODO.md.")
-    (critic <- "Review the tree. Write review.ok to $AFKD_SCRATCH_DIR if sound.")
+    built := (builder <- "Implement the next item in TODO.md.")
+    if (!built.ok)
+      fail("builder: #{built.error}")
+    critiqued := (critic <- "Review the tree. Write review.ok to $AFKD_SCRATCH_DIR if sound.")
+    if (!critiqued.ok)
+      fail("critic: #{critiqued.error}")
     if fs.is_file("#{run.scratch_dir}/review.ok")
       break
   if (!fs.is_file("#{run.scratch_dir}/review.ok"))

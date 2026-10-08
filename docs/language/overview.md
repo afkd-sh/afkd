@@ -16,7 +16,7 @@ This page tours the language by example, a feature per section. Every example is
 2. **Control flow and procs**
    - [Control flow](#control-flow): [`if`](#if), [`for`](#for), [`break`](#break), [`return`](#return)
    - [Procs](#procs): [parameters](#parameters), [named arguments](#named-arguments), [return values](#return-values), [missing values](#missing-values), [procs as values](#procs-as-values)
-   - [Failures](#failures): [`fail`](#fail), [used and unused failures](#used-and-unused-failures), [reading a file](#reading-a-file)
+   - [Failures](#failures): [`fail`](#fail), [checking a failure](#checking-a-failure), [reading a file](#reading-a-file)
 3. **Shell, agents and scopes**
    - [Shell](#shell): [shell lines](#shell-lines), [quoted interpolation](#quoted-interpolation), [`sh`](#sh), [command results](#command-results)
    - [Agents](#agents): [declaring an agent](#declaring-an-agent), [sending a prompt](#sending-a-prompt), [replies](#replies), [sessions](#sessions)
@@ -163,7 +163,7 @@ hello :: service(manual) {
   on_run(run: core.Run) {
     $ printf %s #{GREETING}
     $ echo #{QUOTED} #{PROGRESS} #{TEMPLATE}
-    sh(SCRATCH)
+    _ = sh(SCRATCH)
   }
 }
 ```
@@ -199,8 +199,10 @@ coder :: agent(claude) {
 
 develop :: service(manual) {
   on_run(run: core.Run) {
-    coder <- TASK
-    coder <- REVIEW
+    built := coder <- TASK
+    if !built.ok { fail("coder: #{built.error}") }
+    reviewed := coder <- REVIEW
+    if !reviewed.ok { fail("coder: #{reviewed.error}") }
   }
 }
 ```
@@ -270,7 +272,8 @@ SITES :: { blog: "/srv/blog", shop: "/srv/shop", "web-ui": "/srv/web-ui" }
 ci :: service(manual) {
   on_run(run: core.Run) {
     for check in CHECKS {
-      sh(check, timeout=10m)
+      r := sh(check, timeout=10m)
+      if !r.ok { fail("#{check}: #{r.error}") }
     }
     $ ls #{SITES.blog} #{SITES["web-ui"]}
   }
@@ -476,7 +479,8 @@ APP :: Repo{ path: "/srv/app", branch: "main", checks: [ "cargo test" ] }
 verify :: proc(repo: Repo) {
   $ git -C #{repo.path} checkout #{repo.branch}
   for check in repo.checks {
-    sh(check, timeout=30m)
+    r := sh(check, timeout=30m)
+    if !r.ok { fail("#{check}: #{r.error}") }
   }
 }
 
@@ -599,7 +603,8 @@ triage :: service(kanban) {
 }
 
 note :: proc(card: kanban.Card) {
-  kanban.comment(card, "Picked up #{card.title}")
+  err := kanban.comment(card, "Picked up #{card.title}")
+  if err != nil { fail(err.message) }
 }
 ```
 
@@ -1017,13 +1022,16 @@ update :: service(manual) {
 
 Full rules: [`fail`](../lang-v2.md#710-fail), [failure semantics](../lang-v2.md#79-failure-semantics).
 
-### Used and unused failures
+### Checking a failure
 
-A call that can fail returns a result, a reply or an error: `sh` and `git.fetch` return a result, a send with `<-` a reply, and the `fs` calls that change the disk, `daemon` calls and plugin actions their error, `nil` when they worked; `fs.read_file` and the `strconv` parses return their value and then their error. Whether a failure fails the run depends on whether you use the value. Left unused, as a statement on its own or a `$` line, a failed call fails the run. Read, assigned, passed to a proc, returned or stored, it is yours to handle: a result's `.ok` is `false` and its `.error` says why, an error is not `nil` and its `.message` says why, and the run carries on.
+No call fails the run by itself. A call that can fail returns a result, a reply or an error: `sh` and `git.fetch` return a result, a send with `<-` a reply, and the `fs` calls that change the disk, `daemon` calls and plugin actions their error, `nil` when they worked; `fs.read_file` and the `strconv` parses return their value and then their error. Wherever the call stands, the run carries on, and the failure is yours to handle: a result's `.ok` is `false` and its `.error` says why, an error is not `nil` and its `.message` says why. To stop the run on one, check it with `if` and call `fail`. To ignore one on purpose, drop the value with `_ =`.
+
+A call whose value is never used, standing alone as a statement, is a load warning whose hint writes the check and the `_ =`. Only a `$` line on its own fails the run when its command fails, besides `fail` itself, a proc that failed, and run-time faults such as an index out of range.
 
 ```afkd
 import "core"
 import "core:fs"
+import "core:git"
 import "core:schedule"
 
 check :: proc(r: core.Process_Result) -> bool {
@@ -1036,6 +1044,11 @@ check :: proc(r: core.Process_Result) -> bool {
 publish :: service(manual) {
   on_run(run: core.Run) {
     $ cargo build --release
+
+    fetched := git.fetch("origin", "main")
+    if !fetched.ok {
+      fail("git fetch: #{fetched.error}")
+    }
 
     if !sh("docker stop old-web").ok {
       $ echo no old container to stop
@@ -1050,6 +1063,8 @@ publish :: service(manual) {
       fail("tests failed")
     }
 
+    // best effort: a failure is ignored on purpose
+    _ = $ rm -f target/upload.log
     $ ./upload target/release/app
   }
 }
@@ -1093,7 +1108,7 @@ There are two ways to run a command: a `$` line for the everyday case, and `sh` 
 
 ### Shell lines
 
-A `$` line hands everything after `$ ` to `/bin/sh -c` as written, so `//`, `;`, `}` and `#` there belong to the shell. On its own line a `$` command is a statement, and a non-zero exit fails the run; as the right side of `:=`, `=` or `return`, as in `status := $ git status --porcelain`, its value is the command's `core.Process_Result`, and a failure is yours to handle. A line ending in `\` continues on the next one, and the whole thing is still one command in one shell: a `cd` holds for the continued lines, not for the next `$` line.
+A `$` line hands everything after `$ ` to `/bin/sh -c` as written, so `//`, `;`, `}` and `#` there belong to the shell. On its own line a `$` command is a statement, and a non-zero exit fails the run: the one statement that does, where an `sh(…)` call on its own does not. As the right side of `:=`, `=` or `return`, as in `status := $ git status --porcelain`, its value is the command's `core.Process_Result`, and a failure is yours to handle. A line ending in `\` continues on the next one, and the whole thing is still one command in one shell: a `cd` holds for the continued lines, not for the next `$` line.
 
 ```afkd
 import "core"
@@ -1159,10 +1174,12 @@ ci :: service(manual) {
 
   on_run(run: core.Run) {
     for check in CHECKS {
-      sh(check, timeout=20m)
+      r := sh(check, timeout=20m)
+      if !r.ok { fail("#{check}: #{r.error}") }
     }
-    sh("pnpm build", cwd="web", env={ NODE_ENV: "production" }, timeout=10m)
-    sh("./serve-preview --port 4321", detached=true)
+    build := sh("pnpm build", cwd="web", env={ NODE_ENV: "production" }, timeout=10m)
+    if !build.ok { fail("pnpm build: #{build.error}") }
+    _ = sh("./serve-preview --port 4321", detached=true)
   }
 }
 ```
@@ -1171,7 +1188,7 @@ Full rules: [prelude](../lang-v2.md#141-prelude).
 
 ### Command results
 
-`sh` returns a `core.Process_Result`: `ok`, `code`, `stdout`, `stderr`, `error` and `duration`. Using the result handles its failure, as in [used and unused failures](#used-and-unused-failures). `code` is `-1` when there is no exit status, as after a timeout, and `capture=false` leaves `stdout` and `stderr` empty.
+`sh` returns a `core.Process_Result`: `ok`, `code`, `stdout`, `stderr`, `error` and `duration`. It never fails the run by itself: check the result, as in [checking a failure](#checking-a-failure). `code` is `-1` when there is no exit status, as after a timeout, and `capture=false` leaves `stdout` and `stderr` empty.
 
 ```afkd
 import "core"
@@ -1230,8 +1247,10 @@ develop :: service(manual) {
   work_dir "/srv/app"
 
   on_run(run: core.Run) {
-    builder <- "Implement the task in TODO.md and run the tests."
-    reviewer <- "Review the last commit and list anything unsafe."
+    built := builder <- "Implement the task in TODO.md and run the tests."
+    if !built.ok { fail("builder: #{built.error}") }
+    reviewed := reviewer <- "Review the last commit and list anything unsafe."
+    if !reviewed.ok { fail("reviewer: #{reviewed.error}") }
   }
 }
 ```
@@ -1240,7 +1259,7 @@ Full rules: [agents](../lang-v2.md#9-agents), [settings](../lang-v2.md#91-settin
 
 ### Sending a prompt
 
-`agent <- prompt` runs the agent once on a string: an interpolated one, a backtick string, or a file read with `fs.read_file`. `<-` binds loosest, so the whole right side is the prompt. A send is a call that can fail, so as a statement a failed or timed-out send fails the run. A send takes no options: a different timeout or model means a second agent.
+`agent <- prompt` runs the agent once on a string: an interpolated one, a backtick string, or a file read with `fs.read_file`. `<-` binds loosest, so the whole right side is the prompt. A send never fails the run by itself: a failed or timed-out send is a reply whose `.ok` is `false`, so check it with `if !reply.ok { fail(reply.error) }`, or drop it with `_ =`. A send takes no options: a different timeout or model means a second agent.
 
 ```afkd
 import "core"
@@ -1262,17 +1281,23 @@ develop :: service(manual) {
       if sh("cargo test", timeout=20m).ok {
         break
       }
-      coder <- "The tests fail. Implement task.md, try #{attempt} of 3."
+      _ = coder <- "The tests fail. Implement task.md, try #{attempt} of 3."
     }
-    coder <- `
+    message := coder <- `
       Write a commit message for the staged diff.
       Keep the subject under 72 characters.
       `
+    if !message.ok {
+      fail("coder: #{message.error}")
+    }
     review, err := fs.read_file("#{PROMPTS}/review.md")
     if err != nil {
       fail("cannot read #{err.path}: #{err.message}")
     }
-    coder <- review
+    reviewed := coder <- review
+    if !reviewed.ok {
+      fail("coder: #{reviewed.error}")
+    }
   }
 }
 ```
@@ -1341,7 +1366,8 @@ develop :: service(kanban) {
   token   "REPLACE_ME"
 
   on_run(run: core.Run, card: kanban.Card) {
-    worker <- "Work on the card \"#{card.title}\". Pick up where you left off."
+    reply := worker <- "Work on the card \"#{card.title}\". Pick up where you left off."
+    if !reply.ok { fail("worker: #{reply.error}") }
   }
 }
 
@@ -1374,12 +1400,14 @@ review :: proc(chat: claude.Session) {
 change :: service(manual) {
   on_run(run: core.Run) {
     chat := claude.session_open(pairing)
-    chat <- "Read task.md and plan the change."
-    chat <- "Now implement the plan."
+    planned := chat <- "Read task.md and plan the change."
+    if !planned.ok { fail(planned.error) }
+    built := chat <- "Now implement the plan."
+    if !built.ok { fail(built.error) }
     review(chat)
 
     notes := claude.session_open(pairing, "release-notes")
-    notes <- "Add today's change to the notes — 変更点."
+    _ = notes <- "Add today's change to the notes — 変更点."
   }
 }
 ```
@@ -1420,7 +1448,8 @@ nightly :: service(daily) {
   on_run(run: core.Run) {
     r := sh("cargo test --offline", timeout=30m)
     if !r.ok {
-      fixer <- "cargo test fails in #{REPO}. Fix it:\n#{r.stderr}"
+      fixed := fixer <- "cargo test fails in #{REPO}. Fix it:\n#{r.stderr}"
+      if !fixed.ok { fail("fixer: #{fixed.error}") }
     }
   }
 }
@@ -1479,10 +1508,12 @@ review_master :: service(manual) {
   work_dir REPO
 
   on_run(run: core.Run) {
-    git.fetch("origin", "master")
+    fetched := git.fetch("origin", "master")
+    if !fetched.ok { fail("git fetch: #{fetched.error}") }
     with git.worktree("origin/master") {
       $ cargo test
-      reviewer <- "Review the newest commit in this checkout."
+      reply := reviewer <- "Review the newest commit in this checkout."
+      if !reply.ok { fail("reviewer: #{reply.error}") }
     }
     $ git status --short
   }
@@ -1545,7 +1576,8 @@ release_check :: service(manual) {
   work_dir REPO
 
   on_run(run: core.Run) {
-    git.fetch("origin", "release")
+    fetched := git.fetch("origin", "release")
+    if !fetched.ok { fail("git fetch: #{fetched.error}") }
     with sandbox(repo_jail) {
       with env.vars({ RUST_BACKTRACE: "1" }) {
         with git.worktree("origin/release") {
@@ -1620,7 +1652,8 @@ backup :: service(daily) {
 
   on_run(run: core.Run) {
     parallel(max=2) for name, path in SITES {
-      sh("rsync -a --delete #{path}/ backup.internal:/backups/#{name}/", timeout=1h)
+      r := sh("rsync -a --delete #{path}/ backup.internal:/backups/#{name}/", timeout=1h)
+      if !r.ok { fail("backup #{name}: #{r.error}") }
     }
   }
 }
@@ -1630,7 +1663,7 @@ Full rules: [`parallel`](../lang-v2.md#77-parallel).
 
 ### Fail-fast
 
-The first branch that fails cancels the rest: no more branches start, running commands get SIGTERM and then SIGKILL after 10 seconds, agents are stopped, and the `parallel` fails the run with that branch's failure. A branch that must not stop the others handles its own failure by using the result.
+A branch fails only when something in it fails the run: a `$` line, `fail`, a proc that failed, or a run-time fault. A call's failed result does not, unless the branch checks it and calls `fail`. The first branch that fails cancels the rest: no more branches start, running commands get SIGTERM and then SIGKILL after 10 seconds, agents are stopped, and the `parallel` fails the run with that branch's failure.
 
 ```afkd
 import "core"
@@ -1681,8 +1714,10 @@ preview :: service(interval) {
   stop_on_fail true
 
   on_start() {
-    fs.make_dir(CACHE, parents=true)
-    sh("./serve-preview --port 4321 --root #{CACHE}", detached=true)
+    err := fs.make_dir(CACHE, parents=true)
+    if err != nil { fail("cannot make #{CACHE}: #{err.message}") }
+    server := sh("./serve-preview --port 4321 --root #{CACHE}", detached=true)
+    if !server.ok { fail("preview server: #{server.error}") }
   }
 
   on_run(run: core.Run) {
@@ -1691,7 +1726,7 @@ preview :: service(interval) {
 
   on_stop() {
     $ pkill -f 'serve-preview --port 4321' || true
-    fs.remove_dir(CACHE, recursive=true, force=true)
+    _ = fs.remove_dir(CACHE, recursive=true, force=true)
   }
 }
 ```
@@ -1782,7 +1817,8 @@ mirror :: service(interval) {
   work_dir "/srv/mirror"
 
   on_run(run: core.Run) {
-    git.fetch("origin", "master")
+    fetched := git.fetch("origin", "master")
+    if !fetched.ok { fail("git fetch: #{fetched.error}") }
     $ git reset --hard origin/master
   }
 }
@@ -2006,7 +2042,8 @@ work :: proc(run: core.Run, card: kanban.Card) {
   if err != nil {
     fail("cannot read #{err.path}: #{err.message}")
   }
-  coder <- task
+  reply := coder <- task
+  if !reply.ok { fail("coder: #{reply.error}") }
   $ cargo test --workspace
   $ echo #{card.id} #{card.key} >> #{run.scratch_dir}/claimed.txt
 }
@@ -2049,8 +2086,10 @@ develop :: service(kanban) {
   work_dir "/srv/app"
 
   on_claim(card: kanban.Card) {
-    kanban.add_member(card)
-    kanban.move_to(card, "In Progress", at=.top)
+    added := kanban.add_member(card)
+    if added != nil { fail("kanban.add_member: #{added.message}") }
+    moved := kanban.move_to(card, "In Progress", at=.top)
+    if moved != nil { fail("kanban.move_to: #{moved.message}") }
   }
 
   on_run(run: core.Run, card: kanban.Card) {
@@ -2058,17 +2097,18 @@ develop :: service(kanban) {
   }
 
   on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
-    kanban.move_to(card, "Review", at=.top)
-    kanban.comment(card, "Done in #{outcome.duration}, run #{run.id}.")
+    moved := kanban.move_to(card, "Review", at=.top)
+    if moved != nil { fail("kanban.move_to: #{moved.message}") }
+    _ = kanban.comment(card, "Done in #{outcome.duration}, run #{run.id}.")
   }
 
   on_park(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
-    kanban.add_label(card, "waiting on you")
+    _ = kanban.add_label(card, "waiting on you")
   }
 
   on_fail(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
-    kanban.move_to(card, "Backlog", at=.bottom)
-    kanban.comment(card, "Failed after #{outcome.duration}:\n#{outcome.error}")
+    _ = kanban.move_to(card, "Backlog", at=.bottom)
+    _ = kanban.comment(card, "Failed after #{outcome.duration}:\n#{outcome.error}")
   }
 }
 ```
@@ -2077,14 +2117,14 @@ Full rules: [tracker plugins](../lang-v2.md#138-tracker-plugins), [slots and pay
 
 ### Actions
 
-`kanban.action(card, ...)` sends one request to the plugin and returns a `kanban.Error?`: `nil` when the plugin did it, else the error, whose `message` is the plugin's reason. An action on an item takes its handle first. As a statement a failed action fails the slot; assigning the error handles the failure instead. Actions can be called from any slot or proc of a file that imports the plugin. A plugin exposes no values: "myself" is a parameter's default, as `kanban.add_member(card)` adds the token's own member, or an action that takes no argument, and anything else the config writes as a constant of its own or reads with `env.get`.
+`kanban.action(card, ...)` sends one request to the plugin and returns a `kanban.Error?`: `nil` when the plugin did it, else the error, whose `message` is the plugin's reason. An action on an item takes its handle first. It never fails the slot by itself: check the error, `if err != nil { fail(err.message) }`, to stop on it, or drop it with `_ =`. Actions can be called from any slot or proc of a file that imports the plugin. A plugin exposes no values: "myself" is a parameter's default, as `kanban.add_member(card)` adds the token's own member, or an action that takes no argument, and anything else the config writes as a constant of its own or reads with `env.get`.
 
 ```afkd
 import "core"
 import "@acme/kanban"
 
-report :: proc(card: kanban.Card, summary: string) {
-  kanban.comment(card, summary)
+report :: proc(card: kanban.Card, summary: string) -> kanban.Error? {
+  return kanban.comment(card, summary)
 }
 
 develop :: service(kanban) {
@@ -2104,8 +2144,11 @@ develop :: service(kanban) {
       }
       fail("the tests fail: #{tests.error}")
     }
-    report(card, "Tests pass for #{card.key}, run #{run.id}.")
-    kanban.move_to(card, "Review", at=.bottom)
+    _ = report(card, "Tests pass for #{card.key}, run #{run.id}.")
+    err := kanban.move_to(card, "Review", at=.bottom)
+    if err != nil {
+      fail("cannot move #{card.key}: #{err.message}")
+    }
   }
 }
 ```
@@ -2201,7 +2244,7 @@ Full rules: [membership and priority](../lang-v2.md#112-membership-and-priority)
 
 ## The daemon
 
-`daemon.*` calls act on the running daemon from any slot: its services, its config and its queue lanes. Each returns a `daemon.Error?`, `nil` when it worked, so as a statement a failed call fails the slot. The error's `service` names the service the call acted on, and is empty for the calls that name none.
+`daemon.*` calls act on the running daemon from any slot: its services, its config and its queue lanes. Each returns a `daemon.Error?`, `nil` when it worked, and never fails the slot by itself: check it to stop on a failure. The error's `service` names the service the call acted on, and is empty for the calls that name none.
 
 ### Controlling services
 
@@ -2217,7 +2260,8 @@ web :: service(manual) {
   work_dir "/srv/app"
 
   on_start() {
-    sh("./serve --port 8080", detached=true)
+    server := sh("./serve --port 8080", detached=true)
+    if !server.ok { fail("server: #{server.error}") }
   }
 
   on_run(run: core.Run) {
@@ -2241,10 +2285,12 @@ maintenance :: service(manual) {
   work_dir "/srv/app"
 
   on_run(run: core.Run) {
-    daemon.stop(web, timeout=2m)
+    err := daemon.stop(web, timeout=2m)
+    if err != nil { fail("daemon.stop: #{err.message}") }
     $ ./migrate --apply
-    daemon.start(web)
-    daemon.run(warm_cache)
+    err = daemon.start(web)
+    if err != nil { fail("daemon.start: #{err.message}") }
+    _ = daemon.run(warm_cache)
   }
 }
 
@@ -2255,11 +2301,11 @@ watchdog :: service(interval) {
 
   on_run(run: core.Run) {
     if fs.is_file("RETIRED") {
-      daemon.stop(self)
+      _ = daemon.stop(self)
       return
     }
     if !sh("curl -fsS http://127.0.0.1:8080/health", timeout=10s).ok {
-      daemon.restart(web)
+      _ = daemon.restart(web)
     }
   }
 }
@@ -2294,7 +2340,7 @@ business_hours :: service(daily) {
   days mon, tue, wed, thu, fri
 
   on_run(run: core.Run) {
-    daemon.set_capacity(heavy, 1)
+    _ = daemon.set_capacity(heavy, 1)
   }
 }
 
@@ -2303,7 +2349,7 @@ after_hours :: service(daily) {
   days mon, tue, wed, thu, fri
 
   on_run(run: core.Run) {
-    daemon.set_capacity(heavy, 4)
+    _ = daemon.set_capacity(heavy, 4)
   }
 }
 ```
@@ -2343,7 +2389,8 @@ config_watch :: service(fswatch) {
 upgrade :: service(manual) {
   on_run(run: core.Run) {
     $ /usr/local/bin/install-afkd-release
-    daemon.quit()
+    err := daemon.quit()
+    if err != nil { fail("daemon.quit: #{err.message}") }
   }
 }
 ```

@@ -323,8 +323,8 @@ pub enum StmtKind {
         /// The multi-value call.
         value: Expr,
     },
-    /// `_ = value`: evaluated and dropped, all its values if it has several. A use
-    /// under §7.9, so a failed result does not fail the run.
+    /// `_ = value`: evaluated and dropped on purpose, all its values if it has several,
+    /// so §7.9's unused-value warning is not raised.
     Discard(Expr),
     /// `if … { } else …`.
     If(If),

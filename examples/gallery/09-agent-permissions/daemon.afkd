@@ -41,8 +41,10 @@ implement_and_review :: service(interval) {
   work_dir "/path/to/repo"
 
   on_run(run: core.Run) {
-    coder <- "Implement the next item in TODO.md. Keep changes minimal and tested."
-    reviewer <- "Review the diff for correctness and clarity. Do not modify anything."
+    built := coder <- "Implement the next item in TODO.md. Keep changes minimal and tested."
+    if !built.ok { fail("coder: #{built.error}") }
+    reviewed := reviewer <- "Review the diff for correctness and clarity. Do not modify anything."
+    if !reviewed.ok { fail("reviewer: #{reviewed.error}") }
 
     // `fs.read_file` loads a prompt from a file when it runs: reach for it when the
     // prompt is long, or shared across services, so it lives in one versioned file. A
@@ -51,6 +53,7 @@ implement_and_review :: service(interval) {
     if err != nil {
       fail("cannot read #{err.path}: #{err.message}")
     }
-    coder <- prompt
+    summarized := coder <- prompt
+    if !summarized.ok { fail("coder: #{summarized.error}") }
   }
 }

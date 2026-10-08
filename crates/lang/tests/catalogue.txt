@@ -1152,11 +1152,6 @@ daemon.afkd:2:3: error: break outside a for
   break
   ^^^^^
   hint: remove it: break ends the innermost for
-== check/discarded_return ==
-daemon.afkd:3:3: error: the bool that fs.is_file returns is discarded
-  fs.is_file("/srv/日本/README.md")
-  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: use it, as in a condition or an assignment, or drop the call
 == check/expression_statement ==
 daemon.afkd:2:3: error: an expression statement must be a call or a send
   n + 1
@@ -1214,9 +1209,9 @@ daemon.afkd:6:12: error: split returns 2 values, where one value is expected
            ^^^^^^^^^^^^
   hint: destructure them first, one name per value: a, b := split(…)
 == check/value_and_error_in_single_position ==
-daemon.afkd:5:14: error: fs.read_file returns 2 values, where one value is expected
-  builder <- fs.read_file("プロンプト — 40-commit ✓.md")
-             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+daemon.afkd:5:18: error: fs.read_file returns 2 values, where one value is expected
+  _ = builder <- fs.read_file("プロンプト — 40-commit ✓.md")
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: destructure them first, one name per value: text, err := fs.read_file(…)
 == check/is_merged_in_single_position ==
 daemon.afkd:3:7: error: git.is_merged returns 2 values, where one value is expected
@@ -1249,9 +1244,9 @@ daemon.afkd:2:8: error: fail never returns, so it has no value to bind
        ^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: call it on a line of its own: fail("no branch — 日本 ✓")
 == check/handle_from_a_literal ==
-daemon.afkd:4:18: error: a kanban.Card cannot be built from a literal
-  kanban.comment("card-1", "landed ✓")
-                 ^^^^^^^^
+daemon.afkd:4:22: error: a kanban.Card cannot be built from a literal
+  _ = kanban.comment("card-1", "landed ✓")
+                     ^^^^^^^^
   hint: a handle comes from a slot parameter or a plugin action
 == check/afkd_value_from_a_literal ==
 daemon.afkd:3:8: error: a core.Run cannot be built from a literal
@@ -1286,15 +1281,15 @@ daemon.afkd:7:18: error: codex.Reply has no field "cost"
   note: cost is a field of claude.Reply
   hint: read it from a claude.Reply
 == check/unknown_bare_word ==
-daemon.afkd:3:37: error: unknown name "yes"
-  fs.make_dir("/srv/キャッシュ", parents=yes)
-                                         ^^^
+daemon.afkd:3:41: error: unknown name "yes"
+  _ = fs.make_dir("/srv/キャッシュ", parents=yes)
+                                             ^^^
   note: std functions take no bare enum words
   hint: did you mean "true"?
 == check/unknown_bare_word_near_a_local ==
-daemon.afkd:5:24: error: unknown name "txt"
-  kanban.comment(card, txt)
-                       ^^^
+daemon.afkd:5:28: error: unknown name "txt"
+  _ = kanban.comment(card, txt)
+                           ^^^
   note: only an enum parameter of a plugin action takes a bare word
   hint: did you mean "text" (daemon.afkd:4)?
 == check/string_only_an_interpolation ==
@@ -1313,9 +1308,9 @@ daemon.afkd:4:8: error: cannot tell which enum .staging belongs to
        ^^^^^^^^
   hint: write it in full: Target.staging
 == check/bare_enum_word ==
-daemon.afkd:4:42: error: unknown name "top"
-  kanban.move_to(card, "Review — 査読", at=top)
-                                           ^^^
+daemon.afkd:4:46: error: unknown name "top"
+  _ = kanban.move_to(card, "Review — 査読", at=top)
+                                               ^^^
   note: an enum value is written with a leading dot
   hint: write .top
 == check/cannot_interpolate ==
@@ -1519,14 +1514,14 @@ daemon.afkd:4:8: error: constant "LIMIT" is not callable
   note: only procs, prelude functions, std functions and plugin actions are called
   hint: remove the ( ) to read it: LIMIT
 == check/positional_after_named ==
-daemon.afkd:2:21: error: a positional argument cannot follow a named one
-  sh(cwd="/tmp/日本", "ls")
-                      ^^^^
+daemon.afkd:2:25: error: a positional argument cannot follow a named one
+  _ = sh(cwd="/tmp/日本", "ls")
+                          ^^^^
   hint: pass positional arguments first
 == check/named_only ==
-daemon.afkd:2:20: error: timeout is named-only
-  sh("cargo test", 5m)
-                   ^^
+daemon.afkd:2:24: error: timeout is named-only
+  _ = sh("cargo test", 5m)
+                       ^^
   hint: pass it by name: timeout=5m
 == check/too_many_positional ==
 daemon.afkd:3:35: error: fs.read_file takes 1 positional argument
@@ -1559,29 +1554,29 @@ daemon.afkd:5:3: error: missing argument target of deploy
   ^^^^^^^^
   note: deploy is declared here (daemon.afkd:1)
 == check/detached_with_a_timeout ==
-daemon.afkd:2:45: error: detached=true cannot take a timeout
-  sh("./server --port 8788", detached=true, timeout=1m)
-                                            ^^^^^^^^^^
+daemon.afkd:2:49: error: detached=true cannot take a timeout
+  _ = sh("./server --port 8788", detached=true, timeout=1m)
+                                                ^^^^^^^^^^
   hint: drop the timeout, or set detached=false
 == check/service_starts_itself ==
-daemon.afkd:4:18: error: a service cannot start itself: it is already running
-    daemon.start(self)
-                 ^^^^
+daemon.afkd:4:22: error: a service cannot start itself: it is already running
+    _ = daemon.start(self)
+                     ^^^^
   hint: restart it with daemon.restart(self)
 == check/service_waits_on_itself ==
-daemon.afkd:4:23: error: a service cannot wait on itself
-    daemon.stop(self, wait=true)
-                      ^^^^^^^^^
+daemon.afkd:4:27: error: a service cannot wait on itself
+    _ = daemon.stop(self, wait=true)
+                          ^^^^^^^^^
   hint: drop wait=true: the call happens after this slot returns
 == check/timeout_without_a_wait ==
-daemon.afkd:10:36: error: timeout bounds a wait, and this call does not wait
-    daemon.stop(other, wait=false, timeout=1m)
-                                   ^^^^^^^^^^
+daemon.afkd:10:40: error: timeout bounds a wait, and this call does not wait
+    _ = daemon.stop(other, wait=false, timeout=1m)
+                                       ^^^^^^^^^^
   hint: drop the timeout, or wait=true
 == check/set_capacity_range ==
-daemon.afkd:5:30: error: capacity must be 0 to 32, not 33
-  daemon.set_capacity(heavy, 33)
-                             ^^
+daemon.afkd:5:34: error: capacity must be 0 to 32, not 33
+  _ = daemon.set_capacity(heavy, 33)
+                                 ^^
 == check/send_to_a_non_agent ==
 daemon.afkd:2:12: error: only an agent or a session can be sent to, found string
   reply := name <- "review — 査読"
@@ -1609,9 +1604,9 @@ daemon.afkd:4:12: error: plugin kanban has no value "me": plugins expose no valu
            ^^^^^^^^^
   hint: pass it in yourself: a constant of your own, or env.get("KANBAN_ME")
 == check/plugin_value_fills_a_defaulted_parameter ==
-daemon.afkd:4:27: error: plugin kanban has no value "me": plugins expose no values
-  kanban.add_member(card, kanban.me)
-                          ^^^^^^^^^
+daemon.afkd:4:31: error: plugin kanban has no value "me": plugins expose no values
+  _ = kanban.add_member(card, kanban.me)
+                              ^^^^^^^^^
   hint: leave the argument out: member defaults to "me"
 == check/plugin_has_no_handle_type ==
 daemon.afkd:3:18: error: plugin kanban has no handle type "Crad"
@@ -1961,10 +1956,15 @@ daemon.afkd:3:12: warning: password none binds the TCP endpoint unauthenticated
            ^^^^
   note: anyone who reaches the listen address controls afkd
   hint: a literal password "none" is quoted
+== warn/unused_value ==
+daemon.afkd:3:3: warning: the core.Process_Result that git.fetch returns is never used
+  git.fetch("origin", "日本/master")
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in r := git.fetch(…) then if !r.ok { fail(r.error) }, or drop it with _ = git.fetch(…)
 == warn/sh_duplicates_std ==
-daemon.afkd:2:6: warning: this sh command duplicates fs.make_dir
-  sh("mkdir -p /srv/キャッシュ")
-     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+daemon.afkd:2:10: warning: this sh command duplicates fs.make_dir
+  _ = sh("mkdir -p /srv/キャッシュ")
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: call fs.make_dir(…), which needs no shell
 == warn/code_after_fail ==
 daemon.afkd:3:3: warning: code after fail(…) never runs

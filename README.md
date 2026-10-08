@@ -73,10 +73,11 @@ upgrader :: agent(claude) {
 
 bump :: proc() {
   with git.worktree("origin/main") {
-    upgrader <- `
+    reply := upgrader <- `
       Bump each dependency: read its
       migration guide, then migrate.
     `
+    if !reply.ok { fail(reply.error) }
     // no changes: the run ends here
     r := $ git commit -am deps
     if !r.ok { return }
@@ -93,7 +94,8 @@ weekly_bump :: service(daily) {
   days     mon
 
   on_run(run: core.Run) {
-    git.fetch("origin", "main")
+    fetched := git.fetch("origin", "main")
+    if !fetched.ok { fail(fetched.error) }
     bump()
   }
 }

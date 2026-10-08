@@ -120,7 +120,11 @@ calls :: proc() {
         dir.path(),
         &[],
         &[],
-        r#"apps/args.afkd:5:20: error: sh has no parameter "timout"
+        r#"apps/args.afkd:5:3: warning: the core.Process_Result that sh returns is never used
+  sh("cargo test", timout=5m)
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in r := sh(…) then if !r.ok { fail(r.error) }, or drop it with _ = sh(…)
+apps/args.afkd:5:20: error: sh has no parameter "timout"
   sh("cargo test", timout=5m)
                    ^^^^^^
   hint: did you mean "timeout"?
@@ -135,6 +139,10 @@ apps/args.afkd:7:3: error: missing argument version of deploy
 apps/args.afkd:8:11: error: missing argument into of git.is_merged
   ok, _ = git.is_merged("HEAD")
           ^^^^^^^^^^^^^^^^^^^^^
+apps/args.afkd:9:3: warning: the core.Process_Result that sh returns is never used
+  sh("ls", cwd=".", cwd="/tmp")
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in r := sh(…) then if !r.ok { fail(r.error) }, or drop it with _ = sh(…)
 apps/args.afkd:9:21: error: cwd is passed twice
   sh("ls", cwd=".", cwd="/tmp")
                     ^^^
@@ -149,10 +157,18 @@ apps/args.afkd:11:14: error: cmd is positional
   ok = retry(cmd="cargo test")
              ^^^
   hint: pass it without the name: "cargo test"
+apps/args.afkd:12:3: warning: the core.Process_Result that sh returns is never used
+  sh("cargo test", 5m)
+  ^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in r := sh(…) then if !r.ok { fail(r.error) }, or drop it with _ = sh(…)
 apps/args.afkd:12:20: error: timeout is named-only
   sh("cargo test", 5m)
                    ^^
   hint: pass it by name: timeout=5m
+apps/args.afkd:13:3: warning: the core.Process_Result that sh returns is never used
+  sh(cwd="/tmp", "ls")
+  ^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in r := sh(…) then if !r.ok { fail(r.error) }, or drop it with _ = sh(…)
 apps/args.afkd:13:18: error: a positional argument cannot follow a named one
   sh(cwd="/tmp", "ls")
                  ^^^^
@@ -226,39 +242,91 @@ develop :: service(manual) {
         dir.path(),
         &installed,
         &[],
-        r#"apps/std.afkd:17:47: error: detached=true cannot take a timeout
+        r#"apps/std.afkd:17:5: warning: the core.Process_Result that sh returns is never used
+    sh("./server --port 8788", detached=true, timeout=1m)
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in r := sh(…) then if !r.ok { fail(r.error) }, or drop it with _ = sh(…)
+apps/std.afkd:17:47: error: detached=true cannot take a timeout
     sh("./server --port 8788", detached=true, timeout=1m)
                                               ^^^^^^^^^^
   hint: drop the timeout, or set detached=false
+apps/std.afkd:18:5: warning: the daemon.Error? that daemon.start returns is never used
+    daemon.start(self)
+    ^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := daemon.start(…) then if err != nil { fail(err.message) }, or drop it with _ = daemon.start(…)
 apps/std.afkd:18:18: error: a service cannot start itself: it is already running
     daemon.start(self)
                  ^^^^
   hint: restart it with daemon.restart(self)
+apps/std.afkd:19:5: warning: the daemon.Error? that daemon.stop returns is never used
+    daemon.stop(self, wait=true)
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := daemon.stop(…) then if err != nil { fail(err.message) }, or drop it with _ = daemon.stop(…)
 apps/std.afkd:19:23: error: a service cannot wait on itself
     daemon.stop(self, wait=true)
                       ^^^^^^^^^
   hint: drop wait=true: the call happens after this slot returns
+apps/std.afkd:20:5: warning: the daemon.Error? that daemon.restart returns is never used
+    daemon.restart(develop, wait=true)
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := daemon.restart(…) then if err != nil { fail(err.message) }, or drop it with _ = daemon.restart(…)
 apps/std.afkd:20:29: error: a service cannot wait on itself
     daemon.restart(develop, wait=true)
                             ^^^^^^^^^
   hint: drop wait=true: the call happens after this slot returns
+apps/std.afkd:21:5: warning: the daemon.Error? that daemon.run returns is never used
+    daemon.run(self, timeout=1m)
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := daemon.run(…) then if err != nil { fail(err.message) }, or drop it with _ = daemon.run(…)
 apps/std.afkd:21:22: error: timeout bounds a wait, and this call does not wait
     daemon.run(self, timeout=1m)
                      ^^^^^^^^^^
   hint: a call on the running service never waits: drop the timeout
+apps/std.afkd:22:5: warning: the daemon.Error? that daemon.stop returns is never used
+    daemon.stop(other, wait=false, timeout=1m)
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := daemon.stop(…) then if err != nil { fail(err.message) }, or drop it with _ = daemon.stop(…)
 apps/std.afkd:22:36: error: timeout bounds a wait, and this call does not wait
     daemon.stop(other, wait=false, timeout=1m)
                                    ^^^^^^^^^^
   hint: drop the timeout, or wait=true
+apps/std.afkd:23:5: warning: the daemon.Error? that daemon.stop returns is never used
+    daemon.stop(other, timeout=5m)
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := daemon.stop(…) then if err != nil { fail(err.message) }, or drop it with _ = daemon.stop(…)
+apps/std.afkd:24:5: warning: the daemon.Error? that daemon.stop returns is never used
+    daemon.stop(self)
+    ^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := daemon.stop(…) then if err != nil { fail(err.message) }, or drop it with _ = daemon.stop(…)
+apps/std.afkd:25:5: warning: the daemon.Error? that daemon.set_capacity returns is never used
+    daemon.set_capacity(heavy, 33)
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := daemon.set_capacity(…) then if err != nil { fail(err.message) }, or drop it with _ = daemon.set_capacity(…)
 apps/std.afkd:25:32: error: capacity must be 0 to 32, not 33
     daemon.set_capacity(heavy, 33)
                                ^^
+apps/std.afkd:26:5: warning: the daemon.Error? that daemon.set_capacity returns is never used
+    daemon.set_capacity(heavy, -1)
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := daemon.set_capacity(…) then if err != nil { fail(err.message) }, or drop it with _ = daemon.set_capacity(…)
 apps/std.afkd:26:32: error: capacity must be 0 to 32, not -1
     daemon.set_capacity(heavy, -1)
                                ^^
+apps/std.afkd:27:5: warning: the daemon.Error? that daemon.set_capacity returns is never used
+    daemon.set_capacity(heavy, MAX)
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := daemon.set_capacity(…) then if err != nil { fail(err.message) }, or drop it with _ = daemon.set_capacity(…)
 apps/std.afkd:27:32: error: capacity must be 0 to 32, not 40
     daemon.set_capacity(heavy, MAX)
                                ^^^
+apps/std.afkd:28:5: warning: the daemon.Error? that daemon.set_capacity returns is never used
+    daemon.set_capacity(heavy, 0)
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := daemon.set_capacity(…) then if err != nil { fail(err.message) }, or drop it with _ = daemon.set_capacity(…)
+apps/std.afkd:29:5: warning: the daemon.Error? that daemon.set_capacity returns is never used
+    daemon.set_capacity(heavy, 32)
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := daemon.set_capacity(…) then if err != nil { fail(err.message) }, or drop it with _ = daemon.set_capacity(…)
 apps/std.afkd:30:18: error: max must be at least 1, not 0
     parallel(max=0) {
                  ^
@@ -267,6 +335,10 @@ apps/std.afkd:33:18: error: max must be at least 1, not 0
     parallel(max=NONE) {
                  ^^^^
   hint: give max 1 or more, or drop it to start every branch at once
+apps/std.afkd:39:5: warning: the fs.Error? that fs.make_dir returns is never used
+    fs.make_dir("cache/日本", parents=yes)
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := fs.make_dir(…) then if err != nil { fail(err.message) }, or drop it with _ = fs.make_dir(…)
 apps/std.afkd:39:37: error: unknown name "yes"
     fs.make_dir("cache/日本", parents=yes)
                                       ^^^
@@ -330,7 +402,15 @@ reviews :: service(kanban.pr) {
         dir.path(),
         &installed,
         &[],
-        r##"daemon.afkd:11:38: error: expected enum { top, bottom }, found string
+        r##"daemon.afkd:10:5: warning: the kanban.Error? that kanban.move_to returns is never used
+    kanban.move_to(card, "In Progress — 進行中 ✓", at=.top)
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…)
+daemon.afkd:11:5: warning: the kanban.Error? that kanban.move_to returns is never used
+    kanban.move_to(card, "Doing", at="bottom")
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…)
+daemon.afkd:11:38: error: expected enum { top, bottom }, found string
     kanban.move_to(card, "Doing", at="bottom")
                                      ^^^^^^^^
   note: parameter at of kanban.move_to takes an enum { top, bottom }
@@ -342,29 +422,53 @@ daemon.afkd:12:12: error: plugin kanban has no action "archive"
 daemon.afkd:13:5: error: missing argument list of kanban.move_to
     kanban.move_to("Review — 査読")
     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+daemon.afkd:13:5: warning: the kanban.Error? that kanban.move_to returns is never used
+    kanban.move_to("Review — 査読")
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…)
 daemon.afkd:13:20: error: a kanban.Card cannot be built from a literal
     kanban.move_to("Review — 査読")
                    ^^^^^^^^^^^^^^^
   hint: a handle comes from a slot parameter or a plugin action
+daemon.afkd:14:5: warning: the kanban.Error? that kanban.move_to returns is never used
+    kanban.move_to(card, "x", colour=red)
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…)
 daemon.afkd:14:31: error: kanban.move_to has no parameter "colour"
     kanban.move_to(card, "x", colour=red)
                               ^^^^^^
   hint: its parameters are card, list and at
+daemon.afkd:15:5: warning: the kanban.Error? that kanban.move_to returns is never used
+    kanban.move_to(card, crad)
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…)
 daemon.afkd:15:26: error: unknown name "crad"
     kanban.move_to(card, crad)
                          ^^^^
   note: only an enum parameter of a plugin action takes a bare word
   hint: did you mean "card" (daemon.afkd:9)?
+daemon.afkd:16:5: warning: the kanban.Error? that kanban.move_to returns is never used
+    kanban.move_to(card, "x", at="middle")
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…)
 daemon.afkd:16:34: error: expected enum { top, bottom }, found string
     kanban.move_to(card, "x", at="middle")
                                  ^^^^^^^^
   note: parameter at of kanban.move_to takes an enum { top, bottom }
   hint: an enum value is one of .top or .bottom
+daemon.afkd:17:5: warning: the kanban.Error? that kanban.move_to returns is never used
+    kanban.move_to(card, "x", at=tpo)
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…)
 daemon.afkd:17:34: error: unknown name "tpo"
     kanban.move_to(card, "x", at=tpo)
                                  ^^^
   note: an enum value is written with a leading dot
   hint: did you mean .top?
+daemon.afkd:18:5: warning: the kanban.Error? that kanban.move_to returns is never used
+    kanban.move_to(card, list="x")
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…)
 daemon.afkd:18:26: error: list is positional
     kanban.move_to(card, list="x")
                          ^^^^
@@ -373,11 +477,19 @@ daemon.afkd:20:26: error: cannot read .message of a kanban.Error?, which may be 
     $ echo #{r == nil} #{r.message}
                          ^^^^^^^^^
   hint: check it first: if r != nil { … r.message … }
+daemon.afkd:23:5: warning: the kanban.Error? that kanban.move_to returns is never used
+    kanban.move_to(run, "x")
+    ^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…)
 daemon.afkd:23:20: error: expected kanban.Card, found core.Run
     kanban.move_to(run, "x")
                    ^^^
   note: parameter card of kanban.move_to takes a kanban.Card
   note: "run" is a core.Run, declared here (daemon.afkd:22)
+daemon.afkd:31:5: warning: the kanban.Error? that kanban.move_to returns is never used
+    kanban.move_to(pr, "Review — 査読")
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…)
 daemon.afkd:31:20: error: expected kanban.Card, found kanban.Pull_Request
     kanban.move_to(pr, "Review — 査読")
                    ^^
@@ -447,22 +559,46 @@ daemon.afkd:9:13: error: plugin kanban has no value "me": plugins expose no valu
   pick_from kanban.me
             ^^^^^^^^^
   hint: pass it in yourself: a constant of your own, or env.get("KANBAN_ME")
+daemon.afkd:11:5: warning: the kanban.Error? that kanban.add_member returns is never used
+    kanban.add_member(card, kanban.me)
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := kanban.add_member(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.add_member(…)
 daemon.afkd:11:29: error: plugin kanban has no value "me": plugins expose no values
     kanban.add_member(card, kanban.me)
                             ^^^^^^^^^
   hint: leave the argument out: member defaults to "me"
+daemon.afkd:12:5: warning: the kanban.Error? that kanban.add_member returns is never used
+    kanban.add_member(card, (kanban.me))
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := kanban.add_member(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.add_member(…)
 daemon.afkd:12:30: error: plugin kanban has no value "me": plugins expose no values
     kanban.add_member(card, (kanban.me))
                              ^^^^^^^^^
   hint: leave the argument out: member defaults to "me"
+daemon.afkd:13:5: warning: the kanban.Error? that kanban.move_to returns is never used
+    kanban.move_to(card, "In Progress — 進行中 ✓", at=(kanban.bottom))
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…)
 daemon.afkd:13:53: error: plugin kanban has no value "bottom": plugins expose no values
     kanban.move_to(card, "In Progress — 進行中 ✓", at=(kanban.bottom))
                                                        ^^^^^^^^^^^^^
   hint: leave the argument out: at defaults to .top
+daemon.afkd:14:5: warning: the kanban.Error? that kanban.move_to returns is never used
+    kanban.move_to(card, kanban.me)
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…)
 daemon.afkd:14:26: error: plugin kanban has no value "me": plugins expose no values
     kanban.move_to(card, kanban.me)
                          ^^^^^^^^^
   hint: pass it in yourself: a constant of your own, or env.get("KANBAN_ME")
+daemon.afkd:15:5: warning: the kanban.Error? that kanban.add_member returns is never used
+    kanban.add_member(card)
+    ^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := kanban.add_member(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.add_member(…)
+daemon.afkd:16:5: warning: the kanban.Error? that kanban.add_member returns is never used
+    kanban.add_member(card, "me")
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := kanban.add_member(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.add_member(…)
 daemon.afkd:26:14: error: plugin kanban has no value "me": plugins expose no values
     $ echo #{kanban.me} #{ghost.me}
              ^^^^^^^^^
@@ -471,6 +607,10 @@ daemon.afkd:26:27: error: plugin ghost has no value "me": plugins expose no valu
     $ echo #{kanban.me} #{ghost.me}
                           ^^^^^^^^
   hint: pass it in yourself: a constant of your own, or env.get("GHOST_ME")
+daemon.afkd:27:5: warning: the kanban.Error? that kanban.comment returns is never used
+    kanban.comment(card_of(run), "by #{kanban.me}\nsecond line ✓")
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := kanban.comment(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.comment(…)
 daemon.afkd:27:40: error: plugin kanban has no value "me": plugins expose no values
     kanban.comment(card_of(run), "by #{kanban.me}\nsecond line ✓")
                                        ^^^^^^^^^

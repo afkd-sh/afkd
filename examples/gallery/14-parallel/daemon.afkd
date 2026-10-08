@@ -5,11 +5,19 @@
 // when steps are independent and you want the wall-clock cost of the slowest, not
 // the sum.
 //
-// Each branch is an `sh("...", timeout=...)` so one hung check cannot stall the join:
-// `timeout` bounds the command and fails it if it overruns.
+// Each branch calls `check`, which runs an `sh("...", timeout=...)` so one hung check
+// cannot stall the join: `timeout` bounds the command and fails it if it overruns. An
+// `sh` call never fails the run by itself, so `check` reads its result and fails the
+// branch when the command failed.
 
 import "core"
 import "core:schedule"
+
+// Runs `cmd` bounded by `limit`, and fails when it does not succeed.
+check :: proc(cmd: string, limit: duration) {
+  r := sh(cmd, timeout=limit)
+  if !r.ok { fail("#{cmd}: #{r.error}") }
+}
 
 pre_merge_checks :: service(interval) {
   every 15m
@@ -18,9 +26,9 @@ pre_merge_checks :: service(interval) {
 
   on_run(run: core.Run) {
     parallel {
-      sh("cargo test", timeout=10m)
-      sh("cargo clippy", timeout=5m)
-      sh("cargo fmt --check", timeout=1m)
+      check("cargo test", 10m)
+      check("cargo clippy", 5m)
+      check("cargo fmt --check", 1m)
     }
   }
 }

@@ -6,8 +6,9 @@
 //! expressions ([`expr`]), runs §7's statements, calls procs as `Workflow` trace
 //! nodes, runs `$` commands and `sh(...)` through the [`CommandRunner`] seam, sends to
 //! agents ([`agent`]) and runs the std namespaces ([`stdlib`]) through the
-//! interpreter's own step arms, and applies §7.9's rule: an unused failed call or
-//! send fails the run, a used one does not.
+//! interpreter's own step arms, and applies §7.9's rule: no call or send fails the run
+//! by itself, used or not; only a `$` line, `fail`, a failed proc and the always-fatal
+//! faults do.
 //!
 //! Decisions the spec leaves to the evaluator:
 //! - **A fault names where it happened**: `<file>:<line>: <message>`, the line of the
@@ -20,9 +21,8 @@
 //!   signal`: the command seam's status carries no signal number, where `sh`'s result
 //!   names it (`killed by SIGTERM`).
 //! - **A `$` command used as a value runs as `sh` with its defaults** (§7.11):
-//!   captured, in the current directory, no timeout, so its `core.Process_Result`,
-//!   trace node and unused-failure text are `sh`'s. Only the statement form goes
-//!   through the plain command seam.
+//!   captured, in the current directory, no timeout, so its `core.Process_Result` and
+//!   trace node are `sh`'s. Only the statement form goes through the plain command seam.
 //! - **`result.error`** is empty when ok, else `exit status N`, `killed by SIGTERM`,
 //!   `timed out after 10m` (the language's own duration spelling) or the host's text;
 //!   `code` is -1 whenever there is no exit status, and a detached call that launched
@@ -52,7 +52,7 @@
 //!   branches, so nothing else can name that conversation. An empty key fails the run.
 //!   Two sessions are `==` when they name one conversation.
 //! - **A send on a session is a send** whose task carries the key, which wins over
-//!   the agent's setting; its reply, timeout and unused-failure text are a plain send's.
+//!   the agent's setting; its reply and timeout are a plain send's.
 //!   Within a run, sends on one conversation take turns on its gate, whichever handle
 //!   they go through; one that waited its turn checks for a stop before it sends, so a
 //!   cancelled `parallel` branch ends `stopped` rather than starting an agent.
@@ -66,10 +66,6 @@
 //!   declared and shadowing a compiled-in `cost`/`turns`/`session` of the same name; a
 //!   failed send reads each at its type's zero, as the worker's
 //!   [`blank_reply_fields`](crate::worker::Worker::blank_reply_fields) gives it.
-//! - **A failure left unused names its call**: `command failed: <cmd> (<error>)` for
-//!   `sh` and `git.fetch`, `agent <identity> did not finish: <error>` for a send, v1's
-//!   own fault text for `fs.*` (`file not found: x`), and `<function>: <error>` for
-//!   the rest (`daemon.stop web: timed out after 30s`).
 //! - **The std namespaces reuse v1's steps** (`create_dir`, `afkd_queue`, `sleep`, …):
 //!   their nodes and narration keep v1's spellings, and their values are not
 //!   late-bound again, so text holding `@{run:` stays literal.
@@ -113,9 +109,9 @@
 //!   running trigger child the context carries when it serves that plugin, and otherwise
 //!   to a child [`Seams::plugin_calls`] starts for that one call. Its arguments are
 //!   evaluated to data, a bare enum word as its text, its answer `nil` when ok and
-//!   otherwise a `<leaf>.Error` whose `message` is the plugin's error and which, left
-//!   unused, fails the run with `<install>.<action>: <error>`. An action its plugin does not
-//!   declare, and a value read where no trigger of its plugin runs, fail the run.
+//!   otherwise a `<leaf>.Error` whose `message` is the plugin's error. An action its
+//!   plugin does not declare, and a value read where no trigger of its plugin runs, fail
+//!   the run.
 //! - **A slot is passed its run's data by position** (§12.6, [`slot`]): `run` when its
 //!   kind passes one ([`ir::Code::passed_run`]), then the payload its trigger stamped,
 //!   then the outcome after the run, bound to the names the slot's head gives them. A
@@ -143,19 +139,18 @@
 //!   is not passed to this run`; a slot that only names it runs. Only a trigger that
 //!   stamps no payload its kind names gets there.
 //! - **A multi-value return is one `Val::Values`**, unpacked by a destructuring and
-//!   dropped by `_ =`; `_ = call` is a use under §7.9, so its failure does not fail the
-//!   run.
+//!   dropped by `_ =`.
 //! - **A package's error** (§5.4) is a `Val::Error`, and `nil` when the call worked. Its
-//!   `path` is the path as the call was given it, not as the work dir resolves it, and its
-//!   `message` is what the run fails with when it is unused, but for `fs.read_file`,
-//!   `fs.write_file`, `git.is_merged` and the strconv parses, whose message is the bare
-//!   reason (`no such file`, `no such directory`, `exit status 128: fatal: …`, `not a
-//!   number`, `out of range`).
+//!   `path` is the path as the call was given it, not as the work dir resolves it. Its
+//!   `message` is v1's own fault text for the `fs` steps and `daemon.*` (`file not found:
+//!   x`, `timed out after 30s`), and the bare reason for `fs.read_file`, `fs.write_file`,
+//!   `git.is_merged` and the strconv parses (`no such file`, `no such directory`, `exit
+//!   status 128: fatal: …`, `not a number`, `out of range`).
 //! - **A value-and-error std call is a `Val::Values`** (§7.9): `fs.read_file`'s text, `""` on
 //!   failure, and `nil` or its `fs.Error` (§14.2); `git.is_merged`'s answer, `false` on
 //!   failure, and `nil` or its `git.Error` (§14.5); a strconv parse's number, `0` on failure,
 //!   and `nil` or its `strconv.Error` (§14.9). The checker lets it stand only where several
-//!   values do, so nothing about it fails the run by itself.
+//!   values do.
 //! - **What a later change builds fails the run** with a located message naming the
 //!   construct and its section: plugin withables.
 
@@ -387,7 +382,7 @@ impl Evaluator<'_, '_> {
                     }
                 }
             }
-            // §7.9: assigned to `_` is used, so a failure does not fail the run.
+            // §7.9: `_ =` drops the value on purpose.
             StmtKind::Discard(value) => {
                 self.eval(frame, value, ctx)?;
             }
@@ -407,13 +402,11 @@ impl Evaluator<'_, '_> {
             StmtKind::Break => return Ok(Ctl::Break),
             StmtKind::Fail(reason) => return Err(self.fail(frame, reason.as_ref(), ctx)),
             StmtKind::Block(block) => return self.block(frame, block, ctx),
-            // §7.9: a failed result or reply, or an error, nothing uses fails the run.
-            StmtKind::Expr(value) => match self.eval(frame, value, ctx)? {
-                Val::Result(result) if !result.ok => return Err(frame.fault(result.failure)),
-                Val::Error(error) => return Err(frame.fault(error.failure)),
-                Val::Reply(reply) if !reply.ok => return Err(frame.fault(reply.failure)),
-                _ => {}
-            },
+            // §7.9: a call or send on its own drops its value; nothing about it fails the
+            // run.
+            StmtKind::Expr(value) => {
+                self.eval(frame, value, ctx)?;
+            }
             StmtKind::Shell(parts) => self.dollar(frame, parts, ctx)?,
             StmtKind::Parallel { max, body } => {
                 return self.parallel(frame, max.as_ref(), body, ctx)
@@ -693,7 +686,7 @@ impl Evaluator<'_, '_> {
     }
 
     /// Runs `req` with `vars` overlaid as a `Cmd` node labelled with its command, and
-    /// its outcome as a `core.Process_Result` whose unused failure names the command.
+    /// its outcome as a `core.Process_Result`.
     fn shell(
         &self,
         req: ShellRequest,
@@ -734,7 +727,6 @@ impl Evaluator<'_, '_> {
         ctx.trace
             .closed(id, status, millis(outcome.elapsed), out, None, None, None);
         CallResult {
-            failure: format!("command failed: {} ({error})", req.cmd),
             ok: status == NodeStatus::Ok,
             code,
             stdout: outcome.stdout,

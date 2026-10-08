@@ -1,10 +1,10 @@
 //! The signatures of lang-v2 §14: the prelude and the std namespaces' functions, as the
 //! checker binds calls against them.
 //!
-//! A std function is *fallible* (§7.9) when it returns a `core.Process_Result` or a package's
-//! error type (`fs.Error?`), and a reply is only ever a send's; that is read off the return
-//! type rather than kept here. A call that can fail returns its package's error last, `nil`
-//! when it worked; `fs.read_file`, `git.is_merged` and the strconv parses hand it back beside
+//! A std function that can fail returns its `core.Process_Result` or its package's error
+//! (`fs.Error?`) and never fails the run by itself (§7.9); a reply is only ever a send's.
+//! That is read off the return type rather than kept here. Its package's error comes last,
+//! `nil` when it worked; `fs.read_file`, `git.is_merged` and the strconv parses hand it back beside
 //! a value (`error_value`), and none has a one-value form. `fail` returns `never` (§7.10):
 //! it never returns, so its call fits wherever a value is expected.
 //!

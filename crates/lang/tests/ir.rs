@@ -98,7 +98,8 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
     let stmts = &task.code.body.stmts;
     assert_eq!(stmts.len(), 3);
 
-    // for _ in 0..<3 { builder <- …; critic <- …; if fs.is_file("#{run.scratch_dir}/…") { break } }
+    // for _ in 0..<3 { built := builder <- …; if !built.ok { fail(…) }; critiqued := critic <- …;
+    // if !critiqued.ok { fail(…) }; if fs.is_file("#{run.scratch_dir}/…") { break } }
     let StmtKind::For(repeat) = &stmts[0].kind else {
         panic!("a for: {:?}", stmts[0]);
     };
@@ -116,13 +117,16 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
     };
     assert_eq!(
         repeat.body.stmts[0].kind,
-        StmtKind::Expr(Expr::Send {
-            agent: Box::new(Expr::Def(builder)),
-            prompt: Box::new(Expr::Value(text("Implement the next item in TODO.md."))),
-        })
+        StmtKind::Let {
+            name: "built".into(),
+            value: Expr::Send {
+                agent: Box::new(Expr::Def(builder)),
+                prompt: Box::new(Expr::Value(text("Implement the next item in TODO.md."))),
+            },
+        }
     );
-    let StmtKind::If(check) = &repeat.body.stmts[2].kind else {
-        panic!("an if: {:?}", repeat.body.stmts[2]);
+    let StmtKind::If(check) = &repeat.body.stmts[4].kind else {
+        panic!("an if: {:?}", repeat.body.stmts[4]);
     };
     let is_file = Expr::Call {
         callee: Callee::Std {
@@ -153,7 +157,7 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
         stmts[2].kind,
         StmtKind::Shell(vec![Part::Text("git commit -am 'automated change'".into())])
     );
-    assert_eq!(stmts[2].line, 36);
+    assert_eq!(stmts[2].line, 38);
 
     // The service's slot passes its run to the proc, called by identity; its settings
     // are as written.
@@ -481,7 +485,11 @@ fn the_selfdev_tree_builds_with_its_packages_and_plugin() {
     let discuss = service(&program, "selfdev.discuss");
     assert_eq!(slot_params(discuss, "on_run"), named(&["run", "card"]));
     // A post-run hook reads its outcome and passes its card, both slot parameters.
-    let StmtKind::Expr(Expr::Call { args, .. }) = &slot(develop, "on_done")[1].kind else {
+    let StmtKind::Let {
+        value: Expr::Call { args, .. },
+        ..
+    } = &slot(develop, "on_done")[2].kind
+    else {
         panic!("a call");
     };
     assert_eq!(args[0], arg(Expr::Local("card".into())));

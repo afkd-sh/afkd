@@ -33,7 +33,8 @@ dev_server :: service(interval) {
   autostart false
 
   on_start() {
-    sh("echo $$ > .server.pid; exec ./scripts/serve.sh --port 8080", detached=true)
+    server := sh("echo $$ > .server.pid; exec ./scripts/serve.sh --port 8080", detached=true)
+    if !server.ok { fail("server did not launch: #{server.error}") }
     time.sleep(2s)
   }
 
@@ -45,6 +46,6 @@ dev_server :: service(interval) {
 
   on_stop() {
     $ kill -- -$(cat .server.pid)
-    fs.remove_file(".server.pid", force=true)
+    _ = fs.remove_file(".server.pid", force=true) // best effort: the server is gone
   }
 }

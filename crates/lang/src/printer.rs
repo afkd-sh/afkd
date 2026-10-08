@@ -42,13 +42,13 @@
 //!   (an enum value, an empty list, an int under `float`, or a type only the checker
 //!   knows, from another file or `env.get(…)`, stays `name: T = value`); a quoted map key
 //!   that is an identifier, not a keyword, prints unquoted.
-//! - **`sh` as `$`.** An `sh("…")` call that is a statement, or the whole right side of
-//!   `:=`, `=` or a one-value `return`, prints as the `$` line or `$` value that runs the
-//!   same command, when its one argument is a plain `"…"` string a `$` line spells the
-//!   same (no `#{…}`, control character, edge blank or trailing `\`). A call with
-//!   options, another argument, or a comment inside it stays; a comment after it moves
-//!   to the line above, and a one-line block holding it breaks, since a `$` command
-//!   runs to the end of its line.
+//! - **`sh` as `$`.** An `sh("…")` call that is the whole right side of `:=`, `=` or a
+//!   one-value `return` prints as the `$` value that runs the same command, when its one
+//!   argument is a plain `"…"` string a `$` line spells the same (no `#{…}`, control
+//!   character, edge blank or trailing `\`). A call with options, another argument, or a
+//!   comment inside it stays, and so does a bare `sh("…")` statement, which a `$` line
+//!   would make fail the run (§7.9); a comment after it moves to the line above, and a
+//!   one-line block holding it breaks, since a `$` command runs to the end of its line.
 //! - **As written.** Numbers, `"…"` strings and `$` lines are copied from the source (a
 //!   `$` line written for an `sh` call prints from its text); a backtick string moves
 //!   with the line its opening fence is on, its content and closing fence by the same

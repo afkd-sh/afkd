@@ -27,6 +27,8 @@ standup_digest :: service(daily) {
   work_dir "/path/to/repo"
 
   on_run(run: core.Run) {
-    reviewer <- "Summarize what changed since yesterday and flag anything urgent."
+    // A send returns its reply; a failed one is checked here, so it fails the run.
+    reply := reviewer <- "Summarize what changed since yesterday and flag anything urgent."
+    if !reply.ok { fail("reviewer: #{reply.error}") }
   }
 }

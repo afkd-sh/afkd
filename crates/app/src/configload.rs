@@ -784,7 +784,7 @@ import "@acme/tracker"
 develop :: service(tracker) {
   board "Board — ボード ✓"
   on_run(run: core.Run, card: tracker.Card) {
-    tracker.move_to(card, "In Progress — 進行中\nline two")
+    _ = tracker.move_to(card, "In Progress — 進行中\nline two")
   }
 }
 "##,

@@ -392,7 +392,7 @@ import "@acme/kanban"
 develop :: service(kanban) { … }         the main kind, card
 reviews :: service(kanban.pr) { … }      every other kind is leaf.kind
 fast    :: agent(kanban.fast) { … }
-kanban.move_to(card, "Review", at=.top)   an action, returning a result
+kanban.move_to(card, "Review", at=.top)   an action, returning nil or an error
 with kanban.lock(card) { … }             a withable
 kanban.Card                              a handle type
 ```
@@ -779,8 +779,9 @@ intake :: service(inbox) {
   }
 
   on_done(run: core.Run, item: inbox.Item, outcome: core.Outcome) {
-    inbox.archive(item)
-    inbox.note("#{item.id} handled in #{run.id}: #{item.title}", labels=[ "triaged" ])
+    archived := inbox.archive(item)
+    if archived != nil { fail("inbox.archive: #{archived.message}") }
+    _ = inbox.note("#{item.id} handled in #{run.id}: #{item.title}", labels=[ "triaged" ])
   }
 }
 ```
@@ -987,9 +988,9 @@ for each reply and restarts your child when one is missed. Plan for the service 
 being out of reach. When it is, take the action for delivery: queue it, answer
 `{"ok":true}`, and retry it in the background, keeping one item's actions in the order
 they arrived. Answer `{"ok":false}` only for a refusal a retry cannot fix, such as a list
-the board does not have. A failed action left as a statement fails the rest of its slot,
-so answering an outage with `{"ok":false}` costs every later action in that `on_fail`
-too. `@afkd/trello` works this way: it retries a write Trello could not take every
+the board does not have. A slot that checks a failed action and calls `fail` skips the rest
+of its slot, so answering an outage with `{"ok":false}` can cost every later action in that
+`on_fail` too. `@afkd/trello` works this way: it retries a write Trello could not take every
 5 seconds, doubling to 5 minutes, for up to an hour, and logs each write it gives up on.
 
 The afkd language's shape does not depend on what is installed. An action call is an
@@ -1009,12 +1010,13 @@ and from the procs they call. The [trigger config](#a-complete-trigger-plugin) a
 the example: its `on_done` archives the item it was passed and leaves a note. Anywhere
 else, an action gets [a child for one call](#a-child-for-one-call).
 
-What a failure does is the language's rule for any fallible call
+What a failure does is the language's rule for any call that can fail
 ([lang-v2 §7.9](lang-v2.md), §13.8), not one actions invent:
 
-- **A refused action is an `inbox.Error`**, not a fault, its `message` your `error`. Code
-  that reads it — `if inbox.archive(item) != nil { … }` — carries on either way; a call
-  left as a statement fails its slot.
+- **A refused action is an `inbox.Error`**, not a fault, its `message` your `error`. No
+  call fails its slot by itself: the slot carries on unless it checks the error and calls
+  `fail`, as in `if inbox.archive(item) != nil { fail(…) }`, and a call left alone as a
+  statement is a load warning.
 - **A failing `on_claim`** releases the claim and fails the run: `on_run` never starts.
 - **A failing post-run hook** is logged, and never changes the run's outcome.
 
@@ -1097,7 +1099,8 @@ digest :: service(interval) {
   every    1h
 
   on_run(run: core.Run) {
-    inbox.note("digest ran in #{run.id}", labels=[ "digest" ])
+    err := inbox.note("digest ran in #{run.id}", labels=[ "digest" ])
+    if err != nil { fail("inbox.note: #{err.message}") }
   }
 }
 ```

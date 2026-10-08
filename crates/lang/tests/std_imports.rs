@@ -842,15 +842,15 @@ fn strconv_example_type_checks() {
     assert_typecheck(dir.path(), &[], &[], "");
 }
 
-/// The §14.2 `fs.write_file` example: a write whose error is handled, and one on its own
-/// line whose failure fails the run.
+/// The §14.2 `fs.write_file` example: a write whose error is handled, and one whose
+/// error is dropped on purpose.
 const WRITE_FILE_EXAMPLE: &str = r##"import "core:fs"
 
 save :: proc(dir: string, notes: string) {
   err := fs.write_file("#{dir}/notes.md", notes)
   if err != nil { fail("could not save notes: #{err.message}") }
 
-  fs.write_file("#{dir}/plan.md", notes)   // on its own line: a failure fails the run
+  _ = fs.write_file("#{dir}/plan.md", notes)   // best effort: a failure is dropped
 }
 "##;
 
@@ -889,6 +889,10 @@ count :: proc(p: string) -> int {
 W :: fs.write_file("ノート/計画 ✓.md", "日本\n")
      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+daemon.afkd:6:3: warning: the fs.Error? that fs.write_file returns is never used
+  fs.write_file(p, 3)
+  ^^^^^^^^^^^^^^^^^^^
+  hint: check it, as in err := fs.write_file(…) then if err != nil { fail(err.message) }, or drop it with _ = fs.write_file(…)
 daemon.afkd:6:20: error: expected string, found int
   fs.write_file(p, 3)
                    ^
@@ -897,6 +901,10 @@ daemon.afkd:6:20: error: expected string, found int
 daemon.afkd:7:3: error: missing argument text of fs.write_file
   fs.write_file(p)
   ^^^^^^^^^^^^^^^^
+daemon.afkd:7:3: warning: the fs.Error? that fs.write_file returns is never used
+  fs.write_file(p)
+  ^^^^^^^^^^^^^^^^
+  hint: check it, as in err := fs.write_file(…) then if err != nil { fail(err.message) }, or drop it with _ = fs.write_file(…)
 daemon.afkd:11:10: error: expected int, found fs.Error?
   return fs.write_file(p, "x")
          ^^^^^^^^^^^^^^^^^^^^^
@@ -1100,7 +1108,7 @@ daemon.afkd:7:9: error: strconv.parse_int returns 2 values, where one value is e
   takes(strconv.parse_int(text))
         ^^^^^^^^^^^^^^^^^^^^^^^
   hint: destructure them first, one name per value: n, err := strconv.parse_int(…)
-daemon.afkd:8:3: error: the 2 values that strconv.parse_int returns are discarded
+daemon.afkd:8:3: warning: the 2 values that strconv.parse_int returns are never used
   strconv.parse_int("合計 — 7")
   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: use them: n, err := strconv.parse_int(…), or drop them with _ = strconv.parse_int(…)
@@ -1250,7 +1258,7 @@ daemon.afkd:7:12: error: git.is_merged returns 2 values, where one value is expe
   $ echo #{git.is_merged("feat/ünï — 日本", into="master")}
            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: destructure them first, one name per value: merged, err := git.is_merged(…)
-daemon.afkd:8:3: error: the 2 values that git.is_merged returns are discarded
+daemon.afkd:8:3: warning: the 2 values that git.is_merged returns are never used
   git.is_merged(branch, into="main")
   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: use them: merged, err := git.is_merged(…), or drop them with _ = git.is_merged(…)
@@ -1342,7 +1350,7 @@ nightly :: service(daily) {{
   on_run(run: core.Run) {{
     notes := {ns}.read("#{{run.scratch_dir}}/メモ — notes ✓.md")
     text, err := {ns}.read("/srv/ノート/40 commit ✓.md")
-    builder <- {ns}.read("#{{run.scratch_dir}}/prompt.md")
+    _ = builder <- {ns}.read("#{{run.scratch_dir}}/prompt.md")
     $ echo #{{notes}} #{{text}} #{{err == nil}}
   }}
 }}
@@ -1368,9 +1376,9 @@ daemon.afkd:10:18: error: fs.read is now fs.read_file
     text, err := fs.read("/srv/ノート/40 commit ✓.md")
                  ^^^^^^^
   hint: write fs.read_file
-daemon.afkd:11:16: error: fs.read is now fs.read_file
-    builder <- fs.read("#{run.scratch_dir}/prompt.md")
-               ^^^^^^^
+daemon.afkd:11:20: error: fs.read is now fs.read_file
+    _ = builder <- fs.read("#{run.scratch_dir}/prompt.md")
+                   ^^^^^^^
   hint: write fs.read_file
 "##,
     );
