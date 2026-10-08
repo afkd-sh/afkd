@@ -389,7 +389,7 @@ directory; delete this line`. Every file ends in `.afkd`, and a `#!` line may op
 | `"core:env"`      | `env.get` and `env.vars`                                            |
 | `"core:daemon"`   | `daemon.start`, `daemon.stop`, … and `daemon.Error`                 |
 | `"core:time"`     | `time.sleep`                                                        |
-| `"core:strconv"`  | `strconv.parse_int` and `strconv.parse_float`                       |
+| `"core:strconv"`  | `strconv.parse_int`, `strconv.parse_float` and `strconv.Error`      |
 | `"core:schedule"` | the kinds `interval`, `daily`, `hourly`, `monthly` and `manual`     |
 | `"core:fswatch"`  | the kind `fswatch`                                                  |
 | `"core:webhook"`  | the kind `webhook` and `webhook.Request`                            |
@@ -516,12 +516,14 @@ words in a setting: `effort high`, `network none`.
 **Results and errors.** A call that runs a program returns a `core.Process_Result` (`ok`,
 `code`, `stdout`, `stderr`, `error`, `duration`; from `sh`, `git.fetch` and a `$` value),
 a type of `import "core"`. `code` is `-1` when there is no exit status, as
-after a timeout; `error` says why the call failed and is empty when it did not. Any other
-call that can fail returns only its package's error, `nil` when it worked: `fs.Error?`
-(`message`, `path`) from `fs.make_dir`, `fs.write_file`, `fs.remove_file`, `fs.remove_dir`
-and as `fs.read_file`'s second value; `daemon.Error?` (`message`, `service`) from every
-`daemon.*` call; `<leaf>.Error?` (`message`) from a plugin's actions, which afkd provides
-for every provider. `path` is the path as the call was given it; `service` the service the call
+after a timeout; `error` says why the call failed and is empty when it did not. Every
+other failure is an error value: a call that can fail returns its package's error last,
+`nil` when it worked, after its value if it has one: `fs.Error?` (`message`, `path`) from
+`fs.make_dir`, `fs.write_file`, `fs.remove_file`, `fs.remove_dir` and as `fs.read_file`'s
+second value; `daemon.Error?` (`message`, `service`) from every `daemon.*` call;
+`strconv.Error?` (`message`) as `strconv.parse_int`'s and `strconv.parse_float`'s second
+value; `<leaf>.Error?` (`message`) from a plugin's actions, which afkd provides for every
+provider. `path` is the path as the call was given it; `service` the service the call
 named, empty for `reload`, `quit` and the capacity calls. An error has no `ok`: test it with
 `err != nil`, and read `err.message` there.
 
@@ -530,6 +532,7 @@ err := fs.make_dir("cache", parents=true)      // err: fs.Error?
 if err != nil { fail("cannot make cache: #{err.message}") }
 
 text, read_err := fs.read_file(NOTES)          // read_err: fs.Error?
+n, parse_err := strconv.parse_int(text)        // parse_err: strconv.Error?
 stop_err := daemon.stop(develop)               // daemon.Error?
 move_err := trello.move_to(card, "Review")     // trello.Error?
 ```
@@ -549,7 +552,10 @@ is a `T` (a local or parameter, not reassigned in between). `left ?? right` give
 when `left` is `nil` (a left side that is never `nil` is an error). A map key read is a
 `V?` (a missing key is `nil`) and so is `env.get(name)`; a constant read with written keys
 (`SITES.blog.dir`) is checked at load and is a plain `V`. `env.get("NAME") ?? "x"`
-covers an unset variable, and an empty variable is `""`.
+covers an unset variable, and an empty variable is `""`. A `T?` means absence, never a
+failure: `??` and `== nil` on a call that hands its failure back as a value
+(`strconv.parse_int(s) ?? 0`, `fs.read_file(p) == nil`) are errors whose hint destructures
+the call.
 
 ```conf
 import "core:fs"
@@ -728,10 +734,12 @@ actions, `git.fetch`, `daemon.*`, plugin actions, `<-` and a `$` command used as
 | discarded: `_ = sh(…)`, `_ = $ make lint`     | nothing; the value and its failure are dropped  |
 | passed, returned or stored: `check(sh(…))`    | nothing; the receiver decides                   |
 
-`fs.read_file` hands its failure back as a second value instead, an `fs.Error?`:
-`text, err := fs.read_file(p)` uses it, so the run carries on with the reason in
-`err.message`; `text, _ :=` ignores it. Where one value is expected, as in
-`builder <- fs.read_file(p)`, a failure fails the run.
+`fs.read_file` and the `strconv` parses hand their failure back as a second value instead,
+the package's error: `text, err := fs.read_file(p)` uses it, so the run carries on with
+the reason in `err.message`; `n, _ := strconv.parse_int(s)` ignores it. Where one value is
+expected, as in `builder <- fs.read_file(p)`, `fs.read_file` gives its text and a failure
+fails the run; a `strconv` parse has no one-value form, so `x := strconv.parse_int(s)` is a
+load error whose hint writes `n, err := strconv.parse_int(…)`.
 
 Everything else fails the run outright: `fail(…)`, a proc whose body failed (a proc's
 failure reaches its caller and cannot be caught), an index out of range, adding to a
@@ -1727,8 +1735,8 @@ env.vars(vars: map[string]) -> core.Scope          overlay variables for a block
 
 time.sleep(d: duration)                            a statement; a stop wakes it, not a fault
 
-strconv.parse_int(s: string) -> int?               s as an int, or nil when it is not one
-strconv.parse_float(s: string) -> float?           s as a float, or nil when it is not one
+strconv.parse_int(s: string) -> (int, strconv.Error?)       s as an int and nil, or 0 and why not
+strconv.parse_float(s: string) -> (float, strconv.Error?)   s as a float and nil, or 0.0 and why not
 ```
 
 - **`sh`** runs `cmd` with `/bin/sh -c` in its own process group. Its `timeout` is
@@ -1776,8 +1784,12 @@ strconv.parse_float(s: string) -> float?           s as a float, or nil when it 
   bare `sleep(30s)` is an error whose hint writes `time.sleep(30s)`.
 - **`strconv.parse_int`** and **`strconv.parse_float`** turn text into a number, from
   `import "core:strconv"`: whitespace is trimmed, then the whole string must be one decimal
-  number (a sign, `_` between digits), else `nil`. `strconv.parse_int` is `nil` outside the
-  64-bit range; `strconv.parse_float` also reads `.5`, `1.` and `1e3`, never `"nan"` or `"inf"`.
+  number (a sign, `_` between digits). They return the number and a `strconv.Error?`: on
+  failure `0` or `0.0` and an error whose `message` is `not a number`, or `out of range` for
+  an int outside 64 bits or a float too large for a double. `strconv.parse_float` also reads
+  `.5`, `1.` and `1e3`, never `"nan"` or `"inf"`. Destructure the call,
+  `ratio, err := strconv.parse_float(text)` then `if err != nil { ratio = 0.5 }`: there is
+  no one-value form and no `??` fallback.
 
 ---
 

@@ -714,7 +714,7 @@ develop :: service(kanban) {
         r##"daemon.afkd:4:17: error: unknown type "afkd.Result"
 keep :: proc(r: afkd.Result) { }
                 ^^^^^^^^^^^
-  hint: a call that can fail returns its package's error, nil when it worked: fs.Error, git.Error, daemon.Error, or <plugin>.Error for a plugin's actions
+  hint: a call that can fail returns its package's error, nil when it worked: fs.Error, git.Error, daemon.Error, strconv.Error, or <plugin>.Error for a plugin's actions
 daemon.afkd:6:17: error: unknown type "fs.Eror"
 typo :: proc(e: fs.Eror) { }
                 ^^^^^^^

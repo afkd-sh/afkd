@@ -125,7 +125,7 @@ file imports each std package it uses the way it imports a package or a plugin:
 | `import "core:env"`      | `env.get`, `env.vars`                                                    |
 | `import "core:daemon"`   | `daemon.start`, `daemon.stop`, `daemon.restart`, `daemon.run`, `daemon.reload`, `daemon.quit`, `daemon.set_capacity`, `daemon.reset_capacity`, `daemon.Error` |
 | `import "core:time"`     | `time.sleep`                                                             |
-| `import "core:strconv"`  | `strconv.parse_int`, `strconv.parse_float`                               |
+| `import "core:strconv"`  | `strconv.parse_int`, `strconv.parse_float`, `strconv.Error`              |
 | `import "core:schedule"` | the service kinds `interval`, `daily`, `hourly`, `monthly`, `manual`     |
 | `import "core:fswatch"`  | the service kind `fswatch`                                               |
 | `import "core:webhook"`  | the service kind `webhook`, and `webhook.Request`                        |
@@ -442,14 +442,16 @@ enum is expected.
 
 ### Results, errors and conditions
 
-A call that runs a program returns a `core.Process_Result`; any other call that can fail
-returns only its package's error, `nil` when it worked:
+A call that runs a program returns a `core.Process_Result`. Every other failure is an
+error value: a call that can fail returns its package's error last, `nil` when it worked,
+after its value if it has one:
 
 | Type                  | Fields                                                | Returned by                                                                                      |
 |-----------------------|-------------------------------------------------------|--------------------------------------------------------------------------------------------------|
 | `core.Process_Result` | `ok`, `code`, `stdout`, `stderr`, `error`, `duration` | `sh(…)`, `git.fetch(…)`, a `$` value                                                             |
 | `fs.Error?`           | `message`, `path`                                     | `fs.make_dir`, `fs.write_file`, `fs.remove_file`, `fs.remove_dir`, `fs.read_file`'s second value |
 | `daemon.Error?`       | `message`, `service`                                  | every `daemon.*` call                                                                            |
+| `strconv.Error?`      | `message`                                             | `strconv.parse_int`'s and `strconv.parse_float`'s second value                                   |
 | `trello.Error?`       | `message`                                             | a plugin's actions, `trello.move_to` here                                                        |
 
 `ok` says whether the program succeeded; `code` is the exit status (`-1` when there is
@@ -465,6 +467,7 @@ err := fs.make_dir("cache", parents=true)      // err: fs.Error?
 if err != nil { fail("cannot make cache: #{err.message}") }
 
 text, read_err := fs.read_file(NOTES)          // read_err: fs.Error?
+n, parse_err := strconv.parse_int(text)        // parse_err: strconv.Error?
 stop_err := daemon.stop(develop)               // daemon.Error?
 move_err := trello.move_to(card, "Review")     // trello.Error?
 ```
@@ -490,7 +493,9 @@ interpolation — it is checked: inside `if x != nil { … }`, and after
 keys, `SITES.blog.dir`, is checked at load instead and is a plain `V`.
 `env.get("NAME") ?? "fallback"` covers an unset variable. An empty variable
 is `""`, not `nil`. `??` is not a falsy check: a left side that is never `nil` is an
-error.
+error. A `T?` means absence, never a failure: a call that can fail says so with an error
+value, so `??` and `== nil` on `strconv.parse_int(s)` or `fs.read_file(p)` are errors
+whose hint destructures the call instead.
 
 <!-- validate: decl -->
 ```conf
@@ -686,7 +691,8 @@ for _ in 0..<3 {
 ### Failure
 
 A **fallible** call returns a `core.Process_Result`, a package's error or a reply: `sh`, the `fs`
-actions, `git.fetch`, `daemon.*`, plugin actions, `<-` and a `$` command used as a value. What its failure does depends only on how its value is used — **an unused failure
+actions, `git.fetch`, `daemon.*`, plugin actions, `<-`, the `strconv` parses and a `$` command
+used as a value. What its failure does depends only on how its value is used — **an unused failure
 fails the run, a used one does not**:
 
 | Use                                         | On failure                                      |
@@ -698,10 +704,12 @@ fails the run, a used one does not**:
 | discarded: `_ = sh(…)`, `_ = $ make lint`   | nothing; the value and its failure are dropped  |
 | passed, returned or stored: `check(sh(…))`  | nothing; the receiver decides                   |
 
-`fs.read_file` hands its failure back as a second value, an `fs.Error?`:
-`text, err := fs.read_file(p)` uses it, so the run carries on with the reason in
-`err.message`, and `text, _ := fs.read_file(p)` ignores it. Where one value is expected, as
-in `builder <- fs.read_file(p)`, a failure fails the run.
+`fs.read_file` and the `strconv` parses hand their failure back as a second value, the
+package's error: `text, err := fs.read_file(p)` uses it, so the run carries on with the
+reason in `err.message`, and `n, _ := strconv.parse_int(s)` ignores it. Where one value is
+expected, as in `builder <- fs.read_file(p)`, `fs.read_file` gives its text and a failure
+fails the run; a `strconv` parse has no such form, so `x := strconv.parse_int(s)` is a load
+error whose hint writes `n, err := strconv.parse_int(…)`.
 
 Everything else fails the run outright: `fail(…)`, a proc whose body failed (a proc's failure
 propagates to its caller and cannot be caught), an index out of range, adding to a missing
@@ -2321,21 +2329,26 @@ for _ in 0..<10 {
 
 | Signature | Notes |
 |-----------|-------|
-| `strconv.parse_int(s: string) -> int?` | `s` as an `int`, or `nil` when it is not one |
-| `strconv.parse_float(s: string) -> float?` | `s` as a `float`, or `nil` when it is not one |
+| `strconv.parse_int(s: string) -> (int, strconv.Error?)` | `s` as an `int` and `nil`, or `0` and why it is not one |
+| `strconv.parse_float(s: string) -> (float, strconv.Error?)` | `s` as a `float` and `nil`, or `0.0` and why it is not one |
 
-They turn text — a file, a reply, a `$` command's output — into a number, and `??` gives
-the fallback. Leading and trailing whitespace is trimmed first, so a trailing newline is
-fine; after that the whole string must be the number, so `"42abc"` is `nil`. Digits are
-decimal, with an optional `+` or `-` and `_` between two digits, as in a literal.
-`strconv.parse_int` is `nil` outside the 64-bit range. `strconv.parse_float` also reads
-`.5`, `1.` and an exponent such as `1e3` or `2.5e-3`; `"nan"`, `"inf"` and a value too large
-for a double are `nil`.
+They turn text — a file, a reply, a `$` command's output — into a number, and hand a
+failure back as a `strconv.Error` beside it, as `fs.read_file` does. Leading and trailing
+whitespace is trimmed first, so a trailing newline is fine; after that the whole string
+must be the number, so `"42abc"` is not one. Digits are decimal, with an optional `+` or
+`-` and `_` between two digits, as in a literal. `strconv.parse_float` also reads `.5`,
+`1.` and an exponent such as `1e3` or `2.5e-3`, never `"nan"` or `"inf"`; a value too small
+to hold is `0.0`. The error's `message` is `not a number`, or `out of range` for an int
+outside 64 bits or a float too large for a double.
+
+A parse is destructured: there is no one-value form and no `??` fallback, so write the
+fallback after checking the error.
 
 <!-- validate: steps -->
 ```conf
-count := strconv.parse_int(fs.read_file("count.txt")) ?? 0
-ratio := strconv.parse_float(" 0.75\n") ?? 0.5
+ratio, err := strconv.parse_float(" 0.75\n")
+if err != nil { ratio = 0.5 }
+count, _ := strconv.parse_int(fs.read_file("count.txt")) // 0 when it does not parse
 $ echo "#{count + 1} #{ratio}"
 ```
 
@@ -2728,7 +2741,7 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
 | lexical | unknown escapes, unterminated strings, a backtick string on one line, a line indented less than its closing fence, invalid numbers and durations, a missing `;` between same-line statements, missing commas, a trailing comma missing on a multi-line list or present on a single-line one |
 | packages | a malformed import path (absolute, `..`, `.` or empty segments, a trailing `/`, empty, or into `plugins/`), an import of a directory that does not exist or holds no `.afkd` file, a package directory whose name is not a `lower_snake` identifier or is a reserved word, two loaded packages with one name, an import cycle, an import of `main` |
 | names | an undefined name, duplicates across a package's files, case-only duplicates, a name not in its case, a reserved word used as a name, shadowing, assigning a constant, a definition or a loop variable |
-| types | every expression, argument, return and setting value; a member outside its enum, a `.member` with no enum expected, a string where an enum is expected; a condition that is not a `bool`; a `T?` used as a `T` before a `nil` check, `nil` where no `T?` is wanted, `x := nil`; `??` on a left side that is never `nil`; mixed lists and maps; untyped empty literals; interpolating what cannot be; a struct literal missing or inventing a field |
+| types | every expression, argument, return and setting value; a member outside its enum, a `.member` with no enum expected, a string where an enum is expected; a condition that is not a `bool`; a `T?` used as a `T` before a `nil` check, `nil` where no `T?` is wanted, `x := nil`; `??` on a left side that is never `nil`, and `??` or `== nil` on a call that hands its failure back as a value; mixed lists and maps; untyped empty literals; interpolating what cannot be; a struct literal missing or inventing a field |
 | constants | a non-load-time expression, a cycle, a missing literal key of a constant map, in a constant or in code |
 | procs | a path missing its `return`, a value returned without `-> T`, a parameter with no type and no default, a required parameter after an optional one, recursion, a discarded non-call statement |
 | settings | unknown and duplicate keys, a missing required key, an unknown enum value, a single value where a list is wanted, a relative path, a jitter range where none is allowed or inverted |

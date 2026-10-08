@@ -42,8 +42,9 @@ pub(crate) enum Val {
     Unit,
     /// `nil`: a `T?` that holds nothing (§5.7).
     Nil,
-    /// A multi-value proc's return (§7.6), or a destructured `fs.read_file`'s text and error
-    /// (§14.2), which only a destructuring or `_ =` takes; never stored.
+    /// A multi-value proc's return (§7.6), or a std call's value and error (§7.9): a
+    /// strconv parse's, or a destructured `fs.read_file`'s (§14.2); only a destructuring or
+    /// `_ =` takes one, and it is never stored.
     Values(Vec<Val>),
 }
 

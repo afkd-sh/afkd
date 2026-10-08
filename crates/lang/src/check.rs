@@ -58,8 +58,8 @@
 //! - **Qualified types** are a std package's types, `core.Run`, `core.Outcome`,
 //!   `core.Process_Result`, `webhook.Request`, `claude.Agent` and `claude.Reply`, under
 //!   the name the file imports the package as ([`collection`](crate::collection)); a
-//!   package's error type (`fs.Error`, `git.Error`, `daemon.Error`, and `<leaf>.Error` for
-//!   every imported provider plugin); each worker kind's agent and reply type of a
+//!   package's error type (`fs.Error`, `git.Error`, `daemon.Error`, `strconv.Error`, and
+//!   `<leaf>.Error` for every imported provider plugin); each worker kind's agent and reply type of a
 //!   provider plugin, `<leaf>.Agent` and `<leaf>.Reply` for its main kind and
 //!   `<leaf>.Fast_Agent` and `<leaf>.Fast_Reply` for a kind `fast` (§9.3); and a provider
 //!   plugin's handle types, `kanban.Card`, whose fields are `id` and
@@ -119,7 +119,7 @@ use crate::resolve::{
 use crate::schema::{
     or_list, CallSchema, ParamType, PluginSchema, Schemas, ValueType, AGENT_KINDS, HANDLE_CORE,
 };
-use crate::stdlib::{self, StdFn};
+use crate::stdlib::{self, ErrorValue, StdFn};
 use crate::suggest::{habit_hint, nearest, snippet};
 use crate::types::{
     builtin_field, kind_text, reply_field, show_types, with_article as a, worker_type, AgentKind,
@@ -456,7 +456,7 @@ struct Pos {
     /// this check, the note reporting one; `None` where a bare word is not reported.
     bare_word: Option<&'static str>,
     /// The right of a destructuring or `_ =` (§7.2, §7.3), where a call gives all its
-    /// values, `fs.read_file`'s error included (§14.2).
+    /// values, a value-and-error call's error included (§7.9).
     several: bool,
 }
 
@@ -1947,7 +1947,7 @@ impl<'a> Checker<'a> {
                         ),
                         format!(
                             "use them: {} := {shown}(…), or drop them with _ = {shown}(…)",
-                            names_for(rets.len())
+                            self.destructure_names(sc, callee, rets.len())
                         ),
                     ),
                 };
@@ -2513,7 +2513,7 @@ impl<'a> Checker<'a> {
                             )
                             .hint(format!(
                                 "destructure them first, one name per value: {} := {shown}(…)",
-                                names_for(n)
+                                self.destructure_names(sc, callee, n)
                             )),
                         );
                         Type::Unknown
@@ -3083,7 +3083,7 @@ impl<'a> Checker<'a> {
                 Type::Bool
             }
             Eq | Ne if is_nil(lhs) || is_nil(rhs) => {
-                self.nil_comparison(sc, expr, lhs, rhs);
+                self.nil_comparison(sc, expr, op, lhs, rhs);
                 Type::Bool
             }
             Eq | Ne | Lt | Le | Gt | Ge => {
@@ -3281,6 +3281,27 @@ impl<'a> Checker<'a> {
         rhs: &'a Expr,
         expected: Option<&Type>,
     ) -> Type {
+        if let Some((call, callee, error)) = self.error_value_call(sc, lhs) {
+            // `??` reads absence only (§5.7): a failure is the error beside the value.
+            let rets = self.values(sc, call);
+            let shown = self.text(sc.file, callee.span);
+            let fallback = snippet(self.text(sc.file, rhs.span));
+            let name = error.name;
+            self.push(
+                sc.file,
+                Diagnostic::error(
+                    lhs.span,
+                    format!("?? cannot read the error {shown} returns"),
+                )
+                .hint(format!(
+                    "destructure it and check the error: {name}, err := {shown}(…), then \
+                     if err != nil {{ {name} = {fallback} }}"
+                )),
+            );
+            let value = rets.first().cloned().unwrap_or(Type::Unknown);
+            self.expect(sc, rhs, &value, VALUE, Why::Plain);
+            return Type::Unknown;
+        }
         let l = self.expr(sc, lhs, None, VALUE);
         if !matches!(l, Type::Optional(_) | Type::Unknown) {
             self.push(
@@ -3317,7 +3338,14 @@ impl<'a> Checker<'a> {
 
     /// `left == nil` or `left != nil`, either way round (§6.3): the other side must be a
     /// `T?`.
-    fn nil_comparison(&mut self, sc: &mut Scope<'a>, expr: &'a Expr, lhs: &'a Expr, rhs: &'a Expr) {
+    fn nil_comparison(
+        &mut self,
+        sc: &mut Scope<'a>,
+        expr: &'a Expr,
+        op: BinaryOp,
+        lhs: &'a Expr,
+        rhs: &'a Expr,
+    ) {
         let other = match (is_nil(lhs), is_nil(rhs)) {
             (true, true) => {
                 self.push(
@@ -3330,6 +3358,23 @@ impl<'a> Checker<'a> {
             (true, false) => rhs,
             _ => lhs,
         };
+        if let Some((call, callee, _)) = self.error_value_call(sc, other) {
+            // A failure is the error beside the value, never a `nil` value (§5.7).
+            self.values(sc, call);
+            let shown = self.text(sc.file, callee.span);
+            self.push(
+                sc.file,
+                Diagnostic::error(
+                    expr.span,
+                    format!("{} nil cannot read the error {shown} returns", op.as_str()),
+                )
+                .hint(format!(
+                    "destructure it and test the error, nil when the call worked: \
+                     _, err := {shown}(…), then if err != nil {{ … }}"
+                )),
+            );
+            return;
+        }
         let ty = self.expr(sc, other, None, VALUE);
         if matches!(ty, Type::Optional(_) | Type::Unknown) {
             return;
@@ -4061,8 +4106,9 @@ impl<'a> Checker<'a> {
                     )),
             );
         }
-        // Where one value is expected, `fs.read_file` gives its text alone (§7.9).
-        if !pos.several && std.is_some_and(|f| f.error_value) {
+        // Where one value is expected, a call whose error value stands alone gives its
+        // first value (`fs.read_file`'s text, §7.9).
+        if !pos.several && std.and_then(|f| f.error_value).is_some_and(|e| e.alone) {
             return sig.rets[..1].to_vec();
         }
         sig.rets.clone()
@@ -4070,23 +4116,54 @@ impl<'a> Checker<'a> {
 
     /// Whether `callee` is `env.get`, through whatever name the file binds `core:env` as.
     fn is_env_get(&self, sc: &Scope<'a>, callee: &Expr) -> bool {
+        self.std_callee(sc, callee)
+            .is_some_and(|f| f.ns == Some("env") && f.name == "get")
+    }
+
+    /// The std function `callee` names through whatever name the file binds its package
+    /// as, as [`callee`](Self::callee) finds it; looked at only, nothing reported.
+    fn std_callee(&self, sc: &Scope<'a>, callee: &Expr) -> Option<&'static StdFn> {
         let ExprKind::Field {
             base,
             member: Member::Name(member),
         } = &callee.kind
         else {
-            return false;
+            return None;
         };
         let ExprKind::Name(name) = &base.kind else {
-            return false;
+            return None;
         };
-        member.name == "get"
-            && name != "_"
-            && sc.local(name).is_none()
-            && matches!(
-                self.lookup(sc.file, name, base.span),
-                Some(Target::Std("env"))
-            )
+        if name == "_" || sc.local(name).is_some() {
+            return None;
+        }
+        match self.lookup(sc.file, name, base.span) {
+            Some(Target::Std(ns)) => stdlib::lookup(Some(ns), &member.name),
+            _ => None,
+        }
+    }
+
+    /// `value`, through parentheses, when it is a call of a std function that hands its
+    /// failure back as a value (§7.9): the call, its callee and that error value.
+    fn error_value_call(
+        &self,
+        sc: &Scope<'a>,
+        value: &'a Expr,
+    ) -> Option<(&'a Expr, &'a Expr, ErrorValue)> {
+        let call = strip_parens(value);
+        let ExprKind::Call { callee, .. } = &call.kind else {
+            return None;
+        };
+        let error = self.std_callee(sc, callee)?.error_value?;
+        Some((call, callee, error))
+    }
+
+    /// The names a hint destructures the `n` values of a call of `callee` into: the value
+    /// and `err` for a std call that hands its failure back (`n, err`), else `a, b`.
+    fn destructure_names(&self, sc: &Scope<'a>, callee: &Expr, n: usize) -> String {
+        match self.std_callee(sc, callee).and_then(|f| f.error_value) {
+            Some(error) if n == 2 => format!("{}, err", error.name),
+            _ => names_for(n),
+        }
     }
 
     /// Records a call at `span` that reaches `to`: for the agents the code it is in

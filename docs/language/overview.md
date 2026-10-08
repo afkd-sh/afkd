@@ -543,7 +543,7 @@ Full rules: [schemas](../lang-v2.md#511-schemas).
 
 ### Nil and optional types
 
-`nil` means "nothing here", and only a type that says so can hold it: `string?` is a string or `nil`, `Problem?` a `Problem` or `nil`. A plain `string` is never `nil`, so it needs no check. A `T?` is checked before it is used as a `T`: inside `if x != nil { ... }`, and after `if x == nil { return }`, `x` is a `T`. `??` gives the value to use when the left side is `nil`.
+`nil` means "nothing here", and only a type that says so can hold it: `string?` is a string or `nil`, `Problem?` a `Problem` or `nil`. A plain `string` is never `nil`, so it needs no check. A `T?` is checked before it is used as a `T`: inside `if x != nil { ... }`, and after `if x == nil { return }`, `x` is a `T`. `??` gives the value to use when the left side is `nil`. `nil` only ever means absence, never a failure: a call that can fail reports it as an error value, below.
 
 Reading a map key gives a `T?`, since the key may be missing, and so does `env.get("NAME")`, since the variable may be unset. A constant read with written keys, `PORTS.web`, is checked at load instead and is a plain value. An empty variable is a value: `""`.
 
@@ -623,13 +623,14 @@ What the runtime itself hands you has a type in `import "core"`, a webhook's req
 | `core.Sandbox` | none | a sandbox's name |
 | `core.Queue` | none | a queue's name |
 
-What a call returns is a type of its own: `sh` returns a `core.Process_Result`, and every other call that can fail returns its package's error, `nil` when it worked:
+What a call returns is a type of its own: `sh` returns a `core.Process_Result`, and every other call that can fail returns its package's error last, `nil` when it worked, after its value if it has one:
 
 | Type | Fields | Comes from |
 | --- | --- | --- |
 | `core.Process_Result` | `ok`, `code`, `stdout`, `stderr`, `error`, `duration` | `sh`, `git.fetch`, a `$` command used as a value |
 | `fs.Error?` | `message`, `path` | `fs.make_dir`, `fs.write_file`, `fs.remove_file`, `fs.remove_dir`, and `fs.read_file`'s second value |
 | `daemon.Error?` | `message`, `service` | every `daemon` call |
+| `strconv.Error?` | `message` | `strconv.parse_int`'s and `strconv.parse_float`'s second value |
 | `kanban.Error?` | `message` | every action of a plugin, here `kanban`'s |
 
 `core.Scope` is the one exception: it is valid only directly after `with`, so no parameter, return or field type may name it. The rest, results, errors and replies included, go anywhere a type goes. No type fits every agent: a parameter that takes one names its kind, so `ask` below takes only a claude agent, and a codex one passed to it is a load error naming both kinds.
@@ -1015,7 +1016,7 @@ Full rules: [`fail`](../lang-v2.md#710-fail), [failure semantics](../lang-v2.md#
 
 ### Used and unused failures
 
-A call that can fail returns a result, a reply or an error: `sh` and `git.fetch` return a result, a send with `<-` a reply, and the `fs` calls that change the disk, `daemon` calls and plugin actions their error, `nil` when they worked. Whether a failure fails the run depends on whether you use the value. Left unused, as a statement on its own or a `$` line, a failed call fails the run. Read, assigned, passed to a proc, returned or stored, it is yours to handle: a result's `.ok` is `false` and its `.error` says why, an error is not `nil` and its `.message` says why, and the run carries on.
+A call that can fail returns a result, a reply or an error: `sh` and `git.fetch` return a result, a send with `<-` a reply, and the `fs` calls that change the disk, `daemon` calls and plugin actions their error, `nil` when they worked; `fs.read_file` and the `strconv` parses return their value and then their error. Whether a failure fails the run depends on whether you use the value. Left unused, as a statement on its own or a `$` line, a failed call fails the run. Read, assigned, passed to a proc, returned or stored, it is yours to handle: a result's `.ok` is `false` and its `.error` says why, an error is not `nil` and its `.message` says why, and the run carries on.
 
 ```afkd
 import "core"

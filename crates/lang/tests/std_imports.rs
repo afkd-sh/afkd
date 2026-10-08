@@ -179,7 +179,7 @@ notes :: proc(run: afkd.Run, ran: Process_Result) -> afkd.Outcome? {
 daemon.afkd:8:17: error: unknown type "afkd.Result"
 keep :: proc(r: afkd.Result) { }
                 ^^^^^^^^^^^
-  hint: a call that can fail returns its package's error, nil when it worked: fs.Error, git.Error, daemon.Error, or <plugin>.Error for a plugin's actions
+  hint: a call that can fail returns its package's error, nil when it worked: fs.Error, git.Error, daemon.Error, strconv.Error, or <plugin>.Error for a plugin's actions
 daemon.afkd:10:17: warning: service kind webhook is not imported in this file
 hook :: service(webhook) {
                 ^^^^^^^
@@ -817,17 +817,20 @@ import "core:time"
     );
 }
 
-/// The §14.9 example: a count from a file, a ratio from a reply and an argument that
-/// must be a number.
-const STRCONV_EXAMPLE: &str = r##"import "core:fs"
-import "core:strconv"
+/// The §14.9 example: a ratio from a reply with a fallback, a number that is `0` when it
+/// does not parse, and an argument that must be a number.
+const STRCONV_EXAMPLE: &str = r##"import "core:strconv"
 import "vendor:claude"
 
 budget :: proc(input: string, reply: claude.Reply) -> (int, float) {
-  count := strconv.parse_int(fs.read_file("count.txt")) ?? 0
-  ratio := strconv.parse_float(reply.text) ?? 0.5
-  if strconv.parse_int(input) == nil { fail("not a number: #{input}") }
-  return count, ratio
+  ratio, err := strconv.parse_float(reply.text)
+  if err != nil { ratio = 0.5 }
+
+  n, _ := strconv.parse_int(input)                 // 0 when it does not parse
+
+  _, bad := strconv.parse_int(input)
+  if bad != nil { fail("not a number: #{input}: #{bad.message}") }
+  return n, ratio
 }
 "##;
 
@@ -910,16 +913,16 @@ fn tally(imports: &str, ns: &str) -> String {
 
 tally :: service(manual) {{
   on_run(run: core.Run) {{
-    n := {ns}.parse_int(" 42\n")
-    f := {ns}.parse_float("日本 — 0.5 ✓")
-    $ echo "#{{n ?? 0}} #{{f ?? 0.0}}"
+    n, _ := {ns}.parse_int(" 42\n")
+    f, _ := {ns}.parse_float("日本 — 0.5 ✓")
+    $ echo "#{{n}} #{{f}}"
   }}
 }}
 "##
     )
 }
 
-/// The std functions `tally`'s slot binds locals to, as the IR lowers them.
+/// The std functions `tally`'s slot destructures into locals, as the IR lowers them.
 fn std_lets(dir: &std::path::Path) -> Vec<(Option<&'static str>, &'static str)> {
     let program = build_ir(dir, &[], &[]).unwrap_or_else(|errors| panic!("lowers:\n{errors}"));
     let Some(SettingValue::Code(code)) = program.services[0].settings.get("on_run") else {
@@ -930,6 +933,14 @@ fn std_lets(dir: &std::path::Path) -> Vec<(Option<&'static str>, &'static str)> 
         .iter()
         .filter_map(|stmt| match &stmt.kind {
             StmtKind::Let {
+                value:
+                    Expr::Call {
+                        callee: Callee::Std { ns, name },
+                        ..
+                    },
+                ..
+            }
+            | StmtKind::LetMany {
                 value:
                     Expr::Call {
                         callee: Callee::Std { ns, name },
@@ -970,9 +981,9 @@ fn strconv_is_core_strconv() {
         staged.path(),
         &[],
         &[],
-        r#"daemon.afkd:5:10: warning: strconv is not imported in this file
-    n := strconv.parse_int(" 42\n")
-         ^^^^^^^
+        r#"daemon.afkd:5:13: warning: strconv is not imported in this file
+    n, _ := strconv.parse_int(" 42\n")
+            ^^^^^^^
   hint: add import "core:strconv" at the top of the file
   note: a name from a std collection needs its import in each file that uses it
 "#,
@@ -988,49 +999,208 @@ fn strconv_is_core_strconv() {
         misspelt.path(),
         &[],
         &[],
-        r#"daemon.afkd:6:18: error: std namespace strconv has no member "parse_number"
-    f := strconv.parse_number("日本 — 0.5 ✓")
-                 ^^^^^^^^^^^^
+        r#"daemon.afkd:6:21: error: std namespace strconv has no member "parse_number"
+    f, _ := strconv.parse_number("日本 — 0.5 ✓")
+                    ^^^^^^^^^^^^
   hint: its members are parse_int and parse_float
 "#,
     );
 }
 
 #[test]
-fn strconv_results_are_optional() {
-    // A parse gives `int?` or `float?` (§14.9): `??` makes the number, a plain `int`
-    // does not take one, and it is not a call whose result may be dropped.
+fn strconv_parses_return_a_number_and_an_error() {
+    // A parse gives the number and a `strconv.Error?`, `nil` when it worked (§14.9): the
+    // error is a package error under whatever name the file imports `core:strconv` as.
+    let dir = config_dir(&[
+        (
+            "daemon.afkd",
+            r##"import "core:strconv"
+
+total :: proc(text: string, e: strconv.Error?) -> int {
+  n, err := strconv.parse_int(text)
+  if err != nil { fail("#{text}: #{err.message}") }
+  sure: int = n
+  ratio, _ := strconv.parse_float(" 0.5 — 日本 ✓")
+  _, bad := strconv.parse_float(text)
+  _ = strconv.parse_int(text)
+  last: strconv.Error? = bad
+  if last != nil { return 0 }
+  if e != nil { fail(e.message) }
+  return sure + int(ratio)
+}
+"##,
+        ),
+        (
+            "alias.afkd",
+            r##"import "core:strconv" as conv
+
+first :: proc(lines: list[string]) -> (int, conv.Error?) {
+  last: conv.Error? = nil
+  for line in lines {
+    n, err := conv.parse_int(line)
+    if err == nil { return n, nil }
+    last = err
+  }
+  return 0, last
+}
+"##,
+        ),
+    ]);
+    assert_typecheck(dir.path(), &[], &[], "");
+}
+
+#[test]
+fn a_strconv_parse_has_no_one_value_form() {
+    // Where one value is expected a parse is the multi-value error, whose hint names the
+    // number and its error; the error itself is read as every package error is (§5.4).
     let dir = config_dir(&[(
         "daemon.afkd",
         r##"import "core:strconv"
 
-total :: proc(text: string) -> int {
+total :: proc(text: string, e: strconv.Eror) -> int {
+  x := strconv.parse_int(text)
   sure: int = strconv.parse_int(text)
-  n := strconv.parse_int(text) ?? 0
-  ratio := strconv.parse_float(1) ?? 0.5
+  $ echo #{strconv.parse_float(text)}
+  takes(strconv.parse_int(text))
   strconv.parse_int("合計 — 7")
-  return sure + n + 1
+  n, err := strconv.parse_int(text)
+  y := err.message
+  $ echo #{err}
+  if err == err { return 0 }
+  if err != nil {
+    if err.ok { return 1 }
+  }
+  return n
 }
+
+takes :: proc(n: int) { }
 "##,
     )]);
     assert_typecheck(
         dir.path(),
         &[],
         &[],
-        r#"daemon.afkd:4:15: error: expected int, found int?
+        r#"daemon.afkd:3:32: error: unknown type "strconv.Eror"
+total :: proc(text: string, e: strconv.Eror) -> int {
+                               ^^^^^^^^^^^^
+  hint: strconv's only type is strconv.Error
+daemon.afkd:4:8: error: strconv.parse_int returns 2 values, where one value is expected
+  x := strconv.parse_int(text)
+       ^^^^^^^^^^^^^^^^^^^^^^^
+  hint: destructure them first, one name per value: n, err := strconv.parse_int(…)
+daemon.afkd:5:15: error: strconv.parse_int returns 2 values, where one value is expected
   sure: int = strconv.parse_int(text)
               ^^^^^^^^^^^^^^^^^^^^^^^
-  note: local sure is declared here (daemon.afkd:4)
-  hint: strconv.parse_int(text) may be nil: give a fallback with strconv.parse_int(text) ?? …, or copy it into a local and check that: x := strconv.parse_int(text), then if x != nil { … }
-daemon.afkd:6:32: error: expected string, found int
-  ratio := strconv.parse_float(1) ?? 0.5
-                               ^
-  note: parameter s of strconv.parse_float takes a string
-  hint: write "1"
-daemon.afkd:7:3: error: the int? that strconv.parse_int returns is discarded
+  hint: destructure them first, one name per value: n, err := strconv.parse_int(…)
+daemon.afkd:6:12: error: strconv.parse_float returns 2 values, where one value is expected
+  $ echo #{strconv.parse_float(text)}
+           ^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: destructure them first, one name per value: n, err := strconv.parse_float(…)
+daemon.afkd:7:9: error: strconv.parse_int returns 2 values, where one value is expected
+  takes(strconv.parse_int(text))
+        ^^^^^^^^^^^^^^^^^^^^^^^
+  hint: destructure them first, one name per value: n, err := strconv.parse_int(…)
+daemon.afkd:8:3: error: the 2 values that strconv.parse_int returns are discarded
   strconv.parse_int("合計 — 7")
   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: use it, as in a condition or an assignment, or drop the call
+  hint: use them: n, err := strconv.parse_int(…), or drop them with _ = strconv.parse_int(…)
+daemon.afkd:10:8: error: cannot read .message of a strconv.Error?, which may be nil
+  y := err.message
+       ^^^^^^^^^^^
+  hint: check it first: if err != nil { … err.message … }
+daemon.afkd:11:12: error: cannot interpolate a strconv.Error?
+  $ echo #{err}
+           ^^^
+  hint: err is nil when the call worked: check it first, then read a field: if err != nil { … #{err.message} … }
+daemon.afkd:12:6: error: strconv.Error? values cannot be compared
+  if err == err { return 0 }
+     ^^^^^^^^^^
+  hint: an error compares only with nil: err != nil
+daemon.afkd:14:12: error: strconv.Error has no field "ok"
+    if err.ok { return 1 }
+           ^^
+  hint: a call that can fail returns its error, nil when it worked: test err == nil, and read err.message once err != nil
+"#,
+    );
+}
+
+#[test]
+fn old_strconv_spellings_are_load_errors_with_the_destructure_hint() {
+    // `??` and `== nil` read absence, never a failure (§5.7): on a call that hands its
+    // failure back as a value, `fs.read_file`'s too, each is one error whose hint writes
+    // the destructuring; a fallback of the wrong type is still its own error.
+    let dir = config_dir(&[
+        (
+            "daemon.afkd",
+            r##"import "core:fs"
+import "core:strconv"
+
+spell :: proc(s: string, p: string) -> int {
+  a := strconv.parse_int(s) ?? 0
+  b := strconv.parse_float(s) ?? 0.5
+  c := (strconv.parse_int(s)) ?? -1
+  d := fs.read_file(p) ?? "none"
+  e := strconv.parse_int("日本 — 42 ✓") ?? "x"
+  if strconv.parse_int(s) == nil { return 0 }
+  if nil != strconv.parse_float(s) { return 1 }
+  if fs.read_file(p) == nil { return 2 }
+  return a + c
+}
+"##,
+        ),
+        (
+            "alias.afkd",
+            r##"import "core:strconv" as conv
+
+count :: proc(s: string) -> int {
+  return conv.parse_int(s) ?? 0
+}
+"##,
+        ),
+    ]);
+    assert_typecheck(
+        dir.path(),
+        &[],
+        &[],
+        r#"daemon.afkd:5:8: error: ?? cannot read the error strconv.parse_int returns
+  a := strconv.parse_int(s) ?? 0
+       ^^^^^^^^^^^^^^^^^^^^
+  hint: destructure it and check the error: n, err := strconv.parse_int(…), then if err != nil { n = 0 }
+daemon.afkd:6:8: error: ?? cannot read the error strconv.parse_float returns
+  b := strconv.parse_float(s) ?? 0.5
+       ^^^^^^^^^^^^^^^^^^^^^^
+  hint: destructure it and check the error: n, err := strconv.parse_float(…), then if err != nil { n = 0.5 }
+daemon.afkd:7:8: error: ?? cannot read the error strconv.parse_int returns
+  c := (strconv.parse_int(s)) ?? -1
+       ^^^^^^^^^^^^^^^^^^^^^^
+  hint: destructure it and check the error: n, err := strconv.parse_int(…), then if err != nil { n = -1 }
+daemon.afkd:8:8: error: ?? cannot read the error fs.read_file returns
+  d := fs.read_file(p) ?? "none"
+       ^^^^^^^^^^^^^^^
+  hint: destructure it and check the error: text, err := fs.read_file(…), then if err != nil { text = "none" }
+daemon.afkd:9:8: error: ?? cannot read the error strconv.parse_int returns
+  e := strconv.parse_int("日本 — 42 ✓") ?? "x"
+       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: destructure it and check the error: n, err := strconv.parse_int(…), then if err != nil { n = "x" }
+daemon.afkd:9:42: error: expected int, found string
+  e := strconv.parse_int("日本 — 42 ✓") ?? "x"
+                                           ^^^
+daemon.afkd:10:6: error: == nil cannot read the error strconv.parse_int returns
+  if strconv.parse_int(s) == nil { return 0 }
+     ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: destructure it and test the error, nil when the call worked: _, err := strconv.parse_int(…), then if err != nil { … }
+daemon.afkd:11:6: error: != nil cannot read the error strconv.parse_float returns
+  if nil != strconv.parse_float(s) { return 1 }
+     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: destructure it and test the error, nil when the call worked: _, err := strconv.parse_float(…), then if err != nil { … }
+daemon.afkd:12:6: error: == nil cannot read the error fs.read_file returns
+  if fs.read_file(p) == nil { return 2 }
+     ^^^^^^^^^^^^^^^^^^^^^^
+  hint: destructure it and test the error, nil when the call worked: _, err := fs.read_file(…), then if err != nil { … }
+alias.afkd:4:10: error: ?? cannot read the error conv.parse_int returns
+  return conv.parse_int(s) ?? 0
+         ^^^^^^^^^^^^^^^^^
+  hint: destructure it and check the error: n, err := conv.parse_int(…), then if err != nil { n = 0 }
 "#,
     );
 }

@@ -109,7 +109,7 @@ pub const PACKAGES: [StdPackage; 12] = [
         binds: Some("strconv"),
         kinds: &[],
         agent: None,
-        types: &[],
+        types: &["Error"],
         namespace: true,
     },
     StdPackage {
@@ -563,7 +563,8 @@ impl StdBindings {
         match ty {
             "Result" => StdType::Unknown(
                 "a call that can fail returns its package's error, nil when it worked: \
-                 fs.Error, git.Error, daemon.Error, or <plugin>.Error for a plugin's actions"
+                 fs.Error, git.Error, daemon.Error, strconv.Error, or <plugin>.Error for a \
+                 plugin's actions"
                     .to_string(),
             ),
             "Webhook_Request" => self.renamed(&old, known("core:webhook"), "Request"),

@@ -1363,6 +1363,11 @@ daemon.afkd:2:8: error: the left side of ?? is never nil
   m := n ?? 3
        ^
   hint: ?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)
+== check/coalesce_on_an_error_value ==
+daemon.afkd:3:12: error: ?? cannot read the error strconv.parse_float returns
+  ratio := strconv.parse_float(reply) ?? 0.5
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: destructure it and check the error: n, err := strconv.parse_float(…), then if err != nil { n = 0.5 }
 == check/env_index ==
 daemon.afkd:3:8: error: env[…] is now env.get(…)
   h := env["HOOK_#{repo}"] ?? ""
@@ -1395,6 +1400,11 @@ daemon.afkd:2:6: error: name is a string, which is never nil
   if name != nil {
      ^^^^^^^^^^^
   hint: only a T? may be nil, and a string always holds a value: drop the comparison
+== check/nil_compared_with_an_error_value ==
+daemon.afkd:3:6: error: == nil cannot read the error strconv.parse_int returns
+  if strconv.parse_int("件数 — #{count}") == nil {
+     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: destructure it and test the error, nil when the call worked: _, err := strconv.parse_int(…), then if err != nil { … }
 == check/nil_compared_with_nil ==
 daemon.afkd:2:6: error: nil compared with nil
   if nil == nil {

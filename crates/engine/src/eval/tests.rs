@@ -4802,64 +4802,82 @@ fn time_sleep_waits_on_the_clock() {
     assert_eq!(h.opened()[0].2, NodeKind::Sleep);
 }
 
-#[test]
-fn strconv_parses_text_into_numbers_or_nil() {
-    // `nil` for a string that is not one number, which `??` and `== nil` both read.
-    let h = Harness::new(
-        r#"$ echo #{strconv.parse_int(" 42\n") ?? -1} #{strconv.parse_int("42abc") ?? -1}
-$ echo #{strconv.parse_float("nan") ?? -1.0} #{strconv.parse_float(".5") ?? -1.0}
-$ echo #{strconv.parse_int("\t-1_000\n") ?? 0} #{strconv.parse_float("-2.5e-3") ?? 0.0}
-if strconv.parse_int("日本 42") == nil {
-  $ echo none
+/// Procs showing what a parse gives: the number, then `nil` or its error's `message`.
+const SHOW_PARSES: &str = r##"
+show_int :: proc(text: string) -> string {
+  n, err := strconv.parse_int(text)
+  if err != nil { return "#{n}: #{err.message}" }
+  return "#{n}: #{err == nil}"
 }
-n := strconv.parse_int("9223372036854775808")
-f := strconv.parse_float("1e309")
-$ echo #{n == nil} #{f == nil}"#,
-        "",
+
+show_float :: proc(text: string) -> string {
+  f, err := strconv.parse_float(text)
+  if err != nil { return "#{f}: #{err.message}" }
+  return "#{f}: #{err == nil}"
+}
+"##;
+
+#[test]
+fn strconv_gives_a_number_and_an_error() {
+    // The number and `nil`, or `0` and an error whose message is the bare reason (§14.9);
+    // dropping the error with `_` lets the run go on.
+    let h = Harness::new(
+        r#"$ echo #{show_int(" 42\n")} #{show_int("42abc")} #{show_int("日本 42")} #{show_int("")}
+$ echo #{show_int("\t-1_000\n")} #{show_int("9223372036854775808")} #{show_int("-99_999_999_999_999_999_999")}
+$ echo #{show_float("nan")} #{show_float("inf")} #{show_float(".5")} #{show_float("-2.5e-3")}
+$ echo #{show_float("1e309")} #{show_float("1e-400")} #{show_float(" 0.75 — ünï")}
+_ = strconv.parse_int("x")
+x, _ := strconv.parse_float("合計 — x")
+$ echo #{x}"#,
+        SHOW_PARSES,
     );
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(
         h.commands.seen(),
         [
-            "echo '42' '-1'",
-            "echo '-1.0' '0.5'",
-            "echo '-1000' '-0.0025'",
-            "echo none",
-            "echo 'true' 'true'",
+            "echo '42: true' '0: not a number' '0: not a number' '0: not a number'",
+            "echo '-1000: true' '0: out of range' '0: out of range'",
+            "echo '0.0: not a number' '0.0: not a number' '0.5: true' '-0.0025: true'",
+            "echo '0.0: out of range' '0.0: true' '0.0: not a number'",
+            "echo '0.0'",
         ]
     );
 }
 
-/// The card's `core:strconv` example, as `on_run` code: `input` and the `reply` it
-/// reads are the run's.
+/// The §14.9 example, as `on_run` code: `input` and the `reply` it reads are the run's.
 const STRCONV_EXAMPLE: &str = r#"input := "12x"
 reply := builder <- "how sure are you, from 0 to 1?"
-count := strconv.parse_int(fs.read_file("count.txt")) ?? 0
-ratio := strconv.parse_float(reply.text) ?? 0.5
-$ echo #{count + 1} #{ratio}
-if strconv.parse_int(input) == nil { fail("not a number: #{input}") }"#;
+ratio, err := strconv.parse_float(reply.text)
+if err != nil { ratio = 0.5 }
+n, _ := strconv.parse_int(input)                 // 0 when it does not parse
+$ echo #{n + 1} #{ratio}
+_, bad := strconv.parse_int(input)
+if bad != nil { fail("not a number: #{input}: #{bad.message}") }"#;
 
 #[test]
 fn the_strconv_example_runs() {
     let h = Harness::new(STRCONV_EXAMPLE, AGENTS);
-    h.fs.put("/work/count.txt", "41\n");
     h.worker.push(finished(Some(1), None, "0.75\n", None));
-    assert_eq!(h.run(), h.fault("fail(", "not a number: 12x"));
-    assert_eq!(h.commands.seen(), ["echo '42' '0.75'"]);
+    assert_eq!(h.run(), h.fault("fail(", "not a number: 12x: not a number"));
+    assert_eq!(h.commands.seen(), ["echo '1' '0.75'"]);
 
-    // Text that is not a number falls back.
+    // A reply that is not a number falls back.
     let h = Harness::new(STRCONV_EXAMPLE, AGENTS);
-    h.fs.put("/work/count.txt", "lots — ünï 日本\n");
     h.worker.push(finished(Some(1), None, "inf", None));
-    assert_eq!(h.run(), h.fault("fail(", "not a number: 12x"));
+    assert_eq!(h.run(), h.fault("fail(", "not a number: 12x: not a number"));
     assert_eq!(h.commands.seen(), ["echo '1' '0.5'"]);
 
     // An input that is one passes.
     let h = Harness::new(&STRCONV_EXAMPLE.replace("\"12x\"", "\" 12\\n\""), AGENTS);
-    h.fs.put("/work/count.txt", "  -3\r\n");
-    h.worker.push(finished(Some(1), None, "I'd say 0.9", None));
+    h.worker
+        .push(finished(Some(1), None, "I'd say 0.9 — 日本", None));
     assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(h.commands.seen(), ["echo '-2' '0.5'"]);
+    assert_eq!(h.commands.seen(), ["echo '13' '0.5'"]);
+
+    let h = Harness::new(&STRCONV_EXAMPLE.replace("\"12x\"", "\"-7\""), AGENTS);
+    h.worker.push(finished(Some(1), None, "\t0.9\n", None));
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo '-6' '0.9'"]);
 }
 
 #[test]

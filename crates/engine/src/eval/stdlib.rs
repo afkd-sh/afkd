@@ -100,12 +100,20 @@ impl Evaluator<'_, '_> {
             (Some("strconv"), "parse_int") => {
                 let [text] = self.bind(frame, args, ["s"], ctx)?;
                 let text = string(frame, text, "strconv.parse_int's argument")?;
-                Ok(parse_int(&text).map_or(Val::Nil, Val::Int))
+                Ok(parsed(
+                    "strconv.parse_int",
+                    parse_int(&text).map(Val::Int),
+                    Val::Int(0),
+                ))
             }
             (Some("strconv"), "parse_float") => {
                 let [text] = self.bind(frame, args, ["s"], ctx)?;
                 let text = string(frame, text, "strconv.parse_float's argument")?;
-                Ok(parse_float(&text).map_or(Val::Nil, Val::Float))
+                Ok(parsed(
+                    "strconv.parse_float",
+                    parse_float(&text).map(Val::Float),
+                    Val::Float(Float::from_int(0)),
+                ))
             }
             (None, "float") => match self.bind(frame, args, ["x"], ctx)? {
                 [Some(Val::Int(n))] => Ok(Val::Float(Float::from_int(n))),
@@ -503,24 +511,46 @@ fn write_reason(err: &io::Error) -> String {
     }
 }
 
+/// A strconv parse's `message` for text that is not a number (§14.9).
+const NOT_A_NUMBER: &str = "not a number";
+
+/// A strconv parse's `message` for a number outside what its type holds (§14.9).
+const OUT_OF_RANGE: &str = "out of range";
+
+/// A parse's two values (§14.9): the number and `nil`, or `zero` and a `strconv.Error`
+/// whose `message` is the bare reason.
+fn parsed(call: &str, number: Result<Val, &'static str>, zero: Val) -> Val {
+    Val::Values(match number {
+        Ok(number) => vec![number, Val::Nil],
+        Err(reason) => {
+            let error = CallError::new(format!("{call}: {reason}"), reason.to_string());
+            vec![zero, Val::Error(Box::new(error))]
+        }
+    })
+}
+
 /// `strconv.parse_int(s)` (§14.9): `s`, whitespace trimmed, as one decimal int with an
-/// optional sign and `_` between digits, or `None` when it is anything else or is outside
-/// the 64-bit range.
-fn parse_int(text: &str) -> Option<i64> {
+/// optional sign and `_` between digits; [`NOT_A_NUMBER`] when it is anything else, and
+/// [`OUT_OF_RANGE`] when it is outside the 64-bit range.
+fn parse_int(text: &str) -> Result<i64, &'static str> {
     let text = text.trim();
     let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
     if digits.is_empty() || digit_run(digits.as_bytes()) != digits.len() {
-        return None;
+        return Err(NOT_A_NUMBER);
     }
     let sign = &text[..text.len() - digits.len()];
-    format!("{sign}{}", digits.replace('_', "")).parse().ok()
+    // The grammar holds, so the only refusal left is the range.
+    format!("{sign}{}", digits.replace('_', ""))
+        .parse()
+        .map_err(|_| OUT_OF_RANGE)
 }
 
 /// `strconv.parse_float(s)` (§14.9): `s`, whitespace trimmed, as one decimal float with
 /// an optional sign, digits on at least one side of an optional `.`, and an optional
-/// exponent, or `None` when it is anything else or not finite. The grammar is checked
-/// here, so the std parser, which would also read `inf` and `nan`, only converts.
-fn parse_float(text: &str) -> Option<Float> {
+/// exponent; [`NOT_A_NUMBER`] when it is anything else, and [`OUT_OF_RANGE`] when it is
+/// too large for a double. One too small to hold is `0.0`. The grammar is checked here,
+/// so the std parser, which would also read `inf` and `nan`, only converts.
+fn parse_float(text: &str) -> Result<Float, &'static str> {
     let text = text.trim();
     let bytes = text.as_bytes();
     let sign = |at: usize| usize::from(matches!(bytes.get(at), Some(b'+' | b'-')));
@@ -533,21 +563,23 @@ fn parse_float(text: &str) -> Option<Float> {
         at += 1 + fraction;
     }
     if whole + fraction == 0 {
-        return None;
+        return Err(NOT_A_NUMBER);
     }
     if matches!(bytes.get(at), Some(b'e' | b'E')) {
         at += 1;
         at += sign(at);
         let exponent = digit_run(&bytes[at..]);
         if exponent == 0 {
-            return None;
+            return Err(NOT_A_NUMBER);
         }
         at += exponent;
     }
     if at != bytes.len() {
-        return None;
+        return Err(NOT_A_NUMBER);
     }
-    Float::new(text.replace('_', "").parse().ok()?)
+    let value = text.replace('_', "").parse().map_err(|_| NOT_A_NUMBER)?;
+    // Past the largest double the std parser gives an infinity, which no float holds.
+    Float::new(value).ok_or(OUT_OF_RANGE)
 }
 
 /// The length of the longest start of `bytes` that is ASCII digits with single `_`s
@@ -662,7 +694,7 @@ mod tests {
             ("9223372036854775807", i64::MAX),
             ("-9223372036854775808", i64::MIN),
         ] {
-            assert_eq!(parse_int(text), Some(want), "{text:?}");
+            assert_eq!(parse_int(text), Ok(want), "{text:?}");
         }
     }
 
@@ -690,11 +722,16 @@ mod tests {
             "42\0",
             "日本 42",
             "42\n43",
+        ] {
+            assert_eq!(parse_int(text), Err(NOT_A_NUMBER), "{text:?}");
+        }
+        for text in [
             "9223372036854775808",
             "-9223372036854775809",
             "99999999999999999999",
+            " 99_999_999_999_999_999_999\n",
         ] {
-            assert_eq!(parse_int(text), None, "{text:?}");
+            assert_eq!(parse_int(text), Err(OUT_OF_RANGE), "{text:?}");
         }
     }
 
@@ -715,7 +752,7 @@ mod tests {
             ("1e1_0", 1e10),
             ("1e-400", 0.0),
         ] {
-            assert_eq!(parse_float(text).map(Float::get), Some(want), "{text:?}");
+            assert_eq!(parse_float(text).map(Float::get), Ok(want), "{text:?}");
         }
         let negative_zero = parse_float("-0.0").unwrap();
         assert!(negative_zero.get().is_sign_negative());
@@ -725,18 +762,46 @@ mod tests {
     #[test]
     fn parse_float_refuses_non_finite_and_non_numbers() {
         for text in [
-            "", " \t ", "nan", "NaN", "inf", "-inf", "infinity", "Infinity", "1e309", ".", "-.",
-            "e3", "1e", "1e+", "1.5.2", "1,5", "0x1p3", "1.5abc", "1 .5", "_1.5", "1_.5", "1._5",
-            "1.5_", "1e_3", "1e3_", "1.5e3.5", "１.５",
+            "",
+            " \t ",
+            "nan",
+            "NaN",
+            "inf",
+            "-inf",
+            "infinity",
+            "Infinity",
+            ".",
+            "-.",
+            "e3",
+            "1e",
+            "1e+",
+            "1.5.2",
+            "1,5",
+            "0x1p3",
+            "0x10",
+            "1.5abc",
+            "1 .5",
+            "_1.5",
+            "1_.5",
+            "1._5",
+            "1.5_",
+            "1e_3",
+            "1e3_",
+            "1.5e3.5",
+            "１.５",
+            "日本 4.2",
         ] {
-            assert_eq!(parse_float(text), None, "{text:?}");
+            assert_eq!(parse_float(text), Err(NOT_A_NUMBER), "{text:?}");
+        }
+        for text in ["1e309", "-1e309", " 1_0e308\n"] {
+            assert_eq!(parse_float(text), Err(OUT_OF_RANGE), "{text:?}");
         }
     }
 
     #[test]
     fn parse_int_and_parse_float_agree_with_the_literal_lexer() {
         // One datum, two parsers: every unsigned spelling a literal can take reads the
-        // same through strconv as through the lexer, and one the lexer refuses is `nil`.
+        // same through strconv as through the lexer, and one the lexer refuses is an error.
         use afkd_lang::{lex, TokenKind};
         let largest = format!("{}.0", f64::MAX);
         let too_large = format!("1{}.0", "0".repeat(309));
@@ -772,8 +837,8 @@ mod tests {
                 _ if text == "9223372036854775808" => (None, Some(Float::from_int(i64::MAX))),
                 _ => (None, None),
             };
-            assert_eq!(parse_int(text), int, "{text:?}");
-            assert_eq!(parse_float(text), float, "{text:?}");
+            assert_eq!(parse_int(text).ok(), int, "{text:?}");
+            assert_eq!(parse_float(text).ok(), float, "{text:?}");
         }
     }
 }

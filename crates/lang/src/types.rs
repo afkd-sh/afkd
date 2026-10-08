@@ -409,6 +409,8 @@ pub enum ErrorOf {
     Git,
     /// `daemon.Error`: `message` and the `service` the call named.
     Daemon,
+    /// `strconv.Error`: `message`.
+    Strconv,
     /// A plugin's `<leaf>.Error`, which afkd provides for every imported provider.
     Plugin {
         /// The plugin's install name, `@scope/name`.
@@ -423,6 +425,7 @@ impl ErrorOf {
             "fs" => ErrorOf::Fs,
             "git" => ErrorOf::Git,
             "daemon" => ErrorOf::Daemon,
+            "strconv" => ErrorOf::Strconv,
             _ => return None,
         })
     }
@@ -435,6 +438,7 @@ impl fmt::Display for ErrorOf {
             ErrorOf::Fs => f.write_str("fs"),
             ErrorOf::Git => f.write_str("git"),
             ErrorOf::Daemon => f.write_str("daemon"),
+            ErrorOf::Strconv => f.write_str("strconv"),
             ErrorOf::Plugin { install } => {
                 f.write_str(install.rsplit('/').next().unwrap_or(install))
             }
@@ -547,7 +551,7 @@ pub(crate) const FS_ERROR_FIELDS: [&str; 2] = ["message", "path"];
 /// The fields of a `daemon.Error` (§5.4).
 pub(crate) const DAEMON_ERROR_FIELDS: [&str; 2] = ["message", "service"];
 
-/// The fields of a `git.Error` and a plugin's `<leaf>.Error` (§5.4).
+/// The fields of a `git.Error`, a `strconv.Error` and a plugin's `<leaf>.Error` (§5.4).
 pub(crate) const ERROR_FIELDS: [&str; 1] = ["message"];
 
 /// The fields of a `core.Run` (§14.7).
@@ -580,7 +584,7 @@ pub(crate) fn builtin_field(
             let fields: &[&str] = match of {
                 ErrorOf::Fs => &FS_ERROR_FIELDS,
                 ErrorOf::Daemon => &DAEMON_ERROR_FIELDS,
-                ErrorOf::Git | ErrorOf::Plugin { .. } => &ERROR_FIELDS,
+                ErrorOf::Git | ErrorOf::Strconv | ErrorOf::Plugin { .. } => &ERROR_FIELDS,
             };
             (fields.contains(&name).then_some(Type::String), fields)
         }
@@ -863,22 +867,39 @@ mod tests {
         let kanban = ErrorOf::Plugin {
             install: "@acme/kanban".into(),
         };
-        let shown: Vec<String> = [ErrorOf::Fs, ErrorOf::Git, ErrorOf::Daemon, kanban]
-            .into_iter()
-            .map(|of| Type::Error(of).to_string())
-            .collect();
+        let shown: Vec<String> = [
+            ErrorOf::Fs,
+            ErrorOf::Git,
+            ErrorOf::Daemon,
+            ErrorOf::Strconv,
+            kanban,
+        ]
+        .into_iter()
+        .map(|of| Type::Error(of).to_string())
+        .collect();
         assert_eq!(
             shown,
-            ["fs.Error", "git.Error", "daemon.Error", "kanban.Error"]
+            [
+                "fs.Error",
+                "git.Error",
+                "daemon.Error",
+                "strconv.Error",
+                "kanban.Error"
+            ]
         );
         assert_eq!(with_article(&Type::Error(ErrorOf::Fs)), "an fs.Error");
         assert_eq!(
             with_article(&Type::optional(Type::Error(ErrorOf::Daemon))),
             "a daemon.Error?"
         );
+        assert_eq!(
+            with_article(&Type::optional(Type::Error(ErrorOf::Strconv))),
+            "a strconv.Error?"
+        );
         assert!(!Type::Error(ErrorOf::Fs).comparable());
         assert!(!Type::Error(ErrorOf::Fs).interpolates());
         assert_eq!(ErrorOf::std("daemon"), Some(ErrorOf::Daemon));
+        assert_eq!(ErrorOf::std("strconv"), Some(ErrorOf::Strconv));
         assert_eq!(ErrorOf::std("afkd"), None);
     }
 

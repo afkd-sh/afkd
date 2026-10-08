@@ -3,9 +3,10 @@
 //!
 //! A std function is *fallible* (§7.9) when it returns a `core.Process_Result` or a package's
 //! error type (`fs.Error?`), and a reply is only ever a send's; that is read off the return
-//! type rather than kept here. One function, `fs.read_file`, hands its failure back as a
-//! second value instead (`error_value`); where one value is expected it gives its first, and
-//! a failure fails the run.
+//! type rather than kept here. A call that can fail returns its package's error last, `nil`
+//! when it worked; `fs.read_file` and the strconv parses hand it back beside a value
+//! (`error_value`). Only `fs.read_file` gives its first alone where one value is expected, a
+//! failure then failing the run.
 //!
 //! A `vendor` package's procs are its kind's (§9.5): `claude.session_open` and
 //! `codex.session_open` open a conversation with an agent of that kind.
@@ -29,10 +30,8 @@ enum StdTy {
     FsError,
     /// `daemon.Error?`
     DaemonError,
-    /// `int?`
-    OptInt,
-    /// `float?`
-    OptFloat,
+    /// `strconv.Error?`
+    StrconvError,
     /// `string?`
     OptStr,
     ProcessResult,
@@ -72,8 +71,7 @@ impl StdTy {
             StdTy::Queue => Type::Queue,
             StdTy::FsError => Type::optional(Type::Error(ErrorOf::Fs)),
             StdTy::DaemonError => Type::optional(Type::Error(ErrorOf::Daemon)),
-            StdTy::OptInt => Type::optional(Type::Int),
-            StdTy::OptFloat => Type::optional(Type::Float),
+            StdTy::StrconvError => Type::optional(Type::Error(ErrorOf::Strconv)),
             StdTy::OptStr => Type::optional(Type::String),
             StdTy::ProcessResult => Type::ProcessResult,
             StdTy::Scope => Type::Scope,
@@ -102,10 +100,20 @@ pub(crate) struct StdFn {
     pub(crate) name: &'static str,
     params: &'static [StdParam],
     ret: Option<StdTy>,
-    /// Hands its failure back as a second value, an `fs.Error?` that is `nil` on success
-    /// (§14.2's `fs.read_file`); where one value is expected the call gives its first and a
-    /// failure fails the run (§7.9).
-    pub(crate) error_value: bool,
+    /// Hands its failure back as a last value beside its first (§5.4, §7.9).
+    pub(crate) error_value: Option<ErrorValue>,
+}
+
+/// A failure handed back as a last value beside the first (§5.4, §7.9).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ErrorValue {
+    /// Its package's error type, `nil` when the call worked: `fs.Error?`, `strconv.Error?`.
+    error: StdTy,
+    /// What a hint names the first value in a destructuring: `text`, `n`.
+    pub(crate) name: &'static str,
+    /// Where one value is expected the call gives its first, and a failure fails the run
+    /// (§7.9): `fs.read_file`'s alone.
+    pub(crate) alone: bool,
 }
 
 impl StdFn {
@@ -122,9 +130,7 @@ impl StdFn {
                 at: None,
             })
             .collect();
-        let error = self
-            .error_value
-            .then(|| Type::optional(Type::Error(ErrorOf::Fs)));
+        let error = self.error_value.map(|e| e.error.ty());
         Signature {
             params,
             rets: self.ret.map(StdTy::ty).into_iter().chain(error).collect(),
@@ -180,9 +186,17 @@ const fn fun(
         name,
         params,
         ret,
-        error_value: false,
+        error_value: None,
     }
 }
+
+/// A strconv parse's failure (§14.9): the number beside it is `0`, and there is no one-value
+/// form.
+const PARSE_ERROR: ErrorValue = ErrorValue {
+    error: StdTy::StrconvError,
+    name: "n",
+    alone: false,
+};
 
 /// The proc a vendor package opens a conversation with (§9.5).
 pub(crate) const SESSION_OPEN: &str = "session_open";
@@ -229,7 +243,11 @@ static FUNCTIONS: &[StdFn] = &[
     ),
     // §14.2
     StdFn {
-        error_value: true,
+        error_value: Some(ErrorValue {
+            error: StdTy::FsError,
+            name: "text",
+            alone: true,
+        }),
         ..fun(
             Some("fs"),
             "read_file",
@@ -367,18 +385,24 @@ static FUNCTIONS: &[StdFn] = &[
     // §14.8
     fun(Some("time"), "sleep", &[pos("d", StdTy::Duration)], None),
     // §14.9
-    fun(
-        Some("strconv"),
-        "parse_int",
-        &[pos("s", StdTy::Str)],
-        Some(StdTy::OptInt),
-    ),
-    fun(
-        Some("strconv"),
-        "parse_float",
-        &[pos("s", StdTy::Str)],
-        Some(StdTy::OptFloat),
-    ),
+    StdFn {
+        error_value: Some(PARSE_ERROR),
+        ..fun(
+            Some("strconv"),
+            "parse_int",
+            &[pos("s", StdTy::Str)],
+            Some(StdTy::Int),
+        )
+    },
+    StdFn {
+        error_value: Some(PARSE_ERROR),
+        ..fun(
+            Some("strconv"),
+            "parse_float",
+            &[pos("s", StdTy::Str)],
+            Some(StdTy::Float),
+        )
+    },
     // §9.5
     fun(
         Some("claude"),
@@ -532,10 +556,16 @@ mod tests {
         assert_eq!(reload.rets, [Type::optional(Type::Error(ErrorOf::Daemon))]);
         let erring: Vec<_> = FUNCTIONS
             .iter()
-            .filter(|f| f.error_value)
-            .map(|f| (f.ns, f.name))
+            .filter_map(|f| Some((f.ns, f.name, f.error_value?.alone)))
             .collect();
-        assert_eq!(erring, [(Some("fs"), "read_file")]);
+        assert_eq!(
+            erring,
+            [
+                (Some("fs"), "read_file", true),
+                (Some("strconv"), "parse_int", false),
+                (Some("strconv"), "parse_float", false)
+            ]
+        );
         assert!(lookup(Some("fs"), "read").is_none());
         assert_eq!(renamed("fs", "read"), Some("read_file"));
         assert_eq!(renamed("fs", "read_file"), None);
@@ -562,10 +592,13 @@ mod tests {
     }
 
     #[test]
-    fn strconv_parses_return_optionals() {
+    fn strconv_parses_return_a_number_and_an_error() {
+        let strconv_error = Type::optional(Type::Error(ErrorOf::Strconv));
         for (name, ty) in [("parse_int", Type::Int), ("parse_float", Type::Float)] {
-            let sig = lookup(Some("strconv"), name).unwrap().signature();
-            assert_eq!(sig.rets, [Type::optional(ty)], "{name}");
+            let parse = lookup(Some("strconv"), name).unwrap();
+            assert_eq!(parse.error_value.map(|e| e.name), Some("n"), "{name}");
+            let sig = parse.signature();
+            assert_eq!(sig.rets, [ty, strconv_error.clone()], "{name}");
             let [s] = sig.params.as_slice() else {
                 panic!("{name} takes one parameter: {:?}", sig.params)
             };
@@ -578,5 +611,21 @@ mod tests {
                 s.ty
             );
         }
+    }
+    /// §5.7: `T?` is absence only. A std call reports a failure as an error value, so the
+    /// only optional non-error one returns means "not there".
+    #[test]
+    fn no_std_call_reports_a_failure_as_nil() {
+        const ABSENCE: &[(Option<&str>, &str)] = &[(Some("env"), "get")];
+        let optional: Vec<_> = FUNCTIONS
+            .iter()
+            .filter(|f| {
+                f.signature().rets.iter().any(
+                    |ty| matches!(ty, Type::Optional(inner) if !matches!(**inner, Type::Error(_))),
+                )
+            })
+            .map(|f| (f.ns, f.name))
+            .collect();
+        assert_eq!(optional, ABSENCE);
     }
 }

@@ -1510,6 +1510,11 @@ fn cases() -> Vec<Case> {
             "go :: proc(n: int) {\n  m := n ?? 3\n}\n",
         ),
         main_case(
+            "check/coalesce_on_an_error_value",
+            "cannot read the error",
+            "import \"core:strconv\"\ngo :: proc(reply: string) {\n  ratio := strconv.parse_float(reply) ?? 0.5\n  $ echo \"比率 — #{ratio} ✓\"\n}\n",
+        ),
+        main_case(
             "check/env_index",
             "env[…] is now env.get(…)",
             "import \"core:env\"\nhook :: proc(repo: string) {\n  h := env[\"HOOK_#{repo}\"] ?? \"\"\n  $ echo #{h}\n}\n",
@@ -1538,6 +1543,11 @@ fn cases() -> Vec<Case> {
             "check/never_nil_compared",
             "which is never nil",
             "go :: proc(name: string) {\n  if name != nil {\n    $ echo #{name}\n  }\n}\n",
+        ),
+        main_case(
+            "check/nil_compared_with_an_error_value",
+            "cannot read the error",
+            "import \"core:strconv\"\ngo :: proc(count: string) {\n  if strconv.parse_int(\"件数 — #{count}\") == nil {\n    fail(\"not a number\")\n  }\n}\n",
         ),
         main_case(
             "check/nil_compared_with_nil",
@@ -2191,7 +2201,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 308;
+const SITES: usize = 310;
 
 #[test]
 fn the_catalogue_covers_every_site() {
