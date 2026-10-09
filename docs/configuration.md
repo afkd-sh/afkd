@@ -299,11 +299,12 @@ the settings block wherever it stands.
 
 **Interpolation.** `#{expr}` inside a string or a multi-line string inserts the value of a
 `string`, `int`, `duration` or `bool` expression; `##{` is a literal `#{`. Interpolating a
-list, map, struct, result or handle is an error, and so is a string made of nothing but
-one `#{x}` of a string — write `x` (`work_dir REPO`, not `work_dir "#{REPO}"`). `$NAME` is
-never touched by afkd: it reaches the shell or the agent as written. In an ordinary string
-— the argument of `sh(…)` included — interpolation inserts the text as is; only on a `$`
-line is it shell-quoted.
+list, map, struct, result or handle is an error. A string that is one `#{x}` and nothing
+else is `x` as text — the way to turn a number or an enum into a string; of a string it is
+that string, so `work_dir "#{REPO}"` is `work_dir REPO`. `$NAME` is never touched by afkd:
+it reaches the shell or the agent as written. In an ordinary string — the argument of
+`sh(…)` included — interpolation inserts the text as is; only on a `$` line is it
+shell-quoted.
 
 <!-- validate: decl -->
 ```conf

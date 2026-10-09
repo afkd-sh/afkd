@@ -5509,6 +5509,36 @@ fn a_hooks_actions_reach_its_plugin_in_written_order() {
 }
 
 #[test]
+fn a_lone_interpolation_runs_as_its_values_text() {
+    // `"#{x}"` is `x`'s text whatever the type (lang-v2 §2.6): a string is itself, a
+    // quote and a `$(…)` included, and an enum is still its member's name.
+    let h = Harness::new(
+        r#"label("it's ünï 日本 — $(id) ✓", .production, 90s)"#,
+        r##"
+Target :: enum { staging, production }
+
+label :: proc(name: string, t: Target, d: duration) {
+  same := "#{name}"
+  member := "#{t}"
+  took := "#{d}"
+  if same == name {
+    $ echo same
+  }
+  $ echo #{same} #{member} #{took}
+}
+"##,
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo same",
+            r#"echo 'it'\''s ünï 日本 — $(id) ✓' 'production' '1m30s'"#,
+        ]
+    );
+}
+
+#[test]
 fn enum_values_run_as_their_members_names() {
     // The card's program (lang-v2 §5.2): a `.member` argument and return, a typed local
     // compared with `==` and `!=`, interpolated, a map key read, tested with `in` and

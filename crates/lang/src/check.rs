@@ -2524,7 +2524,7 @@ impl<'a> Checker<'a> {
                     Type::Unknown
                 }
             },
-            ExprKind::Str(lit) => self.string(sc, expr, lit),
+            ExprKind::Str(lit) => self.string(sc, lit),
             ExprKind::Shell(lit) => {
                 self.interps(sc, lit);
                 Type::ProcessResult
@@ -2893,26 +2893,13 @@ impl<'a> Checker<'a> {
     }
 
     /// A `"…"` or backtick string (§2.6).
-    fn string(&mut self, sc: &mut Scope<'a>, expr: &'a Expr, lit: &'a StrLit) -> Type {
-        let types = self.interps(sc, lit);
+    fn string(&mut self, sc: &mut Scope<'a>, lit: &'a StrLit) -> Type {
+        self.interps(sc, lit);
         // An unterminated literal is the lexer's error; it fits wherever it stands.
         if lit.kind == ast::StrKind::Quoted
             && quoted_contents(self.text(sc.file, lit.span)).is_none()
         {
             return Type::Unknown;
-        }
-        if let ([StrPart::Interp(inner)], [ty]) = (lit.parts.as_slice(), types.as_slice()) {
-            if ty.is_string() {
-                let shown = self.text(sc.file, inner.span);
-                self.push(
-                    sc.file,
-                    Diagnostic::error(
-                        expr.span,
-                        format!("a string that is only #{{{shown}}} is {shown} itself"),
-                    )
-                    .hint(format!("write {shown}")),
-                );
-            }
         }
         Type::String
     }
@@ -3015,9 +3002,8 @@ impl<'a> Checker<'a> {
         Type::Unknown
     }
 
-    /// Each `#{…}` of `lit`, which must be a value that interpolates, and its type.
-    fn interps(&mut self, sc: &mut Scope<'a>, lit: &'a StrLit) -> Vec<Type> {
-        let mut types = Vec::new();
+    /// Each `#{…}` of `lit`, which must be a value that interpolates.
+    fn interps(&mut self, sc: &mut Scope<'a>, lit: &'a StrLit) {
         for part in &lit.parts {
             if let StrPart::Interp(value) = part {
                 let ty = self.expr(sc, value, None, VALUE);
@@ -3051,10 +3037,8 @@ impl<'a> Checker<'a> {
                             .hint(hint),
                     );
                 }
-                types.push(ty);
             }
         }
-        types
     }
 
     /// An empty `[ ]` or `{ }`, which takes its type from `expected` (§5.3).

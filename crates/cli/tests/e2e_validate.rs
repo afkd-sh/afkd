@@ -518,6 +518,41 @@ tidy :: service(manual) {
     assert_ne!(formatted, src, "fmt rewrote the file");
 }
 
+#[test]
+fn a_lone_interpolation_validates_silently_and_fmt_keeps_it() {
+    // `"#{x}"` of a string loads with no error and no warning, in a setting and in code
+    // (lang-v2 §2.6), and `afkd fmt` leaves it as written rather than rewriting it to `x`.
+    let src = main(&format!(
+        "MODEL :: \"opus\"\n\nbot :: agent(claude) {{\n  model   \"#{{MODEL}}\"\n}}\n\n{}",
+        service(
+            "s",
+            "manual",
+            "",
+            "    name := \"it's ünï 日本 — ✓\"\n    label :=  \"#{name}\"\n    \
+             reply := bot <- label\n    if !reply.ok { fail(\"bot: #{reply.error}\") }\n",
+        )
+    ));
+    let dir = dir_with_config(&src);
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(stdout.contains(": valid"), "{stdout}");
+    assert_eq!(stderr, "", "no error and no warning");
+
+    let entry = daemon_afkd(dir.path());
+    let out = run_subcommand_args(dir.path(), &["fmt", entry.to_str().expect("a UTF-8 path")]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let formatted = std::fs::read_to_string(&entry).expect("read the formatted file");
+    assert_ne!(formatted, src, "fmt rewrote the file's spacing");
+    for kept in ["  model \"#{MODEL}\"\n", "    label := \"#{name}\"\n"] {
+        assert!(formatted.contains(kept), "fmt kept {kept:?}:\n{formatted}");
+    }
+}
+
 /// An agent `bot` on `model`, and a manual service sending to it.
 fn agent_on_model(model: &str) -> String {
     main(&format!(

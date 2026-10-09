@@ -2257,6 +2257,46 @@ fn a_file_with_a_syntax_error_is_not_formatted() {
 }
 
 #[test]
+fn a_lone_interpolation_stays_as_written() {
+    // fmt never rewrites `"#{s}"` to `s`: it cannot tell a string from an int in
+    // general, and the spelling means `x`'s text whatever the type (§2.6).
+    assert_format_keeps_values(
+        r##"import "vendor:claude"
+
+MODEL :: "opus"
+
+Target :: enum { staging, production }
+
+builder :: agent(claude) {
+  model    "#{MODEL}"
+}
+
+go :: proc(name: string, t: Target) {
+  label :=  "#{name}"
+  member:="#{t}"
+  $ echo #{label} #{member}
+}
+"##,
+        r##"import "vendor:claude"
+
+MODEL :: "opus"
+
+Target :: enum { staging, production }
+
+builder :: agent(claude) {
+  model "#{MODEL}"
+}
+
+go :: proc(name: string, t: Target) {
+  label := "#{name}"
+  member := "#{t}"
+  $ echo #{label} #{member}
+}
+"##,
+    );
+}
+
+#[test]
 fn a_typed_local_keeps_its_annotation() {
     // Unlike a parameter's default, a local's type is the author's: fmt never drops it.
     assert_format_keeps_values(

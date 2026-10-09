@@ -1284,11 +1284,6 @@ daemon.afkd:5:28: error: unknown name "txt"
                            ^^^
   note: only an enum parameter of a plugin action takes a bare word
   hint: did you mean "text" (daemon.afkd:4)?
-== check/string_only_an_interpolation ==
-daemon.afkd:2:12: error: a string that is only #{name} is name itself
-  label := "#{name}"
-           ^^^^^^^^^
-  hint: write name
 == check/no_enum_member ==
 daemon.afkd:7:9: error: Target has no member "stagng"
   ship(.stagng)

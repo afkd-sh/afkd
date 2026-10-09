@@ -629,11 +629,7 @@ notify :: proc(repos: list[string], ports: map[int], attempt: int, reason: strin
         dir.path(),
         &[],
         &[],
-        r##"apps/interp.afkd:6:11: error: a string that is only #{MODEL} is MODEL itself
-  model   "#{MODEL}"
-          ^^^^^^^^^^
-  hint: write MODEL
-apps/interp.afkd:10:12: error: cannot interpolate a list[string]
+        r##"apps/interp.afkd:10:12: error: cannot interpolate a list[string]
   $ echo #{repos}
            ^^^^^
   hint: #{…} takes a string, int, duration or bool
@@ -657,12 +653,41 @@ apps/interp.afkd:15:15: error: cannot interpolate a list[string]
     日本語のメモ: #{repos} is not text.
                     ^^^^^
   hint: #{…} takes a string, int, duration or bool
-apps/interp.afkd:17:12: error: a string that is only #{reason} is reason itself
-  label := "#{reason}"
-           ^^^^^^^^^^^
-  hint: write reason
 "##,
     );
+}
+
+#[test]
+fn a_lone_interpolation_loads_for_every_type_that_interpolates() {
+    // `"#{x}"` is legal whatever `x` interpolates as, in a setting and in code: for a
+    // string it is redundant, not an error, and no warning marks it (§2.6, decision 159).
+    let dir = config_dir(&[
+        MAIN,
+        (
+            "apps/lone.afkd",
+            r##"import "vendor:claude"
+
+MODEL :: "opus — 日本"
+
+Target :: enum { staging, production }
+
+builder :: agent(claude) {
+  model "#{MODEL}"
+}
+
+go :: proc(name: string, t: Target, n: int, f: float, d: duration, flag: bool) {
+  label := "#{name}"
+  member := "#{t}"
+  count := "#{n}"
+  ratio := "#{f}"
+  took := "#{d}"
+  yes := "#{flag}"
+  $ echo #{label} #{member} #{count} #{ratio} #{took} #{yes}
+}
+"##,
+        ),
+    ]);
+    assert_typecheck(dir.path(), &[], &[], "");
 }
 
 #[test]

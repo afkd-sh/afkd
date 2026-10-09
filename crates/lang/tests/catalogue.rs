@@ -1437,11 +1437,6 @@ fn cases() -> Vec<Case> {
         )
         .installed(&[("@test/kanban", Provider)]),
         main_case(
-            "check/string_only_an_interpolation",
-            "a string that is only",
-            "go :: proc(name: string) {\n  label := \"#{name}\"\n}\n",
-        ),
-        main_case(
             "check/no_enum_member",
             "Target has no member \"stagng\"",
             "Target :: enum { staging, production }\n\nship :: proc(target: Target) {\n}\n\ngo :: proc() {\n  ship(.stagng)\n}\n",
@@ -2285,7 +2280,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 322;
+const SITES: usize = 321;
 
 #[test]
 fn the_catalogue_covers_every_site() {
