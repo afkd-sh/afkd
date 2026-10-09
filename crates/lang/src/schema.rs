@@ -40,11 +40,16 @@
 //! - **A user schema's body** (§5.11) is checked by the same rules: its value fields are
 //!   [`ValueType::Typed`] by their written type, a user enum's are its words, and its
 //!   slots are [`Timing::Called`], with the return types [`SlotSig::rets`] names.
+//! - **A password** ([`ValueType::Password`]) is never empty, and is `nil` only where
+//!   `nil` is written as the whole value: a `nil` anywhere else in it, or one an unset
+//!   variable or a constant gives at load, is an error, so no environment opens the
+//!   daemon's endpoint (§17.1). The error names the variable when the value reads it
+//!   itself.
 
 use std::collections::{BTreeMap, HashMap};
 
 use crate::ast::{self, Block, Body, Expr, ExprKind, Member, Setting, SettingValue, StrPart};
-use crate::check::{env_field, mismatch_hint, NEVER_NIL_HINT};
+use crate::check::{env_field, is_nil, mismatch_hint, strip_parens, NEVER_NIL_HINT};
 use crate::consts::Value;
 use crate::diag::{Diagnostic, Severity, Span};
 use crate::float::Float;
@@ -166,8 +171,8 @@ pub enum ValueType {
     Duration,
     /// One of these bare words (§5.2).
     Enum(Vec<String>),
-    /// A value of the type, or one of these bare words: `password none`,
-    /// `instances auto`, a monthly day token.
+    /// A value of the type, or one of these bare words: `instances auto`, a monthly day
+    /// token.
     Or(Box<ValueType>, Vec<String>),
     /// A `list` of the type: a list literal, a bare comma list, a lone item, or a value
     /// that already is a list (§4.3).
@@ -185,6 +190,12 @@ pub enum ValueType {
     /// A value of a user schema's field (§5.11), of its written type: a constant, a
     /// literal, `env.get(…)`, an instance by name, a struct literal, `nil` for a `T?`.
     Typed(Type),
+    /// A non-empty `string`; `open` when a literally written `nil` binds unauthenticated
+    /// (the daemon's, §17.1), else left out to have none (`top.afkd`'s, §17.2).
+    Password {
+        /// Whether `nil` is a value.
+        open: bool,
+    },
 }
 
 impl ValueType {
@@ -218,6 +229,8 @@ impl ValueType {
             ValueType::Sandbox => Type::Sandbox,
             ValueType::Queue => Type::Queue,
             ValueType::Typed(ty) => ty.clone(),
+            // What a password is written as; the daemon's `nil` is checked apart.
+            ValueType::Password { .. } => Type::String,
             ValueType::Enum(_) | ValueType::Tree(_) | ValueType::Slot(_) => return None,
         })
     }
@@ -711,10 +724,7 @@ pub fn daemon() -> Schema {
     Schema::new(vec![
         Key::new("runs_dir", ValueType::Str(StrRule::Absolute)),
         Key::new("listen", ValueType::string()),
-        Key::new(
-            "password",
-            ValueType::Or(Box::new(ValueType::string()), vec!["none".into()]),
-        ),
+        Key::new("password", ValueType::Password { open: true }),
     ])
 }
 
@@ -723,7 +733,7 @@ pub fn daemon() -> Schema {
 pub fn top() -> Schema {
     Schema::new(vec![
         Key::new("endpoint", ValueType::string()),
-        Key::new("password", ValueType::string()),
+        Key::new("password", ValueType::Password { open: false }),
         Key::new("color", ValueType::words(&["ansi", "truecolor", "auto"]))
             .default(str_value("ansi")),
         Key::new(
@@ -743,6 +753,8 @@ pub(crate) trait SettingsCx<'a> {
     fn ty(&mut self, expr: &'a Expr, expected: Option<&Type>) -> Type;
     /// `expr`'s value, when known at load.
     fn value(&mut self, expr: &'a Expr) -> Option<Value>;
+    /// The variable `expr` reads, when it is `env.get(name)` with its name known at load.
+    fn env_read(&mut self, expr: &'a Expr) -> Option<String>;
     /// Whether bare `name`, written at `span`, names something here, so it is not an
     /// unknown word.
     fn resolves(&self, name: &str, span: Span) -> bool;
@@ -1004,6 +1016,7 @@ fn check_value<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr, ty:
             }
             _ => scalar(cx, key, expr, ty, &[]),
         },
+        ValueType::Password { open } => password(cx, key, expr, *open),
         _ => scalar(cx, key, expr, ty, &[]),
     }
 }
@@ -1104,6 +1117,155 @@ fn scalar<'a, C: SettingsCx<'a>>(
     }
     if let Some(value) = cx.value(expr) {
         value_rules(cx, key, expr.span, &value, ty, words);
+    }
+}
+
+const LEAVE_OUT: &str = "leave password out to be prompted for it";
+const NIL_NOTE: &str = "only password nil, written as the value, binds unauthenticated, so no environment variable can open the endpoint";
+
+/// A `password`'s value (§17.1, §17.2): a non-empty string, or, where `open`, `nil`
+/// written as the value. A bare `none` is the old spelling of that `nil`. A `string?`
+/// types where `open`, so its value, not its type, says whether it is `nil`.
+fn password<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr, open: bool) {
+    if let ExprKind::Name(word) = &expr.kind {
+        if !cx.resolves(word, expr.span) {
+            match (word.as_str(), open) {
+                ("none", true) => cx.push(
+                    Diagnostic::error(expr.span, "password takes a string or nil, not none")
+                        .note("password nil binds the TCP endpoint unauthenticated, and a quoted \"none\" is a literal password")
+                        .hint("write nil"),
+                ),
+                ("none", false) => cx.push(
+                    Diagnostic::error(expr.span, "password takes a string, not none")
+                        .hint(LEAVE_OUT),
+                ),
+                _ => unknown_word(cx, word, expr.span, &ValueType::string()),
+            }
+            return;
+        }
+        if cx.std_package(word, expr.span) {
+            return;
+        }
+    }
+    if is_nil(expr) {
+        if !open {
+            cx.push(
+                Diagnostic::error(expr.span, "password takes a string, not nil").hint(LEAVE_OUT),
+            );
+        }
+        return;
+    }
+    if open {
+        if let Some(nil) = written_nil(expr) {
+            cx.push(
+                Diagnostic::error(nil.span, "a computed password cannot be nil")
+                    .note(NIL_NOTE)
+                    .hint("fall back to a non-empty password, or write password nil to bind unauthenticated"),
+            );
+            operands(cx, expr);
+            return;
+        }
+    }
+    let typed = if open {
+        Type::optional(Type::String)
+    } else {
+        Type::String
+    };
+    let found = cx.ty(expr, Some(&typed));
+    if !found.fits(&typed) {
+        cx.mismatch(expr, key, &Type::String, &found);
+        return;
+    }
+    match cx.value(expr) {
+        Some(Value::Nil) => {
+            let (message, set) = match env_cause(cx, expr) {
+                Some(var) => (format!("password is nil: {var} is unset"), var),
+                None => (
+                    "password is nil at load".to_string(),
+                    "a password".to_string(),
+                ),
+            };
+            cx.push(
+                Diagnostic::error(expr.span, message)
+                    .note(NIL_NOTE)
+                    .hint(format!(
+                        "set {set}, or write password nil to bind unauthenticated"
+                    )),
+            );
+        }
+        Some(Value::Str(text)) if text.is_empty() => {
+            let message = match env_cause(cx, expr) {
+                Some(var) => format!("password is empty: {var} is set but empty"),
+                None => "password is empty".to_string(),
+            };
+            let diag = Diagnostic::error(expr.span, message);
+            cx.push(if open {
+                diag.hint("set a non-empty password, or password nil to bind unauthenticated")
+            } else {
+                diag.note("the daemon refuses an empty password, so it could never log in")
+                    .hint(LEAVE_OUT)
+            });
+        }
+        _ => {}
+    }
+}
+
+/// The `nil` written inside password `expr`, through parentheses and either side of
+/// `??`: the one way a load-time `string?` takes it in.
+fn written_nil(expr: &Expr) -> Option<&Expr> {
+    match &expr.kind {
+        ExprKind::Nil => Some(expr),
+        ExprKind::Paren(inner) => written_nil(inner),
+        ExprKind::Binary {
+            op: ast::BinaryOp::Coalesce,
+            lhs,
+            rhs,
+            ..
+        } => written_nil(lhs).or_else(|| written_nil(rhs)),
+        _ => None,
+    }
+}
+
+/// Types each operand of password `expr`'s `??` chain but its `nil`s, reported already, for
+/// what is wrong inside them.
+fn operands<'a, C: SettingsCx<'a>>(cx: &mut C, expr: &'a Expr) {
+    match &expr.kind {
+        ExprKind::Nil => {}
+        ExprKind::Paren(inner) => operands(cx, inner),
+        ExprKind::Binary {
+            op: ast::BinaryOp::Coalesce,
+            lhs,
+            rhs,
+            ..
+        } => {
+            operands(cx, lhs);
+            operands(cx, rhs);
+        }
+        _ => {
+            cx.ty(expr, None);
+        }
+    }
+}
+
+/// The variable `expr`'s load-time value comes from, when `expr` reads it itself: an
+/// `env.get(…)`, or the side of a `??` its value is taken from.
+fn env_cause<'a, C: SettingsCx<'a>>(cx: &mut C, expr: &'a Expr) -> Option<String> {
+    let expr = strip_parens(expr);
+    if let Some(name) = cx.env_read(expr) {
+        return Some(name);
+    }
+    let ExprKind::Binary {
+        op: ast::BinaryOp::Coalesce,
+        lhs,
+        rhs,
+        ..
+    } = &expr.kind
+    else {
+        return None;
+    };
+    match cx.value(lhs) {
+        Some(Value::Nil) => env_cause(cx, rhs),
+        _ => env_cause(cx, lhs),
     }
 }
 
@@ -1327,7 +1489,7 @@ fn example(ty: &ValueType) -> String {
         ValueType::Float => "1.5".into(),
         ValueType::Bool => "true".into(),
         ValueType::Str(StrRule::Absolute) => "\"/…\"".into(),
-        ValueType::Str(_) => "\"…\"".into(),
+        ValueType::Str(_) | ValueType::Password { .. } => "\"…\"".into(),
         ValueType::Duration => "5m".into(),
         ValueType::Enum(words) | ValueType::Or(_, words) => {
             words.first().cloned().unwrap_or_else(|| "…".into())
@@ -1837,6 +1999,13 @@ impl<'a> SettingsCx<'a> for FileCx<'a> {
 
     fn value(&mut self, expr: &'a Expr) -> Option<Value> {
         self.evaluate(expr)
+    }
+
+    fn env_read(&mut self, expr: &'a Expr) -> Option<String> {
+        match self.evaluate(Self::env_get(expr)?)? {
+            Value::Str(name) => Some(name),
+            _ => None,
+        }
     }
 
     fn resolves(&self, _name: &str, _span: Span) -> bool {

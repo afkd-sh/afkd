@@ -230,7 +230,7 @@ identical exit codes — so a fleet's readiness is answerable without a shell on
 It answers for the daemon's own config (a `PATH` beside a target is a usage refusal), an
 `endpoint` in `top.afkd` does **not** redirect it, and the endpoint must be
 authenticated — a readiness pass runs real programs, so a daemon that opted out with
-`password none` refuses it while still answering the read-only queries (`afkd status`,
+`password nil` refuses it while still answering the read-only queries (`afkd status`,
 `afkd runs`, `afkd queue`) on that same connection. A daemon that could not be reached
 or that refused exits 1, never 3.
 
@@ -1954,18 +1954,24 @@ the file `top.afkd`.
 |------------|------------|-----------------------------------|-------------------------------|
 | `runs_dir` | `daemon`   | `string`, absolute                | the state directory's `runs/` |
 | `listen`   | `daemon`   | `string`, a numeric `host[:port]` | no TCP endpoint               |
-| `password` | `daemon`   | `string`, or the bare word `none` | required with `listen`        |
+| `password` | `daemon`   | a non-empty `string`, or `nil`    | required with `listen`        |
 | `endpoint` | `top.afkd` | `string`, `host[:port]`           | the local socket              |
-| `password` | `top.afkd` | `string`                          | prompted for                  |
+| `password` | `top.afkd` | a non-empty `string`              | prompted for                  |
 | `color`    | `top.afkd` | `ansi`, `truecolor` or `auto`     | `ansi`                        |
 | `keys`     | `top.afkd` | the keymap patch (below)          | the stock keymap              |
 
 - At most one `daemon` block, only in `package main`. `runs_dir` is the root every run
   tree lives under, `<runs_dir>/<identity>/<run id>/`.
-- `listen` without `password` is an error. The **bare** `password none` binds
-  deliberately unauthenticated and warns on every load; a quoted `password "none"` is a
-  literal password, so an interpolation can never open an endpoint by accident. afkd
-  speaks plaintext either way. The daemon binds its endpoint once, at startup.
+- `listen` without `password` is an error. `password nil`, the literal `nil` written as
+  the value, binds deliberately unauthenticated and warns on every load. Nothing computed
+  opens the endpoint: a password that is `nil` at load (an unset variable, a constant) is
+  an error naming the variable, and so is a `nil` written into the value
+  (`env.get("AFKD_PASSWORD") ?? nil`), whatever the environment holds. An empty password
+  is an error, `password none` is an error whose hint writes `password nil`, and a quoted
+  `password "none"` is an ordinary password. afkd speaks plaintext either way. The daemon
+  binds its endpoint once, at startup.
+- In `top.afkd`, leave `password` out to be prompted for it: `password nil`,
+  `password none` and an empty password are errors there.
 - The port defaults to **8788** on both ends: `listen "0.0.0.0"` binds `0.0.0.0:8788`,
   and `afkd @198.51.100.39 top` dials `198.51.100.39:8788`. An IPv6 address takes
   brackets for an explicit port. A client address may be a DNS name (`afkd @orion top`),
@@ -2154,12 +2160,14 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
   slots.
 - **agents, scopes, daemon and plugins**: a key invalid for the kind, `session per_claim`
   under a trigger that claims nothing, a non-scope after `with`, every slot wrapped in
-  one sandbox, a `daemon` block outside `main`, `listen` without `password`, a plugin not
-  installed or not imported.
+  one sandbox, a `daemon` block outside `main`, `listen` without `password`,
+  `password none`, an empty password, a password that is `nil` at load or falls back to
+  `nil`, a `nil`, `none` or empty password in `top.afkd`, a plugin not installed or not
+  imported.
 
 **Warnings** never change the exit code: a paused lane, a short webhook `secret`,
 `instances auto` behind a non-claiming trigger or a lane of capacity 1, a `monthly` day above
-28 or a `fifth_mon` token, an unresolved skill, `password none`, a sandboxed service whose
+28 or a `fifth_mon` token, an unresolved skill, `password nil`, a sandboxed service whose
 `work_dir` is not bound, a companion file for a plugin not
 installed, an `sh` command a std function covers, code after `return`, `break` or
 `fail(…)` that never runs (`code after fail(…) never runs`, once per block), a call or

@@ -66,7 +66,7 @@ fn afkd(dir: &std::path::Path, args: &[&str]) -> (Option<i32>, String, String) {
 
 /// The **last** stderr line of an invocation — the diagnostic itself. `runs` reads the
 /// client's `top.afkd` defaults exactly as `status` and `top` do, but that read is quiet: this
-/// fixture's `password none` warning belongs to the config commands, so the diagnostic is the
+/// fixture's `password nil` warning belongs to the config commands, so the diagnostic is the
 /// only line today, and reading the last one keeps the assertion on the reason.
 fn reason(stderr: &str) -> &str {
     stderr.lines().next_back().unwrap_or_default()
@@ -101,13 +101,13 @@ fn free_loopback_port() -> u16 {
 
 /// The one-run fixture: a TCP endpoint in `main`, and one autostart service `develop` in the
 /// `lunchbox` package on an hour-long interval (so it arms, settles idle and never runs by
-/// itself). The bare-word `password none` is the endpoint's explicit auth opt-out (ADR-0060
+/// itself). The literal `password nil` is the endpoint's explicit auth opt-out (ADR-0060
 /// §6): without it a TCP `listen` is fail-closed and never binds at all.
 fn one_run_daemon(port: u16) -> (tempfile::TempDir, Daemon) {
     daemon_with(
         &format!(
             "daemon {{
-  listen   \"127.0.0.1:{port}\"\n  password none\n}}\n"
+  listen   \"127.0.0.1:{port}\"\n  password nil\n}}\n"
         ),
         &[(
             "lunchbox",

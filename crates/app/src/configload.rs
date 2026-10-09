@@ -342,7 +342,7 @@ mod tests {
         );
         assert!(matches!(&endpoint.auth, TcpAuth::Password(p) if &**p == "s3cret ✓"));
 
-        let (_dir, entry, config) = daemon("  listen \"127.0.0.1:8788\"\n  password none\n");
+        let (_dir, entry, config) = daemon("  listen \"127.0.0.1:8788\"\n  password nil\n");
         let bind = config.bind.as_ref().expect("a bind block");
         let endpoint = parse_tcp_endpoint(bind, &entry).expect("the endpoint parses");
         assert!(matches!(endpoint.auth, TcpAuth::Open));

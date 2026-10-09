@@ -28,8 +28,8 @@ use common::*;
 /// never-satisfied predicate fails loudly well before the test binary's own timeout.
 const BUDGET: Duration = Duration::from_secs(10);
 
-/// The endpoint password every gated fixture shares. A **real** one, not the bare-word
-/// `password none` opt-out: an unauthenticated endpoint refuses the query outright (the
+/// The endpoint password every gated fixture shares. A **real** one, not the literal
+/// `password nil` opt-out: an unauthenticated endpoint refuses the query outright (the
 /// readiness pass is the one served query that spawns processes), which the last case here
 /// drives on purpose.
 const PASSWORD: &str = "s3cret";
@@ -63,7 +63,7 @@ fn free_loopback_port() -> u16 {
 }
 
 /// The entry's `daemon { }` block binding the TCP endpoint on `port` behind `password`
-/// (`none` or a quoted secret).
+/// (`nil` or a quoted secret).
 fn daemon_block(port: u16, password: &str) -> String {
     format!("daemon {{\n  listen   \"127.0.0.1:{port}\"\n  password {password}\n}}\n")
 }
@@ -360,7 +360,7 @@ fn a_remote_doctor_at_an_unreachable_daemon_exits_one_and_prints_no_report() {
 
 // --- cost 2: the endpoint gate ------------------------------------------------------------
 
-/// An **unauthenticated** endpoint (`password none`) refuses the readiness pass and says so,
+/// An **unauthenticated** endpoint (`password nil`) refuses the readiness pass and says so,
 /// while still answering the read-only queries on the very same connection.
 ///
 /// Every other served query is a file or memory read; this one spawns processes, so an
@@ -370,14 +370,14 @@ fn a_remote_doctor_at_an_unreachable_daemon_exits_one_and_prints_no_report() {
 fn an_unauthenticated_endpoint_refuses_a_remote_doctor_but_not_a_remote_status() {
     let stub = stub_bin_dir();
     let port = free_loopback_port();
-    let (_dir, daemon) = daemon_with(&daemon_block(port, "none"), stub.path());
+    let (_dir, daemon) = daemon_with(&daemon_block(port, "nil"), stub.path());
     let client = client_home(None);
     let target = format!("@127.0.0.1:{port}");
 
     let (code, out, err) = afkd(client.path(), stub.path(), &[&target, "doctor"]);
     assert_eq!(code, Some(1), "a refused pass is exit 1, not a verdict");
     assert!(
-        err.contains("afkd doctor: this endpoint is unauthenticated (`password none`)")
+        err.contains("afkd doctor: this endpoint is unauthenticated (`password nil`)")
             && err.contains("gate it with a `bind { password }`"),
         "the refusal says what to do about it; stderr=\n{err}"
     );

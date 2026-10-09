@@ -1970,6 +1970,26 @@ fn cases() -> Vec<Case> {
             "daemon {\n  listen \"0.0.0.0:8788\"\n}\n",
         ),
         main_case(
+            "settings/password_none",
+            "password takes a string or nil, not none",
+            "daemon {\n  listen   \"0.0.0.0:8788\"\n  password none\n}\n",
+        ),
+        main_case(
+            "settings/password_nil_fallback",
+            "a computed password cannot be nil",
+            "import \"core:env\"\n\ndaemon {\n  listen   \"0.0.0.0:8788\"\n  password env.get(\"AFKD_PASSWORD\") ?? nil\n}\n",
+        ),
+        main_case(
+            "settings/password_nil_at_load",
+            "password is nil: AFKD_PASSWORD is unset",
+            "import \"core:env\"\n\ndaemon {\n  listen   \"0.0.0.0:8788\"\n  password env.get(\"AFKD_PASSWORD\")\n}\n",
+        ),
+        main_case(
+            "settings/password_empty",
+            "password is empty",
+            "daemon {\n  listen   \"0.0.0.0:8788\"\n  password \"\"\n}\n",
+        ),
+        main_case(
             "settings/no_main_kind",
             "marks no main agent kind",
             "import \"@test/kanban\"\n\nfixer :: agent(kanban) {\n}\n",
@@ -2086,6 +2106,21 @@ fn cases() -> Vec<Case> {
             "password env.AFKD_PASSWORD ?? \"x\"\n",
         ),
         top_case(
+            "top/password_none",
+            "password takes a string, not none",
+            "endpoint \"orion:8788\"\npassword none\n",
+        ),
+        top_case(
+            "top/password_nil",
+            "password takes a string, not nil",
+            "endpoint \"orion:8788\"\npassword nil\n",
+        ),
+        top_case(
+            "top/password_empty",
+            "password is empty",
+            "endpoint \"orion:8788\"\npassword \"\"\n",
+        ),
+        top_case(
             "top/not_a_literal",
             "a settings file value is a literal or env.get(…)",
             "endpoint \"orion:8788\"\npassword sh(\"pass show afkd\")\n",
@@ -2128,9 +2163,9 @@ fn cases() -> Vec<Case> {
             "import \"core\"; import \"core:manual\"\njail :: sandbox {\n  read_write \"/srv/ブログ\"\n}\n\nsite :: service(manual) {\n  work_dir \"/srv/api\"\n  sandbox  jail\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
-            "warn/password_none",
-            "password none binds the TCP endpoint unauthenticated",
-            "daemon {\n  listen   \"0.0.0.0:8788\"\n  password none\n}\n",
+            "warn/password_nil",
+            "password nil binds the TCP endpoint unauthenticated",
+            "daemon {\n  listen   \"0.0.0.0:8788\"\n  password nil\n}\n",
         ),
         main_case(
             "warn/unused_value",
@@ -2250,7 +2285,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 316;
+const SITES: usize = 322;
 
 #[test]
 fn the_catalogue_covers_every_site() {

@@ -14,8 +14,9 @@
 //!   filled with its default, so the consumer of each body owns its defaults, as it does
 //!   for v1's settings trees.
 //! - **Enum words stay words in settings.** A bare word a key's schema takes is a
-//!   [`SettingValue::Word`], never a string, so `password none` and `password "none"`
-//!   stay apart as §17.1 needs. In code an enum value, `.top` or `Target.staging`, is its
+//!   [`SettingValue::Word`], never a string: `network none` is the word, not the text
+//!   `"none"`. The daemon's `password nil` is [`SettingValue::Value`] of [`Value::Nil`],
+//!   the one setting `nil` is a value of (§17.1). In code an enum value, `.top` or `Target.staging`, is its
 //!   member's name as a string (§5.2): the checker keeps enums and strings apart.
 //! - **Parentheses are gone**, and lines are 1-based, from the start of what they mark.
 //! - **`_ = v` is [`StmtKind::Discard`]**, and a destructuring's `_` is `None`: `_` is
@@ -185,7 +186,7 @@ pub struct Setting {
 pub enum SettingValue {
     /// A value known at load. Never an enum word.
     Value(Value),
-    /// A bare enum word the key takes (§5.2): `effort high`, `password none`.
+    /// A bare enum word the key takes (§5.2): `effort high`, `network none`.
     Word(String),
     /// A list whose items take enum words, each item a word or a value:
     /// `day 1, first_mon`.

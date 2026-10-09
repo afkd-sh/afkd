@@ -676,8 +676,8 @@ impl<'a> Builder<'a> {
         match (ty, &expr.kind) {
             // The word even when a constant has its name (schema.rs).
             (ValueType::Enum(_), ExprKind::Name(word)) => SettingValue::Word(word.clone()),
-            // Only a bare name is the word: a quoted "none", a constant holding it or an
-            // `env.get(…)` reading it is a string (§17.1).
+            // Only a bare name is the word: a quoted "auto", a constant holding it or an
+            // `env.get(…)` reading it is a string (§12.1).
             (ValueType::Or(_, words), ExprKind::Name(word)) if words.contains(word) => {
                 SettingValue::Word(word.clone())
             }

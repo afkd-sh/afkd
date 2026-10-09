@@ -95,6 +95,22 @@ impl<'a> SettingsCx<'a> for CheckerCx<'_, 'a> {
         self.checker.load_value(self.sc, expr)
     }
 
+    fn env_read(&mut self, expr: &'a Expr) -> Option<String> {
+        let ExprKind::Call { callee, args } = &super::strip_parens(expr).kind else {
+            return None;
+        };
+        let [arg] = args.as_slice() else {
+            return None;
+        };
+        if !self.checker.is_env_get(self.sc, callee) {
+            return None;
+        }
+        match self.checker.load_value(self.sc, &arg.value)? {
+            Value::Str(name) => Some(name),
+            _ => None,
+        }
+    }
+
     fn resolves(&self, name: &str, span: Span) -> bool {
         self.sc.local(name).is_some() || self.checker.lookup(self.sc.file, name, span).is_some()
     }
@@ -907,18 +923,18 @@ impl<'a> Checker<'a> {
             self.push(
                 sc.file,
                 Diagnostic::error(listen.key.span, "listen needs a password")
-                    .hint("set password, or password none to bind unauthenticated"),
+                    .hint("set password, or password nil to bind unauthenticated"),
             );
         }
-        if let Some(password) = expr_of(&set, "password").filter(|e| is_word(e, "none")) {
+        if let Some(password) = expr_of(&set, "password").filter(|e| super::is_nil(e)) {
             self.push(
                 sc.file,
                 Diagnostic::warning(
                     password.span,
-                    "password none binds the TCP endpoint unauthenticated",
+                    "password nil binds the TCP endpoint unauthenticated",
                 )
                 .note("anyone who reaches the listen address controls afkd")
-                .hint("a literal password \"none\" is quoted"),
+                .hint("restrict listen to a trusted address, or set a password"),
             );
         }
     }

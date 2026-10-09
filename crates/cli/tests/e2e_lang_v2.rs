@@ -235,7 +235,7 @@ fn validate_prints_every_v2_error_in_the_18_1_shape() {
             "daemon.afkd:18:3: error: listen needs a password\n",
             "  listen \"127.0.0.1:0\"\n",
             "  ^^^^^^\n",
-            "  hint: set password, or password none to bind unauthenticated\n",
+            "  hint: set password, or password nil to bind unauthenticated\n",
             "tools/tools.afkd:17:5: error: unknown name \"sya\"\n",
             "    sya(\"héllo wörld ✓ 'q' 日本\")\n",
             "    ^^^\n",

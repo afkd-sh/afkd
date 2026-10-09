@@ -256,17 +256,20 @@ m :: service(monthly) {
 }
 
 #[test]
-fn only_a_bare_none_is_the_password_sentinel() {
+fn only_a_literal_nil_is_the_open_password() {
     let daemon = |password: &str, vars: &[(&str, &str)]| {
         let src = format!(
             "import \"core:env\"\n\nPW :: \"none\"\n\ndaemon {{\n  listen   \"127.0.0.1:8787\"\n  password {password}\n}}\n"
         );
         ir_of(&src, vars).daemon.expect("a daemon block").settings
     };
-    assert_eq!(
-        daemon("none", &[]).get("password"),
-        Some(&SettingValue::Word("none".into()))
-    );
+    for written in ["nil", "(nil)"] {
+        assert_eq!(
+            daemon(written, &[]).get("password"),
+            Some(&SettingValue::Value(Value::Nil)),
+            "password {written}"
+        );
+    }
     // Quoted, through a constant, or through the environment: a literal password.
     for (written, vars) in [
         ("\"none\"", &[][..]),

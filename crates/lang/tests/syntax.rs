@@ -77,7 +77,7 @@ gate   :: proc(target: Target) -> Verdict { return .ok }
 task   :: proc(run: core.Run, pr: kanban.Pull_Request) { }
 daemon {
   runs_dir "/srv/afkd/runs"
-  password none
+  password nil
 }
 "#;
     assert_tree(
@@ -111,7 +111,7 @@ gate :: proc(target: Target) -> Verdict
 task :: proc(run: core.Run, pr: kanban.Pull_Request)
 daemon
   runs_dir "/srv/afkd/runs"
-  password none
+  password nil
 "#,
     );
 }

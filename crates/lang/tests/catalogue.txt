@@ -1801,7 +1801,30 @@ daemon.afkd:3:8: error: icon is 10 cells wide, over the 8 allowed
 daemon.afkd:2:3: error: listen needs a password
   listen "0.0.0.0:8788"
   ^^^^^^
-  hint: set password, or password none to bind unauthenticated
+  hint: set password, or password nil to bind unauthenticated
+== settings/password_none ==
+daemon.afkd:3:12: error: password takes a string or nil, not none
+  password none
+           ^^^^
+  note: password nil binds the TCP endpoint unauthenticated, and a quoted "none" is a literal password
+  hint: write nil
+== settings/password_nil_fallback ==
+daemon.afkd:5:40: error: a computed password cannot be nil
+  password env.get("AFKD_PASSWORD") ?? nil
+                                       ^^^
+  note: only password nil, written as the value, binds unauthenticated, so no environment variable can open the endpoint
+  hint: fall back to a non-empty password, or write password nil to bind unauthenticated
+== settings/password_nil_at_load ==
+daemon.afkd:5:12: error: password is nil: AFKD_PASSWORD is unset
+  password env.get("AFKD_PASSWORD")
+           ^^^^^^^^^^^^^^^^^^^^^^^^
+  note: only password nil, written as the value, binds unauthenticated, so no environment variable can open the endpoint
+  hint: set AFKD_PASSWORD, or write password nil to bind unauthenticated
+== settings/password_empty ==
+daemon.afkd:3:12: error: password is empty
+  password ""
+           ^^
+  hint: set a non-empty password, or password nil to bind unauthenticated
 == settings/no_main_kind ==
 daemon.afkd:3:16: error: plugin kanban marks no main agent kind
 fixer :: agent(kanban) {
@@ -1907,6 +1930,22 @@ password env.AFKD_PASSWORD ?? "x"
          ^^^^^^^^^^^^^^^^^
   hint: write env.get("AFKD_PASSWORD")
   note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset
+== top/password_none ==
+top.afkd:2:10: error: password takes a string, not none
+password none
+         ^^^^
+  hint: leave password out to be prompted for it
+== top/password_nil ==
+top.afkd:2:10: error: password takes a string, not nil
+password nil
+         ^^^
+  hint: leave password out to be prompted for it
+== top/password_empty ==
+top.afkd:2:10: error: password is empty
+password ""
+         ^^
+  note: the daemon refuses an empty password, so it could never log in
+  hint: leave password out to be prompted for it
 == top/not_a_literal ==
 top.afkd:2:10: error: a settings file value is a literal or env.get(…)
 password sh("pass show afkd")
@@ -1951,12 +1990,12 @@ daemon.afkd:7:12: warning: work_dir "/srv/api" is not under a path the sandbox b
            ^^^^^^^^^^
   note: sandbox "jail" is declared here (daemon.afkd:2)
   hint: bind work_dir in read_write or read_only, or move it under a bound path
-== warn/password_none ==
-daemon.afkd:3:12: warning: password none binds the TCP endpoint unauthenticated
-  password none
-           ^^^^
+== warn/password_nil ==
+daemon.afkd:3:12: warning: password nil binds the TCP endpoint unauthenticated
+  password nil
+           ^^^
   note: anyone who reaches the listen address controls afkd
-  hint: a literal password "none" is quoted
+  hint: restrict listen to a trusted address, or set a password
 == warn/unused_value ==
 daemon.afkd:3:3: warning: the core.Process_Result that git.fetch returns is never used
   git.fetch("origin", "日本/master")

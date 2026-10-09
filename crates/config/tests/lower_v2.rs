@@ -341,17 +341,19 @@ fn a_quoted_none_password_lowers_to_the_v1_literal() {
 }
 
 #[test]
-fn password_is_open_only_for_the_bare_word() {
+fn password_is_open_only_for_the_literal_nil() {
     let bind = |password: &str, vars: &[(&str, &str)]| {
         let src = format!(
             "import \"core:env\"\n\nPW :: \"none\"\n\ndaemon {{\n  listen   \"127.0.0.1:8787\"\n  password {password}\n}}\n"
         );
         v2(&src, vars).bind.expect("a bind")
     };
-    let open = bind("none", &[]);
-    assert!(open.password_none);
-    assert_eq!(open.settings.opt_scalar("password"), None);
-    assert_eq!(open.settings.opt_scalar("listen"), Some("127.0.0.1:8787"));
+    for written in ["nil", "(nil)"] {
+        let open = bind(written, &[]);
+        assert!(open.password_none, "password {written}");
+        assert_eq!(open.settings.opt_scalar("password"), None);
+        assert_eq!(open.settings.opt_scalar("listen"), Some("127.0.0.1:8787"));
+    }
     for (written, vars) in [
         ("\"none\"", &[][..]),
         (

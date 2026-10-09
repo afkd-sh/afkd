@@ -619,7 +619,7 @@ fn daemon_and_plugin_configs_are_checked() {
 daemon.afkd:5:3: error: listen needs a password
   listen   "0.0.0.0:8788"
   ^^^^^^
-  hint: set password, or password none to bind unauthenticated
+  hint: set password, or password nil to bind unauthenticated
 plugins/@examples/web_ui.afkd:1:1: error: missing required setting "token" for plugin @examples/web_ui
 // ~/.config/afkd/plugins/@examples/web_ui.afkd
 ^
@@ -915,11 +915,11 @@ daemon.afkd:102:3: warning: the core.Process_Result that sh returns is never use
   sh("git fetch origin master && git status")
   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: check it, as in r := sh(…) then if !r.ok { fail(r.error) }, or drop it with _ = sh(…)
-daemon.afkd:108:12: warning: password none binds the TCP endpoint unauthenticated
-  password none
-           ^^^^
+daemon.afkd:108:12: warning: password nil binds the TCP endpoint unauthenticated
+  password nil
+           ^^^
   note: anyone who reaches the listen address controls afkd
-  hint: a literal password "none" is quoted
+  hint: restrict listen to a trusted address, or set a password
 "##,
     );
 }
@@ -939,7 +939,7 @@ const TIDY: &str = r##"tidy :: proc(run: core.Run) {
 
 daemon {
   listen   "127.0.0.1:8788"
-  password none
+  password nil
 }
 "##;
 
@@ -1195,21 +1195,28 @@ fn a_bad_color_is_set_aside_alone() {
 #[test]
 fn top_reads_env_get_without_an_import() {
     // A settings file imports nothing, yet reads a variable: set, empty (a value, not
-    // unset) and unset, which falls back.
-    let src = "endpoint \"orion:8788\"\npassword env.get(\"AFKD_PASSWORD\") ?? \"REPLACE_ME\"\n";
-    for (vars, read) in [
+    // unset) and unset, which falls back. An empty password is an error of its own
+    // (`top_password_rules`), so `endpoint` reads the empty one.
+    let src = "endpoint env.get(\"AFKD_ENDPOINT\") ?? \"orion:8788\"\npassword env.get(\"AFKD_PASSWORD\") ?? \"REPLACE_ME\"\n";
+    for (vars, endpoint, password) in [
         (
             &[("AFKD_PASSWORD", "s3cret — 日本 ✓")][..],
+            "orion:8788",
             "s3cret — 日本 ✓",
         ),
-        (&[("AFKD_PASSWORD", "")][..], ""),
-        (&[][..], "REPLACE_ME"),
+        (&[("AFKD_ENDPOINT", "")][..], "", "REPLACE_ME"),
+        (&[][..], "orion:8788", "REPLACE_ME"),
     ] {
         assert_eq!(top(src, vars), "", "{vars:?}");
         let read_back = top_read(src, vars).expect("reads clean");
         assert_eq!(
+            read_back.settings.get("endpoint"),
+            Some(&text(endpoint)),
+            "{vars:?}"
+        );
+        assert_eq!(
             read_back.settings.get("password"),
-            Some(&text(read)),
+            Some(&text(password)),
             "{vars:?}"
         );
     }
@@ -1238,6 +1245,169 @@ color env.get(3) ?? "ansi"
   hint: write "3"
 "#,
     );
+}
+
+/// `daemon.afkd` holding `prelude`, then a `daemon` block on a routable address whose
+/// `password` is `password`, type-checked under the environment `vars`.
+fn daemon_password(prelude: &str, password: &str, vars: &[(&str, &str)]) -> String {
+    let src = format!(
+        "import \"core:env\"\n{prelude}\ndaemon {{\n  listen   \"0.0.0.0:8788\"\n  password {password}\n}}\n"
+    );
+    let dir = config_dir(&[("daemon.afkd", &src)]);
+    support::typecheck(dir.path(), &[], vars)
+}
+
+#[test]
+fn daemon_password_rules() {
+    // §17.1: a non-empty string gates the endpoint, and only `nil` written as the value
+    // opens it. Nothing computed opens it, whatever the environment holds, and an empty
+    // password is never one, however it is written.
+    const SET: &[(&str, &str)] = &[("AFKD_PASSWORD", "s3cret ✓ 日本")];
+    const EMPTY: &[(&str, &str)] = &[("AFKD_PASSWORD", "")];
+    const UNSET: &[(&str, &str)] = &[];
+    let clean = [
+        ("", "\"none\"", UNSET),
+        ("", "\"s3cret — 日本 ✓\"", UNSET),
+        ("", "\"   \"", UNSET),
+        ("", "env.get(\"AFKD_PASSWORD\")", SET),
+        ("", "env.get(\"AFKD_PASSWORD\") ?? \"fallback ✓\"", UNSET),
+        ("", "env.get(\"AFKD_PASSWORD\") ?? \"fallback ✓\"", SET),
+        ("PW :: env.get(\"AFKD_PASSWORD\")\n", "PW", SET),
+    ];
+    for (prelude, password, vars) in clean {
+        assert_text(&daemon_password(prelude, password, vars), "");
+    }
+    assert_text(
+        &daemon_password("", "nil", UNSET),
+        r#"daemon.afkd:5:12: warning: password nil binds the TCP endpoint unauthenticated
+  password nil
+           ^^^
+  note: anyone who reaches the listen address controls afkd
+  hint: restrict listen to a trusted address, or set a password
+"#,
+    );
+    assert_text(
+        &daemon_password("", "none", UNSET),
+        r#"daemon.afkd:5:12: error: password takes a string or nil, not none
+  password none
+           ^^^^
+  note: password nil binds the TCP endpoint unauthenticated, and a quoted "none" is a literal password
+  hint: write nil
+"#,
+    );
+    // Empty: written, through a constant, or a variable that is set but empty.
+    assert_text(
+        &daemon_password("", "\"\"", UNSET),
+        r#"daemon.afkd:5:12: error: password is empty
+  password ""
+           ^^
+  hint: set a non-empty password, or password nil to bind unauthenticated
+"#,
+    );
+    assert_text(
+        &daemon_password("PW :: \"\"\n", "PW", UNSET),
+        r#"daemon.afkd:6:12: error: password is empty
+  password PW
+           ^^
+  hint: set a non-empty password, or password nil to bind unauthenticated
+"#,
+    );
+    assert_text(
+        &daemon_password("", "env.get(\"AFKD_PASSWORD\") ?? \"s3cret ✓ 日本\"", EMPTY),
+        r#"daemon.afkd:5:12: error: password is empty: AFKD_PASSWORD is set but empty
+  password env.get("AFKD_PASSWORD") ?? "s3cret ✓ 日本"
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: set a non-empty password, or password nil to bind unauthenticated
+"#,
+    );
+    // A `nil` written into the value is an error at it, set or unset, so no environment
+    // can open the endpoint.
+    for vars in [UNSET, EMPTY, SET] {
+        assert_text(
+            &daemon_password("", "(env.get(\"AFKD_PASSWORD\") ?? nil)", vars),
+            r#"daemon.afkd:5:41: error: a computed password cannot be nil
+  password (env.get("AFKD_PASSWORD") ?? nil)
+                                        ^^^
+  note: only password nil, written as the value, binds unauthenticated, so no environment variable can open the endpoint
+  hint: fall back to a non-empty password, or write password nil to bind unauthenticated
+"#,
+        );
+    }
+    // `nil` at load: an unset variable is named, a constant's is not.
+    assert_text(
+        &daemon_password("", "env.get(\"AFKD_PASSWORD\")", UNSET),
+        r#"daemon.afkd:5:12: error: password is nil: AFKD_PASSWORD is unset
+  password env.get("AFKD_PASSWORD")
+           ^^^^^^^^^^^^^^^^^^^^^^^^
+  note: only password nil, written as the value, binds unauthenticated, so no environment variable can open the endpoint
+  hint: set AFKD_PASSWORD, or write password nil to bind unauthenticated
+"#,
+    );
+    assert_text(
+        &daemon_password("PW :: env.get(\"AFKD_PASSWORD\")\n", "PW", UNSET),
+        r#"daemon.afkd:6:12: error: password is nil at load
+  password PW
+           ^^
+  note: only password nil, written as the value, binds unauthenticated, so no environment variable can open the endpoint
+  hint: set a password, or write password nil to bind unauthenticated
+"#,
+    );
+}
+
+#[test]
+fn top_password_rules() {
+    // §17.2: the client has no unauthenticated login to ask for, and leaving `password`
+    // out already means "prompt me", so `nil`, `none` and an empty password are each an
+    // error whose hint is to leave it out.
+    let refused = [
+        (
+            "nil",
+            &[][..],
+            "2:10: error: password takes a string, not nil",
+        ),
+        (
+            "none",
+            &[][..],
+            "2:10: error: password takes a string, not none",
+        ),
+        ("\"\"", &[][..], "2:10: error: password is empty"),
+        (
+            "env.get(\"AFKD_PASSWORD\") ?? \"s3cret ✓ 日本\"",
+            &[("AFKD_PASSWORD", "")][..],
+            "2:10: error: password is empty: AFKD_PASSWORD is set but empty",
+        ),
+    ];
+    for (password, vars, headline) in refused {
+        let src = format!("endpoint \"orion:8788\"\npassword {password}\n");
+        let rendered = top(&src, vars);
+        assert_eq!(
+            rendered.lines().next(),
+            Some(format!("top.afkd:{headline}").as_str()),
+            "password {password}"
+        );
+        assert!(
+            rendered.ends_with("  hint: leave password out to be prompted for it\n"),
+            "password {password}: {rendered}"
+        );
+        assert!(top_read(&src, vars).is_err(), "password {password}");
+    }
+    // A non-empty password reads back as itself; none at all is no `password` setting.
+    for (password, vars, read) in [
+        ("\"s3cret — 日本 ✓\"", &[][..], "s3cret — 日本 ✓"),
+        (
+            "env.get(\"AFKD_PASSWORD\") ?? \"fallback\"",
+            &[("AFKD_PASSWORD", "s3cret ✓")][..],
+            "s3cret ✓",
+        ),
+        ("\"none\"", &[][..], "none"),
+    ] {
+        let src = format!("endpoint \"orion:8788\"\npassword {password}\n");
+        assert_eq!(top(&src, vars), "", "password {password}");
+        let read_back = top_read(&src, vars).expect("reads clean");
+        assert_eq!(read_back.settings.get("password"), Some(&text(read)));
+    }
+    let read_back = top_read("endpoint \"orion:8788\"\n", &[]).expect("reads clean");
+    assert_eq!(read_back.settings.get("password"), None);
 }
 
 #[test]

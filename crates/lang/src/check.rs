@@ -5663,7 +5663,7 @@ fn bind_locals<'a>(head: &'a ForHead, types: Vec<Type>, branch: usize) -> Vec<Lo
         .collect()
 }
 
-fn strip_parens(mut expr: &Expr) -> &Expr {
+pub(crate) fn strip_parens(mut expr: &Expr) -> &Expr {
     while let ExprKind::Paren(inner) = &expr.kind {
         expr = inner;
     }
@@ -6015,7 +6015,7 @@ fn if_assigns(stmt: &IfStmt, name: &str) -> bool {
 }
 
 /// Whether `expr` is `nil`, parentheses aside.
-fn is_nil(expr: &Expr) -> bool {
+pub(crate) fn is_nil(expr: &Expr) -> bool {
     matches!(strip_parens(expr).kind, ExprKind::Nil)
 }
 

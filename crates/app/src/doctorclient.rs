@@ -458,7 +458,7 @@ mod tests {
         // The daemon's five refusals reach the operator as their own text rather than as a
         // generic timeout, and they resolve at once rather than burning the wait.
         for message in [
-            "this endpoint is unauthenticated (`password none`), so it does not run doctor \
+            "this endpoint is unauthenticated (`password nil`), so it does not run doctor \
              passes - gate it with a `bind { password }`",
             "a readiness pass is already running on this daemon",
             "this daemon has no config path",

@@ -123,5 +123,5 @@ by_hand :: service(manual) {
 daemon {
   runs_dir "/var/lib/afkd/runs"
   listen   "127.0.0.1:8787"
-  password none
+  password nil
 }

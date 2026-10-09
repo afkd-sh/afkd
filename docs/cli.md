@@ -215,7 +215,7 @@ Three things are deliberately asymmetric with the local pass:
   silently aiming `afkd doctor ./my.afkd` at another machine would make the command
   a lie. Only an explicit `@host` goes remote.
 - **The endpoint must be authenticated.** A readiness pass runs real programs, so
-  a daemon whose `daemon` block opted out with `password none` refuses it — while
+  a daemon whose `daemon` block opted out with `password nil` refuses it — while
   still answering `status`, `runs` and `queue` as before. Give the endpoint a real
   `password` in that block and the pass runs.
 

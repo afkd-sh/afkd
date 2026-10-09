@@ -551,16 +551,15 @@ fn an_unrecognized_model_is_a_warning_and_the_config_stays_valid() {
 
 #[test]
 fn an_open_bind_is_a_warning_and_the_config_stays_valid() {
-    // ADR-0060 §6 amendment + ADR-0074: a `password none` endpoint is legal and
+    // ADR-0060 §6 amendments + ADR-0074: a `password nil` endpoint is legal and
     // validates (exit 0, `✓ … valid`) but is never silent — EXACTLY ONE warning naming the
-    // unauthenticated endpoint, a note on what that means, and a hint that tells the bare
-    // sentinel from a quoted literal. What it must NOT carry is the product's plaintext
-    // position or "keep it on a trusted network" advice: that lives in ADR-0060 and
-    // `llms.txt`, not stapled to every run. The `listen` here is a routable LAN address;
-    // the warning is address-blind, so naming the
-    // non-loopback address is the daemon's startup line's job, not this one's.
+    // unauthenticated endpoint, a note on what that means, and a hint on how to close it.
+    // What it must NOT carry is the product's plaintext position or "keep it on a trusted
+    // network" advice: that lives in ADR-0060 and `llms.txt`, not stapled to every run.
+    // The `listen` here is a routable LAN address; the warning is address-blind, so naming the non-loopback address is the daemon's
+    // startup line's job, not this one's.
     let dir = dir_with_config(&main(
-        "daemon {\n  listen   \"198.51.100.4:7777\"\n  password none\n}\n",
+        "daemon {\n  listen   \"198.51.100.4:7777\"\n  password nil\n}\n",
     ));
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(0), "an opted-out endpoint is valid, not a fault");
@@ -571,7 +570,7 @@ fn an_open_bind_is_a_warning_and_the_config_stays_valid() {
     );
     assert!(
         stderr.contains(
-            "daemon.afkd:5:12: warning: password none binds the TCP endpoint unauthenticated"
+            "daemon.afkd:5:12: warning: password nil binds the TCP endpoint unauthenticated"
         ),
         "{stderr}"
     );
@@ -580,9 +579,10 @@ fn an_open_bind_is_a_warning_and_the_config_stays_valid() {
         "{stderr}"
     );
     assert!(
-        stderr.contains("hint: a literal password \"none\" is quoted"),
+        stderr.contains("hint: restrict listen to a trusted address, or set a password"),
         "{stderr}"
     );
+    assert!(!stderr.contains("quoted"), "no quoting rule: {stderr}");
     assert!(
         !stderr.contains("plaintext"),
         "no product position: {stderr}"
@@ -592,6 +592,84 @@ fn an_open_bind_is_a_warning_and_the_config_stays_valid() {
         "no network advice: {stderr}"
     );
     assert!(stdout.contains(": valid"), "{stdout}");
+}
+
+#[test]
+fn password_none_fails_and_its_json_hint_writes_nil() {
+    // `password none` is the old opt-out: one error whose JSON record spans exactly the
+    // word and whose hint is the text for that span. Written over it, as a config rewrite
+    // does, the config validates with the one `password nil` warning.
+    let src = r##"// 夜間メモ — the daemon on the LAN ✓
+import "core"
+import "core:manual"
+
+daemon {
+  listen   "0.0.0.0:8788"
+  password none
+}
+
+notes :: service(manual) {
+  on_run(run: core.Run) {
+    $ echo "メモ — notes ✓"
+  }
+}
+"##;
+    let dir = dir_with_config(src);
+    let out = run_subcommand_args(dir.path(), &["validate", "--log-format", "json"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    let records: Vec<serde_json::Value> = stderr
+        .lines()
+        .filter(|l| l.starts_with('{'))
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}")))
+        .collect();
+    let [none] = records.as_slice() else {
+        panic!("one record:\n{stderr}");
+    };
+    assert_eq!(none["message"], "password takes a string or nil, not none");
+    assert_eq!(
+        (&none["line"], &none["col"], &none["end_col"]),
+        (&7.into(), &12.into(), &16.into()),
+        "the word none"
+    );
+    let hint = none["hints"][0].as_str().expect("a hint");
+    assert_eq!(hint, "write nil");
+
+    let line = src.lines().nth(6).expect("the password line");
+    let (col, end) = (12 - 1, 16 - 1);
+    assert_eq!(&line[col..end], "none");
+    let written = hint.strip_prefix("write ").expect("write");
+    let fixed_line = format!("{}{written}{}", &line[..col], &line[end..]);
+    let fixed = src.replacen(line, &fixed_line, 1);
+    let dir = dir_with_config(&fixed);
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert_eq!(stderr.matches("warning:").count(), 1, "{stderr}");
+    assert!(
+        stderr.contains(
+            "daemon.afkd:7:12: warning: password nil binds the TCP endpoint unauthenticated"
+        ),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn an_empty_password_variable_fails_validate_naming_it() {
+    // The real binary reads the process environment: a variable that is set but empty is
+    // no password, and the error names it. Unset, the fallback gates the endpoint.
+    let dir = dir_with_config(&main(
+        "daemon {\n  listen   \"0.0.0.0:8788\"\n  password env.get(\"AFKD_TEST_PW\") ?? \"s3cret ✓ 日本\"\n}\n",
+    ));
+    let out = run_subcommand_args_with_env(dir.path(), &["validate"], &[("AFKD_TEST_PW", "")]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("error: password is empty: AFKD_TEST_PW is set but empty"),
+        "{stderr}"
+    );
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(!stderr.contains("warning:"), "{stderr}");
 }
 
 #[test]

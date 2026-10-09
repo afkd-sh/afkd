@@ -2738,18 +2738,22 @@ daemon {
 |------------|---------------------------------------|---------------------------|
 | `runs_dir` | `string`, absolute                    | the state directory's `runs/` |
 | `listen`   | `string`, a numeric `host[:port]`     | no TCP endpoint           |
-| `password` | `string`, or the bare word `none`     | required with `listen`    |
+| `password` | a non-empty `string`, or `nil`        | required with `listen`    |
 
 - At most one `daemon` block, and only in `package main`.
 - `runs_dir` is the root every service's run tree lives under,
   `<runs_dir>/<identity>/<run id>/`, so run traces collect in one place. Moving it and
   reloading drifts every service: a stopped one writes its next run under the new root, and a
   running one is marked stale and adopts it when you restart it.
-- `listen` without `password` is an error. The one way out is the **bare** word
-  `password none`, which binds deliberately unauthenticated and warns on every load — anyone
-  who can reach the address can attach, and afkd speaks plaintext either way. A quoted
-  `password "none"` is a literal four-letter password, so an interpolation can never open an
-  endpoint by accident.
+- `listen` without `password` is an error. The one way out is `password nil`, the literal
+  `nil` written as the value, which binds deliberately unauthenticated and warns on every
+  load — anyone who can reach the address can attach, and afkd speaks plaintext either way.
+  Nothing computed opens the endpoint: a password that is `nil` at load (an unset variable,
+  a constant) is an error naming the variable, and so is a `nil` written into the value, as
+  in `env.get("AFKD_PASSWORD") ?? nil`, whatever the environment holds.
+- An empty password is an error, written, held by a constant or read from a variable that is
+  set but empty. `password none` is an error whose hint writes `password nil`, and a quoted
+  `password "none"` is an ordinary four-letter password.
 - The port defaults to 8788 on both ends, and an IPv6 literal takes brackets for an explicit
   one (`[::1]:9000`). `listen` wants a numeric address, since it binds one rather than
   resolving a name.
@@ -2770,7 +2774,7 @@ color    truecolor
 | Key        | Type                                  | Default                           |
 |------------|---------------------------------------|-----------------------------------|
 | `endpoint` | `string`, `host[:port]`               | the local socket                  |
-| `password` | `string`                              | prompted for                      |
+| `password` | a non-empty `string`                  | prompted for                      |
 | `color`    | `ansi`, `truecolor` or `auto`         | `ansi`                            |
 | `keys`     | the keymap patch                      | the stock keymap ([Keybindings](#keybindings-the-keys-block)) |
 
@@ -2778,6 +2782,8 @@ color    truecolor
 the same from the command line and wins over a configured `endpoint`. A client address may be
 a DNS name, and its port defaults too: `afkd @orion top` dials `orion:8788`. A local
 `afkd top` attaches over the per-home socket and needs neither key. `keys` may appear once.
+Leave `password` out to be prompted for it: `password nil`, `password none` and an empty
+password are errors here.
 
 ### The dashboard's colour depth
 
@@ -2842,11 +2848,11 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
 | agents | a key invalid for the kind, `session per_claim` under a trigger that claims nothing, a reply field the kind lacks |
 | calls | unknown functions and named arguments, missing or repeated arguments, a named-only parameter passed positionally, `sh` with `detached=true` and a `timeout`, `daemon.start(self)`, `wait=true` on the running service, a `timeout` with nothing to wait on, a handle of the wrong type, a proc taking a `core.Run` called from `on_start()` or `on_stop()` |
 | scopes | a non-scope after `with`, a scope value anywhere else, assigning an outer local in a `parallel` branch, `return` or `break` in a branch, every slot of a service wrapped in the same sandbox or `env.vars` |
-| daemon and plugins | `daemon` outside `main` or repeated, `listen` without `password`, a missing required plugin config key, an uninstalled or unimported plugin |
+| daemon and plugins | `daemon` outside `main` or repeated, `listen` without `password`, `password none`, an empty password, a password that is `nil` at load or falls back to `nil`, a `nil`, `none` or empty password in `top.afkd`, a missing required plugin config key, an uninstalled or unimported plugin |
 
 Warnings never change the exit code: a paused lane, a short webhook `secret`,
 `instances auto` behind a trigger that claims nothing or on a lane of capacity 1, a `monthly` day
-above 28 or a `fifth_<weekday>`, an unresolved skill, `password none`, a sandboxed service whose
+above 28 or a `fifth_<weekday>`, an unresolved skill, `password nil`, a sandboxed service whose
 `work_dir` is not bound, a config file for a plugin that is not
 installed or takes no config, an `sh` command a std function covers, code after
 `return`, `break` or `fail(…)` that never runs, a call or send whose value is never used, and

@@ -128,17 +128,17 @@ parked :: service(manual) {
 "#;
 
 /// The entry's `daemon { }` block binding the TCP endpoint on `port` behind `password`
-/// (`none` or a quoted secret).
+/// (`nil` or a quoted secret).
 fn daemon_block(port: u16, password: &str) -> String {
     format!("daemon {{\n  listen   \"127.0.0.1:{port}\"\n  password {password}\n}}\n")
 }
 
-/// The one-run fixture: [`LUNCHBOX`] behind a TCP endpoint. The bare-word `password none` is
+/// The one-run fixture: [`LUNCHBOX`] behind a TCP endpoint. The literal `password nil` is
 /// the endpoint's explicit auth opt-out (ADR-0060 §6): without it a TCP `listen` is
 /// fail-closed and never binds at all. The gated cases below carry a real one
 /// ([`gated_daemon`]).
 fn one_run_daemon(port: u16) -> (tempfile::TempDir, Daemon) {
-    daemon_with(&daemon_block(port, "none"), &[("lunchbox", LUNCHBOX)])
+    daemon_with(&daemon_block(port, "nil"), &[("lunchbox", LUNCHBOX)])
 }
 
 /// [`LUNCHBOX`] behind a TCP endpoint gated by `password "s3cret"`.

@@ -271,7 +271,7 @@ welcome :: service(interval) {
 // daemon {
 //   runs_dir "/REPLACE_ME/afkd-runs"                    // default: ~/.local/state/afkd/runs
 //   listen   "127.0.0.1:8788"                           // default: no TCP endpoint
-//   password env.get("AFKD_PASSWORD") ?? "REPLACE_ME"   // required with `listen`
+//   password env.get("AFKD_PASSWORD") ?? "REPLACE_ME"   // required with `listen`; nil binds unauthenticated
 // }
 //
 // The dashboard client, `afkd top`, reads its own file beside this one:

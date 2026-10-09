@@ -755,7 +755,7 @@ impl SocketHost {
                     }
                     if open {
                         eprintln!(
-                            "afkd: TCP endpoint {} is bound UNAUTHENTICATED (`bind {{ password none }}`); \
+                            "afkd: TCP endpoint {} is bound UNAUTHENTICATED (`password nil`); \
                              anyone who can reach {} can attach{}",
                             ep.listen,
                             ep.listen,
@@ -2897,7 +2897,7 @@ fn doctor_answer(shared: &Shared, gated: bool) -> Arc<str> {
     let framed = |meta| format!("{}\n", proto::to_line(&Frame::Meta(meta)));
     if gated {
         return framed(Meta::Error {
-            message: "this endpoint is unauthenticated (`password none`), so it does not run \
+            message: "this endpoint is unauthenticated (`password nil`), so it does not run \
                       readiness passes - gate it with a `bind { password }`"
                 .to_string(),
         })
@@ -7515,7 +7515,7 @@ mod tests {
         assert_eq!(
             client.read::<Frame>(),
             Frame::Meta(Meta::Error {
-                message: "this endpoint is unauthenticated (`password none`), so it does not \
+                message: "this endpoint is unauthenticated (`password nil`), so it does not \
                           run readiness passes - gate it with a `bind { password }`"
                     .into(),
             })
@@ -7732,7 +7732,7 @@ mod tests {
             (
                 "daemon.afkd",
                 "import \"core\"; import \"core:manual\"\n\nimport \"inner\"\n\n\
-                 daemon {\n  listen   \"127.0.0.1:8799\"\n  password none\n}\n\n\
+                 daemon {\n  listen   \"127.0.0.1:8799\"\n  password nil\n}\n\n\
                  noop :: service(manual) {\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n",
             ),
             (

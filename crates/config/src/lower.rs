@@ -307,7 +307,8 @@ impl Lowering {
                 );
                 return None;
             }
-            // The checker refuses `nil` for every setting, which takes a plain type.
+            // The checker refuses `nil` for every setting but the daemon's `password`, which
+            // `daemon` lowers itself.
             Value::Nil => {
                 self.error(at, format!("{key}: nil is not a setting value"));
                 return None;
@@ -780,10 +781,10 @@ impl Lowering {
                             line: setting.line,
                         });
                 }
-                // Only the bare word opens the endpoint: a quoted "none", a constant or an
-                // `env.get(…)` holding it is a literal password (§17.1). v1 then keeps no
-                // `password` entry, so nothing downstream can mistake the sentinel.
-                ("password", ir::SettingValue::Word(word)) if word == "none" => {
+                // The checker lets a `nil` password through only when it is written as the
+                // value, so this is `password nil`: the endpoint is open (§17.1). v1 then
+                // keeps no `password` entry, so nothing downstream can mistake the sentinel.
+                ("password", ir::SettingValue::Value(Value::Nil)) => {
                     password_none = true;
                 }
                 _ => bind.push(setting.clone()),

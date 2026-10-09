@@ -5419,7 +5419,7 @@ mod tests {
             (
                 "the password opted out",
                 BIND_A,
-                "daemon {\n  listen   \"127.0.0.1:8788\"\n  password none\n}",
+                "daemon {\n  listen   \"127.0.0.1:8788\"\n  password nil\n}",
             ),
             ("the block appeared", "", BIND_A),
             ("the block disappeared", BIND_A, ""),
