@@ -403,6 +403,10 @@ struct Scope<'a> {
     loops: Vec<usize>,
     /// The locals narrowed here, innermost last; a block drops those it added.
     narrowed: Vec<Narrowed<'a>>,
+    /// The map keys read with a dot in code along the field and index path being
+    /// typed, each as the span from its base's end to the key's end, and the key; `None`
+    /// outside a path (§6.5).
+    key_dots: Option<Vec<(Span, String)>>,
 }
 
 impl<'a> Scope<'a> {
@@ -415,6 +419,7 @@ impl<'a> Scope<'a> {
             branch: 0,
             loops: vec![0],
             narrowed: Vec::new(),
+            key_dots: None,
         }
     }
 
@@ -918,12 +923,14 @@ impl<'a> Checker<'a> {
         let branch = std::mem::take(&mut sc.branch);
         let loops = std::mem::replace(&mut sc.loops, vec![0]);
         let narrowed = std::mem::take(&mut sc.narrowed);
+        let key_dots = sc.key_dots.take();
         let out = f(self, sc);
         sc.site = site;
         sc.code = code;
         sc.branch = branch;
         sc.loops = loops;
         sc.narrowed = narrowed;
+        sc.key_dots = key_dots;
         out
     }
 
@@ -2014,9 +2021,16 @@ impl<'a> Checker<'a> {
             ExprKind::Name(name) => sc.local(name).map(|local| (local.name, local.span)),
             _ => None,
         };
-        let (mut ty, root) = self.place(sc, target);
+        let mut dots = Vec::new();
+        let (mut ty, root) = self.place(sc, target, &mut dots);
         if let Some((name, span)) = root {
             self.outer_assign(sc, target, name, span);
+        }
+        if !dots.is_empty() {
+            let shown = bracketed(self.text(sc.file, target.span), target.span.start, &dots);
+            let value_shown = snippet(self.text(sc.file, value.span));
+            let hint = format!("write {shown} {} {value_shown}", op.as_str());
+            self.push(sc.file, key_dot(target.span, hint));
         }
         match (&target.kind, op) {
             // `x = v` may put `nil` back: `x` is its declared `T?` from here on.
@@ -2103,9 +2117,14 @@ impl<'a> Checker<'a> {
             ExprKind::Name(name) => sc.local(name).map(|local| (local.name, local.span)),
             _ => None,
         };
-        let (expected, root) = self.place(sc, target);
+        let mut dots = Vec::new();
+        let (expected, root) = self.place(sc, target, &mut dots);
         if let Some((name, span)) = root {
             self.outer_assign(sc, target, name, span);
+        }
+        if !dots.is_empty() {
+            let shown = bracketed(self.text(sc.file, target.span), target.span.start, &dots);
+            self.push(sc.file, key_dot(target.span, format!("write {shown}")));
         }
         if let ExprKind::Name(name) = &target.kind {
             sc.kill(name);
@@ -2167,8 +2186,14 @@ impl<'a> Checker<'a> {
 
     /// An assignment target's type, and its root local when a `parallel` branch may
     /// not assign it. A bare local is its declared type, which `nil` fits when it is a
-    /// `T?`; one written through (`x.f = v`) is read, so it must be narrowed.
-    fn place(&mut self, sc: &mut Scope<'a>, target: &'a Expr) -> (Type, Option<(&'a str, Span)>) {
+    /// `T?`; one written through (`x.f = v`) is read, so it must be narrowed. Each map
+    /// key it writes or reads with a dot goes to `dots`, as [`Scope::key_dots`] does.
+    fn place(
+        &mut self,
+        sc: &mut Scope<'a>,
+        target: &'a Expr,
+        dots: &mut Vec<(Span, String)>,
+    ) -> (Type, Option<(&'a str, Span)>) {
         match &target.kind {
             ExprKind::Name(name) => match sc.local(name) {
                 Some(local) => {
@@ -2179,7 +2204,7 @@ impl<'a> Checker<'a> {
                 None => (Type::Unknown, None),
             },
             ExprKind::Field { base, member } => {
-                let (ty, root) = self.place_base(sc, base);
+                let (ty, root) = self.place_base(sc, base, dots);
                 if let Type::Optional(_) = ty {
                     let local = match &base.kind {
                         ExprKind::Name(name) if sc.local(name).is_some() => Some(name.as_str()),
@@ -2200,6 +2225,11 @@ impl<'a> Checker<'a> {
                     );
                     return (Type::Unknown, root);
                 }
+                if let (Type::Map(_), Member::Name(name), true) =
+                    (&ty, member, sc.site != Site::Setting)
+                {
+                    dots.push((Span::new(base.span.end, name.span.end), name.name.clone()));
+                }
                 if matches!(ty, Type::Map(_) | Type::Struct { .. } | Type::Unknown) {
                     return (self.member(sc, &ty, member).0, root);
                 }
@@ -2212,7 +2242,7 @@ impl<'a> Checker<'a> {
                 (Type::Unknown, root)
             }
             ExprKind::Index { base, index } => {
-                let (ty, root) = self.place_base(sc, base);
+                let (ty, root) = self.place_base(sc, base, dots);
                 (self.index_value(sc, &ty, base, index), root)
             }
             _ => (Type::Unknown, None),
@@ -2225,8 +2255,9 @@ impl<'a> Checker<'a> {
         &mut self,
         sc: &mut Scope<'a>,
         base: &'a Expr,
+        dots: &mut Vec<(Span, String)>,
     ) -> (Type, Option<(&'a str, Span)>) {
-        let (ty, root) = self.place(sc, base);
+        let (ty, root) = self.place(sc, base, dots);
         match &base.kind {
             ExprKind::Name(name) => (sc.local_read(name).unwrap_or(ty), root),
             _ => (ty, root),
@@ -2454,6 +2485,22 @@ impl<'a> Checker<'a> {
         expected: Option<&Type>,
         pos: Pos,
     ) -> Type {
+        // A field, index or parenthesized node may be part of the path being typed; any
+        // other node starts its own paths (§6.5).
+        if let ExprKind::Field { .. } | ExprKind::Index { .. } | ExprKind::Paren(_) = expr.kind {
+            return self.expr_kind(sc, expr, expected, pos);
+        }
+        self.unpathed(sc, |this, sc| this.expr_kind(sc, expr, expected, pos))
+    }
+
+    /// [`Checker::expr`] by `expr`'s kind.
+    fn expr_kind(
+        &mut self,
+        sc: &mut Scope<'a>,
+        expr: &'a Expr,
+        expected: Option<&Type>,
+        pos: Pos,
+    ) -> Type {
         match &expr.kind {
             ExprKind::Int(_) => Type::Int,
             ExprKind::Float(_) => Type::Float,
@@ -2543,8 +2590,10 @@ impl<'a> Checker<'a> {
                 }
             },
             ExprKind::Binary { op, lhs, rhs, .. } => self.binary(sc, expr, *op, lhs, rhs, expected),
-            ExprKind::Field { .. } => self.chain(sc, expr),
-            ExprKind::Index { base, index } => self.index(sc, expr, base, index),
+            ExprKind::Field { .. } => self.path(sc, expr, |this, sc| this.chain(sc, expr)),
+            ExprKind::Index { base, index } => {
+                self.path(sc, expr, |this, sc| this.index(sc, expr, base, index))
+            }
             ExprKind::Call { callee, args } => {
                 match self.call(sc, expr, callee, args, pos).as_slice() {
                     [] => {
@@ -3676,10 +3725,55 @@ impl<'a> Checker<'a> {
 
     // --- Fields and indexing (§6.5) ---------------------------------------------------
 
+    /// `expr`, a field or index node, typed by `f`. The outermost node of a path (its
+    /// run of fields, indexes and parentheses) reports the map keys read along it with
+    /// a dot in code once, over the whole path, with a hint that writes them in
+    /// brackets; the read is then of no type, so nothing after it is reported again.
+    fn path(
+        &mut self,
+        sc: &mut Scope<'a>,
+        expr: &'a Expr,
+        f: impl FnOnce(&mut Self, &mut Scope<'a>) -> Type,
+    ) -> Type {
+        if sc.key_dots.is_some() {
+            return f(self, sc);
+        }
+        sc.key_dots = Some(Vec::new());
+        let ty = f(self, sc);
+        let dots = sc.key_dots.take().unwrap_or_default();
+        if dots.is_empty() {
+            return ty;
+        }
+        debug_assert!(
+            dots.iter()
+                .all(|(dot, _)| expr.span.start <= dot.start && dot.end <= expr.span.end),
+            "a key read with a dot outside the path at {:?}",
+            expr.span
+        );
+        let shown = bracketed(self.text(sc.file, expr.span), expr.span.start, &dots);
+        self.push(sc.file, key_dot(expr.span, format!("write {shown}")));
+        Type::Unknown
+    }
+
+    /// Runs `f` outside the path being typed, for what is not part of it: an index's
+    /// key, a call's argument, an operand.
+    fn unpathed<R>(
+        &mut self,
+        sc: &mut Scope<'a>,
+        f: impl FnOnce(&mut Self, &mut Scope<'a>) -> R,
+    ) -> R {
+        let key_dots = sc.key_dots.take();
+        let out = f(self, sc);
+        sc.key_dots = key_dots;
+        out
+    }
+
     /// A field chain, `a.b.c`: its static part, a package's member or a std
     /// namespace's, then each field of the value.
     /// A map key read along it is a `V?`, unless the chain is a literal key path off a
-    /// constant (§5.7).
+    /// constant (§5.7). In code a map key is read with brackets, so there a key read
+    /// with a dot is noted for [`Checker::path`] to report; a settings line reads it
+    /// (`dir SITES.blog.dir`).
     fn chain(&mut self, sc: &mut Scope<'a>, expr: &'a Expr) -> Type {
         let slot_call = std::mem::take(&mut self.slot_call);
         let (root, members) = flatten(expr);
@@ -3723,6 +3817,15 @@ impl<'a> Checker<'a> {
                 }
             }
             let (next, key) = self.member(sc, &ty, member);
+            if let (true, Member::Name(name)) = (key && sc.site != Site::Setting, member) {
+                let dot = (Span::new(base.end, name.span.end), name.name.clone());
+                sc.key_dots
+                    .as_mut()
+                    .expect("a chain is typed in a path")
+                    .push(dot);
+                ty = next;
+                continue;
+            }
             ty = if key && !constant {
                 Type::optional(next)
             } else {
@@ -3995,13 +4098,15 @@ impl<'a> Checker<'a> {
             match self.lookup(sc.file, name, base.span) {
                 // Reported by the resolver or the loader.
                 None | Some(Target::Package(_) | Target::Plugin | Target::Unknown) => {
-                    self.expr(sc, index, None, VALUE);
+                    self.unpathed(sc, |this, sc| this.expr(sc, index, None, VALUE));
                     return Type::Unknown;
                 }
                 // A variable is read with `env.get(name)` (§14.6). The read it meant is a
                 // `string?`, so nothing after it is reported again.
                 Some(Target::Std("env")) => {
-                    self.expect(sc, index, &Type::String, VALUE, Why::Plain);
+                    self.unpathed(sc, |this, sc| {
+                        this.expect(sc, index, &Type::String, VALUE, Why::Plain)
+                    });
                     let key = self.text(sc.file, index.span);
                     self.push(
                         sc.file,
@@ -4012,7 +4117,7 @@ impl<'a> Checker<'a> {
                 }
                 Some(Target::Std(ns)) => {
                     self.push(sc.file, collection::not_a_value(base.span, ns, name));
-                    self.expr(sc, index, None, VALUE);
+                    self.unpathed(sc, |this, sc| this.expr(sc, index, None, VALUE));
                     return Type::Unknown;
                 }
                 Some(Target::Decl { .. } | Target::Prelude(_)) => {}
@@ -4027,8 +4132,20 @@ impl<'a> Checker<'a> {
         item
     }
 
-    /// `base[index]` on a value of type `ty`.
+    /// `base[index]` on a value of type `ty`. The index is not part of the path `base`
+    /// is in.
     fn index_value(
+        &mut self,
+        sc: &mut Scope<'a>,
+        ty: &Type,
+        base: &'a Expr,
+        index: &'a Expr,
+    ) -> Type {
+        self.unpathed(sc, |this, sc| this.index_type(sc, ty, base, index))
+    }
+
+    /// [`Checker::index_value`] by `ty`.
+    fn index_type(
         &mut self,
         sc: &mut Scope<'a>,
         ty: &Type,
@@ -4046,8 +4163,6 @@ impl<'a> Checker<'a> {
             }
             Type::Map(item) => {
                 self.map_key(sc, index);
-                let shown = self.text(sc.file, base.span);
-                self.plain_key(sc, index, shown);
                 (**item).clone()
             }
             Type::Service => {
@@ -4086,20 +4201,6 @@ impl<'a> Checker<'a> {
             Type::String | Type::Enum(_) | Type::Never | Type::Unknown
         ) {
             self.mismatch(sc, key, &Type::String, &ty, Why::Plain);
-        }
-    }
-
-    /// A bracket key of map `shown` that is a plain identifier literal, which reads with
-    /// a dot.
-    fn plain_key(&mut self, sc: &Scope<'a>, index: &'a Expr, shown: &str) {
-        if let ExprKind::Str(lit) = &index.kind {
-            if let Some(key) = lit.plain().filter(|k| is_identifier(k)) {
-                self.push(
-                    sc.file,
-                    Diagnostic::error(index.span, "a plain key is read with a dot")
-                        .hint(format!("write {shown}.{key}")),
-                );
-            }
         }
     }
 
@@ -5692,6 +5793,47 @@ fn no_field(span: Span, ty: &Type, field: &str, fields: &[&str]) -> Diagnostic {
         Some(near) => diag.hint(format!("did you mean \"{near}\"?")),
         None => diag.hint(format!("its fields are {}", and_list(fields))),
     }
+}
+
+/// A map key read or written with a dot in code at `span`, the whole path or target
+/// (§6.5); `hint` writes it in brackets.
+fn key_dot(span: Span, hint: String) -> Diagnostic {
+    Diagnostic::error(span, "a map key is read with brackets").hint(hint)
+}
+
+/// `text`, the source from offset `start`, with each `.key` in `dots`, in source order,
+/// written `["key"]`: `SITES.blog.dir` as `SITES["blog"]["dir"]`. A key read with a dot
+/// is an identifier, so it needs no escape. A path spread over lines inside parentheses
+/// comes out on one line.
+fn bracketed(text: &str, start: usize, dots: &[(Span, String)]) -> String {
+    let mut out = String::with_capacity(text.len() + 4 * dots.len());
+    let mut at = 0;
+    for (dot, key) in dots {
+        out.push_str(&text[at..dot.start - start]);
+        out.push_str(&format!("[\"{key}\"]"));
+        at = dot.end - start;
+    }
+    out.push_str(&text[at..]);
+    one_line(&out)
+}
+
+/// `text` with each line break and the indentation around it dropped where it parts a
+/// bracket or a member from what it follows, and written as one space elsewhere.
+fn one_line(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for piece in text
+        .lines()
+        .map(str::trim)
+        .filter(|piece| !piece.is_empty())
+    {
+        let tight =
+            out.is_empty() || out.ends_with(['(', '[']) || piece.starts_with(['.', '[', ']', ')']);
+        if !tight {
+            out.push(' ');
+        }
+        out.push_str(piece);
+    }
+    out
 }
 
 /// A comparison, unparenthesized: the left side of a chain such as `a < b < c`.

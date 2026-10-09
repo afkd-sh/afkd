@@ -703,6 +703,41 @@ site :: service(manual) {
 }
 
 #[test]
+fn a_setting_reads_a_constant_key_with_a_dot_or_brackets() {
+    // A settings line keeps the dot (§4.3): it reads the key the brackets do, in an
+    // interpolation too.
+    let program = ir_of(
+        r##"import "core"; import "core:manual"
+
+SITES :: { blog: { dir: "/srv/ブログ 📝 — 日本" }, "web-ui": { dir: "/srv/ui" } }
+
+dotted :: service(manual) {
+  work_dir SITES.blog.dir
+  on_run(run: core.Run) { }
+}
+
+bracketed :: service(manual) {
+  work_dir SITES["blog"]["dir"]
+  on_run(run: core.Run) { }
+}
+
+interpolated :: service(manual) {
+  work_dir "#{SITES.blog.dir}/x"
+  on_run(run: core.Run) { }
+}
+"##,
+        &[],
+    );
+    let work_dir = |identity: &str| match service(&program, identity).get("work_dir") {
+        Some(SettingValue::Value(value)) => value.clone(),
+        other => panic!("{identity}'s work_dir is a value: {other:?}"),
+    };
+    assert_eq!(work_dir("dotted"), work_dir("bracketed"));
+    assert_eq!(work_dir("bracketed"), text("/srv/ブログ 📝 — 日本"));
+    assert_eq!(work_dir("interpolated"), text("/srv/ブログ 📝 — 日本/x"));
+}
+
+#[test]
 fn slot_parameters_are_locals_and_a_listed_scratch_dir_is_dropped() {
     let program = ir_of(
         r##"import "core"; import "core:fswatch"
@@ -869,9 +904,9 @@ site :: service(manual) {
   on_run(run: core.Run) {
     head, _ := split("a b")
     m := { k: "" }
-    _, m.k = split(head)
+    _, m["k"] = split(head)
     _ = sh("cargo fmt --check")
-    $ echo #{head} #{m.k ?? ""}
+    $ echo #{head} #{m["k"] ?? ""}
   }
 }
 "#,
@@ -896,7 +931,13 @@ site :: service(manual) {
     assert_eq!(
         body[2].kind,
         StmtKind::AssignMany {
-            targets: vec![None, Some(field("m", "k"))],
+            targets: vec![
+                None,
+                Some(Expr::Index {
+                    base: Box::new(Expr::Local("m".into())),
+                    index: Box::new(Expr::Value(text("k"))),
+                }),
+            ],
             value: split(Expr::Local("head".into())),
         }
     );
@@ -963,7 +1004,7 @@ b :: agent(claude) {
 
 #[test]
 fn a_missing_literal_key_of_a_constant_fails_the_build() {
-    // The checker types `SITES.shop.dir` a plain `string`, with or without parentheses,
+    // The checker types `SITES["shop"]["dir"]` a plain `string`, with or without parentheses,
     // so the key is checked at load, in code too, in the constant evaluator's words.
     let errors = errors_of(
         r#"
@@ -975,44 +1016,44 @@ need :: proc(s: string) {
 }
 
 go :: proc() {
-  need(SITES.shop.dir)
-  need(SITES["shop 日本"].dir)
-  need(SITES["web-uj"].dir)
-  need((SITES).shop.dir)
-  need((SITES.blog).nope)
-  need(SITES[("web-uj")].dir)
-  need(((SITES))["shop 日本"].dir)
+  need(SITES["shop"]["dir"])
+  need(SITES["shop 日本"]["dir"])
+  need(SITES["web-uj"]["dir"])
+  need((SITES)["shop"]["dir"])
+  need((SITES["blog"])["nope"])
+  need(SITES[("web-uj")]["dir"])
+  need(((SITES))["shop 日本"]["dir"])
 }
 "#,
     );
     assert_eq!(
         errors,
         r#"daemon.afkd:10:14: error: constant map SITES has no key "shop"
-  need(SITES.shop.dir)
-             ^^^^
+  need(SITES["shop"]["dir"])
+             ^^^^^^
   hint: its keys are blog, web-ui
 daemon.afkd:11:14: error: constant map SITES has no key "shop 日本"
-  need(SITES["shop 日本"].dir)
+  need(SITES["shop 日本"]["dir"])
              ^^^^^^^^^^^
   hint: its keys are blog, web-ui
 daemon.afkd:12:14: error: constant map SITES has no key "web-uj"
-  need(SITES["web-uj"].dir)
+  need(SITES["web-uj"]["dir"])
              ^^^^^^^^
   hint: did you mean "web-ui"?
 daemon.afkd:13:16: error: constant map SITES has no key "shop"
-  need((SITES).shop.dir)
-               ^^^^
+  need((SITES)["shop"]["dir"])
+               ^^^^^^
   hint: its keys are blog, web-ui
-daemon.afkd:14:21: error: constant map SITES.blog has no key "nope"
-  need((SITES.blog).nope)
-                    ^^^^
+daemon.afkd:14:24: error: constant map SITES["blog"] has no key "nope"
+  need((SITES["blog"])["nope"])
+                       ^^^^^^
   hint: its keys are dir
 daemon.afkd:15:15: error: constant map SITES has no key "web-uj"
-  need(SITES[("web-uj")].dir)
+  need(SITES[("web-uj")]["dir"])
               ^^^^^^^^
   hint: did you mean "web-ui"?
 daemon.afkd:16:18: error: constant map SITES has no key "shop 日本"
-  need(((SITES))["shop 日本"].dir)
+  need(((SITES))["shop 日本"]["dir"])
                  ^^^^^^^^^^^
   hint: its keys are blog, web-ui
 "#
@@ -1034,16 +1075,16 @@ site :: service(manual) {
   on_run(run: core.Run) {
     name := "shop"
     s := SITES
-    a := SITES.blog.dir
-    b := SITES["web-ui"].dir
-    c := s.shop ?? { dir: "x" }
+    a := SITES["blog"]["dir"]
+    b := SITES["web-ui"]["dir"]
+    c := s["shop"] ?? { dir: "x" }
     d := SITES[name] ?? { dir: "y" }
-    e := { a: "1" }.b ?? "z"
-    f := (SITES).blog.dir
-    g := (SITES.blog).dir
-    h := ((SITES))["web-ui"].dir
-    i := SITES[("web-ui")].dir
-    $ echo #{a} #{b} #{c.dir ?? ""} #{d.dir ?? ""} #{e} #{f} #{g} #{h} #{i}
+    e := { a: "1" }["b"] ?? "z"
+    f := (SITES)["blog"]["dir"]
+    g := (SITES["blog"])["dir"]
+    h := ((SITES))["web-ui"]["dir"]
+    i := SITES[("web-ui")]["dir"]
+    $ echo #{a} #{b} #{c["dir"] ?? ""} #{d["dir"] ?? ""} #{e} #{f} #{g} #{h} #{i}
   }
 }
 "#,
@@ -1095,8 +1136,8 @@ fn a_parenthesized_package_constant_read_folds() {
 
 site :: service(manual) {
   on_run(run: core.Run) {
-    a := apps.SITES.blog.dir
-    b := (apps.SITES).blog.dir
+    a := apps.SITES["blog"]["dir"]
+    b := (apps.SITES)["blog"]["dir"]
     $ echo #{a} #{b}
   }
 }
@@ -1127,8 +1168,8 @@ need :: proc(s: string) {
 }
 
 go :: proc() {
-  need(apps.SITES.shop.dir)
-  need((apps.SITES).shop.dir)
+  need(apps.SITES["shop"]["dir"])
+  need((apps.SITES)["shop"]["dir"])
 }
 "#,
         ),
@@ -1137,12 +1178,12 @@ go :: proc() {
     assert_eq!(
         build_ir(dir.path(), &[], &[]).unwrap_err(),
         r#"daemon.afkd:9:19: error: constant map apps.SITES has no key "shop"
-  need(apps.SITES.shop.dir)
-                  ^^^^
+  need(apps.SITES["shop"]["dir"])
+                  ^^^^^^
   hint: its keys are blog, web-ui
 daemon.afkd:10:21: error: constant map apps.SITES has no key "shop"
-  need((apps.SITES).shop.dir)
-                    ^^^^
+  need((apps.SITES)["shop"]["dir"])
+                    ^^^^^^
   hint: its keys are blog, web-ui
 "#
     );

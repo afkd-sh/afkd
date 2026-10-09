@@ -319,7 +319,7 @@ import "git"
 
 daemon_of :: proc(fs: string, env: map[string], time: int) -> string {
   io := "#{fs} #{time}"
-  daily := env.home ?? "~"
+  daily := env["home"] ?? "~"
   webhook := [ io, daily ]
   return "#{len(webhook)}"
 }

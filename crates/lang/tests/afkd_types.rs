@@ -164,7 +164,7 @@ cards :: service(kanban) {
     r.ok = false
     run.id = "r-2"
     m := { title: "t" }
-    m.title = "new"
+    m["title"] = "new"
   }
 }
 "##,
@@ -239,7 +239,7 @@ site :: service(manual) {
     }
     a = reviewer
     m := { x: builder }
-    m.y = reviewer
+    m["y"] = reviewer
     l := [builder]
     l += [reviewer]
     r2 := builder <- "go"
@@ -251,9 +251,9 @@ site :: service(manual) {
     a = reviewer
         ^^^^^^^^
   note: a is declared here (daemon.afkd:8)
-daemon.afkd:17:11: error: expected claude.Agent, found codex.Agent
-    m.y = reviewer
-          ^^^^^^^^
+daemon.afkd:17:14: error: expected claude.Agent, found codex.Agent
+    m["y"] = reviewer
+             ^^^^^^^^
 daemon.afkd:19:11: error: expected claude.Agent, found codex.Agent
     l += [reviewer]
           ^^^^^^^^
@@ -364,7 +364,7 @@ site :: service(manual) {
     passed := check(sh("cargo test", timeout=30m))
     n, r := fetch()
     made := { cache: r }
-    made.logs = fs.make_dir("/var/log/ログ 📦")
+    made["logs"] = fs.make_dir("/var/log/ログ 📦")
     ran := Ran{ result: sh("make lint"), replies: [ draft("fix the lint"), builder <- "again" ], last: reviewer <- "review it" }
     plain := ask(reviewer, "summarise #{run.id}")
     $ echo "#{passed} #{n} #{settle(r)} #{settle()} #{tally([ ran ], made)} #{plain.text} #{ran.result.code}"
@@ -572,9 +572,10 @@ daemon.afkd:17:10: error: with takes a core.Scope, found int
 
 #[test]
 fn handle_fields_are_the_manifests_and_id_and_key() {
-    // `kanban.Card` declares `title` and `url`, and `kanban.Pull_Request` an int `number`,
-    // beyond the `id` and `key` every handle has: each reads as its declared type, and any
-    // other field is an error with the nearest.
+    // `kanban.Card` declares `title` and `url`, and `kanban.Pull_Request` an int `number`
+    // and a `map[string]` `labels`, beyond the `id` and `key` every handle has: each reads
+    // as its declared type, and any other field is an error with the nearest. A map field
+    // is a map, read with brackets.
     assert_types(
         r##"import "core"
 import "@test/kanban"
@@ -601,6 +602,9 @@ reviews :: service(kanban.pr) {
     next := pr.number + 1
     $ echo #{next} #{pr.key}
     n := limit(pr.number)
+    bug := pr.labels.bug ?? "—"
+    area := pr.labels["área 🧭"] ?? pr.labels["bug"] ?? ""
+    $ echo #{bug} #{area}
   }
   on_run(run: core.Run, pr: kanban.Pull_Request) {
     $ make
@@ -620,6 +624,10 @@ daemon.afkd:25:16: error: expected string, found int
                ^^^^^^^^^
   note: parameter text of limit is declared here (daemon.afkd:4)
   hint: interpolate it: "#{pr.number}"
+daemon.afkd:26:12: error: a map key is read with brackets
+    bug := pr.labels.bug ?? "—"
+           ^^^^^^^^^^^^^
+  hint: write pr.labels["bug"]
 "##,
     );
 }

@@ -73,7 +73,7 @@ fanout :: proc(xs: list[string], total: int) {
   m := { done: 0 }
   parallel {
     count = 1
-    m.done = 2
+    m["done"] = 2
     {
       mine := 3
       mine = 4
@@ -100,8 +100,8 @@ fanout :: proc(xs: list[string], total: int) {
   note: count is declared here (apps/parallel.afkd:4)
   hint: declare a local in the branch with :=, or assign after the parallel
 apps/parallel.afkd:8:5: error: a parallel branch cannot assign m, declared outside it
-    m.done = 2
-    ^^^^^^
+    m["done"] = 2
+    ^^^^^^^^^
   note: m is declared here (apps/parallel.afkd:5)
   hint: declare a local in the branch with :=, or assign after the parallel
 apps/parallel.afkd:13:5: error: a parallel branch cannot assign total, declared outside it

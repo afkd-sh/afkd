@@ -552,7 +552,7 @@ Neither a result nor an error is a condition: `if`, `&&`, `||` and `!` take `boo
 `if r.ok`, `if err != nil`, `if name != ""`, `if len(xs) > 0`. There is no truthiness.
 
 **Values are copied** on assignment and on every call, so a proc never changes its
-caller's variables. Collections change through the name holding them: `m.k = v`,
+caller's variables. Collections change through the name holding them: `m["k"] = v`,
 `m[key] = v`, `delete_key(m, "k")`, `xs += [ item ]`, `xs[0] = v`.
 
 **`nil` and `T?`.** Only a type that says so holds `nil`: `T?` is a `T` or `nil`, and a
@@ -562,11 +562,13 @@ it is used as a `T`: inside `if x != nil { … }`, and after `if x == nil { retu
 is a `T` (a local or parameter, not reassigned in between). `left ?? right` gives `right`
 when `left` is `nil` (a left side that is never `nil` is an error). A map key read is a
 `V?` (a missing key is `nil`) and so is `env.get(name)`; a constant read with written keys
-(`SITES.blog.dir`) is checked at load and is a plain `V`. `env.get("NAME") ?? "x"`
-covers an unset variable, and an empty variable is `""`. `env.get("NAME") ?? fail("NAME is
-unset")` refuses one: `fail(reason: string = "failed") -> never` never returns, so it
-stands wherever a value of any type is expected, the result is a plain `string`, and the
-`fail` runs only on `nil`. Only `x := fail()`, `a, b := fail()` and `_ = fail()` are
+(`SITES["blog"]["dir"]`) is checked at load and is a plain `V`. In code a map is read
+with brackets only (`m.b` on a map is an error); a settings line may write
+`dir SITES.blog.dir`. `env.get("NAME") ?? "x"` covers an unset variable, and an empty
+variable is `""`. `env.get("NAME") ?? fail("NAME is unset")` refuses one:
+`fail(reason: string = "failed") -> never` never returns, so it stands wherever a value
+of any type is expected, the result is a plain `string`, and the `fail` runs only on
+`nil`. Only `x := fail()`, `a, b := fail()` and `_ = fail()` are
 errors, since there is nothing to bind. A `T?` means absence, never a
 failure: `??` and `== nil` on a call that hands its failure back as a value
 (`strconv.parse_int(s) ?? 0`, `fs.read_file(p) == nil`) are errors whose hint destructures
@@ -2134,10 +2136,11 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
 - **types**: every expression, argument, return and setting value; a member outside its
   enum, a `.member` with no enum expected, a string where an enum is expected; a non-`bool`
   condition; a `T?` used as a `T` before a `nil` check, `nil` where no `T?` is wanted,
-  `x := nil`; `??` on a left side that is never `nil`; untyped empty literals;
-  interpolating a list, map, struct, schema instance, result or handle; an instance written
-  as a struct literal, a slot read as a value; a proc value compared or interpolated, a
-  proc with a `~` parameter or a built-in used as a value, a `proc(…)?` called unchecked.
+  `x := nil`; `??` on a left side that is never `nil`; untyped empty literals; a map key
+  read or written with a dot in code; interpolating a list, map, struct, schema instance,
+  result or handle; an instance written as a struct literal, a slot read as a value; a
+  proc value compared or interpolated, a proc with a `~` parameter or a built-in used as
+  a value, a `proc(…)?` called unchecked.
 - **procs and calls**: a path missing its `return`, recursion, an expression statement
   that is not a call or a send, unknown or repeated arguments, a named-only parameter
   passed positionally, `sh` with `detached=true` and a `timeout`, `daemon.start(self)`,

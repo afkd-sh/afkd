@@ -518,8 +518,8 @@ fn a_parenthesized_constant_read_is_plain_in_a_constant() {
         "daemon.afkd",
         r##"
 SITES :: { blog: { dir: "/srv/日本 blog" }, "web-ui": { dir: "/srv/ui" } }
-DIR :: (SITES).blog.dir
-WEB :: ((SITES))["web-ui"].dir
+DIR :: (SITES)["blog"]["dir"]
+WEB :: ((SITES))["web-ui"]["dir"]
 
 need :: proc(s: string) {
   $ echo #{s}
@@ -579,7 +579,7 @@ fn a_literal_key_is_never_nil_and_a_computed_one_may_be() {
         r##"
 
 SITES :: { blog: "/srv/日本 blog" }
-KEY   :: SITES.shop ?? "x"
+KEY   :: SITES["shop"] ?? "x"
 "##,
     )]);
     assert_check(dir.path(), &[], &[], "");
@@ -588,8 +588,8 @@ KEY   :: SITES.shop ?? "x"
         &[],
         &[],
         r#"daemon.afkd:4:10: error: the left side of ?? is never nil
-KEY   :: SITES.shop ?? "x"
-         ^^^^^^^^^^
+KEY   :: SITES["shop"] ?? "x"
+         ^^^^^^^^^^^^^
   hint: ?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)
 "#,
     );

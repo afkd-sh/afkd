@@ -160,7 +160,7 @@ fn proc_types_go_wherever_a_type_goes() {
         matches!(callee(call), Callee::Value(inner) if matches!(**inner, Expr::Call { .. })),
         "{call:?}"
     );
-    // `HOOKS.lint("map item")`: the constant's literal path, folded to the proc.
+    // `HOOKS["lint"]("map item")`: the constant's literal path, folded to the proc.
     let lint = Callee::Value(Box::new(Expr::Value(proc_value("lint"))));
     assert!(
         go.iter()

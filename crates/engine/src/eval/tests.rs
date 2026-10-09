@@ -577,20 +577,20 @@ fn assignment_mutates_through_the_holding_name() {
     let h = Harness::new(
         r#"m := { k: "a", keep: "z" }
 name := "web-ui"
-m.k = "b"
-$ echo #{m.k ?? "?"}
+m["k"] = "b"
+$ echo #{m["k"] ?? "?"}
 m[name] = "c"
 xs := [ 1, 2 ]
 xs[0] = 7
 grid := { row: [ 1, 2 ] }
-grid.row[1] = 5
+grid["row"][1] = 5
 n := 1
 n += 2
 d := 5s
 d -= 1500ms
 delete_key(m, "k")
 delete_key(m, "gone")
-$ echo #{m.keep ?? "?"} #{m[name] ?? "?"} #{len(m)} #{xs[0]} #{(grid.row ?? [ ])[1]} #{n} #{d}"#,
+$ echo #{m["keep"] ?? "?"} #{m[name] ?? "?"} #{len(m)} #{xs[0]} #{(grid["row"] ?? [ ])[1]} #{n} #{d}"#,
         "",
     );
     assert_eq!(h.run(), Signal::Proceed);
@@ -614,11 +614,11 @@ label := tag(full, 2)
 m := { k: "a" }
 key := "web-ui"
 m[key] = "b"
-m.k += "1"
+m["k"] += "1"
 m[key] += "2"
 xs := [ "x", "y" ]
 xs[1] += "🦀"
-$ echo #{full} #{label} #{m.k ?? "?"} #{m[key] ?? "?"} #{xs[1]} #{URL} #{BASE + "/api"} #{"a" + first == "aZoë"}
+$ echo #{full} #{label} #{m["k"] ?? "?"} #{m[key] ?? "?"} #{xs[1]} #{URL} #{BASE + "/api"} #{"a" + first == "aZoë"}
 $ echo #{first} + #{last}"##,
         r#"
 BASE :: "/srv/日本"
@@ -1126,18 +1126,18 @@ fn return_ends_a_proc_with_its_value() {
 #[test]
 fn multiple_return_values_destructure_in_order() {
     // Each value reaches its own name, `_` drops one, and an existing local and a map
-    // field take theirs; a return from inside a `for`/`if` gives its values too.
+    // key take theirs; a return from inside a `for`/`if` gives its values too.
     let h = Harness::new(
         r#"line := "x"
 head, tail := split(line)
 head2, _ := split(line)
 m := { k: "" }
 a := ""
-a, m.k = split(line)
+a, m["k"] = split(line)
 q, u := quote([ "a", "b c", "日本 x" ])
 _, rest := quote([])
 n, names := counted([ "it's", "" ])
-$ echo #{head} #{tail} #{head2} #{a} #{m.k ?? "?"}
+$ echo #{head} #{tail} #{head2} #{a} #{m["k"] ?? "?"}
 $ echo #{q} #{u} #{rest}
 $ echo #{n} #{names[0]} #{names[1]}"#,
         r#"
@@ -2379,7 +2379,7 @@ fn a_passed_returned_or_stored_failure_does_not_fail_the_run() {
     );
 
     let stored = Harness::new(
-        "rs := [ sh(\"false\") ]\nran := Ran{ result: sh(\"make lint\") }\nby := { lint: sh(\"make lint\") }\nl := by.lint\nif l != nil {\n  $ echo #{rs[0].code} #{ran.result.error} #{l.ok}\n}",
+        "rs := [ sh(\"false\") ]\nran := Ran{ result: sh(\"make lint\") }\nby := { lint: sh(\"make lint\") }\nl := by[\"lint\"]\nif l != nil {\n  $ echo #{rs[0].code} #{ran.result.error} #{l.ok}\n}",
         "Ran :: struct { result: core.Process_Result }\n",
     );
     for code in [1, 2, 2] {
@@ -2958,16 +2958,16 @@ fn the_optional_example_runs() {
 
 #[test]
 fn missing_keys_and_unset_env_read_as_nil() {
-    // A key read off a local map is a `V?`: missing is `nil`, through a field or an
-    // index, and `nil` compares equal only to `nil`, deep inside a struct too.
+    // A key read off a local map is a `V?`: missing is `nil`, a literal key or a
+    // computed one, and `nil` compares equal only to `nil`, deep inside a struct too.
     let h = Harness::new(
         r#"m := { "web-ui": "ウェブ", blog: "" }
 key := "日本"
-a := m.shop
+a := m["shop"]
 b := m[key]
 c := m["web-ui"]
 if a == nil && b == nil && c != nil {
-  $ echo #{c} [#{m.blog ?? "-"}]
+  $ echo #{c} [#{m["blog"] ?? "-"}]
 }
 unset := env.get("AFKD_EVAL_UNSET_9C1E_ÜNÏ")
 if unset == nil {
@@ -2991,7 +2991,7 @@ if one == two && one != three && one.right == nil {
 #[test]
 fn coalesce_supplies_a_missing_key() {
     let h = Harness::new(
-        "m := { a: 1 }\nname := \"b\"\n$ echo #{m.k ?? 3} #{m[name] ?? 4} #{m.a ?? 9}\nr := m.a ?? sh(\"never\").code\n$ echo #{r}",
+        "m := { a: 1 }\nname := \"b\"\n$ echo #{m[\"k\"] ?? 3} #{m[name] ?? 4} #{m[\"a\"] ?? 9}\nr := m[\"a\"] ?? sh(\"never\").code\n$ echo #{r}",
         "",
     );
     assert_eq!(h.run(), Signal::Proceed);
@@ -4080,7 +4080,7 @@ COUNTS  :: { production: 2 }
 #[test]
 fn a_session_stored_in_a_map_or_a_struct_field_is_the_same_conversation() {
     let h = Harness::new(
-        "chat := claude.session_open(coder)\nby_name := { first: chat }\npair := Pair{ chat: chat, label: \"naïve — 素朴\" }\nchat <- \"one\"\n(by_name.first ?? chat) <- \"two\"\npair.chat <- \"three\"\n$ echo #{pair.chat == chat} #{pair.label}",
+        "chat := claude.session_open(coder)\nby_name := { first: chat }\npair := Pair{ chat: chat, label: \"naïve — 素朴\" }\nchat <- \"one\"\n(by_name[\"first\"] ?? chat) <- \"two\"\npair.chat <- \"three\"\n$ echo #{pair.chat == chat} #{pair.label}",
         &format!("{CODERS}\nPair :: struct {{\n  chat: claude.Session,\n  label: string,\n}}\n"),
     );
     for _ in 0..3 {

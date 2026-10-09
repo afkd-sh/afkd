@@ -123,7 +123,7 @@ joins :: proc(first: string, last: string, name: string, n: int, key: string) {
   label += " (#{n})"
   name += "\n"
   m: map[string] = { k: "v" }
-  m.k += "x"
+  m["k"] += "x"
   m[key] += "y"
   xs: list[string] = [ "a", "b" ]
   xs[0] += "z"
@@ -256,7 +256,7 @@ floats :: proc(n: int, x: float, xs: list[float], m: map[float]) {
   y := x
   y += 1.5
   y -= 0.5
-  $ echo #{a} #{b} #{c} #{d} #{e} #{f} #{r.value} #{y} #{xs[0]} #{m.k ?? 0.0} #{LIMITS.hard}
+  $ echo #{a} #{b} #{c} #{d} #{e} #{f} #{r.value} #{y} #{xs[0]} #{m["k"] ?? 0.0} #{LIMITS["hard"]}
 }
 "##,
         ),
@@ -425,22 +425,22 @@ fn coalesce_takes_an_optional() {
 
 PORTS :: { blog: 8788, api: 8789 }
 API   :: env.get("HOOK_API") ?? "dev-hook"
-PORT  :: PORTS.shop ?? 8000
+PORT  :: PORTS["shop"] ?? 8000
 BAD   :: false ?? true
 MIXED :: env.get("HOOK_API") ?? 1
-LOOSE :: (PORTS).api ?? 8000
+LOOSE :: (PORTS)["api"] ?? 8000
 
 hook :: proc(n: int, m: map[string]) {
   a := env.get("HOOK_#{n}") ?? ""
-  b := m.blog ?? "x"
+  b := m["blog"] ?? "x"
   c := m["web-ui"] ?? "y"
-  d := (m.api) ?? "z"
+  d := (m["api"]) ?? "z"
   e := env.get("HOOK_API") ?? env.get("HOOK_ALT") ?? "none"
   f := n ?? 3
-  g := m.blog ?? 3
-  h := m.blog ?? m.api ?? "日本 none"
-  i := m.blog ?? nil
-  j := (PORTS).api ?? 1
+  g := m["blog"] ?? 3
+  h := m["blog"] ?? m["api"] ?? "日本 none"
+  i := m["blog"] ?? nil
+  j := (PORTS)["api"] ?? 1
   $ echo #{a} #{b} #{c} #{d} #{e} #{h} #{LOOSE}
 }
 "##,
@@ -451,8 +451,8 @@ hook :: proc(n: int, m: map[string]) {
         &[],
         &[],
         r#"apps/coalesce.afkd:5:10: error: the left side of ?? is never nil
-PORT  :: PORTS.shop ?? 8000
-         ^^^^^^^^^^
+PORT  :: PORTS["shop"] ?? 8000
+         ^^^^^^^^^^^^^
   hint: ?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)
 apps/coalesce.afkd:6:10: error: the left side of ?? is never nil
 BAD   :: false ?? true
@@ -463,24 +463,24 @@ MIXED :: env.get("HOOK_API") ?? 1
                                 ^
   hint: write "1"
 apps/coalesce.afkd:8:10: error: the left side of ?? is never nil
-LOOSE :: (PORTS).api ?? 8000
-         ^^^^^^^^^^^
+LOOSE :: (PORTS)["api"] ?? 8000
+         ^^^^^^^^^^^^^^
   hint: ?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)
 apps/coalesce.afkd:16:8: error: the left side of ?? is never nil
   f := n ?? 3
        ^
   hint: ?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)
-apps/coalesce.afkd:17:18: error: expected string, found int
-  g := m.blog ?? 3
-                 ^
+apps/coalesce.afkd:17:21: error: expected string, found int
+  g := m["blog"] ?? 3
+                    ^
   hint: write "3"
-apps/coalesce.afkd:19:18: error: expected string, found nil
-  i := m.blog ?? nil
-                 ^^^
+apps/coalesce.afkd:19:21: error: expected string, found nil
+  i := m["blog"] ?? nil
+                    ^^^
   hint: only a string? holds nil; a string never does
 apps/coalesce.afkd:20:8: error: the left side of ?? is never nil
-  j := (PORTS).api ?? 1
-       ^^^^^^^^^^^
+  j := (PORTS)["api"] ?? 1
+       ^^^^^^^^^^^^^^
   hint: ?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)
 "#,
     );
@@ -666,18 +666,48 @@ apps/interp.afkd:17:12: error: a string that is only #{reason} is reason itself
 }
 
 #[test]
-fn a_plain_key_is_read_with_a_dot() {
+fn a_map_is_read_with_brackets_in_code() {
+    // Any key, an identifier one too, in a proc, a slot, a constant and a setting; a
+    // write and an update. Only the int key is an error.
     let dir = config_dir(&[
         MAIN,
         (
             "apps/keys.afkd",
-            r##"
+            r##"import "core"; import "core:manual"
+
+SITES :: {
+  blog:     { dir: "/srv/ブログ 📝" },
+  "web-ui": { dir: "web/ui" },
+}
+BLOG_DIR :: SITES["blog"]["dir"]
+
+Target :: schema { dir: string }
+
+blog :: Target {
+  dir SITES["blog"]["dir"]
+}
+
+need :: proc(s: string) {
+  $ echo #{s}
+}
 
 roots :: proc(m: map[string], repo: string) {
   a := m["blog"]
   c := m["web-ui"]
   d := m["#{repo}-dir"]
+  need(SITES["blog"]["dir"])
+  need(BLOG_DIR)
+  m["blog"] = "x"
+  m["n"] += "y"
+  $ echo #{a ?? ""} #{c ?? ""} #{d ?? ""} #{m["blog"] ?? "—"}
   f := m[1]
+}
+
+site :: service(manual) {
+  work_dir SITES["blog"]["dir"]
+  on_run(run: core.Run) {
+    need(SITES["web-ui"]["dir"])
+  }
 }
 "##,
         ),
@@ -686,14 +716,236 @@ roots :: proc(m: map[string], repo: string) {
         dir.path(),
         &[],
         &[],
-        r#"apps/keys.afkd:4:10: error: a plain key is read with a dot
-  a := m["blog"]
-         ^^^^^^
-  hint: write m.blog
-apps/keys.afkd:7:10: error: expected string, found int
+        r#"apps/keys.afkd:28:10: error: expected string, found int
   f := m[1]
          ^
   hint: write "1"
+"#,
+    );
+}
+
+#[test]
+fn a_dot_in_a_package_constant_is_reported_in_its_own_file() {
+    // A path in one file whose head types another file's constant or default reports
+    // that declaration's dots there, once, never in the reading path.
+    let dir = config_dir(&[
+        (
+            "daemon.afkd",
+            r##"import "pkg"
+
+reads :: proc() {
+  x := pkg.BASE
+  y := (pkg.BASE)
+  g := pkg.go
+  $ echo #{pkg.BASE} #{x} #{y}
+  g("日本 ✓")
+}
+"##,
+        ),
+        (
+            "pkg/consts.afkd",
+            r##"
+OTHER :: { a: { b: "/srv/日本" } }
+BASE :: OTHER.a.b
+
+go :: proc(d: string = OTHER.a.b) {
+  $ echo #{d}
+}
+"##,
+        ),
+    ]);
+    assert_typecheck(
+        dir.path(),
+        &[],
+        &[],
+        r#"pkg/consts.afkd:3:9: error: a map key is read with brackets
+BASE :: OTHER.a.b
+        ^^^^^^^^^
+  hint: write OTHER["a"]["b"]
+pkg/consts.afkd:5:24: error: a map key is read with brackets
+go :: proc(d: string = OTHER.a.b) {
+                       ^^^^^^^^^
+  hint: write OTHER["a"]["b"]
+"#,
+    );
+}
+
+#[test]
+fn a_dot_on_a_map_in_code_is_an_error_whose_hint_brackets_the_path() {
+    // A read gives one error per path, over the whole path, whose hint brackets every
+    // map key along it; a write gives one per target. A settings line keeps the dot.
+    let dir = config_dir(&[
+        MAIN,
+        (
+            "apps/dots.afkd",
+            r##"import "core"; import "core:env"; import "core:webhook"
+
+SITES :: {
+  blog:     { dir: "/srv/ブログ 📝" },
+  "web-ui": { dir: "web/ui" },
+}
+X :: SITES.blog.dir
+
+Cfg :: struct { name: string, ports: map[int] }
+
+Target :: schema { dir: string = SITES.blog.dir }
+
+blog :: Target {
+  dir SITES.blog.dir
+}
+
+go :: proc(d: string = SITES.blog.dir) {
+  $ echo #{d}
+}
+
+split :: proc(s: string) -> (string, string) {
+  return s, s
+}
+
+mk :: proc(s: string?) -> Cfg {
+  return Cfg{ name: s ?? "", ports: {} }
+}
+
+reads :: proc(m: map[string], ports: map[int], cfg: Cfg, cm: map[string], line: string) {
+  a := m.blog
+  p := ports.web ?? 8080
+  b := SITES.blog.dir
+  c := SITES["web-ui"].dir
+  e := (SITES.blog).dir
+  g := (SITES
+    .blog
+    .dir)
+  ui := (SITES
+    ["web-ui"]
+    .dir)
+  $ echo #{SITES.blog.dir}
+  h := cfg.ports.web
+  LOCAL :: SITES.blog.dir
+  mm := { a: { b: "日本 ✓" } }
+  n1 := mm.a.b
+  n2 := mm["a"].b
+  q := ports[cm.name] ?? 0
+  v := env[cm.name]
+  w := mk(m.a).name
+  m.b = "v"
+  m.n += "x"
+  grid := { row: [ 1, 2 ] }
+  grid.row[1] = 5
+  head := ""
+  head, cm.k = split(line)
+}
+
+hook :: service(webhook) {
+  secret   "0123456789abcdef0123456789abcdef"
+  work_dir SITES.blog.dir
+  on_run(run: core.Run, request: webhook.Request) {
+    host := request.headers.host ?? ""
+    $ echo #{host}
+  }
+}
+"##,
+        ),
+    ]);
+    assert_typecheck(
+        dir.path(),
+        &[],
+        &[],
+        r#"apps/dots.afkd:7:6: error: a map key is read with brackets
+X :: SITES.blog.dir
+     ^^^^^^^^^^^^^^
+  hint: write SITES["blog"]["dir"]
+apps/dots.afkd:11:34: error: a map key is read with brackets
+Target :: schema { dir: string = SITES.blog.dir }
+                                 ^^^^^^^^^^^^^^
+  hint: write SITES["blog"]["dir"]
+apps/dots.afkd:17:24: error: a map key is read with brackets
+go :: proc(d: string = SITES.blog.dir) {
+                       ^^^^^^^^^^^^^^
+  hint: write SITES["blog"]["dir"]
+apps/dots.afkd:30:8: error: a map key is read with brackets
+  a := m.blog
+       ^^^^^^
+  hint: write m["blog"]
+apps/dots.afkd:31:8: error: a map key is read with brackets
+  p := ports.web ?? 8080
+       ^^^^^^^^^
+  hint: write ports["web"]
+apps/dots.afkd:32:8: error: a map key is read with brackets
+  b := SITES.blog.dir
+       ^^^^^^^^^^^^^^
+  hint: write SITES["blog"]["dir"]
+apps/dots.afkd:33:8: error: a map key is read with brackets
+  c := SITES["web-ui"].dir
+       ^^^^^^^^^^^^^^^^^^^
+  hint: write SITES["web-ui"]["dir"]
+apps/dots.afkd:34:8: error: a map key is read with brackets
+  e := (SITES.blog).dir
+       ^^^^^^^^^^^^^^^^
+  hint: write (SITES["blog"])["dir"]
+apps/dots.afkd:35:9: error: a map key is read with brackets
+  g := (SITES
+        ^^^^^
+  hint: write SITES["blog"]["dir"]
+apps/dots.afkd:38:10: error: a map key is read with brackets
+  ui := (SITES
+         ^^^^^
+  hint: write SITES["web-ui"]["dir"]
+apps/dots.afkd:41:12: error: a map key is read with brackets
+  $ echo #{SITES.blog.dir}
+           ^^^^^^^^^^^^^^
+  hint: write SITES["blog"]["dir"]
+apps/dots.afkd:42:8: error: a map key is read with brackets
+  h := cfg.ports.web
+       ^^^^^^^^^^^^^
+  hint: write cfg.ports["web"]
+apps/dots.afkd:43:12: error: a map key is read with brackets
+  LOCAL :: SITES.blog.dir
+           ^^^^^^^^^^^^^^
+  hint: write SITES["blog"]["dir"]
+apps/dots.afkd:45:9: error: a map key is read with brackets
+  n1 := mm.a.b
+        ^^^^^^
+  hint: write mm["a"]["b"]
+apps/dots.afkd:46:9: error: cannot read .b of a map[string]?, which may be nil
+  n2 := mm["a"].b
+        ^^^^^^^^^
+  hint: copy it into a local and check that: x := mm["a"], then if x != nil { … }
+apps/dots.afkd:47:14: error: a map key is read with brackets
+  q := ports[cm.name] ?? 0
+             ^^^^^^^
+  hint: write cm["name"]
+apps/dots.afkd:48:8: error: env[…] is now env.get(…)
+  v := env[cm.name]
+       ^^^^^^^^^^^^
+  hint: write env.get(cm.name)
+apps/dots.afkd:48:12: error: a map key is read with brackets
+  v := env[cm.name]
+           ^^^^^^^
+  hint: write cm["name"]
+apps/dots.afkd:49:11: error: a map key is read with brackets
+  w := mk(m.a).name
+          ^^^
+  hint: write m["a"]
+apps/dots.afkd:50:3: error: a map key is read with brackets
+  m.b = "v"
+  ^^^
+  hint: write m["b"] = "v"
+apps/dots.afkd:51:3: error: a map key is read with brackets
+  m.n += "x"
+  ^^^
+  hint: write m["n"] += "x"
+apps/dots.afkd:53:3: error: a map key is read with brackets
+  grid.row[1] = 5
+  ^^^^^^^^^^^
+  hint: write grid["row"][1] = 5
+apps/dots.afkd:55:9: error: a map key is read with brackets
+  head, cm.k = split(line)
+        ^^^^
+  hint: write cm["k"]
+apps/dots.afkd:62:13: error: a map key is read with brackets
+    host := request.headers.host ?? ""
+            ^^^^^^^^^^^^^^^^^^^^
+  hint: write request.headers["host"]
 "#,
     );
 }

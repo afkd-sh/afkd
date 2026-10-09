@@ -59,7 +59,7 @@ go :: proc() {
     _ = each("list item")
   }
   // a map item, along a constant's literal path and through a key
-  _ = HOOKS.lint("map item")
+  _ = HOOKS["lint"]("map item")
   m := HOOKS
   key := "test"
   t := m[key]

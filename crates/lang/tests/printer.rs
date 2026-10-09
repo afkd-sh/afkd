@@ -1400,7 +1400,7 @@ retry :: proc(cmd: string, tries: int = TRIES, ~pause: duration = 5s, ~tags: lis
     if sh(cmd).ok { return true }
     time.sleep(pause)
   }
-  return len(tags) > 0 && repo.path == "." && labels.lang == "ja" && verbose && ratio < 1.0 && home != ""
+  return len(tags) > 0 && repo.path == "." && labels["lang"] == "ja" && verbose && ratio < 1.0 && home != ""
 }
 
 nightly :: service(manual) {
@@ -1479,7 +1479,7 @@ ship :: proc() -> core.Process_Result {
   r = sh("cargo test --doc -- 名前")
   _ = sh("make lint")
   m := { k: r }
-  m.k = sh("make check")
+  m["k"] = sh("make check")
   health := sh("curl -fsS http://localhost:8080/health")
   if !health.ok {
     return health
@@ -1494,7 +1494,7 @@ ship :: proc() -> core.Process_Result {
   r = $ cargo test --doc -- 名前
   _ = $ make lint
   m := { k: r }
-  m.k = $ make check
+  m["k"] = $ make check
   health := $ curl -fsS http://localhost:8080/health
   if !health.ok {
     return health

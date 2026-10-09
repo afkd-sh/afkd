@@ -176,7 +176,7 @@ critique :: proc(s: codex.Session) -> codex.Reply {
     maybe: claude.Session? = nil
     maybe = chat
     r := pair.chat <- "plan"
-    s := by_name.first ?? chat
+    s := by_name["first"] ?? chat
     t := both[1] <- "again"
     u := critique(codex.session_open(reviewer, "review"))
     same := chat == keyed && both[0] != chat

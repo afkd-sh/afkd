@@ -967,8 +967,8 @@ AT :: PORTS[5]
   hint: its indexes are 0 to 2
 == consts/map_has_no_key ==
 daemon.afkd:2:14: error: constant map ROOTS has no key "blgo"
-API :: ROOTS.blgo
-             ^^^^
+API :: ROOTS["blgo"]
+             ^^^^^^
   hint: did you mean "blog"?
 == consts/integer_overflow ==
 daemon.afkd:1:8: error: integer overflow
@@ -1478,11 +1478,11 @@ daemon.afkd:2:8: error: cannot index an int
   x := n[0]
        ^
   hint: […] indexes a list, a map or a service's copies
-== check/plain_key_with_a_dot ==
-daemon.afkd:2:13: error: a plain key is read with a dot
-  blog := m["blog"]
-            ^^^^^^
-  hint: write m.blog
+== check/map_key_with_a_dot ==
+daemon.afkd:2:11: error: a map key is read with brackets
+  blog := m.blog
+          ^^^^^^
+  hint: write m["blog"]
 == check/scope_outside_with ==
 daemon.afkd:3:3: error: a core.Scope is valid only directly after with
   git.worktree("origin/master")

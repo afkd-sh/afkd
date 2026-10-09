@@ -10,13 +10,13 @@
 //! - **Type errors are the checker's.** An operand of the wrong type (`"a" + 1`) makes
 //!   the constant fail without a message here, so one mistake is not reported twice.
 //!   Failures of the value itself are reported: overflow, division by zero, a missing
-//!   literal key of a constant map (`SITES.shop`, `SITES["shop"]`), a list index out of
+//!   literal key of a constant map (`SITES["shop"]`), a list index out of
 //!   range.
 //! - **Every other missing value is `nil`** (§5.7): a key read through a computed key or
 //!   one taken from a name, or off a value that is not a constant (`SITES[name]`,
 //!   `SITES[KEY]`, a local's map), and an unset variable read with `env.get(name)`, the
 //!   one call a constant makes (§14.6). The checker types those reads `T?`. Parentheses
-//!   do not matter: `(SITES).shop` is a missing literal key, as `SITES.shop` is.
+//!   do not matter: `(SITES)["shop"]` is a missing literal key, as `SITES["shop"]` is.
 //! - **No cascades.** A failed constant has no value, and whatever reads it fails
 //!   silently.
 //! - **`run` and `self` are not load-time names.** An unbound `run` is an unknown name

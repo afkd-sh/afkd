@@ -38,7 +38,7 @@ go :: proc(line: string) -> (int, list[string]) {
   m := { k: "" }
   xs := [ "", "" ]
   p := Pair{ head: "", tail: "" }
-  head, m.k = split(line)
+  head, m["k"] = split(line)
   xs[1], _ = split(line)
   p.tail, head2 = split(line)
   _ = sh("cargo fmt --check")
@@ -49,7 +49,7 @@ go :: proc(line: string) -> (int, list[string]) {
       return 1, [ c, head ]
     }
   }
-  $ echo #{head} #{tail} #{head2} #{tail2} #{m.k ?? ""} #{xs[1]} #{p.tail}
+  $ echo #{head} #{tail} #{head2} #{tail2} #{m["k"] ?? ""} #{xs[1]} #{p.tail}
   return len(head), [ tail ]
 }
 "#,
@@ -518,7 +518,7 @@ go :: proc(state: map[string], ok: bool, n: int) {
   names(ys)
   names([ "x", fail("no second — 決して") ])
   m := { a: fail(), b: "x" }
-  greet(m.a ?? "")
+  greet(m["a"] ?? "")
   if ok && fail() { }
   if ok || fail("short — ✓") { }
   if fail() { }

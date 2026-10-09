@@ -13,11 +13,11 @@
 //!   index out of range) is an error here, in the constant evaluator's words: the
 //!   checker skips a value it cannot know, and the evaluator only judges constants. A
 //!   missing key the checker typed `V?`, and an unset `env.get(name)`, are `nil` (§5.7).
-//! - **A literal key path off a constant is folded**, in code too: `SITES.blog.dir` and
-//!   `SITES["web-ui"]` become the value they read, and a key the constant lacks is an
+//! - **A literal key path off a constant is folded**, in code too: `SITES["blog"]["dir"]`
+//!   and `SITES["web-ui"]`, and a settings line's `SITES.blog.dir`, become the value they read, and a key the constant lacks is an
 //!   error at load, so the checker's plain `V` for such a read holds. The rule is the
 //!   checker's ([`ast::Expr::literal_path_root`]), which judges the base and the keys,
-//!   not the spelling, so parentheses do not matter: `(SITES).blog` folds too.
+//!   not the spelling, so parentheses do not matter: `(SITES)["blog"]` folds too.
 //!   `SITES[name]`, `SITES[KEY]` and a local's map are read at run time, `nil` when
 //!   missing.
 //! - **A lone value of a list key is a list of one** (§4.3), shaped as a written list

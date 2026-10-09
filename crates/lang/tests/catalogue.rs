@@ -1120,7 +1120,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "consts/map_has_no_key",
             "has no key",
-            "ROOTS :: { blog: \"/srv/ブログ\" }\nAPI :: ROOTS.blgo\n",
+            "ROOTS :: { blog: \"/srv/ブログ\" }\nAPI :: ROOTS[\"blgo\"]\n",
         ),
         main_case(
             "consts/integer_overflow",
@@ -1628,9 +1628,9 @@ fn cases() -> Vec<Case> {
             "go :: proc(n: int) {\n  x := n[0]\n}\n",
         ),
         main_case(
-            "check/plain_key_with_a_dot",
-            "a plain key is read with a dot",
-            "go :: proc(m: map[string]) {\n  blog := m[\"blog\"]\n}\n",
+            "check/map_key_with_a_dot",
+            "a map key is read with brackets",
+            "go :: proc(m: map[string]) {\n  blog := m.blog\n}\n",
         ),
         // --- Calls and scopes ---------------------------------------------------------
         main_case(

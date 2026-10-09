@@ -297,6 +297,44 @@ site :: service(manual) {
     );
 }
 
+#[test]
+fn an_instance_setting_reads_a_constant_key_with_a_dot_or_brackets() {
+    // An instance's setting is a settings line, so it keeps the dot (§4.3), in an
+    // interpolation too, and reads the key the brackets do.
+    let files = [(
+        "daemon.afkd",
+        r##"
+SITES :: { blog: { dir: "/srv/ブログ 📝" }, "web-ui": { dir: "ui — 日本" } }
+
+Target :: schema { dir: string, url: string }
+
+dotted :: Target {
+  dir SITES.blog.dir
+  url "https://#{SITES["web-ui"].dir}/x"
+}
+
+bracketed :: Target {
+  dir SITES["blog"]["dir"]
+  url "https://#{SITES["web-ui"]["dir"]}/x"
+}
+"##,
+    )];
+    let dir = config_dir(&files);
+    assert_text(&typecheck(dir.path(), &[], &[]), "");
+    let out = instances(&files, &[], "main");
+    let fields = |identity: &str| {
+        let line = out.lines().find(|line| line.starts_with(identity));
+        line.unwrap_or_else(|| panic!("no instance {identity}:\n{out}"))
+            .split_once(" :: ")
+            .map(|(_, rest)| rest.to_string())
+    };
+    assert_eq!(fields("dotted"), fields("bracketed"));
+    assert_eq!(
+        fields("dotted").as_deref(),
+        Some(r##"Target { dir = "/srv/ブログ 📝", url = "https://ui — 日本/x" } slots { }"##)
+    );
+}
+
 // --- Slots in the call graph -------------------------------------------------------------
 
 #[test]

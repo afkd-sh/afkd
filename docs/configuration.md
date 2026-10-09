@@ -491,7 +491,7 @@ truthiness anywhere.
 
 Every value is **copied** on assignment and on every call, so nothing is shared between
 names and a proc can never change its caller's variables. A collection is changed through
-the name that holds it: `m.key = v`, `m[name] = v`, `delete_key(m, "key")`,
+the name that holds it: `m["key"] = v`, `m[name] = v`, `delete_key(m, "key")`,
 `xs += [ item ]`, `xs[0] = v` (out of range fails the run).
 
 `nil` is the only "no value", and only a type that says so holds it: `T?` is a `T` or
@@ -501,7 +501,9 @@ interpolation — it is checked: inside `if x != nil { … }`, and after
 `if x == nil { return }`, `x` is a `T`. `left ?? right` gives `right` when `left` is
 `nil`, so `name ?? "unnamed"` is a `string`. A map key read is a `V?` (a missing key is
 `nil`) and so is `env.get(name)` (an unset variable is `nil`); a constant read with literal
-keys, `SITES.blog.dir`, is checked at load instead and is a plain `V`.
+keys, `SITES["blog"]["dir"]`, is checked at load instead and is a plain `V`. In code a map
+is read with brackets only: `m.b` on a map is an error whose hint writes `m["b"]`; a
+settings line may still write `dir SITES.blog.dir`.
 `env.get("NAME") ?? "fallback"` covers an unset variable, and
 `env.get("NAME") ?? fail("NAME is unset")` refuses one: `fail(…)` never gives a value, so
 the result is a plain `string`, and the `fail` runs only on `nil`. An empty variable
@@ -2832,7 +2834,7 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
 | lexical | unknown escapes, unterminated strings, a backtick string on one line, a line indented less than its closing fence, invalid numbers and durations, a missing `;` between same-line statements, missing commas, a trailing comma missing on a multi-line list or present on a single-line one |
 | packages | a malformed import path (absolute, `..`, `.` or empty segments, a trailing `/`, empty, or into `plugins/`), an import of a directory that does not exist or holds no `.afkd` file, a package directory whose name is not a `lower_snake` identifier or is a reserved word, two loaded packages with one name, an import cycle, an import of `main` |
 | names | an undefined name, duplicates across a package's files, case-only duplicates, a name not in its case, a reserved word used as a name, two imports of a file binding one name, shadowing, assigning a constant, a definition or a loop variable |
-| types | every expression, argument, return and setting value; a member outside its enum, a `.member` with no enum expected, a string where an enum is expected; a condition that is not a `bool`; a `T?` used as a `T` before a `nil` check, `nil` where no `T?` is wanted, `x := nil`; `??` on a left side that is never `nil`, and `??` or `== nil` on a call that hands its failure back as a value; mixed lists and maps; untyped empty literals; interpolating what cannot be; a struct literal missing or inventing a field |
+| types | every expression, argument, return and setting value; a member outside its enum, a `.member` with no enum expected, a string where an enum is expected; a condition that is not a `bool`; a `T?` used as a `T` before a `nil` check, `nil` where no `T?` is wanted, `x := nil`; `??` on a left side that is never `nil`, and `??` or `== nil` on a call that hands its failure back as a value; mixed lists and maps; untyped empty literals; interpolating what cannot be; a map key read or written with a dot in code; a struct literal missing or inventing a field |
 | constants | a non-load-time expression, a cycle, a missing literal key of a constant map, in a constant or in code |
 | procs | a path missing its `return`, a value returned without `-> T`, a parameter with no type and no default, a required parameter after an optional one, recursion, an expression statement that is not a call or a send |
 | settings | unknown and duplicate keys, a missing required key, an unknown enum value, a single value where a list is wanted, a relative path, a jitter range where none is allowed or inverted |

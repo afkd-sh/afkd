@@ -276,11 +276,11 @@ KEYS :: { myKey: "/srv/a", "Web-UI": "/srv/ui", Blog: "/srv/blog" }
 hooks :: service(manual) {
   work_dir KEYS["Web-UI"]
   on_run(run: core.Run) {
-    $ make deploy #{KEYS.Blog}
+    $ make deploy #{KEYS["Blog"]}
   }
 }
 Repo :: struct { path: string }
-FIRST :: Repo{ path: KEYS.myKey }
+FIRST :: Repo{ path: KEYS["myKey"] }
 
 b :: agent(claude) {
   effort          high

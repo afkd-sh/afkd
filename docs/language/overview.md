@@ -275,7 +275,7 @@ ci :: service(manual) {
       r := sh(check, timeout=10m)
       if !r.ok { fail("#{check}: #{r.error}") }
     }
-    $ ls #{SITES.blog} #{SITES["web-ui"]}
+    $ ls #{SITES["blog"]} #{SITES["web-ui"]}
   }
 }
 ```
@@ -349,7 +349,7 @@ Full rules: [inference and annotation](../lang-v2.md#53-inference-and-annotation
 
 ### Value semantics
 
-Every value is copied when it is assigned and when it is passed, so nothing is shared between two names and a proc can never change its caller's variables. A collection is changed through the name that holds it: `m.key =` for a literal key, `m[name] =` for a computed one, `delete_key` to remove one, `xs += [ ... ]` to append and `xs[i] =` to replace.
+Every value is copied when it is assigned and when it is passed, so nothing is shared between two names and a proc can never change its caller's variables. A collection is changed through the name that holds it: `m["key"] =` for any key, `m[name] =` for a computed one, `delete_key` to remove one, `xs += [ ... ]` to append and `xs[i] =` to replace.
 
 ```afkd
 import "core"
@@ -370,11 +370,11 @@ tidy :: service(manual) {
 
     dirs := { blog: "/srv/blog", shop: "/srv/shop" }
     name := "docs"
-    dirs.blog = "/srv/blog-v2"
+    dirs["blog"] = "/srv/blog-v2"
     dirs[name] = "/srv/docs"
     delete_key(dirs, "shop")
 
-    $ echo #{len(a)} #{len(b)} #{len(dirs)} #{dirs.blog ?? "none"}
+    $ echo #{len(a)} #{len(b)} #{len(dirs)} #{dirs["blog"] ?? "none"}
   }
 }
 ```
@@ -412,7 +412,7 @@ announce :: proc(
   tags: list[string],
   owners: map[string],
 ) {
-  $ echo #{title} #{attempt} #{took} #{passed} #{len(tags)} #{owners.blog ?? "nobody"}
+  $ echo #{title} #{attempt} #{took} #{passed} #{len(tags)} #{owners["blog"] ?? "nobody"}
 }
 
 release :: service(manual) {
@@ -549,7 +549,7 @@ Full rules: [schemas](../lang-v2.md#511-schemas).
 
 `nil` means "nothing here", and only a type that says so can hold it: `string?` is a string or `nil`, `Problem?` a `Problem` or `nil`. A plain `string` is never `nil`, so it needs no check. A `T?` is checked before it is used as a `T`: inside `if x != nil { ... }`, and after `if x == nil { return }`, `x` is a `T`. `??` gives the value to use when the left side is `nil`. `nil` only ever means absence, never a failure: a call that can fail reports it as an error value, below.
 
-Reading a map key gives a `T?`, since the key may be missing, and so does `env.get("NAME")`, since the variable may be unset. A constant read with written keys, `PORTS.web`, is checked at load instead and is a plain value. An empty variable is a value: `""`.
+Reading a map key gives a `T?`, since the key may be missing, and so does `env.get("NAME")`, since the variable may be unset. A constant read with written keys, `PORTS["web"]`, is checked at load instead and is a plain value. A map is read with brackets in code, whatever the key. An empty variable is a value: `""`.
 
 ```afkd
 import "core"
@@ -577,7 +577,7 @@ probe :: service(manual) {
     if problem != nil {
       fail(problem.reason)
     }
-    $ echo #{HOOK} #{port} #{PORTS.web}
+    $ echo #{HOOK} #{port} #{PORTS["web"]}
   }
 }
 ```

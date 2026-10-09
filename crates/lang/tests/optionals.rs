@@ -57,7 +57,7 @@ go :: proc(p: string, name: string?, hooks: map[string], key: string) {
   if h != nil {
     $ echo #{h}
   }
-  k := hooks.k
+  k := hooks["k"]
   if k != nil {
     $ echo #{k}
   }
@@ -65,10 +65,10 @@ go :: proc(p: string, name: string?, hooks: map[string], key: string) {
   if ui == nil {
     return
   }
-  $ echo #{ui} #{api} #{SITES.blog.dir} #{SITES["web-ui"].dir}
+  $ echo #{ui} #{api} #{SITES["blog"]["dir"]} #{SITES["web-ui"]["dir"]}
   maybes := [ name, nil, "x" ]
   table := { a: name, b: nil }
-  first := maybes[0] ?? table.a ?? "—"
+  first := maybes[0] ?? table["a"] ?? "—"
   $ echo #{first} #{named(nil)} #{named(name, fallback="ラベル")}
 }
 "##,
@@ -277,10 +277,10 @@ takes :: proc(s: string) {
 }
 
 fit :: proc(s: string, m: map[string?]) -> string {
-  maybe := m.k
+  maybe := m["k"]
   r := Repo{ path: maybe, branch: s }
-  names([ s, m.a ])
-  takes(m.k)
+  names([ s, m["a"] ])
+  takes(m["k"])
   $ echo #{r.path}
   return m["web-ui"]
 }
@@ -292,14 +292,14 @@ fit :: proc(s: string, m: map[string?]) -> string {
   note: "maybe" is a string?, declared here (daemon.afkd:13)
   hint: maybe may be nil: check it first with if maybe != nil { … }, or give a fallback: maybe ?? …
 daemon.afkd:15:14: error: expected string, found string?
-  names([ s, m.a ])
-             ^^^
-  hint: m.a may be nil: give a fallback with m.a ?? …, or copy it into a local and check that: x := m.a, then if x != nil { … }
+  names([ s, m["a"] ])
+             ^^^^^^
+  hint: m["a"] may be nil: give a fallback with m["a"] ?? …, or copy it into a local and check that: x := m["a"], then if x != nil { … }
 daemon.afkd:16:9: error: expected string, found string?
-  takes(m.k)
-        ^^^
+  takes(m["k"])
+        ^^^^^^
   note: parameter s of takes is declared here (daemon.afkd:8)
-  hint: m.k may be nil: give a fallback with m.k ?? …, or copy it into a local and check that: x := m.k, then if x != nil { … }
+  hint: m["k"] may be nil: give a fallback with m["k"] ?? …, or copy it into a local and check that: x := m["k"], then if x != nil { … }
 daemon.afkd:18:10: error: expected string, found string?
   return m["web-ui"]
          ^^^^^^^^^^^
@@ -350,7 +350,7 @@ chain :: proc(a: string?, b: string?, m: map[int], key: string) {
   takes(env.get("UNSET_NAME") ?? "フォールバック")
   takes(env.get(key) ?? "")
   x := a ?? nil
-  y := m.k ?? "3"
+  y := m["k"] ?? "3"
   z := key ?? "k"
 }
 "##,
@@ -363,9 +363,9 @@ daemon.afkd:11:13: error: expected string, found nil
   x := a ?? nil
             ^^^
   hint: only a string? holds nil; a string never does
-daemon.afkd:12:15: error: expected int, found string
-  y := m.k ?? "3"
-              ^^^
+daemon.afkd:12:18: error: expected int, found string
+  y := m["k"] ?? "3"
+                 ^^^
   hint: write 3 without quotes
 daemon.afkd:13:8: error: the left side of ?? is never nil
   z := key ?? "k"
@@ -450,45 +450,45 @@ fn constant_reads_are_plain_whatever_their_parentheses() {
         r##"
 SITES :: { blog: { dir: "/srv/日本 blog" }, "web-ui": { dir: "/srv/ui" } }
 KEY :: "blog"
-DIR :: SITES.blog.dir
+DIR :: SITES["blog"]["dir"]
 
 need :: proc(s: string) {
   $ echo #{s}
 }
 
 reads :: proc(name: string) {
-  need(SITES.blog.dir)
-  need(SITES["web-ui"].dir)
+  need(SITES["blog"]["dir"])
+  need(SITES["web-ui"]["dir"])
   need(DIR)
-  need((SITES).blog.dir)
-  need((SITES.blog).dir)
-  need(((SITES))["web-ui"].dir)
-  need(SITES[("web-ui")].dir)
-  need((SITES)[("web-ui")].dir)
-  need(SITES[name].dir)
-  need(SITES[KEY].dir)
+  need((SITES)["blog"]["dir"])
+  need((SITES["blog"])["dir"])
+  need(((SITES))["web-ui"]["dir"])
+  need(SITES[("web-ui")]["dir"])
+  need((SITES)[("web-ui")]["dir"])
+  need(SITES[name]["dir"])
+  need(SITES[KEY]["dir"])
   s := SITES
-  need(s.blog.dir)
-  need({ a: "1" }.a)
+  need(s["blog"]["dir"])
+  need({ a: "1" }["a"])
 }
 "##,
-        r#"daemon.afkd:19:8: error: cannot read .dir of a map[string]?, which may be nil
-  need(SITES[name].dir)
-       ^^^^^^^^^^^^^^^
-  hint: copy it into a local and check that: x := SITES[name], then if x != nil { … }
-daemon.afkd:20:8: error: cannot read .dir of a map[string]?, which may be nil
-  need(SITES[KEY].dir)
-       ^^^^^^^^^^^^^^
-  hint: copy it into a local and check that: x := SITES[KEY], then if x != nil { … }
-daemon.afkd:22:8: error: cannot read .dir of a map[string]?, which may be nil
-  need(s.blog.dir)
+        r#"daemon.afkd:19:8: error: cannot index a map[string]?, which may be nil
+  need(SITES[name]["dir"])
+       ^^^^^^^^^^^
+  hint: SITES[name] may be nil: give a fallback with SITES[name] ?? …, or copy it into a local and check that: x := SITES[name], then if x != nil { … }
+daemon.afkd:20:8: error: cannot index a map[string]?, which may be nil
+  need(SITES[KEY]["dir"])
        ^^^^^^^^^^
-  hint: copy it into a local and check that: x := s.blog, then if x != nil { … }
+  hint: SITES[KEY] may be nil: give a fallback with SITES[KEY] ?? …, or copy it into a local and check that: x := SITES[KEY], then if x != nil { … }
+daemon.afkd:22:8: error: cannot index a map[string]?, which may be nil
+  need(s["blog"]["dir"])
+       ^^^^^^^^^
+  hint: s["blog"] may be nil: give a fallback with s["blog"] ?? …, or copy it into a local and check that: x := s["blog"], then if x != nil { … }
 daemon.afkd:23:8: error: expected string, found string?
-  need({ a: "1" }.a)
-       ^^^^^^^^^^^^
+  need({ a: "1" }["a"])
+       ^^^^^^^^^^^^^^^
   note: parameter s of need is declared here (daemon.afkd:6)
-  hint: { a: "1" }.a may be nil: give a fallback with { a: "1" }.a ?? …, or copy it into a local and check that: x := { a: "1" }.a, then if x != nil { … }
+  hint: { a: "1" }["a"] may be nil: give a fallback with { a: "1" }["a"] ?? …, or copy it into a local and check that: x := { a: "1" }["a"], then if x != nil { … }
 "#,
     );
 }
