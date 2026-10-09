@@ -66,7 +66,7 @@ fn plugin_manifest(name: &str, version: &str) -> String {
 /// A `daemon.afkd` that imports `@local/linear` and runs `cards` on its main trigger kind,
 /// sending each issue to a `claude` agent — a config that genuinely uses the plugin, not
 /// one that merely names it.
-const CONFIG_USING_LINEAR: &str = r#"import "core"
+const CONFIG_USING_LINEAR: &str = r#"import "core"; import "vendor:claude"
 
 import "@local/linear"
 

@@ -59,7 +59,7 @@ fn bot() -> Loopback {
 /// stands in for.
 fn pipeline_config(dir: &Path, body: &str) -> String {
     format!(
-        r#"import "core"; import "core:interval"
+        r#"import "core"; import "core:interval"; import "vendor:claude"
 
 poster :: agent(claude) {{
   timeout 5m

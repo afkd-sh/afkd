@@ -404,7 +404,7 @@ fn a_manifest_directly_inside_a_scope_is_a_named_fault_at_the_surface() {
 /// action-call cases place one call into. `hook` is the hook's whole body.
 fn hook_config(hook: &str) -> String {
     format!(
-        "import \"core\"\n\nimport \"@local/linear\"\n\n\
+        "import \"core\"; import \"vendor:claude\"\n\nimport \"@local/linear\"\n\n\
          coder :: agent(claude) {{}}\n\n\
          cards :: service(linear) {{\n  api_key \"lin_api_abc123\"\n  team    \"media\"\n\n  \
          on_run(run: core.Run, issue: linear.Issue) {{\n    coder <- \"triage #{{issue.key}}\"\n  }}\n\n  \
@@ -1306,7 +1306,7 @@ fn a_plugin_supplied_skill_is_staged_into_a_real_run() {
         daemon_afkd(dir.path()),
         agent_config(
             dir.path(),
-            &[],
+            &["vendor:codex"],
             "bot :: agent(codex) {\n  timeout 5m\n  \
              skills  [ \"@local/inbox/triage\", \"@testplugs/webui/triage\" ]\n}",
         ),
@@ -1393,7 +1393,7 @@ fn a_config_dir_skill_shadows_the_plugins_copy() {
         daemon_afkd(dir.path()),
         agent_config(
             dir.path(),
-            &[],
+            &["vendor:codex"],
             "bot :: agent(codex) {\n  timeout 5m\n  skills  [ \"@local/inbox/triage\" ]\n}",
         ),
     )

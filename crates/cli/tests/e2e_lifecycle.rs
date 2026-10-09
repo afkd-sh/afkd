@@ -259,7 +259,7 @@ beta :: service(interval) {
 /// `others` are spliced in beside it.
 fn long_lived_config(others: &str) -> String {
     format!(
-        r#"import "core"; import "core:daemon"; import "core:interval"
+        r#"import "core"; import "core:daemon"; import "core:interval"; import "core:manual"
 
 brain :: service(interval) {{
   every 1h

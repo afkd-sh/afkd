@@ -663,19 +663,19 @@ import "core:schedule"
   hint: write import "core:daily"; import "core:manual"
   note: the schedule kinds' packages are core:interval, core:daily, core:hourly, core:monthly, core:manual
 == resolve/std_not_imported ==
-daemon.afkd:2:7: warning: fs is not imported in this file
+daemon.afkd:2:7: error: fs is not imported in this file
   _ = fs.exists("/srv/日本")
       ^^
   hint: add import "core:fs" at the top of the file
   note: a name from a std collection needs its import in each file that uses it
 == resolve/std_old_spelling ==
-daemon.afkd:1:17: warning: afkd.Run is now core.Run
+daemon.afkd:1:17: error: afkd.Run is now core.Run
 go :: proc(run: afkd.Run) { }
                 ^^^^^^^^
   hint: write core.Run, and add import "core" at the top of the file
   note: a name from a std collection needs its import in each file that uses it
 == resolve/agent_kind_not_imported ==
-daemon.afkd:1:19: warning: agent kind claude is not imported in this file
+daemon.afkd:1:19: error: agent kind claude is not imported in this file
 reviewer :: agent(claude) {
                   ^^^^^^
   hint: add import "vendor:claude" at the top of the file

@@ -14,14 +14,15 @@
 //! ([`StdBindings::agent_kind`]) and a named type ([`StdBindings::std_type`]), so the two
 //! cannot disagree.
 //!
-//! **Staging.** While configs move to the imports, a std name a file uses without its
-//! import still resolves as it did when it was ambient, and the lookup says so with a
-//! [`Staged`], which the resolver reports as one warning per missing import
-//! ([`staging_warning`]). The old spellings resolve the same way: `afkd.Run` is
-//! `core.Run`, the bare `Process_Result` is `core.Process_Result`,
-//! `afkd.Webhook_Request` is `webhook.Request` and `core.Claude_Reply` is `claude.Reply`.
+//! **Missing imports.** A std name a file uses without its import is an error, but it still
+//! resolves as it did when it was ambient, so the checker types it: the lookup says so with
+//! a [`StdFix`], which the resolver reports as one error per file and missing import
+//! ([`std_fix_error`]). The old spellings resolve the same way, each an error naming its
+//! new spelling: `afkd.Run` is `core.Run`, the bare `Process_Result` is
+//! `core.Process_Result`, `afkd.Webhook_Request` is `webhook.Request` and
+//! `core.Claude_Reply` is `claude.Reply`.
 //! A name the file imports under another name has no fallback: `import "core:fs" as
-//! std_fs` leaves `fs` unknown. The retired `core.Agent` and `core.Reply` are not staged:
+//! std_fs` leaves `fs` unknown. The retired `core.Agent` and `core.Reply` are not renamed:
 //! every agent and reply type names its kind.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -48,8 +49,8 @@ pub struct StdPackage {
     pub agent: Option<&'static str>,
     /// The types it declares, written `<name>.<Type>`.
     pub types: &'static [&'static str],
-    /// Whether code reads functions or values off its name (§14): a namespace, which has
-    /// a staged fallback in code.
+    /// Whether code reads functions or values off its name (§14): a namespace, which code
+    /// still resolves, as an error, where the file does not import it.
     namespace: bool,
 }
 
@@ -438,21 +439,21 @@ impl StdBindings {
     /// The std namespace `name` names in the file, by its default name (`fs` for
     /// `std_fs`), after the file's own names, packages and plugins: a std import bound
     /// to it, or a namespace whose package the file does not import under any name,
-    /// which is [`Staged`].
-    pub(crate) fn value_target(&self, name: &str) -> Option<(&'static str, Option<Staged>)> {
+    /// which is [`StdFix`].
+    pub(crate) fn value_target(&self, name: &str) -> Option<(&'static str, Option<StdFix>)> {
         if let Some(package) = self.bound(name) {
             return Some((package.binds, None));
         }
         let package = by_name(name).filter(|p| p.namespace && !self.imports(p.path))?;
-        let staged = Staged::Import {
+        let fix = StdFix::Import {
             path: package.path,
             what: name.to_string(),
         };
-        Some((package.binds, Some(staged)))
+        Some((package.binds, Some(fix)))
     }
 
     /// The names code may read a std namespace by in the file, for a did-you-mean: its
-    /// bound ones, and the staged fallbacks.
+    /// bound ones, and the unimported namespaces.
     pub(crate) fn value_names(&self) -> Vec<&str> {
         let mut names: Vec<&str> = self.names().collect();
         for package in PACKAGES.iter().filter(|p| p.namespace) {
@@ -464,40 +465,40 @@ impl StdBindings {
     }
 
     /// The compiled-in service kind `service(name)` names in the file, by its canonical
-    /// name, and how it is staged; `plugin` when the file imports a plugin as `name`,
-    /// which wins over a kind of a std package the file does not import. Beside the
-    /// retired `core:schedule`, the schedule kinds its error writes the imports of
-    /// resolve as imported.
+    /// name, and its fix when the file does not import it; `plugin` when the file imports
+    /// a plugin as `name`, which wins over a kind of a std package the file does not
+    /// import. Beside the retired `core:schedule`, the schedule kinds its error writes the
+    /// imports of resolve as imported.
     pub(crate) fn service_kind(
         &self,
         name: &str,
         plugin: bool,
-    ) -> Option<(&'static str, Option<Staged>)> {
+    ) -> Option<(&'static str, Option<StdFix>)> {
         match self.builtin_kind(name) {
             KindOf::Std(kind) => Some((kind, None)),
-            KindOf::Staged(kind, staged) if !plugin => Some((kind, Some(staged))),
-            KindOf::Staged(..) | KindOf::None => None,
+            KindOf::Unimported(kind, fix) if !plugin => Some((kind, Some(fix))),
+            KindOf::Unimported(..) | KindOf::None => None,
         }
     }
 
     /// The compiled-in agent kind `agent(name)` names in the file, by its canonical
-    /// name, and how it is staged: a `vendor` import bound to `name`, or the kind of
-    /// that default name when the file imports its package under no name and imports no
-    /// plugin as `name` (`plugin`), which wins over it.
+    /// name, and its fix when the file does not import it: a `vendor` import bound to
+    /// `name`, or the kind of that default name when the file imports its package under no
+    /// name and imports no plugin as `name` (`plugin`), which wins over it.
     pub(crate) fn agent_kind(
         &self,
         name: &str,
         plugin: bool,
-    ) -> Option<(&'static str, Option<Staged>)> {
+    ) -> Option<(&'static str, Option<StdFix>)> {
         if let Some(package) = self.bound(name) {
             return package.agent.map(|kind| (kind, None));
         }
         let package = of_agent(name).filter(|p| !plugin && !self.imports(p.path))?;
-        let staged = Staged::Import {
+        let fix = StdFix::Import {
             path: package.path,
             what: format!("agent kind {name}"),
         };
-        package.agent.map(|kind| (kind, Some(staged)))
+        package.agent.map(|kind| (kind, Some(fix)))
     }
 
     /// The import path and bound name of the std package providing service or agent
@@ -566,9 +567,9 @@ impl StdBindings {
             Some(package) if self.retired && self.retired_kind(name).is_some() => {
                 KindOf::Std(kind_in(package, name))
             }
-            Some(package) if !self.imports(package.path) => KindOf::Staged(
+            Some(package) if !self.imports(package.path) => KindOf::Unimported(
                 kind_in(package, name),
-                Staged::Import {
+                StdFix::Import {
                     path: package.path,
                     what: format!("service kind {name}"),
                 },
@@ -579,8 +580,8 @@ impl StdBindings {
 
     /// The std type `segments` name in the file, once they are known to name no struct,
     /// enum, package or plugin of the file's: a type of a std import bound to the first
-    /// segment, of a std package the file does not import ([`Staged`]), or an old
-    /// spelling ([`Staged`]); else the hint for an unknown one, or [`StdType::NotStd`].
+    /// segment, of a std package the file does not import ([`StdFix`]), or an old
+    /// spelling ([`StdFix`]); else the hint for an unknown one, or [`StdType::NotStd`].
     pub(crate) fn std_type(&self, segments: &[&str]) -> StdType {
         match segments {
             [name, ty] => {
@@ -592,11 +593,11 @@ impl StdBindings {
                 }
                 match by_name(name).filter(|p| !self.imports(p.path)) {
                     Some(package) => {
-                        let staged = Staged::Import {
+                        let fix = StdFix::Import {
                             path: package.path,
                             what: name.to_string(),
                         };
-                        self.type_in(package, name, ty, Some(staged))
+                        self.type_in(package, name, ty, Some(fix))
                     }
                     None => StdType::NotStd,
                 }
@@ -606,14 +607,14 @@ impl StdBindings {
         }
     }
 
-    /// Type `ty` of `package`, which the file names `name`, staged as `staged`; a retired
-    /// agent type of `core` is the error or rename [`agent_type`](Self::agent_type) says.
+    /// Type `ty` of `package`, which the file names `name`, with `fix` when it has one; a
+    /// retired agent type of `core` is the error or rename [`agent_type`](Self::agent_type) says.
     fn type_in(
         &self,
         package: &'static StdPackage,
         name: &str,
         ty: &str,
-        staged: Option<Staged>,
+        fix: Option<StdFix>,
     ) -> StdType {
         if package.path == "core" {
             if let Some(found) = self.agent_type(&format!("{name}.{ty}"), ty) {
@@ -621,7 +622,7 @@ impl StdBindings {
             }
         }
         match type_of(package, ty) {
-            Some(found) => StdType::Found(found, staged),
+            Some(found) => StdType::Found(found, fix),
             None => StdType::Unknown(types_hint(package, name, ty)),
         }
     }
@@ -668,13 +669,13 @@ impl StdBindings {
     /// `old`, now type `ty` of `package`.
     fn renamed(&self, old: &str, package: &'static StdPackage, ty: &str) -> StdType {
         let found = type_of(package, ty).expect("a renamed type is a type of its package");
-        let staged = Staged::Renamed {
+        let fix = StdFix::Rename {
             old: old.to_string(),
             new: format!("{}.{ty}", self.name_of(package)),
             path: package.path,
             add_import: !self.imports(package.path),
         };
-        StdType::Found(found, Some(staged))
+        StdType::Found(found, Some(fix))
     }
 }
 
@@ -724,8 +725,8 @@ fn types_hint(package: &StdPackage, name: &str, ty: &str) -> String {
 /// What [`StdBindings::std_type`] makes of a named type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum StdType {
-    /// A std type, and how it is staged, if it is.
-    Found(Type, Option<Staged>),
+    /// A std type, and its fix if it is not imported or an old spelling.
+    Found(Type, Option<StdFix>),
     /// Not a type of the std package it names; the hint says what is.
     Unknown(String),
     /// Not a std type's spelling.
@@ -739,21 +740,21 @@ enum KindOf {
     Std(&'static str),
     /// A kind of a std package the file does not import under any name: a plugin of
     /// that name wins over it.
-    Staged(&'static str, Staged),
+    Unimported(&'static str, StdFix),
     /// No std kind.
     None,
 }
 
-/// A std name a file uses without its import, which loads with a warning while configs
-/// move to the imports.
+/// A std name a file uses without its import, or an old spelling of one: an error whose
+/// hint is the fix.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Staged {
+pub(crate) enum StdFix {
     /// A name of the std package at `path`, which the file does not import: `what` is
-    /// how the warning names it, `fs` or `service kind daily`.
+    /// how the error names it, `fs` or `service kind daily`.
     Import { path: &'static str, what: String },
     /// An old spelling, `old`, of what the file writes `new`, from the std package at
     /// `path`; `add_import` when the file does not import it.
-    Renamed {
+    Rename {
         old: String,
         new: String,
         path: &'static str,
@@ -761,38 +762,37 @@ pub(crate) enum Staged {
     },
 }
 
-impl Staged {
-    /// What one warning per file covers, so a file is told once of each.
-    pub(crate) fn key(&self) -> StagedKey {
+impl StdFix {
+    /// What one error per file covers, so a file is told once of each.
+    pub(crate) fn key(&self) -> StdFixKey {
         match self {
-            Staged::Import { path, .. } => StagedKey::Import(path),
-            Staged::Renamed { old, .. } => StagedKey::Renamed(old.clone()),
+            StdFix::Import { path, .. } => StdFixKey::Import(path),
+            StdFix::Rename { old, .. } => StdFixKey::Rename(old.clone()),
         }
     }
 }
 
-/// What one staging warning per file covers.
+/// What one missing-import or old-spelling error per file covers.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum StagedKey {
+pub(crate) enum StdFixKey {
     /// A missing import, by its path.
     Import(&'static str),
     /// An old spelling, by itself.
-    Renamed(String),
+    Rename(String),
 }
 
-/// What every staging warning notes, and [`needs_std_import`] looks for: of either
-/// collection, `core` or `vendor`.
-const STAGING_NOTE: &str =
-    "a name from a std collection needs its import in each file that uses it";
+/// What every missing-import or old-spelling error notes, and [`needs_std_import`] looks
+/// for: of either collection, `core` or `vendor`.
+const IMPORT_NOTE: &str = "a name from a std collection needs its import in each file that uses it";
 
-/// The warning for `staged`, first used at `span`.
-pub(crate) fn staging_warning(span: Span, staged: &Staged) -> Diagnostic {
-    let diagnostic = match staged {
-        Staged::Import { path, what } => {
-            Diagnostic::warning(span, format!("{what} is not imported in this file"))
+/// The error for `fix`, a missing import or an old spelling, first used at `span`.
+pub(crate) fn std_fix_error(span: Span, fix: &StdFix) -> Diagnostic {
+    let diagnostic = match fix {
+        StdFix::Import { path, what } => {
+            Diagnostic::error(span, format!("{what} is not imported in this file"))
                 .hint(format!("add import \"{path}\" at the top of the file"))
         }
-        Staged::Renamed {
+        StdFix::Rename {
             old,
             new,
             path,
@@ -803,20 +803,20 @@ pub(crate) fn staging_warning(span: Span, staged: &Staged) -> Diagnostic {
             } else {
                 format!("write {new}")
             };
-            Diagnostic::warning(span, format!("{old} is now {new}")).hint(hint)
+            Diagnostic::error(span, format!("{old} is now {new}")).hint(hint)
         }
     };
-    diagnostic.note(STAGING_NOTE)
+    diagnostic.note(IMPORT_NOTE)
 }
 
-/// Whether `diagnostic` is a staging warning: a std name used without its import, or an
-/// old spelling of one. The repo's own files and examples must give none.
+/// Whether `diagnostic` is a missing std import or an old spelling of a std name. The
+/// repo's own files and examples must give none.
 pub fn needs_std_import(diagnostic: &Diagnostic) -> bool {
-    diagnostic.severity == Severity::Warning
+    diagnostic.severity == Severity::Error
         && diagnostic
             .labels
             .iter()
-            .any(|l| l.kind == LabelKind::Note && l.message == STAGING_NOTE)
+            .any(|l| l.kind == LabelKind::Note && l.message == IMPORT_NOTE)
 }
 
 #[cfg(test)]
@@ -962,13 +962,13 @@ mod tests {
     }
 
     #[test]
-    fn agent_kinds_resolve_through_their_vendor_import_or_are_staged() {
+    fn agent_kinds_resolve_through_their_vendor_import_or_need_it() {
         let none = bindings(&[]);
-        let (kind, staged) = none.agent_kind("claude", false).unwrap();
+        let (kind, fix) = none.agent_kind("claude", false).unwrap();
         assert_eq!(kind, "claude");
         assert_eq!(
-            staged.unwrap(),
-            Staged::Import {
+            fix.unwrap(),
+            StdFix::Import {
                 path: "vendor:claude",
                 what: "agent kind claude".into()
             }
@@ -1002,7 +1002,7 @@ mod tests {
             none.std_type(&["claude", "Reply"]),
             StdType::Found(
                 _,
-                Some(Staged::Import {
+                Some(StdFix::Import {
                     path: "vendor:claude",
                     ..
                 })
@@ -1022,7 +1022,7 @@ mod tests {
             let std = bindings(imports);
             let StdType::Found(
                 ty,
-                Some(Staged::Renamed {
+                Some(StdFix::Rename {
                     old,
                     new,
                     path,
@@ -1042,7 +1042,7 @@ mod tests {
         let imported = bindings(&[("vendor:codex", "cx")]);
         let StdType::Found(
             _,
-            Some(Staged::Renamed {
+            Some(StdFix::Rename {
                 new, add_import, ..
             }),
         ) = imported.std_type(&["afkd", "Codex_Reply"])
@@ -1067,11 +1067,11 @@ mod tests {
     }
 
     #[test]
-    fn names_resolve_through_their_import_or_are_staged() {
+    fn names_resolve_through_their_import_or_need_it() {
         let none = bindings(&[]);
-        let (ns, staged) = none.value_target("fs").unwrap();
+        let (ns, fix) = none.value_target("fs").unwrap();
         assert_eq!(ns, "fs");
-        assert_eq!(staged.unwrap().key(), StagedKey::Import("core:fs"));
+        assert_eq!(fix.unwrap().key(), StdFixKey::Import("core:fs"));
         assert_eq!(none.value_target("core"), None, "core has no values");
         assert_eq!(none.value_target("webhook"), None);
 
@@ -1098,13 +1098,13 @@ mod tests {
         assert_eq!(kinds.builtin_kind("interval"), KindOf::None);
         assert!(matches!(
             none.builtin_kind("fswatch"),
-            KindOf::Staged("fswatch", _)
+            KindOf::Unimported("fswatch", _)
         ));
         assert!(matches!(
             none.builtin_kind("hourly"),
-            KindOf::Staged(
+            KindOf::Unimported(
                 "hourly",
-                Staged::Import {
+                StdFix::Import {
                     path: "core:hourly",
                     ..
                 }
@@ -1142,7 +1142,7 @@ mod tests {
         );
         assert!(matches!(
             retired.builtin_kind("fswatch"),
-            KindOf::Staged("fswatch", _)
+            KindOf::Unimported("fswatch", _)
         ));
         assert_eq!(
             retired.retired_imports(["manual", "monthly", "daily", "daily", "fswatch", "interval"]),
@@ -1177,12 +1177,12 @@ mod tests {
         let none = bindings(&[]);
         let StdType::Found(
             run,
-            Some(Staged::Renamed {
+            Some(StdFix::Rename {
                 new, add_import, ..
             }),
         ) = none.std_type(&["afkd", "Run"])
         else {
-            panic!("afkd.Run is staged");
+            panic!("afkd.Run is renamed");
         };
         assert_eq!(
             (run, new.as_str(), add_import),
@@ -1195,17 +1195,17 @@ mod tests {
         );
         let StdType::Found(
             _,
-            Some(Staged::Renamed {
+            Some(StdFix::Rename {
                 new, add_import, ..
             }),
         ) = core.std_type(&["afkd", "Webhook_Request"])
         else {
-            panic!("afkd.Webhook_Request is staged");
+            panic!("afkd.Webhook_Request is renamed");
         };
         assert_eq!((new.as_str(), add_import), ("webhook.Request", false));
         assert!(matches!(
             core.std_type(&["Process_Result"]),
-            StdType::Found(Type::ProcessResult, Some(Staged::Renamed { .. }))
+            StdType::Found(Type::ProcessResult, Some(StdFix::Rename { .. }))
         ));
         assert_eq!(core.std_type(&["core", "Run"]), StdType::NotStd);
         assert_eq!(
@@ -1220,19 +1220,20 @@ mod tests {
     }
 
     #[test]
-    fn a_staging_warning_carries_the_note_the_gate_reads() {
-        let staged = Staged::Import {
+    fn a_missing_import_is_an_error_carrying_the_note_the_gate_reads() {
+        let fix = StdFix::Import {
             path: "core:daily",
             what: "service kind daily".into(),
         };
-        let warning = staging_warning(Span::default(), &staged);
+        let error = std_fix_error(Span::default(), &fix);
+        assert_eq!(error.severity, Severity::Error);
         assert_eq!(
-            warning.message,
+            error.message,
             "service kind daily is not imported in this file"
         );
-        assert!(needs_std_import(&warning));
-        let mut error = warning.clone();
-        error.severity = Severity::Error;
-        assert!(!needs_std_import(&error));
+        assert!(needs_std_import(&error));
+        let mut warning = error.clone();
+        warning.severity = Severity::Warning;
+        assert!(!needs_std_import(&warning));
     }
 }

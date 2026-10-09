@@ -176,7 +176,7 @@ s :: service(interval) {
 
 /// A config wiring a `claude` agent, which declares an executable readiness probe for
 /// `claude`, and a service that sends to it.
-const CODER: &str = r#"import "core"; import "core:interval"
+const CODER: &str = r#"import "core"; import "core:interval"; import "vendor:claude"
 
 coder :: agent(claude) {
   timeout 1h
@@ -1500,7 +1500,7 @@ fn validate_rejects_a_setting_set_twice() {
     // already set it (4). A list setting such as `skills` is one value, so repeating it is
     // this same error.
     cmd_with_home(&home_with_config(
-        r#"import "core"; import "core:interval"
+        r#"import "core"; import "core:interval"; import "vendor:claude"
 
 bot :: agent(claude) {
   model "opus"

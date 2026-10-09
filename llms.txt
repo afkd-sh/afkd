@@ -370,8 +370,8 @@ directory; delete this line`. Every file ends in `.afkd`, and a `#!` line may op
   `import "vendor:claude" as claude_agent` beside one named `claude`. Each service kind is
   its own package, binding the kind: `import "core:daily"` gives `service(daily)`. A value
   of a `core` type that arrives without the import (a slot's `run`, what `sh` returns) is
-  usable; only naming the type needs `import "core"`. For now a std name used without its
-  import still loads, with a warning naming the import to add.
+  usable; only naming the type needs `import "core"`. A std name used without its import
+  is an error whose hint is the import to add.
 - Imports come before any other declaration, and each file lists its own. Importing a
   package loads it, services included. Nothing else is read: a directory nothing imports
   never affects a load. Within a directory read, names starting with `.` are skipped and

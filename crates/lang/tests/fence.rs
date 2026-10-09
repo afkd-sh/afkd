@@ -199,14 +199,14 @@ fn a_partial_block_s_frame_brings_the_std_imports_it_does_not_clash_with() {
     assert!(found.is_empty(), "{}", rendered(&found));
 
     // A complete block is a file a reader copies: it brings its own imports, and one
-    // that lacks them warns.
+    // that lacks them is an error.
     let complete = "nightly :: service(daily) {\n  at [ \"02:00\" ]\n\n  on_run(run: core.Run) {\n    $ echo 夜\n  }\n}\n";
     let found = block(Shape::Complete, complete);
-    let staged: Vec<&Found> = found
+    let missing: Vec<&Found> = found
         .iter()
         .filter(|f| needs_std_import(&f.diagnostic))
         .collect();
-    assert_eq!(staged.len(), 2, "{}", rendered(&found));
+    assert_eq!(missing.len(), 2, "{}", rendered(&found));
     let imported = format!("import \"core\"\nimport \"core:daily\"\n\n{complete}");
     let found = block(Shape::Complete, &imported);
     assert!(found.is_empty(), "{}", rendered(&found));

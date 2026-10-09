@@ -235,8 +235,8 @@ fn service(body: &str, rest: &str) -> String {
         ("core:daemon", &["daemon."]),
         ("core:time", &["time."]),
         ("core:strconv", &["strconv."]),
-        ("vendor:claude", &["claude."]),
-        ("vendor:codex", &["codex."]),
+        ("vendor:claude", &["claude.", "agent(claude)"]),
+        ("vendor:codex", &["codex.", "agent(codex)"]),
     ] {
         if uses.iter().any(|u| body.contains(u) || rest.contains(u)) {
             imports.push(path);
@@ -3799,7 +3799,7 @@ fn session_none_per_claim_and_shared_key_by_service_and_agent() {
     )
     .replacen(
         "\n",
-        "\n\nimport \"@test/kanban\"\n",
+        "\n\nimport \"@test/kanban\"\nimport \"vendor:claude\"\nimport \"vendor:codex\"\n",
         1,
     )
     .replacen("service(manual)", "service(kanban)", 1)
@@ -4388,17 +4388,12 @@ site :: service(daily) {
 
 #[test]
 fn the_std_imports_example_runs() {
-    // With its imports, without them (a staged config, which warns at load), and through
-    // an `as` name: one file read, one command, whichever way `fs` is reached.
-    let without: String = STD_IMPORTS_EXAMPLE
-        .lines()
-        .skip(4)
-        .map(|line| format!("{line}\n"))
-        .collect();
+    // With its imports and through an `as` name: one file read, one command, whichever
+    // way `fs` is reached.
     let aliased = STD_IMPORTS_EXAMPLE
         .replace("import \"core:fs\"", "import \"core:fs\" as std_fs")
         .replace("fs.read_file(", "std_fs.read_file(");
-    for src in [STD_IMPORTS_EXAMPLE.to_string(), without, aliased] {
+    for src in [STD_IMPORTS_EXAMPLE.to_string(), aliased] {
         let h = Harness::files(&[("daemon.afkd", &src)]);
         h.fs.put("/scratch/run1/notes.md", "夜間 — ünï's notes\nline two");
         assert_eq!(h.run(), Signal::Proceed, "{src}");

@@ -4997,7 +4997,7 @@ mod tests {
         let (commands, log) = reload_run(
             &src,
             &edit_main(&src, |main| {
-                format!("{main}\nspare :: agent(claude) {{\n  model \"opus\"\n}}\n")
+                format!("import \"vendor:claude\"\n{main}\nspare :: agent(claude) {{\n  model \"opus\"\n}}\n")
             }),
             &running,
             |_| {},

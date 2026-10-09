@@ -1890,17 +1890,18 @@ fn found_in_repo(kept: fn(&afkd_lang::Diagnostic) -> bool) -> Vec<String> {
 }
 
 #[test]
-fn no_repo_afkd_file_or_fence_loads_with_a_staging_warning() {
+fn no_repo_afkd_file_or_fence_lacks_a_std_import() {
     // The repo writes the std imports it uses (lang-v2 §3.4): no fence of a snippet page
-    // and no package file it ships or tests with loads with a staging warning, so nothing a
-    // reader copies teaches the spelling the staging is retiring. Errors are other tests'
-    // business, as an invalid fixture fails on purpose.
-    let staged = found_in_repo(afkd_lang::needs_std_import);
+    // and no package file it ships or tests with lacks one or writes a retired spelling,
+    // so nothing a reader copies fails to load for it. Other errors are other tests'
+    // business, as an invalid fixture fails on purpose; this picks out only these.
+    let missing = found_in_repo(afkd_lang::needs_std_import);
     assert!(
-        staged.is_empty(),
-        "{} staging warning(s): add the std import each names:\n\n{}",
-        staged.len(),
-        staged.join("\n")
+        missing.is_empty(),
+        "{} missing std import error(s): add the std import or write the new name each \
+         names:\n\n{}",
+        missing.len(),
+        missing.join("\n")
     );
 }
 
@@ -2275,6 +2276,7 @@ import "core"
 import "core:daemon"
 import "core:fs"
 import "core:interval"
+import "vendor:claude"
 
 REPO     :: "/srv/données/#cache//x"   // `//` and `#` inside the string, then a comment
 CAPACITY :: { heavy: 2 }                // a map key spelled like the lane below
@@ -2357,11 +2359,11 @@ fn the_define_before_use_scan_reports_the_one_violation_in_an_adversarial_fence(
 
     assert_eq!(
         found.violations,
-        [(50, "api_server".to_string(), 57)],
+        [(51, "api_server".to_string(), 58)],
         "exactly one violation, named with both line numbers: `daemon.restart(api_server)` \
-         at :50 against `api_server ::` at :57. Anything else means the comment on :1-2, the \
-         prompt on :30-32, the `$` line on :36, the map key on :9, the struct field on :12 or \
-         the named argument on :53 leaked into the scan."
+         at :51 against `api_server ::` at :58. Anything else means the comment on :1-2, the \
+         prompt on :31-33, the `$` line on :37, the map key on :10, the struct field on :13 or \
+         the named argument on :54 leaked into the scan."
     );
     // REPO ×3 (the sandbox list, the `$` line's `#{REPO}`, the struct literal), Target,
     // scribe, repo_only ×2, heavy, ship_task and api_server: ten uses, and none of the
@@ -4531,7 +4533,7 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
     // 3 — the config is fine and the *host* is not: an empty `PATH` hides the worker CLI
     // the agent needs, so `doctor` reports the gap rather than a config fault.
     let needs_a_worker = dir_with_config(
-        "import \"core\"\nimport \"core:interval\"\n\n\
+        "import \"core\"\nimport \"core:interval\"\nimport \"vendor:claude\"\n\n\
          reviewer :: agent(claude) {\n  model \"opus\"\n}\n\n\
          review :: service(interval) {\n  every    1h\n  work_dir \"/tmp\"\n\n  \
          on_run(run: core.Run) {\n    reviewer <- \"review\"\n  }\n}\n",

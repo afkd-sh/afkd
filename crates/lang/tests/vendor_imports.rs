@@ -164,7 +164,7 @@ ask :: proc(a: core.Agent, q: string) -> core.Reply {
 }
 
 #[test]
-fn an_agent_kind_or_old_reply_spelling_without_its_import_warns_once() {
+fn an_agent_kind_or_old_reply_spelling_without_its_import_is_one_error() {
     let body = r##"
 builder :: agent(claude) { model "opus" }
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
@@ -182,17 +182,17 @@ again :: proc(task: string) -> core.Claude_Reply {
         dir.path(),
         &[],
         &[],
-        r##"daemon.afkd:2:18: warning: agent kind claude is not imported in this file
+        r##"daemon.afkd:2:18: error: agent kind claude is not imported in this file
 builder :: agent(claude) { model "opus" }
                  ^^^^^^
   hint: add import "vendor:claude" at the top of the file
   note: a name from a std collection needs its import in each file that uses it
-daemon.afkd:3:19: warning: agent kind codex is not imported in this file
+daemon.afkd:3:19: error: agent kind codex is not imported in this file
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
                   ^^^^^
   hint: add import "vendor:codex" at the top of the file
   note: a name from a std collection needs its import in each file that uses it
-daemon.afkd:5:32: warning: core.Claude_Reply is now claude.Reply
+daemon.afkd:5:32: error: core.Claude_Reply is now claude.Reply
 draft :: proc(task: string) -> core.Claude_Reply {
                                ^^^^^^^^^^^^^^^^^
   hint: write claude.Reply, and add import "vendor:claude" at the top of the file
@@ -215,7 +215,8 @@ fn a_config_package_named_claude_is_fine_and_as_resolves_a_clash() {
         "claude/claude.afkd",
         "PROMPT :: \"Review the diff — 差分を確認\"\n",
     );
-    // Beside the package, the kind still loads, staged.
+    // Beside the package, a bare `agent(claude)` still names the vendor kind: one error,
+    // for its missing import, and nothing else.
     let dir = config_dir(&[
         (
             "daemon.afkd",
@@ -225,10 +226,11 @@ fn a_config_package_named_claude_is_fine_and_as_resolves_a_clash() {
     ]);
     let out = typecheck(dir.path(), &[], &[]);
     assert!(
-        out.starts_with("daemon.afkd:3:19: warning: agent kind claude is not imported"),
+        out.starts_with("daemon.afkd:3:19: error: agent kind claude is not imported"),
         "{out}"
     );
-    assert!(!out.contains("error"), "{out}");
+    assert_eq!(out.matches(": error: ").count(), 1, "{out}");
+    assert!(!out.contains(": warning: "), "{out}");
 
     // Importing both clashes at the std import, and `as` on either resolves it.
     let dir = config_dir(&[

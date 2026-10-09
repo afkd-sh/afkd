@@ -1445,7 +1445,7 @@ worker :: service(interval) {
 #[test]
 fn run_does_not_create_the_skills_tier() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:interval"
+        r#"import "core"; import "core:interval"; import "vendor:claude"
 
 a :: agent(claude) {
   skills [ "telegram" ]

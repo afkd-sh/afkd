@@ -1395,7 +1395,7 @@ source = "https://github.com/example/afkd-notes"
 pub(crate) const CONF_PACK_FILES: [(&str, &str); 2] = [
     (
         "agents.afkd",
-        "\n\nscribe :: agent(claude) {\n  timeout 5m\n  model   \"haiku\"\n}\n",
+        "import \"vendor:claude\"\n\nscribe :: agent(claude) {\n  timeout 5m\n  model   \"haiku\"\n}\n",
     ),
     (
         "services.afkd",

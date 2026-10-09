@@ -3448,7 +3448,7 @@ mod tests {
         // config path (the vendor crate left it empty) so it renders a usable location.
         let (_dir, path) = write_tree(&[(
             "daemon.afkd",
-            r#"import "core"; import "core:interval"
+            r#"import "core"; import "core:interval"; import "vendor:claude"
 
             bot :: agent(claude) { model "opus-4-8" }
 
@@ -5258,7 +5258,7 @@ mod tests {
         // `claude` — captured at the construct boundary as node data and read back
         // by the graph-walk, with no construct named here (ADR-0014 §7).
         let reqs = gather_for(
-            r#"import "core"; import "core:interval"
+            r#"import "core"; import "core:interval"; import "vendor:claude"
 
             coder :: agent(claude) { }
 
@@ -5291,7 +5291,7 @@ mod tests {
         // Captured at the construct boundary as node data, with no construct named here
         // (ADR-0014 §7).
         let reqs = gather_for(
-            r#"import "core"; import "core:interval"
+            r#"import "core"; import "core:interval"; import "vendor:codex"
 
             codexer :: agent(codex) { model "gpt-5.1-codex"; effort high }
 
@@ -5482,7 +5482,7 @@ mod tests {
             .expect("write SKILL.md");
         }
         let src = format!(
-            r#"import "core"; import "core:interval"
+            r#"import "core"; import "core:interval"; import "vendor:claude"
 
             a :: agent(claude) {{ skills [ "forge", "other" ] }}
 
@@ -5517,7 +5517,7 @@ mod tests {
     /// `telegram/commenting` of the bundled `telegram`, with the given `work_dir`.
     fn unbundled_skill_src(work_dir: &std::path::Path) -> String {
         format!(
-            "import \"core\"; import \"core:interval\"\n\n\
+            "import \"core\"; import \"core:interval\"; import \"vendor:claude\"\n\n\
              bot :: agent(claude) {{ skills [ \"telegram/commenting\" ] }}\n\n\
              discuss :: service(interval) {{\n\
              \x20 every    1s\n\
@@ -5652,7 +5652,9 @@ mod tests {
         // unresolvable name on an `agent(codex)` fails the gate exactly as it does
         // on a claude one, naming the tiers it looked in.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let src = unbundled_skill_src(tmp.path()).replace("agent(claude)", "agent(codex)");
+        let src = unbundled_skill_src(tmp.path())
+            .replace("agent(claude)", "agent(codex)")
+            .replace("vendor:claude", "vendor:codex");
         let reqs = gather_for(&src);
         let findings = skill_findings(&reqs);
         assert_eq!(findings.len(), 1, "one declared skill ⇒ one row: {reqs:?}");
@@ -6113,7 +6115,7 @@ mod tests {
         )
         .expect("write SKILL.md");
         let src = format!(
-            r#"import "core"; import "core:interval"
+            r#"import "core"; import "core:interval"; import "vendor:claude"
 
             a :: agent(claude) {{ skills [ "broken" ] }}
 
@@ -6317,7 +6319,7 @@ from . import helper
         // exactly one claude finding is produced (the probe ran).
         let (_dir, path) = write_tree(&[(
             "daemon.afkd",
-            r#"import "core"; import "core:interval"
+            r#"import "core"; import "core:interval"; import "vendor:claude"
 
             coder :: agent(claude) { }
 
@@ -8292,7 +8294,7 @@ probe_args = ["--version"]
         // The refactor is behaviour-preserving: `gather_for`'s fourteen existing callers are
         // not silently re-scoped by the new parameter. One realistic fixture — a claude
         // agent with a skill, under a sandbox — judged by both helpers.
-        let src = r#"import "core"; import "core:interval"
+        let src = r#"import "core"; import "core:interval"; import "vendor:claude"
 
             tight :: sandbox { network none }
 

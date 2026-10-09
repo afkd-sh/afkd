@@ -158,11 +158,10 @@ file imports each std package it uses the way it imports a package or a plugin:
 - An unknown package (`import "core:filesystem"`, `import "vendor:gemini"`) or collection
   (`import "acme:x"`) is an error at the import, and so is a std package imported twice in
   one file.
-- For now a std name a file uses without its import still loads, with a warning naming the
-  import to add, `agent(claude)` without `import "vendor:claude"` among them; `afkd.Run`,
-  the bare `Process_Result` and `core.Claude_Reply` load as `core.Run`,
-  `core.Process_Result` and `claude.Reply` the same way. A later release makes both an
-  error.
+- A std name a file uses without its import is an error whose hint is the import to add,
+  `agent(claude)` without `import "vendor:claude"` among them; `afkd.Run`, the bare
+  `Process_Result` and `core.Claude_Reply` are errors whose hint writes `core.Run`,
+  `core.Process_Result` and `claude.Reply`.
 - The client's `top.afkd` and a plugin's settings file take no imports, and read
   `env.get(…)` without one.
 

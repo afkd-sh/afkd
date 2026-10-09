@@ -27,7 +27,7 @@
 //!   of the package's files is an error, and so is one name bound by two imports of a
 //!   file, so the order never decides anything.
 //! - **Std names without their import** (§3.4) resolve last but for the prelude, as
-//!   they did when they were ambient, and warn once per file and missing import: the
+//!   they did when they were ambient, and are an error once per file and missing import: the
 //!   lookups are [`collection`](crate::collection)'s, which the checker reads too. A
 //!   name the file declares, imports or binds as a local wins over one.
 //! - **Shadowing** (§7.2) covers parameters, locals and `for` bindings alike: none may
@@ -78,7 +78,7 @@ use crate::ast::{
     ForStmt, Ident, Item, Member, ParallelBody, QName, SettingValue, Stmt, StmtKind, StrLit,
     StrPart, TypeKind,
 };
-use crate::collection::{self, Staged, StagedKey, StdBindings, StdPackage, StdType};
+use crate::collection::{self, StdBindings, StdFix, StdFixKey, StdPackage, StdType};
 use crate::consts::{Memo, Value};
 use crate::diag::{Diagnostic, Severity, Span};
 use crate::naming;
@@ -532,9 +532,9 @@ pub(crate) struct Resolver<'p, 'o> {
     /// The evaluator's memo.
     pub(crate) memo: Memo<'p>,
     diags: Vec<FileDiagnostic>,
-    /// Each std name a file uses without its import, by what one warning covers: where
+    /// Each std name a file uses without its import, by what one error covers: where
     /// it is first used, and how.
-    staged: BTreeMap<(FileId, StagedKey), (Span, Staged)>,
+    std_fixes: BTreeMap<(FileId, StdFixKey), (Span, StdFix)>,
     /// Every local definition registered, in walk order.
     pub(crate) locals: Vec<LocalSite<'p>>,
     /// Each by file and the start of its name.
@@ -565,7 +565,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
             tables: HashMap::new(),
             memo: Memo::default(),
             diags: Vec::new(),
-            staged: BTreeMap::new(),
+            std_fixes: BTreeMap::new(),
             locals: Vec::new(),
             local_ids: HashMap::new(),
             scopes: Vec::new(),
@@ -604,15 +604,15 @@ impl<'p, 'o> Resolver<'p, 'o> {
         );
     }
 
-    /// Records `staged`, a std name used at `span` of `file` without its import, for
-    /// [`finish`](Self::finish) to warn about once: at its first use.
-    pub(crate) fn stage(&mut self, file: FileId, span: Span, staged: Staged) {
+    /// Records `fix`, a std name used at `span` of `file` without its import or in an old
+    /// spelling, for [`finish`](Self::finish) to report once, at its first use.
+    pub(crate) fn std_fix(&mut self, file: FileId, span: Span, fix: StdFix) {
         let at = self
-            .staged
-            .entry((file, staged.key()))
-            .or_insert((span, staged.clone()));
+            .std_fixes
+            .entry((file, fix.key()))
+            .or_insert((span, fix.clone()));
         if span.start < at.0.start {
-            *at = (span, staged);
+            *at = (span, fix);
         }
     }
 
@@ -1013,7 +1013,8 @@ impl<'p, 'o> Resolver<'p, 'o> {
 
     /// What `name` names in `file`, locals aside: a local definition in scope, innermost
     /// first, then the package's top level, the file's imported packages, its plugins,
-    /// its std packages, a std namespace it does not import ([`Staged`]), the prelude.
+    /// its std packages, a std namespace whose package it does not import ([`StdFix`]),
+    /// the prelude.
     pub(crate) fn lookup(&self, file: FileId, name: &str) -> Option<Target<'p>> {
         if let Some(id) = self.local_def(name) {
             let site = &self.locals[id];
@@ -1091,13 +1092,13 @@ impl<'p, 'o> Resolver<'p, 'o> {
     }
 
     /// [`lookup`](Self::lookup) of `name` read at `span` of `file`, which records a use
-    /// of a local definition, and a std namespace the file does not import as staged.
+    /// of a local definition, and a std namespace the file does not import as a [`StdFix`].
     pub(crate) fn lookup_at(&mut self, file: FileId, name: &str, span: Span) -> Option<Target<'p>> {
         self.record_use(file, name, span);
         let target = self.lookup(file, name);
         if let Some(Target::Std(_)) = target {
-            if let Some((_, Some(staged))) = self.names[&file].std.value_target(name) {
-                self.stage(file, span, staged);
+            if let Some((_, Some(fix))) = self.names[&file].std.value_target(name) {
+                self.std_fix(file, span, fix);
             }
         }
         target
@@ -1605,7 +1606,7 @@ impl<'p> Resolver<'p, '_> {
     /// kind's agent or reply type, which the checker judges; or a std package's type,
     /// `core.Run`, `fs.Error` or `claude.Reply`, refused as a signature or field type
     /// only when it is `core.Scope`. A std type the file does not import, and the old
-    /// spellings `afkd.Run`, `Process_Result` and `core.Claude_Reply`, are staged; the
+    /// spellings `afkd.Run`, `Process_Result` and `core.Claude_Reply`, are errors; the
     /// retired `afkd.Result`, `core.Agent` and `core.Reply` name their replacements.
     pub(crate) fn check_type_name(&mut self, file: FileId, name: &QName, used: TypeUse) {
         if let [ty, ..] = name.segments.as_slice() {
@@ -1642,13 +1643,13 @@ impl<'p> Resolver<'p, '_> {
             _ => names.std.std_type(&segments),
         };
         let hint = match (std, segments.as_slice(), package) {
-            (StdType::Found(ty, staged), ..) => {
+            (StdType::Found(ty, fix), ..) => {
                 // A missing import is the package's name; an old spelling is all of it.
-                match staged {
-                    Some(staged @ Staged::Import { .. }) => {
-                        self.stage(file, name.segments[0].span, staged);
+                match fix {
+                    Some(fix @ StdFix::Import { .. }) => {
+                        self.std_fix(file, name.segments[0].span, fix);
                     }
-                    Some(staged) => self.stage(file, name.span, staged),
+                    Some(fix) => self.std_fix(file, name.span, fix),
                     None => {}
                 }
                 if used == TypeUse::Instance {
@@ -2552,7 +2553,7 @@ impl<'p> Resolver<'p, '_> {
     }
 
     /// Checks the kind of an `agent(K)` or `service(K)` (§4.2, §13, §16.3): an agent
-    /// kind of a `vendor` package or a service kind of a `core` one (staged when the file
+    /// kind of a `vendor` package or a service kind of a `core` one (an error when the file
     /// does not import it), or a provider plugin this file imports, whose kinds the
     /// checker looks up in the plugin's schema.
     fn check_kind(&mut self, file: FileId, def: DefKind, kind: &QName) {
@@ -2561,18 +2562,18 @@ impl<'p> Resolver<'p, '_> {
         let plugin = names.plugins.contains_key(first);
         let (compiled, is_compiled): (&[&str], bool) = match def {
             DefKind::Agent => match names.std.agent_kind(first, plugin) {
-                Some((_, staged)) if kind.segments.len() == 1 => {
-                    if let Some(staged) = staged {
-                        self.stage(file, kind.span, staged);
+                Some((_, fix)) if kind.segments.len() == 1 => {
+                    if let Some(fix) = fix {
+                        self.std_fix(file, kind.span, fix);
                     }
                     return;
                 }
                 found => (&AGENT_KINDS, found.is_some()),
             },
             DefKind::Service => match names.std.service_kind(first, plugin) {
-                Some((_, staged)) if kind.segments.len() == 1 => {
-                    if let Some(staged) = staged {
-                        self.stage(file, kind.span, staged);
+                Some((_, fix)) if kind.segments.len() == 1 => {
+                    if let Some(fix) = fix {
+                        self.std_fix(file, kind.span, fix);
                     }
                     return;
                 }
@@ -2644,8 +2645,8 @@ impl<'p> Resolver<'p, '_> {
     // --- The result -------------------------------------------------------------------
 
     fn finish(mut self) -> Resolved<'p> {
-        for ((file, _), (span, staged)) in std::mem::take(&mut self.staged) {
-            self.push(file, collection::staging_warning(span, &staged));
+        for ((file, _), (span, fix)) in std::mem::take(&mut self.std_fixes) {
+            self.push(file, collection::std_fix_error(span, &fix));
         }
         let mut packages = BTreeMap::new();
         for (&pkg, table) in &self.tables {

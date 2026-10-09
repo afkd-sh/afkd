@@ -1426,7 +1426,7 @@ nightly :: service(daily) {
 "##;
 
 #[test]
-fn the_std_imports_example_validates_and_warns_once_per_missing_import() {
+fn the_std_imports_example_validates_and_each_missing_import_is_an_error() {
     // With its imports: valid, and silent.
     let dir = dir_with_config(STD_IMPORTS_EXAMPLE);
     let (stdout, stderr, code) = validate(dir.path());
@@ -1434,7 +1434,8 @@ fn the_std_imports_example_validates_and_warns_once_per_missing_import() {
     assert!(stdout.contains(": valid"), "{stdout}");
     assert!(!stderr.contains("warning:"), "{stderr}");
 
-    // Without them: still valid, with one warning per import it lacks, each naming it.
+    // Without them: invalid, with one error per import it lacks, each naming it, and
+    // nothing else.
     let bare: String = STD_IMPORTS_EXAMPLE
         .lines()
         .skip(4)
@@ -1442,15 +1443,59 @@ fn the_std_imports_example_validates_and_warns_once_per_missing_import() {
         .collect();
     let dir = dir_with_config(&bare);
     let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(0), "{stdout}{stderr}");
-    assert!(stdout.contains(": valid"), "{stdout}");
-    assert_eq!(stderr.matches(": warning: ").count(), 3, "{stderr}");
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    assert!(stdout.contains(": invalid — 3 errors"), "{stdout}");
+    assert_eq!(stderr.matches(": error: ").count(), 3, "{stderr}");
+    assert!(!stderr.contains(": warning: "), "{stderr}");
     for import in ["core", "core:fs", "core:daily"] {
         assert!(
             stderr.contains(&format!("add import \"{import}\" at the top of the file")),
             "{import}: {stderr}"
         );
     }
+}
+
+#[test]
+fn fs_read_file_without_its_import_fails_to_load_with_the_hint() {
+    let src = r##"// 夜間メモ — the operator's nightly notes
+import "core"
+import "core:manual"
+
+nightly :: service(manual) {
+  on_run(run: core.Run) {
+    notes, err := fs.read_file("#{run.scratch_dir}/メモ — notes ✓.md")
+    if err != nil {
+      fail("unreadable: #{err.message}")
+    }
+    $ printf '%s\n' #{notes}
+  }
+}
+"##;
+    let dir = dir_with_config(src);
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    assert!(stdout.contains(": invalid — 1 error"), "{stdout}");
+    assert_eq!(stderr.matches(": error: ").count(), 1, "{stderr}");
+    assert!(
+        stderr.contains(
+            "daemon.afkd:7:19: error: fs is not imported in this file\n    \
+             notes, err := fs.read_file(\"#{run.scratch_dir}/メモ — notes ✓.md\")\n                  \
+             ^^\n  hint: add import \"core:fs\" at the top of the file\n  \
+             note: a name from a std collection needs its import in each file that uses it\n"
+        ),
+        "{stderr}"
+    );
+
+    // Written as the hint says, it validates clean.
+    let fixed = src.replacen(
+        "import \"core:manual\"",
+        "import \"core:fs\"\nimport \"core:manual\"",
+        1,
+    );
+    let dir = dir_with_config(&fixed);
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(!stderr.contains("warning:"), "{stderr}");
 }
 
 #[test]

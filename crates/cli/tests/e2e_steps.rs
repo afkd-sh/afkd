@@ -54,7 +54,7 @@ import "foo"
     write_sibling(
         dir.path(),
         "foo/foo.afkd",
-        r#"import "core"; import "core:interval"
+        r#"import "core"; import "core:interval"; import "vendor:claude"
 
 editor :: agent(claude) {
   timeout 1m
@@ -501,7 +501,7 @@ worker :: service(interval) {
 #[test]
 fn undefined_agent_and_proc_names_are_rejected_at_load() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:interval"
+        r#"import "core"; import "core:interval"; import "vendor:claude"
 
 ghostwriter :: agent(claude) {
   model "sonnet"

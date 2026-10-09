@@ -205,7 +205,7 @@ fn enum_words_stay_words_and_strings_stay_strings() {
     // A queue named `high` does not turn `effort high` into a reference to it, and a
     // constant is read where it is named.
     let program = ir_of(
-        r#"
+        r#"import "vendor:claude"
 
 high :: queue
 WORD :: "not the word"
@@ -661,7 +661,7 @@ fn a_settings_file_reads_set_empty_and_unset_variables() {
 fn env_get_folds_in_a_setting_and_stays_a_read_in_code() {
     // A setting and a parameter default are evaluated at load, so `env.get` reads then;
     // in code it is read when the line runs.
-    let src = r##"import "core"; import "core:env"
+    let src = r##"import "core"; import "core:env"; import "core:manual"
 
 notify :: proc(repo: string, p := env.get("AFKD_U") ?? "x") {
   h := env.get("HOOK_#{repo}")
@@ -791,7 +791,7 @@ t :: proc() {
 #[test]
 fn a_setting_that_cannot_be_evaluated_is_an_error() {
     let errors = errors_of(
-        r#"import "core"; import "core:env"; import "core:manual"
+        r#"import "core"; import "core:env"; import "core:manual"; import "vendor:claude"
 
 big :: queue { capacity 9223372036854775807 + 1 }
 
@@ -916,7 +916,7 @@ site :: service(manual) {
 fn compound_durations_build_in_settings_calls_and_jitter() {
     // Wherever a duration goes, a compound builds to the milliseconds its parts add up to.
     let program = ir_of(
-        r#"import "core"; import "core:interval"
+        r#"import "core"; import "core:interval"; import "vendor:claude"
 
 brownout :: service(interval) {
   every 4m30s~7m

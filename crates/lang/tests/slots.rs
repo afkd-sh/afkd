@@ -535,7 +535,7 @@ after :: service(kanban) {
   on_run(run: core.Run, card: kanban.Card) { }
 }
 "##,
-        r##"daemon.afkd:15:17: warning: afkd.Run is now core.Run
+        r##"daemon.afkd:15:17: error: afkd.Run is now core.Run
   on_claim(run: afkd.Run, card: kanban.Card) {
                 ^^^^^^^^
   hint: write core.Run
