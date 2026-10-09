@@ -4020,7 +4020,7 @@ impl<'a> Checker<'a> {
         }
         let ty = self.expr(sc, base, None, VALUE);
         let item = self.index_value(sc, &ty, base, index);
-        let literal = matches!(&index.kind, ExprKind::Str(lit) if lit.plain().is_some());
+        let literal = index.literal_key().is_some();
         if matches!(ty, Type::Map(_)) && !(literal && Self::constant_path(sc, base)) {
             return Type::optional(item);
         }

@@ -13,9 +13,10 @@
 //!   literal key of a constant map (`SITES.shop`, `SITES["shop"]`), a list index out of
 //!   range.
 //! - **Every other missing value is `nil`** (§5.7): a key read through a computed key or
-//!   off a value that is not a constant (`SITES[name]`, `(SITES).shop`), and an unset
-//!   variable read with `env.get(name)`, the one call a constant makes (§14.6). The
-//!   checker types those reads `T?`.
+//!   one taken from a name, or off a value that is not a constant (`SITES[name]`,
+//!   `SITES[KEY]`, a local's map), and an unset variable read with `env.get(name)`, the
+//!   one call a constant makes (§14.6). The checker types those reads `T?`. Parentheses
+//!   do not matter: `(SITES).shop` is a missing literal key, as `SITES.shop` is.
 //! - **No cascades.** A failed constant has no value, and whatever reads it fails
 //!   silently.
 //! - **`run` and `self` are not load-time names.** An unbound `run` is an unknown name
@@ -956,6 +957,13 @@ impl<'p> Resolver<'p, '_> {
                 None if !constant || (nil_ok && last) => return Some(Value::Nil),
                 None => {
                     let keys: Vec<&str> = entries.keys().map(String::as_str).collect();
+                    // The root is shown without the parentheses around it, as a part
+                    // further along is.
+                    let base_span = if i == 0 {
+                        root.unparen().span
+                    } else {
+                        base_span
+                    };
                     self.missing_key(cx, base_span, member_span(member), &key, &keys);
                     return None;
                 }
@@ -1023,11 +1031,15 @@ impl<'p> Resolver<'p, '_> {
                 Some(value) => Some(value),
                 // A computed key, or one off a value that is not a constant, is the
                 // checker's `V?`.
-                None if nil_ok || base.literal_path_root().is_none() || !plain(index) => {
+                None if nil_ok
+                    || base.literal_path_root().is_none()
+                    || index.literal_key().is_none() =>
+                {
                     Some(Value::Nil)
                 }
                 None => {
                     let keys: Vec<&str> = entries.keys().map(String::as_str).collect();
+                    let (base, index) = (base.unparen(), index.unparen());
                     self.missing_key(cx, base.span, index.span, &key, &keys);
                     None
                 }
@@ -1196,11 +1208,6 @@ pub(crate) fn missing_key(shown: &str, span: Span, key: &str, keys: &[&str]) -> 
         None if keys.is_empty() => diag.hint("the map is empty"),
         None => diag.hint(format!("its keys are {}", keys.join(", "))),
     }
-}
-
-/// Whether `index` is a plain string literal, a key known without evaluating anything.
-fn plain(index: &Expr) -> bool {
-    matches!(&index.kind, ExprKind::Str(lit) if lit.plain().is_some())
 }
 
 /// The value of `member` of enum `decl`, its name; `None` when the enum lacks it, which

@@ -415,8 +415,8 @@ apps/conds.afkd:13:15: error: a condition is a bool, found list[string]
 
 #[test]
 fn coalesce_takes_an_optional() {
-    // `PORTS.shop` is a constant read, checked at load and never nil; `(PORTS).api` is
-    // not one, so it is an `int?`. `m.blog ?? m.api` is a `string?`, which chains.
+    // `PORTS.shop` and `(PORTS).api` are constant reads, checked at load and never nil,
+    // whatever their parentheses. `m.blog ?? m.api` is a `string?`, which chains.
     let dir = config_dir(&[
         MAIN,
         (
@@ -440,6 +440,7 @@ hook :: proc(n: int, m: map[string]) {
   g := m.blog ?? 3
   h := m.blog ?? m.api ?? "日本 none"
   i := m.blog ?? nil
+  j := (PORTS).api ?? 1
   $ echo #{a} #{b} #{c} #{d} #{e} #{h} #{LOOSE}
 }
 "##,
@@ -461,6 +462,10 @@ apps/coalesce.afkd:7:33: error: expected string, found int
 MIXED :: env.get("HOOK_API") ?? 1
                                 ^
   hint: write "1"
+apps/coalesce.afkd:8:10: error: the left side of ?? is never nil
+LOOSE :: (PORTS).api ?? 8000
+         ^^^^^^^^^^^
+  hint: ?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)
 apps/coalesce.afkd:16:8: error: the left side of ?? is never nil
   f := n ?? 3
        ^
@@ -473,6 +478,10 @@ apps/coalesce.afkd:19:18: error: expected string, found nil
   i := m.blog ?? nil
                  ^^^
   hint: only a string? holds nil; a string never does
+apps/coalesce.afkd:20:8: error: the left side of ?? is never nil
+  j := (PORTS).api ?? 1
+       ^^^^^^^^^^^
+  hint: ?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)
 "#,
     );
 }

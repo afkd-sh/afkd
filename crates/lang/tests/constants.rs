@@ -466,6 +466,84 @@ NEG   :: [ 1 ][-1]
 }
 
 #[test]
+fn a_missing_key_through_parentheses_is_a_load_error_in_a_constant() {
+    // The value decides, not the spelling: parentheses around the root, a part of the
+    // path or the key leave a constant read, its missing key reported as `SITES.blgo`
+    // and `SITES["nope"]` are, the parentheses around the shown base dropped.
+    let dir = config_dir(&[(
+        "daemon.afkd",
+        r##"
+
+SITES :: { blog: { dir: "/srv/日本 blog" }, "web-ui": { dir: "/srv/ui" } }
+A :: (SITES).blgo
+B :: (SITES.blog).nope
+C :: ((SITES))["no-pe"]
+D :: SITES[("no-pe")]
+E :: (SITES)[("web-uj")]
+"##,
+    )]);
+    assert_check(
+        dir.path(),
+        &[],
+        &[],
+        r#"daemon.afkd:4:14: error: constant map SITES has no key "blgo"
+A :: (SITES).blgo
+             ^^^^
+  hint: did you mean "blog"?
+daemon.afkd:5:19: error: constant map SITES.blog has no key "nope"
+B :: (SITES.blog).nope
+                  ^^^^
+  hint: its keys are dir
+daemon.afkd:6:16: error: constant map SITES has no key "no-pe"
+C :: ((SITES))["no-pe"]
+               ^^^^^^^
+  hint: its keys are blog, web-ui
+daemon.afkd:7:13: error: constant map SITES has no key "no-pe"
+D :: SITES[("no-pe")]
+            ^^^^^^^
+  hint: its keys are blog, web-ui
+daemon.afkd:8:15: error: constant map SITES has no key "web-uj"
+E :: (SITES)[("web-uj")]
+              ^^^^^^^^
+  hint: did you mean "web-ui"?
+"#,
+    );
+}
+
+#[test]
+fn a_parenthesized_constant_read_is_plain_in_a_constant() {
+    // `DIR` and `WEB` are plain strings, as `SITES.blog.dir` is, so they pass where a
+    // `string` is expected.
+    let dir = config_dir(&[(
+        "daemon.afkd",
+        r##"
+SITES :: { blog: { dir: "/srv/日本 blog" }, "web-ui": { dir: "/srv/ui" } }
+DIR :: (SITES).blog.dir
+WEB :: ((SITES))["web-ui"].dir
+
+need :: proc(s: string) {
+  $ echo #{s}
+}
+
+go :: proc() {
+  need(DIR)
+  need(WEB)
+}
+"##,
+    )]);
+    assert_typecheck(dir.path(), &[], &[], "");
+    assert_text(
+        &evaluated(dir.path(), &[], &[], "main"),
+        r#"DIR [DIR] = "/srv/日本 blog"
+SITES [SITES] = { blog: { dir: "/srv/日本 blog" }, "web-ui": { dir: "/srv/ui" } }
+WEB [WEB] = "/srv/ui"
+go [go] = -
+need [need] = -
+"#,
+    );
+}
+
+#[test]
 fn env_empty_is_the_empty_string() {
     // Only an unset variable is absent: an empty one is a value, so `??` keeps it.
     let dir = config_dir(&[(

@@ -700,15 +700,36 @@ impl Expr {
         }
     }
 
-    /// The root of a literal key path, with its name: a bare name, then only `.key`
-    /// members and `["plain"]` indexes (`SITES.blog.dir`, `SITES["web-ui"]`). Off a
-    /// constant every key along one is known at load, so its read is never nil
-    /// (lang-v2 §5.7). `None` for anything else, a parenthesized root included.
-    pub fn literal_path_root(&self) -> Option<(&Expr, &str)> {
+    /// This expression with every parenthesis around it stripped: `((SITES))` is `SITES`.
+    pub fn unparen(&self) -> &Expr {
         match &self.kind {
-            ExprKind::Name(name) => Some((self, name)),
+            ExprKind::Paren(inner) => inner.unparen(),
+            _ => self,
+        }
+    }
+
+    /// The key an index spells when it is a literal, parentheses stripped: `"web-ui"`
+    /// and `("web-ui")` are, a computed, interpolated or name-taken key (`SITES[KEY]`)
+    /// is not.
+    pub fn literal_key(&self) -> Option<String> {
+        match &self.unparen().kind {
+            ExprKind::Str(lit) => lit.plain(),
+            _ => None,
+        }
+    }
+
+    /// The root of a literal key path, with its name: a name, then only `.key` members
+    /// and literal-key indexes (`SITES.blog.dir`, `SITES["web-ui"]`). Off a constant
+    /// every key along one is known at load, so its read is never nil (lang-v2 §5.7).
+    /// The value decides, not the spelling: parentheses around the root, a part of the
+    /// path or a key are seen through, so `(SITES.blog).dir` is one too. `None` for a
+    /// computed or name-taken key and for any other root: a call, a map literal, `self`.
+    pub fn literal_path_root(&self) -> Option<(&Expr, &str)> {
+        let expr = self.unparen();
+        match &expr.kind {
+            ExprKind::Name(name) => Some((expr, name)),
             ExprKind::Field { base, .. } => base.literal_path_root(),
-            ExprKind::Index { base, index } if matches!(&index.kind, ExprKind::Str(lit) if lit.plain().is_some()) => {
+            ExprKind::Index { base, index } if index.literal_key().is_some() => {
                 base.literal_path_root()
             }
             _ => None,

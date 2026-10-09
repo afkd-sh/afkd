@@ -896,6 +896,22 @@ I :: xs[0]
 }
 
 #[test]
+fn parentheses_in_a_constant_read_are_kept() {
+    // They do not change the read (lang-v2 §5.7), and fmt keeps them as written.
+    let src = r##"SITES :: { blog: { dir: "/srv/日本 blog" }, "web-ui": { dir: "/srv/ui" } }
+
+go :: proc() {
+  a := (SITES).blog.dir
+  b := (SITES.blog).dir
+  c := ((SITES))["web-ui"].dir
+  d := SITES[("web-ui")].dir
+  $ echo #{a} #{b} #{c} #{d}
+}
+"##;
+    assert_format_keeps_values(src, src);
+}
+
+#[test]
 fn named_args_stay_unspaced() {
     let before = r##"ship :: proc() {
   git.is_merged("HEAD", into = "origin/master")

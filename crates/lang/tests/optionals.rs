@@ -441,10 +441,11 @@ daemon.afkd:19:8: error: cannot apply - to int?
 }
 
 #[test]
-fn constant_reads_stay_plain() {
-    // A literal key path off a constant is a plain `V`, its keys
-    // checked at load by the IR builder (`ir.rs`); a computed key, a parenthesized root
-    // and a map literal are read at run time, so they are `V?`.
+fn constant_reads_are_plain_whatever_their_parentheses() {
+    // A read off a constant whose keys are all literals is a plain `V`, whatever
+    // parentheses wrap it, its keys checked at load by the IR builder (`ir.rs`). A
+    // computed key, a key taken from a name, a local's map and a map literal are read at
+    // run time, so they are `V?`.
     assert_main(
         r##"
 SITES :: { blog: { dir: "/srv/日本 blog" }, "web-ui": { dir: "/srv/ui" } }
@@ -459,25 +460,31 @@ reads :: proc(name: string) {
   need(SITES.blog.dir)
   need(SITES["web-ui"].dir)
   need(DIR)
+  need((SITES).blog.dir)
+  need((SITES.blog).dir)
+  need(((SITES))["web-ui"].dir)
+  need(SITES[("web-ui")].dir)
+  need((SITES)[("web-ui")].dir)
   need(SITES[name].dir)
   need(SITES[KEY].dir)
-  need((SITES).blog.dir)
+  s := SITES
+  need(s.blog.dir)
   need({ a: "1" }.a)
 }
 "##,
-        r#"daemon.afkd:14:8: error: cannot read .dir of a map[string]?, which may be nil
+        r#"daemon.afkd:19:8: error: cannot read .dir of a map[string]?, which may be nil
   need(SITES[name].dir)
        ^^^^^^^^^^^^^^^
   hint: copy it into a local and check that: x := SITES[name], then if x != nil { … }
-daemon.afkd:15:8: error: cannot read .dir of a map[string]?, which may be nil
+daemon.afkd:20:8: error: cannot read .dir of a map[string]?, which may be nil
   need(SITES[KEY].dir)
        ^^^^^^^^^^^^^^
   hint: copy it into a local and check that: x := SITES[KEY], then if x != nil { … }
-daemon.afkd:16:8: error: cannot read .dir of a map[string]?, which may be nil
-  need((SITES).blog.dir)
-       ^^^^^^^^^^^^^^^^
-  hint: copy it into a local and check that: x := (SITES).blog, then if x != nil { … }
-daemon.afkd:17:8: error: expected string, found string?
+daemon.afkd:22:8: error: cannot read .dir of a map[string]?, which may be nil
+  need(s.blog.dir)
+       ^^^^^^^^^^
+  hint: copy it into a local and check that: x := s.blog, then if x != nil { … }
+daemon.afkd:23:8: error: expected string, found string?
   need({ a: "1" }.a)
        ^^^^^^^^^^^^
   note: parameter s of need is declared here (daemon.afkd:6)

@@ -16,8 +16,9 @@
 //! - **A literal key path off a constant is folded**, in code too: `SITES.blog.dir` and
 //!   `SITES["web-ui"]` become the value they read, and a key the constant lacks is an
 //!   error at load, so the checker's plain `V` for such a read holds. The rule is the
-//!   checker's, by the expression's shape ([`ast::Expr::literal_path_root`]), never by
-//!   the value's: `(SITES).shop` and `SITES[name]` are read at run time, `nil` when
+//!   checker's ([`ast::Expr::literal_path_root`]), which judges the base and the keys,
+//!   not the spelling, so parentheses do not matter: `(SITES).blog` folds too.
+//!   `SITES[name]`, `SITES[KEY]` and a local's map are read at run time, `nil` when
 //!   missing.
 //! - **A lone value of a list key is a list of one** (§4.3), shaped as a written list
 //!   of one is, and a value that already is a list is that list, never nested.
@@ -1354,6 +1355,12 @@ impl<'a> Builder<'a> {
                         None if nil_ok && i + 1 == members.len() => Expr::Value(Value::Nil),
                         None => {
                             let keys: Vec<&str> = entries.keys().map(String::as_str).collect();
+                            // The root is shown without the parentheses around it.
+                            let base_span = if i == 0 {
+                                root.unparen().span
+                            } else {
+                                base_span
+                            };
                             self.missing_key(file, base_span, name.span, &name.name, &keys);
                             return Expr::Value(poisoned());
                         }
@@ -1411,10 +1418,7 @@ impl<'a> Builder<'a> {
         nil_ok: bool,
     ) -> Expr {
         let built = self.expr(cx, base, VALUE);
-        let key = match &index.kind {
-            ExprKind::Str(lit) if self.constant_path(cx, base) => lit.plain(),
-            _ => None,
-        };
+        let key = index.literal_key().filter(|_| self.constant_path(cx, base));
         match (built, key) {
             (Expr::Value(Value::Map(mut entries)), Some(key)) => match entries.remove(&key) {
                 Some(item) => Expr::Value(item),
@@ -1422,6 +1426,7 @@ impl<'a> Builder<'a> {
                 None if nil_ok => Expr::Value(Value::Nil),
                 None => {
                     let keys: Vec<&str> = entries.keys().map(String::as_str).collect();
+                    let (base, index) = (base.unparen(), index.unparen());
                     self.missing_key(cx.file, base.span, index.span, &key, &keys);
                     Expr::Value(poisoned())
                 }

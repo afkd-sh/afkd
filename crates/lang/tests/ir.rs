@@ -963,8 +963,8 @@ b :: agent(claude) {
 
 #[test]
 fn a_missing_literal_key_of_a_constant_fails_the_build() {
-    // The checker types `SITES.shop.dir` a plain `string`, so the key is checked at load,
-    // in code too, in the constant evaluator's words.
+    // The checker types `SITES.shop.dir` a plain `string`, with or without parentheses,
+    // so the key is checked at load, in code too, in the constant evaluator's words.
     let errors = errors_of(
         r#"
 
@@ -978,6 +978,10 @@ go :: proc() {
   need(SITES.shop.dir)
   need(SITES["shop 日本"].dir)
   need(SITES["web-uj"].dir)
+  need((SITES).shop.dir)
+  need((SITES.blog).nope)
+  need(SITES[("web-uj")].dir)
+  need(((SITES))["shop 日本"].dir)
 }
 "#,
     );
@@ -995,15 +999,32 @@ daemon.afkd:12:14: error: constant map SITES has no key "web-uj"
   need(SITES["web-uj"].dir)
              ^^^^^^^^
   hint: did you mean "web-ui"?
+daemon.afkd:13:16: error: constant map SITES has no key "shop"
+  need((SITES).shop.dir)
+               ^^^^
+  hint: its keys are blog, web-ui
+daemon.afkd:14:21: error: constant map SITES.blog has no key "nope"
+  need((SITES.blog).nope)
+                    ^^^^
+  hint: its keys are dir
+daemon.afkd:15:15: error: constant map SITES has no key "web-uj"
+  need(SITES[("web-uj")].dir)
+              ^^^^^^^^
+  hint: did you mean "web-ui"?
+daemon.afkd:16:18: error: constant map SITES has no key "shop 日本"
+  need(((SITES))["shop 日本"].dir)
+                 ^^^^^^^^^^^
+  hint: its keys are blog, web-ui
 "#
     );
 }
 
 #[test]
 fn constant_reads_fold_and_optional_reads_do_not() {
-    // The builder folds by the checker's rule (`optionals.rs`), the expression's shape: a
-    // literal key path off a constant is its value, and every read the checker types
-    // `V?` stays a read for the run, `nil` when missing.
+    // The builder folds by the checker's rule (`optionals.rs`), which judges the base and
+    // the keys, so parentheses do not matter: a literal key path off a constant is its
+    // value, and every read the checker types `V?` stays a read for the run, `nil` when
+    // missing.
     let program = ir_of(
         r#"import "core"; import "core:manual"
 
@@ -1012,12 +1033,17 @@ SITES :: { blog: { dir: "/srv/日本 blog" }, "web-ui": { dir: "/srv/ui" } }
 site :: service(manual) {
   on_run(run: core.Run) {
     name := "shop"
+    s := SITES
     a := SITES.blog.dir
     b := SITES["web-ui"].dir
-    c := (SITES).shop ?? { dir: "x" }
+    c := s.shop ?? { dir: "x" }
     d := SITES[name] ?? { dir: "y" }
     e := { a: "1" }.b ?? "z"
-    $ echo #{a} #{b} #{c.dir ?? ""} #{d.dir ?? ""} #{e}
+    f := (SITES).blog.dir
+    g := (SITES.blog).dir
+    h := ((SITES))["web-ui"].dir
+    i := SITES[("web-ui")].dir
+    $ echo #{a} #{b} #{c.dir ?? ""} #{d.dir ?? ""} #{e} #{f} #{g} #{h} #{i}
   }
 }
 "#,
@@ -1028,9 +1054,17 @@ site :: service(manual) {
         StmtKind::Let { value, .. } => value.clone(),
         other => panic!("statement {i} is {other:?}"),
     };
-    assert_eq!(value(1), Expr::Value(text("/srv/日本 blog")));
-    assert_eq!(value(2), Expr::Value(text("/srv/ui")));
-    for i in 3..=5 {
+    for i in [2, 7, 8] {
+        assert_eq!(
+            value(i),
+            Expr::Value(text("/srv/日本 blog")),
+            "statement {i}"
+        );
+    }
+    for i in [3, 9, 10] {
+        assert_eq!(value(i), Expr::Value(text("/srv/ui")), "statement {i}");
+    }
+    for i in 4..=6 {
         let Expr::Binary {
             op: BinaryOp::Coalesce,
             lhs,
@@ -1044,6 +1078,74 @@ site :: service(manual) {
             "statement {i} reads at run time: {lhs:?}"
         );
     }
+}
+
+#[test]
+fn a_parenthesized_package_constant_read_folds() {
+    // A constant qualified through its package is a constant base too, parenthesized or
+    // not: the read folds, and a missing key is the same load error either way.
+    const SITES: (&str, &str) = (
+        "apps/sites.afkd",
+        "\nSITES :: { blog: { dir: \"/srv/日本 blog\" }, \"web-ui\": { dir: \"/srv/ui\" } }\n",
+    );
+    let dir = config_dir(&[
+        (
+            "daemon.afkd",
+            r#"import "core"; import "core:manual"; import "apps"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    a := apps.SITES.blog.dir
+    b := (apps.SITES).blog.dir
+    $ echo #{a} #{b}
+  }
+}
+"#,
+        ),
+        SITES,
+    ]);
+    let program = match build_ir(dir.path(), &[], &[]) {
+        Ok(program) => program,
+        Err(errors) => panic!("expected a clean build, got:\n{errors}"),
+    };
+    let body = slot(service(&program, "site"), "on_run");
+    for (i, stmt) in body[..2].iter().enumerate() {
+        let StmtKind::Let { value, .. } = &stmt.kind else {
+            panic!("statement {i} is {:?}", stmt.kind);
+        };
+        assert_eq!(*value, Expr::Value(text("/srv/日本 blog")), "statement {i}");
+    }
+
+    let dir = config_dir(&[
+        (
+            "daemon.afkd",
+            r#"
+import "apps"
+
+need :: proc(s: string) {
+  $ echo #{s}
+}
+
+go :: proc() {
+  need(apps.SITES.shop.dir)
+  need((apps.SITES).shop.dir)
+}
+"#,
+        ),
+        SITES,
+    ]);
+    assert_eq!(
+        build_ir(dir.path(), &[], &[]).unwrap_err(),
+        r#"daemon.afkd:9:19: error: constant map apps.SITES has no key "shop"
+  need(apps.SITES.shop.dir)
+                  ^^^^
+  hint: its keys are blog, web-ui
+daemon.afkd:10:21: error: constant map apps.SITES has no key "shop"
+  need((apps.SITES).shop.dir)
+                    ^^^^
+  hint: its keys are blog, web-ui
+"#
+    );
 }
 
 #[test]
