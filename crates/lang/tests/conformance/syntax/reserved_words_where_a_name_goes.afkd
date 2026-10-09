@@ -1,0 +1,7 @@
+// case: fail
+// spec: 2.5
+// A parameter, a field and a top-level name.
+gate :: proc(if: int) { // error: expected a parameter name, found `if` // hint: `if` is a reserved word; pick another name
+}
+Repo :: struct { url: string, for: int } // error: expected a field name, found `for` // hint: `for` is a reserved word; pick another name
+with :: 1 // error: expected a declaration, found `with` // hint: `with` is a reserved word; pick another name

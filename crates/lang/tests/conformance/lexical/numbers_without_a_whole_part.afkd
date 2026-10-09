@@ -1,0 +1,5 @@
+// case: fail
+// spec: 2.6
+X :: .5 // error: invalid number `.5` // hint: write `0.5`
+Y :: [ 1.5, .25 ] // error: invalid number `.25` // hint: write `0.25`
+Z :: 2.0 * .5_0 // error: invalid number `.5_0` // hint: write `0.5_0`

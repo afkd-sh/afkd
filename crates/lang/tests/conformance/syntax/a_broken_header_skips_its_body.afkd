@@ -1,0 +1,9 @@
+// case: fail
+import "core"; import "core:manual"
+// The body's lines are never read as declarations of their own, so the service has
+// no slot.
+x :: service(manual) z { // error: missing `;` between two declarations on one line // error: missing required setting "on_run" for service(manual)
+  a b c
+  d e
+}
+OK :: 1

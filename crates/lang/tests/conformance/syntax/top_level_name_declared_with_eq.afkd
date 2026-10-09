@@ -1,0 +1,7 @@
+// case: fail
+// spec: 4.1
+REPO = "/srv/媒体" // error: expected `::` after `REPO`, found `=` // hint: a top-level name is declared with `::`: REPO :: …
+// error-next: expected `::` after `PROMPTS`, found `:=` // hint: a top-level name is declared with `::`: PROMPTS :: …
+PROMPTS := `
+  review the diff
+  `

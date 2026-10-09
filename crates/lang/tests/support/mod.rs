@@ -591,10 +591,11 @@ pub(crate) fn settings_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// Every `.afkd` package file under `dir`: not a `top.afkd` client file, and not under
-/// `plugins/`, where plugin config files live, build output, dependencies or a hidden
-/// directory.
+/// `plugins/`, where plugin config files live, `conformance/`, whose cases are the
+/// language's inputs and fail or are laid out as written on purpose, build output,
+/// dependencies or a hidden directory.
 pub(crate) fn v2_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    const SKIPPED: [&str; 4] = ["target", "node_modules", "dist", "plugins"];
+    const SKIPPED: [&str; 5] = ["target", "node_modules", "dist", "plugins", "conformance"];
     let mut entries: Vec<_> = fs::read_dir(dir)
         .unwrap()
         .map(|entry| entry.unwrap().path())

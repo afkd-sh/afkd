@@ -1,0 +1,8 @@
+// case: fail
+// The parser does not report again what the lexer did.
+X :: 1_ + 2 // error: invalid number `1_`
+Y :: 30m1h 2 // error: invalid duration `30m1h` // error: missing `;` between two declarations on one line
+A :: 1
+B :: 2
+// An unterminated `#{` is the lexer's error alone.
+Z :: "#{A B" // error: unterminated interpolation

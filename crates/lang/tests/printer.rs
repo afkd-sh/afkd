@@ -1890,8 +1890,8 @@ f :: proc() {
 
 #[test]
 fn a_fenced_argument_hugs_its_call() {
-    // The proc of `a_line_break_inside_an_item_does_not_make_its_list_multi_line` in
-    // `tests/syntax_errors.rs`, which the parser reads as one-line argument lists.
+    // The proc of `tests/conformance/syntax/line_break_inside_an_item.afkd`, its second
+    // call bare, which the parser reads as one-line argument lists.
     let canonical = "p :: proc() {
   r := sh(`
     cargo build --release

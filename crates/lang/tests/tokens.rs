@@ -660,6 +660,154 @@ fn spans_tile_the_source_in_order_on_char_boundaries() {
     assert_eq!(end, src.len(), "Eof sits at the end");
 }
 
+// The tokens malformed input still lexes to. Which source gives which error is the
+// conformance suite's (`conformance/lexical/`); these pin the stream around it.
+
+#[test]
+fn a_string_with_an_unknown_escape_keeps_the_pair_as_written() {
+    assert_eq!(support::text(&lex("\"hi\\q\"").tokens[0].kind), "hi\\q");
+}
+
+#[test]
+fn lexing_resumes_after_a_one_line_backtick_run() {
+    let kinds = support::kinds("note :: `inline` + 1");
+    assert_eq!(
+        kinds[2..],
+        [
+            TokenKind::Invalid,
+            TokenKind::Plus,
+            TokenKind::Int(1),
+            TokenKind::Eof
+        ]
+    );
+}
+
+#[test]
+fn a_fence_with_an_under_indented_line_strips_what_indentation_there_was() {
+    let lexed = lex("prompt :: `\n    one\n  two\n    `\n");
+    assert_eq!(lexed.diagnostics.len(), 1);
+    assert_eq!(support::text(&lexed.tokens[2].kind), "one\ntwo");
+}
+
+#[test]
+fn an_invalid_number_stands_in_as_one_operand() {
+    let kinds = support::kinds("1_ + 1._5 * 1.");
+    assert_eq!(
+        kinds,
+        [
+            TokenKind::Invalid,
+            TokenKind::Plus,
+            TokenKind::Invalid,
+            TokenKind::Star,
+            TokenKind::Invalid,
+            TokenKind::Eof
+        ]
+    );
+    // A literal past the largest double.
+    let huge = format!("{}.0", "9".repeat(400));
+    assert_eq!(lex(&huge).tokens[0].kind, TokenKind::Invalid);
+}
+
+#[test]
+fn a_split_duration_stands_in_as_one_operand() {
+    // The parts and the blanks between them are one invalid literal.
+    assert_eq!(
+        support::kinds("1h 30m + 1s"),
+        [
+            TokenKind::Invalid,
+            TokenKind::Plus,
+            TokenKind::Duration {
+                value: 1,
+                unit: DurationUnit::S
+            },
+            TokenKind::Eof
+        ]
+    );
+    // A number with no unit after a blank is not part of the duration: it is the next
+    // token, and the parser reports the missing separator.
+    assert!(lex("1h 30").diagnostics.is_empty());
+    assert_eq!(
+        support::kinds("1h 30"),
+        [
+            TokenKind::Duration {
+                value: 1,
+                unit: DurationUnit::H
+            },
+            TokenKind::Int(30),
+            TokenKind::Eof
+        ]
+    );
+    // A newline is not a blank: two lines, two durations.
+    let lexed = lex("1h\n30m");
+    assert!(lexed.diagnostics.is_empty());
+    assert_eq!(lexed.tokens.len(), 4);
+}
+
+#[test]
+fn the_lexers_duration_bound_is_the_sum_of_its_parts() {
+    // Each part fits, and so does their sum: the lexer takes it, though at load it is
+    // past the largest duration (`conformance/lexical/durations.afkd`).
+    assert!(lex("213503982334d14h").diagnostics.is_empty());
+    assert_eq!(lex("213503982334d15h").diagnostics.len(), 1);
+}
+
+#[test]
+fn an_unterminated_string_before_crlf_neither_underlines_nor_shows_the_cr() {
+    assert_eq!(
+        support::diagnostics("greeting :: \"hi there\r\n"),
+        r#"kanban/kanban.afkd:1:13: error: unterminated string
+greeting :: "hi there
+            ^^^^^^^^^
+  hint: a "..." string ends on its own line; use a backtick string for multi-line text
+"#
+    );
+}
+
+#[test]
+fn every_lexical_error_comes_back_in_source_order() {
+    // The interpolation's inner error is raised after its string's own in lexing order,
+    // and still comes back first.
+    let src = "a :: \"#{x ?? 1_} \\q\"\n\
+               b :: `one`\n\
+               c :: 1h 30m\n\
+               # old comment\n\
+               d :: `\n    deep\n  shallow\n    `\n\
+               e :: 0..3\n\
+               f :: \"open\n\
+               ok :: 1\n";
+    let lexed = lex(src);
+    let found: Vec<_> = lexed
+        .diagnostics
+        .iter()
+        .map(|d| d.message.as_str())
+        .collect();
+    assert_eq!(
+        found,
+        [
+            "invalid number `1_`",
+            "unknown escape `\\q`",
+            "a backtick string cannot open and close on one line",
+            "invalid duration `1h 30m`",
+            "`#` does not start a comment",
+            "line indented less than its closing fence",
+            "`..` is not an operator",
+            "unterminated string",
+        ]
+    );
+    // And the good line after them all still lexes.
+    let tail: Vec<_> = lexed.tokens.iter().rev().take(5).map(|t| &t.kind).collect();
+    assert_eq!(
+        tail,
+        [
+            &TokenKind::Eof,
+            &TokenKind::Newline,
+            &TokenKind::Int(1),
+            &TokenKind::ColonColon,
+            &TokenKind::Ident("ok".to_string()),
+        ]
+    );
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(2048))]
 

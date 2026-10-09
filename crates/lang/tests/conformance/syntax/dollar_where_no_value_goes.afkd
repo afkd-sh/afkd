@@ -1,0 +1,25 @@
+// case: fail
+// spec: 7.11
+// A struct field's default is read as an expression, not a `$` value: one error at the
+// `$`, its hint the lexer's, and nothing cascades past the struct.
+Repo :: struct {
+  path: string,
+  // error-next: expected an expression, found a `$` line // hint: write `r := $ …` on its own line, or call `sh(…)`
+  a: string = $ ls 日本
+}
+
+X :: 1
+
+// A second `=` on a statement's line is the next statement, which the `;` rule
+// reports once; the `$` after it raises nothing more.
+f :: proc() {
+  y := 1
+  // error-next: missing `;` between two statements on one line
+  x := y = $ ls
+}
+
+// v1's `let` keeps its own error, the fix quoting the `$` value.
+g :: proc() {
+  // error-next: `let` is not a keyword // hint: a local is declared with `:=`: write `status := $ git status --porcelain`
+  let status = $ git status --porcelain
+}

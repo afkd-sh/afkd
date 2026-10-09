@@ -1,0 +1,24 @@
+// case: fail
+// spec: 4.3
+import "core"; import "core:fswatch"
+
+// One error at the `,`, whichever way the list ends: at its body's `}`, or before the
+// next setting or a slot, which still parse.
+w :: service(fswatch) { paths "日本", } // error: the list after `paths` ends in `,`, but no item follows // hint: a trailing `,` carries the list onto the next line: remove it, or write the next item there // error: missing required setting "on_run"
+
+v :: service(fswatch) {
+  paths    "docs", // error: the list after `paths` ends in `,`, but no item follows
+  debounce 500ms
+  match    "**/*.md", // error: the list after `match` ends in `,`, but no item follows
+  on_run(run: core.Run, changes: list[string]) {
+    $ make docs
+  }
+}
+
+// A next setting whose value is braced would read as a struct literal item.
+u :: service(fswatch) {
+  paths "docs", // error: the list after `paths` ends in `,`, but no item follows
+  env { FOO: "ß 日本" }
+  events create, modify
+  on_run(run: core.Run, changes: list[string]) { }
+}

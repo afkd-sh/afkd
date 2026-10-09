@@ -1,0 +1,7 @@
+// case: fail
+// spec: 2.3, 4.3
+// A comma after a value is a settings line's only: elsewhere it ends nothing.
+X :: "a", "b" // error: missing `;` between two declarations on one line
+go :: proc() {
+  xs := "a", "b" // error: missing `;` between two statements on one line
+}

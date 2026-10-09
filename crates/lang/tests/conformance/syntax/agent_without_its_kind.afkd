@@ -1,0 +1,4 @@
+// case: fail
+// spec: 9.2
+import "vendor:claude"
+x :: agent { model "opus" } // error: expected `(` and the agent kind, as in `agent(claude)`, found `{`

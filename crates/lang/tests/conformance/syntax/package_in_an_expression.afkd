@@ -1,0 +1,12 @@
+// case: fail
+// spec: 3.2
+// Inside one bracketed expression it is no line, so the parser's own error stands.
+import "core"; import "core:manual"
+K :: [ 1, package ] // error: found `package`
+s :: service(manual) {
+  env {
+    package main // error: found `package`
+    A: "1",
+  }
+  on_run(run: core.Run) { }
+}

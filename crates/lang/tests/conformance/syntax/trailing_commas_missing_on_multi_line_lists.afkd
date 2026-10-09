@@ -1,0 +1,25 @@
+// case: fail
+// spec: 2.6
+X :: [
+  1,
+  2 // error: missing trailing `,` in a multi-line list // hint: a list spanning lines ends every item with `,`, the last one included
+]
+Y :: {
+  a: 1 // error: missing trailing `,` in a multi-line map // hint: a map spanning lines ends every item with `,`
+}
+f :: proc(n: int) { }
+p :: proc(
+  a: int // error: missing trailing `,` in a multi-line parameter list // hint: a parameter list spanning lines ends every item with `,`
+) {
+  f(
+    1 // error: missing trailing `,` in a multi-line argument list // hint: an argument list spanning lines ends every item with `,`
+  )
+}
+// A line break between the list's own pieces makes it multi-line, so the last item
+// needs a comma; and only the inner list is multi-line when the outer one is not.
+Z :: [
+  "a",
+  "b" ] // error: missing trailing `,` in a multi-line list
+W :: [ [
+  1,
+  2 ], [ 3 ] ] // error: missing trailing `,` in a multi-line list

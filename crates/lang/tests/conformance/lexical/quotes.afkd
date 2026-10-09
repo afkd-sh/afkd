@@ -1,0 +1,9 @@
+// case: fail
+// spec: 2.6
+// A closed run is one token, so its text raises nothing; an unclosed `'` is itself.
+NAME :: 'kanban' // error: unexpected character `'` // hint: strings are written in double quotes: "kanban"
+// The parser then meets the name between the two backticks.
+X :: "媒体 #{`a`} done" // error: a backtick string cannot appear inside `#{...}` // hint: bind the text to a local first // error: a backtick string cannot appear inside `#{...}` // error: unexpected `a` in interpolation
+SAY :: 'say "hi" ✓' // error: unexpected character `'` // hint: strings are written in double quotes: "say \"hi\" ✓"
+// error-next: unexpected character `'` // hint: strings are written in double quotes: "..." // error-next: missing `;` between two declarations
+TITLE :: 'it

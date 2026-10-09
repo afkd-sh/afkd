@@ -1,0 +1,25 @@
+// case: check
+// spec: 2.6
+// Every trailing comma in place, and empty lists and maps.
+X :: [
+  1,
+  2,
+]
+Y :: {
+  a: 1,
+}
+f :: proc(n: int) { }
+p :: proc(
+  a: int,
+) {
+  f(
+    1,
+  )
+}
+q :: proc() {
+  e: list[int] = [
+  ]
+  m: map[int] = {
+  }
+  z: list[int] = [ ]
+}

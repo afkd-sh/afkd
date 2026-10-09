@@ -1,0 +1,15 @@
+// case: check
+// spec: 7.10
+import "core"
+
+p :: proc(run: core.Run) {
+  if run.id == "a" { fail("失敗 ✗ #{run.id}") }
+  if run.id == "b" {
+    fail(`
+      日本 — the critic said no
+      `
+    )
+  }
+  if run.id == "" { fail() }
+  if run.id == "c" { fail() }; fail()
+}

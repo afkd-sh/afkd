@@ -1,0 +1,10 @@
+// case: fail
+// Recovery carries on past each, so all three are reported, and the clean declaration
+// after them is read.
+X :: [ 1 2 ] // error: missing `,` between list items
+Y :: 1 2 // error: missing `;` between two declarations on one line
+A :: 1
+B :: 2
+C :: 3
+Z :: A < B < C // error: comparisons do not chain
+OK :: 3

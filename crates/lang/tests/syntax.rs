@@ -7,7 +7,7 @@ mod support;
 use afkd_lang::ast::{
     Block, DeclValue, Expr, ExprKind, Item, SettingValue, StmtKind, StrPart, TypeKind,
 };
-use afkd_lang::{format, lex, parse, FormatError, Severity, SourceFile, Span};
+use afkd_lang::{format, lex, parse, FormatError, SourceFile, Span};
 use proptest::prelude::*;
 
 /// Asserts `src` parses without an error into `tree`.
@@ -403,10 +403,10 @@ return (reply.ok && (reply.text == "yes"))"##,
 }
 
 #[test]
-fn fail_written_as_a_keyword_is_an_error_whose_hint_writes_the_call() {
-    // The keyword form fail was (lang-v2 §7.10): a string or nothing after `fail` is one
-    // error each, whose hint writes the call, and it still reads as that call, so the
-    // checker reports nothing more.
+fn fail_written_as_a_keyword_reads_as_the_call() {
+    // The keyword form fail was (lang-v2 §7.10) is an error each time, whose hint writes
+    // the call (`conformance/syntax/fail_is_a_call.afkd`), and it still reads as that
+    // call, so the checker reports nothing more; `fmt` refuses it.
     let keyword = r##"import "core"
 
 p :: proc(run: core.Run) {
@@ -432,55 +432,8 @@ p :: proc(run: core.Run) {
   fail()
 }
 "##;
-    assert_eq!(support::parse_diagnostics(call), "");
     assert_eq!(support::tree(keyword), support::tree(call));
-    let parsed = parse(keyword);
-    assert_eq!(parsed.diagnostics.len(), 6);
-    assert!(parsed
-        .diagnostics
-        .iter()
-        .all(|diagnostic| diagnostic.severity == Severity::Error
-            && diagnostic.message == "`fail` is a call, not a keyword"));
-    support::assert_text(
-        &support::parse_diagnostics(keyword),
-        r##"kanban/kanban.afkd:4:3: error: `fail` is a call, not a keyword
-  fail "失敗 ✗ #{run.id}"
-  ^^^^^^^^^^^^^^^^^^^^^^^
-  hint: write fail("失敗 ✗ #{run.id}")
-kanban/kanban.afkd:5:3: error: `fail` is a call, not a keyword
-  fail `
-  ^^^^^^
-  hint: write fail(`…`), its `)` on the line after the closing backtick
-kanban/kanban.afkd:8:21: error: `fail` is a call, not a keyword
-  if run.id == "" { fail }
-                    ^^^^
-  hint: write fail()
-kanban/kanban.afkd:9:3: error: `fail` is a call, not a keyword
-  fail; fail
-  ^^^^
-  hint: write fail()
-kanban/kanban.afkd:9:9: error: `fail` is a call, not a keyword
-  fail; fail
-        ^^^^
-  hint: write fail()
-kanban/kanban.afkd:10:3: error: `fail` is a call, not a keyword
-  fail
-  ^^^^
-  hint: write fail()
-"##,
-    );
     assert!(matches!(format(keyword), Err(FormatError::Syntax(_))));
-    // It is a load error, and these six are every error the checker reports.
-    let dir = support::config_dir(&[("daemon.afkd", keyword)]);
-    let checked = support::typecheck(dir.path(), &[], &[]);
-    assert_eq!(
-        checked
-            .matches(": error: `fail` is a call, not a keyword")
-            .count(),
-        6,
-        "{checked}"
-    );
-    assert_eq!(checked.matches(": error:").count(), 6, "{checked}");
 }
 
 #[test]
@@ -813,25 +766,6 @@ m := Repo{a: f(x, y=1), b: y}"##,
 }
 
 #[test]
-fn a_typed_local_needs_its_value() {
-    let diagnostics = support::parse_diagnostics("p :: proc() {\n  reply: claude.Reply\n}\n");
-    assert_eq!(
-        diagnostics,
-        "kanban/kanban.afkd:2:22: error: expected `=` and the local's value, found a line break\n  \
-         reply: claude.Reply\n                     ^\n  \
-         hint: a local needs a value: write `name: T = value`\n"
-    );
-    // Only a plain name takes a type: a field path keeps the statement error it had.
-    let diagnostics = support::parse_diagnostics("p :: proc() {\n  m.k: int = 1\n}\n");
-    assert_eq!(
-        diagnostics,
-        "kanban/kanban.afkd:2:6: error: missing `;` between two statements on one line\n  \
-         m.k: int = 1\n     ^\n  \
-         hint: separate them with `;`, or put each on its own line\n"
-    );
-}
-
-#[test]
 fn a_settings_list_reads_bare_as_it_reads_bracketed() {
     // §4.3: `key a, b` is the list `[ a, b ]`, in a definition's body, a nested body and
     // a one-line body alike, whatever its items are.
@@ -970,31 +904,12 @@ p :: proc(a: (proc() -> bool)?, b: proc() -> bool?, c: proc()?, d: proc() -> boo
 }
 
 #[test]
-fn a_mark_after_a_parenthesized_optional_is_one_error() {
-    // `(T?)?` is `T??` (§5.1, §5.7): the extra mark is reported once, every mark eaten,
-    // and the type read as `T?`, so the printer never meets a double optional.
+fn a_mark_after_a_parenthesized_optional_is_eaten() {
+    // `(T?)?` is `T??` (§5.1, §5.7): the extra mark is reported once
+    // (`conformance/syntax/optional_marks.afkd`), every mark eaten, and the type read as
+    // `T?`, so the printer never meets a double optional.
     let src =
         "go :: proc(a: (proc()?)?, b: ((proc() -> bool)?)??) -> (int?)? {\n  w: (int?)? = 1\n}\n";
-    assert_eq!(
-        support::parse_diagnostics(src),
-        r#"kanban/kanban.afkd:1:24: error: a type is optional once
-go :: proc(a: (proc()?)?, b: ((proc() -> bool)?)??) -> (int?)? {
-                       ^
-  hint: write `proc()?`
-kanban/kanban.afkd:1:49: error: a type is optional once
-go :: proc(a: (proc()?)?, b: ((proc() -> bool)?)??) -> (int?)? {
-                                                ^^
-  hint: write `(proc() -> bool)?`
-kanban/kanban.afkd:1:62: error: a type is optional once
-go :: proc(a: (proc()?)?, b: ((proc() -> bool)?)??) -> (int?)? {
-                                                             ^
-  hint: write `int?`
-kanban/kanban.afkd:2:12: error: a type is optional once
-  w: (int?)? = 1
-           ^
-  hint: write `int?`
-"#
-    );
     assert_eq!(
         support::tree(src),
         "go :: proc(a: proc()?, b: (proc() -> bool)?) -> int?\n  w: int? = 1\n"
@@ -1002,26 +917,11 @@ kanban/kanban.afkd:2:12: error: a type is optional once
 }
 
 #[test]
-fn a_mark_after_several_return_types_is_one_error() {
-    // Several values are not one optional type: the `?` is reported, every mark eaten,
-    // and the list read unwrapped, so nothing after it cascades.
+fn a_mark_after_several_return_types_is_eaten() {
+    // Several values are not one optional type: the `?` is reported
+    // (`conformance/syntax/several_return_values_optional.afkd`), every mark eaten, and
+    // the list read unwrapped, so nothing after it cascades.
     let src = "ship :: proc(pick: proc(repo: string) -> (int, string?)??) {\n}\n\nf :: proc() -> (int, list[string])? {\n  return 1, [ \"日本\" ]\n}\n\nTarget :: schema {\n  on_done: proc() -> (int, string)?,\n}\n";
-    assert_eq!(
-        support::parse_diagnostics(src),
-        r#"kanban/kanban.afkd:1:56: error: several return values are not optional together
-ship :: proc(pick: proc(repo: string) -> (int, string?)??) {
-                                                       ^^
-  hint: write `(proc(repo: string) -> (int, string?))?` for a proc that may be nil, or `-> (int?, string?)` for values that may be nil
-kanban/kanban.afkd:4:35: error: several return values are not optional together
-f :: proc() -> (int, list[string])? {
-                                  ^
-  hint: write `-> (int?, list[string]?)` for values that may be nil
-kanban/kanban.afkd:9:35: error: a slot field is never optional
-  on_done: proc() -> (int, string)?,
-                                  ^
-  hint: a slot that returns nothing may be left out of an instance already
-"#
-    );
     assert_eq!(
         support::tree(src),
         "ship :: proc(pick: proc(repo: string) -> (int, string?))\nf :: proc() -> (int, list[string])\n  return 1, [\"日本\"]\nTarget :: schema { on_done: proc() -> (int, string) }\n"

@@ -1,0 +1,20 @@
+// case: fail
+// spec: 5.10, 7.7, 2.6
+A :: "k"
+X :: { "#{A}": 1 } // error: a map key cannot interpolate // hint: keys are literal; set a computed key with `m[key] = value`
+p :: proc() {
+  parallel(foo=1) { } // error: `parallel` takes only `max=N` // hint: `parallel(max=2) { ... }` runs at most two branches at once
+}
+E :: "#{}" // error: empty interpolation // hint: put the value to insert between the braces: `#{name}`
+F :: "#{A B}" // error: unexpected `B` in interpolation // hint: an interpolation holds one expression
+one :: proc() -> int { return 1 }
+q :: proc() {
+  m := { b: 1 }
+  one() = 1 // error: cannot assign to this expression // hint: assign to a local, or into its fields and indexes: `m.k = v`, `xs[i] = v`
+  m.b := 1 // error: `:=` declares a plain name // hint: assign into a field or index with `=`
+}
+box :: sandbox { read_only [ "/srv" ]; network } // error: setting `network` has no value // hint: write `network value` or `network { ... }`
+r :: proc() {
+  xs := [ 1 ]
+  for a, b, c in xs { } // error: a `for` binds one or two names // hint: `for v in xs` binds each item; `for i, v in xs` puts the index or key first
+}

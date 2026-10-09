@@ -1,0 +1,18 @@
+// case: fail
+// spec: 2.6
+A :: 1_ // error: invalid number `1_` // hint: `_` goes between two digits, as in `1_000`
+B :: 1__0 // error: invalid number `1__0` // hint: `_` goes between two digits
+C :: 1_.0 // error: invalid number `1_.0` // hint: `_` goes between two digits
+D :: 1._5 // error: invalid number `1._5` // hint: `_` goes between two digits
+E :: 1.0_ // error: invalid number `1.0_` // hint: `_` goes between two digits
+F :: 1.0__5 // error: invalid number `1.0__5` // hint: `_` goes between two digits
+G :: 1. // error: invalid number `1.` // hint: write `1.0`
+H :: [ 1_000. ] // error: invalid number `1_000.` // hint: write `1_000.0`
+I :: 1.5s // error: invalid number `1.5s` // hint: a duration's numbers are whole, as in `1500ms` or `1s500ms`
+J :: 1.0e5 // error: invalid number `1.0e5` // hint: a float is digits, `.` and digits, as in `1.5`; there is no exponent
+K :: 0x1f // error: invalid number `0x1f` // hint: numbers are decimal; there is no hex
+L :: 9223372036854775808 // error: invalid number `9223372036854775808` // hint: the largest integer is 9223372036854775807
+M :: 9223372036854775807
+HUGE :: 9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999.0 // error: invalid number // hint: the float is too large
+// Each stands in as one operand: one error each, nothing between them.
+N :: 1_ + 1._5 * 1. // error: invalid number `1_` // error: invalid number `1._5` // error: invalid number `1.` // hint: write `1.0`

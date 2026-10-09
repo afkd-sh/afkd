@@ -1,0 +1,6 @@
+// case: fail
+// spec: 2.2
+// Each is skipped to its line end, so its text raises nothing more.
+# v1 comment: "unclosed // error: `#` does not start a comment // hint: use `//`
+X :: 1
+#!/bin/sh // error: `#!` is only allowed as the first line of a file // hint: delete it; only line 1 may start with `#!`

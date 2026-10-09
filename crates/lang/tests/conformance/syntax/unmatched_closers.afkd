@@ -1,0 +1,4 @@
+// case: fail
+} // error: unmatched `}` // hint: nothing before it opens it: delete it, or add the `{` it closes
+X :: (1)) // error: unmatched `)` // hint: nothing before it opens it: delete it, or add the `(` it closes
+REPOS :: ["媒体", "api")] // error: unmatched `)` // hint: or add the `(` it closes

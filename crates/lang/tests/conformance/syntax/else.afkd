@@ -1,0 +1,14 @@
+// case: fail
+// spec: 7.4
+READY :: true
+go :: proc() { }
+wait :: proc() { }
+p :: proc() {
+  if READY {
+    go()
+  }
+  else { // error: `else` must follow `}` on the same line // hint: write `} else {`
+    wait()
+  }
+}
+q :: proc() { else { } } // error: `else` without `if` // hint: `else` follows an `if` block's `}` on the same line

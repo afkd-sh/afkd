@@ -99,14 +99,9 @@ fn the_specs_on_start_example() {
 #[test]
 fn interpolation_and_its_escape_on_a_dollar_line() {
     let src = "x :: 1\n$ grep -q '##{' #{file} && echo \"$HOME 🦀 #{名前}\"\n";
+    // The inner name is not an identifier (`conformance/lexical/dollar_lines.afkd`);
+    // everything else is the shell's text.
     let lexed = lex(src);
-    // The inner name is not an identifier; everything else is the shell's text.
-    let messages: Vec<_> = lexed
-        .diagnostics
-        .iter()
-        .map(|d| d.message.as_str())
-        .collect();
-    assert_eq!(messages, ["invalid identifier `名前`"]);
     let TokenKind::Shell(segments) = &lexed.tokens[4].kind else {
         panic!("{:?}", lexed.tokens[4]);
     };
@@ -179,86 +174,4 @@ fn a_dollar_value_lexes_as_the_statement_form_does() {
     }
     // The value takes no blank to follow its operator, and a destructuring's too.
     assert_eq!(shell_lines("x :=$ ls\na, b = $ ls\n"), [["ls"], ["ls"]]);
-}
-
-#[test]
-fn the_cards_example_checks_clean() {
-    let dir = support::config_dir(&[(
-        "daemon.afkd",
-        r#"import "core"; import "core:manual"
-ship :: proc(name: string) -> core.Process_Result {
-  status := $ git status --porcelain
-  if status.stdout != "" { fail("dirty tree:\n#{status.stdout}") }
-
-  branch := $ git rev-parse --verify HEAD
-  branch = $ git rev-parse --abbrev-ref HEAD
-  _ = $ docker stop #{name}           // run it, ignore a failure
-  return $ cargo test --workspace     // in a proc returning core.Process_Result
-}
-
-site :: service(manual) {
-  on_run(run: core.Run) {
-    r := ship("web 日本")
-    $ echo #{r.code} #{r.stdout}
-  }
-}
-"#,
-    )]);
-    support::assert_typecheck(dir.path(), &[], &[], "");
-}
-
-#[test]
-fn a_dollar_value_is_a_process_result() {
-    let dir = support::config_dir(&[(
-        "daemon.afkd",
-        r#"import "core"; import "core:manual"
-Repo :: struct { path: string }
-
-names :: proc() -> string {
-  return $ ls
-}
-
-site :: service(manual) {
-  on_run(run: core.Run) {
-    s := "日本"
-    s = $ ls
-    a, b := $ ls
-    repo := Repo{ path: "/srv/ünï" }
-    r := $ ls #{repo}
-  }
-}
-
-lint :: service(manual) {
-  on_run(run: core.Run) {
-    return $ make lint
-  }
-}
-"#,
-    )]);
-    support::assert_typecheck(
-        dir.path(),
-        &[],
-        &[],
-        r#"daemon.afkd:5:10: error: expected string, found core.Process_Result
-  return $ ls
-         ^^^^
-  note: names returns string (daemon.afkd:4)
-daemon.afkd:11:9: error: expected string, found core.Process_Result
-    s = $ ls
-        ^^^^
-  note: s is declared here (daemon.afkd:10)
-daemon.afkd:12:13: error: 2 names, but $ ls gives 1 value
-    a, b := $ ls
-            ^^^^
-  hint: give one name per value; _ drops one
-daemon.afkd:14:17: error: cannot interpolate a Repo
-    r := $ ls #{repo}
-                ^^^^
-  hint: interpolate one of its fields: #{repo.<field>}
-daemon.afkd:20:12: error: a slot returns no value
-    return $ make lint
-           ^^^^^^^^^^^
-  hint: a slot returns nothing: write `return` alone, keep the value in a local, or `fail(reason)`
-"#,
-    );
 }

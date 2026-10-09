@@ -1,0 +1,18 @@
+// case: check
+// spec: 2.6
+// A backtick string's lines, and the line break its closing fence ends on, are the
+// string's own; so is a nested list's.
+p :: proc() {
+  r := sh(`
+    cargo build --release
+    `
+  )
+  _ = sh(`
+    echo 名前 🦀
+    `
+  , timeout=5m)
+}
+X :: [ [
+  1,
+  2,
+], [ 3 ] ]

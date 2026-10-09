@@ -1,0 +1,11 @@
+// case: fail
+// spec: 7.2
+import "vendor:claude"
+Repo :: struct { url: string }
+p :: proc() {
+  reply: claude.Reply // error: expected `=` and the local's value, found a line break // hint: a local needs a value: write `name: T = value`
+  r := Repo{ url: "日本" }
+  // Only a plain name takes a type: a field path keeps the statement error it had, and
+  // the field read before it stands alone.
+  r.url: string = "x" // error: missing `;` between two statements on one line // error: an expression statement must be a call or a send
+}

@@ -1,0 +1,5 @@
+// case: fail
+// spec: 2.3
+POLL :: 2m..3m // error: `..` is not an operator // hint: a jitter range is `2m~3m`; `..<` is the loop range
+X :: 1 + \ // error: `\` continues a line only on a `$` line // hint: wrap an expression that spans lines in parentheses // error: expected an expression, found a line break
+  2 // error: expected a declaration, found `2`

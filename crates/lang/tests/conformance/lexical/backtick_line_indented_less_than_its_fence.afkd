@@ -1,0 +1,10 @@
+// case: fail
+// spec: 2.6
+// Spaces short of the fence, and a tab where the fence has spaces: both are less.
+PROMPT :: `
+    one
+    // error-next: line indented less than its closing fence // hint: indent it at least as far as the closing fence // note: the closing fence's indentation is stripped from every line (daemon.afkd:10)
+  two
+    // error-next: line indented less than its closing fence // note: (daemon.afkd:10)
+	three
+    `

@@ -1,0 +1,30 @@
+// case: fail
+// spec: 7.11, 5.4
+// A `$` value is a core.Process_Result, wherever it goes.
+import "core"; import "core:manual"
+Repo :: struct { path: string }
+
+names :: proc() -> string {
+  // error-next: expected string, found core.Process_Result // note: names returns string (daemon.afkd:7)
+  return $ ls
+}
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    s := "日本"
+    // error-next: expected string, found core.Process_Result // note: s is declared here (daemon.afkd:14)
+    s = $ ls
+    // error-next: 2 names, but $ ls gives 1 value // hint: give one name per value; _ drops one
+    a, b := $ ls
+    repo := Repo{ path: "/srv/ünï" }
+    // error-next: cannot interpolate a Repo // hint: interpolate one of its fields: #{repo.<field>}
+    r := $ ls #{repo}
+  }
+}
+
+lint :: service(manual) {
+  on_run(run: core.Run) {
+    // error-next: a slot returns no value // hint: a slot returns nothing: write `return` alone, keep the value in a local, or `fail(reason)`
+    return $ make lint
+  }
+}

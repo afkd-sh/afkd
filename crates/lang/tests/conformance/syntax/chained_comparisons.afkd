@@ -1,0 +1,11 @@
+// case: fail
+// spec: 6.1
+A :: 1
+B :: 2
+C :: 3
+X :: A < B < C // error: comparisons do not chain // hint: join them with `&&`: `a < b && b < c`
+p :: proc() {
+  if A == B != C { } // error: comparisons do not chain // hint: join them with `&&`
+}
+// One error per chain however long.
+Y :: A < B <= C in [ 1 ] // error: comparisons do not chain

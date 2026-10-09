@@ -1,0 +1,8 @@
+// case: fail
+// spec: 3.2, 3.4
+package // error: a file's package is its directory; delete this line // hint: without it, the file goes on with `import "shared" as s` (daemon.afkd:4)
+import "shared" as s
+// `as` renames any import, a package's as a plugin's.
+import "@acme/kanban" as board
+
+X :: s.GREETING

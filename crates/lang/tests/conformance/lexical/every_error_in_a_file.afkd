@@ -1,0 +1,16 @@
+// case: fail
+// One of each kind, interleaved with good lines, the interpolation's inner error
+// raised after its string's own in lexing order: every one is reported.
+X :: 1
+A :: "#{X + 1_} \q" // error: invalid number `1_` // error: unknown escape `\q`
+B :: `one` // error: a backtick string cannot open and close on one line
+C :: 1h 30m // error: invalid duration `1h 30m`
+# old comment // error: `#` does not start a comment
+D :: `
+    deep
+    // error-next: line indented less than its closing fence
+  shallow
+    `
+E :: 0..3 // error: `..` is not an operator
+F :: "open // error: unterminated string
+OK :: 1

@@ -1,0 +1,24 @@
+// case: fail
+// spec: 7.5
+import "core"; import "core:webhook"
+
+REPOS :: { blog: "/srv/blog", "日本": "/srv/日本 ✓" }
+
+// The whole `for`, its multi-line body included, is skipped: nothing in it is declared
+// or reported again, and what follows it parses.
+for repo, dir in REPOS { // error: a `for` runs only inside a proc or a slot // hint: write each definition out, and put the part they repeat in a proc they call
+  hooks[repo] :: service(webhook) {
+    secret "s"
+    on_run(run: core.Run) {
+      $ echo #{dir}
+    }
+  }
+}
+
+// One error per `for`, a nested one and a range included, and a `daemon` block after
+// them still parses.
+for _ in 0..<3 { for k in KEYS { x[k] :: 1 } } // error: a `for` runs only inside a proc or a slot // hint: write each definition out, and put the part they repeat in a proc they call
+for name in [ "日本 ✓" ] { } // error: a `for` runs only inside a proc or a slot // hint: write each definition out, and put the part they repeat in a proc they call
+daemon { }
+
+OK :: 1

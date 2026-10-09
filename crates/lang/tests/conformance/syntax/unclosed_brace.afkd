@@ -1,0 +1,5 @@
+// case: fail
+// An unclosed bracket points at its opener.
+READY :: true
+p :: proc() { // error: unclosed `{` // hint: close it with `}`
+  if READY { }

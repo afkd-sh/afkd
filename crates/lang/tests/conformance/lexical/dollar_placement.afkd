@@ -1,0 +1,30 @@
+// case: fail
+// spec: 7.11
+import "core"; import "core:manual"
+
+// An argument, a compound assignment, a statement after a `;` on its line, a value
+// after the first of a `return`, and an assignment inside a `#{…}`: each is the one
+// error, at the `$`.
+s :: service(manual) {
+  on_run(run: core.Run) {
+    x := 1
+    // error-next: a `$` command must start its line or follow `:=`, `=` or `return` // hint: the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)` // error-next: missing argument cmd of sh
+    r := sh($ ls 日本)
+    // error-next: a `$` command must start its line or follow `:=`, `=` or `return` // hint: the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)`
+    x += $ ls
+    // error-next: a `$` command must start its line or follow `:=`, `=` or `return` // hint: the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)`
+    x -= $ ls
+    // error-next: a `$` command must start its line or follow `:=`, `=` or `return` // hint: the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)`
+    a := 1; b := $ ls
+    // Inside a `#{…}` the `$` takes the closing `}"` too, so the interpolation never
+    // closes; that is the one error.
+    // error-next: unterminated interpolation // hint: close it with `}` on the same line; `##{` writes a literal `#{`
+    text := "#{x = $ ls}"
+  }
+}
+
+p :: proc() -> (int, core.Process_Result) {
+  a := 1
+  // error-next: a `$` command must start its line or follow `:=`, `=` or `return` // hint: the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)`
+  return a, $ ls
+}

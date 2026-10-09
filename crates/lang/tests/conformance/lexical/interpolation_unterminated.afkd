@@ -1,0 +1,6 @@
+// case: fail
+// spec: 2.6
+ATTEMPT :: 1
+// Read as code, the string's closing `"` would open a second, unterminated string;
+// only the interpolation is reported.
+X :: "try #{ATTEMPT + 1" // error: unterminated interpolation // hint: close it with `}` on the same line; `##{` writes a literal `#{`
