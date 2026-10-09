@@ -169,7 +169,13 @@ fn a_package_imported_under_as_runs_under_its_identity() {
     // services have run when the daemon drains.
     let home = home_with_tree();
     edit(home.path(), "daemon.afkd", |s| {
-        let s = s.replacen("import \"tools\"\n", "import \"tools\" as kit\n", 1);
+        let s = s
+            .replacen("import \"tools\"\n", "import \"tools\" as kit\n", 1)
+            .replacen(
+                "import \"core:manual\"\n",
+                "import \"core:interval\"; import \"core:manual\"\n",
+                1,
+            );
         format!(
             "{s}\nrelay :: service(interval) {{\n  every 100ms\n\n  on_run(run: core.Run) {{\n    kit.say(\"main 日本 — relay ✓\")\n    seen := $ test -f {DONE}\n    if seen.ok {{\n      $ touch relay.marker\n    }}\n  }}\n}}\n"
         )

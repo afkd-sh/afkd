@@ -2,7 +2,7 @@
 // imports. Nothing names this file; it is loaded because it sits in `jobs/`.
 
 import "core"
-import "core:schedule"
+import "core:daily"
 
 nightly_backup :: service(daily) {
   at "03:00"

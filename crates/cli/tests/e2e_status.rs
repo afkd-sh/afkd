@@ -109,7 +109,7 @@ fn free_loopback_port() -> u16 {
 /// manual service. The 50ms sleep in `develop`'s `on_run` is load-bearing for one column —
 /// `run …` only prints when the folded busy time is non-zero, and a bare `$ true` can fold a
 /// 0ms run.
-const LUNCHBOX: &str = r#"import "core"; import "core:schedule"
+const LUNCHBOX: &str = r#"import "core"; import "core:interval"; import "core:manual"
 develop :: service(interval) {
   every 1h
 

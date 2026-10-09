@@ -13,7 +13,7 @@
 import "core"
 import "core:env"
 import "core:git"
-import "core:schedule"
+import "core:interval"
 
 build_box :: sandbox {
   network    none

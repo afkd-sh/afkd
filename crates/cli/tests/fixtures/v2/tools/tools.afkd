@@ -4,7 +4,7 @@
 
 import "core"
 import "core:env"
-import "core:schedule"
+import "core:interval"
 
 say :: proc(line: string) {
   $ echo say: #{line}

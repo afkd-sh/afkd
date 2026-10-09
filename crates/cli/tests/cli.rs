@@ -163,7 +163,7 @@ fn default_entry_in(home: &TempDir) -> String {
 
 /// An interval service touching `ran.marker` on every run: the headless run-mode tests
 /// wait for the marker, then signal.
-const TOUCH_RAN: &str = r#"import "core"; import "core:schedule"
+const TOUCH_RAN: &str = r#"import "core"; import "core:interval"
 
 s :: service(interval) {
   every 100ms
@@ -176,7 +176,7 @@ s :: service(interval) {
 
 /// A config wiring a `claude` agent, which declares an executable readiness probe for
 /// `claude`, and a service that sends to it.
-const CODER: &str = r#"import "core"; import "core:schedule"
+const CODER: &str = r#"import "core"; import "core:interval"
 
 coder :: agent(claude) {
   timeout 1h
@@ -191,7 +191,7 @@ s :: service(interval) {
 "#;
 
 /// A clean config: one interval service that does nothing observable.
-const VALID: &str = r#"import "core"; import "core:schedule"
+const VALID: &str = r#"import "core"; import "core:interval"
 
 s :: service(interval) {
   every 1s
@@ -203,7 +203,7 @@ s :: service(interval) {
 "#;
 
 /// A config with exactly one error: a service with no `on_run` (lang-v2 §12.2).
-const INVALID: &str = r#"import "core:schedule"
+const INVALID: &str = r#"import "core:interval"
 
 s :: service(interval) {
   every 1s
@@ -929,7 +929,7 @@ fn doctor_prints_config_warnings_before_the_host_section() {
     // so this spawns `/bin/sh -c '<bin> doctor 2>&1'` to fold stderr into stdout; the
     // child inherits the empty PATH (the shell is found by its absolute path, not PATH).
     let home = home_with_config(
-        r#"import "core"; import "core:schedule"; import "vendor:claude"
+        r#"import "core"; import "core:interval"; import "vendor:claude"
 
 bot :: agent(claude) {
   model "gpt-5"
@@ -1061,7 +1061,7 @@ fn doctor_reads_a_package_local_sandbox_setting_exactly_as_the_qualified_one() {
                 home.path(),
                 "ops/ops.afkd",
                 &format!(
-                    "import \"core\"; import \"core:schedule\"\n\n{scratch}\n{}",
+                    "import \"core\"; import \"core:interval\"\n\n{scratch}\n{}",
                     writer("scratch")
                 ),
             );
@@ -1070,7 +1070,7 @@ fn doctor_reads_a_package_local_sandbox_setting_exactly_as_the_qualified_one() {
                 home.path(),
                 "daemon.afkd",
                 &format!(
-                    "import \"core\"; import \"core:schedule\"\n\nimport \"ops\"\n\n{}",
+                    "import \"core\"; import \"core:interval\"\n\nimport \"ops\"\n\n{}",
                     writer("ops.scratch")
                 ),
             );
@@ -1188,7 +1188,7 @@ fn skills_config(root: &Path, skills: &[&str]) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        r#"import "core"; import "core:schedule"; import "vendor:claude"
+        r#"import "core"; import "core:interval"; import "vendor:claude"
 
 bot :: agent(claude) {{
   skills [ {skills} ]
@@ -1500,7 +1500,7 @@ fn validate_rejects_a_setting_set_twice() {
     // already set it (4). A list setting such as `skills` is one value, so repeating it is
     // this same error.
     cmd_with_home(&home_with_config(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 
 bot :: agent(claude) {
   model "opus"
@@ -2037,7 +2037,7 @@ fn first_sigint_while_busy_lets_the_run_finish_then_exits_zero() {
     // that a drain also runs each service's `on_stop` is `e2e_lifecycle`'s
     // `one_interrupt_runs_every_services_on_stop_once`.)
     let home = home_with_config(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 
 worker :: service(interval) {
   every 200ms
@@ -2082,7 +2082,7 @@ fn forced_quit_kills_the_in_flight_childs_process_group_no_orphan_survives() {
     // orphan survives. A guarded run records the shell's own pid (the group leader) then
     // `exec`s a long `sleep`; after the forced quit we poll that pid until it is gone.
     let home = home_with_config(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 
 worker :: service(interval) {
   every 200ms
@@ -2402,7 +2402,7 @@ fn run_with_a_typoed_property_suggests_a_correction() {
     // keys are checked over both the service keys and the kind's keys (lang-v2 §12.2);
     // the typo is a near-miss of the service key `work_dir`, so the hint steers at it.
     cmd_with_home(&home_with_config(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 
 s :: service(interval) {
   work_dr "/x"
@@ -2579,7 +2579,7 @@ fn validate_with_only_a_v1_afkd_conf_reads_it_as_v1() {
 
     std::fs::write(
         conf_dir.join("daemon.afkd"),
-        "#!/usr/bin/env afkd\n// 監視\nimport \"core\"\nimport \"core:schedule\"\n\nhello :: service(manual) {\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n",
+        "#!/usr/bin/env afkd\n// 監視\nimport \"core\"\nimport \"core:manual\"\n\nhello :: service(manual) {\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n",
     )
     .expect("write daemon.afkd");
     std::fs::write(conf_dir.join("top.conf"), "endpoint \"orion:8788\"\n").expect("top.conf");

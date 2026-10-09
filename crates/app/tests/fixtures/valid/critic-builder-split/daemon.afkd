@@ -8,7 +8,7 @@
 //@ agent-tools: builder Read Edit Bash Grep Glob
 
 import "core"
-import "core:schedule"
+import "core:interval"
 import "vendor:claude"
 
 builder :: agent(claude) {

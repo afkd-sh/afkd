@@ -192,7 +192,7 @@ fn std_functions_add_their_own_rules() {
         MAIN,
         (
             "apps/std.afkd",
-            r##"import "core"; import "core:daemon"; import "core:fs"; import "core:schedule"
+            r##"import "core"; import "core:daemon"; import "core:fs"; import "core:manual"
 import "@test/kanban"
 
 MAX  :: 40
@@ -507,7 +507,7 @@ fn plugins_expose_no_values() {
     // pass the data in. A plugin with no schema has no values either.
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"import "core"; import "core:schedule"
+        r##"import "core"; import "core:interval"
 import "@test/kanban"
 import "@acme/ghost"
 

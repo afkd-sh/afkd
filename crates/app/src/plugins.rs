@@ -3625,7 +3625,7 @@ homepage = "https://example.com/afkd-notes"
         // discovery neither reads nor validates them.
         std::fs::write(
             tmp.path().join("notes").join("20_services.afkd"),
-            "import \"core\"; import \"core:schedule\"\n\nminutes :: service(manual) {\n  description \"会議ノート\"\n\n  \
+            "import \"core\"; import \"core:manual\"\n\nminutes :: service(manual) {\n  description \"会議ノート\"\n\n  \
              on_run(run: core.Run) {\n    $ true\n  }\n}\n",
         )
         .expect("fragment");

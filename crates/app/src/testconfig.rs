@@ -35,10 +35,9 @@ pub(crate) fn write_tree<S: AsRef<str>>(files: &[(&str, S)]) -> (tempfile::TempD
 /// A plugin's kind needs its plugin's import, which the fixture writes itself.
 pub(crate) fn kind_imports(kind: &str) -> String {
     match kind {
-        "interval" | "daily" | "hourly" | "monthly" | "manual" => {
-            "import \"core\"; import \"core:schedule\"".to_string()
+        "interval" | "daily" | "hourly" | "monthly" | "manual" | "fswatch" | "webhook" => {
+            format!("import \"core\"; import \"core:{kind}\"")
         }
-        "fswatch" | "webhook" => format!("import \"core\"; import \"core:{kind}\""),
         _ => "import \"core\"".to_string(),
     }
 }

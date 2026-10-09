@@ -449,14 +449,14 @@ fn settings_values_align_in_a_run() {
 #[test]
 fn a_jitter_range_prints_lo_tilde_hi() {
     // §2.6: the spaces around `~` drop, and the aligned run keeps its column.
-    let before = "import \"core:schedule\"
+    let before = "import \"core:interval\"
 
 brownout :: service(interval) {
   every 4m ~ 7m
   catch_up true
 }
 ";
-    let after = "import \"core:schedule\"
+    let after = "import \"core:interval\"
 
 brownout :: service(interval) {
   every    4m~7m
@@ -473,7 +473,7 @@ brownout :: service(interval) {
 #[test]
 fn compound_durations_print_as_written() {
     // §2.6: a part may exceed the next unit up, and fmt leaves each literal as written.
-    let before = "import \"core:schedule\"
+    let before = "import \"core:interval\"
 
 X :: 1h90m + 1h30m + 90m
 
@@ -482,7 +482,7 @@ brownout :: service(interval) {
   timeout 2d12h
 }
 ";
-    let after = "import \"core:schedule\"
+    let after = "import \"core:interval\"
 
 X :: 1h90m + 1h30m + 90m
 
@@ -554,7 +554,7 @@ maybe :: proc(
 #[test]
 fn a_jitter_range_written_with_to_is_refused() {
     // The old spelling is an error on the range itself, whose hint writes it the new way.
-    let src = "import \"core:schedule\"\n\nbrownout :: service(interval) {\n  every 4m to 7m\n}\n";
+    let src = "import \"core:interval\"\n\nbrownout :: service(interval) {\n  every 4m to 7m\n}\n";
     let Err(FormatError::Syntax(diagnostics)) = format(src) else {
         panic!("a `to` range formats");
     };
@@ -1370,7 +1370,7 @@ fn a_comment_beside_a_dropped_annotation_survives() {
 fn dropping_an_annotation_keeps_the_program_checking_clean() {
     let retry = r##"import "core"
 import "core:env"
-import "core:schedule"
+import "core:manual"
 import "core:time"
 
 TRIES :: 3

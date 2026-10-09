@@ -33,7 +33,8 @@
 
 import "core"
 import "core:daemon"
-import "core:schedule"
+import "core:interval"
+import "core:manual"
 
 // The shared lane, declared before the services that join it: up to two runs from
 // this lane's members may go at once.

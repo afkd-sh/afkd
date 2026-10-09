@@ -58,7 +58,7 @@ noop :: service(manual) {
 "#;
 
 /// The fragment, clean: one service the daemon can actually arm.
-const CLEAN_FRAGMENT: &str = r#"import "core"; import "core:schedule"
+const CLEAN_FRAGMENT: &str = r#"import "core"; import "core:interval"
 
 deploy :: service(interval) {
   every       1h
@@ -73,7 +73,7 @@ deploy :: service(interval) {
 /// The same fragment, **broken**: a send to an agent nothing declares, in a file that is not
 /// the entry — which is what puts the fragment's own path on the error and the verdict, beside
 /// the entry's own warning.
-const BROKEN_FRAGMENT: &str = r#"import "core"; import "core:schedule"
+const BROKEN_FRAGMENT: &str = r#"import "core"; import "core:interval"
 
 deploy :: service(interval) {
   every       1h
@@ -96,7 +96,7 @@ fn free_loopback_port() -> u16 {
 /// [`CLEAN_ROOT`] behind a password-gated TCP `listen` on `port` — the daemon side's entry.
 fn daemon_config(port: u16) -> String {
     format!(
-        "import \"core\"; import \"core:schedule\"\n\nimport \"lunchbox\"\n\n\
+        "import \"core\"; import \"core:manual\"\n\nimport \"lunchbox\"\n\n\
          daemon {{\n  listen   \"127.0.0.1:{port}\"\n  password \"{PASSWORD}\"\n}}\n\n\
          {CLEAN_ROOT}"
     )

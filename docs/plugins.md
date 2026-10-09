@@ -947,7 +947,7 @@ its `text` and the `words` your manifest declares:
 ```conf
 import "core"
 import "core:env"
-import "core:schedule"
+import "core:interval"
 import "@local/echoer"
 
 reviewer :: agent(echoer) {
@@ -1089,7 +1089,7 @@ its slots, `on_run` included — here a nightly digest with no item to act on:
 ```conf
 import "core"
 import "core:env"
-import "core:schedule"
+import "core:interval"
 import "@local/inbox"
 
 QUEUE :: "#{env.get("HOME") ?? "/root"}/inbox/queue"

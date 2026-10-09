@@ -22,7 +22,7 @@ use common::*;
 #[test]
 fn service_level_env_baseline_reaches_a_command() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:env"; import "core:schedule"
+        r#"import "core"; import "core:env"; import "core:interval"
 
 worker :: service(interval) {
   every 100ms
@@ -56,7 +56,7 @@ worker :: service(interval) {
 #[test]
 fn scratch_dir_exported_to_a_command_on_interval() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 
 worker :: service(interval) {
   every 100ms
@@ -101,7 +101,7 @@ worker :: service(interval) {
 #[test]
 fn with_env_vars_overrides_service_env_baseline() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:env"; import "core:schedule"
+        r#"import "core"; import "core:env"; import "core:interval"
 
 worker :: service(interval) {
   every 100ms
@@ -142,7 +142,7 @@ worker :: service(interval) {
 #[test]
 fn env_get_reads_the_daemons_environment_in_a_constant_a_setting_and_code() {
     let dir = dir_with_config(
-        r##"import "core"; import "core:env"; import "core:schedule"
+        r##"import "core"; import "core:env"; import "core:interval"
 
 C :: env.get("AFKD_E2E_SET") ?? "-"
 

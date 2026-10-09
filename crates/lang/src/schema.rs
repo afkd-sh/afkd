@@ -746,6 +746,10 @@ pub(crate) trait SettingsCx<'a> {
     /// Whether bare `name`, written at `span`, names something here, so it is not an
     /// unknown word.
     fn resolves(&self, name: &str, span: Span) -> bool;
+    /// Reports bare `name`, written at `span`, when it names a std package, which the
+    /// resolver leaves to a setting's schema in case it is one of the key's words: whether
+    /// it did.
+    fn std_package(&mut self, name: &str, span: Span) -> bool;
     /// Reports `expr`, a value of setting `key` or an item or entry of one, as of type
     /// `found` where `want` is.
     fn mismatch(&mut self, expr: &'a Expr, key: &Key, want: &Type, found: &Type);
@@ -1022,6 +1026,9 @@ fn list_value<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr, item
             unknown_word(cx, word, expr.span, item);
             return;
         }
+        if cx.std_package(word, expr.span) {
+            return;
+        }
     }
     let list = ValueType::list(item.clone());
     let want = list.ty().unwrap_or(Type::Unknown);
@@ -1083,6 +1090,9 @@ fn scalar<'a, C: SettingsCx<'a>>(
     if let ExprKind::Name(word) = &expr.kind {
         if !cx.resolves(word, expr.span) {
             unknown_word(cx, word, expr.span, ty);
+            return;
+        }
+        if cx.std_package(word, expr.span) {
             return;
         }
     }
@@ -1830,6 +1840,10 @@ impl<'a> SettingsCx<'a> for FileCx<'a> {
     }
 
     fn resolves(&self, _name: &str, _span: Span) -> bool {
+        false
+    }
+
+    fn std_package(&mut self, _name: &str, _span: Span) -> bool {
         false
     }
 

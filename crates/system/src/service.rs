@@ -2845,7 +2845,7 @@ mod tests {
     /// `daemon.afkd` whose service `site` runs `body` on each run, with the std imports
     /// `body` uses on its first line.
     fn v2_site(body: &str) -> String {
-        let mut imports = vec!["core", "core:schedule"];
+        let mut imports = vec!["core", "core:manual"];
         for (path, uses) in [
             ("core:env", ["env."].as_slice()),
             ("core:fs", &["fs."]),

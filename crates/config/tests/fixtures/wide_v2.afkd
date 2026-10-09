@@ -3,7 +3,9 @@
 
 import "core"
 import "core:fswatch"
-import "core:schedule"
+import "core:interval"
+import "core:manual"
+import "core:monthly"
 import "core:webhook"
 import "vendor:claude"
 import "vendor:codex"

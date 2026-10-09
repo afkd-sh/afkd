@@ -125,7 +125,7 @@ func Cleanup() {
 #[test]
 fn null_words_say_there_is_no_null() {
     let out = report(
-        r##"import "core"; import "core:schedule"
+        r##"import "core"; import "core:manual"
 TOKEN :: null
 
 check :: proc(name: string) {
@@ -384,7 +384,7 @@ greet :: proc(first: string, last: string, tries: int) {
 #[test]
 fn returning_a_value_from_a_slot_says_slots_return_nothing() {
     let out = report(
-        r##"import "core"; import "core:schedule"
+        r##"import "core"; import "core:manual"
 site :: service(manual) {
   on_run(run: core.Run) {
     $ make
@@ -406,7 +406,7 @@ site :: service(manual) {
 #[test]
 fn a_slot_without_parentheses_says_to_write_them() {
     let out = report(
-        r##"import "core:schedule"
+        r##"import "core:manual"
 site :: service(manual) {
   on_run {
     $ make
@@ -445,7 +445,7 @@ fn a_habit_word_gets_one_hint_in_code_in_a_setting_and_as_a_bare_word() {
     };
     let setting = |key: &str, word: &str| {
         hint_of(&format!(
-            "import \"core\"; import \"core:schedule\"\nsite :: service(manual) {{\n  {key} {word}\n  on_run(run: core.Run) {{\n    $ make\n  }}\n}}\n"
+            "import \"core\"; import \"core:manual\"\nsite :: service(manual) {{\n  {key} {word}\n  on_run(run: core.Run) {{\n    $ make\n  }}\n}}\n"
         ))
     };
     let bare = |word: &str| {

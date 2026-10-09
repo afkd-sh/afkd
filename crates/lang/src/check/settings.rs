@@ -42,6 +42,7 @@ use crate::ast::{
     self, BinaryOp, Block, Body, DefKind, Definition, Expr, ExprKind, Member, QName, Setting,
     SettingValue, StrPart, Trivia, UnaryOp,
 };
+use crate::collection;
 use crate::consts::Value;
 use crate::diag::{Diagnostic, Span};
 use crate::float::Float;
@@ -96,6 +97,17 @@ impl<'a> SettingsCx<'a> for CheckerCx<'_, 'a> {
 
     fn resolves(&self, name: &str, span: Span) -> bool {
         self.sc.local(name).is_some() || self.checker.lookup(self.sc.file, name, span).is_some()
+    }
+
+    fn std_package(&mut self, name: &str, span: Span) -> bool {
+        if self.sc.local(name).is_some() {
+            return false;
+        }
+        let Some(Target::Std(ns)) = self.checker.lookup(self.sc.file, name, span) else {
+            return false;
+        };
+        self.push(collection::not_a_value(span, ns, name));
+        true
     }
 
     fn mismatch(&mut self, expr: &'a Expr, key: &Key, want: &Type, found: &Type) {

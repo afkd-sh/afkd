@@ -185,7 +185,7 @@ fn a_dollar_value_lexes_as_the_statement_form_does() {
 fn the_cards_example_checks_clean() {
     let dir = support::config_dir(&[(
         "daemon.afkd",
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:manual"
 ship :: proc(name: string) -> core.Process_Result {
   status := $ git status --porcelain
   if status.stdout != "" { fail("dirty tree:\n#{status.stdout}") }
@@ -211,7 +211,7 @@ site :: service(manual) {
 fn a_dollar_value_is_a_process_result() {
     let dir = support::config_dir(&[(
         "daemon.afkd",
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:manual"
 Repo :: struct { path: string }
 
 names :: proc() -> string {

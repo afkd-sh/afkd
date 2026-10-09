@@ -63,8 +63,8 @@ tests and opens a pull request once they pass; a week with nothing to bump ends 
 
 ```conf
 import "core"
+import "core:daily"
 import "core:git"
-import "core:schedule"
 import "vendor:claude"
 
 upgrader :: agent(claude) {
@@ -73,11 +73,11 @@ upgrader :: agent(claude) {
 
 bump :: proc() {
   with git.worktree("origin/main") {
-    reply := upgrader <- `
+    got := upgrader <- `
       Bump each dependency: read its
       migration guide, then migrate.
     `
-    if !reply.ok { fail(reply.error) }
+    if !got.ok { fail(got.error) }
     // no changes: the run ends here
     r := $ git commit -am deps
     if !r.ok { return }
@@ -94,8 +94,8 @@ weekly_bump :: service(daily) {
   days     mon
 
   on_run(run: core.Run) {
-    fetched := git.fetch("origin", "main")
-    if !fetched.ok { fail(fetched.error) }
+    r := git.fetch("origin", "main")
+    if !r.ok { fail(r.error) }
     bump()
   }
 }
@@ -125,7 +125,7 @@ needs no credentials and cannot fail:
 
 ```conf
 import "core"
-import "core:schedule"
+import "core:interval"
 
 welcome :: service(interval) {
   every 1h

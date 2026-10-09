@@ -29,7 +29,7 @@ web :: service(manual) {
 #[test]
 fn every_daemon_call_checks_and_lowers() {
     let src = format!(
-        r##"import "core"; import "core:daemon"; import "core:schedule"{DECLS}
+        r##"import "core"; import "core:daemon"; import "core:manual"{DECLS}
 upkeep :: service(manual) {{
   on_run(run: core.Run) {{
     r := daemon.start(web)
@@ -99,7 +99,7 @@ fn a_written_nil_wait_is_an_omitted_one() {
     // `~wait: bool? = nil, ~timeout: duration = 10m` (§14.3): the load errors key on what
     // is written, and a written `nil` is no `wait` at all.
     let src = format!(
-        r##"import "core"; import "core:daemon"; import "core:schedule"{DECLS}
+        r##"import "core"; import "core:daemon"; import "core:manual"{DECLS}
 upkeep :: service(manual) {{
   on_run(run: core.Run) {{
     _ = daemon.stop(web, wait=nil)
@@ -139,7 +139,7 @@ daemon.afkd:24:31: error: expected bool?, found string
 fn old_spellings_are_unknown_and_name_daemon() {
     // `heavy` and `web`'s `queue heavy` load clean: `queue` is still a kind and a setting.
     let src = format!(
-        r##"import "core"; import "core:schedule"{DECLS}
+        r##"import "core"; import "core:manual"{DECLS}
 upkeep :: service(manual) {{
   on_run(run: core.Run) {{
     svc.start(web)
@@ -199,7 +199,7 @@ daemon.afkd:27:5: error: unknown name "afkd"
 fn svc_is_an_ordinary_name() {
     let dir = config_dir(&[(
         "daemon.afkd",
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:manual"
 
 upkeep :: service(manual) {
   on_run(run: core.Run) {
@@ -214,7 +214,7 @@ upkeep :: service(manual) {
 
 /// A config's shape in the old spelling: a lane sized with `slots` and a slot that
 /// resizes it with `daemon.set_slots`, then a file that binds the package under an alias.
-const LANE_SLOTS: &str = r##"import "core"; import "core:daemon"; import "core:schedule"
+const LANE_SLOTS: &str = r##"import "core"; import "core:daemon"; import "core:manual"
 
 // 共有: the lane every card's run takes — two at once
 heavy :: queue { slots 2 }
@@ -280,7 +280,7 @@ widen.afkd:4:7: error: daemon.set_slots is now daemon.set_capacity
 fn reset_slots_is_an_error_naming_reset_capacity() {
     // Renamed with `set_slots` (lang-v2 §11.3): the old name is a load error naming the new.
     let src = format!(
-        r##"import "core"; import "core:daemon"; import "core:schedule"{DECLS}
+        r##"import "core"; import "core:daemon"; import "core:manual"{DECLS}
 upkeep :: service(manual) {{
   on_run(run: core.Run) {{
     daemon.reset_slots(heavy)

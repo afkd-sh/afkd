@@ -136,7 +136,7 @@ fn a_tree_without_package_lines_loads() {
     let dir = tree(&[
         (
             "daemon.afkd",
-            "#!/usr/bin/env afkd\n// the daemon: no package line anywhere\nimport \"shared\"; import \"core\"; import \"core:schedule\"\nimport \"clients/acme\"\n\nwelcome :: service(manual) {\n  on_run(run: core.Run) {\n    shared.greet(\"main\")\n  }\n}\n",
+            "#!/usr/bin/env afkd\n// the daemon: no package line anywhere\nimport \"shared\"; import \"core\"; import \"core:manual\"\nimport \"clients/acme\"\n\nwelcome :: service(manual) {\n  on_run(run: core.Run) {\n    shared.greet(\"main\")\n  }\n}\n",
         ),
         ("extra.afkd", "REPO :: \"/srv/afkd\"\n"),
         (
@@ -147,7 +147,7 @@ fn a_tree_without_package_lines_loads() {
         ("shared/drafts/wip.afkd", BROKEN),
         (
             "clients/acme/請求.afkd",
-            "import \"shared\"; import \"core\"; import \"core:schedule\"\n\ny :: service(manual) {\n  description \"Acme — 請求書の送付\"\n  on_run(run: core.Run) {\n    shared.greet(\"acme\")\n  }\n}\n",
+            "import \"shared\"; import \"core\"; import \"core:manual\"\n\ny :: service(manual) {\n  description \"Acme — 請求書の送付\"\n  on_run(run: core.Run) {\n    shared.greet(\"acme\")\n  }\n}\n",
         ),
     ]);
     let program = load_tree(&dir, &[]);
@@ -476,7 +476,7 @@ fn two_packages_named_alike() {
         ("daemon.afkd", "import \"a/util\"\n"),
         (
             "extra.afkd",
-            "import \"core\"\nimport \"core:schedule\"\nimport \"b/util\"\n\nbeat :: service(manual) {\n  on_run(run: core.Run) {\n    $ echo #{util.LIMIT}\n  }\n}\n",
+            "import \"core\"\nimport \"core:manual\"\nimport \"b/util\"\n\nbeat :: service(manual) {\n  on_run(run: core.Run) {\n    $ echo #{util.LIMIT}\n  }\n}\n",
         ),
         ("more.afkd", "import \"b/util\"\n"),
         ("a/util/x.afkd", "LIMIT :: 3\n"),

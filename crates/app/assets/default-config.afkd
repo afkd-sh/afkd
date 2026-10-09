@@ -25,7 +25,11 @@
 // directory: `import "shared"`, `import "clients/acme"`.
 
 import "core"
-import "core:schedule"
+import "core:daily"
+import "core:hourly"
+import "core:interval"
+import "core:manual"
+import "core:monthly"
 import "vendor:claude"
 import "vendor:codex"
 

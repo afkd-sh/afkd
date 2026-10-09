@@ -13,7 +13,7 @@ use support::{assert_typecheck, build_ir, config_dir, provider};
 const MAIN: (&str, &str) = ("daemon.afkd", "\nimport \"apps\"\n");
 
 const EXAMPLE: &str = r##"import "core"
-import "core:schedule"
+import "core:interval"
 import "vendor:claude"
 
 review :: proc(run: core.Run, diff: string) -> bool {
@@ -146,7 +146,7 @@ fn local_names_are_unknown_outside_their_block() {
         ("daemon.afkd", "\nimport \"apps\"\nimport \"shared\"\n"),
         (
             "apps/review.afkd",
-            r##"import "core"; import "core:schedule"; import "vendor:claude"
+            r##"import "core"; import "core:interval"; import "vendor:claude"
 
 review :: proc(diff: string) -> bool {
   critic :: agent(claude) { model "opus" }
@@ -291,7 +291,7 @@ fn services_queues_and_daemon_stay_top_level() {
         MAIN,
         (
             "apps/kinds.afkd",
-            r##"import "core"; import "core:schedule"
+            r##"import "core"; import "core:interval"
 
 deploy :: proc() {
   lane :: queue
@@ -493,7 +493,7 @@ fn local_definitions_check_like_top_level_ones() {
         MAIN,
         (
             "apps/likes.afkd",
-            r##"import "core"; import "core:schedule"; import "vendor:claude"
+            r##"import "core"; import "core:daily"; import "vendor:claude"
 
 likes :: proc() {
   max_tries :: 3

@@ -28,7 +28,7 @@ use common::*;
 #[test]
 fn on_start_seeds_then_on_run_consumes() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:fs"; import "core:schedule"
+        r#"import "core"; import "core:fs"; import "core:interval"
 
 worker :: service(interval) {
   every 100ms
@@ -79,7 +79,7 @@ worker :: service(interval) {
 #[test]
 fn second_interrupt_forces_shutdown_of_a_wedged_command() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 
 worker :: service(interval) {
   every 100ms
@@ -132,7 +132,7 @@ worker :: service(interval) {
 #[test]
 fn graceful_interrupt_while_idle_drains_to_zero() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 
 worker :: service(interval) {
   every 1h
@@ -179,7 +179,7 @@ worker :: service(interval) {
 #[test]
 fn one_interrupt_runs_every_services_on_stop_once() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 
 alpha :: service(interval) {
   every 100ms
@@ -259,7 +259,7 @@ beta :: service(interval) {
 /// `others` are spliced in beside it.
 fn long_lived_config(others: &str) -> String {
     format!(
-        r#"import "core"; import "core:daemon"; import "core:schedule"
+        r#"import "core"; import "core:daemon"; import "core:interval"
 
 brain :: service(interval) {{
   every 1h
@@ -629,7 +629,7 @@ fn sh_timeout_is_a_result_and_a_checked_one_faults_the_run_but_not_the_service()
     // §7.9: a timed-out `sh` alone is a failed result the run goes past; checked, it
     // fails the run, and the service keeps running.
     let dir = dir_with_config(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 
 worker :: service(interval) {
   every 100ms
@@ -679,7 +679,7 @@ worker :: service(interval) {
 #[test]
 fn daemon_run_forces_a_run_of_a_manual_service() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:daemon"; import "core:schedule"
+        r#"import "core"; import "core:daemon"; import "core:interval"; import "core:manual"
 
 target :: service(manual) {
   on_run(run: core.Run) {
@@ -713,7 +713,7 @@ driver :: service(interval) {
 #[test]
 fn daemon_stop_self_parks_the_service() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:daemon"; import "core:schedule"
+        r#"import "core"; import "core:daemon"; import "core:interval"
 
 parker :: service(interval) {
   every 100ms
@@ -760,7 +760,7 @@ parker :: service(interval) {
 #[test]
 fn daemon_start_arms_a_service_parked_by_autostart_false() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:daemon"; import "core:schedule"
+        r#"import "core"; import "core:daemon"; import "core:interval"; import "core:manual"
 
 target :: service(manual) {
   autostart false
@@ -799,7 +799,7 @@ driver :: service(interval) {
 #[test]
 fn daemon_restart_stops_and_rearms_the_named_service() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:daemon"; import "core:schedule"
+        r#"import "core"; import "core:daemon"; import "core:interval"; import "core:manual"
 
 target :: service(manual) {
   on_start() {
@@ -866,7 +866,7 @@ driver :: service(interval) {
 #[test]
 fn a_waiting_stop_orders_the_targets_on_stop_before_the_next_step() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:daemon"; import "core:schedule"
+        r#"import "core"; import "core:daemon"; import "core:interval"; import "core:manual"
 
 db :: service(manual) {
   on_run(run: core.Run) {
@@ -938,7 +938,7 @@ driver :: service(interval) {
 #[test]
 fn daemon_stop_of_a_base_parks_every_instance_copy() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:daemon"; import "core:schedule"
+        r#"import "core"; import "core:daemon"; import "core:interval"
 
 bosse :: service(interval) {
   every 100ms
@@ -1020,7 +1020,7 @@ deploy :: service(interval) {
 #[test]
 fn a_checked_wait_that_times_out_faults_the_run_and_the_daemon_survives() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:daemon"; import "core:schedule"
+        r#"import "core"; import "core:daemon"; import "core:interval"; import "core:manual"
 
 db :: service(manual) {
   on_run(run: core.Run) {
@@ -1083,7 +1083,7 @@ driver :: service(interval) {
 #[test]
 fn an_armed_then_stopped_service_with_no_lifecycle_bodies_leaves_no_run_dir() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"; import "core:manual"
 
 quiet :: service(manual) {
   on_run(run: core.Run) {
@@ -1157,7 +1157,7 @@ keeper :: service(interval) {
 #[test]
 fn a_faulting_on_start_skips_the_run_loop_and_still_leaves_its_run_dir() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 
 broken :: service(interval) {
   every 100ms
@@ -1213,7 +1213,7 @@ driver :: service(interval) {
 #[test]
 fn a_keep_runs_on_fail_bounce_leaves_no_run_tree_but_the_default_keeps_one() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"; import "core:manual"
 
 probe :: service(interval) {
   every 100ms
@@ -1289,7 +1289,7 @@ keeper :: service(manual) {
 #[test]
 fn a_keep_runs_on_fail_service_runs_out_of_tmpdir_and_persists_only_its_fault() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"; import "core:manual"
 
 probe :: service(interval) {
   every 100ms

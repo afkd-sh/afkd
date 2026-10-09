@@ -305,12 +305,11 @@ pub fn frame_imports(block: &str) -> String {
     }
     let mut out = String::new();
     for package in &PACKAGES {
-        let clashes = package.binds.is_some_and(|name| {
-            declared.contains_key(name)
-                || bound.contains(name)
-                || aliases.contains(name)
-                || imported.contains(name)
-        });
+        let name = package.binds;
+        let clashes = declared.contains_key(name)
+            || bound.contains(name)
+            || aliases.contains(name)
+            || imported.contains(name);
         if !imported.contains(package.path) && !clashes {
             out.push_str(&format!("import \"{}\"\n", package.path));
         }

@@ -304,7 +304,7 @@ fn unknown_members_of_packages() {
         ),
         (
             "apps/hooks.afkd",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:manual"
 import "shared"
 
 develop :: service(manual) {

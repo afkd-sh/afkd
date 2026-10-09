@@ -3376,7 +3376,7 @@ mod tests {
     /// The config of one `s :: service(interval)` whose `work_dir` is `work_dir`.
     fn interval_at(work_dir: &str) -> Config {
         load_src(&format!(
-            "import \"core\"; import \"core:schedule\"\n\ns :: service(interval) {{\n  every    1s\n  work_dir \"{work_dir}\"\n  \
+            "import \"core\"; import \"core:interval\"\n\ns :: service(interval) {{\n  every    1s\n  work_dir \"{work_dir}\"\n  \
              on_run(run: core.Run) {{\n    $ true\n  }}\n}}\n"
         ))
     }
@@ -3448,7 +3448,7 @@ mod tests {
         // config path (the vendor crate left it empty) so it renders a usable location.
         let (_dir, path) = write_tree(&[(
             "daemon.afkd",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 
             bot :: agent(claude) { model "opus-4-8" }
 
@@ -3579,7 +3579,7 @@ mod tests {
         // key) fails at load, with no spawn.
         let (_dir, path) = write_tree(&[(
             "daemon.afkd",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 
             bad :: sandbox { network none; enforcement required }
 
@@ -3609,7 +3609,7 @@ mod tests {
     #[test]
     fn runs_base_defaults_to_the_state_dir_runs() {
         let config = load_src(
-            "import \"core\"; import \"core:schedule\"\n\nalpha :: service(manual) {\n  work_dir \"/srv/shared\"\n  \
+            "import \"core\"; import \"core:manual\"\n\nalpha :: service(manual) {\n  work_dir \"/srv/shared\"\n  \
              on_run(run: core.Run) {\n    $ true\n  }\n}\n",
         );
         let state = std::path::Path::new("/home/u/.local/state/afkd");
@@ -3629,7 +3629,7 @@ mod tests {
     #[test]
     fn runs_base_falls_back_to_the_project_namespace_without_an_anchor() {
         let config = load_src(
-            "import \"core\"; import \"core:schedule\"\n\nalpha :: service(manual) {\n  work_dir \"/srv/shared\"\n  \
+            "import \"core\"; import \"core:manual\"\n\nalpha :: service(manual) {\n  work_dir \"/srv/shared\"\n  \
              on_run(run: core.Run) {\n    $ true\n  }\n}\n",
         );
         let base = runs_base(&config, None, &config.services[0].root);
@@ -3645,7 +3645,7 @@ mod tests {
     #[test]
     fn runs_dir_relocates_every_service_and_stays_per_service() {
         let config = load_src(
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 
             daemon {
               runs_dir "/central"
@@ -3698,7 +3698,7 @@ mod tests {
             ("daemon.afkd", "\n\nimport \"selfdev\"\n"),
             (
                 "selfdev/selfdev.afkd",
-                r#"import "core"; import "core:schedule"
+                r#"import "core"; import "core:interval"; import "core:manual"
 
                 develop :: service(manual) {
                   instances 3
@@ -3742,7 +3742,7 @@ mod tests {
             (
                 "deploy/deploy.afkd",
                 format!(
-                    "import \"core\"; import \"core:schedule\"\n\nnightly :: service(interval) {{\n  every 1s\n  {settings}\n  \
+                    "import \"core\"; import \"core:interval\"\n\nnightly :: service(interval) {{\n  every 1s\n  {settings}\n  \
                      on_run(run: core.Run) {{\n    $ true\n  }}\n}}\n"
                 ),
             ),
@@ -3800,7 +3800,7 @@ mod tests {
                 ("daemon.afkd", format!("\n\nimport \"selfdev\"\n{daemon}")),
                 (
                     "selfdev/selfdev.afkd",
-                    "import \"core\"; import \"core:schedule\"\n\ndevelop :: service(manual) {\n  instances 3\n  \
+                    "import \"core\"; import \"core:manual\"\n\ndevelop :: service(manual) {\n  instances 3\n  \
                      on_run(run: core.Run) {\n    $ true\n  }\n}\n"
                         .to_string(),
                 ),
@@ -3847,7 +3847,7 @@ mod tests {
     #[test]
     fn service_plan_describes_each_service() {
         let cfg = load_src(
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"; import "core:manual"
 
             work :: service(manual) {
               work_dir "/repo"
@@ -4193,7 +4193,7 @@ mod tests {
         // authored block header — `Service` carries no `instances` line, and the header is
         // what they edit. Stamped with the root config path like every other wiring warning.
         let warnings = pool_warnings(
-            "import \"core\"; import \"core:schedule\"\n\nbosse :: service(interval) {\n  every 1m\n  instances auto\n  \
+            "import \"core\"; import \"core:interval\"\n\nbosse :: service(interval) {\n  every 1m\n  instances auto\n  \
              on_run(run: core.Run) {\n    $ true\n  }\n}\n",
         );
         assert_eq!(warnings.len(), 1, "{warnings:?}");
@@ -4255,7 +4255,7 @@ mod tests {
             ("lane :: queue", "instances 3; queue lane"),
         ] {
             let src = format!(
-                "import \"core\"; import \"core:schedule\"\n\n{decl}\n\nbosse :: service(interval) {{\n  every 1m\n  \
+                "import \"core\"; import \"core:interval\"\n\n{decl}\n\nbosse :: service(interval) {{\n  every 1m\n  \
                  {settings}\n  on_run(run: core.Run) {{\n    $ true\n  }}\n}}\n"
             );
             assert!(pool_warnings(&src).is_empty(), "for {src:?}");
@@ -4712,7 +4712,7 @@ mod tests {
         // The two new core wall-clock kinds resolve through the registry next to
         // interval — a service on each builds with no vendor and no spawn (ADR-0016).
         let cfg = load_src(
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:daily"; import "core:hourly"
 
             report :: service(daily) {
               at       [ "09:00", "17:00" ]
@@ -5258,7 +5258,7 @@ mod tests {
         // `claude` — captured at the construct boundary as node data and read back
         // by the graph-walk, with no construct named here (ADR-0014 §7).
         let reqs = gather_for(
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 
             coder :: agent(claude) { }
 
@@ -5291,7 +5291,7 @@ mod tests {
         // Captured at the construct boundary as node data, with no construct named here
         // (ADR-0014 §7).
         let reqs = gather_for(
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 
             codexer :: agent(codex) { model "gpt-5.1-codex"; effort high }
 
@@ -5327,7 +5327,7 @@ mod tests {
         // Confinable requirement (the applied policy's stack), expressed against the
         // existing carriage (ADR-0015 §2).
         let reqs = gather_for(
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 
             repo_only :: sandbox { network none; read_write [ "/repo" ] }
 
@@ -5362,7 +5362,7 @@ mod tests {
         // `service.sandbox` in from the CONFIG, not from the built body, so the
         // requirement survives — and it is that requirement `doctor` walks.
         let reqs = gather_for(
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 
             locked :: sandbox { network none; read_write [ "/repo" ] }
 
@@ -5395,7 +5395,7 @@ mod tests {
         // `in_sandbox` scope applies one. A config that defines a policy but never
         // wraps with it declares NO Confinable probe.
         let reqs = gather_for(
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 
             repo_only :: sandbox { network none }
 
@@ -5432,7 +5432,7 @@ mod tests {
         // Two services applying the same named sandbox ⇒ one Confinable probe (the
         // graph-walk de-duplicates identical requirement data across nodes).
         let reqs = gather_for(
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 
             repo_only :: sandbox { network none; read_write [ "/repo" ] }
 
@@ -5482,7 +5482,7 @@ mod tests {
             .expect("write SKILL.md");
         }
         let src = format!(
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 
             a :: agent(claude) {{ skills [ "forge", "other" ] }}
 
@@ -5517,7 +5517,7 @@ mod tests {
     /// `telegram/commenting` of the bundled `telegram`, with the given `work_dir`.
     fn unbundled_skill_src(work_dir: &std::path::Path) -> String {
         format!(
-            "import \"core\"; import \"core:schedule\"\n\n\
+            "import \"core\"; import \"core:interval\"\n\n\
              bot :: agent(claude) {{ skills [ \"telegram/commenting\" ] }}\n\n\
              discuss :: service(interval) {{\n\
              \x20 every    1s\n\
@@ -6113,7 +6113,7 @@ mod tests {
         )
         .expect("write SKILL.md");
         let src = format!(
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 
             a :: agent(claude) {{ skills [ "broken" ] }}
 
@@ -6317,7 +6317,7 @@ from . import helper
         // exactly one claude finding is produced (the probe ran).
         let (_dir, path) = write_tree(&[(
             "daemon.afkd",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 
             coder :: agent(claude) { }
 
@@ -7280,7 +7280,7 @@ from . import helper
             (
                 "daemon.afkd",
                 format!(
-                    r#"import "core"; import "core:schedule"
+                    r#"import "core"; import "core:interval"
 
                     import "ops"
 
@@ -7308,7 +7308,7 @@ from . import helper
             (
                 "ops/ops.afkd",
                 format!(
-                    r#"import "core"; import "core:schedule"
+                    r#"import "core"; import "core:interval"
 
                     {declaration}
 
@@ -7604,7 +7604,7 @@ from . import helper
         // chokepoint has none). Either way the last-good is untouched (no Ready).
         let (_dir, path) = write_tree(&[(
             "daemon.afkd",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 
             repo_only :: sandbox { network none; read_write [ "/repo" ] }
 
@@ -7666,7 +7666,7 @@ from . import helper
         // the live probe so the test is correct on a host without bwrap too.
         let (_dir, path) = write_tree(&[(
             "daemon.afkd",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 
             repo_only :: sandbox { network none; read_write [ "/repo" ] }
 
@@ -8292,7 +8292,7 @@ probe_args = ["--version"]
         // The refactor is behaviour-preserving: `gather_for`'s fourteen existing callers are
         // not silently re-scoped by the new parameter. One realistic fixture — a claude
         // agent with a skill, under a sandbox — judged by both helpers.
-        let src = r#"import "core"; import "core:schedule"
+        let src = r#"import "core"; import "core:interval"
 
             tight :: sandbox { network none }
 

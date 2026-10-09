@@ -314,7 +314,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "parser/jitter_written_with_to",
             "written lo~hi",
-            "import \"core\"; import \"core:schedule\"\nbrownout :: service(interval) {\n  every 4m to 7m\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
+            "import \"core\"; import \"core:interval\"\nbrownout :: service(interval) {\n  every 4m to 7m\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "parser/single_pipe",
@@ -797,9 +797,9 @@ fn cases() -> Vec<Case> {
             "import \"core:fs\"\nimport \"core:fs\"\n",
         ),
         main_case(
-            "resolve/std_schedule_renamed",
-            "binds no name",
-            "import \"core:schedule\" as clock\n",
+            "resolve/std_schedule_split",
+            "was split so that",
+            "import \"core\"\nimport \"core:schedule\"\n\nnightly :: service(daily) {\n  at \"02:00\"\n  on_run(run: core.Run) {\n    $ echo 夜\n  }\n}\n\nsite :: service(manual) {\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "resolve/std_not_imported",
@@ -1053,7 +1053,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "resolve/local_service",
             "a service is declared at the top level",
-            "import \"core:schedule\"\n\ngo :: proc() {\n  nightly :: service(interval) {\n    every 1h\n  }\n}\n",
+            "import \"core:interval\"\n\ngo :: proc() {\n  nightly :: service(interval) {\n    every 1h\n  }\n}\n",
         ),
         main_case(
             "resolve/local_queue",
@@ -1212,7 +1212,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/every_slot_in_one_scope",
             "runs inside the same",
-            "import \"core\"; import \"core:schedule\"\njail :: sandbox { network none }\n\nsite :: service(manual) {\n  on_run(run: core.Run) {\n    with sandbox(jail) {\n      $ make\n    }\n  }\n}\n",
+            "import \"core\"; import \"core:manual\"\njail :: sandbox { network none }\n\nsite :: service(manual) {\n  on_run(run: core.Run) {\n    with sandbox(jail) {\n      $ make\n    }\n  }\n}\n",
         ),
         main_case(
             "check/named_only_proc_not_a_value",
@@ -1367,7 +1367,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/slot_returns_no_value",
             "a slot returns no value",
-            "import \"core\"; import \"core:schedule\"\nsite :: service(manual) {\n  on_run(run: core.Run) {\n    return 1\n  }\n}\n",
+            "import \"core\"; import \"core:manual\"\nsite :: service(manual) {\n  on_run(run: core.Run) {\n    return 1\n  }\n}\n",
         ),
         main_case(
             "check/condition_not_a_bool",
@@ -1641,7 +1641,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/run_outside_a_run",
             "takes a core.Run, and on_start has no run",
-            "import \"core\"; import \"core:schedule\"\nLABEL :: \"日本\"\n\nkeep :: proc(run: core.Run, label: string) {\n}\n\nsite :: service(manual) {\n  on_start() {\n    keep(LABEL, LABEL)\n  }\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
+            "import \"core\"; import \"core:manual\"\nLABEL :: \"日本\"\n\nkeep :: proc(run: core.Run, label: string) {\n}\n\nsite :: service(manual) {\n  on_start() {\n    keep(LABEL, LABEL)\n  }\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "check/agent_called",
@@ -1714,17 +1714,17 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/service_starts_itself",
             "a service cannot start itself",
-            "import \"core\"; import \"core:daemon\"; import \"core:schedule\"\nsite :: service(manual) {\n  on_run(run: core.Run) {\n    _ = daemon.start(self)\n  }\n}\n",
+            "import \"core\"; import \"core:daemon\"; import \"core:manual\"\nsite :: service(manual) {\n  on_run(run: core.Run) {\n    _ = daemon.start(self)\n  }\n}\n",
         ),
         main_case(
             "check/service_waits_on_itself",
             "a service cannot wait on itself",
-            "import \"core\"; import \"core:daemon\"; import \"core:schedule\"\nsite :: service(manual) {\n  on_run(run: core.Run) {\n    _ = daemon.stop(self, wait=true)\n  }\n}\n",
+            "import \"core\"; import \"core:daemon\"; import \"core:manual\"\nsite :: service(manual) {\n  on_run(run: core.Run) {\n    _ = daemon.stop(self, wait=true)\n  }\n}\n",
         ),
         main_case(
             "check/timeout_without_a_wait",
             "timeout bounds a wait",
-            "import \"core\"; import \"core:daemon\"; import \"core:schedule\"\nother :: service(manual) {\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n\nsite :: service(manual) {\n  on_run(run: core.Run) {\n    _ = daemon.stop(other, wait=false, timeout=1m)\n  }\n}\n",
+            "import \"core\"; import \"core:daemon\"; import \"core:manual\"\nother :: service(manual) {\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n\nsite :: service(manual) {\n  on_run(run: core.Run) {\n    _ = daemon.stop(other, wait=false, timeout=1m)\n  }\n}\n",
         ),
         main_case(
             "check/set_capacity_range",
@@ -1783,12 +1783,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/missing_required",
             "missing required setting \"at\" for service(daily)",
-            "import \"core\"; import \"core:schedule\"\nnightly :: service(daily) {\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
+            "import \"core\"; import \"core:daily\"\nnightly :: service(daily) {\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/interval_needs_every",
             "missing required setting \"every\" for service(interval)",
-            "import \"core\"; import \"core:schedule\"\nheartbeat :: service(interval) {\n  on_run(run: core.Run) {\n    $ echo still alive\n  }\n}\n",
+            "import \"core\"; import \"core:interval\"\nheartbeat :: service(interval) {\n  on_run(run: core.Run) {\n    $ echo still alive\n  }\n}\n",
         ),
         main_case(
             "settings/unknown_setting",
@@ -1803,22 +1803,22 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/slot_needs_parentheses",
             "needs parentheses",
-            "import \"core:schedule\"\nsite :: service(manual) {\n  on_run {\n    $ make\n  }\n}\n",
+            "import \"core:manual\"\nsite :: service(manual) {\n  on_run {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/value_for_a_slot",
             "on_run is a code slot",
-            "import \"core:schedule\"\nsite :: service(manual) {\n  on_run \"make\"\n}\n",
+            "import \"core:manual\"\nsite :: service(manual) {\n  on_run \"make\"\n}\n",
         ),
         main_case(
             "settings/parameters_on_a_value",
             "is not a code slot",
-            "import \"core\"; import \"core:schedule\"\nsite :: service(manual) {\n  env(run) {\n  }\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
+            "import \"core\"; import \"core:manual\"\nsite :: service(manual) {\n  env(run) {\n  }\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/block_for_a_value",
             "takes a value, not a { … } block",
-            "import \"core\"; import \"core:schedule\"\nsite :: service(manual) {\n  autostart {\n  }\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
+            "import \"core\"; import \"core:manual\"\nsite :: service(manual) {\n  autostart {\n  }\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/no_jitter_range",
@@ -1828,42 +1828,42 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/jitter_end_not_a_duration",
             "expected duration, found int",
-            "import \"core\"; import \"core:schedule\"\npoll :: service(interval) {\n  every 1m~5\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
+            "import \"core\"; import \"core:interval\"\npoll :: service(interval) {\n  every 1m~5\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/jitter_of_one_duration",
             "needs two different durations",
-            "import \"core\"; import \"core:schedule\"\npoll :: service(interval) {\n  every 2m~2m\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
+            "import \"core\"; import \"core:interval\"\npoll :: service(interval) {\n  every 2m~2m\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/jitter_runs_backwards",
             "runs from low to high",
-            "import \"core\"; import \"core:schedule\"\npoll :: service(interval) {\n  every 5m~1m\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
+            "import \"core\"; import \"core:interval\"\npoll :: service(interval) {\n  every 5m~1m\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/enum_has_no_value",
             "priority has no value \"urgent\"",
-            "import \"core\"; import \"core:schedule\"\nheavy :: queue { capacity 1 }\n\nsite :: service(manual) {\n  queue    heavy\n  priority urgent\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
+            "import \"core\"; import \"core:manual\"\nheavy :: queue { capacity 1 }\n\nsite :: service(manual) {\n  queue    heavy\n  priority urgent\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/dotted_enum_word",
             ".high is written bare in a setting",
-            "import \"core\"; import \"core:schedule\"\nheavy :: queue { capacity 1 }\n\nsite :: service(manual) {\n  queue    heavy\n  priority .high\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
+            "import \"core\"; import \"core:manual\"\nheavy :: queue { capacity 1 }\n\nsite :: service(manual) {\n  queue    heavy\n  priority .high\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/quoted_enum_word",
             "high is a bare word here",
-            "import \"core\"; import \"core:schedule\"\nheavy :: queue { capacity 1 }\n\nsite :: service(manual) {\n  queue    heavy\n  priority \"high\"\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
+            "import \"core\"; import \"core:manual\"\nheavy :: queue { capacity 1 }\n\nsite :: service(manual) {\n  queue    heavy\n  priority \"high\"\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/quoted_word_of_a_value",
             "auto is a bare word here",
-            "import \"core\"; import \"core:schedule\"\nsite :: service(manual) {\n  instances \"auto\"\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
+            "import \"core\"; import \"core:manual\"\nsite :: service(manual) {\n  instances \"auto\"\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/env_name",
             "is not an environment variable name",
-            "import \"core\"; import \"core:schedule\"\nsite :: service(manual) {\n  env {\n    \"GH-TOKEN\": \"ghp_日本\",\n  }\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
+            "import \"core\"; import \"core:manual\"\nsite :: service(manual) {\n  env {\n    \"GH-TOKEN\": \"ghp_日本\",\n  }\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/mismatch",
@@ -1873,7 +1873,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/list_mismatch",
             "expected list[string], found int",
-            "import \"core\"; import \"core:schedule\"\nPORT :: 8787\n\nnightly :: service(daily) {\n  at PORT\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
+            "import \"core\"; import \"core:daily\"\nPORT :: 8787\n\nnightly :: service(daily) {\n  at PORT\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         )
         .bare("the message names both types; no one change turns one into the other"),
         main_case(
@@ -1885,7 +1885,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/relative_path",
             "takes an absolute path",
-            "import \"core\"; import \"core:schedule\"\nsite :: service(manual) {\n  work_dir \"srv/リポ\"\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
+            "import \"core\"; import \"core:manual\"\nsite :: service(manual) {\n  work_dir \"srv/リポ\"\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/home_path",
@@ -1895,12 +1895,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/takes_a_bare_word",
             "priority takes a bare word",
-            "import \"core\"; import \"core:schedule\"\nheavy :: queue { capacity 1 }\n\nsite :: service(manual) {\n  queue    heavy\n  priority 3\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
+            "import \"core\"; import \"core:manual\"\nheavy :: queue { capacity 1 }\n\nsite :: service(manual) {\n  queue    heavy\n  priority 3\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/unknown_bare_word",
             "unknown name \"hevy\"",
-            "import \"core\"; import \"core:schedule\"\nheavy :: queue { capacity 1 }\n\nsite :: service(manual) {\n  queue hevy\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
+            "import \"core\"; import \"core:manual\"\nheavy :: queue { capacity 1 }\n\nsite :: service(manual) {\n  queue hevy\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/unknown_word_near_a_constant",
@@ -1926,18 +1926,18 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/priority_needs_a_queue",
             "priority needs a queue",
-            "import \"core\"; import \"core:schedule\"\nsite :: service(manual) {\n  priority high\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
+            "import \"core\"; import \"core:manual\"\nsite :: service(manual) {\n  priority high\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/description_empty",
             "description is empty",
-            "import \"core\"; import \"core:schedule\"\nsite :: service(manual) {\n  description \"\"\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
+            "import \"core\"; import \"core:manual\"\nsite :: service(manual) {\n  description \"\"\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         case(
             "settings/description_too_long",
             "characters long, over the 200 allowed",
             &[(D, &format!(
-                "import \"core\"; import \"core:schedule\"\nsite :: service(manual) {{\n  description \"{}\"\n  on_run(run: core.Run) {{\n    $ make\n  }}\n}}\n",
+                "import \"core\"; import \"core:manual\"\nsite :: service(manual) {{\n  description \"{}\"\n  on_run(run: core.Run) {{\n    $ make\n  }}\n}}\n",
                 "日本".repeat(101)
             ))],
         )
@@ -1945,23 +1945,23 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/description_control_character",
             "description holds the control character",
-            "import \"core\"; import \"core:schedule\"\nsite :: service(manual) {\n  description \"builds\\tand ships ✓\"\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
+            "import \"core\"; import \"core:manual\"\nsite :: service(manual) {\n  description \"builds\\tand ships ✓\"\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/icon_empty",
             "icon is empty",
-            "import \"core\"; import \"core:schedule\"\nsite :: service(manual) {\n  icon \"\"\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
+            "import \"core\"; import \"core:manual\"\nsite :: service(manual) {\n  icon \"\"\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/icon_control_character",
             "icon holds the control character",
-            "import \"core\"; import \"core:schedule\"\nsite :: service(manual) {\n  icon \"\\t🚀\"\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
+            "import \"core\"; import \"core:manual\"\nsite :: service(manual) {\n  icon \"\\t🚀\"\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         )
         .bare("the message names the character to remove"),
         main_case(
             "settings/icon_too_wide",
             "cells wide, over the 8 allowed",
-            "import \"core\"; import \"core:schedule\"\nsite :: service(manual) {\n  icon \"🚀🚀🚀🚀🚀\"\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
+            "import \"core\"; import \"core:manual\"\nsite :: service(manual) {\n  icon \"🚀🚀🚀🚀🚀\"\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         )
         .bare("the message names the limit"),
         main_case(
@@ -1996,22 +1996,22 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/slot_gives_no_parameters",
             "too many parameters: on_start gives none",
-            "import \"core\"; import \"core:schedule\"\nsite :: service(manual) {\n  on_start(run: core.Run) {\n    $ make\n  }\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
+            "import \"core\"; import \"core:manual\"\nsite :: service(manual) {\n  on_start(run: core.Run) {\n    $ make\n  }\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/slot_too_many_parameters",
             "too many parameters: on_run under service(manual)",
-            "import \"core\"; import \"core:schedule\"\nsite :: service(manual) {\n  on_run(run: core.Run, item: string) {\n    $ make\n  }\n}\n",
+            "import \"core\"; import \"core:manual\"\nsite :: service(manual) {\n  on_run(run: core.Run, item: string) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/slot_parameter_without_a_type",
             "has no type",
-            "import \"core:schedule\"\nsite :: service(manual) {\n  on_run(run) {\n    $ make\n  }\n}\n",
+            "import \"core:manual\"\nsite :: service(manual) {\n  on_run(run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/slot_parameter_type",
             "is core.Run under service(manual), not string",
-            "import \"core:schedule\"\nsite :: service(manual) {\n  on_run(run: string) {\n    $ make\n  }\n}\n",
+            "import \"core:manual\"\nsite :: service(manual) {\n  on_run(run: string) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/slot_missing_parameters",
@@ -2028,7 +2028,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/session_per_claim",
             "session per_claim needs a trigger that claims work",
-            "import \"core\"; import \"core:schedule\"; import \"vendor:claude\"\ngroomer :: agent(claude) {\n  session per_claim\n}\n\nnightly :: service(daily) {\n  at \"03:00\"\n  on_run(run: core.Run) {\n    _ = groomer <- \"groom the backlog — 整理\"\n  }\n}\n",
+            "import \"core\"; import \"core:daily\"; import \"vendor:claude\"\ngroomer :: agent(claude) {\n  session per_claim\n}\n\nnightly :: service(daily) {\n  at \"03:00\"\n  on_run(run: core.Run) {\n    _ = groomer <- \"groom the backlog — 整理\"\n  }\n}\n",
         ),
         main_case(
             "settings/plugin_without_a_manifest",
@@ -2109,7 +2109,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "warn/auto_instances_without_claims",
             "adds runs, not capacity",
-            "import \"core\"; import \"core:schedule\"\nsite :: service(manual) {\n  instances auto\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
+            "import \"core\"; import \"core:manual\"\nsite :: service(manual) {\n  instances auto\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "warn/auto_instances_on_a_lane_of_capacity_one",
@@ -2120,12 +2120,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "warn/monthly_day",
             "never runs in a month shorter than 31 days",
-            "import \"core\"; import \"core:schedule\"\nreport :: service(monthly) {\n  day 31\n  at  \"09:00\"\n  on_run(run: core.Run) {\n    $ make report\n  }\n}\n",
+            "import \"core\"; import \"core:monthly\"\nreport :: service(monthly) {\n  day 31\n  at  \"09:00\"\n  on_run(run: core.Run) {\n    $ make report\n  }\n}\n",
         ),
         main_case(
             "warn/work_dir_not_bound",
             "is not under a path the sandbox binds",
-            "import \"core\"; import \"core:schedule\"\njail :: sandbox {\n  read_write \"/srv/ブログ\"\n}\n\nsite :: service(manual) {\n  work_dir \"/srv/api\"\n  sandbox  jail\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
+            "import \"core\"; import \"core:manual\"\njail :: sandbox {\n  read_write \"/srv/ブログ\"\n}\n\nsite :: service(manual) {\n  work_dir \"/srv/api\"\n  sandbox  jail\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "warn/password_none",

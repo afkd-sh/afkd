@@ -870,7 +870,7 @@ fn agent_config(home: &Path, imports: &[&str], agent: &str) -> String {
         .map(|import| format!("import \"{import}\"\n\n"))
         .collect();
     format!(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 
 {imports}{agent}
 
@@ -1137,7 +1137,7 @@ fn a_v2_plugin_worker_kinds_reply_reads_its_text_and_declared_fields() {
     let agent = "reviewer :: agent(echoer) {\n  timeout   5m\n  model     \"fast\"\n  \
                  max_words 40\n  strict    true\n}";
     let config = format!(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 
 import "@test/echoer"
 

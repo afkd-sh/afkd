@@ -9,7 +9,7 @@
 // period after the service starts.
 
 import "core"
-import "core:schedule"
+import "core:interval"
 
 periodic_cleanup :: service(interval) {
   every 1h

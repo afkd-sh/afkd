@@ -538,7 +538,7 @@ fn calls_through_values_reach_agents() {
     // call by name or through a value of its type (§9.4).
     assert_text(
         &diagnostics(
-            r##"import "core"; import "core:schedule"; import "vendor:claude"
+            r##"import "core"; import "core:daily"; import "vendor:claude"
 
 groomer :: agent(claude) {
   session per_claim
@@ -577,7 +577,7 @@ daemon.afkd:8:3: warning: the claude.Reply that groomer <- … returns is never 
 fn schema_value_fields_hold_procs() {
     // A value field may hold procs inside a list (§5.11); a field whose whole type is a
     // proc type stays a slot, never optional, and read as a value it is still an error.
-    let schema = r##"import "core"; import "core:schedule"
+    let schema = r##"import "core"
 
 Target :: schema {
   host:    string,

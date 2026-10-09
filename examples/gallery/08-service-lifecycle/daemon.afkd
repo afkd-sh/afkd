@@ -15,7 +15,7 @@
 
 import "core"
 import "core:fs"
-import "core:schedule"
+import "core:interval"
 
 report_builder :: service(interval) {
   every 1h

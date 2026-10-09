@@ -2014,7 +2014,7 @@ mod tests {
         // sink here — the hermetic build-and-drop shape). Headless is `build_first`'s
         // sole caller after ADR-0060 [D3].
         let config = load_src(
-            "import \"core\"; import \"core:schedule\"\n\ns :: service(interval) {\n  every 1s\n  work_dir \"/repo\"\n  \
+            "import \"core\"; import \"core:interval\"\n\ns :: service(interval) {\n  every 1s\n  work_dir \"/repo\"\n  \
              on_run(run: core.Run) {\n    $ true\n  }\n}\n",
         );
         match crate::build_first(
@@ -2883,7 +2883,7 @@ mod tests {
         vec![
             (
                 "daemon.afkd",
-                r#"import "core"; import "core:schedule"
+                r#"import "core"; import "core:interval"
 
                 import "lun"
 
@@ -2901,7 +2901,7 @@ mod tests {
             (
                 "lun/lun.afkd",
                 format!(
-                    r#"import "core"; import "core:schedule"
+                    r#"import "core"; import "core:interval"; import "core:daily"
 
                     import "ops"
 
@@ -2970,7 +2970,7 @@ mod tests {
     /// fixture rather than two hand-written ones.
     fn lane_src(declaration: &str) -> String {
         format!(
-            "import \"core\"; import \"core:schedule\"\n\n{declaration}\n\n\
+            "import \"core\"; import \"core:interval\"\n\n{declaration}\n\n\
              builder :: service(interval) {{\n\
              \x20 every    1m\n\
              \x20 queue    heavy\n\
@@ -3140,7 +3140,7 @@ mod tests {
         let config = load_tree(&[
             (
                 "daemon.afkd",
-                r#"import "core"; import "core:schedule"
+                r#"import "core"; import "core:interval"
 
                 import "ops"
 
@@ -3164,7 +3164,7 @@ mod tests {
             ),
             (
                 "ops/ops.afkd",
-                r#"import "core"; import "core:schedule"
+                r#"import "core"; import "core:interval"
 
                 heavy :: queue
 
@@ -3243,7 +3243,7 @@ mod tests {
                 (
                     "ops/ops.afkd",
                     format!(
-                        r#"import "core"; import "core:schedule"
+                        r#"import "core"; import "core:interval"
 
                         heavy :: queue
 
@@ -3708,7 +3708,7 @@ mod tests {
         mkfifo(&ready);
         mkfifo(&wedge);
         let sup = spawn_supervisor(&format!(
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 
                 daemon {{
                   runs_dir "{work}/runs"
@@ -3794,7 +3794,7 @@ mod tests {
         mkfifo(&ready);
         mkfifo(&release);
         let sup = spawn_supervisor(&format!(
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 
                 daemon {{
                   runs_dir "{work}/runs"
@@ -3869,7 +3869,7 @@ mod tests {
             ("daemon.afkd", "\n\nimport \"lun\"\n".to_string()),
             (
                 "lun/lun.afkd",
-                r#"import "core"; import "core:schedule"
+                r#"import "core"; import "core:interval"
 
                 refine :: service(interval) {
                   every    1m~3m
@@ -4041,7 +4041,7 @@ mod tests {
             (
                 "infra/infra.afkd",
                 format!(
-                    r#"import "core"; import "core:schedule"
+                    r#"import "core"; import "core:interval"
 
                     keeper :: service(interval) {{
                       every    1m~3m
@@ -4185,7 +4185,7 @@ mod tests {
     /// **refuses**, keeping last-good.
     fn confined_lane_src(declaration: &str) -> String {
         format!(
-            "import \"core\"; import \"core:schedule\"\n\n\
+            "import \"core\"; import \"core:interval\"\n\n\
              jail :: sandbox {{ network none; read_write [ \"/repo\" ] }}\n\n\
              {declaration}\n\n\
              builder :: service(interval) {{\n\
@@ -4227,7 +4227,7 @@ mod tests {
             &queues,
             &mut cor,
             &format!(
-                "import \"core:schedule\"\n{}\nbroken :: service(interval) {{",
+                "import \"core:interval\"\n{}\nbroken :: service(interval) {{",
                 lane_src("heavy :: queue { capacity 5 }")
             ),
         );
@@ -4747,7 +4747,7 @@ mod tests {
     /// are different answers.
     fn pooled_pair(every: &str) -> String {
         format!(
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 
             bosse :: service(interval) {{
               every     {every}
@@ -5277,7 +5277,7 @@ mod tests {
             ("daemon.afkd", "\n\nimport \"lun\"\n".to_string()),
             (
                 "lun/lun.afkd",
-                r#"import "core"; import "core:schedule"
+                r#"import "core"; import "core:interval"
 
                 refine :: service(interval) {
                   every    1m~3m

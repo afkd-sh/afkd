@@ -223,9 +223,13 @@ fn lowered(dir: &Path, files: &[(&str, &str)]) -> Result<Config, String> {
 /// `daemon.afkd` holding service `site`, whose `on_run` is `body`, then `rest`, with
 /// the std imports they use on its first line.
 fn service(body: &str, rest: &str) -> String {
-    let mut imports = vec!["core", "core:schedule"];
+    let mut imports = vec!["core", "core:manual"];
     for (path, uses) in [
-        ("core:fs", ["fs."].as_slice()),
+        ("core:interval", ["service(interval)"].as_slice()),
+        ("core:daily", &["service(daily)"]),
+        ("core:hourly", &["service(hourly)"]),
+        ("core:monthly", &["service(monthly)"]),
+        ("core:fs", &["fs."]),
         ("core:git", &["git."]),
         ("core:env", &["env."]),
         ("core:daemon", &["daemon."]),
@@ -4370,7 +4374,7 @@ fn a_plugin_reply_has_no_undeclared_field() {
 /// runs it.
 const STD_IMPORTS_EXAMPLE: &str = r##"import "core"
 import "core:fs"
-import "core:schedule"
+import "core:daily"
 
 site :: service(daily) {
   at [ "02:00" ]
@@ -5668,7 +5672,7 @@ impl Harness {
 
 /// `daemon.afkd` importing `@test/kanban`, with proc `ping` calling `kanban.note` and
 /// service `digest`, of no plugin's kind, calling it from `on_run` and then `ping()`.
-const DIGEST: &str = r#"import "core"; import "core:schedule"
+const DIGEST: &str = r#"import "core"; import "core:manual"
 
 import "@test/kanban"
 
@@ -5756,7 +5760,7 @@ fn a_triggers_own_plugin_goes_to_its_child_and_another_plugin_to_the_seam() {
 fn a_failed_per_call_action_is_an_error_and_unused_is_dropped() {
     let h = Harness::files(&[(
         "daemon.afkd",
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:manual"
 
 import "@test/kanban"
 
@@ -5789,7 +5793,7 @@ site :: service(manual) {
 fn package_errors_run_as_the_card_writes_them() {
     let h = Harness::files(&[(
         "daemon.afkd",
-        r#"import "core"; import "core:daemon"; import "core:fs"; import "core:schedule"
+        r#"import "core"; import "core:daemon"; import "core:fs"; import "core:manual"
 
 import "@test/kanban"
 

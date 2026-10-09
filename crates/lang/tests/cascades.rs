@@ -142,7 +142,7 @@ fn a_misspelt_setting_is_not_also_missing() {
         MAIN,
         (
             "apps/nightly.afkd",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:daily"
 nightly :: service(daily) {
   att [ "03:00" ]
   on_run(run: core.Run) {

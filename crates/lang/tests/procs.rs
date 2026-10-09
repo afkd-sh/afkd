@@ -77,7 +77,7 @@ fn return_values_follow_the_signature() {
         MAIN,
         (
             "apps/returns.afkd",
-            r##"import "core"; import "core:schedule"
+            r##"import "core"; import "core:manual"
 
 notify :: proc(msg: string) {
   $ echo #{msg}

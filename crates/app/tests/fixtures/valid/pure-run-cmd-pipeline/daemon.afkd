@@ -6,7 +6,7 @@
 //@ triggers: interval
 
 import "core"
-import "core:schedule"
+import "core:interval"
 
 nightly_pipeline :: service(interval) {
   every 1h

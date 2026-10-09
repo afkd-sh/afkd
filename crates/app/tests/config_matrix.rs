@@ -50,7 +50,7 @@ fn plan_of(main: &str, siblings: &[(&str, &str)]) -> Vec<afkd_app::ServiceDescri
 #[test]
 fn a_multi_service_config_plans_each_service_in_order() {
     let plan = plan_of(
-        r#"import "core"; import "core:fswatch"; import "core:schedule"; import "core:webhook"
+        r#"import "core"; import "core:fswatch"; import "core:interval"; import "core:webhook"
 
 ticker :: service(interval) {
   every 5s
@@ -91,7 +91,7 @@ watcher :: service(fswatch) {
 #[test]
 fn an_imported_package_is_spliced_into_the_plan() {
     let plan = plan_of(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 
 import "extra"
 
@@ -104,7 +104,7 @@ main_svc :: service(interval) {
 "#,
         &[(
             "extra/extra.afkd",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 
 included_svc :: service(interval) {
   every 2s
@@ -138,7 +138,7 @@ fn plan_run_refuses_a_proc_only_config() {
 #[test]
 fn plan_run_describes_every_configured_service() {
     let (_dir, path) = config_dir(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 
 one :: service(interval) {
   every 1s
@@ -166,7 +166,7 @@ two :: service(interval) {
 #[test]
 fn validate_accepts_a_realistic_webhook_plus_clock_plus_watch_mix() {
     let (_dir, path) = config_dir(
-        r#"import "core"; import "core:fswatch"; import "core:schedule"; import "core:webhook"
+        r#"import "core"; import "core:fswatch"; import "core:interval"; import "core:webhook"
 
 locked :: sandbox {
   network   none
@@ -237,7 +237,7 @@ fn service_plan_defaults_the_working_location_when_no_root_is_given() {
     // A service with no `root` still plans; its working location is the default
     // (the process CWD), never a hard error.
     let plan = plan_of(
-        "import \"core\"; import \"core:schedule\"\n\nrootless :: service(interval) {\n  every 1s\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n",
+        "import \"core\"; import \"core:interval\"\n\nrootless :: service(interval) {\n  every 1s\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n",
         &[],
     );
     assert_eq!(plan.len(), 1);
@@ -252,7 +252,7 @@ fn service_plan_defaults_the_working_location_when_no_root_is_given() {
 #[test]
 fn a_config_mixing_every_clock_trigger_kind_plans_them_all() {
     let plan = plan_of(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"; import "core:daily"; import "core:hourly"
 
 by_interval :: service(interval) {
   every 30s
@@ -303,14 +303,10 @@ fn timed_config(kind: &str, settings: &str) -> String {
 }
 
 /// One `service(<kind>)` named `reports` whose settings are `settings`, importing the std
-/// package its kind comes from.
+/// package its kind comes from, `core:<kind>`.
 fn service_config(kind: &str, settings: &str) -> String {
-    let package = match kind {
-        "fswatch" | "webhook" => kind,
-        _ => "schedule",
-    };
     format!(
-        "import \"core\"\nimport \"core:{package}\"\n\nreports :: service({kind}) {{\n  {settings}\n  \
+        "import \"core\"\nimport \"core:{kind}\"\n\nreports :: service({kind}) {{\n  {settings}\n  \
          work_dir \"/r\"\n  on_run(run: core.Run) {{\n    $ true\n  }}\n}}\n"
     )
 }

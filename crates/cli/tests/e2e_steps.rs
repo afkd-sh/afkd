@@ -54,7 +54,7 @@ import "foo"
     write_sibling(
         dir.path(),
         "foo/foo.afkd",
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 
 editor :: agent(claude) {
   timeout 1m
@@ -123,7 +123,7 @@ fn a_package_local_sandbox_resolves_to_its_packages_sandbox() {
     }
 
     let dir = dir_with_config(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 
 import "foo"
 
@@ -141,7 +141,7 @@ ticker :: service(interval) {
     write_sibling(
         dir.path(),
         "foo/foo.afkd",
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 
 jail :: sandbox {
   network    none
@@ -221,7 +221,7 @@ fn stub_claude_dir(root: &Path) -> std::path::PathBuf {
 #[test]
 fn env_vars_overlay_reaches_every_parallel_branch() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:env"; import "core:schedule"
+        r#"import "core"; import "core:env"; import "core:interval"
 
 worker :: service(interval) {
   every 100ms
@@ -277,7 +277,7 @@ fn env_vars_overlay_crosses_the_sandbox_push() {
     }
 
     let dir = dir_with_config(
-        r#"import "core"; import "core:env"; import "core:schedule"
+        r#"import "core"; import "core:env"; import "core:interval"
 
 locked :: sandbox {
   network   none
@@ -322,7 +322,7 @@ worker :: service(interval) {
 #[test]
 fn fs_predicates_split_existence_from_type() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:fs"; import "core:schedule"
+        r#"import "core"; import "core:fs"; import "core:interval"
 
 worker :: service(interval) {
   every 100ms
@@ -394,7 +394,7 @@ worker :: service(interval) {
 #[test]
 fn fs_make_dir_remove_dir_and_remove_file_act_on_the_disk() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:fs"; import "core:schedule"
+        r#"import "core"; import "core:fs"; import "core:interval"
 
 worker :: service(interval) {
   every 100ms
@@ -440,7 +440,7 @@ worker :: service(interval) {
 #[test]
 fn fs_write_file_round_trips_through_fs_read_file_on_the_disk() {
     let dir = dir_with_config(
-        r##"import "core"; import "core:fs"; import "core:schedule"
+        r##"import "core"; import "core:fs"; import "core:interval"
 
 NOTES :: "# 計画 — \"plan\" ✓\nit's $HOME and `ls` \\ tail\n\nlast line, 日本語\n"
 
@@ -501,7 +501,7 @@ worker :: service(interval) {
 #[test]
 fn undefined_agent_and_proc_names_are_rejected_at_load() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 
 ghostwriter :: agent(claude) {
   model "sonnet"
@@ -559,7 +559,7 @@ worker :: service(interval) {
 #[test]
 fn if_else_negation_and_boolean_guards_compose_and_short_circuit() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:fs"; import "core:schedule"
+        r#"import "core"; import "core:fs"; import "core:interval"
 
 worker :: service(interval) {
   every 100ms
@@ -633,7 +633,7 @@ worker :: service(interval) {
 #[test]
 fn fail_step_aborts_the_run_with_its_reason() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 
 worker :: service(interval) {
   every 100ms
@@ -679,7 +679,7 @@ worker :: service(interval) {
 #[test]
 fn fail_in_a_phase_propagates_across_two_proc_levels() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 
 phase_a :: proc() {
   $ touch phase_a_before.marker
@@ -742,7 +742,7 @@ worker :: service(interval) {
 #[test]
 fn sh_detached_does_not_block_the_sequence() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 
 worker :: service(interval) {
   every 100ms
@@ -777,7 +777,7 @@ worker :: service(interval) {
 #[test]
 fn sh_list_form_passes_each_item_as_one_argument() {
     let dir = dir_with_config(
-        r##"import "core"; import "core:fs"; import "core:schedule"
+        r##"import "core"; import "core:fs"; import "core:interval"
 
 worker :: service(interval) {
   every 100ms
@@ -882,7 +882,7 @@ done
 #[test]
 fn session_values_continue_and_resume_over_the_claude_stub() {
     let dir = dir_with_config(
-        r##"import "core"; import "core:fs"; import "core:schedule"; import "vendor:claude"
+        r##"import "core"; import "core:fs"; import "core:interval"; import "vendor:claude"
 
 coder :: agent(claude) {
   timeout 1m

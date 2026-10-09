@@ -367,11 +367,11 @@ directory; delete this line`. Every file ends in `.afkd`, and a `#!` line may op
   imports each std package it uses, as it imports a package or a plugin. A std import binds
   its name, `fs` for `core:fs`, in that file only, and `as` renames it —
   `import "core:fs" as std_fs` beside a package of your own named `fs`, and
-  `import "vendor:claude" as claude_agent` beside one named `claude`. `core:schedule`
-  binds no name: its kinds are written bare, `service(daily)`. A value of a `core` type that
-  arrives without the import (a slot's `run`, what `sh` returns) is usable; only naming the
-  type needs `import "core"`. For now a std name used without its import still loads, with
-  a warning naming the import to add.
+  `import "vendor:claude" as claude_agent` beside one named `claude`. Each service kind is
+  its own package, binding the kind: `import "core:daily"` gives `service(daily)`. A value
+  of a `core` type that arrives without the import (a slot's `run`, what `sh` returns) is
+  usable; only naming the type needs `import "core"`. For now a std name used without its
+  import still loads, with a warning naming the import to add.
 - Imports come before any other declaration, and each file lists its own. Importing a
   package loads it, services included. Nothing else is read: a directory nothing imports
   never affects a load. Within a directory read, names starting with `.` are skipped and
@@ -395,7 +395,11 @@ directory; delete this line`. Every file ends in `.afkd`, and a `#!` line may op
 | `"core:daemon"`   | `daemon.start`, `daemon.stop`, … and `daemon.Error`                 |
 | `"core:time"`     | `time.sleep`                                                        |
 | `"core:strconv"`  | `strconv.parse_int`, `strconv.parse_float` and `strconv.Error`      |
-| `"core:schedule"` | the kinds `interval`, `daily`, `hourly`, `monthly` and `manual`     |
+| `"core:interval"` | the kind `interval`                                                 |
+| `"core:daily"`    | the kind `daily`                                                    |
+| `"core:hourly"`   | the kind `hourly`                                                   |
+| `"core:monthly"`  | the kind `monthly`                                                  |
+| `"core:manual"`   | the kind `manual`                                                   |
 | `"core:fswatch"`  | the kind `fswatch`                                                  |
 | `"core:webhook"`  | the kind `webhook` and `webhook.Request`                            |
 | `"vendor:claude"` | the agent kind `claude`, its types and `claude.session_open` (§9)   |
@@ -423,7 +427,7 @@ heavy :: queue { capacity 2 }
 <!-- validate: file reports/nightly.afkd -->
 ```conf
 import "core"
-import "core:schedule"
+import "core:daily"
 import "shared"
 
 nightly :: service(daily) {
@@ -661,7 +665,7 @@ field, an item or a local. `core.Scope` is valid only directly after `with`.
 
 ```conf
 import "core"
-import "core:schedule"
+import "core:daily"
 
 Repo :: struct {
   path: string,
@@ -805,7 +809,7 @@ agent sent to inside runs in them. A service whose every slot is wrapped whole i
 ```conf
 import "core"
 import "core:env"
-import "core:schedule"
+import "core:manual"
 import "core:time"
 
 repo_only :: sandbox {
@@ -884,7 +888,7 @@ nothing and is called only as a statement.
 ```conf
 import "core"
 import "core:fs"
-import "core:schedule"
+import "core:interval"
 import "core:time"
 import "vendor:claude"
 
@@ -1033,7 +1037,7 @@ symlinked in — prefer the key for a confined service.
 
 ```conf
 import "core"
-import "core:schedule"
+import "core:daily"
 import "vendor:claude"
 import "vendor:codex"
 
@@ -1134,7 +1138,7 @@ confinement carries into every proc called and every agent sent to inside.
 
 ```conf
 import "core"
-import "core:schedule"
+import "core:interval"
 import "vendor:claude"
 
 REPO  :: "/srv/widgets"
@@ -1242,8 +1246,10 @@ to `● Idle`. None of that is billed as run time. The info view (`i`) names the
 ```conf
 import "core"
 import "core:daemon"
+import "core:daily"
 import "core:fswatch"
-import "core:schedule"
+import "core:interval"
+import "core:manual"
 
 heavy :: queue { capacity 2 }
 light :: queue
@@ -1400,9 +1406,9 @@ in code and `$AFKD_SCRATCH_DIR` in a command or a prompt.
 
 ```conf
 import "core"
+import "core:daily"
 import "core:env"
 import "core:fs"
-import "core:schedule"
 import "vendor:claude"
 
 REPO :: "/home/user/Projects/widgets"
@@ -1462,9 +1468,10 @@ nightly :: service(daily) {
 ## 13. Triggers
 
 The trigger kind is the argument of `service(…)`; its settings sit flat in the service
-block. Seven kinds are compiled in, each imported from its std package — `interval`,
-`hourly`, `daily`, `monthly` and `manual` from `core:schedule`, `fswatch` from
-`core:fswatch` and `webhook` from `core:webhook` — and an imported plugin adds its own
+block. Seven kinds are compiled in, each imported from its own std package — `interval`
+from `core:interval`, `hourly` from `core:hourly`, `daily` from `core:daily`, `monthly`
+from `core:monthly`, `manual` from `core:manual`, `fswatch` from `core:fswatch` and
+`webhook` from `core:webhook` — and an imported plugin adds its own
 (issue trackers, below); any other is an error with a did-you-mean. A setting that takes
 one or more values is a `list`, written as its items with commas between them:
 `at "09:00", "17:30"`. One item needs nothing more (`at "09:00"`), a line ending in `,`
@@ -1554,9 +1561,13 @@ a scheduled run.
 
 ```conf
 import "core"
+import "core:daily"
 import "core:env"
 import "core:fswatch"
-import "core:schedule"
+import "core:hourly"
+import "core:interval"
+import "core:manual"
+import "core:monthly"
 import "core:webhook"
 
 HOOK_SECRET :: env.get("DEPLOY_HOOK_SECRET") ?? "3f7c9a1e5b2d8046af1c6e39d75b0a24c8e1"
@@ -2158,7 +2169,7 @@ send whose value is never used, and an `as` that renames nothing.
 
 ```conf
 import "core"
-import "core:schedule"
+import "core:interval"
 
 hello :: service(interval) {
   every 1h
@@ -2173,8 +2184,8 @@ hello :: service(interval) {
 
 ```conf
 import "core"
+import "core:daily"
 import "core:fs"
-import "core:schedule"
 
 backup :: service(daily) {
   at       "03:30"
@@ -2202,7 +2213,7 @@ backup :: service(daily) {
 ```conf
 import "core"
 import "core:fs"
-import "core:schedule"
+import "core:interval"
 import "core:time"
 
 vite :: service(interval) {
@@ -2294,7 +2305,7 @@ critic :: agent(claude) {
 ```conf
 import "core"
 import "core:fs"
-import "core:schedule"
+import "core:interval"
 
 // Build, then critique, up to three times.
 task :: proc(run: core.Run) {

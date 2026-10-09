@@ -762,7 +762,7 @@ fn env_name_is_now_env_get() {
         MAIN,
         (
             "apps/reads.afkd",
-            r##"import "core"; import "core:env"; import "core:schedule"
+            r##"import "core"; import "core:env"; import "core:manual"
 
 HOME_DIR :: env.HOME
 CARGO    :: "#{env.HOME}/.cargo/ — 日本 ✓"
@@ -892,7 +892,7 @@ fn fields_and_reply_kinds() {
         MAIN,
         (
             "apps/fields.afkd",
-            r##"import "core"; import "core:fs"; import "core:schedule"; import "vendor:codex"
+            r##"import "core"; import "core:fs"; import "core:manual"; import "vendor:codex"
 
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
 
@@ -967,7 +967,7 @@ fn resolver_and_consts_errors_are_reported_once() {
     let root = config_dir(&[
         (
             "daemon.afkd",
-            r##"import "core"; import "core:env"; import "core:fs"; import "core:schedule"
+            r##"import "core"; import "core:env"; import "core:fs"; import "core:manual"
 import "shared"
 import "@test/kanban"
 
@@ -1080,7 +1080,7 @@ fn settings_values_are_typed() {
         MAIN,
         (
             "apps/settings.afkd",
-            r##"import "core"; import "core:schedule"; import "vendor:claude"
+            r##"import "core"; import "core:monthly"; import "vendor:claude"
 
 REPOS :: [ "blog", "api" ]
 

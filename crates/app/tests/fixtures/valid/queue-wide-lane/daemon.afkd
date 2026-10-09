@@ -9,7 +9,8 @@
 
 import "core"
 import "core:fswatch"
-import "core:schedule"
+import "core:interval"
+import "core:manual"
 
 heavy :: queue { capacity 2 }
 docs :: queue

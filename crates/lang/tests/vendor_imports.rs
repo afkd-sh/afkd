@@ -57,7 +57,7 @@ fn the_cards_example_validates() {
 fn a_codex_agent_passed_to_a_claude_parameter_names_both_kinds() {
     let src = EXAMPLE.replace(
         "import \"vendor:claude\"\n",
-        "import \"core\"; import \"core:schedule\"; import \"vendor:claude\"; import \"vendor:codex\"\n",
+        "import \"core\"; import \"core:manual\"; import \"vendor:claude\"; import \"vendor:codex\"\n",
     ) + r##"
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
 
@@ -90,7 +90,7 @@ nightly :: service(manual) {
 fn an_agent_keeps_its_kind_in_locals_loops_and_lists() {
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"import "core"; import "core:schedule"; import "vendor:claude"; import "vendor:codex"
+        r##"import "core"; import "core:manual"; import "vendor:claude"; import "vendor:codex"
 
 builder :: agent(claude) { model "opus" }
 critic :: agent(claude) { model "sonnet" }
@@ -323,7 +323,7 @@ fn plugin_tree(src: &str) -> (tempfile::TempDir, Vec<InstalledPlugin>) {
 
 /// `@test/scribe`'s two worker kinds, a proc taking each, and a slot calling `draft` and
 /// `ponder` with what `CALLS` names.
-const SCRIBE: &str = r##"import "core"; import "core:schedule"; import "@test/scribe"
+const SCRIBE: &str = r##"import "core"; import "core:manual"; import "@test/scribe"
 
 writer :: agent(scribe) { model "scribe-2" }
 thinker :: agent(scribe.deep) { tier large }
@@ -400,7 +400,7 @@ fn a_send_to_a_definition_and_through_a_parameter_have_one_reply_type() {
     // parameter read the same type, as the checker reports each.
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"import "core"; import "core:schedule"; import "vendor:claude"
+        r##"import "core"; import "core:manual"; import "vendor:claude"
 
 builder :: agent(claude) { model "opus" }
 
@@ -435,7 +435,7 @@ site :: service(manual) {
 fn a_typed_local_checks_its_value_against_its_type() {
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"import "core"; import "core:schedule"; import "vendor:claude"
+        r##"import "core"; import "core:manual"; import "vendor:claude"
 
 builder :: agent(claude) { model "opus" }
 

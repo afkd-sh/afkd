@@ -293,7 +293,8 @@ pub struct StdImport {
     pub path_span: Span,
     /// The `import` line.
     pub span: Span,
-    /// The package it names, or `None` when it names none, which the loader reported.
+    /// The package it names, or `None` when it names none, which the loader reported, or
+    /// is the retired `core:schedule`, which the resolver reports.
     pub package: Option<&'static StdPackage>,
 }
 
@@ -834,6 +835,10 @@ impl<'a> Loader<'a> {
     /// Checks that a std import names a package of the collection (§3.4); it reads
     /// nothing.
     fn import_std(&mut self, id: FileId, import: &ast::Import) {
+        // The resolver reports it, once it knows the file's services.
+        if import.path == collection::SCHEDULE {
+            return;
+        }
         if let Err(diagnostic) = collection::find(&import.path, import.path_span) {
             self.refuse(id, import, diagnostic);
         }

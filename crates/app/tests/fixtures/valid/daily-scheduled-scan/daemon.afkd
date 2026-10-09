@@ -6,7 +6,7 @@
 //@ agents: scanner
 
 import "core"
-import "core:schedule"
+import "core:daily"
 import "vendor:claude"
 
 scanner :: agent(claude) {

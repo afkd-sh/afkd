@@ -5,8 +5,8 @@
 //! and no std name is reserved.
 //!
 //! [`PACKAGES`] is both collections. Each package binds one name in the file that imports
-//! it, its default or the import's `as` name, except `core:schedule`, whose five kinds
-//! are written bare. A `vendor` package also provides its kind's procs, read off its name
+//! it, its default or the import's `as` name; each schedule kind is a package of its own,
+//! `core:interval` to `core:manual`, whose kind is that name. A `vendor` package also provides its kind's procs, read off its name
 //! as a namespace's functions are: `claude.session_open` (§9.5). A file's [`StdBindings`]
 //! are the std imports it made. The resolver and the checker read every std name through
 //! the same four lookups here, a value's namespace ([`StdBindings::value_target`]), a
@@ -40,9 +40,8 @@ pub const COLLECTIONS: [&str; 2] = ["core", "vendor"];
 pub struct StdPackage {
     /// Its import path: `core`, `core:fs`.
     pub path: &'static str,
-    /// The name its import binds when it has no `as`; `None` for `core:schedule`, whose
-    /// kinds are written bare.
-    pub binds: Option<&'static str>,
+    /// The name its import binds when it has no `as`.
+    pub binds: &'static str,
     /// The service kinds it provides (§13).
     pub kinds: &'static [&'static str],
     /// The agent kind it provides (§9.2): a `vendor` package's.
@@ -55,10 +54,10 @@ pub struct StdPackage {
 }
 
 /// The std collections, `core` first, then `vendor`.
-pub const PACKAGES: [StdPackage; 12] = [
+pub const PACKAGES: [StdPackage; 16] = [
     StdPackage {
         path: "core",
-        binds: Some("core"),
+        binds: "core",
         kinds: &[],
         agent: None,
         types: &crate::types::CORE_TYPES,
@@ -66,7 +65,7 @@ pub const PACKAGES: [StdPackage; 12] = [
     },
     StdPackage {
         path: "core:fs",
-        binds: Some("fs"),
+        binds: "fs",
         kinds: &[],
         agent: None,
         types: &["Error"],
@@ -74,7 +73,7 @@ pub const PACKAGES: [StdPackage; 12] = [
     },
     StdPackage {
         path: "core:git",
-        binds: Some("git"),
+        binds: "git",
         kinds: &[],
         agent: None,
         types: &["Error"],
@@ -82,7 +81,7 @@ pub const PACKAGES: [StdPackage; 12] = [
     },
     StdPackage {
         path: "core:env",
-        binds: Some("env"),
+        binds: "env",
         kinds: &[],
         agent: None,
         types: &[],
@@ -90,7 +89,7 @@ pub const PACKAGES: [StdPackage; 12] = [
     },
     StdPackage {
         path: "core:daemon",
-        binds: Some("daemon"),
+        binds: "daemon",
         kinds: &[],
         agent: None,
         types: &["Error"],
@@ -98,7 +97,7 @@ pub const PACKAGES: [StdPackage; 12] = [
     },
     StdPackage {
         path: "core:time",
-        binds: Some("time"),
+        binds: "time",
         kinds: &[],
         agent: None,
         types: &[],
@@ -106,23 +105,55 @@ pub const PACKAGES: [StdPackage; 12] = [
     },
     StdPackage {
         path: "core:strconv",
-        binds: Some("strconv"),
+        binds: "strconv",
         kinds: &[],
         agent: None,
         types: &["Error"],
         namespace: true,
     },
     StdPackage {
-        path: "core:schedule",
-        binds: None,
-        kinds: &["interval", "daily", "hourly", "monthly", "manual"],
+        path: "core:interval",
+        binds: "interval",
+        kinds: &["interval"],
+        agent: None,
+        types: &[],
+        namespace: false,
+    },
+    StdPackage {
+        path: "core:daily",
+        binds: "daily",
+        kinds: &["daily"],
+        agent: None,
+        types: &[],
+        namespace: false,
+    },
+    StdPackage {
+        path: "core:hourly",
+        binds: "hourly",
+        kinds: &["hourly"],
+        agent: None,
+        types: &[],
+        namespace: false,
+    },
+    StdPackage {
+        path: "core:monthly",
+        binds: "monthly",
+        kinds: &["monthly"],
+        agent: None,
+        types: &[],
+        namespace: false,
+    },
+    StdPackage {
+        path: "core:manual",
+        binds: "manual",
+        kinds: &["manual"],
         agent: None,
         types: &[],
         namespace: false,
     },
     StdPackage {
         path: "core:fswatch",
-        binds: Some("fswatch"),
+        binds: "fswatch",
         kinds: &["fswatch"],
         agent: None,
         types: &[],
@@ -130,7 +161,7 @@ pub const PACKAGES: [StdPackage; 12] = [
     },
     StdPackage {
         path: "core:webhook",
-        binds: Some("webhook"),
+        binds: "webhook",
         kinds: &["webhook"],
         agent: None,
         types: &["Request"],
@@ -138,7 +169,7 @@ pub const PACKAGES: [StdPackage; 12] = [
     },
     StdPackage {
         path: "vendor:claude",
-        binds: Some("claude"),
+        binds: "claude",
         kinds: &[],
         agent: Some("claude"),
         types: &VENDOR_TYPES,
@@ -146,13 +177,26 @@ pub const PACKAGES: [StdPackage; 12] = [
     },
     StdPackage {
         path: "vendor:codex",
-        binds: Some("codex"),
+        binds: "codex",
         kinds: &[],
         agent: Some("codex"),
         types: &VENDOR_TYPES,
         namespace: false,
     },
 ];
+
+/// The packages of the schedule kinds, in the collection's order (§13).
+const SCHEDULE_PACKAGES: [&str; 5] = [
+    "core:interval",
+    "core:daily",
+    "core:hourly",
+    "core:monthly",
+    "core:manual",
+];
+
+/// The retired import path whose five kinds are now [`SCHEDULE_PACKAGES`] (decision 156):
+/// its import is the [`schedule_split`] error.
+pub(crate) const SCHEDULE: &str = "core:schedule";
 
 /// The std package at import path `path`.
 pub fn package(path: &str) -> Option<&'static StdPackage> {
@@ -166,7 +210,7 @@ fn known(path: &str) -> &'static StdPackage {
 
 /// The std package whose import binds `name` by default.
 fn by_name(name: &str) -> Option<&'static StdPackage> {
-    PACKAGES.iter().find(|p| p.binds == Some(name))
+    PACKAGES.iter().find(|p| p.binds == name)
 }
 
 /// The std package that provides service kind `kind`.
@@ -180,9 +224,10 @@ fn of_agent(kind: &str) -> Option<&'static StdPackage> {
 }
 
 /// The names the std imports bind by default, in the collections' order: `core`, `fs`,
-/// `git`, `env`, `daemon`, `time`, `strconv`, `fswatch`, `webhook`, `claude`, `codex`.
+/// `git`, `env`, `daemon`, `time`, `strconv`, `interval`, `daily`, `hourly`, `monthly`,
+/// `manual`, `fswatch`, `webhook`, `claude`, `codex`.
 pub fn std_names() -> Vec<&'static str> {
-    PACKAGES.iter().filter_map(|p| p.binds).collect()
+    PACKAGES.iter().map(|p| p.binds).collect()
 }
 
 /// Every std import path, in the collections' order.
@@ -227,13 +272,32 @@ pub(crate) fn find(path: &str, span: Span) -> Result<&'static StdPackage, Diagno
     Err(diagnostic.note(format!("{listed} {}", all.join(", "))))
 }
 
+/// The error for `import "core:schedule"` at `span`, whose hint writes `paths`, the
+/// imports of the schedule kinds the file writes bare, in their place.
+pub(crate) fn schedule_split(span: Span, paths: &[&str]) -> Diagnostic {
+    let hint = if paths.is_empty() {
+        "delete this import".to_string()
+    } else {
+        let imports: Vec<String> = paths.iter().map(|p| format!("import \"{p}\"")).collect();
+        format!("write {}", imports.join("; "))
+    };
+    Diagnostic::error(
+        span,
+        format!("\"{SCHEDULE}\" was split so that each schedule kind is its own package"),
+    )
+    .hint(hint)
+    .note(format!(
+        "the schedule kinds' packages are {}",
+        SCHEDULE_PACKAGES.join(", ")
+    ))
+}
+
 /// The name to suggest after `as` for std package `package`: `std_fs`, and
 /// `claude_agent` for an agent kind.
 pub(crate) fn alias_for(package: &StdPackage) -> String {
-    match (package.agent, package.binds) {
-        (Some(kind), _) => format!("{kind}_agent"),
-        (None, Some(name)) => format!("std_{name}"),
-        (None, None) => format!("std_{}", package.path.rsplit(':').next().unwrap_or("")),
+    match package.agent {
+        Some(kind) => format!("{kind}_agent"),
+        None => format!("std_{}", package.binds),
     }
 }
 
@@ -296,10 +360,7 @@ fn declares_only(package: &StdPackage, name: &str) -> String {
         [only] => Some(format!("type {name}.{only}")),
         [first, ..] => Some(format!("types, such as {name}.{first}")),
     };
-    let procs: Vec<String> = package
-        .binds
-        .map(stdlib::members)
-        .unwrap_or_default()
+    let procs: Vec<String> = stdlib::members(package.binds)
         .iter()
         .map(|p| format!("{name}.{p}"))
         .collect();
@@ -324,12 +385,20 @@ pub struct StdBindings {
     bound: BTreeMap<String, (&'static str, Span)>,
     /// The path of every std package the file imports, whatever name it is under.
     imported: BTreeSet<&'static str>,
+    /// Whether the file imports the retired `core:schedule`, whose error stands for the
+    /// imports of the schedule kinds it writes bare.
+    retired: bool,
 }
 
 impl StdBindings {
     /// Records that the file imports `path`.
     pub(crate) fn import(&mut self, path: &'static str) {
         self.imported.insert(path);
+    }
+
+    /// Records that the file imports the retired `core:schedule`.
+    pub(crate) fn import_retired(&mut self) {
+        self.retired = true;
     }
 
     /// Binds `name`, at `span`, to the std package at `path`.
@@ -363,9 +432,7 @@ impl StdBindings {
         self.bound
             .iter()
             .find(|(_, (path, _))| *path == package.path)
-            .map(|(name, _)| name.as_str())
-            .or(package.binds)
-            .unwrap_or(package.path)
+            .map_or(package.binds, |(name, _)| name.as_str())
     }
 
     /// The std namespace `name` names in the file, by its default name (`fs` for
@@ -374,14 +441,14 @@ impl StdBindings {
     /// which is [`Staged`].
     pub(crate) fn value_target(&self, name: &str) -> Option<(&'static str, Option<Staged>)> {
         if let Some(package) = self.bound(name) {
-            return package.binds.map(|ns| (ns, None));
+            return Some((package.binds, None));
         }
         let package = by_name(name).filter(|p| p.namespace && !self.imports(p.path))?;
         let staged = Staged::Import {
             path: package.path,
             what: name.to_string(),
         };
-        package.binds.map(|ns| (ns, Some(staged)))
+        Some((package.binds, Some(staged)))
     }
 
     /// The names code may read a std namespace by in the file, for a did-you-mean: its
@@ -389,11 +456,8 @@ impl StdBindings {
     pub(crate) fn value_names(&self) -> Vec<&str> {
         let mut names: Vec<&str> = self.names().collect();
         for package in PACKAGES.iter().filter(|p| p.namespace) {
-            match package.binds {
-                Some(ns) if !self.imports(package.path) && !names.contains(&ns) => {
-                    names.push(ns);
-                }
-                _ => {}
+            if !self.imports(package.path) && !names.contains(&package.binds) {
+                names.push(package.binds);
             }
         }
         names
@@ -401,8 +465,9 @@ impl StdBindings {
 
     /// The compiled-in service kind `service(name)` names in the file, by its canonical
     /// name, and how it is staged; `plugin` when the file imports a plugin as `name`,
-    /// which wins over a kind of a std package the file does not import. A kind of
-    /// `core:schedule` wins over the plugin when the file imports it.
+    /// which wins over a kind of a std package the file does not import. Beside the
+    /// retired `core:schedule`, the schedule kinds its error writes the imports of
+    /// resolve as imported.
     pub(crate) fn service_kind(
         &self,
         name: &str,
@@ -444,7 +509,7 @@ impl StdBindings {
             .or_else(|| of_agent(kind))
             .filter(|p| self.imports(p.path))?;
         let bound = self.name_of(package);
-        (package.binds.is_some() && bound != kind).then_some((package.path, bound))
+        (bound != kind).then_some((package.path, bound))
     }
 
     /// The import path and bound name of the std package whose import binds `name` by
@@ -461,12 +526,36 @@ impl StdBindings {
         by_name(ns).map_or(ns, |package| self.name_of(package))
     }
 
+    /// The package of schedule kind `name` when the file writes it bare and the
+    /// [`schedule_split`] error writes its import: the file neither imports the package
+    /// under any name nor binds `name` to a std package.
+    pub(crate) fn retired_kind(&self, name: &str) -> Option<&'static StdPackage> {
+        of_kind(name).filter(|p| {
+            SCHEDULE_PACKAGES.contains(&p.path)
+                && !self.imports(p.path)
+                && self.bound(name).is_none()
+        })
+    }
+
+    /// The import paths of the schedule kinds among `kinds` the file writes bare
+    /// ([`retired_kind`](Self::retired_kind)), once each, in the collection's order.
+    pub(crate) fn retired_imports<'k>(
+        &self,
+        kinds: impl IntoIterator<Item = &'k str>,
+    ) -> Vec<&'static str> {
+        let wanted: BTreeSet<&str> = kinds
+            .into_iter()
+            .filter_map(|kind| self.retired_kind(kind))
+            .map(|p| p.path)
+            .collect();
+        SCHEDULE_PACKAGES
+            .into_iter()
+            .filter(|path| wanted.contains(path))
+            .collect()
+    }
+
     /// What one-segment `service(name)` is among the std kinds of the file.
     fn builtin_kind(&self, name: &str) -> KindOf {
-        let schedule = known("core:schedule");
-        if self.imports(schedule.path) && schedule.kinds.contains(&name) {
-            return KindOf::Std(kind_in(schedule, name));
-        }
         if let Some(package) = self.bound(name) {
             return match package.kinds.first() {
                 Some(kind) => KindOf::Std(kind),
@@ -474,6 +563,9 @@ impl StdBindings {
             };
         }
         match of_kind(name) {
+            Some(package) if self.retired && self.retired_kind(name).is_some() => {
+                KindOf::Std(kind_in(package, name))
+            }
             Some(package) if !self.imports(package.path) => KindOf::Staged(
                 kind_in(package, name),
                 Staged::Import {
@@ -755,7 +847,11 @@ mod tests {
                 "core:daemon",
                 "core:time",
                 "core:strconv",
-                "core:schedule",
+                "core:interval",
+                "core:daily",
+                "core:hourly",
+                "core:monthly",
+                "core:manual",
                 "core:fswatch",
                 "core:webhook",
                 "vendor:claude",
@@ -765,8 +861,8 @@ mod tests {
         assert_eq!(
             std_names(),
             [
-                "core", "fs", "git", "env", "daemon", "time", "strconv", "fswatch", "webhook",
-                "claude", "codex"
+                "core", "fs", "git", "env", "daemon", "time", "strconv", "interval", "daily",
+                "hourly", "monthly", "manual", "fswatch", "webhook", "claude", "codex"
             ]
         );
         let agents: Vec<&str> = PACKAGES.iter().filter_map(|p| p.agent).collect();
@@ -787,6 +883,15 @@ mod tests {
             sorted, compiled,
             "every compiled trigger kind has one package"
         );
+        for path in SCHEDULE_PACKAGES {
+            let package = known(path);
+            assert_eq!(
+                (package.kinds, package.agent, package.namespace),
+                (&[package.binds][..], None, false),
+                "{path} is core:fswatch's shape"
+            );
+        }
+        assert_eq!(package(SCHEDULE), None, "the retired path names no package");
         for package in &PACKAGES {
             for ty in package.types {
                 assert!(type_of(package, ty).is_some(), "{}.{ty}", package.path);
@@ -816,10 +921,7 @@ mod tests {
     #[test]
     fn a_path_names_a_package_or_says_why_not() {
         assert!(is_std_path("core") && is_std_path("vendor:claude") && !is_std_path("lib/core"));
-        assert_eq!(
-            find("core:git", Span::default()).unwrap().binds,
-            Some("git")
-        );
+        assert_eq!(find("core:git", Span::default()).unwrap().binds, "git");
         let near = find("core:gti", Span::default()).unwrap_err();
         assert_eq!(near.message, "unknown std package \"core:gti\"");
         assert_eq!(near.labels[0].message, "did you mean import \"core:git\"?");
@@ -841,10 +943,22 @@ mod tests {
             near.labels[0].message,
             "did you mean import \"vendor:claude\"?"
         );
+        let split = find("core:dialy", Span::default()).unwrap_err();
+        assert_eq!(
+            split.labels[0].message,
+            "did you mean import \"core:daily\"?"
+        );
+        assert_eq!(
+            split.labels[1].message,
+            "the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, \
+             core:strconv, core:interval, core:daily, core:hourly, core:monthly, core:manual, \
+             core:fswatch, core:webhook"
+        );
         let acme = find("acme:x", Span::default()).unwrap_err();
         assert_eq!(acme.message, "unknown collection \"acme\"");
         assert_eq!(alias_for(known("vendor:claude")), "claude_agent");
         assert_eq!(alias_for(known("core:fs")), "std_fs");
+        assert_eq!(alias_for(known("core:daily")), "std_daily");
     }
 
     #[test]
@@ -972,25 +1086,90 @@ mod tests {
             aliased.value_names().contains(&"std_fs") && aliased.value_names().contains(&"git")
         );
 
-        let schedule = bindings(&[("core:schedule", ""), ("core:webhook", "hook")]);
-        assert_eq!(schedule.builtin_kind("daily"), KindOf::Std("daily"));
-        assert_eq!(schedule.builtin_kind("hook"), KindOf::Std("webhook"));
-        assert_eq!(schedule.builtin_kind("webhook"), KindOf::None);
+        let kinds = bindings(&[
+            ("core:daily", "daily"),
+            ("core:interval", "every"),
+            ("core:webhook", "hook"),
+        ]);
+        assert_eq!(kinds.builtin_kind("daily"), KindOf::Std("daily"));
+        assert_eq!(kinds.builtin_kind("every"), KindOf::Std("interval"));
+        assert_eq!(kinds.builtin_kind("hook"), KindOf::Std("webhook"));
+        assert_eq!(kinds.builtin_kind("webhook"), KindOf::None);
+        assert_eq!(kinds.builtin_kind("interval"), KindOf::None);
         assert!(matches!(
             none.builtin_kind("fswatch"),
             KindOf::Staged("fswatch", _)
+        ));
+        assert!(matches!(
+            none.builtin_kind("hourly"),
+            KindOf::Staged(
+                "hourly",
+                Staged::Import {
+                    path: "core:hourly",
+                    ..
+                }
+            )
         ));
         assert_eq!(none.builtin_kind("nightly"), KindOf::None);
         assert!(none
             .service_kind("fswatch", false)
             .is_some_and(|(_, s)| s.is_some()));
         assert_eq!(none.service_kind("fswatch", true), None, "a plugin wins");
-        assert_eq!(schedule.service_kind("daily", true), Some(("daily", None)));
+        assert_eq!(none.service_kind("daily", true), None, "a plugin wins");
+        assert_eq!(kinds.service_kind("daily", true), Some(("daily", None)));
         assert_eq!(
-            schedule.renamed_kind("webhook"),
+            kinds.renamed_kind("webhook"),
             Some(("core:webhook", "hook"))
         );
-        assert_eq!(schedule.renamed_kind("daily"), None);
+        assert_eq!(
+            kinds.renamed_kind("interval"),
+            Some(("core:interval", "every"))
+        );
+        assert_eq!(kinds.renamed_kind("daily"), None);
+    }
+
+    #[test]
+    fn the_retired_schedule_import_stands_for_the_kinds_written_bare() {
+        let mut retired = bindings(&[("core:manual", "manual"), ("core:interval", "every")]);
+        retired.import_retired();
+        assert_eq!(retired.builtin_kind("daily"), KindOf::Std("daily"));
+        assert_eq!(retired.service_kind("daily", true), Some(("daily", None)));
+        assert_eq!(retired.builtin_kind("manual"), KindOf::Std("manual"));
+        assert_eq!(
+            retired.builtin_kind("interval"),
+            KindOf::None,
+            "imported under another name"
+        );
+        assert!(matches!(
+            retired.builtin_kind("fswatch"),
+            KindOf::Staged("fswatch", _)
+        ));
+        assert_eq!(
+            retired.retired_imports(["manual", "monthly", "daily", "daily", "fswatch", "interval"]),
+            ["core:daily", "core:monthly"]
+        );
+        assert_eq!(
+            retired.retired_imports(["fswatch", "every"]),
+            [] as [&str; 0]
+        );
+        let split = schedule_split(Span::default(), &["core:daily", "core:monthly"]);
+        assert_eq!(
+            split.message,
+            "\"core:schedule\" was split so that each schedule kind is its own package"
+        );
+        assert_eq!(
+            split.labels[0].message,
+            "write import \"core:daily\"; import \"core:monthly\""
+        );
+        assert_eq!(
+            split.labels[1].message,
+            "the schedule kinds' packages are core:interval, core:daily, core:hourly, \
+             core:monthly, core:manual"
+        );
+        assert_eq!(
+            schedule_split(Span::default(), &[]).labels[0].message,
+            "delete this import"
+        );
     }
 
     #[test]
@@ -1043,7 +1222,7 @@ mod tests {
     #[test]
     fn a_staging_warning_carries_the_note_the_gate_reads() {
         let staged = Staged::Import {
-            path: "core:schedule",
+            path: "core:daily",
             what: "service kind daily".into(),
         };
         let warning = staging_warning(Span::default(), &staged);

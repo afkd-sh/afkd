@@ -9,7 +9,7 @@
 
 import "core"
 import "core:fswatch"
-import "core:schedule"
+import "core:interval"
 
 heavy :: queue
 

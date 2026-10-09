@@ -71,7 +71,7 @@ fn settings_keys_are_checked() {
         MAIN,
         (
             "apps/settings.afkd",
-            r##"import "core"; import "core:fswatch"; import "core:schedule"; import "vendor:claude"
+            r##"import "core"; import "core:fswatch"; import "core:interval"; import "core:daily"; import "core:hourly"; import "core:manual"; import "vendor:claude"
 
 REPO    :: "/srv/afkd"
 SCRATCH :: "/srv/afkd/cache"
@@ -262,7 +262,7 @@ apps/settings.afkd:69:5: error: "GH-TOKEN" is not an environment variable name
 fn services_are_checked() {
     let long = "é".repeat(201);
     let services = format!(
-        r##"import "core"; import "core:schedule"
+        r##"import "core"; import "core:manual"
 
 import "@test/kanban"
 import "@test/plain"
@@ -459,7 +459,7 @@ fn agents_are_checked() {
         MAIN,
         (
             "apps/agents.afkd",
-            r##"import "core"; import "core:schedule"; import "vendor:claude"; import "vendor:codex"
+            r##"import "core"; import "core:interval"; import "vendor:claude"; import "vendor:codex"
 
 import "@test/kanban"
 
@@ -723,7 +723,7 @@ volume 3
 fn warnings_are_reported() {
     let main = format!(
         "{}{TIDY}",
-        r##"import "core"; import "core:env"; import "core:schedule"; import "core:webhook"; import "vendor:claude"
+        r##"import "core"; import "core:env"; import "core:interval"; import "core:monthly"; import "core:manual"; import "core:webhook"; import "vendor:claude"
 
 import "@test/kanban"
 
@@ -1387,7 +1387,7 @@ fn a_lone_value_of_a_list_key_is_one_item_judged_as_one() {
         MAIN,
         (
             "apps/lists.afkd",
-            r##"import "core"; import "core:fswatch"; import "core:schedule"; import "vendor:claude"
+            r##"import "core"; import "core:fswatch"; import "core:monthly"; import "vendor:claude"
 
 DOC_PATHS :: [ "docs", "日本/設計 ノート" ]
 EVENTS    :: [ "create" ]

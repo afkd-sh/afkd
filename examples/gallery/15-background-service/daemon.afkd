@@ -17,7 +17,7 @@
 
 import "core"
 import "core:fs"
-import "core:schedule"
+import "core:interval"
 import "core:time"
 
 dev_server :: service(interval) {

@@ -649,7 +649,7 @@ fn code_after_a_path_ends_warns_once_per_block() {
     // at what ended every path. Validation still passes.
     assert_main(
         r##"
-import "core"; import "core:git"; import "core:schedule"
+import "core"; import "core:git"; import "core:manual"
 
 after_return :: proc() -> int {
   return 1

@@ -36,7 +36,8 @@
 
 import "core"
 import "core:fswatch"
-import "core:schedule"
+import "core:interval"
+import "core:manual"
 
 // The lane, capacity 1: the default, and what these three want. A per-lane default
 // LEVEL would only say "everyone here is important", so the level belongs to each

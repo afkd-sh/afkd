@@ -490,7 +490,7 @@ fn top_s_recovers_a_service_that_crashed_on_init() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 svc :: service(interval) {
   every 1h
 
@@ -581,7 +581,7 @@ fn top_reverts_a_stranded_starting_badge_on_a_no_op() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 svc :: service(interval) {
   every 1h
 
@@ -808,7 +808,7 @@ fn top_footer_and_help_show_the_rebound_key() {
 /// ack the verdict overwrites within milliseconds.
 #[test]
 fn top_a_flash_shows_in_the_run_and_info_views() {
-    let deploy = "import \"core\"; import \"core:schedule\"\ndeploy :: service(manual) {\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n";
+    let deploy = "import \"core\"; import \"core:manual\"\ndeploy :: service(manual) {\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n";
     let dir = dir_with_tree("", &[("lunchbox", deploy)]);
     let daemon = spawn_headless(dir.path(), &[]);
     assert!(
@@ -896,7 +896,7 @@ fn top_operator_keys_ack_or_refuse_in_the_footer() {
         "",
         &[(
             "lunchbox",
-            "import \"core\"; import \"core:schedule\"\ndeploy :: service(manual) {\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n",
+            "import \"core\"; import \"core:manual\"\ndeploy :: service(manual) {\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n",
         )],
     );
 
@@ -1032,7 +1032,7 @@ fn top_renders_a_next_countdown_that_re_arms_live_after_a_run() {
         "",
         &[(
             "grp",
-            "import \"core\"; import \"core:schedule\"\nsvc :: service(interval) {\n  every 5s\n\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n",
+            "import \"core\"; import \"core:interval\"\nsvc :: service(interval) {\n  every 5s\n\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n",
         )],
     );
 
@@ -1103,7 +1103,7 @@ fn top_renders_the_next_countdown_in_the_two_unit_form() {
         "",
         &[(
             "grp",
-            "import \"core\"; import \"core:schedule\"\nsvc :: service(interval) {\n  every 2m\n\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n",
+            "import \"core\"; import \"core:interval\"\nsvc :: service(interval) {\n  every 2m\n\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n",
         )],
     );
 
@@ -1183,7 +1183,7 @@ fn top_trigger_key_re_bases_an_interval_services_next_countdown() {
         "",
         &[(
             "grp",
-            "import \"core\"; import \"core:schedule\"\nsvc :: service(interval) {\n  every 5m\n\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n",
+            "import \"core\"; import \"core:interval\"\nsvc :: service(interval) {\n  every 5m\n\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n",
         )],
     );
 
@@ -1257,7 +1257,7 @@ fn top_o_opens_one_full_screen_pane_and_tab_swaps_it() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 svc :: service(interval) {
   every 200ms
 
@@ -1359,7 +1359,7 @@ fn top_scope_follows_the_tree_cursor_across_nodes() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 svc :: service(interval) {
   every 200ms
 
@@ -1480,7 +1480,7 @@ fn top_run_tree_shows_a_scrollbar_when_it_overflows() {
         run.push_str(&format!("    $ echo step{i:02}\n"));
     }
     let svc = format!(
-        "import \"core\"; import \"core:schedule\"\nsvc :: service(interval) {{\n  every 300ms\n\n  on_run(run: core.Run) {{\n{run}  }}\n}}\n"
+        "import \"core\"; import \"core:interval\"\nsvc :: service(interval) {{\n  every 300ms\n\n  on_run(run: core.Run) {{\n{run}  }}\n}}\n"
     );
 
     let dir = dir_with_tree("", &[("grp", &svc)]);
@@ -1551,7 +1551,7 @@ fn top_default_icon_flips_to_warning_on_a_failed_run() {
         "",
         &[(
             "grp",
-            "import \"core\"; import \"core:schedule\"\nsvc :: service(interval) {\n  every 200ms\n\n  on_run(run: core.Run) {\n    $ false\n  }\n}\n",
+            "import \"core\"; import \"core:interval\"\nsvc :: service(interval) {\n  every 200ms\n\n  on_run(run: core.Run) {\n    $ false\n  }\n}\n",
         )],
     );
 
@@ -1743,7 +1743,7 @@ fn top_paints_busy_in_the_brand_blue_under_truecolor() {
         "",
         &[(
             "grp",
-            "import \"core\"; import \"core:schedule\"\nsvc :: service(manual) {\n  on_run(run: core.Run) {\n    $ sleep 4\n  }\n}\n",
+            "import \"core\"; import \"core:manual\"\nsvc :: service(manual) {\n  on_run(run: core.Run) {\n    $ sleep 4\n  }\n}\n",
         )],
     );
     write_sibling(dir.path(), "top.afkd", "color truecolor\n");
@@ -1879,7 +1879,7 @@ fn top_paints_the_pre_run_tier_a_darker_step_of_the_accent_under_truecolor() {
     const ACCENT_DIM: vt100::Color = vt100::Color::Rgb(0x29, 0x8a, 0xb9);
 
     let dir = dir_with_config(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 
 heavy :: queue
 
@@ -2038,7 +2038,7 @@ fn top_reports_a_bad_color_value_and_runs_on_in_ansi() {
         "",
         &[(
             "grp",
-            "import \"core\"; import \"core:schedule\"\nsvc :: service(manual) {\n  on_run(run: core.Run) {\n    $ sleep 4\n  }\n}\n",
+            "import \"core\"; import \"core:manual\"\nsvc :: service(manual) {\n  on_run(run: core.Run) {\n    $ sleep 4\n  }\n}\n",
         )],
     );
     write_sibling(dir.path(), "top.afkd", "color truecolour\n");
@@ -2136,7 +2136,7 @@ fn top_default_icon_grows_the_diamond_while_a_run_executes() {
         "",
         &[(
             "grp",
-            "import \"core\"; import \"core:schedule\"\nsvc :: service(manual) {\n  on_run(run: core.Run) {\n    $ sleep 4; false\n  }\n}\n",
+            "import \"core\"; import \"core:manual\"\nsvc :: service(manual) {\n  on_run(run: core.Run) {\n    $ sleep 4; false\n  }\n}\n",
         )],
     );
 
@@ -2337,7 +2337,7 @@ fn lane_numbers(screen: &str) -> Vec<(String, String, String, String)> {
 #[test]
 fn top_lists_the_queue_lanes_and_moves_the_one_under_the_cursor() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 
 heavy :: queue { capacity 2 }
 bulk :: queue { capacity 32 }
@@ -2715,7 +2715,7 @@ archive :: service(interval) {
 #[test]
 fn top_shows_a_queue_blocked_run_as_queued_then_re_anchors_busy_on_acquire() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 
 heavy :: queue
 
@@ -2904,7 +2904,7 @@ waiter :: service(interval) {
 #[test]
 fn top_counts_a_lane_mate_stopped_mid_run_as_held_until_its_run_settles() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 
 heavy :: queue
 
@@ -3014,7 +3014,7 @@ fn top_shows_a_poller_beats_lane_wait_as_queued_then_checking_then_a_live_countd
     std::fs::write(
         daemon_afkd(dir.path()),
         format!(
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 
 import "@local/inbox"
 
@@ -3393,7 +3393,7 @@ fn top_activity_shows_a_live_age_that_ticks_and_refreshes() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:manual"
 svc :: service(manual) {
   on_run(run: core.Run) {
     $ echo ALIVE''MARK
@@ -3521,7 +3521,7 @@ fn top_last_activity_survives_a_daemon_restart() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:manual"
 svc :: service(manual) {
   on_run(run: core.Run) {
     $ echo ALIVE''MARK
@@ -3631,7 +3631,7 @@ fn top_cold_reopen_seeds_the_latest_run_from_disk() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:manual"
 svc :: service(manual) {
   on_run(run: core.Run) {
     $ echo COLD''OUT; false
@@ -3749,7 +3749,7 @@ fn top_cold_reopen_unions_init_and_run_run_dirs() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:manual"
 svc :: service(manual) {
   on_start() {
     if !sh("test -d .config").ok {
@@ -3879,7 +3879,7 @@ fn wedged_busy_daemon_with(
         &[(
             "grp",
             &format!(
-                "import \"core\"; import \"core:schedule\"\n{grp_extra}\nbusy :: service(manual) {{\n  on_run(run: core.Run) {{\n{run_body}  }}\n}}\n"
+                "import \"core\"; import \"core:manual\"\n{grp_extra}\nbusy :: service(manual) {{\n  on_run(run: core.Run) {{\n{run_body}  }}\n}}\n"
             ),
         )],
     );
@@ -4387,7 +4387,7 @@ fn top_o_opens_the_run_view_tab_swaps_the_pane_and_esc_backs_out() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 svc :: service(interval) {
   every 200ms
 
@@ -5026,7 +5026,7 @@ fn top_ctrl_r_reloads_the_daemon_config() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 a :: service(interval) {
   every 1h
 
@@ -5062,7 +5062,7 @@ a :: service(interval) {
         "",
         &[(
             "grp",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 a :: service(interval) {
   every 1h
 
@@ -5398,7 +5398,7 @@ fn top_ctrl_r_marks_a_changed_running_service_stale() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 victim :: service(interval) {
   every 1h
 
@@ -5499,7 +5499,7 @@ fn top_late_attach_snapshots_a_stale_service() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 victim :: service(interval) {
   every 1h
 
@@ -5562,7 +5562,7 @@ fn top_ctrl_r_drops_a_removed_stopped_service() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 keep :: service(interval) {
   every 1h
 
@@ -6006,7 +6006,7 @@ fn top_ctrl_r_flashes_a_malformed_config_fault() {
     write_sibling(
         dir.path(),
         "grp/grp.afkd",
-        "import \"core:schedule\"\n\na :: service(interval) { this is not valid",
+        "import \"core:interval\"\n\na :: service(interval) { this is not valid",
     );
 
     tui.send(b"\x12");
@@ -6115,7 +6115,7 @@ fn top_survives_a_daemon_restart_and_resumes() {
 #[test]
 fn top_keeps_the_selection_bar_across_a_daemon_restart() {
     let dir = dir_with_tree(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 deploy_svc :: service(interval) {
   every 1h
 
@@ -6244,7 +6244,7 @@ a_very_long_service_name_that_fills_the_row :: service(interval) {
 #[test]
 fn top_keeps_the_selection_bar_on_a_connected_drain() {
     let dir = dir_with_tree(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 deploy_svc :: service(interval) {
   every 100ms
 
@@ -6491,7 +6491,7 @@ fn top_trigger_key_runs_a_none_service_once() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:manual"
 svc :: service(manual) {
   on_run(run: core.Run) {
     $ echo ran >> runs.log
@@ -6567,7 +6567,7 @@ fn top_group_t_confirms_then_runs_every_member() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:manual"
 svc_one :: service(manual) {
   on_run(run: core.Run) {
     $ echo ran >> svc_one.log
@@ -6668,7 +6668,7 @@ fn top_force_stops_a_wedged_service_and_reclaims_it_on_the_join() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:manual"
 wedged :: service(manual) {
   on_run(run: core.Run) {
     $ cat wedge.fifo
@@ -6847,7 +6847,7 @@ fn top_gains_and_loses_a_pool_copys_card_live() {
     // A wide CJK icon on the base, so "the copy carries its base's metadata" is proved
     // against a glyph the default 🔹 could never be mistaken for.
     let dir = dir_with_tree(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 bosse :: service(interval) {
   every 200ms
 
@@ -7435,7 +7435,7 @@ fn top_open_peek_renders_a_ran_nodes_activity_in_band() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 pulse :: proc() {
   $ echo peek-node-abc
 }
@@ -7495,7 +7495,7 @@ fn top_open_peek_descends_into_a_finished_containers_leaves() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 inner :: proc() {
   $ echo tool-alpha
   $ echo tool-bravo
@@ -7572,7 +7572,7 @@ fn top_open_peek_holds_the_last_content_run_across_childless_ones() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 deep :: proc() {
   $ echo tool-alpha
   $ echo tool-bravo
@@ -7665,7 +7665,7 @@ fn top_tree_view_opens_and_renders_the_run_tree() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 greet :: proc() {
   $ false
 }
@@ -7734,7 +7734,7 @@ fn top_tree_view_renders_a_silent_command_as_zero_lines() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 silent :: proc() {
   $ true
 }
@@ -7790,7 +7790,7 @@ fn top_reattach_mid_drain_still_reads_quitting() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 svc :: service(interval) {
   every 100ms
 
@@ -7864,7 +7864,7 @@ svc :: service(interval) {
 #[test]
 fn top_drain_header_counts_the_drain_not_the_daemon_uptime() {
     let dir = dir_with_tree(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 staubchen_north :: service(interval) {
   // In package main ⇒ top-level, so the drained service is on the grid the
   // moment either client attaches.
@@ -7979,7 +7979,7 @@ staubchen_north :: service(interval) {
 #[test]
 fn top_drain_header_paints_the_whole_segment_in_the_stopping_hue() {
     let dir = dir_with_tree(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 staubchen_north :: service(interval) {
   // In package main ⇒ top-level (no group header to collapse over it), so the
   // drained service's badge row is on the grid the moment the client attaches.
@@ -8105,7 +8105,7 @@ staubchen_north :: service(interval) {
 #[test]
 fn top_drain_footer_keeps_the_legend_minus_the_refused_keys() {
     let dir = dir_with_tree(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 staubchen_north :: service(interval) {
   // In package main ⇒ top-level, so the cursor lands on the service row (not a
   // collapsed group header) and the footer under test is the service-row one.
@@ -8279,7 +8279,7 @@ fn top_stop_from_another_services_dsl_waits_for_the_run() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "core:daemon"; import "core:schedule"
+            r#"import "core"; import "core:daemon"; import "core:interval"
 worker :: service(interval) {
   every 100ms
 
@@ -8385,7 +8385,7 @@ fn top_operator_x_stop_shows_stopping_then_settles_stopped() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 worker :: service(interval) {
   every 100ms
 
@@ -8453,7 +8453,7 @@ fn top_operator_r_restart_reads_stopping_then_starting_across_a_reattach() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 worker :: service(interval) {
   every 100ms
 
@@ -8570,7 +8570,7 @@ fn top_a_reattached_client_force_stops_a_restart_it_did_not_start() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:manual"
 wedged :: service(manual) {
   on_run(run: core.Run) {
     $ cat wedge.fifo
@@ -8687,7 +8687,7 @@ fn top_operator_s_start_holds_starting_through_init_across_a_reattach() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 svc :: service(interval) {
   every 1h
 
@@ -8847,7 +8847,7 @@ fn top_reads_the_daemons_run_history_after_a_restart() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:manual"
 svc :: service(manual) {
   on_run(run: core.Run) {
     $ sleep 1; test ! -f FAIL
@@ -9092,7 +9092,7 @@ watcher :: service(fswatch) {
 
 /// The shared-lane fixture of the two `ops.heavy` tests below, package main's half: `b` joins
 /// the lane qualified as `queue ops.heavy` at `priority high`, and `loner` joins no lane.
-const QUEUE_MAIN: &str = r#"import "core"; import "core:schedule"
+const QUEUE_MAIN: &str = r#"import "core"; import "core:interval"
 b :: service(interval) {
   every 1h
 
@@ -9115,7 +9115,7 @@ loner :: service(interval) {
 
 /// …and package `ops`'s half: the `heavy` lane, joined by `a` with the bare in-package
 /// spelling `queue heavy` at the default level.
-const QUEUE_OPS: &str = r#"import "core"; import "core:schedule"
+const QUEUE_OPS: &str = r#"import "core"; import "core:interval"
 heavy :: queue
 
 a :: service(interval) {
@@ -9224,7 +9224,7 @@ fn top_info_view_shows_the_in_flight_run_not_none() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:manual"
 svc :: service(manual) {
   on_run(run: core.Run) {
     $ sleep 2
@@ -9304,7 +9304,7 @@ fn top_late_attach_shows_the_true_state_dwell() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 svc :: service(interval) {
   every 1h
 
@@ -9399,7 +9399,7 @@ fn top_folds_a_run_tree_from_the_wire() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 wf :: proc() {
   $ true
   $ true
@@ -9527,7 +9527,7 @@ fn top_snapshot_carries_a_next_run_for_an_armed_interval_but_not_a_parked_one() 
         "",
         &[(
             "grp",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 armed :: service(interval) {
   every 1h
 
@@ -9667,7 +9667,7 @@ fn top_tree_view_renders_the_metadata_rail_with_a_cost() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 poster :: agent(claude) { }
 
 wf :: proc() {
@@ -9751,7 +9751,7 @@ fn top_a_growing_peek_never_moves_the_cursor_off_its_service() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 pulse :: proc() {
   $ c=$(cat tick.count 2>/dev/null || echo 0); echo $((c+1)) > tick.count
   $ echo tick-one
@@ -9865,7 +9865,7 @@ beta :: service(interval) {
 #[test]
 fn top_b_lenses_the_board_to_the_busy_services() {
     let dir = dir_with_tree(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 slow :: service(interval) {
   every 1h
 
@@ -9994,7 +9994,7 @@ fn top_b_lenses_away_a_queued_and_a_checking_poller() {
     std::fs::write(
         daemon_afkd(dir.path()),
         format!(
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 
 import "@local/inbox"
 

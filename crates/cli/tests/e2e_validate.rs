@@ -185,7 +185,7 @@ fn a_package_line_fails_validate() {
     // A file's directory names its package, so a `package` line is a load error, matching
     // its directory or not: a self-update to this build refuses a config that kept one.
     let dir = dir_with_config(
-        "#!/usr/bin/env afkd\n// 監視: the entry\nimport \"shared\"; import \"core\"; import \"core:schedule\"\n\n\
+        "#!/usr/bin/env afkd\n// 監視: the entry\nimport \"shared\"; import \"core\"; import \"core:manual\"\n\n\
          welcome :: service(manual) {\n  on_run(run: core.Run) {\n    shared.greet()\n  }\n}\n",
     );
     write_sibling(
@@ -225,7 +225,7 @@ fn a_slot_short_of_its_signature_fails_validate() {
     // A slot writes its kind's whole signature, typed: an untyped parameter and a missing
     // one are each a load error whose hint is the signature to copy, and a self-update to
     // this build refuses a config that kept the short form.
-    let short = "import \"core\"; import \"core:fswatch\"; import \"core:schedule\"\n\nwatch :: service(fswatch) {\n  paths [ \"docs/設計 ノート\" ]\n  \
+    let short = "import \"core\"; import \"core:fswatch\"; import \"core:interval\"\n\nwatch :: service(fswatch) {\n  paths [ \"docs/設計 ノート\" ]\n  \
                  on_run(run) {\n    $ echo rebuilt in #{run.id} → 本番 ✓\n    $ make docs\n  }\n}\n\n\
                  tick :: service(interval) {\n  every 1h\n  on_run() {\n    $ echo tick\n  }\n}\n";
     let dir = dir_with_config(short);
@@ -468,7 +468,7 @@ fn an_as_equal_to_the_default_name_warns_and_validate_and_fmt_pass() {
     // pinned beside these in the lang crate's names.rs, with a test plugin installed.)
     let src = r#"import "shared" as shared
 import "core:fs" as fs
-import "core"; import "core:schedule"
+import "core"; import "core:manual"
 
 NOTE :: "上限 #{shared.QUOTA} — ✓"
 
@@ -511,7 +511,7 @@ tidy :: service(manual) {
     let formatted = std::fs::read_to_string(&entry).expect("read the formatted file");
     assert!(
         formatted.starts_with(
-            "import \"core\"\nimport \"core:fs\" as fs\nimport \"core:schedule\"\nimport \"shared\" as shared\n\n"
+            "import \"core\"\nimport \"core:fs\" as fs\nimport \"core:manual\"\nimport \"shared\" as shared\n\n"
         ),
         "the imports sort and keep their `as`:\n{formatted}"
     );
@@ -837,7 +837,7 @@ fn a_lane_written_with_slots_is_invalid_with_errors_naming_capacity() {
     // at run time with `daemon.set_slots`. It is refused — each old name an error whose
     // hint writes the new one — and the paused lanes still say they are paused.
     let dir = dir_with_config(
-        "import \"shared\"\nimport \"core\"\nimport \"core:daemon\"\nimport \"core:schedule\"\n\n\
+        "import \"shared\"\nimport \"core\"\nimport \"core:daemon\"\nimport \"core:manual\"\n\n\
          // 夜間: let the develop lane take one card at a time — 一枚ずつ\n\
          open_develop :: service(manual) {\n  on_run(run: core.Run) {\n    \
          daemon.set_slots(shared.develop, 1)\n  }\n}\n",
@@ -1119,7 +1119,7 @@ fn a_package_imported_from_two_packages_loads_once() {
     write_sibling(
         dir.path(),
         "shared/shared.afkd",
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 
 HELPER :: "/opt/helper"
 
@@ -1413,7 +1413,7 @@ fn env_name_and_env_index_are_load_errors() {
 /// The std imports card's example (lang-v2 §3.4), as a reader would save it.
 const STD_IMPORTS_EXAMPLE: &str = r##"import "core"
 import "core:fs"
-import "core:schedule"
+import "core:daily"
 
 nightly :: service(daily) {
   at [ "02:00" ]
@@ -1445,7 +1445,7 @@ fn the_std_imports_example_validates_and_warns_once_per_missing_import() {
     assert_eq!(code, Some(0), "{stdout}{stderr}");
     assert!(stdout.contains(": valid"), "{stdout}");
     assert_eq!(stderr.matches(": warning: ").count(), 3, "{stderr}");
-    for import in ["core", "core:fs", "core:schedule"] {
+    for import in ["core", "core:fs", "core:daily"] {
         assert!(
             stderr.contains(&format!("add import \"{import}\" at the top of the file")),
             "{import}: {stderr}"
@@ -1454,11 +1454,74 @@ fn the_std_imports_example_validates_and_warns_once_per_missing_import() {
 }
 
 #[test]
+fn validate_json_carries_the_schedule_split_hint() {
+    // `import "core:schedule"` is one error whose JSON record spans the import and whose
+    // hint is the text for that span: written over it, as a config rewrite does, the
+    // config validates with no warning.
+    let src = r##"// 夜間ジョブ — the nightly build and an on-demand deploy
+import "core"
+import "core:schedule"
+import "vendor:claude"
+
+builder :: agent(claude) {
+  model "opus"
+}
+
+nightly :: service(daily) {
+  at [ "02:00" ]
+
+  on_run(run: core.Run) {
+    r := builder <- "build #{run.id} — 夜 ✓"
+    if !r.ok {
+      fail(r.error)
+    }
+  }
+}
+
+deploy :: service(manual) {
+  on_run(run: core.Run) {
+    $ ./deploy.sh
+  }
+}
+"##;
+    let dir = dir_with_config(src);
+    let out = run_subcommand_args(dir.path(), &["validate", "--log-format", "json"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    let records: Vec<serde_json::Value> = stderr
+        .lines()
+        .filter(|l| l.starts_with('{'))
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}")))
+        .collect();
+    let [split] = records.as_slice() else {
+        panic!("one record:\n{stderr}");
+    };
+    assert_eq!(
+        split["message"],
+        "\"core:schedule\" was split so that each schedule kind is its own package"
+    );
+    assert_eq!(
+        (&split["line"], &split["col"], &split["end_col"]),
+        (&3.into(), &1.into(), &23.into()),
+        "the whole import"
+    );
+    let hint = split["hints"][0].as_str().expect("a hint");
+    assert_eq!(hint, "write import \"core:daily\"; import \"core:manual\"");
+
+    let line = src.lines().nth(2).expect("the import line");
+    let fixed = src.replacen(line, hint.strip_prefix("write ").expect("write"), 1);
+    let dir = dir_with_config(&fixed);
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(!stderr.contains("warning:"), "{stderr}");
+}
+
+#[test]
 fn a_package_named_fs_beside_core_fs_as_std_fs_validates() {
     // Nothing reserves `fs`: a package of your own takes it, and the std package comes in
     // under another name.
     let dir = dir_with_config(
-        "import \"core\"\nimport \"core:fs\" as std_fs\nimport \"core:schedule\"\nimport \"fs\"\n\n\
+        "import \"core\"\nimport \"core:fs\" as std_fs\nimport \"core:daily\"\nimport \"fs\"\n\n\
          tidy :: service(daily) {\n  at [ \"03:00\" ]\n\n  on_run(run: core.Run) {\n    \
          fs.archive(\"#{run.scratch_dir}/ログ\")\n    \
          text, err := std_fs.read_file(\"#{run.scratch_dir}/notes.md\")\n    \

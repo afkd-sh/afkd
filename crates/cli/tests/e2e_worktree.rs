@@ -32,7 +32,7 @@ fn git_worktree_writes_do_not_leak_into_the_main_checkout() {
     }
 
     let dir = dir_with_config(
-        r#"import "core"; import "core:git"; import "core:schedule"
+        r#"import "core"; import "core:git"; import "core:interval"
 
 worker :: service(interval) {
   every 100ms

@@ -501,11 +501,25 @@ struct Pos {
     /// A schema could take a bare enum word here, so an unresolved bare name is not
     /// an error.
     enum_word: bool,
+    /// A setting's bare word, which its schema reads before a std package of that name:
+    /// `permission_mode manual` beside `import "core:manual"`.
+    setting: bool,
 }
 
-const VALUE: Pos = Pos { enum_word: false };
+const VALUE: Pos = Pos {
+    enum_word: false,
+    setting: false,
+};
 
-const ENUM: Pos = Pos { enum_word: true };
+const ENUM: Pos = Pos {
+    enum_word: true,
+    setting: false,
+};
+
+const SETTING: Pos = Pos {
+    enum_word: true,
+    setting: true,
+};
 
 pub(crate) struct Resolver<'p, 'o> {
     pub(crate) program: &'p Program,
@@ -791,53 +805,48 @@ impl<'p, 'o> Resolver<'p, 'o> {
     }
 
     /// Binds the std imports of `file` in `names`, after its packages and plugins: each
-    /// under its default or `as` name, which no other import of the file may bind.
+    /// under its default or `as` name, which no other import of the file may bind. An
+    /// import of the retired `core:schedule` is the error whose hint writes the imports of
+    /// the schedule kinds the file's services write bare.
     fn bind_std(&mut self, id: FileId, file: &'p LoadedFile, names: &mut FileNames<'p>) {
         let mut paths: HashMap<&str, Span> = HashMap::new();
+        let mut retired = None;
         for import in &file.imports.std {
-            // A path the collection lacks, which the loader reported.
-            let Some(package) = import.package else {
-                continue;
+            let path = match import.package {
+                Some(package) => package.path,
+                None if import.path == collection::SCHEDULE => collection::SCHEDULE,
+                // A path the collection lacks, which the loader reported.
+                None => continue,
             };
-            if let Some(&first) = paths.get(package.path) {
+            if let Some(&first) = paths.get(path) {
                 let note = format!("the first is here {}", self.at(id, first));
                 self.push(
                     id,
                     Diagnostic::error(
                         import.path_span,
-                        format!("\"{}\" is imported twice in this file", package.path),
+                        format!("\"{path}\" is imported twice in this file"),
                     )
                     .note(note)
                     .hint("delete this import"),
                 );
                 continue;
             }
-            paths.insert(package.path, import.path_span);
+            paths.insert(path, import.path_span);
+            let Some(package) = import.package else {
+                names.std.import_retired();
+                retired = Some(import.span);
+                continue;
+            };
             names.std.import(package.path);
-            let (name, span) = match (package.binds, &import.alias) {
-                (None, Some(alias)) => {
-                    self.push(
-                        id,
-                        Diagnostic::error(
-                            alias.span,
-                            format!(
-                                "{} binds no name: its kinds are written bare, as in service(daily)",
-                                package.path
-                            ),
-                        )
-                        .hint(format!("drop `as {}`", alias.name)),
-                    );
-                    continue;
-                }
-                (None, None) => continue,
-                (Some(_), Some(alias)) => (alias.name.as_str(), alias.span),
-                (Some(name), None) => (name, import.path_span),
+            let (name, span) = match &import.alias {
+                Some(alias) => (alias.name.as_str(), alias.span),
+                None => (package.binds, import.path_span),
             };
             if is_reserved_word(name) {
                 self.reserved(id, span, name);
                 continue;
             }
-            if import.alias.is_some() && package.binds == Some(name) {
+            if import.alias.is_some() && package.binds == name {
                 self.push(id, renames_nothing(span, name));
             }
             // The other import, with its own rename.
@@ -867,6 +876,23 @@ impl<'p, 'o> Resolver<'p, 'o> {
                 continue;
             }
             names.std.bind(name, package.path, span);
+        }
+        if let Some(span) = retired {
+            // The one-segment kinds of the file's services, which are top-level (§13).
+            let kinds = file.ast.items.iter().filter_map(|item| match item {
+                Item::Decl(decl) => match &decl.value {
+                    DeclValue::Def(def) if def.kind == DefKind::Service => {
+                        match def.arg.as_ref()?.segments.as_slice() {
+                            [kind] => Some(kind.name.as_str()),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                },
+                _ => None,
+            });
+            let imports = names.std.retired_imports(kinds);
+            self.push(id, collection::schedule_split(span, &imports));
         }
     }
 
@@ -1751,7 +1777,7 @@ impl<'p> Resolver<'p, '_> {
                 && matches!(setting.key.name.as_str(), "read_write" | "read_only");
             match &setting.value {
                 SettingValue::Expr(value) => match &value.kind {
-                    ExprKind::Name(_) => self.walk_expr(w, value, ENUM),
+                    ExprKind::Name(_) => self.walk_expr(w, value, SETTING),
                     ExprKind::List(items) => {
                         for item in items {
                             if paths && listed_scratch(item) && w.local("run").is_none() {
@@ -1759,7 +1785,7 @@ impl<'p> Resolver<'p, '_> {
                                 continue;
                             }
                             let pos = match item.kind {
-                                ExprKind::Name(_) => ENUM,
+                                ExprKind::Name(_) => SETTING,
                                 _ => VALUE,
                             };
                             self.walk_expr(w, item, pos);
@@ -2067,11 +2093,12 @@ impl<'p> Resolver<'p, '_> {
                 In::Load => self.push(w.file, self_outside(expr.span, false)),
             },
             ExprKind::Str(lit) | ExprKind::Shell(lit) => self.walk_str(w, lit),
-            ExprKind::Name(name) => {
-                if let Some(target) = self.walk_root(w, name, expr.span, pos.enum_word) {
-                    self.not_a_value(w.file, expr.span, target, name);
-                }
-            }
+            ExprKind::Name(name) => match self.walk_root(w, name, expr.span, pos.enum_word) {
+                // The schema's: one of the setting's words, else not a value (§4.3).
+                Some(Target::Std(_)) if pos.setting => {}
+                Some(target) => self.not_a_value(w.file, expr.span, target, name),
+                None => {}
+            },
             ExprKind::List(items) => {
                 for item in items {
                     self.walk_expr(w, item, VALUE);

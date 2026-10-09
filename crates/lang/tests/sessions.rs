@@ -64,7 +64,7 @@ fn tree(src: &str) -> (tempfile::TempDir, Vec<InstalledPlugin>) {
 #[track_caller]
 fn assert_slot(procs: &str, body: &str, expected: &str) {
     let src = format!(
-        r##"import "core"; import "core:schedule"; import "vendor:claude"; import "vendor:codex"
+        r##"import "core"; import "core:manual"; import "vendor:claude"; import "vendor:codex"
 
 coder :: agent(claude) {{ model "opus" }}
 reviewer :: agent(codex) {{ model "gpt-5.1-codex" }}
@@ -321,7 +321,7 @@ daemon.afkd:10:5: error: only an agent or a session can be sent to, found string
 #[test]
 fn a_plugin_worker_kind_has_no_sessions() {
     let (dir, installed) = tree(
-        r##"import "core"; import "core:schedule"; import "vendor:claude"
+        r##"import "core"; import "core:manual"; import "vendor:claude"
 import "@test/scribe"; import "@test/kanban"; import "@test/plain"
 
 writer :: agent(scribe) { model "scribe-2" }

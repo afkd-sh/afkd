@@ -32,7 +32,7 @@ fn a_slot_without_parentheses_is_an_error() {
     // The hint writes every parameter the kind passes; the body is still checked, and
     // the parameters it reads do not report again.
     assert_slots(
-        r##"import "core"; import "core:schedule"
+        r##"import "core"; import "core:daily"; import "core:manual"
 import "@test/kanban"
 
 nightly :: service(daily) {
@@ -86,7 +86,7 @@ daemon.afkd:23:6: error: "env" is not a code slot: only a slot takes parameters
 fn a_written_slot_parameter_type_must_match_the_kind() {
     // A type the resolver already reports as unknown is not a mismatch too.
     assert_slots(
-        r##"import "core"; import "core:fswatch"; import "core:schedule"; import "core:webhook"
+        r##"import "core"; import "core:fswatch"; import "core:daily"; import "core:manual"; import "core:webhook"
 import "@test/kanban"
 
 nightly :: service(daily) {
@@ -148,7 +148,7 @@ daemon.afkd:18:34: error: parameter "changes" of on_run is list[string] under se
 fn a_slot_names_no_more_parameters_than_the_kind_provides() {
     // `_` skips a parameter, typed like any other.
     assert_slots(
-        r##"import "core"; import "core:schedule"
+        r##"import "core"; import "core:daily"
 import "@test/kanban"
 
 nightly :: service(daily) {
@@ -190,7 +190,7 @@ fn a_slot_writes_its_whole_signature() {
     // one error per slot, at its first fault, with the signature to copy. The body is
     // still checked with the kind's parameters, so what it reads does not report again.
     assert_slots(
-        r##"import "core"; import "core:fswatch"; import "core:schedule"; import "core:webhook"
+        r##"import "core"; import "core:fswatch"; import "core:interval"; import "core:daily"; import "core:manual"; import "core:webhook"
 import "@test/kanban"
 
 tick :: service(interval) {
@@ -282,7 +282,7 @@ fn there_is_no_run_namespace() {
     // Run data is a run slot's first parameter: code without one names no run, and a
     // setting or constant is read before any run.
     assert_slots(
-        r##"import "core"; import "core:schedule"; import "vendor:claude"
+        r##"import "core"; import "core:daily"; import "vendor:claude"
 import "@test/kanban"
 
 SCRATCH :: "#{run.scratch_dir}/cache"
@@ -360,7 +360,7 @@ daemon.afkd:31:5: error: proc "keep" takes a core.Run, and on_stop has no run
 #[test]
 fn self_is_valid_only_in_a_services_own_slots() {
     assert_slots(
-        r##"import "core"; import "core:daemon"; import "core:schedule"
+        r##"import "core"; import "core:daemon"; import "core:daily"
 
 ME :: self
 
@@ -415,7 +415,7 @@ fn a_proc_taking_a_run_cannot_be_called_from_on_start_on_stop_or_on_claim() {
     // Judged where the call is written: a proc holds a run only when it is given one.
     // `on_claim` runs before the run exists, so it is runless like the base slots.
     assert_slots(
-        r##"import "core"; import "core:git"; import "core:schedule"
+        r##"import "core"; import "core:git"; import "core:daily"
 import "@test/kanban"
 
 plan :: proc(run: core.Run, phase: string) {
@@ -581,7 +581,7 @@ fn session_per_claim_needs_a_claiming_trigger() {
     // Reached directly from a slot or through a proc; one error per setting, at the
     // first service that reaches it.
     assert_slots(
-        r##"import "core"; import "core:schedule"; import "vendor:claude"
+        r##"import "core"; import "core:daily"; import "core:hourly"; import "vendor:claude"
 import "@test/kanban"
 
 groomer :: agent(claude) {
@@ -613,7 +613,7 @@ nightly :: service(daily) {
   }
 }
 
-hourly :: service(hourly) {
+chime :: service(hourly) {
   at [ ":15" ]
   on_run(run: core.Run) {
     groomer <- "again"
@@ -683,7 +683,7 @@ cards :: service(kanban) {
 fn a_listed_scratch_dir_warns_that_it_is_bound_automatically() {
     // Every sandbox binds the run's scratch dir (§10.1): listing it only warns, the
     // work_dir check looks past it, and the IR drops it.
-    let src = r##"import "core"; import "core:schedule"
+    let src = r##"import "core"; import "core:daily"
 
 jail :: sandbox {
   network    loopback

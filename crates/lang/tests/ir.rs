@@ -233,7 +233,7 @@ b :: agent(claude) {
     );
 
     let program = ir_of(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:monthly"
 
 m :: service(monthly) {
   day [ 1, first_mon, last ]
@@ -290,7 +290,7 @@ fn code_resolves_words_absence_and_instance_copies() {
     let installed = [provider(&root, "@test/kanban")];
     let dir = config_dir(&[(
         "daemon.afkd",
-        r#"import "core"; import "core:daemon"; import "core:env"; import "core:schedule"
+        r#"import "core"; import "core:daemon"; import "core:env"; import "core:manual"
 
 import "@test/kanban"
 
@@ -515,7 +515,7 @@ fn a_package_imported_under_as_keeps_its_identity() {
     let dir = config_dir(&[
         (
             "daemon.afkd",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:manual"
 import "clients/acme" as acme_client
 
 hello :: service(manual) {
@@ -528,7 +528,7 @@ hello :: service(manual) {
         ),
         (
             "clients/acme/acme.afkd",
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:manual"
 
 REGION :: "東京"
 
@@ -791,7 +791,7 @@ t :: proc() {
 #[test]
 fn a_setting_that_cannot_be_evaluated_is_an_error() {
     let errors = errors_of(
-        r#"import "core"; import "core:env"; import "core:schedule"
+        r#"import "core"; import "core:env"; import "core:manual"
 
 big :: queue { capacity 9223372036854775807 + 1 }
 
@@ -822,7 +822,7 @@ site :: service(manual) {
 #[test]
 fn a_struct_is_a_value_at_load_and_a_map_in_code() {
     let program = ir_of(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:manual"
 
 Repo :: struct { path: string, branch: string }
 
@@ -859,7 +859,7 @@ site :: service(manual) {
 #[test]
 fn a_destructuring_and_a_discard_lower_with_none_for_each_underscore() {
     let program = ir_of(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:manual"
 
 split :: proc(s: string) -> (string, string) {
   return s, "日本 x"
@@ -916,7 +916,7 @@ site :: service(manual) {
 fn compound_durations_build_in_settings_calls_and_jitter() {
     // Wherever a duration goes, a compound builds to the milliseconds its parts add up to.
     let program = ir_of(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 
 brownout :: service(interval) {
   every 4m30s~7m
@@ -1005,7 +1005,7 @@ fn constant_reads_fold_and_optional_reads_do_not() {
     // literal key path off a constant is its value, and every read the checker types
     // `V?` stays a read for the run, `nil` when missing.
     let program = ir_of(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:manual"
 
 SITES :: { blog: { dir: "/srv/日本 blog" }, "web-ui": { dir: "/srv/ui" } }
 
@@ -1049,7 +1049,7 @@ site :: service(manual) {
 #[test]
 fn a_dollar_value_lowers_to_a_shell_expression() {
     let program = ir_of(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:manual"
 
 tests :: proc() -> core.Process_Result {
   return $ cargo test \
@@ -1096,7 +1096,7 @@ fn a_fail_in_an_expression_lowers_to_a_fail_expression() {
     // Inside an expression `fail(…)` is its own form (lang-v2 §7.10); on a line of its
     // own, parenthesized or not, it stays the statement.
     let program = ir_of(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:manual"
 
 site :: service(manual) {
   on_run(run: core.Run) {
@@ -1164,7 +1164,7 @@ fn bare_and_bracketed_settings_lists_build_the_same() {
 #[test]
 fn a_lone_value_of_a_list_key_is_a_list_of_one_and_a_list_stays_one() {
     let program = ir_of(
-        r##"import "core"; import "core:fswatch"; import "core:schedule"
+        r##"import "core"; import "core:fswatch"; import "core:monthly"
 
 DOC_PATHS :: [ "docs", "日本/設計 ノート" ]
 

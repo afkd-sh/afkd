@@ -2274,7 +2274,7 @@ const DEFINE_BEFORE_USE_FIXTURE: &str = r##"// Adversarial fixture for the defin
 import "core"
 import "core:daemon"
 import "core:fs"
-import "core:schedule"
+import "core:interval"
 
 REPO     :: "/srv/données/#cache//x"   // `//` and `#` inside the string, then a comment
 CAPACITY :: { heavy: 2 }                // a map key spelled like the lane below
@@ -2489,7 +2489,7 @@ Prose above the fence, mentioning `service` so a token scan has something to che
 ```conf
 // a complete file: unicode, a wide line, and a blank line in the middle
 import "core"
-import "core:schedule"
+import "core:interval"
 
 GREETING :: "héllo — 世界 ✓"
 
@@ -2845,7 +2845,7 @@ The `tools` package is a directory of its own:
 ```conf
 // ツール: a nightly job in its own package.
 import "core"
-import "core:schedule"
+import "core:interval"
 
 nightly :: service(interval) {
   every 24h
@@ -4479,7 +4479,7 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
 
     // 0 — a valid config validates, and says so on stdout.
     let good = dir_with_config(
-        "import \"core\"\nimport \"core:schedule\"\n\n\
+        "import \"core\"\nimport \"core:interval\"\n\n\
          nightly :: service(interval) {\n  every    1h\n  work_dir \"/tmp\"\n\n  \
          on_run(run: core.Run) {\n    $ true\n  }\n}\n",
     );
@@ -4531,7 +4531,7 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
     // 3 — the config is fine and the *host* is not: an empty `PATH` hides the worker CLI
     // the agent needs, so `doctor` reports the gap rather than a config fault.
     let needs_a_worker = dir_with_config(
-        "import \"core\"\nimport \"core:schedule\"\n\n\
+        "import \"core\"\nimport \"core:interval\"\n\n\
          reviewer :: agent(claude) {\n  model \"opus\"\n}\n\n\
          review :: service(interval) {\n  every    1h\n  work_dir \"/tmp\"\n\n  \
          on_run(run: core.Run) {\n    reviewer <- \"review\"\n  }\n}\n",
@@ -4556,7 +4556,7 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
     // find the run already inside its sleep.
     let wedged = dir_with_config(
         r#"import "core"
-import "core:schedule"
+import "core:interval"
 
 worker :: service(interval) {
   every 100ms

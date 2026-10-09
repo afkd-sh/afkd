@@ -47,7 +47,9 @@ fn rendered(found: &[Found]) -> String {
 const FRAME_IMPORTS: &str = "import \"core\"\nimport \"core:fs\"\nimport \"core:git\"\n\
                              import \"core:env\"\nimport \"core:daemon\"\n\
                              import \"core:time\"\nimport \"core:strconv\"\n\
-                             import \"core:schedule\"\nimport \"core:fswatch\"\n\
+                             import \"core:interval\"\nimport \"core:daily\"\n\
+                             import \"core:hourly\"\nimport \"core:monthly\"\n\
+                             import \"core:manual\"\nimport \"core:fswatch\"\n\
                              import \"core:webhook\"\nimport \"vendor:claude\"\n\
                              import \"vendor:codex\"\n";
 
@@ -168,13 +170,13 @@ fn a_partial_block_s_frame_brings_the_std_imports_it_does_not_clash_with() {
     assert!(found.is_empty(), "{}", rendered(&found));
 
     let decl = "git :: proc(repo: string) {\n  $ git -C #{repo} fetch\n}\n\n\
-                env := 1\ncodex := 2\nimport \"@acme/fs\"\nimport \"core:webhook\" as hook\n\
+                env := 1\ncodex := 2\nhourly := 3\nimport \"@acme/fs\"\nimport \"core:webhook\" as hook\n\
                 import \"shared\" as time\n";
     let imports = frame_imports(decl);
     for kept in [
         "\"core\"",
         "\"core:daemon\"",
-        "\"core:schedule\"",
+        "\"core:daily\"",
         "\"vendor:claude\"",
     ] {
         assert!(imports.contains(kept), "{kept} in {imports}");
@@ -185,6 +187,7 @@ fn a_partial_block_s_frame_brings_the_std_imports_it_does_not_clash_with() {
         "core:fs\"",
         "core:webhook",
         "core:time",
+        "core:hourly",
         "vendor:codex",
     ] {
         assert!(!imports.contains(dropped), "{dropped} in {imports}");
@@ -204,7 +207,7 @@ fn a_partial_block_s_frame_brings_the_std_imports_it_does_not_clash_with() {
         .filter(|f| needs_std_import(&f.diagnostic))
         .collect();
     assert_eq!(staged.len(), 2, "{}", rendered(&found));
-    let imported = format!("import \"core\"\nimport \"core:schedule\"\n\n{complete}");
+    let imported = format!("import \"core\"\nimport \"core:daily\"\n\n{complete}");
     let found = block(Shape::Complete, &imported);
     assert!(found.is_empty(), "{}", rendered(&found));
 }
@@ -215,7 +218,7 @@ fn a_tree_diagnostic_keeps_its_own_file() {
         ("daemon.afkd".into(), "import \"tools\"\n".into()),
         (
             "tools/tools.afkd".into(),
-            "// ツール\nimport \"core\"\nimport \"core:schedule\"\n\nnightly :: service(manual) {\n  on_run(run: core.Run) {\n    frobnicate()\n  }\n}\n"
+            "// ツール\nimport \"core\"\nimport \"core:manual\"\n\nnightly :: service(manual) {\n  on_run(run: core.Run) {\n    frobnicate()\n  }\n}\n"
                 .into(),
         ),
     ]);
@@ -268,7 +271,7 @@ fn a_top_block_reads_as_top_afkd() {
 #[test]
 fn env_home_reads_the_doc_home_and_nothing_else_is_set() {
     // Unset, `HOME` falls back to a relative path, which `work_dir` refuses.
-    let home = "import \"core\"\nimport \"core:env\"\nimport \"core:schedule\"\n\n\
+    let home = "import \"core\"\nimport \"core:env\"\nimport \"core:manual\"\n\n\
                 HOME :: env.get(\"HOME\") ?? \".\"\n\n\
                 work :: service(manual) {\n  work_dir \"#{HOME}/src\"\n  on_run(run: core.Run) { }\n}\n";
     let found = block(Shape::Complete, home);

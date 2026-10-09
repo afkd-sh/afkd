@@ -246,7 +246,7 @@ mod tests {
         move |name| vars.get(name).cloned()
     }
 
-    const V2_MAIN: &str = "#!/usr/bin/env afkd\n// the daemon\nimport \"core\"\nimport \"core:schedule\"\n\nhello :: service(manual) {\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n";
+    const V2_MAIN: &str = "#!/usr/bin/env afkd\n// the daemon\nimport \"core\"\nimport \"core:manual\"\n\nhello :: service(manual) {\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n";
 
     #[test]
     fn the_switch_routes_by_the_entry_files_extension() {
@@ -294,7 +294,7 @@ mod tests {
             ("daemon.afkd", "\n\nimport \"tools\"\n"),
             (
                 "tools/tools.afkd",
-                "import \"core\"; import \"core:schedule\"\n\nbeat :: service(interval) {\n  evrey 1h\n  on_run(run: core.Run) {\n    sya()\n  }\n}\n",
+                "import \"core\"; import \"core:interval\"\n\nbeat :: service(interval) {\n  evrey 1h\n  on_run(run: core.Run) {\n    sya()\n  }\n}\n",
             ),
         ]);
         let (outcome, _) = collecting(&broken, &providers);

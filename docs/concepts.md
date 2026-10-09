@@ -22,7 +22,7 @@ A config with no service loads fine and supervises nothing.
 
 ```conf
 import "core"
-import "core:schedule"
+import "core:daily"
 
 nightly_report :: service(daily) {
   at "02:00"
@@ -205,8 +205,8 @@ Here is all of that in one config: a **service**, the **trigger** that runs it, 
 
 ```conf
 import "core"
+import "core:daily"
 import "core:git"
-import "core:schedule"
 import "vendor:claude"
 
 upgrader :: agent(claude) {
@@ -215,11 +215,11 @@ upgrader :: agent(claude) {
 
 bump :: proc() {
   with git.worktree("origin/main") {
-    reply := upgrader <- `
+    got := upgrader <- `
       Bump each dependency: read its
       migration guide, then migrate.
     `
-    if !reply.ok { fail(reply.error) }
+    if !got.ok { fail(got.error) }
     // no changes: the run ends here
     r := $ git commit -am deps
     if !r.ok { return }
@@ -236,8 +236,8 @@ weekly_bump :: service(daily) {
   days     mon
 
   on_run(run: core.Run) {
-    fetched := git.fetch("origin", "main")
-    if !fetched.ok { fail(fetched.error) }
+    r := git.fetch("origin", "main")
+    if !r.ok { fail(r.error) }
     bump()
   }
 }

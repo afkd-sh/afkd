@@ -109,7 +109,7 @@ fn everything_else_is_lower_snake() {
     let dir = config_dir(&[
         (
             "daemon.afkd",
-            r##"import "core"; import "core:schedule"; import "vendor:claude"
+            r##"import "core"; import "core:manual"; import "vendor:claude"
 import "Tools"
 import "@test/kanban"
 import "@acme/kanban" as acmeKanban
@@ -269,7 +269,7 @@ fn data_and_vocabulary_are_not_checked() {
     // literal fields are data or someone else's vocabulary.
     let dir = config_dir(&[(
         "daemon.afkd",
-        &r##"import "core"; import "core:daemon"; import "core:schedule"; import "vendor:claude"
+        &r##"import "core"; import "core:daemon"; import "core:manual"; import "vendor:claude"
 import "@test/kanban"
 
 KEYS :: { myKey: "/srv/a", "Web-UI": "/srv/ui", Blog: "/srv/blog" }

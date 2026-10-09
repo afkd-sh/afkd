@@ -13,7 +13,7 @@
 
 import "core"
 import "core:fswatch"
-import "core:schedule"
+import "core:hourly"
 import "core:webhook"
 
 scan_box :: sandbox {

@@ -175,7 +175,7 @@ fn an_instances_auto_pool_grows_a_real_copy_and_stops_at_the_ceiling() {
     // one-second tick reliably finds the pool full.
     let dir = dir_with_config(&main_package(
         &[],
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 bosse :: service(interval) {
   instances auto
   every 100ms
@@ -531,7 +531,7 @@ fn a_daemon_reload_call_reloads_the_config_on_the_next_run() {
     // `a`'s guarded body: touch its marker, swap in the two-service config, then reload —
     // once. Identical across both configs, so the reload adopts `a` unchanged and only
     // adds `b` (and `a`'s guard keeps it from re-editing after the swap).
-    let editing_a = r#"import "core"; import "core:daemon"; import "core:schedule"
+    let editing_a = r#"import "core"; import "core:daemon"; import "core:interval"
 a :: service(interval) {
   every 100ms
 
@@ -1120,7 +1120,7 @@ fn a_run_on_a_staged_running_service_runs_its_live_recipe() {
     let runs = "discuss.runs";
     let ops = |generation: &str| {
         format!(
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:manual"
 
 discuss :: service(manual) {{
   on_run(run: core.Run) {{
@@ -1317,7 +1317,7 @@ fn runs_dir_fixture(base: &std::path::Path) -> String {
     main_package(
         &[],
         &format!(
-            r#"import "core"; import "core:schedule"
+            r#"import "core"; import "core:interval"
 daemon {{
   runs_dir "{}"
 }}
@@ -1523,7 +1523,7 @@ fn a_run_agent_streams_its_output_to_run_log_not_the_daemon_console() {
     // lands complete in `run.log` and never reaches the piped (daemon) console.
     let dir = dir_with_config(&main_package(
         &[],
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 fixer :: agent(claude) {}
 
 demo :: service(interval) {
@@ -1668,7 +1668,7 @@ fn afkd_status_reports_liveness_and_per_service_state() {
 fn two_services_on_one_queue_take_turns_and_the_waiter_reads_queued() {
     let config = main_package(
         &["ops"],
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 waiter :: service(interval) {
   every 100ms
   queue ops.heavy
@@ -1683,7 +1683,7 @@ waiter :: service(interval) {
     write_sibling(
         dir.path(),
         "ops/ops.afkd",
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 
 heavy :: queue
 
@@ -1898,7 +1898,7 @@ fn log_format_json_emits_one_json_object_per_line() {
     // stdout with ts/service/stream/message fields.
     let dir = dir_with_config(&main_package(
         &[],
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 demo :: service(interval) {
   every 150ms
 
@@ -1997,7 +1997,7 @@ fn a_daemon_writes_its_state_and_runs_into_the_xdg_dirs() {
     write_sibling(
         dir.path(),
         "forvaltning/forvaltning.afkd",
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 
 stada_cafe :: service(interval) {
   every 100ms
@@ -2329,7 +2329,7 @@ fn a_headless_daemon_fans_narration_and_tagged_child_output_to_afkd_top() {
 
     let dir = dir_with_config(&main_package(
         &[],
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 a :: service(interval) {
   every 100ms
 
@@ -2604,7 +2604,7 @@ fn a_daemon_quit_call_drains_and_exits_zero() {
     // run.
     let dir = dir_with_config(&main_package(
         &[],
-        r#"import "core"; import "core:daemon"; import "core:schedule"
+        r#"import "core"; import "core:daemon"; import "core:interval"
 r :: service(interval) {
   every 100ms
 
@@ -2677,7 +2677,7 @@ fn dropping_the_guard_takes_the_daemons_children_with_it() {
     // guard (no manual signals) and assert the grandchild is gone.
     let dir = dir_with_config(&main_package(
         &[],
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:interval"
 worker :: service(interval) {
   every 200ms
 

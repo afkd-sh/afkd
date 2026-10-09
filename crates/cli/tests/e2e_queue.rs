@@ -39,7 +39,7 @@ fn ops(capacity: u32) -> String {
 /// boundary as the operator writes it.
 fn holder(body: &str) -> String {
     format!(
-        "import \"ops\"; import \"core\"; import \"core:schedule\"\n\nholder :: service(manual) {{\n  queue ops.heavy\n\n  \
+        "import \"ops\"; import \"core\"; import \"core:manual\"\n\nholder :: service(manual) {{\n  queue ops.heavy\n\n  \
          on_run(run: core.Run) {{\n{body}  }}\n}}\n"
     )
 }
@@ -150,7 +150,7 @@ fn free_loopback_port() -> u16 {
 #[test]
 fn queue_widen_admits_the_waiting_run_and_records_the_change() {
     let (dir, daemon) = daemon_with(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:manual"
 waiter :: service(manual) {
   queue ops.heavy
 
@@ -240,7 +240,7 @@ fn queue_narrow_lets_the_holders_finish_and_admits_nobody_new() {
     };
     let (dir, daemon) = daemon_with(
         &format!(
-            "import \"core\"; import \"core:schedule\"\n{}\n{}\n{}\ndelta :: service(manual) {{\n  queue ops.heavy\n\n  \
+            "import \"core\"; import \"core:manual\"\n{}\n{}\n{}\ndelta :: service(manual) {{\n  queue ops.heavy\n\n  \
              on_run(run: core.Run) {{\n    $ touch delta.start\n  }}\n}}\n",
             holding("alpha"),
             holding("beta"),
@@ -410,7 +410,7 @@ fn queue_reads_and_sets_across_the_operands_case() {
 #[test]
 fn queue_lists_every_lane_once_sorted_with_its_width() {
     let (dir, daemon) = daemon_with(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:manual"
 build :: queue {
 }
 
@@ -460,7 +460,7 @@ fn queue_on_a_daemon_with_no_lanes_exits_one_with_a_reason() {
         "",
         &[(
             "lunchbox",
-            "import \"core\"; import \"core:schedule\"\ndevelop :: service(interval) {\n  every 1h\n\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n"
+            "import \"core\"; import \"core:interval\"\ndevelop :: service(interval) {\n  every 1h\n\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n"
                 .to_string(),
         )],
     );
@@ -966,7 +966,7 @@ fn a_daemon_booted_on_a_paused_lane_never_grants_the_first_run() {
         &[
             (
                 "lun",
-                r#"import "ops"; import "core"; import "core:schedule"
+                r#"import "ops"; import "core"; import "core:interval"
 
 media_ingest :: service(interval) {
   every       1s
@@ -1043,7 +1043,7 @@ fn a_paused_lane_drains_on_quit_and_logs_no_run_for_the_wait() {
         &[
             (
                 "lun",
-                r#"import "ops"; import "core"; import "core:schedule"
+                r#"import "ops"; import "core"; import "core:manual"
 
 media_ingest :: service(manual) {
   queue       ops.heavy

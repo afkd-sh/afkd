@@ -7,7 +7,7 @@
 
 import "core"
 import "core:fs"
-import "core:schedule"
+import "core:interval"
 
 nightly_job :: service(interval) {
   every 12h

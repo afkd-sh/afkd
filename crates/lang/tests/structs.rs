@@ -64,7 +64,7 @@ Job :: struct { repo: shared.Repo, tags: map[string], stage: Stage }
         MAIN,
         (
             "apps/repos.afkd",
-            r##"import "core"; import "core:schedule"
+            r##"import "core"; import "core:daily"
 import "shared"
 
 MASTER :: "master"
@@ -212,7 +212,7 @@ p :: proc(ok: bool, repo: Repo, repos: list[Repo])
     let dir = config_dir(&[
         (
             "daemon.afkd",
-            r##"import "core"; import "core:schedule"
+            r##"import "core"; import "core:daily"
 import "shared"
 
 MASTER :: "master"
@@ -266,7 +266,7 @@ site [site] = -
 
     // A field's value has the field's type, and a map is not a struct.
     assert_apps(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:daily"
 MASTER :: "master"
 BAD :: Repo{ path: 42, branch: MASTER, checks: "cargo test" }
 
@@ -516,7 +516,7 @@ fn a_type_name_is_a_struct_or_an_error() {
     let dir = config_dir(&[
         (
             "daemon.afkd",
-            r#"import "core"; import "core:fs"; import "core:schedule"
+            r#"import "core"; import "core:fs"; import "core:daily"
 import "shared"
 
 Repo :: struct { path: string }

@@ -187,7 +187,7 @@ daemon.afkd:21:5: error: fields of core.Run are read-only
 #[test]
 fn a_proc_taking_a_codex_agent_cannot_read_cost() {
     assert_types(
-        r##"import "core"; import "core:schedule"; import "vendor:claude"; import "vendor:codex"
+        r##"import "core"; import "core:manual"; import "vendor:claude"; import "vendor:codex"
 
 builder :: agent(claude) { model "opus" }
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
@@ -223,7 +223,7 @@ daemon.afkd:16:28: error: codex.Reply has no field "cost"
 #[test]
 fn an_agent_stored_in_a_local_keeps_its_kind() {
     assert_types(
-        r##"import "core"; import "core:schedule"; import "vendor:claude"; import "vendor:codex"
+        r##"import "core"; import "core:manual"; import "vendor:claude"; import "vendor:codex"
 
 builder :: agent(claude) { model "opus" }
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
@@ -264,7 +264,7 @@ daemon.afkd:19:11: error: expected claude.Agent, found codex.Agent
 #[test]
 fn process_result_and_errors_have_their_own_fields() {
     assert_types(
-        r##"import "core"; import "core:daemon"; import "core:fs"; import "core:git"; import "core:schedule"
+        r##"import "core"; import "core:daemon"; import "core:fs"; import "core:git"; import "core:manual"
 
 site :: service(manual) {
   on_run(run: core.Run) {
@@ -308,7 +308,7 @@ daemon.afkd:21:18: error: fs.Error has no field "stdout"
 #[test]
 fn result_and_reply_types_are_ordinary_types() {
     assert_types(
-        r##"import "core"; import "core:fs"; import "core:schedule"; import "vendor:claude"; import "vendor:codex"
+        r##"import "core"; import "core:fs"; import "core:manual"; import "vendor:claude"; import "vendor:codex"
 
 builder :: agent(claude) { model "opus" }
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
@@ -378,7 +378,7 @@ site :: service(manual) {
 #[test]
 fn result_and_reply_types_do_not_fit_each_other() {
     assert_types(
-        r##"import "core"; import "core:daemon"; import "core:fs"; import "core:schedule"; import "vendor:claude"; import "vendor:codex"
+        r##"import "core"; import "core:daemon"; import "core:fs"; import "core:manual"; import "vendor:claude"; import "vendor:codex"
 
 builder :: agent(claude) { model "opus" }
 
@@ -520,7 +520,7 @@ fn lowercase_builtin_type_words_name_their_afkd_spelling() {
 #[test]
 fn std_signatures_print_afkd_types() {
     assert_types(
-        r##"import "core"; import "core:daemon"; import "core:fs"; import "core:git"; import "core:schedule"; import "vendor:claude"
+        r##"import "core"; import "core:daemon"; import "core:fs"; import "core:git"; import "core:manual"; import "vendor:claude"
 
 builder :: agent(claude) { model "opus" }
 
@@ -627,7 +627,7 @@ daemon.afkd:25:16: error: expected string, found int
 #[test]
 fn package_errors_are_optional_returns() {
     assert_types(
-        r##"import "core"; import "core:daemon"; import "core:fs"; import "core:git"; import "core:schedule"
+        r##"import "core"; import "core:daemon"; import "core:fs"; import "core:git"; import "core:manual"
 import "@test/kanban"
 
 NOTES :: "notes/今日 — draft.md"

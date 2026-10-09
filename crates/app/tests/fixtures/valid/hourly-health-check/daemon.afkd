@@ -5,7 +5,7 @@
 //@ triggers: hourly
 
 import "core"
-import "core:schedule"
+import "core:hourly"
 
 health_check :: service(hourly) {
   at       ":00"

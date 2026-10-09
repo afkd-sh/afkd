@@ -130,15 +130,20 @@ file imports each std package it uses the way it imports a package or a plugin:
 | `import "core:daemon"`   | `daemon.start`, `daemon.stop`, `daemon.restart`, `daemon.run`, `daemon.reload`, `daemon.quit`, `daemon.set_capacity`, `daemon.reset_capacity`, `daemon.Error` |
 | `import "core:time"`     | `time.sleep`                                                             |
 | `import "core:strconv"`  | `strconv.parse_int`, `strconv.parse_float`, `strconv.Error`              |
-| `import "core:schedule"` | the service kinds `interval`, `daily`, `hourly`, `monthly`, `manual`     |
+| `import "core:interval"` | the service kind `interval`                                              |
+| `import "core:daily"`    | the service kind `daily`                                                 |
+| `import "core:hourly"`   | the service kind `hourly`                                                |
+| `import "core:monthly"`  | the service kind `monthly`                                               |
+| `import "core:manual"`   | the service kind `manual`                                                |
 | `import "core:fswatch"`  | the service kind `fswatch`                                               |
 | `import "core:webhook"`  | the service kind `webhook`, and `webhook.Request`                        |
 | `import "vendor:claude"` | the agent kind `claude`, `claude.Agent`, `claude.Reply`, `claude.Session` and `claude.session_open` |
 | `import "vendor:codex"`  | the agent kind `codex`, `codex.Agent`, `codex.Reply`, `codex.Session` and `codex.session_open` |
 
 - A std import binds its name — `core`, `fs`, `git`, `env`, `daemon`, `time`, `strconv`,
-  `fswatch`, `webhook`, `claude`, `codex` — in that file only, like every import. `core:schedule` binds no
-  name: its kinds are written bare, `service(daily)`.
+  `interval`, `daily`, `hourly`, `monthly`, `manual`, `fswatch`, `webhook`, `claude`,
+  `codex` — in that file only, like every import. A service kind's package binds the kind:
+  `import "core:daily"` gives `service(daily)`.
 - `as` renames a std import: `import "core:fs" as std_fs` gives `std_fs.read_file` and
   `std_fs.Error`, and `import "core:webhook" as hook` gives `service(hook)`. A file that
   imports two things with one name renames either one, so a config package named `fs`
@@ -182,7 +187,7 @@ heavy :: queue { capacity 2 }
 <!-- validate: file reports/nightly.afkd -->
 ```conf
 import "core"
-import "core:schedule"
+import "core:daily"
 import "shared"
 
 nightly :: service(daily) {
@@ -1183,7 +1188,7 @@ and every agent sent to inside.
 
 ```conf
 import "core"
-import "core:schedule"
+import "core:interval"
 import "vendor:claude"
 
 REPO :: "/path/to/repo"
@@ -1224,7 +1229,7 @@ thing". Declare it at the top level, and join it with the service setting of the
 ```conf
 import "core"
 import "core:fswatch"
-import "core:schedule"
+import "core:interval"
 
 heavy :: queue
 
@@ -1321,7 +1326,8 @@ setting `priority` — `high`, `normal` or `low`, default `normal`. `priority` w
 
 ```conf
 import "core"
-import "core:schedule"
+import "core:interval"
+import "core:manual"
 
 heavy :: queue
 
@@ -1455,9 +1461,9 @@ trigger's first, a blank line, the service's, then the slots.
 
 ```conf
 import "core"
+import "core:daily"
 import "core:env"
 import "core:fs"
-import "core:schedule"
 
 REPO :: "/home/user/Projects/widgets"
 
@@ -1724,9 +1730,11 @@ deploy :: service(interval) {
 ## Triggers
 
 The trigger kind is the argument of `service(…)`, and its settings sit flat in the service
-block. Seven kinds are compiled in, each imported from its std package: `interval`,
-`hourly`, `daily`, `monthly` and `manual` from `import "core:schedule"`, `fswatch` from
-`import "core:fswatch"` and `webhook` from `import "core:webhook"`
+block. Seven kinds are compiled in, each imported from its own std package: `interval`
+from `import "core:interval"`, `hourly` from `import "core:hourly"`, `daily` from
+`import "core:daily"`, `monthly` from `import "core:monthly"`, `manual` from
+`import "core:manual"`, `fswatch` from `import "core:fswatch"` and `webhook` from
+`import "core:webhook"`
 ([Std imports](#std-imports)). Issue trackers are **plugins** you install
 ([Issue trackers](#issue-trackers)). Each compiled-in kind and the gallery lesson to copy
 from:

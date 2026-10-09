@@ -5,7 +5,7 @@
 //@ triggers: daily
 
 import "core"
-import "core:schedule"
+import "core:daily"
 
 backup_verify :: service(daily) {
   at       "06:30"

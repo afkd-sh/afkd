@@ -174,7 +174,7 @@ fn every_slot_wrapped_in_one_scope_belongs_in_the_service() {
         MAIN,
         (
             "apps/slots.afkd",
-            r##"import "core"; import "core:env"; import "core:schedule"
+            r##"import "core"; import "core:env"; import "core:manual"
 import "@test/kanban"
 
 jail  :: sandbox { network none }

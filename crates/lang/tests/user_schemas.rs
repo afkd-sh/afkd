@@ -13,7 +13,7 @@ use support::{
     assert_text, build_ir, config_dir, env_of, load_dir, provider, tree, typecheck, with_env,
 };
 
-const EXAMPLE: &str = r##"import "core"; import "core:schedule"
+const EXAMPLE: &str = r##"import "core"
 
 Target :: schema {
   host:    string,
@@ -41,7 +41,7 @@ deploy :: proc(t: Target) {
 "##;
 
 /// A schema with every kind of field, which the error goldens below fill in.
-const SCHEMA: &str = r##"import "core"; import "core:schedule"
+const SCHEMA: &str = r##"import "core"
 
 Target :: schema {
   host:    string,
@@ -126,7 +126,6 @@ fn the_card_example_validates() {
     assert_text(
         &tree(&src),
         r##"import "core" Std
-import "core:schedule" Std
 Target :: schema { host: string, retries: int = 3, notify: string?, on_done: proc() }
 staging :: Target
   host "staging.example.com"
@@ -162,7 +161,6 @@ staging :: Target { host = "staging.example.com", notify = nil, retries = 3 } sl
     assert_text(
         &formatted,
         r##"import "core"
-import "core:schedule"
 
 Target :: schema {
   host: string,
@@ -251,7 +249,7 @@ staging :: Target {
   }
 }
 "##;
-    let main = r##"import "core"; import "core:schedule"
+    let main = r##"import "core"; import "core:manual"
 import "deploy"
 
 ship :: proc(t: deploy.Target) {
@@ -306,7 +304,8 @@ fn slot_cycles_are_recursion() {
     // A written slot is a node of the acyclic call graph (§8.2): called through its
     // instance, it is one edge; through a value of the schema's type, an edge to every
     // instance's slot of the name.
-    let schema = "import \"core\"; import \"core:schedule\"\n\nTarget :: schema {\n  host:    string,\n  on_done: proc(),\n}\n";
+    let schema =
+        "import \"core\"\n\nTarget :: schema {\n  host:    string,\n  on_done: proc(),\n}\n";
     assert_text(
         &diagnostics(&format!(
             "{schema}\nstaging :: Target {{\n  host \"staging.example.com\"\n  on_done() {{\n    staging.on_done()\n  }}\n}}\n"
@@ -376,7 +375,7 @@ staging :: Target {
   }
 }
 "##;
-    let main = r##"import "core"; import "core:schedule"
+    let main = r##"import "core"
 import "deploy"
 
 local_target :: deploy.Target {
@@ -405,7 +404,7 @@ deploy/targets.afkd:13:3: error: recursive call: deploy.retry -> deploy.staging:
 fn slot_agents_reach_per_claim() {
     // An agent a schema slot sends to is used by every service that reaches the slot,
     // through its instance or through a value of its schema's type (§9.4).
-    let agents = r##"import "core"; import "core:schedule"; import "vendor:claude"
+    let agents = r##"import "core"; import "core:daily"; import "vendor:claude"
 import "@test/kanban"
 
 groomer :: agent(claude) {
