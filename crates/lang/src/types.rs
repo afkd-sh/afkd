@@ -649,7 +649,7 @@ pub(crate) fn reply_field(kind: &AgentKind, name: &str) -> ReplyField {
         "ok" => (Type::Bool, &[]),
         "text" | "error" => (Type::String, &[]),
         "duration" => (Type::Duration, &[]),
-        "cost" => (Type::String, &["claude"]),
+        "cost" => (Type::Float, &["claude"]),
         "turns" => (Type::Int, &["claude", "codex"]),
         "session" => (Type::String, &["claude", "codex"]),
         _ if matches!(kind, AgentKind::Plugin { .. }) => return ReplyField::Open,
@@ -1144,10 +1144,7 @@ mod tests {
             reply_field(&CODEX, "cost"),
             ReplyField::NotForKind("claude.Reply".into())
         );
-        assert_eq!(
-            reply_field(&CLAUDE, "cost"),
-            ReplyField::Found(Type::String)
-        );
+        assert_eq!(reply_field(&CLAUDE, "cost"), ReplyField::Found(Type::Float));
         assert_eq!(reply_field(&CODEX, "text"), ReplyField::Found(Type::String));
         assert_eq!(reply_field(&fast(), "cost"), ReplyField::Open);
         assert_eq!(reply_field(&fast(), "score"), ReplyField::Open);

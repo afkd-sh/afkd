@@ -106,7 +106,7 @@ impl Evaluator<'_, '_> {
                     _ => match reply.fields.remove(name) {
                         Some(value) => value,
                         None => match name.as_str() {
-                            "cost" => Val::Str(reply.cost),
+                            "cost" => Val::Float(reply.cost),
                             "turns" => Val::Int(reply.turns),
                             "session" => Val::Str(reply.session),
                             _ => {

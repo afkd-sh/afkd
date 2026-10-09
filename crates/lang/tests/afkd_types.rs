@@ -221,6 +221,54 @@ daemon.afkd:16:28: error: codex.Reply has no field "cost"
 }
 
 #[test]
+fn a_claude_replys_cost_is_a_float() {
+    assert_types(
+        r##"import "core"; import "core:manual"; import "vendor:claude"
+
+coder :: agent(claude) { model "opus" }
+
+work :: proc(a: claude.Agent, tasks: list[string]) {
+  spent := 0.0
+  for task in tasks {
+    reply := a <- task
+    spent += reply.cost
+    if spent > 5.0 { fail("over budget: #{spent}") }
+  }
+}
+
+price :: proc(r: claude.Reply) -> float {
+  return r.cost
+}
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    work(coder, ["plan the 日本語 docs", "build it"])
+    reply := coder <- "go"
+    $ echo "#{reply.cost} $#{price(reply)}"
+    if reply.cost == "$0.00" { fail("free") }
+    label: string = reply.cost
+    if reply.cost > 5 { fail("dear") }
+  }
+}
+"##,
+        r##"daemon.afkd:23:8: error: cannot compare float with string
+    if reply.cost == "$0.00" { fail("free") }
+       ^^^^^^^^^^^^^^^^^^^^^
+  hint: compare values of one type
+daemon.afkd:24:21: error: expected string, found float
+    label: string = reply.cost
+                    ^^^^^^^^^^
+  note: local label is declared here (daemon.afkd:24)
+  hint: interpolate it: "#{reply.cost}"
+daemon.afkd:25:8: error: cannot compare float with int
+    if reply.cost > 5 { fail("dear") }
+       ^^^^^^^^^^^^^^
+  hint: write `reply.cost > float(5)`
+"##,
+    );
+}
+
+#[test]
 fn an_agent_stored_in_a_local_keeps_its_kind() {
     assert_types(
         r##"import "core"; import "core:manual"; import "vendor:claude"; import "vendor:codex"

@@ -264,7 +264,7 @@ ask :: proc(a: claude_agent.Agent) -> claude_agent.Reply {
   return reply
 }
 
-again :: proc() -> string {
+again :: proc() -> float {
   return ask(reviewer).cost
 }
 "##;

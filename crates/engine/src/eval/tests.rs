@@ -3689,16 +3689,42 @@ fn reply_error_says_why_the_agent_did_not_finish() {
 }
 
 #[test]
-fn reply_cost_reads_as_v1s_run_cost() {
+fn reply_cost_reads_the_reported_dollars() {
     let h = Harness::new(
-        "a := builder <- \"one\"\nb := builder <- \"two\"\nc := builder <- \"three\"\n$ echo #{a.cost} #{b.cost} #{c.cost}",
+        "costs: list[float] = []\nfor task in [\"plan\", \"日本語 docs\", \"build\", \"review\", \"ship\"] {\n  r := builder <- task\n  costs += [r.cost]\n}\n$ echo #{costs[0]} #{costs[1]} #{costs[2]} #{costs[3]} #{costs[4]}",
         AGENTS,
     );
-    h.worker.push(finished(Some(1), Some(0.4219), "", None));
+    h.worker.push(finished(Some(1), Some(0.4213185), "", None));
     h.worker.push(finished(Some(1), None, "", None));
+    h.worker.push(finished(Some(2), Some(0.25), "", None));
     h.worker.push(RunOutcome::NoReply);
+    h.worker.push(RunOutcome::CutShort);
     assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(h.commands.seen(), ["echo '$0.42' '$0.00' '$0.00'"]);
+    // Unrounded and without a `$`; unreported and failed sends read `0.0`.
+    assert_eq!(
+        h.commands.seen(),
+        ["echo '0.4213185' '0.0' '0.25' '0.0' '0.0'"]
+    );
+}
+
+/// The card's budget loop: a float local sums each reply's cost and fails the run once
+/// it is over, and the run's own cost still folds every send.
+#[test]
+fn a_budget_sums_reply_costs_and_fails_over_it() {
+    let h = Harness::new(
+        "work(builder, [\"plan the 日本語 docs\", \"build it\", \"ship — ✓\"])\n$ echo never",
+        &format!(
+            "{AGENTS}\nwork :: proc(a: claude.Agent, tasks: list[string]) {{\n  spent := 0.0\n  for task in tasks {{\n    reply := a <- task\n    spent += reply.cost\n    if spent > 0.6 {{ fail(\"over budget: #{{spent}}\") }}\n  }}\n}}\n"
+        ),
+    );
+    h.worker.push(finished(Some(3), Some(0.25), "", None));
+    h.worker.push(finished(Some(5), Some(0.5), "", None));
+    h.worker.push(finished(Some(1), Some(0.125), "", None));
+    let facts = h.facts(&h.ctx());
+    assert_eq!(facts.outcome, h.fault("over budget", "over budget: 0.75"));
+    assert_eq!(facts.cost, 0.75);
+    assert_eq!(h.worker.tasks().len(), 2);
+    assert!(h.commands.seen().is_empty());
 }
 
 #[test]
@@ -4236,28 +4262,35 @@ fn a_send_is_an_agent_node_whose_usage_folds_into_the_run() {
     assert_eq!(usage("reviewer"), (None, Some(1), Some(24_885)));
 }
 
-/// Parity: a `claude.Reply`'s `cost` and `turns` read exactly as v1's `@{run:cost}` and
-/// `@{run:turns}` render the same run's facts, over one fixture of adversarial
-/// envelopes: rounding edges, absent fields, a huge count.
+/// Parity: a `claude.Reply`'s `cost` reads exactly the run's folded cost as a float,
+/// and its `turns` as v1's `@{run:turns}` renders the same run's facts, over one fixture
+/// of adversarial envelopes: rounding edges, absent fields, a huge count. v1's
+/// `@{run:cost}` over those facts keeps its own `$0.42` spelling.
 #[test]
 fn reply_cost_and_turns_read_as_the_runs_cost_and_turns() {
     let envelopes = [
-        (Some(0.4219), Some(7)),
-        (None, None),
-        (Some(0.005), Some(1)),
-        (Some(0.0), Some(0)),
-        (Some(12_345.678_9), Some(u32::MAX)),
-        (Some(1e-9), None),
+        (Some(0.4219), Some(7), "$0.42"),
+        (None, None, "$0.00"),
+        (Some(0.005), Some(1), "$0.01"),
+        (Some(0.0), Some(0), "$0.00"),
+        (Some(12_345.678_9), Some(u32::MAX), "$12345.68"),
+        (Some(1e-9), None, "$0.00"),
     ];
-    for (cost, turns) in envelopes {
+    for (cost, turns, display) in envelopes {
         let h = Harness::new(
             "r := builder <- \"go\"\n$ echo #{r.cost} #{r.turns}",
             AGENTS,
         );
         h.worker.push(finished(turns, cost, "", None));
         let facts = h.facts(&h.ctx());
-        let v1 = run_ref::substitute("echo '@{run:cost}' '@{run:turns}'", &facts);
+        let folded = afkd_lang::Float::new(facts.cost).unwrap();
+        let v1 = run_ref::substitute(&format!("echo '{folded}' '@{{run:turns}}'"), &facts);
         assert_eq!(h.commands.seen(), [v1], "{cost:?} {turns:?}");
+        assert_eq!(
+            run_ref::substitute("@{run:cost}", &facts),
+            display,
+            "{cost:?}"
+        );
     }
 }
 
@@ -4310,7 +4343,7 @@ fn a_plugin_replys_declared_fields_read_as_reported() {
     assert_eq!(h.worker.tasks()[0].worker_kind, "@test/kanban.scorer");
     assert_eq!(
         h.commands.seen(),
-        ["echo 'LGTM — デプロイ ok\nsecond line' 'approve ✓' '-4' '3' '2' '日本' '$0.00'"]
+        ["echo 'LGTM — デプロイ ok\nsecond line' 'approve ✓' '-4' '3' '2' '日本' '0.0'"]
     );
 }
 

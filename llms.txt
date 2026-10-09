@@ -993,10 +993,11 @@ with its error, at run time. A send never fails the run by itself (§7): check i
 `.ok`, or drop it with `_ =`. There are no call-site
 overrides: a different timeout or model for one send is a second agent. Its value is the
 kind's reply: `ok`, `text` (the final message), `duration` and `error` for every kind, plus
-`turns` and `session` (the conversation id) for claude and codex and `cost` (formatted,
-`$0.42`) for claude — `claude.Reply` or `codex.Reply`, through a `claude.Agent` parameter
-as much as straight to the definition. Reading a field the type lacks is a load error, and
-passing a codex agent where a `claude.Agent` is wanted is one naming both kinds.
+`turns` and `session` (the conversation id) for claude and codex and `cost` (a `float` of
+US dollars, `0.0` when unreported) for claude — `claude.Reply` or `codex.Reply`, through a
+`claude.Agent` parameter as much as straight to the definition. Reading a field the type
+lacks is a load error, and passing a codex agent where a `claude.Agent` is wanted is one
+naming both kinds.
 
 **Sessions.** `session none`, the default, makes every send a cold start. `per_claim`
 gives each claimed card, issue or merge request its own conversation, resumed whenever

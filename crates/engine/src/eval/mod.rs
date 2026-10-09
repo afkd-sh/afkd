@@ -61,10 +61,11 @@
 //!   cancelled `parallel` branch ends `stopped` rather than starting an agent.
 //! - **A reply's fields** (`claude.Reply`, `codex.Reply`, a plugin kind's `<leaf>.Reply`):
 //!   `session` is the conversation id the provider resumed or created, `""` on a cold
-//!   start; `cost` is `$0.42`, v1's `@{run:cost}`, `$0.00` when unreported; `turns` is 0
-//!   when unreported. A failed send has empty `text` and `session`, and an `error` in
-//!   v1's words: `stopped at its turn limit`, `no reply`, `timed out after 20m`, `ended
-//!   with 2 background tasks running`, `unknown agent`, or the worker's own text.
+//!   start; `cost` is the US dollars claude reported, a `float`, `0.0` when unreported;
+//!   `turns` is 0 when unreported. A failed send has empty `text` and `session`, a `cost`
+//!   of `0.0`, and an `error` in v1's words: `stopped at its turn limit`, `no reply`,
+//!   `timed out after 20m`, `ended with 2 background tasks running`, `unknown agent`,
+//!   or the worker's own text.
 //!   A plugin kind's reply also reads the fields its manifest declares, typed as
 //!   declared and shadowing a compiled-in `cost`/`turns`/`session` of the same name; a
 //!   failed send reads each at its type's zero, as the worker's

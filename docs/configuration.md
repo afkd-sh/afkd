@@ -1082,7 +1082,7 @@ The value is the kind's reply type:
 | `text`     | all            | `string`   | the agent's final message                       |
 | `duration` | all            | `duration` | the wall time of the send                       |
 | `error`    | all            | `string`   | why it failed; empty when it did not            |
-| `cost`     | claude         | `string`   | formatted with its currency, e.g. `$0.42`       |
+| `cost`     | claude         | `float`    | the US dollars claude reported; `0.0` if none   |
 | `turns`    | claude, codex  | `int`      | the agent's turns                               |
 | `session`  | claude, codex  | `string`   | the conversation id, empty on a cold start      |
 

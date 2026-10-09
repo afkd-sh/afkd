@@ -89,8 +89,9 @@ pub(crate) struct Reply {
     pub(crate) text: String,
     pub(crate) duration_ms: i64,
     pub(crate) error: String,
-    /// Formatted as v1's `@{run:cost}`: `$0.42`.
-    pub(crate) cost: String,
+    /// The US dollars claude reported for the send, unrounded; `0.0` when unreported
+    /// or failed.
+    pub(crate) cost: Float,
     pub(crate) turns: i64,
     /// The conversation id; empty on a cold start.
     pub(crate) session: String,
@@ -298,7 +299,8 @@ fn settle(
     }
 }
 
-/// A cost as v1's `@{run:cost}` spells it: `$0.42`.
-pub(super) fn dollars(cost: f64) -> String {
-    format!("${cost:.2}")
+/// A reported cost as the reply's `cost`: its dollars, unrounded, or `0.0` when none
+/// was reported or it is not finite.
+pub(super) fn dollars(cost: Option<f64>) -> Float {
+    cost.and_then(Float::new).unwrap_or(Float::from_int(0))
 }
