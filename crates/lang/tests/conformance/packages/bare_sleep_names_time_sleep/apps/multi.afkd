@@ -1,0 +1,13 @@
+import "core:time"
+
+settle :: proc(base: duration) {
+  sleep( // error: sleep is time.sleep // hint: write time.sleep(…)
+    base + 5s,
+  )
+  pause := sleep // error: sleep is time.sleep // hint: write time.sleep(d)
+}
+
+nap :: proc() {
+  sleep := 5s
+  time.sleep(sleep)
+}

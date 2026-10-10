@@ -1,0 +1,16 @@
+import "core"
+import "@test/kanban"
+import "@acme/kanban" as acme_kanban
+
+review :: service(acme_kanban) {
+  board   "https://kanban.example/b/1"
+  api_key "k"
+  token   "t"
+  on_run(run: core.Run, card: acme_kanban.Card) {
+    _ = acme_kanban.comment(card, "hi — 確認 ✓")
+  }
+}
+
+tidy :: proc(card: kanban.Card) {
+  _ = kanban.comment(card, "hi")
+}

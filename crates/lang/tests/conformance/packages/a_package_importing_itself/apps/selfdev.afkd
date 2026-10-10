@@ -1,0 +1,1 @@
+import "apps" // error: import cycle: apps -> apps // hint: a package sees its own names without importing itself

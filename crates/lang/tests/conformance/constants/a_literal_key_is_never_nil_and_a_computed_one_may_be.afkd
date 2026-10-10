@@ -1,0 +1,6 @@
+// case: fail
+// spec: 4.1, 5.7, 19.2
+// `SITES.shop` is checked at load, so `??` on it is the checker's one error, and the
+// evaluator, which reads it as `nil` there, adds no missing key.
+SITES :: { blog: "/srv/日本 blog" }
+KEY   :: SITES["shop"] ?? "x" // error: the left side of ?? is never nil // hint: ?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)

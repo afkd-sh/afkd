@@ -1,0 +1,3 @@
+// case: fail
+// spec: 3.4, 3.5
+import "apps"

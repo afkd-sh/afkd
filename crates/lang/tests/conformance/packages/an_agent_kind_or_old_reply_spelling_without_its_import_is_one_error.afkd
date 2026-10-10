@@ -1,0 +1,12 @@
+// case: fail
+// spec: 3.4, 9.3
+builder :: agent(claude) { model "opus" } // error: agent kind claude is not imported in this file // hint: add import "vendor:claude" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+reviewer :: agent(codex) { model "gpt-5.1-codex" } // error: agent kind codex is not imported in this file // hint: add import "vendor:codex" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+
+draft :: proc(task: string) -> core.Claude_Reply { // error: core.Claude_Reply is now claude.Reply // hint: write claude.Reply, and add import "vendor:claude" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+  return builder <- task
+}
+
+again :: proc(task: string) -> core.Claude_Reply {
+  return builder <- "again: #{task}"
+}

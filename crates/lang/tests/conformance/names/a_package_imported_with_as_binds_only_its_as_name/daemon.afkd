@@ -1,0 +1,23 @@
+// case: fail
+// spec: 3.3, 3.4, 3.6
+// `as` renames a package import in its file only: there `acme` names nothing, and a
+// sibling file importing it without `as` reaches it as `acme`. The identity stays
+// `acme.QUOTA` (§3.6), its types and enum members read through the `as` name, and a
+// renamed import that failed reports nothing more.
+import "clients/acme" as acme_client
+import "missing" as gone // error: no package directory "missing" under the config root // hint: create the directory, or import one the note lists // note: the config root has no package directories
+
+LIMIT :: acme_client.QUOTA + 1
+OTHER :: acme.QUOTA // error: unknown name "acme" // hint: this file imports "clients/acme" as acme_client: write acme_client.QUOTA
+GONE  :: gone.Y
+
+charge :: proc(tier: acme_client.Tier) -> acme_client.Invoice {
+  return acme_client.Invoice{ amount: LIMIT, note: "請求 — #{tier}" }
+}
+
+bill :: proc() -> acme_client.Invoice {
+  tier := .gold // error: cannot tell which enum .gold belongs to // hint: write it in full: acme_client.Tier.gold
+  // error-next: unknown name "acme" // hint: this file imports "clients/acme" as acme_client: write acme_client.QUOTA
+  $ echo #{acme.QUOTA}
+  return charge(tier)
+}

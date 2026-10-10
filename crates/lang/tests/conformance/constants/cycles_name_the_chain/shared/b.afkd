@@ -1,0 +1,2 @@
+import "apps" // error: import cycle: apps -> shared -> apps // hint: move what the packages share into one that each of them imports
+B :: apps.A

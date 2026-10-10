@@ -1,0 +1,21 @@
+// case: fail
+// spec: 3.4, 13
+// `import "core:schedule"` is one error at the whole import, whose hint writes the
+// imports of the schedule kinds the file's services write bare, in place of it. The
+// kinds resolve as if imported: no missing-import error, no unknown kind.
+import "core"
+import "core:schedule" // error: "core:schedule" was split so that each schedule kind is its own package // hint: write import "core:daily"; import "core:manual" // note: the schedule kinds' packages are core:interval, core:daily, core:hourly, core:monthly, core:manual
+
+nightly :: service(daily) {
+  at "02:00"
+
+  on_run(run: core.Run) {
+    $ echo 夜 — #{run.id}
+  }
+}
+
+deploy :: service(manual) {
+  on_run(run: core.Run) {
+    $ ./deploy.sh
+  }
+}

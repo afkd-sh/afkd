@@ -1,0 +1,7 @@
+import "env"
+import "daemon"
+import "lib/core"
+
+shown :: proc() {
+  $ echo #{env.HOME_DIR} #{daemon.NAME} #{core.LEVEL}
+}

@@ -1,0 +1,6 @@
+// case: fail
+// spec: 3.3, 3.4, 3.6
+// Both kanban plugins are imported under other names, so a read of `kanban` could
+// hint either: it names the earlier import, whatever order the file's names are kept
+// in.
+import "apps"

@@ -1,0 +1,4 @@
+// case: fail
+// spec: 3.4, 16.6
+// Imported first from main, the pack is the node the cycle closes on.
+import "@local/notes"

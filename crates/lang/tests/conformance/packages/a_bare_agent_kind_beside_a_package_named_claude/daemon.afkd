@@ -1,0 +1,9 @@
+// case: fail
+// spec: 3.4, 3.5
+import "claude"
+
+reviewer :: agent(claude) { model "opus" } // error: agent kind claude is not imported in this file // hint: add import "vendor:claude" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+
+ask :: proc() {
+  _ = reviewer <- claude.PROMPT
+}

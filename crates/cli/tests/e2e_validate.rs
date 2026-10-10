@@ -465,7 +465,8 @@ fn an_as_equal_to_the_default_name_warns_and_validate_and_fmt_pass() {
     // §3.4, §18.3: `as` on any import, and one that names the import's default renames
     // nothing: a warning at the `as` name, once per import, from name resolution, so
     // validate passes and `afkd fmt` formats the file, keeping each `as`. (A plugin's is
-    // pinned beside these in the lang crate's names.rs, with a test plugin installed.)
+    // pinned beside these in the lang crate's conformance case
+    // `names/an_as_equal_to_the_default_name_warns_once_at_the_as_name`.)
     let src = r#"import "shared" as shared
 import "core:fs" as fs
 import "core"; import "core:manual"

@@ -1,0 +1,4 @@
+import "vendor:claude"
+
+builder :: agent(claude) { model "opus" }
+REPO    :: "/srv/afkd"

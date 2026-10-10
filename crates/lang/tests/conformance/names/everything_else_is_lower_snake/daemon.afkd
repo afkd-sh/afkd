@@ -1,0 +1,34 @@
+// case: fail
+// spec: 2.4
+import "core"; import "core:manual"; import "vendor:claude"
+import "Tools" // error: directory "Tools/" cannot be a package: "Tools" is not a lower_snake name // hint: rename the directory to "tools"
+import "@test/kanban"
+import "@acme/kanban" as acmeKanban // error: plugin name "acmeKanban" is not lower_snake // hint: rename it to "acme_kanban"
+
+DoThing :: proc(phaseName: string) { // error: proc "DoThing" is not lower_snake // hint: rename it to "do_thing" // error: parameter "phaseName" is not lower_snake // hint: rename it to "phase_name"
+  Verdict := "#{phaseName} #{Tools.LIMIT}" // error: local "Verdict" is not lower_snake // hint: rename it to "verdict"
+  for Item in [ "a", "b" ] { // error: loop variable "Item" is not lower_snake // hint: rename it to "item"
+    $ echo #{Item} #{Verdict}
+  }
+  parallel for Job in [ 1, 2 ] { // error: loop variable "Job" is not lower_snake // hint: rename it to "job"
+    $ echo #{Job}
+  }
+  for _, v in { k: 1 } {
+    $ echo #{v}
+  }
+}
+
+Builder     :: agent(claude) { } // error: agent "Builder" is not lower_snake // hint: rename it to "builder"
+repoJail    :: sandbox { network none } // error: sandbox "repoJail" is not lower_snake // hint: rename it to "repo_jail"
+HEAVY       :: queue // error: queue "HEAVY" is not lower_snake // hint: rename it to "heavy"
+nightlyDocs :: service(manual) { // error: service "nightlyDocs" is not lower_snake // hint: rename it to "nightly_docs"
+  on_run(Run: core.Run) { // error: parameter "Run" is not lower_snake // hint: rename it to "run"
+    DoThing("nightly")
+  }
+}
+review :: service(acmeKanban) {
+  board "https://kanban.example/b/1"; api_key "k"; token "t"
+  on_run(_: core.Run, card: acmeKanban.Card) { }
+}
+
+Branch :: struct { branchName: string } // error: field "branchName" is not lower_snake // hint: rename it to "branch_name"

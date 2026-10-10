@@ -566,11 +566,12 @@ fn string(lit: &StrLit) -> String {
 }
 
 /// Every settings file under `dir`: a `top.afkd` client file, and the plugin config
-/// files under a `plugins/` directory, which [`v2_files`] skips; not under build output,
-/// dependencies or a hidden directory.
+/// files under a `plugins/` directory, which [`v2_files`] skips; not under
+/// `conformance/`, whose cases' `plugins/` hold conf packs as written on purpose, build
+/// output, dependencies or a hidden directory.
 pub(crate) fn settings_files(dir: &Path, out: &mut Vec<PathBuf>) {
     fn walk(dir: &Path, in_plugins: bool, out: &mut Vec<PathBuf>) {
-        const SKIPPED: [&str; 3] = ["target", "node_modules", "dist"];
+        const SKIPPED: [&str; 4] = ["target", "node_modules", "dist", "conformance"];
         let mut entries: Vec<_> = fs::read_dir(dir)
             .unwrap()
             .map(|entry| entry.unwrap().path())

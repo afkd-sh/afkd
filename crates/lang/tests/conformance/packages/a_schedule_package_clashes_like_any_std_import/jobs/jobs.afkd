@@ -1,0 +1,5 @@
+import "core:daily" // error: "daily" is both a top-level name of package jobs and a name imported in this file // note: the declaration is here (jobs/jobs.afkd:3) // hint: rename the declaration, or import the std package under another name: import "core:daily" as std_daily
+
+daily :: proc() {
+  $ echo 毎日
+}

@@ -1,0 +1,13 @@
+// case: fail
+// spec: 2.4
+// A struct-literal constant and one read off another are constants too.
+sites     :: { blog: "/srv/blog", "web-ui": "/srv/ui" } // error: constant "sites" is not UPPER_SNAKE // hint: rename it to "SITES"
+gitWrites :: [ "Bash(git push *)" ] // error: constant "gitWrites" is not UPPER_SNAKE // hint: rename it to "GIT_WRITES"
+Site      :: struct { dir: string }
+afkd_repo :: Site{ dir: "/srv/日本/afkd" } // error: constant "afkd_repo" is not UPPER_SNAKE // hint: rename it to "AFKD_REPO"
+ports     :: "#{sites["blog"]}:8000" // error: constant "ports" is not UPPER_SNAKE // hint: rename it to "PORTS"
+
+REPO       :: "/srv/afkd"
+GIT_WRITES :: [ "Bash(git push *)", "Bash(git reset *)" ]
+TRIES      :: 3
+SHA256SUM  :: "e3b0c44298fc1c149afbf4c8996fb924"

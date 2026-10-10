@@ -1,0 +1,32 @@
+// case: fail
+// spec: 3.4, 13
+// A renamed `core:webhook` names its kind and its request type by the `as` name, and
+// the semantic kind stays `webhook`: a short secret still warns. The kind's own name
+// is unknown there, with a hint naming the import's.
+import "core"
+import "core:daily"
+import "core:webhook" as hook
+
+nightly :: service(daily) {
+  at [ "02:00" ]
+
+  on_run(run: core.Run) {
+    $ make nightly
+  }
+}
+
+deploy :: service(hook) {
+  secret "short" // warning: webhook secret is shorter than 32 characters // note: the secret is the only credential the trigger has
+
+  on_run(run: core.Run, request: hook.Request) {
+    $ echo #{request.method} #{request.headers["x-kanban-event"] ?? "—"}
+  }
+}
+
+stale :: service(webhook) { // error: unknown service kind "webhook" // hint: this file imports "core:webhook" as hook: write service(hook)
+  secret "0123456789abcdef0123456789abcdef"
+
+  on_run(run: core.Run) {
+    $ true
+  }
+}

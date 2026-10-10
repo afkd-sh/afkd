@@ -1,0 +1,24 @@
+// case: check
+// spec: 3.4, 3.5
+// Package directories, locals and parameters spelled like std packages and kinds, in
+// files that do not import those packages: all clean.
+import "core"
+import "core:manual"
+import "afkd"
+import "git"
+
+daemon_of :: proc(fs: string, env: map[string], time: int) -> string {
+  io := "#{fs} #{time}"
+  daily := env["home"] ?? "~"
+  webhook := [ io, daily ]
+  return "#{len(webhook)}"
+}
+
+nightly :: service(manual) {
+  on_run(run: core.Run) {
+    $ echo #{daemon_of("日本", { home: "/home/ünï" }, 3)}
+    afkd.note("夜")
+    git.sync()
+    shown()
+  }
+}

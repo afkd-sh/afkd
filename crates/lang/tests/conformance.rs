@@ -1,11 +1,15 @@
 //! The language's conformance suite: one folder of small `.afkd` cases, each checked by
-//! the whole `afkd validate` pipeline ([`fence::check`] over an in-memory tree, against
-//! the docs' stand-in plugins), and this one runner.
+//! the whole `afkd validate` pipeline ([`fence::check`] over an in-memory tree), and
+//! this one runner.
 //!
 //! A case lives in `tests/conformance/<topic>/`. It is one `.afkd` file, the tree's
 //! `daemon.afkd`, or a directory holding a package tree whose entry is `daemon.afkd`.
-//! Every case sits in a topic folder: `lexical/`, `syntax/`, `shell/`, and the topics the
-//! next changes bring (`names/`, `packages/`, `types/`, `procs/`, `services/`, `run/`).
+//! Every case sits in a topic folder: `lexical/`, `syntax/`, `shell/`, `names/`,
+//! `packages/`, `constants/`, and the topics the next changes bring (`types/`, `procs/`,
+//! `services/`, `run/`).
+//!
+//! Every case sees the same installed plugins: the docs' stand-ins and
+//! [`TEST_PLUGINS`]. Its environment holds only `HOME`, [`fence::DOC_HOME`].
 //!
 //! The entry's first line says what the case expects:
 //!
@@ -46,8 +50,8 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use afkd_lang::fence::{check, stand_ins, Found, Input, Plugins, ENTRY_FILE};
-use afkd_lang::Severity;
+use afkd_lang::fence::{check, stand_ins, Found, Input, Plugins, StandIn, ENTRY_FILE};
+use afkd_lang::{PluginShape, Severity};
 
 /// Where the cases live, and how a failure shows that path.
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/conformance");
@@ -57,6 +61,28 @@ const LANG_V2: &str = include_str!("../../../docs/lang-v2.md");
 const PLUGINS_MD: &str = include_str!("../../../docs/plugins.md");
 const WEB_UI_MANIFEST: &str =
     include_str!("../../../examples/plugins/@examples/web_ui/afkd-plugin.toml");
+
+/// The plugins installed beside the docs' stand-ins, as `(install name, shape, manifest,
+/// skills)`:
+///
+/// - `@test/kanban`, a second `kanban` leaf beside `@acme/kanban`, which also brings a
+///   claiming `pr` kind, a `fast` worker kind and the `Pull_Request` handle;
+/// - `@local/notes`, `@acme/notes` and `@acme/main`, conf packs for the rules on a
+///   package's name: one leaf in two scopes, and the entry package's own name.
+const TEST_PLUGINS: &[(&str, PluginShape, &str, &[&str])] = &[
+    (
+        "@test/kanban",
+        PluginShape::Provider,
+        include_str!("conformance_plugins/@test/kanban/afkd-plugin.toml"),
+        &["kanban"],
+    ),
+    ("@local/notes", PluginShape::ConfPack, CONF_PACK, &[]),
+    ("@acme/notes", PluginShape::ConfPack, CONF_PACK, &[]),
+    ("@acme/main", PluginShape::ConfPack, CONF_PACK, &[]),
+];
+
+/// A conf pack's manifest: the header alone, as the plugin guide's are.
+const CONF_PACK: &str = "version = \"1.0.0\"\nproto = 2\nshape = \"conf-pack\"\n";
 
 /// What a case expects, from its `// case:` line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -443,8 +469,20 @@ fn cases() -> Vec<Result<Case, String>> {
     cases
 }
 
+/// The docs' stand-ins and [`TEST_PLUGINS`], installed.
 fn plugins() -> Plugins {
-    let stand_ins = stand_ins(PLUGINS_MD, WEB_UI_MANIFEST).unwrap_or_else(|err| panic!("{err}"));
+    let mut stand_ins =
+        stand_ins(PLUGINS_MD, WEB_UI_MANIFEST).unwrap_or_else(|err| panic!("{err}"));
+    stand_ins.extend(
+        TEST_PLUGINS
+            .iter()
+            .map(|&(install, shape, manifest, skills)| StandIn {
+                install: install.to_string(),
+                shape,
+                manifest: manifest.to_string(),
+                skills: skills.iter().map(|skill| skill.to_string()).collect(),
+            }),
+    );
     Plugins::new(&stand_ins, &["telegram"]).unwrap_or_else(|err| panic!("{err}"))
 }
 

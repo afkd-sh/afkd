@@ -1,0 +1,8 @@
+// case: fail
+// spec: 2.4
+// A package's `as` name is checked as a plugin's and a std package's are: in its
+// case, and never a reserved word.
+import "shared" as SharedLib // error: package name "SharedLib" is not lower_snake // hint: rename it to "shared_lib"
+import "@test/kanban" as Board // error: plugin name "Board" is not lower_snake // hint: rename it to "board"
+import "core:fs" as StdFs // error: std package name "StdFs" is not lower_snake // hint: rename it to "std_fs"
+import "apps"

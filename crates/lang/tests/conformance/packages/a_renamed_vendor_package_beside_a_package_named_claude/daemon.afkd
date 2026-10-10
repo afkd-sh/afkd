@@ -1,0 +1,18 @@
+// case: check
+// spec: 3.4, 3.5
+import "vendor:claude" as claude_agent
+import "claude"
+
+reviewer :: agent(claude_agent) {
+  model "opus"
+  tools [ "Read" ]
+}
+
+ask :: proc(a: claude_agent.Agent) -> claude_agent.Reply {
+  reply: claude_agent.Reply = a <- claude.PROMPT
+  return reply
+}
+
+again :: proc() -> float {
+  return ask(reviewer).cost
+}

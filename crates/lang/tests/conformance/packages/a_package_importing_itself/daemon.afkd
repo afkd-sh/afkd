@@ -1,0 +1,4 @@
+// case: fail
+// spec: 3.4
+// A package importing itself is a cycle of one.
+import "apps"

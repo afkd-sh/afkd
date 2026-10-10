@@ -1,0 +1,238 @@
+# The made-up tracker the conformance cases import as `@test/kanban`, beside the docs'
+# `@acme/kanban`: a second `kanban` leaf, with a claiming `pr` kind, a `fast` worker
+# kind and the `Pull_Request` handle the docs' stand-ins lack. It transcribes the
+# Rust tests' `support::TestSchemas`.
+name = "@test/kanban"
+version = "0.1.0"
+proto = 2
+shape = "provider"
+exec = "afkd-test-kanban"
+
+[[handle]]
+name = "Card"
+
+  [[handle.field]]
+  name = "title"
+  type = "string"
+
+  [[handle.field]]
+  name = "url"
+  type = "string"
+
+[[handle]]
+name = "Pull_Request"
+
+  [[handle.field]]
+  name = "number"
+  type = "int"
+
+  [[handle.field]]
+  name = "labels"
+  type = "map[string]"
+
+[[kind]]
+name = "card"
+role = "trigger"
+main = true
+claims = true
+
+  [[kind.setting]]
+  name = "board"
+  type = "string"
+  required = true
+
+  [[kind.setting]]
+  name = "api_key"
+  type = "string"
+  required = true
+
+  [[kind.setting]]
+  name = "token"
+  type = "string"
+  required = true
+
+  [[kind.setting]]
+  name = "pick_from"
+  type = "string"
+  required = true
+
+  [[kind.setting]]
+  name = "min_age"
+  type = "duration"
+
+  [[kind.setting]]
+  name = "discuss_with"
+  type = "enum"
+  values = ["owner", "anyone"]
+
+  [[kind.slot]]
+  name = "on_run"
+
+    [[kind.slot.param]]
+    name = "run"
+    type = "afkd.Run"
+
+    [[kind.slot.param]]
+    name = "card"
+    type = "Card"
+
+  [[kind.slot]]
+  name = "on_claim"
+  when = "pre"
+
+    [[kind.slot.param]]
+    name = "card"
+    type = "Card"
+
+  [[kind.slot]]
+  name = "on_done"
+  when = "post"
+
+    [[kind.slot.param]]
+    name = "run"
+    type = "afkd.Run"
+
+    [[kind.slot.param]]
+    name = "card"
+    type = "Card"
+
+    [[kind.slot.param]]
+    name = "outcome"
+    type = "afkd.Outcome"
+
+  [[kind.slot]]
+  name = "on_park"
+  when = "post"
+
+    [[kind.slot.param]]
+    name = "run"
+    type = "afkd.Run"
+
+    [[kind.slot.param]]
+    name = "card"
+    type = "Card"
+
+    [[kind.slot.param]]
+    name = "outcome"
+    type = "afkd.Outcome"
+
+  [[kind.slot]]
+  name = "on_fail"
+  when = "post"
+
+    [[kind.slot.param]]
+    name = "run"
+    type = "afkd.Run"
+
+    [[kind.slot.param]]
+    name = "card"
+    type = "Card"
+
+    [[kind.slot.param]]
+    name = "outcome"
+    type = "afkd.Outcome"
+
+[[kind]]
+name = "pr"
+role = "trigger"
+claims = true
+
+  [[kind.setting]]
+  name = "repo"
+  type = "string"
+  required = true
+
+  [[kind.slot]]
+  name = "on_run"
+
+    [[kind.slot.param]]
+    name = "run"
+    type = "afkd.Run"
+
+    [[kind.slot.param]]
+    name = "pr"
+    type = "Pull_Request"
+
+  [[kind.slot]]
+  name = "on_merged"
+  when = "post"
+
+    [[kind.slot.param]]
+    name = "run"
+    type = "afkd.Run"
+
+    [[kind.slot.param]]
+    name = "pr"
+    type = "Pull_Request"
+
+    [[kind.slot.param]]
+    name = "outcome"
+    type = "afkd.Outcome"
+
+[[kind]]
+name = "fast"
+role = "worker"
+
+  [[kind.setting]]
+  name = "tier"
+  type = "enum"
+  values = ["small", "large"]
+
+[[action]]
+name = "add_label"
+
+  [[action.param]]
+  name = "card"
+  type = "Card"
+  required = true
+
+  [[action.param]]
+  name = "label"
+  type = "string"
+  required = true
+
+[[action]]
+name = "add_member"
+
+  [[action.param]]
+  name = "card"
+  type = "Card"
+  required = true
+
+  [[action.param]]
+  name = "member"
+  type = "string"
+  default = "me"
+
+[[action]]
+name = "move_to"
+
+  [[action.param]]
+  name = "card"
+  type = "Card"
+  required = true
+
+  [[action.param]]
+  name = "list"
+  type = "string"
+  required = true
+
+  [[action.param]]
+  name = "at"
+  type = "enum"
+  values = ["top", "bottom"]
+  named_only = true
+  default = "top"
+
+[[action]]
+name = "comment"
+
+  [[action.param]]
+  name = "card"
+  type = "Card"
+  required = true
+
+  [[action.param]]
+  name = "text"
+  type = "string"
+  required = true

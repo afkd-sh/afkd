@@ -7,10 +7,11 @@
 //! The rest of those §18.2 rows is reported before the checker runs, and pinned where
 //! it is: a missing kind by the parser (`conformance/syntax/`); an unknown compiled-in kind,
 //! a plugin not imported in the file, and a plugin name equal to an imported package or a
-//! std namespace by the resolver (`names.rs`); reply fields
-//! a kind lacks by the type checker (`types.rs`); `daemon` outside main or repeated, a
-//! plugin that is not installed, and the §18.3 warning for a package the scan found but
-//! nothing imports by the loader (`packages.rs`).
+//! std namespace by the resolver (`conformance/names/`, `conformance/packages/`); reply
+//! fields a kind lacks by the type checker (`types.rs`); a plugin that is not installed by
+//! the loader (`conformance/packages/`); and `daemon` outside main or repeated, and the
+//! §18.3 warning for a package the scan found but nothing imports, by the loader
+//! (`packages.rs`).
 
 mod support;
 

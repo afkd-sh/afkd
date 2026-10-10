@@ -1,0 +1,3 @@
+// From `clients/acme/`, "util" is still the root's `util/`, never a neighbour: the
+// broken `clients/acme/util/` is never read.
+import "util"

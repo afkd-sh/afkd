@@ -1,0 +1,10 @@
+// case: fail
+// spec: 3.4, 3.5
+nightly :: service(daily) { // error: service kind daily is not imported in this file // hint: add import "core:daily" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+  at [ "02:00" ]
+
+  on_run(run: core.Run) { // error: core is not imported in this file // hint: add import "core" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+    notes, _ := fs.read_file("#{run.scratch_dir}/notes.md") // error: fs is not imported in this file // hint: add import "core:fs" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+    $ echo #{notes}
+  }
+}

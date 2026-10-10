@@ -1,0 +1,4 @@
+package shared // error: a file's package is its directory; delete this line // hint: the file goes on with `develop :: queue { capacity 2 } // hint: the lane every card…` (shared/queues.afkd:4)
+
+
+develop :: queue { capacity 2 } // 名前 🦀: the lane every card of the board waits in

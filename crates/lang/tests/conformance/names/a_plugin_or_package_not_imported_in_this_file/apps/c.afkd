@@ -1,0 +1,1 @@
+triage :: service(inbox) { } // error: unknown service kind "inbox" // hint: no plugin named inbox is imported in this file: add import "@local/inbox"

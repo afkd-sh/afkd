@@ -1,0 +1,8 @@
+// case: fail
+// spec: 3.3, 3.4
+// The note lists the directories that hold a package file and are package names:
+// not `clients/` or `Media/`, nor the hidden `.cache/`, nor `plugins/`.
+import "shard" // error: no package directory "shard" under the config root // hint: did you mean import "shared"? // note: importable directories: selfdev, shared
+import "clients/acme" // error: no package directory "clients/acme" under the config root // hint: create the directory, or import one the note lists // note: importable directories: selfdev, shared
+import "notes" // error: "notes/" holds no .afkd file, so it is not a package // hint: add a .afkd file to it, or import a directory the note lists // note: importable directories: selfdev, shared
+import "extra.afkd" // error: no package directory "extra.afkd" under the config root // hint: create the directory, or import one the note lists // note: importable directories: selfdev, shared

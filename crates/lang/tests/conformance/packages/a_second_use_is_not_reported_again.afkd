@@ -1,0 +1,23 @@
+// case: fail
+// spec: 3.4, 3.5
+// Two `fs` reads, two schedule kinds, each its own package, and two `core` types: one
+// error per package, each at its first use, in the order the file uses them.
+check :: proc(run: core.Run, path: string) -> bool { // error: core is not imported in this file // hint: add import "core" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+  return fs.exists("#{run.scratch_dir}/#{path}") && fs.is_file(path) // error: fs is not imported in this file // hint: add import "core:fs" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+}
+
+nightly :: service(daily) { // error: service kind daily is not imported in this file // hint: add import "core:daily" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+  at [ "02:00" ]
+
+  on_run(run: core.Run) {
+    _ = check(run, "メモ — notes.md")
+  }
+}
+
+weekly :: service(hourly) { // error: service kind hourly is not imported in this file // hint: add import "core:hourly" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+  at [ ":15" ]
+
+  on_run(run: core.Run) {
+    _ = check(run, "週報.md")
+  }
+}

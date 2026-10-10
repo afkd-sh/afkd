@@ -1,0 +1,14 @@
+// case: fail
+// spec: 4.1, 5.7, 19.2
+SITES :: { blog: "/srv/blog" }
+DIV   :: 1 / 0 // error: division by zero
+ADD   :: 9223372036854775807 + 1 // error: integer overflow
+SUB   :: -9223372036854775807 - 2 // error: integer overflow
+LIT   :: 3000000000000h // error: duration overflow
+SUM   :: 2000000000000h + 2000000000000h // error: duration overflow
+KEY   :: SITES.blgo // error: a map key is read with brackets // hint: write SITES["blgo"] // error: constant map SITES has no key "blgo" // hint: did you mean "blog"?
+QUOTE :: SITES["nope"] // error: constant map SITES has no key "nope" // hint: its keys are blog
+AT    :: [ 1, 2, 3 ][5] // error: index 5 is out of range for a list of 3 items // hint: its indexes are 0 to 2
+NEG   :: [ 1 ][-1] // error: index -1 is out of range for a list of 1 item // hint: its indexes are 0 to 0
+AFTER :: DIV + 1
+TYPE  :: "a" + 1 // error: cannot apply + to string and int // hint: write "a1"

@@ -1,0 +1,22 @@
+// case: fail
+// spec: 2.4, 2.5, 7.2, 7.3
+import "float" // error: directory "float/" cannot be a package: "float" is a reserved word // hint: rename the directory
+import "@test/kanban" as sh // error: "sh" is a reserved word and cannot be a name // hint: pick another name
+
+queue :: 3 // error: "queue" is a reserved word and cannot be a name // hint: pick another name
+if :: 3 // error: expected a declaration, found `if` // hint: `if` is a reserved word; pick another name
+_ :: 4 // error: "_" discards a value and declares nothing // hint: give it a name
+delete_key :: 1 // error: "delete_key" is a reserved word and cannot be a name // hint: pick another name
+gate :: proc(len: int) { // error: "len" is a reserved word and cannot be a name // hint: pick another name
+  int := 1 // error: "int" is a reserved word and cannot be a name // hint: pick another name
+  for sandbox, _ in { a: 1 } { } // error: "sandbox" is a reserved word and cannot be a name // hint: pick another name
+  for run in [ 1 ] { }
+  _ := 3 // error: "_" discards a value and declares nothing // hint: drop the value with `_ = …`, or give it a name
+  x := _ // error: "_" cannot be read // hint: give the value a name to read it
+  for _ in 0..<3 { }
+}
+fail :: proc() { } // error: "fail" is a reserved word and cannot be a name // hint: pick another name
+notify :: proc(fail: string) { } // error: "fail" is a reserved word and cannot be a name // hint: pick another name
+report :: proc() {
+  fail := "失敗 ✗" // error: "fail" is a reserved word and cannot be a name // hint: pick another name
+}

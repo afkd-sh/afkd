@@ -1,0 +1,8 @@
+import "core:time" as clock
+
+backoff :: proc(tries: int) {
+  for i in 0..<tries {
+    $ echo "再試行 #{i} — retry ✓"
+    sleep(1m) // error: sleep is time.sleep // hint: write clock.sleep(1m)
+  }
+}

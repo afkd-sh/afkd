@@ -1,0 +1,7 @@
+// case: fail
+// spec: 3.3, 16.6
+// Two packs with one leaf: the second import is refused, and only once, though
+// `more.afkd` imports it again. The file binds both, so the resolver reports the
+// clash too.
+import "@local/notes"
+import "@acme/notes" // error: two packages named "notes": plugins/@local/notes/ and plugins/@acme/notes/ // note: plugins/@local/notes/ is loaded first (daemon.afkd:6) // note: "@local/notes" is a conf pack, and its package is its leaf // note: "@acme/notes" is a conf pack, and its package is its leaf // hint: two conf packs sharing a leaf cannot both be imported // error: two plugins imported in this file are both named notes // note: the first is here (daemon.afkd:6) // hint: rename all but one with as, as in import "@acme/notes" as acme_notes

@@ -1,0 +1,33 @@
+// case: fail
+// spec: 2.4, 2.5, 7.2, 7.3
+import "core:fs"; import "vendor:claude"
+import "shared"
+import "@test/kanban"
+
+REPO  :: "/srv"
+SITES :: { blog: "/srv/blog" }
+GIT_WRITES :: [ "Bash(git push *)" ]
+builder :: agent(claude) { }
+gate :: proc() { }
+deploy :: proc(target: string) {
+  for repo in [ "blog" ] {
+    REPO = "/x" // error: cannot assign to constant "REPO" // hint: constants are immutable; copy it into a local with :=
+    SITES.blog = "/x" // error: cannot assign to constant "SITES" // hint: constants are immutable; copy it into a local with :=
+    GIT_WRITES += [ "Bash(git reset *)" ] // error: cannot assign to constant "GIT_WRITES" // hint: constants are immutable; copy it into a local with :=
+    builder = 1 // error: cannot assign to agent "builder" // hint: definitions are fixed at load
+    gate = 1 // error: cannot assign to proc "gate" // hint: definitions are fixed at load
+    repo = "x" // error: cannot assign to loop variable "repo" // hint: copy it into a local with :=
+    for i in [ 1 ] { i += 1 } // error: cannot assign to loop variable "i" // hint: copy it into a local with :=
+    deploy = 1 // error: cannot assign to proc "deploy" // hint: definitions are fixed at load
+    shared.X = 1 // error: cannot assign to a name of package "shared" // hint: declare a local with := and assign to that
+    kanban.me = 1 // error: cannot assign to a name of plugin "kanban" // hint: declare a local with := and assign to that
+    fs.root = 1 // error: cannot assign to a name of std namespace "fs" // hint: declare a local with := and assign to that
+    sh = 1 // error: cannot assign to prelude function "sh" // hint: declare a local with := and assign to that
+    m := { k: 1 }
+    m["k"] = 2
+    xs := [ 1 ]
+    xs[0] = 2
+    xs[nope] = 3 // error: unknown name "nope" // hint: did you mean "notes"? add import "@local/notes"
+    target = "y"
+  }
+}

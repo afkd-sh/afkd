@@ -1,0 +1,10 @@
+// case: fail
+// spec: 2.4
+MyStruct  :: struct { path: string } // error: struct "MyStruct" is not Ada_Case // hint: rename it to "My_Struct"
+repo_info :: struct { path: string } // error: struct "repo_info" is not Ada_Case // hint: rename it to "Repo_Info"
+sites     :: [ "blog" ] // error: constant "sites" is not UPPER_SNAKE // hint: rename it to "SITES"
+
+deploy :: proc(myRepo: MyStruct) { // error: parameter "myRepo" is not lower_snake // hint: rename it to "my_repo"
+  _1 := myRepo.path // error: local "_1" is not lower_snake // hint: start it with a letter
+  $ echo #{_1}
+}

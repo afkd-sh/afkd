@@ -1,0 +1,17 @@
+// case: fail
+// spec: 4.1, 5.7, 19.2
+import "core:env"; import "core:fs"; import "vendor:claude"
+import "@test/kanban"
+
+builder :: agent(claude) { }
+gate :: proc() { }
+CALL  :: len([ 1 ]) // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+SEND  :: builder <- "x" // error: a constant must be known at load: an agent send is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+SELF  :: self // error: self is valid only in a service's own slots // hint: name the service instead
+DEF   :: builder // error: a constant must be known at load: agent "builder" is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+PROC  :: gate
+FN    :: sh // error: a constant must be known at load: prelude function "sh" is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+FS    :: fs.read_file // error: a constant must be known at load: fs.read_file is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+VALUE :: kanban.me // error: plugin kanban has no value "me": plugins expose no values // hint: pass it in yourself: a constant of your own, or env.get("KANBAN_ME")
+LIST  :: [ "a", builder ] // error: a constant must be known at load: agent "builder" is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+GET   :: env.get // error: a constant must be known at load: env.get is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals

@@ -1,0 +1,14 @@
+// case: fail
+// spec: 3.4, 13
+// A file with no schedule kind deletes it.
+import "core"
+import "core:fswatch"
+import "core:schedule" // error: "core:schedule" was split so that each schedule kind is its own package // hint: delete this import // note: the schedule kinds' packages are core:interval, core:daily, core:hourly, core:monthly, core:manual
+
+notes :: service(fswatch) {
+  paths [ "/srv/ノート" ]
+
+  on_run(run: core.Run, changes: list[string]) {
+    $ echo #{len(changes)}
+  }
+}

@@ -1,0 +1,27 @@
+// case: fail
+// spec: 3.4, 5.2
+// A setting's bare word is the schema's before a std package of that name, as before
+// the schedule kinds bound names: `permission_mode manual` beside `import
+// "core:manual"` is the word. Where the key takes no such word, the name is the std
+// package, which is no value.
+import "core"
+import "core:manual"
+import "vendor:claude"
+
+careful :: agent(claude) {
+  permission_mode manual
+}
+
+confused :: agent(claude) {
+  model           manual // error: std package manual is not a value // hint: manual declares only service kind manual
+  effort          manual // error: effort takes a bare word // hint: write one of low, medium, high, xhigh or max
+  tools           "Bash", manual // error: std package manual is not a value // hint: manual declares only service kind manual
+}
+
+deploy :: service(manual) {
+  on_run(run: core.Run) {
+    r := careful <- "デプロイを確認 — check the deploy ✓"
+    s := confused <- "again"
+    $ echo #{r.text} #{s.text}
+  }
+}

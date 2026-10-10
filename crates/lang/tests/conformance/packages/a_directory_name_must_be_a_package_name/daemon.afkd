@@ -1,0 +1,10 @@
+// case: fail
+// spec: 3.1, 3.3
+// A directory is imported only when its name is a package name; none of these loads,
+// so their broken files report nothing.
+import "clients/Acme-Corp" // error: directory "clients/Acme-Corp/" cannot be a package: "Acme-Corp" is not a lower_snake name // hint: rename the directory to "acme_corp"
+import "05-jobs" // error: directory "05-jobs/" cannot be a package: "05-jobs" is not a lower_snake name // hint: rename the directory to a lower_snake name
+import "sh" // error: directory "sh/" cannot be a package: "sh" is a reserved word // hint: rename the directory
+import "queue" // error: directory "queue/" cannot be a package: "queue" is a reserved word // hint: rename the directory
+import "媒体" // error: directory "媒体/" cannot be a package: "媒体" is not a lower_snake name // hint: rename the directory to a lower_snake name
+import "_private" // error: directory "_private/" cannot be a package: "_private" is not a lower_snake name // hint: rename the directory to "private"

@@ -1,0 +1,28 @@
+// case: fail
+// spec: 3.5, 5.2
+// A bare word is left to the schema check as a setting's whole value or an item of a
+// list that is one, where the schema names the words it takes; elsewhere it is an
+// unknown name, and a call's argument writes its enum value with a leading dot.
+import "core"; import "core:daily"; import "@test/kanban"; import "vendor:claude"
+
+gate :: proc(level: string) { }
+
+builder :: agent(claude) {
+  effort hihg // error: effort has no value "hihg" // hint: did you mean "high"? // note: effort takes low, medium, high, xhigh or max
+}
+
+nightly :: service(daily) {
+  at   [ "02:00" ]
+  days [ mon, tue, wed ]
+  env { MODE: hihg } // error: unknown name "hihg" // error: unknown name "hihg" // hint: a string is quoted: "hihg"
+  on_run(run: core.Run) { }
+  on_stop() {
+    gate(hihg) // error: unknown name "hihg"
+    level := hihg // error: unknown name "hihg"
+    items := [ hihg ] // error: unknown name "hihg"
+  }
+}
+
+tidy :: proc(card: kanban.Card) {
+  _ = kanban.move_to(card, "Review", at=tpo) // error: unknown name "tpo" // note: an enum value is written with a leading dot // hint: did you mean .top?
+}

@@ -1,0 +1,2 @@
+import "shared"
+A :: shared.B // error: constant cycle: apps.A -> shared.B -> apps.A // hint: a constant cannot depend on itself

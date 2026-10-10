@@ -1,0 +1,4 @@
+// case: fail
+// spec: 3.4
+// Every package on the cycle still loads, so each reports its own errors.
+import "apps"

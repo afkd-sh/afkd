@@ -1,0 +1,2 @@
+import "main" // error: `main` cannot be imported // hint: package main is the entry file's directory; move what others need into a package of its own
+import "apps/main" // error: `main` cannot be imported // hint: package main is the entry file's directory; move what others need into a package of its own

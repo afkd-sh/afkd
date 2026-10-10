@@ -1,0 +1,21 @@
+// case: fail
+// spec: 3.4, 13
+// A schedule kind written with no import is one error, at its first use, naming the
+// kind's own package; the kind still resolves, so nothing else is reported.
+import "core"
+
+chime :: service(hourly) { // error: service kind hourly is not imported in this file // hint: add import "core:hourly" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+  at ":15"
+
+  on_run(run: core.Run) {
+    $ echo 鐘
+  }
+}
+
+again :: service(hourly) {
+  at ":45"
+
+  on_run(run: core.Run) {
+    $ echo 鐘
+  }
+}

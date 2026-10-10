@@ -1,0 +1,8 @@
+// case: fail
+// spec: 4.1, 5.7, 19.2
+import "apps"
+
+SELF  :: SELF // error: constant cycle: SELF -> SELF // hint: a constant cannot depend on itself
+A     :: B + 1 // error: constant cycle: A -> B -> A // hint: a constant cannot depend on itself
+B     :: A + 1
+LATER :: A

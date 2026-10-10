@@ -1,0 +1,9 @@
+import "shared" // error: "shared" is both a top-level name of package apps and a name imported in this file // note: the declaration is here (apps/package.afkd:3) // hint: rename the declaration, or import the package under another name: import "shared" as shared_pkg
+
+shared :: queue
+REPOS :: { blog: 1, api: 2 }
+
+gate :: proc() {
+  for key, key in REPOS { // error: "key" is already declared // note: the first is here (apps/package.afkd:7) // hint: rename one
+  }
+}

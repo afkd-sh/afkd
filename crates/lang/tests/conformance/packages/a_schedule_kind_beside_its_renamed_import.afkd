@@ -1,0 +1,14 @@
+// case: fail
+// spec: 3.4, 13
+// Beside a renamed import the kind's own name is unknown, with the hint the renamed
+// `core:webhook` gets (`kinds_come_from_their_imports`).
+import "core"
+import "core:interval" as every
+
+beat :: service(interval) { // error: unknown service kind "interval" // hint: this file imports "core:interval" as every: write service(every)
+  every 30m
+
+  on_run(run: core.Run) {
+    $ echo alive
+  }
+}

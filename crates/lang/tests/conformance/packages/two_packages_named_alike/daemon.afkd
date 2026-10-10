@@ -1,0 +1,5 @@
+// case: fail
+// spec: 3.3, 3.6
+// Identities are `package.name`, so `a/util` and `b/util` cannot both load: the
+// first import keeps the name, and a later one is refused, reported once.
+import "a/util"

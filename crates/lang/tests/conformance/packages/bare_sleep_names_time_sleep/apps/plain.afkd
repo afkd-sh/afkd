@@ -1,0 +1,10 @@
+import "core:fs"
+
+wait_for :: proc(path: string) {
+  for _ in 0..<10 {
+    if fs.exists(path) { return }
+    sleep(30s) // error: sleep is time.sleep // hint: write time.sleep(30s), and add import "core:time" at the top of the file
+  }
+}
+
+PAUSE :: sleep // error: sleep is time.sleep // hint: write time.sleep(d), and add import "core:time" at the top of the file

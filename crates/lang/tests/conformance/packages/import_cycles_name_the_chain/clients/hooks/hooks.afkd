@@ -1,0 +1,3 @@
+import "apps" // error: import cycle: apps -> shared -> hooks -> apps // hint: move what the packages share into one that each of them imports
+
+X :: 1 / 0 // error: division by zero

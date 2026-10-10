@@ -1,7 +1,8 @@
-//! Std imports (lang-v2 §3.4, §3.5, §13, §14): the `core` collection a file imports per
-//! file, `import "core"` and `import "core:fs"`; the names nothing reserves any more; the
-//! `as` that resolves a clash; the kinds and types each package provides; and the error
-//! a std name used without its import is. Every load result is the full
+//! Std imports (lang-v2 §3.4, §3.5, §13, §14): the kinds and functions each package
+//! provides as the IR lowers them, the std functions' signatures, and the repo gate's
+//! missing-import predicate. Whether a name reaches a std package (missing imports,
+//! clashes, `as`, unknown or retired packages, names nothing reserves) is the
+//! conformance cases in `tests/conformance/packages/`. Every load result is the full
 //! §18.1 text a user reads.
 
 mod support;
@@ -12,7 +13,7 @@ use afkd_lang::{
 };
 use support::{
     assert_text, assert_typecheck, build_ir, check_diagnostics, config_dir, env_of, load_dir,
-    provider, typecheck, with_env,
+    typecheck, with_env,
 };
 
 const EXAMPLE: &str = r##"import "core"
@@ -47,423 +48,18 @@ fn the_example_checks_clean() {
 }
 
 #[test]
-fn the_example_without_its_imports_is_an_error_per_missing_import() {
+fn the_example_without_its_imports_does_not_lower() {
+    // Its three missing imports fail the load. The errors are the case
+    // `packages/the_example_without_its_imports_is_an_error_per_missing_import`.
     let dir = config_dir(&[("daemon.afkd", &without_imports())]);
-    assert_typecheck(
-        dir.path(),
-        &[],
-        &[],
-        r##"daemon.afkd:1:20: error: service kind daily is not imported in this file
-nightly :: service(daily) {
-                   ^^^^^
-  hint: add import "core:daily" at the top of the file
-  note: a name from a std collection needs its import in each file that uses it
-daemon.afkd:4:15: error: core is not imported in this file
-  on_run(run: core.Run) {
-              ^^^^
-  hint: add import "core" at the top of the file
-  note: a name from a std collection needs its import in each file that uses it
-daemon.afkd:5:17: error: fs is not imported in this file
-    notes, _ := fs.read_file("#{run.scratch_dir}/notes.md")
-                ^^
-  hint: add import "core:fs" at the top of the file
-  note: a name from a std collection needs its import in each file that uses it
-"##,
-    );
     let errors = build_ir(dir.path(), &[], &[]).expect_err("a missing import fails the load");
     assert_eq!(errors.matches(": error: ").count(), 3, "{errors}");
 }
 
 #[test]
-fn a_second_use_is_not_reported_again() {
-    // Two `fs` reads, two schedule kinds, each its own package, and two `core` types: one
-    // error per package, each at its first use, in the order the file uses them.
-    let dir = config_dir(&[(
-        "daemon.afkd",
-        r##"
-check :: proc(run: core.Run, path: string) -> bool {
-  return fs.exists("#{run.scratch_dir}/#{path}") && fs.is_file(path)
-}
-
-nightly :: service(daily) {
-  at [ "02:00" ]
-
-  on_run(run: core.Run) {
-    _ = check(run, "メモ — notes.md")
-  }
-}
-
-weekly :: service(hourly) {
-  at [ ":15" ]
-
-  on_run(run: core.Run) {
-    _ = check(run, "週報.md")
-  }
-}
-"##,
-    )]);
-    assert_typecheck(
-        dir.path(),
-        &[],
-        &[],
-        r##"daemon.afkd:2:20: error: core is not imported in this file
-check :: proc(run: core.Run, path: string) -> bool {
-                   ^^^^
-  hint: add import "core" at the top of the file
-  note: a name from a std collection needs its import in each file that uses it
-daemon.afkd:3:10: error: fs is not imported in this file
-  return fs.exists("#{run.scratch_dir}/#{path}") && fs.is_file(path)
-         ^^
-  hint: add import "core:fs" at the top of the file
-  note: a name from a std collection needs its import in each file that uses it
-daemon.afkd:6:20: error: service kind daily is not imported in this file
-nightly :: service(daily) {
-                   ^^^^^
-  hint: add import "core:daily" at the top of the file
-  note: a name from a std collection needs its import in each file that uses it
-daemon.afkd:14:19: error: service kind hourly is not imported in this file
-weekly :: service(hourly) {
-                  ^^^^^^
-  hint: add import "core:hourly" at the top of the file
-  note: a name from a std collection needs its import in each file that uses it
-"##,
-    );
-}
-
-#[test]
-fn old_spellings_name_their_new_type() {
-    // Without `import "core"` the hint adds it; with it, it does not. `afkd.Result` is
-    // retired outright, an error with its replacement.
-    let dir = config_dir(&[
-        (
-            "daemon.afkd",
-            r##"import "web"
-
-notes :: proc(run: afkd.Run, ran: Process_Result) -> afkd.Outcome? {
-  $ echo #{run.id} #{ran.code}
-  return nil
-}
-
-keep :: proc(r: afkd.Result) { }
-
-hook :: service(webhook) {
-  secret "0123456789abcdef0123456789abcdef"
-
-  on_run(run: afkd.Run, request: afkd.Webhook_Request) {
-    $ echo #{request.path}
-  }
-}
-"##,
-        ),
-        (
-            "web/web.afkd",
-            r##"import "core"
-
-again :: proc(run: afkd.Run) -> core.Process_Result {
-  return sh("echo #{run.id} — 再実行")
-}
-"##,
-        ),
-    ]);
-    assert_typecheck(
-        dir.path(),
-        &[],
-        &[],
-        r#"daemon.afkd:3:20: error: afkd.Run is now core.Run
-notes :: proc(run: afkd.Run, ran: Process_Result) -> afkd.Outcome? {
-                   ^^^^^^^^
-  hint: write core.Run, and add import "core" at the top of the file
-  note: a name from a std collection needs its import in each file that uses it
-daemon.afkd:3:35: error: Process_Result is now core.Process_Result
-notes :: proc(run: afkd.Run, ran: Process_Result) -> afkd.Outcome? {
-                                  ^^^^^^^^^^^^^^
-  hint: write core.Process_Result, and add import "core" at the top of the file
-  note: a name from a std collection needs its import in each file that uses it
-daemon.afkd:3:54: error: afkd.Outcome is now core.Outcome
-notes :: proc(run: afkd.Run, ran: Process_Result) -> afkd.Outcome? {
-                                                     ^^^^^^^^^^^^
-  hint: write core.Outcome, and add import "core" at the top of the file
-  note: a name from a std collection needs its import in each file that uses it
-daemon.afkd:8:17: error: unknown type "afkd.Result"
-keep :: proc(r: afkd.Result) { }
-                ^^^^^^^^^^^
-  hint: a call that can fail returns its package's error, nil when it worked: fs.Error, git.Error, daemon.Error, strconv.Error, or <plugin>.Error for a plugin's actions
-daemon.afkd:10:17: error: service kind webhook is not imported in this file
-hook :: service(webhook) {
-                ^^^^^^^
-  hint: add import "core:webhook" at the top of the file
-  note: a name from a std collection needs its import in each file that uses it
-daemon.afkd:13:34: error: afkd.Webhook_Request is now webhook.Request
-  on_run(run: afkd.Run, request: afkd.Webhook_Request) {
-                                 ^^^^^^^^^^^^^^^^^^^^
-  hint: write webhook.Request, and add import "core:webhook" at the top of the file
-  note: a name from a std collection needs its import in each file that uses it
-web/web.afkd:3:20: error: afkd.Run is now core.Run
-again :: proc(run: afkd.Run) -> core.Process_Result {
-                   ^^^^^^^^
-  hint: write core.Run
-  note: a name from a std collection needs its import in each file that uses it
-"#,
-    );
-}
-
-#[test]
-fn a_package_named_fs_beside_core_fs_as_std_fs_checks_clean() {
-    let dir = config_dir(&[
-        (
-            "daemon.afkd",
-            r##"import "core"
-import "core:fs" as std_fs
-import "core:daily"
-import "fs"
-
-tidy :: service(daily) {
-  at [ "03:00" ]
-
-  on_run(run: core.Run) {
-    fs.archive("#{run.scratch_dir}/ログ")
-    text, err := std_fs.read_file("#{run.scratch_dir}/notes.md")
-    if err != nil {
-      fail("unreadable: #{err.message} (#{err.path})")
-    }
-    $ echo #{text}
-  }
-}
-"##,
-        ),
-        (
-            "fs/fs.afkd",
-            "archive :: proc(path: string) {\n  $ tar czf #{path}.tgz #{path}\n}\n",
-        ),
-    ]);
-    assert_typecheck(dir.path(), &[], &[], "");
-}
-
-#[test]
-fn two_imports_with_one_name_are_an_error_at_the_std_one() {
-    // A package, a plugin and another std import each already bind the name: the error is
-    // at the std import, and either import's `as` is the fix. A top-level name is the §3.5
-    // clash, and a local the shadowing error.
-    let dir = config_dir(&[
-        (
-            "daemon.afkd",
-            r##"import "core" as fs
-import "core:fs"
-import "core:git" as kanban
-import "core:env" as tools
-import "apps"
-import "tools"
-import "@test/kanban"
-"##,
-        ),
-        ("tools/tools.afkd", "\n"),
-        (
-            "apps/apps.afkd",
-            r##"import "core:git"
-import "core:daemon"
-
-git :: proc() { }
-
-go :: proc() {
-  daemon := 1
-  $ echo #{daemon}
-}
-"##,
-        ),
-    ]);
-    let installed = [provider(dir.path(), "@test/kanban")];
-    assert_typecheck(
-        dir.path(),
-        &installed,
-        &[],
-        r#"daemon.afkd:2:8: error: "fs" is also a std package imported in this file
-import "core:fs"
-       ^^^^^^^^^
-  note: the std package import is here (daemon.afkd:1)
-  hint: import one of them under another name: import "core:fs" as std_fs or import "core" as std_core
-daemon.afkd:3:22: error: "kanban" is also a plugin imported in this file
-import "core:git" as kanban
-                     ^^^^^^
-  note: the plugin import is here (daemon.afkd:7)
-  hint: import one of them under another name: import "core:git" as std_git or import "@test/kanban" as test_kanban
-daemon.afkd:4:22: error: "tools" is also a package imported in this file
-import "core:env" as tools
-                     ^^^^^
-  note: the package import is here (daemon.afkd:6)
-  hint: import one of them under another name: import "core:env" as std_env or import "tools" as tools_pkg
-apps/apps.afkd:1:8: error: "git" is both a top-level name of package apps and a name imported in this file
-import "core:git"
-       ^^^^^^^^^^
-  note: the declaration is here (apps/apps.afkd:4)
-  hint: rename the declaration, or import the std package under another name: import "core:git" as std_git
-apps/apps.afkd:7:3: error: "daemon" is already declared
-  daemon := 1
-  ^^^^^^
-  note: the imported std package daemon is here (apps/apps.afkd:2)
-  hint: a local cannot reuse a name from an enclosing block or the package; pick another name
-"#,
-    );
-}
-
-#[test]
-fn std_names_are_free_names() {
-    // Package directories, locals, parameters, a proc, a queue and a constant spelled like
-    // std packages and kinds, in files that do not import those packages: all clean.
-    let dir = config_dir(&[
-        (
-            "daemon.afkd",
-            r##"import "core"
-import "core:manual"
-import "afkd"
-import "git"
-
-daemon_of :: proc(fs: string, env: map[string], time: int) -> string {
-  io := "#{fs} #{time}"
-  daily := env["home"] ?? "~"
-  webhook := [ io, daily ]
-  return "#{len(webhook)}"
-}
-
-nightly :: service(manual) {
-  on_run(run: core.Run) {
-    $ echo #{daemon_of("日本", { home: "/home/ünï" }, 3)}
-    afkd.note("夜")
-    git.sync()
-    shown()
-  }
-}
-"##,
-        ),
-        (
-            "extra.afkd",
-            r##"import "env"
-import "daemon"
-import "lib/core"
-
-shown :: proc() {
-  $ echo #{env.HOME_DIR} #{daemon.NAME} #{core.LEVEL}
-}
-"##,
-        ),
-        (
-            "afkd/afkd.afkd",
-            "note :: proc(text: string) {\n  $ echo #{text}\n}\n",
-        ),
-        (
-            "git/git.afkd",
-            "sync :: proc() {\n  $ git pull --ff-only\n}\n",
-        ),
-        ("env/env.afkd", "HOME_DIR :: \"/srv/ホーム\"\n"),
-        ("daemon/daemon.afkd", "NAME :: \"afkd\"\n"),
-        ("lib/core/core.afkd", "LEVEL :: 3\n"),
-    ]);
-    assert_typecheck(dir.path(), &[], &[], "");
-    let apps = config_dir(&[
-        ("daemon.afkd", "import \"apps\"\n"),
-        (
-            "apps/apps.afkd",
-            "daemon :: proc() { }\nwebhook :: queue\nFSWATCH :: 1\n",
-        ),
-    ]);
-    assert_typecheck(apps.path(), &[], &[], "");
-}
-
-#[test]
-fn std_import_errors() {
-    let dir = config_dir(&[(
-        "daemon.afkd",
-        r##"import "core:gti"
-import "core:filesystem"
-import "vendor:gemini"
-import "core:fs"
-import "core:fs"
-import "core:daily" as clock
-import "core:git" as StdGit
-"##,
-    )]);
-    assert_typecheck(
-        dir.path(),
-        &[],
-        &[],
-        r#"daemon.afkd:1:8: error: unknown std package "core:gti"
-import "core:gti"
-       ^^^^^^^^^^
-  hint: did you mean import "core:git"?
-  note: the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:interval, core:daily, core:hourly, core:monthly, core:manual, core:fswatch, core:webhook
-daemon.afkd:2:8: error: unknown std package "core:filesystem"
-import "core:filesystem"
-       ^^^^^^^^^^^^^^^^^
-  hint: import one of the packages the note lists
-  note: the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:interval, core:daily, core:hourly, core:monthly, core:manual, core:fswatch, core:webhook
-daemon.afkd:3:8: error: unknown vendor package "vendor:gemini"
-import "vendor:gemini"
-       ^^^^^^^^^^^^^^^
-  hint: import one of the packages the note lists
-  note: the vendor packages are vendor:claude, vendor:codex
-daemon.afkd:5:8: error: "core:fs" is imported twice in this file
-import "core:fs"
-       ^^^^^^^^^
-  note: the first is here (daemon.afkd:4)
-  hint: delete this import
-daemon.afkd:7:22: error: std package name "StdGit" is not lower_snake
-import "core:git" as StdGit
-                     ^^^^^^
-  hint: rename it to "std_git"
-"#,
-    );
-}
-
-#[test]
-fn kinds_come_from_their_imports() {
-    // A renamed `core:webhook` names its kind and its request type by the `as` name, and
-    // the semantic kind stays `webhook`: a short secret still warns. The kind's own name
-    // is unknown there, with a hint naming the import's.
-    let dir = config_dir(&[(
-        "daemon.afkd",
-        r##"import "core"
-import "core:daily"
-import "core:webhook" as hook
-
-nightly :: service(daily) {
-  at [ "02:00" ]
-
-  on_run(run: core.Run) {
-    $ make nightly
-  }
-}
-
-deploy :: service(hook) {
-  secret "short"
-
-  on_run(run: core.Run, request: hook.Request) {
-    $ echo #{request.method} #{request.headers["x-kanban-event"] ?? "—"}
-  }
-}
-
-stale :: service(webhook) {
-  secret "0123456789abcdef0123456789abcdef"
-
-  on_run(run: core.Run) {
-    $ true
-  }
-}
-"##,
-    )]);
-    assert_typecheck(
-        dir.path(),
-        &[],
-        &[],
-        r#"daemon.afkd:21:18: error: unknown service kind "webhook"
-stale :: service(webhook) {
-                 ^^^^^^^
-  hint: this file imports "core:webhook" as hook: write service(hook)
-daemon.afkd:14:10: warning: webhook secret is shorter than 32 characters
-  secret "short"
-         ^^^^^^^
-  note: the secret is the only credential the trigger has
-"#,
-    );
-
+fn a_renamed_kind_lowers_as_its_own() {
+    // A renamed `core:webhook` names its kind by the `as` name, and the semantic kind
+    // stays `webhook`. What the file reports is `packages/kinds_come_from_their_imports`.
     let dir = config_dir(&[(
         "daemon.afkd",
         r##"import "core"
@@ -534,7 +130,9 @@ deploy :: service(manual) {
 #[test]
 fn each_schedule_kind_is_its_own_package() {
     // Each schedule kind comes from its own package, which binds its name as
-    // `core:fswatch` does: the kind is that name, or the import's `as` name.
+    // `core:fswatch` does: the kind is that name, or the import's `as` name. Beside a
+    // renamed import the kind's own name is unknown, the case
+    // `packages/a_schedule_kind_beside_its_renamed_import`.
     let dir = config_dir(&[("daemon.afkd", SCHEDULE_KINDS)]);
     assert_typecheck(dir.path(), &[], &[], "");
     let program = build_ir(dir.path(), &[], &[]).expect("the schedule kinds lower");
@@ -546,157 +144,6 @@ fn each_schedule_kind_is_its_own_package() {
             .iter()
             .collect::<Vec<_>>()
     );
-
-    // Beside a renamed import the kind's own name is unknown, with the hint the renamed
-    // `core:webhook` gets.
-    let dir = config_dir(&[(
-        "daemon.afkd",
-        r##"import "core"
-import "core:interval" as every
-
-beat :: service(interval) {
-  every 30m
-
-  on_run(run: core.Run) {
-    $ echo alive
-  }
-}
-"##,
-    )]);
-    assert_typecheck(
-        dir.path(),
-        &[],
-        &[],
-        r#"daemon.afkd:4:17: error: unknown service kind "interval"
-beat :: service(interval) {
-                ^^^^^^^^
-  hint: this file imports "core:interval" as every: write service(every)
-"#,
-    );
-}
-
-#[test]
-fn a_schedule_package_clashes_like_any_std_import() {
-    // No schedule kind wins over a plugin of its leaf any more: beside one, the import is
-    // the ordinary clash, at the std import. A top-level name is the §3.5 clash.
-    let dir = config_dir(&[
-        (
-            "daemon.afkd",
-            r##"import "core"
-import "core:daily"
-import "@test/daily"
-import "jobs"
-
-nightly :: service(daily) {
-  on_run(run: core.Run) {
-    $ make nightly
-  }
-}
-"##,
-        ),
-        (
-            "jobs/jobs.afkd",
-            r##"import "core:daily"
-
-daily :: proc() {
-  $ echo 毎日
-}
-"##,
-        ),
-    ]);
-    let installed = [provider(dir.path(), "@test/daily")];
-    assert_typecheck(
-        dir.path(),
-        &installed,
-        &[],
-        r#"daemon.afkd:2:8: error: "daily" is also a plugin imported in this file
-import "core:daily"
-       ^^^^^^^^^^^^
-  note: the plugin import is here (daemon.afkd:3)
-  hint: import one of them under another name: import "core:daily" as std_daily or import "@test/daily" as test_daily
-jobs/jobs.afkd:1:8: error: "daily" is both a top-level name of package jobs and a name imported in this file
-import "core:daily"
-       ^^^^^^^^^^^^
-  note: the declaration is here (jobs/jobs.afkd:3)
-  hint: rename the declaration, or import the std package under another name: import "core:daily" as std_daily
-daemon.afkd:3:1: error: plugin "@test/daily" has no proto 2 manifest
-import "@test/daily"
-^^^^^^^^^^^^^^^^^^^^
-  note: a v2 config reads a plugin's kinds and actions from its proto 2 manifest
-  hint: `afkd update @test/daily` once its author ships one
-"#,
-    );
-}
-
-#[test]
-fn a_setting_word_is_the_settings_beside_a_std_package_of_that_name() {
-    // A setting's bare word is the schema's before a std package of that name, as before
-    // the schedule kinds bound names: `permission_mode manual` beside `import
-    // "core:manual"` is the word. Where the key takes no such word, the name is the std
-    // package, which is no value.
-    let dir = config_dir(&[(
-        "daemon.afkd",
-        r##"import "core"
-import "core:manual"
-import "vendor:claude"
-
-careful :: agent(claude) {
-  permission_mode manual
-}
-
-confused :: agent(claude) {
-  model           manual
-  effort          manual
-  tools           "Bash", manual
-}
-
-deploy :: service(manual) {
-  on_run(run: core.Run) {
-    r := careful <- "デプロイを確認 — check the deploy ✓"
-    s := confused <- "again"
-    $ echo #{r.text} #{s.text}
-  }
-}
-"##,
-    )]);
-    assert_typecheck(
-        dir.path(),
-        &[],
-        &[],
-        r#"daemon.afkd:10:19: error: std package manual is not a value
-  model           manual
-                  ^^^^^^
-  hint: manual declares only service kind manual
-daemon.afkd:11:19: error: effort takes a bare word
-  effort          manual
-                  ^^^^^^
-  hint: write one of low, medium, high, xhigh or max
-daemon.afkd:12:27: error: std package manual is not a value
-  tools           "Bash", manual
-                          ^^^^^^
-  hint: manual declares only service kind manual
-"#,
-    );
-
-    let dir = config_dir(&[(
-        "daemon.afkd",
-        r##"import "core"
-import "core:manual"
-import "vendor:claude"
-
-careful :: agent(claude) {
-  permission_mode manual
-}
-
-deploy :: service(manual) {
-  on_run(run: core.Run) {
-    _ = careful <- "デプロイを確認 — check the deploy ✓"
-  }
-}
-"##,
-    )]);
-    assert_typecheck(dir.path(), &[], &[], "");
-    build_ir(dir.path(), &[], &[]).expect("the word lowers");
 }
 
 /// The diagnostics of a one-file config `src`, rendered.
@@ -706,10 +153,11 @@ fn diagnostics_of(src: &str) -> String {
 }
 
 #[test]
-fn the_retired_schedule_import_writes_the_files_imports() {
+fn the_retired_schedule_import_s_hint_checks_clean_written_over_it() {
     // `import "core:schedule"` is one error at the whole import, whose hint writes the
-    // imports of the schedule kinds the file's services write bare, in place of it. The
-    // kinds resolve as if imported: no missing-import error, no unknown kind.
+    // imports of the schedule kinds the file's services write bare, in place of it: written
+    // over the import, the file checks clean. The error and its hints, with `as`, twice and
+    // with no schedule kind, are `packages/the_retired_schedule_import_*`.
     let src = r##"import "core"
 import "core:schedule"
 
@@ -727,17 +175,6 @@ deploy :: service(manual) {
   }
 }
 "##;
-    assert_text(
-        &diagnostics_of(src),
-        r#"daemon.afkd:2:1: error: "core:schedule" was split so that each schedule kind is its own package
-import "core:schedule"
-^^^^^^^^^^^^^^^^^^^^^^
-  hint: write import "core:daily"; import "core:manual"
-  note: the schedule kinds' packages are core:interval, core:daily, core:hourly, core:monthly, core:manual
-"#,
-    );
-
-    // The hint is the text for the import's span: written over it, the file checks clean.
     let dir = config_dir(&[("daemon.afkd", src)]);
     let program = load_dir(dir.path(), &[]);
     let resolved = resolve(&program, &with_env(&[], &env_of(&[])));
@@ -755,72 +192,13 @@ import "core:schedule"
         &src[split.span.end..]
     );
     assert_text(&diagnostics_of(&fixed), "");
-
-    // A kind the file already imports, under any name, is not written again, and `as` on
-    // the retired import changes nothing.
-    let renamed = src.replace(
-        "import \"core:schedule\"",
-        "import \"core:schedule\" as sched\nimport \"core:manual\"",
-    );
-    assert_text(
-        &diagnostics_of(&renamed),
-        r#"daemon.afkd:2:1: error: "core:schedule" was split so that each schedule kind is its own package
-import "core:schedule" as sched
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: write import "core:daily"
-  note: the schedule kinds' packages are core:interval, core:daily, core:hourly, core:monthly, core:manual
-"#,
-    );
-
-    // A second import of it is the duplicate import, and only the first is the split.
-    let twice = src.replace(
-        "import \"core:schedule\"",
-        "import \"core:schedule\"\nimport \"core:schedule\"",
-    );
-    assert_text(
-        &diagnostics_of(&twice),
-        r#"daemon.afkd:2:1: error: "core:schedule" was split so that each schedule kind is its own package
-import "core:schedule"
-^^^^^^^^^^^^^^^^^^^^^^
-  hint: write import "core:daily"; import "core:manual"
-  note: the schedule kinds' packages are core:interval, core:daily, core:hourly, core:monthly, core:manual
-daemon.afkd:3:8: error: "core:schedule" is imported twice in this file
-import "core:schedule"
-       ^^^^^^^^^^^^^^^
-  note: the first is here (daemon.afkd:2)
-  hint: delete this import
-"#,
-    );
-
-    // A file with no schedule kind deletes it.
-    assert_text(
-        &diagnostics_of(
-            r##"import "core"
-import "core:fswatch"
-import "core:schedule"
-
-notes :: service(fswatch) {
-  paths [ "/srv/ノート" ]
-
-  on_run(run: core.Run, changes: list[string]) {
-    $ echo #{len(changes)}
-  }
-}
-"##,
-        ),
-        r#"daemon.afkd:3:1: error: "core:schedule" was split so that each schedule kind is its own package
-import "core:schedule"
-^^^^^^^^^^^^^^^^^^^^^^
-  hint: delete this import
-  note: the schedule kinds' packages are core:interval, core:daily, core:hourly, core:monthly, core:manual
-"#,
-    );
 }
 
 #[test]
-fn a_bare_hourly_service_is_an_error_naming_core_hourly() {
-    // A schedule kind written with no import is one error, at its first use, naming the
-    // kind's own package; the kind still resolves, so nothing else is reported.
+fn a_bare_hourly_service_does_not_lower() {
+    // A schedule kind written with no import is one error, at its first use, and the
+    // load fails on it alone. The error is the case
+    // `packages/a_bare_hourly_service_is_an_error_naming_core_hourly`.
     let dir = config_dir(&[(
         "daemon.afkd",
         r##"import "core"
@@ -842,144 +220,8 @@ again :: service(hourly) {
 }
 "##,
     )]);
-    assert_typecheck(
-        dir.path(),
-        &[],
-        &[],
-        r#"daemon.afkd:3:18: error: service kind hourly is not imported in this file
-chime :: service(hourly) {
-                 ^^^^^^
-  hint: add import "core:hourly" at the top of the file
-  note: a name from a std collection needs its import in each file that uses it
-"#,
-    );
     let errors = build_ir(dir.path(), &[], &[]).expect_err("a missing import fails the load");
     assert_eq!(errors.matches(": error: ").count(), 1, "{errors}");
-}
-
-#[test]
-fn a_std_alias_reaches_the_same_function() {
-    // `std_fs.read_file` and `std_fs.Error` type as `fs.read_file` and `fs.Error` do; a typo
-    // is the std package's own no-member error, under the name the file wrote. `fs` itself is
-    // unknown, and its hint names the import's `as` name, never `fs` again.
-    let dir = config_dir(&[(
-        "daemon.afkd",
-        r##"import "core:daemon" as std_daemon
-import "core:fs" as std_fs
-
-load :: proc(path: string) -> (string, std_fs.Error?) {
-  text, err := std_fs.read_file(path)
-  return text, err
-}
-
-count :: proc(path: string) -> int {
-  text, err := load(path)
-  if err != nil {
-    return 0
-  }
-  return len(text) + std_fs.reed_file(path)
-}
-
-made :: proc() -> int {
-  return std_fs.make_dir("キャッシュ")
-}
-
-notes :: proc() -> string {
-  text, _ := fs.read_file("ノート.md")
-  return text
-}
-
-stopped :: proc() {
-  svc.stop()
-}
-"##,
-    )]);
-    assert_typecheck(
-        dir.path(),
-        &[],
-        &[],
-        r#"daemon.afkd:22:14: error: unknown name "fs"
-  text, _ := fs.read_file("ノート.md")
-             ^^
-  hint: this file imports "core:fs" as std_fs: write std_fs.read_file
-daemon.afkd:27:3: error: unknown name "svc"
-  svc.stop()
-  ^^^
-  hint: did you mean "std_daemon.stop()"?
-daemon.afkd:14:29: error: std namespace std_fs has no member "reed_file"
-  return len(text) + std_fs.reed_file(path)
-                            ^^^^^^^^^
-  hint: did you mean "read_file"?
-daemon.afkd:18:10: error: expected int, found fs.Error?
-  return std_fs.make_dir("キャッシュ")
-         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  note: made returns int (daemon.afkd:17)
-"#,
-    );
-}
-
-#[test]
-fn a_std_package_without_values_says_what_it_declares() {
-    // `core`, `core:webhook` and `core:fswatch` declare types and kinds, no values: a
-    // type written as a value, a member read off one, and the package itself as a value
-    // each say what the package declares instead, under the name the file binds.
-    let dir = config_dir(&[(
-        "daemon.afkd",
-        r##"import "core"
-import "core:fswatch"
-import "core:daily"
-import "core:webhook" as hook
-
-DEFAULT_RUN :: core.Run
-
-nightly :: service(daily) {
-  at [ "02:00" ]
-
-  on_run(run: core.Run) {
-    request := hook.Request
-    core.wait(1)
-    watcher := fswatch
-    all := core
-    secret := hook.secret_for("日本語の\nキー")
-    hour := daily.at
-  }
-}
-"##,
-    )]);
-    assert_typecheck(
-        dir.path(),
-        &[],
-        &[],
-        r#"daemon.afkd:6:16: error: core.Run is a type, not a value
-DEFAULT_RUN :: core.Run
-               ^^^^^^^^
-  hint: write it where a type goes, as in p: core.Run
-daemon.afkd:14:16: error: std package fswatch is not a value
-    watcher := fswatch
-               ^^^^^^^
-  hint: fswatch declares only service kind fswatch
-daemon.afkd:15:12: error: std package core is not a value
-    all := core
-           ^^^^
-  hint: core declares only types, such as core.Run
-daemon.afkd:12:16: error: hook.Request is a type, not a value
-    request := hook.Request
-               ^^^^^^^^^^^^
-  hint: write it where a type goes, as in p: hook.Request
-daemon.afkd:13:10: error: std package core has no value "wait"
-    core.wait(1)
-         ^^^^
-  hint: core declares only types, such as core.Run
-daemon.afkd:16:20: error: std package hook has no value "secret_for"
-    secret := hook.secret_for("日本語の\nキー")
-                   ^^^^^^^^^^
-  hint: hook declares only service kind hook and type hook.Request
-daemon.afkd:17:19: error: std package daily has no value "at"
-    hour := daily.at
-                  ^^
-  hint: daily declares only service kind daily
-"#,
-    );
 }
 
 /// A service that polls for a file in `core:time`'s rhythm, the file's std imports
@@ -1020,7 +262,7 @@ fn std_calls(dir: &std::path::Path) -> Vec<(Option<&'static str>, &'static str)>
 #[test]
 fn time_sleep_is_core_time() {
     // `time.sleep` is `core:time`'s one function (§14.8), read off the name the file
-    // binds; without the import it is an error like every `core:` namespace's.
+    // binds. Without the import it is an error: `packages/time_not_imported`.
     let sleep = [(Some("time"), "sleep")];
     let imported = config_dir(&[(
         "daemon.afkd",
@@ -1035,169 +277,6 @@ fn time_sleep_is_core_time() {
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
     assert_eq!(std_calls(aliased.path()), sleep);
-
-    let missing = config_dir(&[("daemon.afkd", &poller("", "time.sleep"))]);
-    assert_typecheck(
-        missing.path(),
-        &[],
-        &[],
-        r#"daemon.afkd:5:5: error: time is not imported in this file
-    time.sleep(90s)
-    ^^^^
-  hint: add import "core:time" at the top of the file
-  note: a name from a std collection needs its import in each file that uses it
-"#,
-    );
-}
-
-#[test]
-fn bare_sleep_names_time_sleep() {
-    // `sleep` left the prelude (§14.1, §14.8): a bare one that names nothing is one error
-    // whose hint writes the call over, under the name the file reads `core:time` by and
-    // with the import it lacks. A read that is no call gets the call's shape.
-    let dir = config_dir(&[
-        ("daemon.afkd", "import \"apps\"\n"),
-        (
-            "apps/plain.afkd",
-            r##"import "core:fs"
-
-wait_for :: proc(path: string) {
-  for _ in 0..<10 {
-    if fs.exists(path) { return }
-    sleep(30s)
-  }
-}
-
-PAUSE :: sleep
-"##,
-        ),
-        (
-            "apps/aliased.afkd",
-            r##"import "core:time" as clock
-
-backoff :: proc(tries: int) {
-  for i in 0..<tries {
-    $ echo "再試行 #{i} — retry ✓"
-    sleep(1m)
-  }
-}
-"##,
-        ),
-        (
-            "apps/multi.afkd",
-            r##"import "core:time"
-
-settle :: proc(base: duration) {
-  sleep(
-    base + 5s,
-  )
-  pause := sleep
-}
-
-nap :: proc() {
-  sleep := 5s
-  time.sleep(sleep)
-}
-"##,
-        ),
-    ]);
-    assert_typecheck(
-        dir.path(),
-        &[],
-        &[],
-        r#"apps/aliased.afkd:6:5: error: sleep is time.sleep
-    sleep(1m)
-    ^^^^^
-  hint: write clock.sleep(1m)
-apps/multi.afkd:4:3: error: sleep is time.sleep
-  sleep(
-  ^^^^^
-  hint: write time.sleep(…)
-apps/multi.afkd:7:12: error: sleep is time.sleep
-  pause := sleep
-           ^^^^^
-  hint: write time.sleep(d)
-apps/plain.afkd:6:5: error: sleep is time.sleep
-    sleep(30s)
-    ^^^^^
-  hint: write time.sleep(30s), and add import "core:time" at the top of the file
-apps/plain.afkd:10:10: error: sleep is time.sleep
-PAUSE :: sleep
-         ^^^^^
-  hint: write time.sleep(d), and add import "core:time" at the top of the file
-"#,
-    );
-}
-
-#[test]
-fn a_proc_named_sleep_is_the_files_own() {
-    // `sleep` is no longer reserved: a proc a config names so is called like any other.
-    let dir = config_dir(&[(
-        "daemon.afkd",
-        r##"import "core"; import "core:manual"
-
-sleep :: proc(d: duration) {
-  $ sleep #{d}
-}
-
-nightly :: service(manual) {
-  on_run(run: core.Run) {
-    sleep(5s)
-    $ echo "起きた — awake ✓"
-  }
-}
-"##,
-    )]);
-    assert_typecheck(dir.path(), &[], &[], "");
-}
-
-#[test]
-fn time_beside_core_time_is_taken() {
-    // Where a file imports `core:time`, `time` is the std package's, as `fs` is beside
-    // `core:fs`: a local named so is the shadowing error and a top-level name the §3.5
-    // clash. Where it is not imported the name is free (`std_names_are_free_names`).
-    let dir = config_dir(&[
-        ("daemon.afkd", "import \"apps\"\n"),
-        (
-            "apps/apps.afkd",
-            r##"import "core:time"
-
-go :: proc(pause: duration) {
-  time := pause
-  $ echo "待機 #{time}"
-}
-"##,
-        ),
-    ]);
-    assert_typecheck(
-        dir.path(),
-        &[],
-        &[],
-        r#"apps/apps.afkd:4:3: error: "time" is already declared
-  time := pause
-  ^^^^
-  note: the imported std package time is here (apps/apps.afkd:1)
-  hint: a local cannot reuse a name from an enclosing block or the package; pick another name
-"#,
-    );
-    let clash = config_dir(&[
-        ("daemon.afkd", "import \"apps\"\n"),
-        (
-            "apps/apps.afkd",
-            "import \"core:time\"\n\ntime :: proc() { }\n",
-        ),
-    ]);
-    assert_typecheck(
-        clash.path(),
-        &[],
-        &[],
-        r#"apps/apps.afkd:1:8: error: "time" is both a top-level name of package apps and a name imported in this file
-import "core:time"
-       ^^^^^^^^^^^
-  note: the declaration is here (apps/apps.afkd:3)
-  hint: rename the declaration, or import the std package under another name: import "core:time" as std_time
-"#,
-    );
 }
 
 /// The §14.9 example: a ratio from a reply with a fallback, a number that is `0` when it
@@ -1347,8 +426,8 @@ fn std_lets(dir: &std::path::Path) -> Vec<(Option<&'static str>, &'static str)> 
 #[test]
 fn strconv_is_core_strconv() {
     // `strconv.parse_int` and `strconv.parse_float` are `core:strconv`'s (§14.9), read
-    // off the name the file binds; without the import they are an error like every
-    // `core:` namespace's.
+    // off the name the file binds. Without the import they are an error, and a misspelt
+    // member another: `packages/strconv_not_imported` and `packages/strconv_has_no_member`.
     let parses = [
         (Some("strconv"), "parse_int"),
         (Some("strconv"), "parse_float"),
@@ -1366,35 +445,6 @@ fn strconv_is_core_strconv() {
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
     assert_eq!(std_lets(aliased.path()), parses);
-
-    let missing = config_dir(&[("daemon.afkd", &tally("", "strconv"))]);
-    assert_typecheck(
-        missing.path(),
-        &[],
-        &[],
-        r#"daemon.afkd:5:13: error: strconv is not imported in this file
-    n, _ := strconv.parse_int(" 42\n")
-            ^^^^^^^
-  hint: add import "core:strconv" at the top of the file
-  note: a name from a std collection needs its import in each file that uses it
-"#,
-    );
-
-    let misspelt = config_dir(&[(
-        "daemon.afkd",
-        &tally("; import \"core:strconv\"", "strconv")
-            .replace("strconv.parse_float", "strconv.parse_number"),
-    )]);
-    assert_typecheck(
-        misspelt.path(),
-        &[],
-        &[],
-        r#"daemon.afkd:6:21: error: std namespace strconv has no member "parse_number"
-    f, _ := strconv.parse_number("日本 — 0.5 ✓")
-                    ^^^^^^^^^^^^
-  hint: its members are parse_int and parse_float
-"#,
-    );
 }
 
 #[test]
@@ -1712,7 +762,8 @@ fn settings_files_read_env_without_an_import() {
 #[test]
 fn a_missing_import_error_is_what_the_repo_gate_reads() {
     // Every diagnostic of the example without its imports is a missing import, an error
-    // the repo gate's predicate picks out, and nothing else is reported.
+    // the repo gate's predicate picks out. That nothing else is reported is
+    // `packages/the_example_without_its_imports_is_an_error_per_missing_import`.
     let dir = config_dir(&[("daemon.afkd", &without_imports())]);
     let program = load_dir(dir.path(), &[]);
     let env = env_of(&[]);
@@ -1725,9 +776,6 @@ fn a_missing_import_error_is_what_the_repo_gate_reads() {
             .all(|d| d.severity == Severity::Error && needs_std_import(d)),
         "{found:?}"
     );
-    let rendered = typecheck(dir.path(), &[], &[]);
-    assert_eq!(rendered.matches(": error: ").count(), 3, "{rendered}");
-    assert!(!rendered.contains(": warning: "), "{rendered}");
 }
 
 /// A nightly service that reads its notes with the old spelling `fs.read`, where one

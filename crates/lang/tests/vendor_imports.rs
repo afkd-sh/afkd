@@ -4,14 +4,15 @@
 //! or a plugin's worker, has its own agent and reply type, and there is no kind-neutral
 //! one: a parameter that takes an agent names its kind, so a send through it has its
 //! kind's reply. A local may name the type it holds, `reply: claude.Reply = a <- task`.
-//! Every load result is the full §18.1 text a user reads.
+//! Every load result is the full §18.1 text a user reads. Whether a kind reaches its
+//! vendor package (missing imports, clashes, `as`, unknown vendors) is the conformance
+//! cases in `tests/conformance/packages/`.
 
 mod support;
 
 use afkd_lang::{needs_std_import, resolve, CheckOptions, Diagnostic, InstalledPlugin};
 use support::{
-    assert_typecheck, build_ir, config_dir, env_of, load_dir, provider, typecheck, with_env,
-    TestSchemas,
+    assert_typecheck, build_ir, config_dir, env_of, load_dir, provider, with_env, TestSchemas,
 };
 
 const EXAMPLE: &str = r##"import "vendor:claude"
@@ -164,7 +165,9 @@ ask :: proc(a: core.Agent, q: string) -> core.Reply {
 }
 
 #[test]
-fn an_agent_kind_or_old_reply_spelling_without_its_import_is_one_error() {
+fn an_agent_kind_without_its_import_is_what_the_repo_gate_reads() {
+    // Each missing vendor import is an error the repo gate's predicate picks out. The
+    // errors are `packages/an_agent_kind_or_old_reply_spelling_without_its_import_is_one_error`.
     let body = r##"
 builder :: agent(claude) { model "opus" }
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
@@ -178,139 +181,9 @@ again :: proc(task: string) -> core.Claude_Reply {
 }
 "##;
     let dir = config_dir(&[("daemon.afkd", body)]);
-    assert_typecheck(
-        dir.path(),
-        &[],
-        &[],
-        r##"daemon.afkd:2:18: error: agent kind claude is not imported in this file
-builder :: agent(claude) { model "opus" }
-                 ^^^^^^
-  hint: add import "vendor:claude" at the top of the file
-  note: a name from a std collection needs its import in each file that uses it
-daemon.afkd:3:19: error: agent kind codex is not imported in this file
-reviewer :: agent(codex) { model "gpt-5.1-codex" }
-                  ^^^^^
-  hint: add import "vendor:codex" at the top of the file
-  note: a name from a std collection needs its import in each file that uses it
-daemon.afkd:5:32: error: core.Claude_Reply is now claude.Reply
-draft :: proc(task: string) -> core.Claude_Reply {
-                               ^^^^^^^^^^^^^^^^^
-  hint: write claude.Reply, and add import "vendor:claude" at the top of the file
-  note: a name from a std collection needs its import in each file that uses it
-"##,
-    );
     let all = diagnostics(dir.path(), &[]);
     assert_eq!(all.len(), 3);
     assert!(all.iter().all(needs_std_import), "{all:?}");
-
-    let imported = format!("import \"vendor:claude\"; import \"vendor:codex\"{body}")
-        .replace("core.Claude_Reply", "claude.Reply");
-    let dir = config_dir(&[("daemon.afkd", &imported)]);
-    assert_typecheck(dir.path(), &[], &[], "");
-}
-
-#[test]
-fn a_config_package_named_claude_is_fine_and_as_resolves_a_clash() {
-    let package = (
-        "claude/claude.afkd",
-        "PROMPT :: \"Review the diff — 差分を確認\"\n",
-    );
-    // Beside the package, a bare `agent(claude)` still names the vendor kind: one error,
-    // for its missing import, and nothing else.
-    let dir = config_dir(&[
-        (
-            "daemon.afkd",
-            "import \"claude\"\n\nreviewer :: agent(claude) { model \"opus\" }\n\nask :: proc() {\n  _ = reviewer <- claude.PROMPT\n}\n",
-        ),
-        package,
-    ]);
-    let out = typecheck(dir.path(), &[], &[]);
-    assert!(
-        out.starts_with("daemon.afkd:3:19: error: agent kind claude is not imported"),
-        "{out}"
-    );
-    assert_eq!(out.matches(": error: ").count(), 1, "{out}");
-    assert!(!out.contains(": warning: "), "{out}");
-
-    // Importing both clashes at the std import, and `as` on either resolves it.
-    let dir = config_dir(&[
-        (
-            "daemon.afkd",
-            "import \"vendor:claude\"\nimport \"claude\"\n",
-        ),
-        package,
-    ]);
-    assert_typecheck(
-        dir.path(),
-        &[],
-        &[],
-        r##"daemon.afkd:1:8: error: "claude" is also a package imported in this file
-import "vendor:claude"
-       ^^^^^^^^^^^^^^^
-  note: the package import is here (daemon.afkd:2)
-  hint: import one of them under another name: import "vendor:claude" as claude_agent or import "claude" as claude_pkg
-"##,
-    );
-    let renamed = r##"import "vendor:claude" as claude_agent
-import "claude"
-
-reviewer :: agent(claude_agent) {
-  model "opus"
-  tools [ "Read" ]
-}
-
-ask :: proc(a: claude_agent.Agent) -> claude_agent.Reply {
-  reply: claude_agent.Reply = a <- claude.PROMPT
-  return reply
-}
-
-again :: proc() -> float {
-  return ask(reviewer).cost
-}
-"##;
-    let dir = config_dir(&[("daemon.afkd", renamed), package]);
-    assert_typecheck(dir.path(), &[], &[], "");
-    let dir = config_dir(&[
-        (
-            "daemon.afkd",
-            &renamed.replace("agent(claude_agent)", "agent(claude)"),
-        ),
-        package,
-    ]);
-    assert_typecheck(
-        dir.path(),
-        &[],
-        &[],
-        r##"daemon.afkd:4:19: error: unknown agent kind "claude"
-reviewer :: agent(claude) {
-                  ^^^^^^
-  hint: this file imports "vendor:claude" as claude_agent: write agent(claude_agent)
-"##,
-    );
-}
-
-#[test]
-fn an_unknown_vendor_package_lists_the_two() {
-    let dir = config_dir(&[(
-        "daemon.afkd",
-        "import \"vendor:claud\"\nimport \"vendor:gemini\"\n",
-    )]);
-    assert_typecheck(
-        dir.path(),
-        &[],
-        &[],
-        r##"daemon.afkd:1:8: error: unknown vendor package "vendor:claud"
-import "vendor:claud"
-       ^^^^^^^^^^^^^^
-  hint: did you mean import "vendor:claude"?
-  note: the vendor packages are vendor:claude, vendor:codex
-daemon.afkd:2:8: error: unknown vendor package "vendor:gemini"
-import "vendor:gemini"
-       ^^^^^^^^^^^^^^^
-  hint: import one of the packages the note lists
-  note: the vendor packages are vendor:claude, vendor:codex
-"##,
-    );
 }
 
 /// A tree whose `daemon.afkd` is `src`, with `@test/scribe` and `@test/kanban` installed.

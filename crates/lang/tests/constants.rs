@@ -1,6 +1,6 @@
 //! The constant evaluator over real config trees (lang-v2 §4.1, §5.7, §6, §14.6,
-//! §19.2): values as `Display` prints them, deferred `run.*`, and every §18.2
-//! "Constants" check as the full §18.1 text.
+//! §19.2): values as `Display` prints them, and the constants left without one. The
+//! §18.2 "Constants" checks are the conformance cases in `tests/conformance/constants/`.
 
 mod support;
 
@@ -101,7 +101,9 @@ WHO [shared.WHO] = "world"
 }
 
 #[test]
-fn float_constants_evaluate_and_fault() {
+fn float_constants_evaluate() {
+    // A fault leaves its constant without a value; its error is
+    // `constants/float_constants_evaluate_and_fault`'s.
     let dir = config_dir(&[(
         "daemon.afkd",
         r##"
@@ -119,21 +121,6 @@ NAN     :: 0.0 / 0.0
 OVER    :: E50 * E50 * E50 * E50 * E50 * E50 * E50
 "##,
     )]);
-    assert_check(
-        dir.path(),
-        &[],
-        &[],
-        r#"daemon.afkd:11:12: error: division by zero
-FDIV    :: 1.0 / 0.0
-           ^^^^^^^^^
-daemon.afkd:12:12: error: division by zero
-NAN     :: 0.0 / 0.0
-           ^^^^^^^^^
-daemon.afkd:13:12: error: float overflow
-OVER    :: E50 * E50 * E50 * E50 * E50 * E50 * E50
-           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-"#,
-    );
     assert_text(
         &evaluated(dir.path(), &[], &[], "main"),
         r#"BUDGET [BUDGET] = 1250.5
@@ -181,8 +168,9 @@ URL [URL] = "/srv/日本/api"
 }
 
 #[test]
-fn a_constant_holds_no_run_data() {
-    // Run data is a slot's parameter; a constant is read at load, before any run.
+fn a_constant_that_reads_run_data_has_no_value() {
+    // Run data is a slot's parameter; a constant is read at load, before any run. Its
+    // errors are `constants/a_constant_holds_no_run_data`'s.
     let dir = config_dir(&[(
         "daemon.afkd",
         r##"
@@ -196,21 +184,6 @@ TURNS   :: (run.turns + 1) * 2
 CLAIM   :: run.claim ?? "none"
 "##,
     )]);
-    let hint = "  hint: settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR\n";
-    assert_check(
-        dir.path(),
-        &[],
-        &[],
-        &[
-            "daemon.afkd:4:12: error: unknown name \"run\"\nID      :: run.id\n           ^^^\n",
-            "daemon.afkd:5:15: error: unknown name \"run\"\nSCRATCH :: \"#{run.scratch_dir}/x\"\n              ^^^\n",
-            "daemon.afkd:6:20: error: unknown name \"run\"\nPATHS   :: [ REPO, run.scratch_dir ]\n                   ^^^\n",
-            "daemon.afkd:8:13: error: unknown name \"run\"\nTURNS   :: (run.turns + 1) * 2\n            ^^^\n",
-            "daemon.afkd:9:12: error: unknown name \"run\"\nCLAIM   :: run.claim ?? \"none\"\n           ^^^\n",
-        ]
-        .map(|diag| format!("{diag}{hint}"))
-        .concat(),
-    );
     // What reads a failed constant fails silently.
     assert_text(
         &evaluated(dir.path(), &[], &[], "main"),
@@ -261,149 +234,8 @@ UNSET [UNSET] = nil
 }
 
 #[test]
-fn cycles_name_the_chain() {
-    let dir = config_dir(&[
-        (
-            "daemon.afkd",
-            r##"
-import "apps"
-
-SELF  :: SELF
-A     :: B + 1
-B     :: A + 1
-LATER :: A
-"##,
-        ),
-        ("apps/a.afkd", "\nimport \"shared\"\nA :: shared.B\n"),
-        ("shared/b.afkd", "\nimport \"apps\"\nB :: apps.A\n"),
-    ]);
-    assert_check(
-        dir.path(),
-        &[],
-        &[],
-        r#"shared/b.afkd:2:8: error: import cycle: apps -> shared -> apps
-import "apps"
-       ^^^^^^
-  hint: move what the packages share into one that each of them imports
-daemon.afkd:4:1: error: constant cycle: SELF -> SELF
-SELF  :: SELF
-^^^^
-  hint: a constant cannot depend on itself
-daemon.afkd:5:1: error: constant cycle: A -> B -> A
-A     :: B + 1
-^
-  hint: a constant cannot depend on itself
-apps/a.afkd:3:1: error: constant cycle: apps.A -> shared.B -> apps.A
-A :: shared.B
-^
-  hint: a constant cannot depend on itself
-"#,
-    );
-}
-
-#[test]
-fn non_load_time_expressions() {
-    let dir = config_dir(&[(
-        "daemon.afkd",
-        r##"import "core:env"; import "core:fs"; import "vendor:claude"
-import "@test/kanban"
-
-builder :: agent(claude) { }
-gate :: proc() { }
-CALL  :: len([ 1 ])
-SEND  :: builder <- "x"
-SELF  :: self
-DEF   :: builder
-PROC  :: gate
-FN    :: sh
-FS    :: fs.read_file
-VALUE :: kanban.me
-LIST  :: [ "a", builder ]
-GET   :: env.get
-"##,
-    )]);
-    let installed = [support::provider(dir.path(), "@test/kanban")];
-    assert_check(
-        dir.path(),
-        &installed,
-        &[],
-        r#"daemon.afkd:6:10: error: a constant must be known at load: a call is not
-CALL  :: len([ 1 ])
-         ^^^^^^^^^^
-  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
-daemon.afkd:7:10: error: a constant must be known at load: an agent send is not
-SEND  :: builder <- "x"
-         ^^^^^^^^^^^^^^
-  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
-daemon.afkd:8:10: error: self is valid only in a service's own slots
-SELF  :: self
-         ^^^^
-  hint: name the service instead
-daemon.afkd:9:10: error: a constant must be known at load: agent "builder" is not
-DEF   :: builder
-         ^^^^^^^
-  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
-daemon.afkd:11:10: error: a constant must be known at load: prelude function "sh" is not
-FN    :: sh
-         ^^
-  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
-daemon.afkd:12:10: error: a constant must be known at load: fs.read_file is not
-FS    :: fs.read_file
-         ^^^^^^^^^^^^
-  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
-daemon.afkd:13:10: error: plugin kanban has no value "me": plugins expose no values
-VALUE :: kanban.me
-         ^^^^^^^^^
-  hint: pass it in yourself: a constant of your own, or env.get("KANBAN_ME")
-daemon.afkd:14:17: error: a constant must be known at load: agent "builder" is not
-LIST  :: [ "a", builder ]
-                ^^^^^^^
-  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
-daemon.afkd:15:10: error: a constant must be known at load: env.get is not
-GET   :: env.get
-         ^^^^^^^
-  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
-"#,
-    );
-}
-
-#[test]
-fn a_fail_in_a_constant_is_not_load_time() {
-    // A constant is computed at load, before any run exists to fail (lang-v2 §7.10), and
-    // both sides of `??` are evaluated, so a `fail(…)` fallback is the call error even
-    // when the variable is set. The code reading them adds nothing.
-    let dir = config_dir(&[(
-        "daemon.afkd",
-        r##"import "core:env"
-
-CHANNEL :: env.get("RELEASE_CHANNEL") ?? fail("RELEASE_CHANNEL is unset — 日本 ✓")
-NOTHING :: fail()
-
-go :: proc() {
-  channel := CHANNEL
-  nothing := NOTHING
-  $ echo #{channel} #{nothing}
-}
-"##,
-    )]);
-    assert_typecheck(
-        dir.path(),
-        &[],
-        &[("RELEASE_CHANNEL", "stable")],
-        r##"daemon.afkd:3:42: error: a constant must be known at load: a call is not
-CHANNEL :: env.get("RELEASE_CHANNEL") ?? fail("RELEASE_CHANNEL is unset — 日本 ✓")
-                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
-daemon.afkd:4:12: error: a constant must be known at load: a call is not
-NOTHING :: fail()
-           ^^^^^^
-  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
-"##,
-    );
-}
-
-#[test]
-fn value_errors() {
+fn a_failed_constant_has_no_value() {
+    // The errors are `constants/value_errors`'s.
     let dir = config_dir(&[(
         "daemon.afkd",
         r##"
@@ -422,92 +254,10 @@ AFTER :: DIV + 1
 TYPE  :: "a" + 1
 "##,
     )]);
-    assert_check(
-        dir.path(),
-        &[],
-        &[],
-        r#"daemon.afkd:4:10: error: division by zero
-DIV   :: 1 / 0
-         ^^^^^
-daemon.afkd:5:10: error: integer overflow
-ADD   :: 9223372036854775807 + 1
-         ^^^^^^^^^^^^^^^^^^^^^^^
-daemon.afkd:6:10: error: integer overflow
-SUB   :: -9223372036854775807 - 2
-         ^^^^^^^^^^^^^^^^^^^^^^^^
-daemon.afkd:7:10: error: duration overflow
-LIT   :: 3000000000000h
-         ^^^^^^^^^^^^^^
-daemon.afkd:8:10: error: duration overflow
-SUM   :: 2000000000000h + 2000000000000h
-         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-daemon.afkd:9:16: error: constant map SITES has no key "blgo"
-KEY   :: SITES.blgo
-               ^^^^
-  hint: did you mean "blog"?
-daemon.afkd:10:16: error: constant map SITES has no key "nope"
-QUOTE :: SITES["nope"]
-               ^^^^^^
-  hint: its keys are blog
-daemon.afkd:11:10: error: index 5 is out of range for a list of 3 items
-AT    :: [ 1, 2, 3 ][5]
-         ^^^^^^^^^^^^^^
-  hint: its indexes are 0 to 2
-daemon.afkd:12:10: error: index -1 is out of range for a list of 1 item
-NEG   :: [ 1 ][-1]
-         ^^^^^^^^^
-  hint: its indexes are 0 to 0
-"#,
-    );
     // A failed constant has no value, nor does anything that reads it.
     let out = evaluated(dir.path(), &[], &[], "main");
     assert!(out.contains("AFTER [AFTER] = -\n"), "{out}");
     assert!(out.contains("TYPE [TYPE] = -\n"), "{out}");
-}
-
-#[test]
-fn a_missing_key_through_parentheses_is_a_load_error_in_a_constant() {
-    // The value decides, not the spelling: parentheses around the root, a part of the
-    // path or the key leave a constant read, its missing key reported as `SITES.blgo`
-    // and `SITES["nope"]` are, the parentheses around the shown base dropped.
-    let dir = config_dir(&[(
-        "daemon.afkd",
-        r##"
-
-SITES :: { blog: { dir: "/srv/日本 blog" }, "web-ui": { dir: "/srv/ui" } }
-A :: (SITES).blgo
-B :: (SITES.blog).nope
-C :: ((SITES))["no-pe"]
-D :: SITES[("no-pe")]
-E :: (SITES)[("web-uj")]
-"##,
-    )]);
-    assert_check(
-        dir.path(),
-        &[],
-        &[],
-        r#"daemon.afkd:4:14: error: constant map SITES has no key "blgo"
-A :: (SITES).blgo
-             ^^^^
-  hint: did you mean "blog"?
-daemon.afkd:5:19: error: constant map SITES.blog has no key "nope"
-B :: (SITES.blog).nope
-                  ^^^^
-  hint: its keys are dir
-daemon.afkd:6:16: error: constant map SITES has no key "no-pe"
-C :: ((SITES))["no-pe"]
-               ^^^^^^^
-  hint: its keys are blog, web-ui
-daemon.afkd:7:13: error: constant map SITES has no key "no-pe"
-D :: SITES[("no-pe")]
-            ^^^^^^^
-  hint: its keys are blog, web-ui
-daemon.afkd:8:15: error: constant map SITES has no key "web-uj"
-E :: (SITES)[("web-uj")]
-              ^^^^^^^^
-  hint: did you mean "web-ui"?
-"#,
-    );
 }
 
 #[test]
@@ -571,30 +321,9 @@ WRAPPED [WRAPPED] = "[] 挨拶 ✓"
 }
 
 #[test]
-fn a_literal_key_is_never_nil_and_a_computed_one_may_be() {
-    // `SITES.shop` is checked at load, so `??` on it is the checker's one error, and the
-    // evaluator, which reads it as `nil` there, adds no missing key.
-    let dir = config_dir(&[(
-        "daemon.afkd",
-        r##"
-
-SITES :: { blog: "/srv/日本 blog" }
-KEY   :: SITES["shop"] ?? "x"
-"##,
-    )]);
-    assert_check(dir.path(), &[], &[], "");
-    assert_typecheck(
-        dir.path(),
-        &[],
-        &[],
-        r#"daemon.afkd:4:10: error: the left side of ?? is never nil
-KEY   :: SITES["shop"] ?? "x"
-         ^^^^^^^^^^^^^
-  hint: ?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)
-"#,
-    );
-
-    // A computed key reads `nil` when it is missing.
+fn a_computed_key_may_be_nil_in_a_constant() {
+    // A computed key reads `nil` when it is missing. A literal one is checked at load:
+    // `constants/a_literal_key_is_never_nil_and_a_computed_one_may_be`.
     let dir = config_dir(&[(
         "daemon.afkd",
         r##"

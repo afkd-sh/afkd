@@ -1,0 +1,21 @@
+// case: check
+// spec: 3.4, 3.5
+// Nothing reserves `fs`, so a package of your own takes it, and the std package comes
+// in under another name.
+import "core"
+import "core:fs" as std_fs
+import "core:daily"
+import "fs"
+
+tidy :: service(daily) {
+  at [ "03:00" ]
+
+  on_run(run: core.Run) {
+    fs.archive("#{run.scratch_dir}/ログ")
+    text, err := std_fs.read_file("#{run.scratch_dir}/notes.md")
+    if err != nil {
+      fail("unreadable: #{err.message} (#{err.path})")
+    }
+    $ echo #{text}
+  }
+}

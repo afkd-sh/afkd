@@ -1,0 +1,4 @@
+// case: fail
+// spec: 3.2, 3.4
+// `main` is the entry file's package, at any path; neither broken `main/` loads.
+import "apps"

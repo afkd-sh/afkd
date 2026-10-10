@@ -1,0 +1,29 @@
+// case: check
+// spec: 2.4
+// Map keys, enum words, kinds, a plugin's handle types, named arguments and struct
+// literal fields are data or someone else's vocabulary.
+import "core"; import "core:daemon"; import "core:manual"; import "vendor:claude"
+import "@test/kanban"
+
+KEYS :: { myKey: "/srv/a", "Web-UI": "/srv/ui", Blog: "/srv/blog" }
+hooks :: service(manual) {
+  work_dir KEYS["Web-UI"]
+  on_run(run: core.Run) {
+    $ make deploy #{KEYS["Blog"]}
+  }
+}
+Repo :: struct { path: string }
+FIRST :: Repo{ path: KEYS["myKey"] }
+
+b :: agent(claude) {
+  effort          high
+  permission_mode accept_edits
+}
+
+cards :: service(kanban) {
+  board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
+  on_run(run: core.Run, card: kanban.Card) {
+    _ = kanban.move_to(card, "Review", at=.top)
+    _ = daemon.run(hooks)
+  }
+}

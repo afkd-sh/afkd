@@ -1,0 +1,4 @@
+// case: fail
+// spec: 3.4, 3.5
+import "vendor:claude" // error: "claude" is also a package imported in this file // note: the package import is here (daemon.afkd:4) // hint: import one of them under another name: import "vendor:claude" as claude_agent or import "claude" as claude_pkg
+import "claude"

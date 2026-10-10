@@ -1,0 +1,11 @@
+// case: fail
+// spec: 3.4
+// An import path starts at the config root, whichever file imports it.
+import "clients/acme"
+import "../shared" // error: an import path cannot go up with ".." // hint: import paths start at the config root, whichever file imports them
+import "shared/../clients/acme" // error: an import path cannot go up with ".." // hint: import paths start at the config root, whichever file imports them
+import "/shared" // error: an import path is relative to the config root // hint: write import "shared"
+import "shared/" // error: an import path has no trailing "/" // hint: write import "shared"
+import "clients//acme" // error: an import path has no empty or "." segments // hint: write import "clients/acme"
+import "./shared" // error: an import path has no empty or "." segments // hint: write import "shared"
+import "." // error: an import path has no empty or "." segments // hint: name a directory under the config root, as in import "shared"

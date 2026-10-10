@@ -1,0 +1,6 @@
+// case: fail
+// spec: 3.4, 16.6
+// `plugins/` is never a package path, so the broken files under it are never read.
+import "plugins/@local/notes" // error: plugins/ holds installed plugins, not packages // hint: import a plugin by its name: import "@local/notes"
+import "plugins" // error: plugins/ holds installed plugins, not packages // hint: import a plugin by its name: import "@scope/name"
+import "plugins/notes" // error: plugins/ holds installed plugins, not packages // hint: import a plugin by its name: import "@scope/name"

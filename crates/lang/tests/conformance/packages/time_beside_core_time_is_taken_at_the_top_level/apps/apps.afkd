@@ -1,0 +1,3 @@
+import "core:time" // error: "time" is both a top-level name of package apps and a name imported in this file // note: the declaration is here (apps/apps.afkd:3) // hint: rename the declaration, or import the std package under another name: import "core:time" as std_time
+
+time :: proc() { }

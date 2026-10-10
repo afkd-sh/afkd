@@ -1,0 +1,3 @@
+import "shared" as relay // error: "relay" is both a top-level name of package apps and a name imported in this file // note: the declaration is here (apps/aliased.afkd:3) // hint: rename the declaration, or import the package under another name: import "shared" as shared_pkg
+
+relay :: queue

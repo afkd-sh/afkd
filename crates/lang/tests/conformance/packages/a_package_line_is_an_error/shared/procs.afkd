@@ -1,0 +1,3 @@
+// Mid-file, with nothing after it.
+greet :: proc() { }
+package shared // error: a file's package is its directory; delete this line // hint: nothing follows it in the file

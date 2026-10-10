@@ -1,0 +1,1 @@
+import "@local/notes" // error: import cycle: @local/notes -> apps -> @local/notes // hint: move what the packages share into one that each of them imports

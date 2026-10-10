@@ -1,0 +1,6 @@
+import "core:time"
+
+go :: proc(pause: duration) {
+  time := pause // error: "time" is already declared // note: the imported std package time is here (apps/apps.afkd:1) // hint: a local cannot reuse a name from an enclosing block or the package; pick another name
+  $ echo "待機 #{time}"
+}
