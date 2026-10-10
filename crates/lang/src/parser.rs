@@ -355,7 +355,7 @@ struct Parser<'s> {
     broken: &'s [Span],
     /// Current nesting, against [`MAX_DEPTH`].
     depth: usize,
-    /// "nesting too deep" has been reported.
+    /// "nesting deeper than [`MAX_DEPTH`]" has been reported.
     too_deep: bool,
     /// Inside a map literal's braces, where line breaks are insignificant (§2.3).
     map_depth: usize,
@@ -650,16 +650,19 @@ impl<'s> Parser<'s> {
         );
     }
 
-    /// Goes one level deeper, or reports "nesting too deep" (once) and bails.
+    /// Goes one level deeper, or reports "nesting deeper than [`MAX_DEPTH`]" (once) and
+    /// bails.
     fn enter(&mut self) -> PResult<()> {
         if self.depth >= MAX_DEPTH {
             if !self.too_deep {
                 self.too_deep = true;
                 let span = self.peek().span;
                 self.diags
-                    .push(Diagnostic::error(span, "nesting too deep").hint(format!(
-                    "brackets, blocks, bodies and operator chains nest at most {MAX_DEPTH} deep"
-                )));
+                    .push(
+                        Diagnostic::error(span, format!("nesting deeper than {MAX_DEPTH}")).hint(
+                            format!("brackets, blocks, bodies and operator chains nest at most {MAX_DEPTH} deep"),
+                        ),
+                    );
             }
             return Err(Bail);
         }

@@ -1,0 +1,2 @@
+import "main" // error: `main` cannot be imported
+X :: 1

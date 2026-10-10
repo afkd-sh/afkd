@@ -11,6 +11,7 @@ mod support;
 use std::fs;
 use std::path::Path;
 
+use afkd_lang::package::MAX_FILE_BYTES;
 use afkd_lang::{
     load, load_from, resolve, InstalledPlugin, LoadOptions, LoadedPackage, PackageOrigin,
     PluginShape, Program, Tree,
@@ -730,4 +731,57 @@ fn a_memory_tree_holds_nothing_outside_its_root() {
     assert!(program
         .render_diagnostics()
         .contains("cannot read the file: entity not found"));
+}
+
+/// An entry file of exactly `bytes` bytes that loads clean: a declaration, then
+/// comment lines of wide and bidi text, the last one padded to the size.
+fn file_of(bytes: usize) -> String {
+    let mut text = "X :: 1\n".to_string();
+    let line = "// 媒体 ✓ \u{202e}reversed\u{202c} 日本語\n";
+    while text.len() + line.len() + 3 < bytes {
+        text.push_str(line);
+    }
+    text.push_str("//");
+    text.push_str(&"a".repeat(bytes - text.len() - 1));
+    text.push('\n');
+    assert_eq!(text.len(), bytes);
+    text
+}
+
+#[test]
+fn a_file_past_4_mib_is_refused_on_disk_and_in_memory() {
+    // The browser's checker holds the same rule as `afkd validate`: a file of exactly the
+    // limit loads, one byte more is refused before it is parsed, with one error at its
+    // start, from memory and from disk alike.
+    let limit = MAX_FILE_BYTES as usize;
+    for (bytes, expected) in [
+        (limit, String::new()),
+        (
+            limit + 1,
+            "apps/big.afkd:1:1: error: file larger than 4 MiB\n\n^\n  hint: split it into several files in the same directory\n"
+                .to_string(),
+        ),
+    ] {
+        let big = file_of(bytes);
+        let written = [("daemon.afkd", "import \"apps\"\n"), ("apps/big.afkd", big.as_str())];
+        let held: std::collections::BTreeMap<String, String> = written
+            .iter()
+            .map(|(path, text)| (path.to_string(), text.to_string()))
+            .collect();
+        let memory = load_from(
+            Tree::Memory(&held),
+            Path::new("daemon.afkd"),
+            &LoadOptions::default(),
+        );
+        assert_eq!(memory.render_diagnostics(), expected, "{bytes} bytes in memory");
+        let dir = tree(&written);
+        assert_eq!(
+            load_tree(&dir, &[]).render_diagnostics(),
+            expected,
+            "{bytes} bytes on disk"
+        );
+        // A refused file joins no package.
+        let loaded = files(&memory, &memory.packages["apps"]).len();
+        assert_eq!(loaded, usize::from(bytes == limit));
+    }
 }

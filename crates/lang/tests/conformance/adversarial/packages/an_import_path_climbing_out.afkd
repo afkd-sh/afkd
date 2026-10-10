@@ -1,0 +1,3 @@
+// case: fail
+// An import path never leaves the config root.
+import "../x" // error: an import path cannot go up with ".."

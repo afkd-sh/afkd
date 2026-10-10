@@ -1,0 +1,3 @@
+// case: fail
+// A package importing itself is a cycle of one.
+import "a"

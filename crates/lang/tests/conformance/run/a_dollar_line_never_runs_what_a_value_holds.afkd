@@ -1,0 +1,15 @@
+// case: run
+// spec: 7.11
+// A value that holds shell syntax reaches the command as one literal word: a command
+// substitution, backticks, a variable, a glob and a quote that tries to close the
+// quoting around it are each printed, and none of them runs.
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    for v in ["$(touch pwned)", "`touch pwned`", "$HOME", "*", "'\"'\"'; touch pwned; '", "a\n$(touch pwned) 媒体"] {
+      $ printf '[%s]\n' #{v}
+    }
+    $ test -e pwned && echo ran || echo safe
+  }
+}

@@ -1,0 +1,3 @@
+// case: fail
+// No package can import the entry file's, so main is never its own dependency.
+import "a"

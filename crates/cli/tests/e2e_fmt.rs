@@ -348,13 +348,13 @@ fn a_syntax_error_prints_18_1_diagnostics_writes_nothing_and_exits_1() {
 }
 
 #[test]
-fn past_fifty_syntax_errors_in_a_file_the_rest_collapse_into_one_line() {
-    // 55 single-quoted strings, each one lexical error and nothing more: the first 50
+fn past_two_hundred_syntax_errors_in_a_file_the_rest_collapse_into_one_line() {
+    // 205 single-quoted strings, each one lexical error and nothing more: the first 200
     // print as §18.1 blocks, the other 5 as one line naming the file, as on the `validate`
     // card.
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
-    let broken: String = (1..=55)
+    let broken: String = (1..=205)
         .map(|i| format!("NAME_{i} :: '媒体 ✓ {i}'\n"))
         .collect();
     write(root, "bad.afkd", &broken);
@@ -366,14 +366,14 @@ fn past_fifty_syntax_errors_in_a_file_the_rest_collapse_into_one_line() {
 
     let file = SourceFile::new("bad.afkd", broken.as_str());
     let diagnostics = afkd_lang::parse(&broken).diagnostics;
-    assert_eq!(diagnostics.len(), 55, "one error per line, no cascade");
-    let want: String = diagnostics[..50]
+    assert_eq!(diagnostics.len(), 205, "one error per line, no cascade");
+    let want: String = diagnostics[..200]
         .iter()
         .map(|d| d.render(&file))
         .collect::<String>()
         + "... and 5 more in bad.afkd\n";
     assert_eq!(err, want);
-    assert_eq!(err.matches(": error: ").count(), 50, "{err}");
+    assert_eq!(err.matches(": error: ").count(), 200, "{err}");
 }
 
 #[test]

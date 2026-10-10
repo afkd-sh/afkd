@@ -8,8 +8,10 @@
 //! `packages/`, `constants/`, `types/`, `schemas/` (a user schema and its instances,
 //! §5.11), `calls/`, `procs/`, `agents/` (a session, §9.5), `scopes/`, `slots/`,
 //! `services/`, `daemon/`, `config_files/` (a plugin's config file, §16.4),
-//! `diagnostics/` (one mistake, one error, and other languages' habits, §18), and `run/`
-//! (the cases that run).
+//! `diagnostics/` (one mistake, one error, and other languages' habits, §18), `run/`
+//! (the cases that run), and `adversarial/` (hostile inputs, which
+//! `crates/cli/tests/adversarial.rs` runs as child processes under a time and memory
+//! bound).
 //!
 //! Every case sees the same installed plugins: the docs' stand-ins and
 //! [`TEST_PLUGINS`]. A directory case may install its own beside them, each as

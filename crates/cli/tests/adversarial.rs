@@ -1,0 +1,1173 @@
+//! The adversarial corpus: hostile and broken config, each case run through the real
+//! `afkd validate` as a child process held to a wall clock and an address space, so a
+//! panic, a hang or a blow-up fails its case and not this test.
+//!
+//! A case is committed or generated. The lang crate's runners leave that folder out.
+//! Every input a committed file should not hold — bytes that are not UTF-8 text,
+//! invisible characters, a file of megabytes, a tree of thousands of files, a symlink —
+//! is generated here instead, by [`generated`], and named `<topic>/<name>` the same way.
+//!
+//! Each case is written fresh into an empty directory, then checked twice, by
+//! `afkd validate --log-format=json` and by `afkd validate`, with nothing in the
+//! environment but an empty `HOME` and a `PATH`. The JSON run is held to what the case
+//! expects, every diagnostic claimed. The text run must exit as the JSON run did and print
+//! each file's errors as it counted them: the first [`CAP`], then one
+//! `... and N more in <file>` line for the rest. A skipped case may miss either way, abort
+//! or time out included, but one that passes must lose its skip line.
+
+#[path = "../../lang/tests/conformance_cases/mod.rs"]
+mod cases;
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::fs;
+use std::io::{self, Read};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use afkd_lang::Severity;
+use cases::{Kind, Marker, Part, ADVERSARIAL, ROOT, SHOWN_ROOT};
+
+/// The wall clock one `afkd validate` gets.
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The address space one `afkd validate` gets: 1 GiB.
+const ADDRESS_SPACE: libc::rlim_t = 1 << 30;
+
+/// The errors the text form prints per file before its `... and N more` line (§18.1).
+const CAP: usize = 200;
+
+/// The largest file afkd reads, in bytes: 4 MiB (§2.1).
+const FILE_LIMIT: usize = 4 * 1024 * 1024;
+
+/// The deepest package that loads, in imports from `main` (§3.4).
+const IMPORT_DEPTH: usize = 64;
+
+/// How deep brackets, blocks and operator chains nest today.
+const NESTING: usize = 128;
+
+/// The skip of every case a stack-safe load fixes.
+const STACK_SAFE: &str =
+    "x8S7KE5i: needs a stack-safe load, so a deep tree cannot overflow the stack";
+
+/// The entry file of every case's tree.
+const ENTRY: &str = "daemon.afkd";
+
+/// One case: its name, its tree, what it expects, and its skip.
+struct Adversary {
+    /// `<topic>/<name>`, as a failure shows it.
+    name: String,
+    /// Each file as a `/`-separated path from the config root and its bytes. A path under
+    /// `../outside/` lies outside the root, beside it.
+    files: Vec<(String, Vec<u8>)>,
+    /// Each symlink as a path from the config root and its target.
+    links: Vec<(String, String)>,
+    expect: Expect,
+    skip: Option<String>,
+}
+
+/// What a case's JSON run must report.
+enum Expect {
+    /// No diagnostic, warnings included, and exit 0.
+    Clean,
+    /// Exactly the diagnostics these markers name, each in its file.
+    Marked(Vec<(String, Marker)>),
+    /// `count` errors in `file`, each carrying `message`, and nothing else.
+    Errors {
+        file: String,
+        count: usize,
+        message: String,
+    },
+}
+
+impl Adversary {
+    fn new(name: &str, files: Vec<(String, Vec<u8>)>, expect: Expect) -> Self {
+        Adversary {
+            name: name.to_string(),
+            files,
+            links: Vec::new(),
+            expect,
+            skip: None,
+        }
+    }
+
+    fn link(mut self, path: &str, target: &str) -> Self {
+        self.links.push((path.to_string(), target.to_string()));
+        self
+    }
+
+    fn skip(mut self, why: &str) -> Self {
+        self.skip = Some(why.to_string());
+        self
+    }
+}
+
+/// A tree of the entry file alone, holding `bytes`.
+fn entry(bytes: impl Into<Vec<u8>>) -> Vec<(String, Vec<u8>)> {
+    vec![(ENTRY.to_string(), bytes.into())]
+}
+
+/// The tree of `files`, each a path and its bytes.
+fn tree<B: Into<Vec<u8>>>(files: impl IntoIterator<Item = (String, B)>) -> Vec<(String, Vec<u8>)> {
+    files
+        .into_iter()
+        .map(|(path, bytes)| (path, bytes.into()))
+        .collect()
+}
+
+/// Exactly these errors, each `(file, line, a piece of its message)`.
+fn errors(expected: &[(&str, usize, &str)]) -> Expect {
+    Expect::Marked(
+        expected
+            .iter()
+            .map(|&(file, line, message)| (file.to_string(), error(line, message)))
+            .collect(),
+    )
+}
+
+/// An error marker at `line` naming `message`.
+fn error(line: usize, message: &str) -> Marker {
+    Marker {
+        line,
+        severity: Severity::Error,
+        message: message.to_string(),
+        labels: Vec::new(),
+    }
+}
+
+// --- The committed cases --------------------------------------------------------------------
+
+/// Every committed case, in path order, or why one could not be read.
+fn committed() -> Vec<Result<Adversary, String>> {
+    let root = Path::new(ROOT);
+    let sorted = |dir: &Path| -> Vec<_> {
+        let mut paths: Vec<_> = fs::read_dir(dir)
+            .unwrap_or_else(|err| panic!("{}: {err}", dir.display()))
+            .map(|entry| entry.expect("a directory entry").path())
+            .collect();
+        paths.sort();
+        paths
+    };
+    let mut read = Vec::new();
+    for topic in sorted(&root.join(ADVERSARIAL)) {
+        for path in sorted(&topic) {
+            read.push(cases::case(root, &path).and_then(adversary));
+        }
+    }
+    read
+}
+
+/// The committed `case` as a run here takes it.
+fn adversary(case: cases::Case) -> Result<Adversary, String> {
+    let name = case
+        .shown
+        .strip_prefix(&format!("{SHOWN_ROOT}/{ADVERSARIAL}/"))
+        .expect("an adversarial case sits in its folder")
+        .to_string();
+    let refuse = |why: &str| Err(format!("{}: {why}", case.shown));
+    if case.kind == Kind::Run {
+        return refuse("an adversarial case is a check or a fail case: it is only validated");
+    }
+    if !case.plugins.is_empty() || !case.env.is_empty() {
+        return refuse("an adversarial case installs no plugin and sets no variable");
+    }
+    let mut marked = Vec::new();
+    for (path, text) in &case.files {
+        let markers = cases::markers(text).map_err(|problems| {
+            let (line, problem) = &problems[0];
+            format!("{}:{line}: {problem}", case.shown_path(path))
+        })?;
+        marked.extend(markers.into_iter().map(|marker| (path.clone(), marker)));
+    }
+    let expect = match case.kind {
+        Kind::Check if marked.is_empty() => Expect::Clean,
+        Kind::Check => return refuse("a check case carries a marker"),
+        _ if marked.is_empty() => return refuse("a fail case carries no marker"),
+        _ => Expect::Marked(marked),
+    };
+    Ok(Adversary {
+        name,
+        files: case
+            .files
+            .into_iter()
+            .map(|(path, text)| (path, text.into_bytes()))
+            .collect(),
+        links: Vec::new(),
+        expect,
+        skip: case.skip.map(|(_, why)| why),
+    })
+}
+
+// --- The generated cases --------------------------------------------------------------------
+
+/// The `on_run` of a manual service around `body`'s lines, which start on line 5.
+fn on_run(body: &str) -> String {
+    format!(
+        "import \"core\"; import \"core:manual\"\n\nsite :: service(manual) {{\n  on_run(run: core.Run) {{\n{body}  }}\n}}\n"
+    )
+}
+
+/// `opener` written `depth` times, one per line, around a `$` line: nested `if`s or blocks
+/// in an `on_run`. The `depth`-th opener is on line `4 + depth`.
+fn nested_statements(opener: &str, depth: usize) -> String {
+    let mut body = format!("{opener}\n").repeat(depth);
+    body.push_str("$ echo 媒体\n");
+    body.push_str(&"}\n".repeat(depth));
+    on_run(&body)
+}
+
+/// A tree of one form nested to a depth.
+type Nest<'a> = &'a dyn Fn(usize) -> String;
+
+fn nesting() -> Vec<Adversary> {
+    let parens = |n: usize| format!("X :: {}1{}\n", "(".repeat(n), ")".repeat(n));
+    let lists = |n: usize| format!("X :: {}1{}\n", "[".repeat(n), "]".repeat(n));
+    let maps = |n: usize| format!("X :: {}1{}\n", "{\"k\": ".repeat(n), "}".repeat(n));
+    let ifs = |n: usize| nested_statements("if true {", n);
+    let blocks = |n: usize| nested_statements("{", n);
+    let list_cascade = "cannot infer the item type of an empty list";
+    let map_cascade = "cannot infer the value type of an empty map";
+    let deeper = |bound: usize| format!("nesting deeper than {bound}");
+    let mut out = Vec::new();
+    for (bound, depth, skip) in [(NESTING, 10_000, None), (256, 256, Some(STACK_SAFE))] {
+        let too_deep = deeper(bound);
+        let one_line: [(&str, Nest, Option<&str>); 3] = [
+            ("parens", &parens, None),
+            ("lists", &lists, Some(list_cascade)),
+            ("maps", &maps, Some(map_cascade)),
+        ];
+        let mut made = Vec::new();
+        for (form, write, cascade) in one_line {
+            let mut expected = vec![(ENTRY, 1, too_deep.as_str())];
+            expected.extend(cascade.map(|cascade| (ENTRY, 1, cascade)));
+            made.push(Adversary::new(
+                &format!("nesting/{form}_{depth}_deep"),
+                entry(write(depth)),
+                errors(&expected),
+            ));
+            if bound != NESTING {
+                made.push(Adversary::new(
+                    &format!("nesting/{form}_{}_deep", depth - 1),
+                    entry(write(depth - 1)),
+                    Expect::Clean,
+                ));
+            }
+        }
+        // The service and its `on_run` take two levels, so the statements cross the
+        // bound one level sooner: at the opener on line `4 + crossing`.
+        let crossing = bound - 1;
+        let depth = match bound == NESTING {
+            true => depth,
+            false => crossing,
+        };
+        let statements: [(&str, Nest); 2] = [("ifs", &ifs), ("blocks", &blocks)];
+        for (form, write) in statements {
+            made.push(Adversary::new(
+                &format!("nesting/{form}_{depth}_deep"),
+                entry(write(depth)),
+                errors(&[(ENTRY, 4 + crossing, &too_deep)]),
+            ));
+            if bound != NESTING {
+                made.push(Adversary::new(
+                    &format!("nesting/{form}_{}_deep", depth - 1),
+                    entry(write(depth - 1)),
+                    Expect::Clean,
+                ));
+            }
+        }
+        out.extend(made.into_iter().map(|case| match skip {
+            Some(why) => case.skip(why),
+            None => case,
+        }));
+    }
+    out
+}
+
+/// The lexical traps: bytes that are not text, invisible and reversing characters, and
+/// line ends of every kind.
+fn lexical() -> Vec<Adversary> {
+    let not_utf8 = b"X :: 1\n// caf\xe9 \xff\xfe\n".to_vec();
+    let unexpected = "unexpected character";
+    vec![
+        Adversary::new(
+            "lexical/an_entry_file_that_is_not_utf8",
+            entry(not_utf8.clone()),
+            errors(&[(ENTRY, 1, "the file is not UTF-8 text")]),
+        ),
+        Adversary::new(
+            "lexical/a_package_file_that_is_not_utf8",
+            tree([
+                (ENTRY.to_string(), b"import \"a\"\n".to_vec()),
+                ("a/bad.afkd".to_string(), not_utf8),
+            ]),
+            errors(&[("a/bad.afkd", 1, "the file is not UTF-8 text")]),
+        ),
+        Adversary::new(
+            "lexical/a_nul_byte_in_code",
+            entry(b"X :: 1\x00\nY :: 2\n".to_vec()),
+            errors(&[(ENTRY, 1, unexpected)]),
+        ),
+        Adversary::new(
+            "lexical/a_nul_byte_in_a_string",
+            entry(b"X :: \"a\x00b\"\n".to_vec()),
+            Expect::Clean,
+        ),
+        Adversary::new(
+            "lexical/a_byte_order_mark",
+            entry("\u{feff}X :: 1\n"),
+            errors(&[(ENTRY, 1, unexpected)]),
+        ),
+        Adversary::new(
+            "lexical/carriage_returns_alone_end_no_line",
+            entry("X :: 1\rY :: 2\r"),
+            errors(&[(ENTRY, 1, "missing `;` between two declarations on one line")]),
+        ),
+        Adversary::new(
+            "lexical/mixed_line_ends",
+            entry("X :: 1\r\nY :: 2\nZ :: 3\rW :: 4\n"),
+            errors(&[(ENTRY, 3, "missing `;` between two declarations on one line")]),
+        ),
+        Adversary::new(
+            "lexical/bidi_controls_in_a_string_and_a_comment",
+            entry("// \u{202e} evil \u{2066}isolate\u{2069}\nX :: \"\u{202e}abc\u{2066}def\u{2069}\"\n"),
+            Expect::Clean,
+        ),
+        Adversary::new(
+            "lexical/a_zero_width_space_in_a_string",
+            entry("X :: \"a\u{200b}b\"\n"),
+            Expect::Clean,
+        ),
+        Adversary::new(
+            "lexical/a_zero_width_space_in_a_name",
+            entry("X\u{200b} :: 1\n"),
+            errors(&[(ENTRY, 1, unexpected)]),
+        ),
+        Adversary::new(
+            "lexical/a_continuation_as_the_last_byte",
+            entry("X :: 1 \\"),
+            errors(&[(ENTRY, 1, "`\\` continues a line only on a `$` line")]),
+        ),
+    ]
+}
+
+/// A float literal with a fraction of 100,000 digits.
+fn numbers() -> Vec<Adversary> {
+    vec![Adversary::new(
+        "numbers/a_float_of_100000_fraction_digits",
+        entry(format!("X :: 1.{}\n", "1".repeat(100_000))),
+        Expect::Clean,
+    )]
+}
+
+/// Constants that refer to one another in a long line, or a ring.
+fn expansion() -> Vec<Adversary> {
+    let chain = |n: usize| -> String {
+        let mut text: String = (0..n - 1)
+            .map(|i| format!("C{i} :: C{} + 1\n", i + 1))
+            .collect();
+        text.push_str(&format!("C{} :: 1\n", n - 1));
+        text
+    };
+    let cycle = |n: usize| -> String {
+        (0..n)
+            .map(|i| format!("C{i} :: C{} + 1\n", (i + 1) % n))
+            .collect()
+    };
+    let cycled = "constant cycle: C0 -> C1 -> C2";
+    vec![
+        Adversary::new(
+            "expansion/a_constant_chain_of_600",
+            entry(chain(600)),
+            Expect::Clean,
+        ),
+        Adversary::new(
+            "expansion/a_constant_cycle_of_500",
+            entry(cycle(500)),
+            errors(&[(ENTRY, 1, cycled)]),
+        ),
+        Adversary::new(
+            "expansion/a_constant_chain_of_10000",
+            entry(chain(10_000)),
+            Expect::Clean,
+        )
+        .skip(STACK_SAFE),
+        Adversary::new(
+            "expansion/a_constant_cycle_of_1000",
+            entry(cycle(1_000)),
+            errors(&[(ENTRY, 1, cycled)]),
+        )
+        .skip(STACK_SAFE),
+    ]
+}
+
+/// A tree whose packages import one another in a line `depth` long: `main` imports `p1`,
+/// which imports `p2`, down to `p<depth>`.
+fn import_chain(depth: usize) -> Vec<(String, Vec<u8>)> {
+    let import = |i: usize| format!("import \"p{i}\"\n");
+    let mut files = vec![(ENTRY.to_string(), import(1))];
+    files.extend((1..=depth).map(|i| {
+        let text = match i < depth {
+            true => import(i + 1),
+            false => "X :: 1\n".to_string(),
+        };
+        (format!("p{i}/p{i}.afkd"), text)
+    }));
+    tree(files)
+}
+
+/// The error an import chain past [`IMPORT_DEPTH`] gives, as `(file, line, message)`.
+fn chain_too_deep() -> (String, usize, String) {
+    let chain: Vec<String> = std::iter::once("main".to_string())
+        .chain((1..=IMPORT_DEPTH + 1).map(|i| format!("p{i}")))
+        .collect();
+    (
+        format!("p{IMPORT_DEPTH}/p{IMPORT_DEPTH}.afkd"),
+        1,
+        format!(
+            "import chain deeper than {IMPORT_DEPTH}: {}",
+            chain.join(" -> ")
+        ),
+    )
+}
+
+/// Import cycles and chains, symlinks that loop or leave the root, and a package of
+/// thousands of files.
+fn packages() -> Vec<Adversary> {
+    let ring = 50;
+    let mut cycle = vec![(ENTRY.to_string(), "import \"p0\"\n".to_string())];
+    cycle.extend((0..ring).map(|i| {
+        (
+            format!("p{i}/p{i}.afkd"),
+            format!("import \"p{}\"\n", (i + 1) % ring),
+        )
+    }));
+    let (deep_file, deep_line, deep) = chain_too_deep();
+    let mut many = vec![(
+        ENTRY.to_string(),
+        "import \"big\"\nY :: big.X0\n".to_string(),
+    )];
+    many.extend((0..10_000).map(|i| (format!("big/f{i:05}.afkd"), format!("X{i} :: {i}\n"))));
+    vec![
+        Adversary::new(
+            "packages/an_import_cycle_of_50",
+            tree(cycle),
+            errors(&[("p49/p49.afkd", 1, "import cycle: p0 -> p1 -> p2")]),
+        ),
+        Adversary::new(
+            &format!("packages/an_import_chain_of_{IMPORT_DEPTH}"),
+            import_chain(IMPORT_DEPTH),
+            Expect::Clean,
+        ),
+        Adversary::new(
+            &format!("packages/an_import_chain_of_{}", IMPORT_DEPTH + 1),
+            import_chain(IMPORT_DEPTH + 1),
+            errors(&[(&deep_file, deep_line, &deep)]),
+        ),
+        Adversary::new(
+            "packages/an_import_chain_of_5000",
+            import_chain(5_000),
+            errors(&[(&deep_file, deep_line, &deep)]),
+        ),
+        Adversary::new(
+            "packages/a_symlink_loop_under_a_package",
+            tree([
+                (ENTRY.to_string(), "import \"a/loop/loop/loop/a\"\n"),
+                ("a/a.afkd".to_string(), "X :: 1\n"),
+            ]),
+            errors(&[(ENTRY, 1, "no package directory \"a/loop/loop/loop/a\"")]),
+        )
+        .link("a/loop", "."),
+        Adversary::new(
+            "packages/symlink_loops_at_the_root",
+            entry("X :: 1\n"),
+            Expect::Clean,
+        )
+        .link("loop", ".")
+        .link("sub/up", ".."),
+        Adversary::new(
+            "packages/a_symlink_out_of_the_root",
+            tree([
+                (ENTRY.to_string(), "import \"out\"\n"),
+                ("../outside/README.md".to_string(), "# 外\n"),
+            ]),
+            errors(&[(ENTRY, 1, "\"out/\" holds no .afkd file")]),
+        )
+        .link("out", "../outside"),
+        Adversary::new(
+            "packages/a_package_of_10000_files",
+            tree(many),
+            Expect::Clean,
+        ),
+    ]
+}
+
+/// An entry file of exactly `bytes` bytes that loads clean: a declaration, then comment
+/// lines of wide and reversing text, the last one padded to the size.
+fn file_of(bytes: usize) -> String {
+    let mut text = "X :: 1\n".to_string();
+    let line = "// 媒体 ✓ \u{202e}reversed\u{202c} 日本語 and the rest of a long comment line\n";
+    while text.len() + line.len() + 3 < bytes {
+        text.push_str(line);
+    }
+    text.push_str("//");
+    text.push_str(&"a".repeat(bytes - text.len() - 1));
+    text.push('\n');
+    assert_eq!(text.len(), bytes);
+    text
+}
+
+/// Files at and past the size limit, long lines, many declarations and long names.
+fn size() -> Vec<Adversary> {
+    let too_large = "file larger than 4 MiB";
+    let five_mb = file_of(5_000_000);
+    let upper = format!("A{}", "B".repeat(99_999));
+    let ada = format!("A{}", "b".repeat(99_999));
+    let mut misnamed = error(1, &format!("constant \"{ada}\" is not UPPER_SNAKE"));
+    misnamed.labels.push((
+        Part::Hint,
+        format!("rename it to \"{}\"", ada.to_ascii_uppercase()),
+    ));
+    vec![
+        Adversary::new(
+            "size/a_file_of_exactly_4_mib",
+            entry(file_of(FILE_LIMIT)),
+            Expect::Clean,
+        ),
+        Adversary::new(
+            "size/a_file_one_byte_past_4_mib",
+            entry(file_of(FILE_LIMIT + 1)),
+            errors(&[(ENTRY, 1, too_large)]),
+        ),
+        Adversary::new(
+            "size/an_entry_file_of_5_mb",
+            entry(five_mb.clone()),
+            errors(&[(ENTRY, 1, too_large)]),
+        ),
+        Adversary::new(
+            "size/a_package_file_of_5_mb",
+            tree([
+                (ENTRY.to_string(), "import \"a\"\n".to_string()),
+                ("a/big.afkd".to_string(), five_mb),
+            ]),
+            errors(&[("a/big.afkd", 1, too_large)]),
+        ),
+        Adversary::new(
+            "size/a_line_of_1000000_characters",
+            entry(format!("X :: \"{}\"\n", "媒a".repeat(500_000))),
+            Expect::Clean,
+        ),
+        // An operator chain nests as it folds, so a long one crosses the bound.
+        Adversary::new(
+            "size/a_line_of_160000_terms",
+            entry(format!("X :: {}\"a\"\n", "\"a\" + ".repeat(160_000))),
+            errors(&[(ENTRY, 1, &format!("nesting deeper than {NESTING}"))]),
+        ),
+        Adversary::new(
+            "size/a_string_of_100000_interpolations",
+            entry(format!("X :: \"{}\"\n", "#{\"a\"}".repeat(100_000))),
+            Expect::Clean,
+        ),
+        Adversary::new(
+            "size/100000_declarations",
+            entry(
+                (0..100_000)
+                    .map(|i| format!("A{i} :: {i}\n"))
+                    .collect::<String>(),
+            ),
+            Expect::Clean,
+        ),
+        Adversary::new(
+            "size/a_name_of_100000_characters",
+            entry(format!("{upper} :: 1\n")),
+            Expect::Clean,
+        ),
+        Adversary::new(
+            "size/a_misnamed_name_of_100000_characters",
+            entry(format!("{ada} :: 1\n")),
+            Expect::Marked(vec![(ENTRY.to_string(), misnamed)]),
+        ),
+    ]
+}
+
+/// Ten thousand pairs of top-level names that differ only in case.
+fn names() -> Vec<Adversary> {
+    let pairs = 10_000;
+    vec![Adversary::new(
+        "names/10000_pairs_differing_only_in_case",
+        entry(
+            (0..pairs)
+                .map(|i| format!("x{i} :: proc() {{}}\nX{i} :: {i}\n"))
+                .collect::<String>(),
+        ),
+        Expect::Errors {
+            file: ENTRY.to_string(),
+            count: pairs,
+            message: "differ only in case".to_string(),
+        },
+    )]
+}
+
+/// Files of errors at, past and far past [`CAP`], and errors on a file's last byte.
+fn diagnostics() -> Vec<Adversary> {
+    let broken = |count: usize| -> Adversary {
+        Adversary::new(
+            &format!("diagnostics/{count}_errors"),
+            entry(
+                (0..count)
+                    .map(|i| format!("X{i} :: 1_\n"))
+                    .collect::<String>(),
+            ),
+            Expect::Errors {
+                file: ENTRY.to_string(),
+                count,
+                message: "invalid number".to_string(),
+            },
+        )
+    };
+    vec![
+        broken(CAP),
+        broken(CAP + 1),
+        broken(100_000),
+        Adversary::new(
+            "diagnostics/an_error_on_the_last_byte",
+            entry("X :: \"abc"),
+            errors(&[(ENTRY, 1, "unterminated string")]),
+        ),
+        Adversary::new(
+            "diagnostics/an_error_on_a_last_wide_character",
+            entry("X :: \"日本語"),
+            errors(&[(ENTRY, 1, "unterminated string")]),
+        ),
+    ]
+}
+
+/// Every generated case.
+fn generated() -> Vec<Adversary> {
+    [
+        nesting(),
+        lexical(),
+        numbers(),
+        expansion(),
+        packages(),
+        size(),
+        names(),
+        diagnostics(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+// --- One bounded run ------------------------------------------------------------------------
+
+/// How a run ended on its own, with 0 or 1.
+#[derive(Debug)]
+struct Exit {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+/// Reads `from` to its end on a thread of its own, so neither of a child's pipes fills
+/// while the other is read.
+fn drain(mut from: impl Read + Send + 'static) -> JoinHandle<Vec<u8>> {
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = from.read_to_end(&mut bytes);
+        bytes
+    })
+}
+
+/// Kills `child` and reaps it.
+fn stop(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// `text` cut to `max` characters, for a failure line.
+fn short(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((at, _)) => format!("{}… ({} bytes)", &text[..at], text.len()),
+        None => text.to_string(),
+    }
+}
+
+/// The last lines of a run's stderr, each cut short, under a failure.
+fn tail(stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    let lines: Vec<&str> = text.lines().collect();
+    let from = lines.len().saturating_sub(20);
+    lines[from..]
+        .iter()
+        .map(|line| format!("\n    | {}", short(line, 200)))
+        .collect()
+}
+
+/// Runs `cmd` with no environment but `env`, under [`TIMEOUT`] and [`ADDRESS_SPACE`],
+/// killed with this thread if it dies first. `Ok` when it exits 0 or 1; otherwise how it
+/// ended: timed out, panicked, another code, or killed by a signal (an abort on a stack
+/// overflow or a failed allocation under the cap among them).
+fn bounded(mut cmd: Command, env: &[(&str, &Path)]) -> Result<Exit, String> {
+    cmd.env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .envs(env.iter().copied())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // SAFETY: the closure runs in the forked child before `execve`, so it must be
+    // async-signal-safe: `prctl` and `setrlimit` are single system calls, and reading
+    // `errno` allocates nothing. It never touches the parent's memory.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+            let limit = libc::rlimit {
+                rlim_cur: ADDRESS_SPACE,
+                rlim_max: ADDRESS_SPACE,
+            };
+            match libc::setrlimit(libc::RLIMIT_AS, &limit) {
+                0 => Ok(()),
+                _ => Err(io::Error::last_os_error()),
+            }
+        });
+    }
+    let mut child = cmd.spawn().map_err(|err| format!("cannot spawn: {err}"))?;
+    let stdout = drain(child.stdout.take().expect("piped stdout"));
+    let stderr = drain(child.stderr.take().expect("piped stderr"));
+    let deadline = Instant::now() + TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) if Instant::now() >= deadline => {
+                stop(&mut child);
+                break Err(format!("timed out after {} s", TIMEOUT.as_secs()));
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(10)),
+            Err(err) => {
+                stop(&mut child);
+                break Err(format!("cannot wait: {err}"));
+            }
+        }
+    };
+    let stdout = stdout.join().expect("the stdout reader");
+    let stderr = stderr.join().expect("the stderr reader");
+    let status = status.map_err(|why| why + &tail(&stderr))?;
+    match (status.code(), status.signal()) {
+        (Some(code @ (0 | 1)), _) => Ok(Exit {
+            code,
+            stdout: String::from_utf8_lossy(&stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&stderr).into_owned(),
+        }),
+        (Some(101), _) => Err(format!("panicked{}", tail(&stderr))),
+        (Some(code), _) => Err(format!("exited {code}{}", tail(&stderr))),
+        (None, Some(signal)) => Err(format!("killed by signal {signal}{}", tail(&stderr))),
+        (None, None) => Err(format!("ended with {status}{}", tail(&stderr))),
+    }
+}
+
+// --- The verdicts ---------------------------------------------------------------------------
+
+/// One diagnostic of a JSON run, as §18.1 writes it.
+#[derive(Debug)]
+struct Reported {
+    file: String,
+    line: usize,
+    severity: String,
+    message: String,
+    hints: Vec<String>,
+    notes: Vec<String>,
+}
+
+impl Reported {
+    /// The §18.1 object on one line of the JSON run's stderr.
+    fn parse(line: &str) -> Option<Reported> {
+        let value: serde_json::Value = serde_json::from_str(line).ok()?;
+        let text = |key: &str| value.get(key)?.as_str().map(str::to_string);
+        let texts = |key: &str| -> Option<Vec<String>> {
+            value
+                .get(key)?
+                .as_array()?
+                .iter()
+                .map(|item| item.as_str().map(str::to_string))
+                .collect()
+        };
+        Some(Reported {
+            file: text("file")?,
+            line: usize::try_from(value.get("line")?.as_u64()?).ok()?,
+            severity: text("severity")?,
+            message: text("message")?,
+            hints: texts("hints")?,
+            notes: texts("notes")?,
+        })
+    }
+
+    /// Whether `marker`, in `file`, names it.
+    fn claimed_by(&self, file: &str, marker: &Marker) -> bool {
+        self.file == file
+            && self.line == marker.line
+            && self.severity == marker.severity.as_str()
+            && self.message.contains(&marker.message)
+            && marker.labels.iter().all(|(part, text)| {
+                let labels = match part {
+                    Part::Hint => &self.hints,
+                    _ => &self.notes,
+                };
+                labels.iter().any(|label| label.contains(text.as_str()))
+            })
+    }
+
+    /// How a failure shows it.
+    fn shown(&self) -> String {
+        format!(
+            "{}:{}: {}: {}",
+            self.file,
+            self.line,
+            self.severity,
+            short(&self.message, 200)
+        )
+    }
+}
+
+/// Every way a JSON run that exited `code` with `stderr` misses `expect`, and the errors
+/// it reported in each file.
+fn json_verdict(
+    expect: &Expect,
+    code: i32,
+    stderr: &str,
+) -> (Vec<String>, BTreeMap<String, usize>) {
+    let mut failures = Vec::new();
+    let mut reported = Vec::new();
+    for line in stderr.lines().filter(|line| line.starts_with('{')) {
+        match Reported::parse(line) {
+            Some(found) => reported.push(found),
+            None => failures.push(format!("not a §18.1 object: {}", short(line, 200))),
+        }
+    }
+    let mut errors: BTreeMap<String, usize> = BTreeMap::new();
+    for found in reported.iter().filter(|found| found.severity == "error") {
+        *errors.entry(found.file.clone()).or_default() += 1;
+    }
+    let mut claimed = vec![false; reported.len()];
+    let want = match expect {
+        Expect::Clean => 0,
+        Expect::Marked(markers) => {
+            for (file, marker) in markers {
+                let hit = reported
+                    .iter()
+                    .enumerate()
+                    .position(|(i, found)| !claimed[i] && found.claimed_by(file, marker));
+                match hit {
+                    Some(i) => claimed[i] = true,
+                    None => failures.push(format!(
+                        "{file}:{}: marker not hit: {}",
+                        marker.line,
+                        short(&marker.written(), 200)
+                    )),
+                }
+            }
+            i32::from(markers.iter().any(|(_, m)| m.severity == Severity::Error))
+        }
+        Expect::Errors {
+            file,
+            count,
+            message,
+        } => {
+            let mut hits = 0;
+            for (i, found) in reported.iter().enumerate() {
+                if found.file == *file
+                    && found.severity == "error"
+                    && found.message.contains(message.as_str())
+                {
+                    claimed[i] = true;
+                    hits += 1;
+                }
+            }
+            if hits != *count {
+                failures.push(format!(
+                    "{file}: {hits} errors with `{message}`, not {count}"
+                ));
+            }
+            1
+        }
+    };
+    let unclaimed: Vec<&Reported> = reported
+        .iter()
+        .zip(&claimed)
+        .filter(|(_, claimed)| !**claimed)
+        .map(|(found, _)| found)
+        .collect();
+    for found in unclaimed.iter().take(10) {
+        failures.push(format!("unclaimed: {}", found.shown()));
+    }
+    if unclaimed.len() > 10 {
+        failures.push(format!("... and {} more unclaimed", unclaimed.len() - 10));
+    }
+    if code != want {
+        failures.push(format!("exited {code}, not {want}"));
+    }
+    (failures, errors)
+}
+
+/// The file of a text-form headline, `path:line:col: error: message`, if `line` is one.
+fn headline_file(line: &str) -> Option<&str> {
+    let (at, _) = line.split_once(": error: ")?;
+    let mut parts = at.rsplitn(3, ':');
+    let (col, row, file) = (parts.next()?, parts.next()?, parts.next()?);
+    let numeric = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    (numeric(col) && numeric(row)).then_some(file)
+}
+
+/// Every way a text run that exited `code` with `stderr` misses the JSON run's: its exit
+/// code `want`, and per file its `errors`, printed up to [`CAP`] and the rest counted on
+/// one `... and N more in <file>` line.
+fn text_verdict(
+    errors: &BTreeMap<String, usize>,
+    want: i32,
+    code: i32,
+    stderr: &str,
+) -> Vec<String> {
+    let mut failures = Vec::new();
+    if code != want {
+        failures.push(format!("the text form exited {code}, the JSON form {want}"));
+    }
+    let mut printed: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut more: BTreeMap<&str, usize> = BTreeMap::new();
+    for line in stderr.lines() {
+        if let Some(file) = headline_file(line) {
+            *printed.entry(file).or_default() += 1;
+        } else if let Some((count, file)) = line
+            .strip_prefix("... and ")
+            .and_then(|rest| rest.split_once(" more in "))
+        {
+            match count.parse::<usize>() {
+                Ok(count) => *more.entry(file).or_default() += count,
+                Err(_) => failures.push(format!("a malformed overflow line: {line}")),
+            }
+        }
+    }
+    let want_printed: BTreeMap<&str, usize> = errors
+        .iter()
+        .map(|(file, &count)| (file.as_str(), count.min(CAP)))
+        .collect();
+    let want_more: BTreeMap<&str, usize> = errors
+        .iter()
+        .filter(|(_, &count)| count > CAP)
+        .map(|(file, &count)| (file.as_str(), count - CAP))
+        .collect();
+    if printed != want_printed {
+        failures.push(format!(
+            "the text form printed errors {printed:?} per file, not {want_printed:?}"
+        ));
+    }
+    if more != want_more {
+        failures.push(format!(
+            "the text form's `... and N more` lines count {more:?}, not {want_more:?}"
+        ));
+    }
+    failures
+}
+
+// --- The runner -----------------------------------------------------------------------------
+
+/// Writes `case`'s tree under `root`, then checks it in both forms, with `home` its
+/// `HOME`: every way it misses, and how long its slower run took.
+fn check(case: &Adversary, root: &Path, home: &Path) -> (Vec<String>, Duration) {
+    for (path, bytes) in &case.files {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().expect("a file has a parent")).expect("a case directory");
+        fs::write(&path, bytes).expect("a case file");
+    }
+    for (path, target) in &case.links {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().expect("a link has a parent")).expect("a case directory");
+        std::os::unix::fs::symlink(target, &path).expect("a case symlink");
+    }
+    let validate = |json: bool| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_afkd"));
+        cmd.arg("validate");
+        if json {
+            cmd.arg("--log-format=json");
+        }
+        cmd.arg(root.join(ENTRY));
+        let started = Instant::now();
+        (bounded(cmd, &[("HOME", home)]), started.elapsed())
+    };
+    let (json, json_took) = validate(true);
+    let (text, text_took) = validate(false);
+    let took = json_took.max(text_took);
+    let mut failures = Vec::new();
+    let errors = match json {
+        Ok(exit) => {
+            let (missed, errors) = json_verdict(&case.expect, exit.code, &exit.stderr);
+            failures.extend(missed);
+            if !failures.is_empty() {
+                let summary = exit.stdout.lines().next().unwrap_or_default();
+                failures.push(format!("its summary: {}", short(summary, 200)));
+            }
+            Some((exit.code, errors))
+        }
+        Err(why) => {
+            failures.push(format!("validate --log-format=json {why}"));
+            None
+        }
+    };
+    match text {
+        Ok(exit) => {
+            if let Some((want, errors)) = &errors {
+                failures.extend(text_verdict(errors, *want, exit.code, &exit.stderr));
+            }
+        }
+        Err(why) => failures.push(format!("validate {why}")),
+    }
+    (failures, took)
+}
+
+/// What `case`'s `failures` come to under its skip: none for a skipped case that misses,
+/// and one for a skipped case that passes, whose skip line is then stale.
+fn under_skip(case: &Adversary, failures: Vec<String>) -> Vec<String> {
+    match (&case.skip, failures.is_empty()) {
+        (None, _) => failures,
+        (Some(_), false) => Vec::new(),
+        (Some(_), true) => vec!["a skipped case passes: drop its skip line".to_string()],
+    }
+}
+
+#[test]
+fn every_adversarial_case_ends_in_a_diagnostic_within_bounds() {
+    let mut failures = String::new();
+    let mut slowest: Vec<(Duration, String)> = Vec::new();
+    let mut ran = 0;
+    let generated = generated();
+    let mut names: Vec<&str> = generated.iter().map(|case| case.name.as_str()).collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(
+        names.len(),
+        generated.len(),
+        "two generated cases share a name"
+    );
+    let all = committed().into_iter().chain(generated.into_iter().map(Ok));
+    for case in all {
+        let case = match case {
+            Ok(case) => case,
+            Err(why) => {
+                let _ = writeln!(failures, "{why}");
+                continue;
+            }
+        };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (root, home) = (dir.path().join("root"), dir.path().join("home"));
+        fs::create_dir_all(&root).expect("a config root");
+        fs::create_dir_all(&home).expect("a home");
+        let (missed, took) = check(&case, &root, &home);
+        for why in under_skip(&case, missed) {
+            let _ = writeln!(failures, "{}: {why}", case.name);
+        }
+        slowest.push((took, case.name));
+        ran += 1;
+    }
+    slowest.sort_by_key(|(took, _)| std::cmp::Reverse(*took));
+    for (took, name) in slowest.iter().take(5) {
+        eprintln!("{name}: {:.2} s", took.as_secs_f64());
+    }
+    assert!(ran > 60, "the corpus holds {ran} cases");
+    assert!(
+        failures.is_empty(),
+        "the adversarial corpus misses:\n{failures}"
+    );
+}
+
+// --- The runner's own bounds ----------------------------------------------------------------
+
+/// `script` run by `sh` under the runner's bounds.
+fn sh(script: &str) -> Result<Exit, String> {
+    let mut cmd = Command::new("sh");
+    cmd.args(["-c", script]);
+    bounded(cmd, &[])
+}
+
+#[test]
+fn a_run_past_the_wall_clock_is_killed_and_fails() {
+    let started = Instant::now();
+    let ended = sh("exec sleep 30").expect_err("a hang fails");
+    assert!(ended.starts_with("timed out after 5 s"), "{ended}");
+    assert!(started.elapsed() < Duration::from_secs(15), "killed late");
+}
+
+#[test]
+fn a_run_holds_a_1_gib_address_space() {
+    let exit = sh("ulimit -v").expect("ulimit runs");
+    assert_eq!(exit.stdout.trim(), "1048576");
+}
+
+#[test]
+fn a_run_killed_by_a_signal_or_panicking_fails() {
+    let ended = sh("echo dying >&2; kill -ABRT $$").expect_err("an abort fails");
+    assert!(ended.starts_with("killed by signal 6"), "{ended}");
+    assert!(ended.ends_with("| dying"), "the stderr tail: {ended}");
+    let ended = sh("exit 101").expect_err("a panic fails");
+    assert!(ended.starts_with("panicked"), "{ended}");
+    let ended = sh("exit 2").expect_err("an unknown code fails");
+    assert!(ended.starts_with("exited 2"), "{ended}");
+}
+
+#[test]
+fn the_verdicts_report_a_missed_marker_an_unclaimed_error_and_a_wrong_count() {
+    let object = |line: usize, message: &str| {
+        format!(
+            r#"{{"col":1,"end_col":2,"end_line":{line},"file":"daemon.afkd","hints":["hint 媒体"],"line":{line},"message":"{message}","notes":[],"severity":"error","source":"X"}}"#
+        )
+    };
+    let stderr = [
+        object(1, "invalid number `1_`"),
+        object(2, "unterminated string"),
+    ]
+    .join("\n");
+    let mut marker = error(1, "invalid number");
+    marker.labels.push((Part::Hint, "媒体".to_string()));
+    let expect = Expect::Marked(vec![
+        (ENTRY.to_string(), marker),
+        (ENTRY.to_string(), error(3, "unknown name")),
+    ]);
+    let (failures, errors) = json_verdict(&expect, 1, &stderr);
+    assert_eq!(
+        failures,
+        [
+            "daemon.afkd:3: marker not hit: error: unknown name",
+            "unclaimed: daemon.afkd:2: error: unterminated string",
+        ]
+    );
+    assert_eq!(errors, BTreeMap::from([(ENTRY.to_string(), 2)]));
+    let (failures, _) = json_verdict(&Expect::Clean, 1, &stderr);
+    assert_eq!(failures.len(), 3, "{failures:?}");
+    assert_eq!(failures[2], "exited 1, not 0");
+    let count = Expect::Errors {
+        file: ENTRY.to_string(),
+        count: 3,
+        message: "invalid".to_string(),
+    };
+    let (failures, _) = json_verdict(&count, 1, &stderr);
+    assert_eq!(
+        failures,
+        [
+            "daemon.afkd: 1 errors with `invalid`, not 3",
+            "unclaimed: daemon.afkd:2: error: unterminated string",
+        ]
+    );
+
+    // The text form: past the cap, the headlines stop and one line counts the rest.
+    let headlines = |count: usize| {
+        "daemon.afkd:1:6: error: invalid number `1_`\nX :: 1_\n     ^^\n".repeat(count)
+    };
+    let errors = BTreeMap::from([(ENTRY.to_string(), CAP + 1)]);
+    let text = headlines(CAP) + "... and 1 more in daemon.afkd\n";
+    assert!(text_verdict(&errors, 1, 1, &text).is_empty());
+    assert_eq!(text_verdict(&errors, 1, 1, &headlines(CAP)).len(), 1);
+    assert_eq!(text_verdict(&errors, 1, 1, &headlines(CAP + 1)).len(), 2);
+    assert_eq!(
+        text_verdict(&errors, 1, 0, &text),
+        ["the text form exited 0, the JSON form 1"]
+    );
+}

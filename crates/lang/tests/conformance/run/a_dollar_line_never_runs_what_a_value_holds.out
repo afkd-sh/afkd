@@ -1,0 +1,8 @@
+[$(touch pwned)]
+[`touch pwned`]
+[$HOME]
+[*]
+['"'"'; touch pwned; ']
+[a
+$(touch pwned) 媒体]
+safe

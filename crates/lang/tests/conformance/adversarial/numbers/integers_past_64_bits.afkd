@@ -1,0 +1,5 @@
+// case: fail
+// An integer literal past `int`'s 64 bits is an error at the literal, not a wrap.
+X :: 18446744073709551616 // error: invalid number `18446744073709551616`
+Y :: 9223372036854775808 // error: invalid number `9223372036854775808`
+Z :: 9223372036854775807

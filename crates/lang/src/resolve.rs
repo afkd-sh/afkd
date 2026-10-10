@@ -529,6 +529,9 @@ pub(crate) struct Resolver<'p, 'o> {
     names: HashMap<FileId, FileNames<'p>>,
     /// Each package's top-level names.
     pub(crate) tables: HashMap<&'p str, BTreeMap<&'p str, Top<'p>>>,
+    /// Each package's top-level names by their ASCII lowercase, to the least of them:
+    /// the name a later one differing only in case is reported against.
+    folded: HashMap<&'p str, HashMap<String, &'p str>>,
     /// The evaluator's memo.
     pub(crate) memo: Memo<'p>,
     diags: Vec<FileDiagnostic>,
@@ -563,6 +566,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
             file_pkg,
             names: HashMap::new(),
             tables: HashMap::new(),
+            folded: HashMap::new(),
             memo: Memo::default(),
             diags: Vec::new(),
             std_fixes: BTreeMap::new(),
@@ -998,10 +1002,17 @@ impl<'p, 'o> Resolver<'p, 'o> {
             span: ident.span,
             decl,
         };
-        let other = table
-            .iter()
-            .find(|(other, _)| other.eq_ignore_ascii_case(name))
-            .map(|(other, t)| (*other, t.file, t.span));
+        let least = self
+            .folded
+            .entry(pkg)
+            .or_default()
+            .entry(name.to_ascii_lowercase())
+            .or_insert(name);
+        let other = (*least != name).then(|| {
+            let t = &table[*least];
+            (*least, t.file, t.span)
+        });
+        *least = (*least).min(name);
         table.insert(name, top);
         if let Some((other, at_file, at_span)) = other {
             let note = format!("\"{other}\" is declared here {}", self.at(at_file, at_span));

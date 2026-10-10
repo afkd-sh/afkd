@@ -47,6 +47,8 @@
 //! - **v1 habits** that are cheap to spot here get their own error: a `#` comment, a
 //!   `..` range, a `\` continuation off a `$` line.
 
+use std::cell::Cell;
+
 use crate::diag::{Diagnostic, Span};
 use crate::float::Float;
 
@@ -403,6 +405,10 @@ struct Lexer<'a> {
     /// A `{` or `;` was met since the last `\n`, so a statement here does not start
     /// its line.
     mid_statement: bool,
+    /// The last line [`Lexer::line_end`] found, as `(from, end)`: no `\n` sits in
+    /// `from..end`, so a line end asked for anywhere in it is `end` without a scan, and
+    /// a line of many strings is read once.
+    line: Cell<(usize, usize)>,
 }
 
 impl<'a> Lexer<'a> {
@@ -419,6 +425,8 @@ impl<'a> Lexer<'a> {
             brackets: Vec::new(),
             line_start: !interp,
             mid_statement: false,
+            // A `#{…}` ends with its line, so its whole range is that line.
+            line: Cell::new(if interp { (pos, end) } else { (end, end) }),
         }
     }
 
@@ -489,7 +497,13 @@ impl<'a> Lexer<'a> {
 
     /// The offset of the `\n` ending the line `from` is on, or `end`.
     fn line_end(&self, from: usize) -> usize {
-        self.scan(from, |b| b != b'\n')
+        let (start, end) = self.line.get();
+        if (start..=end).contains(&from) {
+            return end;
+        }
+        let end = self.scan(from, |b| b != b'\n');
+        self.line.set((from, end));
+        end
     }
 
     /// The first offset from `from` whose byte `keep` rejects, or `end`.

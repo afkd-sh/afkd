@@ -1,0 +1,5 @@
+// case: fail
+// A duration literal past 64 bits of nanoseconds is an error at the literal. The markers
+// claim the literal's own text, which any wording of the message names.
+X :: 9999999999999h // error: `9999999999999h`
+Y :: 18446744073709551616ms // error: `18446744073709551616ms`

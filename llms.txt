@@ -2119,7 +2119,7 @@ keys {
 anything runs; a reload that fails leaves the running config in place. Every diagnostic
 is reported in one pass, errors in one package never hide another's, and each has the
 same shape — `--log-format json` emits one object per diagnostic with the same fields.
-They print sorted by file, then position; past 50 errors in one file the rest collapse
+They print sorted by file, then position; past 200 errors in one file the rest collapse
 into one `... and N more in <file>` line:
 
 ```text

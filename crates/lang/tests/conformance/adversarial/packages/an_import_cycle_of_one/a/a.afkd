@@ -1,0 +1,2 @@
+import "a" // error: import cycle: a -> a
+X :: 1

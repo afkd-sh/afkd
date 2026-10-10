@@ -191,30 +191,71 @@ impl Diagnostic {
     /// The JSON form: one compact object with the text form's fields — `file`, the
     /// span's `line`/`col` and `end_line`/`end_col`, `severity`, `message`, the `source`
     /// line, and the rendered `hints` and `notes` (locations included).
+    ///
+    /// Written by hand, keys sorted and strings escaped as `serde_json` writes them: a
+    /// file of a hundred thousand errors prints a hundred thousand of these, and building
+    /// a `serde_json::Value` for each cost five times this in a debug build.
     pub fn to_json(&self, file: &SourceFile) -> String {
+        use std::fmt::Write as _;
+
         let start = file.position(self.span.start);
         let end = file.position(self.span.end);
-        let of_kind = |kind: LabelKind| -> Vec<String> {
-            self.labels
-                .iter()
-                .filter(|label| label.kind == kind)
-                .map(|label| label.text(file))
-                .collect()
+        let mut out = String::with_capacity(256);
+        let labels = |out: &mut String, kind: LabelKind| {
+            out.push('[');
+            let texts = self.labels.iter().filter(|label| label.kind == kind);
+            for (i, label) in texts.enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                push_json_str(out, &label.text(file));
+            }
+            out.push(']');
         };
-        serde_json::json!({
-            "file": file.path,
-            "line": start.line,
-            "col": start.col,
-            "end_line": end.line,
-            "end_col": end.col,
-            "severity": self.severity.as_str(),
-            "message": self.message,
-            "source": file.line_text(start.line),
-            "hints": of_kind(LabelKind::Hint),
-            "notes": of_kind(LabelKind::Note),
-        })
-        .to_string()
+        let _ = write!(
+            out,
+            "{{\"col\":{},\"end_col\":{},\"end_line\":{},\"file\":",
+            start.col, end.col, end.line
+        );
+        push_json_str(&mut out, &file.path);
+        out.push_str(",\"hints\":");
+        labels(&mut out, LabelKind::Hint);
+        let _ = write!(out, ",\"line\":{},\"message\":", start.line);
+        push_json_str(&mut out, &self.message);
+        out.push_str(",\"notes\":");
+        labels(&mut out, LabelKind::Note);
+        out.push_str(",\"severity\":");
+        push_json_str(&mut out, self.severity.as_str());
+        out.push_str(",\"source\":");
+        push_json_str(&mut out, file.line_text(start.line));
+        out.push('}');
+        out
     }
+}
+
+/// Appends `text` to `out` as a JSON string, escaped as `serde_json` escapes it: the
+/// short escapes where JSON has one, `\u00xx` for any other control character, and
+/// everything else as it is.
+fn push_json_str(out: &mut String, text: &str) {
+    use std::fmt::Write as _;
+
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            c if c < ' ' => {
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
 }
 
 impl Label {
@@ -316,4 +357,67 @@ impl SourceFile {
 /// caller) takes none.
 fn display_width(c: char) -> usize {
     c.width().unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The JSON form as `serde_json` builds it, the writer's oracle.
+    fn by_serde(diagnostic: &Diagnostic, file: &SourceFile) -> String {
+        let start = file.position(diagnostic.span.start);
+        let end = file.position(diagnostic.span.end);
+        let of_kind = |kind: LabelKind| -> Vec<String> {
+            diagnostic
+                .labels
+                .iter()
+                .filter(|label| label.kind == kind)
+                .map(|label| label.text(file))
+                .collect()
+        };
+        serde_json::json!({
+            "file": file.path,
+            "line": start.line,
+            "col": start.col,
+            "end_line": end.line,
+            "end_col": end.col,
+            "severity": diagnostic.severity.as_str(),
+            "message": diagnostic.message,
+            "source": file.line_text(start.line),
+            "hints": of_kind(LabelKind::Hint),
+            "notes": of_kind(LabelKind::Note),
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn the_json_form_is_what_serde_json_writes() {
+        // Every control character, the two JSON escapes, DEL, a bidi override, a
+        // zero-width space, CJK and an emoji, in every string the object holds.
+        let hostile: String = (0u8..0x20)
+            .map(char::from)
+            .chain([
+                '"', '\\', '\u{7f}', '\u{202e}', '\u{200b}', '日', '本', '🦀',
+            ])
+            .collect();
+        let line = hostile.replace('\n', " ");
+        let text = format!("X :: \"{line}\"\r\n{line}\nY :: 1");
+        let file = SourceFile::new(format!("app/{hostile}.afkd"), text.as_str());
+        let tail = text.len() - 1;
+        let diagnostics = [
+            Diagnostic::error(Span::new(5, tail), format!("bad {hostile}"))
+                .hint(hostile.clone())
+                .hint_at(
+                    format!("did you mean {hostile}?"),
+                    Span::new(tail, tail + 1),
+                )
+                .note(hostile.clone())
+                .note_at("declared here", Span::new(0, 1)),
+            Diagnostic::warning(Span::new(text.len(), text.len()), "at the end"),
+            Diagnostic::error(Span::new(1, 1), "no labels"),
+        ];
+        for diagnostic in &diagnostics {
+            assert_eq!(diagnostic.to_json(&file), by_serde(diagnostic, &file));
+        }
+    }
 }

@@ -225,7 +225,7 @@ pub fn card_rows(errors: &[Finding], warnings: &[ConfigWarning], root: &str) -> 
 /// Past this many errors in one file, the card prints one `... and N more in <file>` line
 /// for the rest (lang-v2 §18.1). Only the text card is capped: `--log-format json`, the
 /// verdict's count and the wire card keep every finding.
-pub const MAX_ERRORS_PER_FILE: usize = 50;
+pub const MAX_ERRORS_PER_FILE: usize = 200;
 
 /// The line that stands for a file's errors past [`MAX_ERRORS_PER_FILE`]: the one wording
 /// both the config card and `afkd fmt` print.
@@ -543,24 +543,27 @@ mod tests {
 
     #[test]
     fn card_lines_cap_errors_per_file() {
-        // 53 errors in one file and two in another, found out of order, with a warning in
-        // the first file past its 53rd error. By path, then line: the second file prints
-        // whole, then the first prints 50 errors and its warning, then one line for the
+        // 203 errors in one file and two in another, found out of order, with a warning in
+        // the first file past its 203rd error. By path, then line: the second file prints
+        // whole, then the first prints 200 errors and its warning, then one line for the
         // other 3.
         let a = "/home/ops/.config/afkd/媒体/a.afkd";
         let b = "/home/ops/.config/afkd/b.afkd";
-        let mut errors: Vec<Finding> = (1..=53).rev().map(|line| lang_error(a, line)).collect();
+        let mut errors: Vec<Finding> = (1..=MAX_ERRORS_PER_FILE + 3)
+            .rev()
+            .map(|line| lang_error(a, line))
+            .collect();
         errors.extend([lang_error(b, 7), lang_error(b, 2)]);
-        let rows = card_rows(&errors, &[lang_warning(a, 60)], a);
+        let rows = card_rows(&errors, &[lang_warning(a, 210)], a);
         let lines = printed(&card_lines(&rows));
         let mut expected = vec![format!("✗ {b}:2"), format!("✗ {b}:7")];
-        expected.extend((1..=50).map(|line| format!("✗ {a}:{line}")));
-        expected.push(format!("⚠ {a}:60"));
+        expected.extend((1..=MAX_ERRORS_PER_FILE).map(|line| format!("✗ {a}:{line}")));
+        expected.push(format!("⚠ {a}:210"));
         // Named as the blocks above it name the file, from the config root.
         expected.push("... and 3 more in 媒体/a.afkd".to_string());
         assert_eq!(lines, expected);
         // Every row is still on the card itself: only the printing caps.
-        assert_eq!(rows.len(), 56);
+        assert_eq!(rows.len(), MAX_ERRORS_PER_FILE + 6);
     }
 
     #[test]

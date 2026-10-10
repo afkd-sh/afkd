@@ -19,6 +19,11 @@ use afkd_lang::{PluginShape, Severity};
 pub(crate) const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../lang/tests/conformance");
 pub(crate) const SHOWN_ROOT: &str = "tests/conformance";
 
+/// The topic folder of hostile inputs, which [`cases`] leaves out: the cli crate's
+/// `tests/adversarial.rs` runs each as a child `afkd validate` under a time and memory
+/// bound, so a hang or a blow-up fails its case and not the runner.
+pub(crate) const ADVERSARIAL: &str = "adversarial";
+
 pub(crate) const LANG_V2: &str = include_str!("../../../../docs/lang-v2.md");
 pub(crate) const PLUGINS_MD: &str = include_str!("../../../../docs/plugins.md");
 pub(crate) const WEB_UI_MANIFEST: &str =
@@ -664,8 +669,8 @@ pub(crate) fn case(root: &Path, path: &Path) -> Result<Case, String> {
 }
 
 /// Every case under `root` ([`ROOT`] but in the runners' own tests), in path order, or
-/// why one could not be read. A run case's golden is not a case: one with no run case
-/// beside it is reported.
+/// why one could not be read, but those of the [`ADVERSARIAL`] folder. A run case's
+/// golden is not a case: one with no run case beside it is reported.
 pub(crate) fn cases(root: &Path) -> Vec<Result<Case, String>> {
     let sorted = |dir: &Path| -> Vec<_> {
         let mut paths: Vec<_> = fs::read_dir(dir)
@@ -677,6 +682,9 @@ pub(crate) fn cases(root: &Path) -> Vec<Result<Case, String>> {
     };
     let mut cases = Vec::new();
     for topic in sorted(root) {
+        if topic.file_name().is_some_and(|name| name == ADVERSARIAL) {
+            continue;
+        }
         if !topic.is_dir() {
             let name = topic.file_name().unwrap().to_string_lossy();
             cases.push(Err(format!(

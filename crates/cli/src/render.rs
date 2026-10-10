@@ -1732,7 +1732,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fmt_fault_collapses_past_fifty_errors() {
+    fn a_fmt_fault_collapses_past_two_hundred_errors() {
         let max = afkd_app::MAX_ERRORS_PER_FILE;
         let diagnostics = many_syntax_errors(max + 3);
         let lines = fmt_fault_lines("媒体/a.afkd", &FmtFault::Syntax(diagnostics.clone()));
@@ -1747,8 +1747,8 @@ mod tests {
     }
 
     #[test]
-    fn findings_card_collapses_past_fifty_in_one_file() {
-        // 53 errors in one file and two in another: the text card ends the first file's
+    fn findings_card_collapses_past_two_hundred_in_one_file() {
+        // 203 errors in one file and two in another: the text card ends the first file's
         // block with one line for the 3 it leaves out, and prints the other whole; JSON
         // writes every one.
         let max = afkd_app::MAX_ERRORS_PER_FILE;

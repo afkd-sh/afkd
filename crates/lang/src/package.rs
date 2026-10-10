@@ -31,12 +31,15 @@
 //!   [`Label`](crate::Label)'s own location renders against the diagnostic's file.
 //! - **Nothing is fatal.** An unreadable file or directory is an error at its start,
 //!   and the load goes on.
+//! - **Hostile trees stay bounded.** A file past [`MAX_FILE_BYTES`] is refused before
+//!   more of it is read, and an import past [`MAX_IMPORT_DEPTH`] before its package is,
+//!   so neither a huge file nor a long import chain can exhaust memory or the stack.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
 use crate::ast::{self, ImportKind, Item};
@@ -369,6 +372,13 @@ pub fn load_from(files: Tree, entry: &Path, opts: &LoadOptions) -> Program {
     loader.finish()
 }
 
+/// The largest config file afkd reads, in bytes: 4 MiB (§2.1).
+pub const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
+/// How many imports away from the entry file's package a package may load (§3.4):
+/// `main` is at depth 0, a package it imports at 1.
+pub const MAX_IMPORT_DEPTH: usize = 64;
+
 const MAIN: &str = "main";
 
 /// The extension of every file in the language (§2.1).
@@ -698,6 +708,9 @@ impl<'a> Loader<'a> {
             self.refused.insert((id, import.span));
             return;
         }
+        if self.too_deep(id, import, name) {
+            return;
+        }
         let dir = self.root.join(path);
         let paths = match self.package_dir(path, &dir, import.path_span) {
             Ok(paths) => paths,
@@ -884,12 +897,42 @@ impl<'a> Loader<'a> {
                 Some(None) => {}
                 Some(Some(_)) => self.follow(Node::Pack(index), id, import.path_span),
                 None => {
-                    if self.load_pack(index, id, import.path_span) {
+                    if !self.too_deep(id, import, name)
+                        && self.load_pack(index, id, import.path_span)
+                    {
                         self.follow(Node::Pack(index), id, import.path_span);
                     }
                 }
             },
         }
+    }
+
+    /// Whether the package `name`, which `import` of file `id` would load next, sits
+    /// past [`MAX_IMPORT_DEPTH`], which is then reported. The stack holds the path from
+    /// `main` to the importing package, so its length is the new package's depth.
+    fn too_deep(&mut self, id: FileId, import: &ast::Import, name: &str) -> bool {
+        if self.stack.len() <= MAX_IMPORT_DEPTH {
+            return false;
+        }
+        let chain: Vec<String> = self
+            .stack
+            .iter()
+            .map(|node| self.node_name(node))
+            .chain(std::iter::once(name.to_string()))
+            .collect();
+        self.refuse(
+            id,
+            import,
+            Diagnostic::error(
+                import.path_span,
+                format!(
+                    "import chain deeper than {MAX_IMPORT_DEPTH}: {}",
+                    chain.join(" -> ")
+                ),
+            )
+            .hint("import the package from one nearer daemon.afkd"),
+        );
+        true
     }
 
     /// Visits `node`, imported by the path at `span` of file `id`, unless it is already visited or
@@ -1233,15 +1276,34 @@ impl Tree<'_> {
             hint: None,
             missing: err.kind() == io::ErrorKind::NotFound,
         };
+        let too_large = || Unread {
+            message: "file larger than 4 MiB".into(),
+            hint: Some("split it into several files in the same directory"),
+            missing: false,
+        };
         let bytes = match self {
-            Tree::Disk => fs::read(path).map_err(cannot)?,
+            Tree::Disk => {
+                // Reads one byte past the limit at most, whatever the file claims to
+                // hold: a FIFO or a device has no length to check first.
+                let mut bytes = Vec::new();
+                fs::File::open(path)
+                    .and_then(|file| file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes))
+                    .map_err(cannot)?;
+                bytes
+            }
             Tree::Memory(files) => {
-                return memory_key(path)
+                let text = memory_key(path)
                     .and_then(|key| files.get(&key))
-                    .cloned()
-                    .ok_or_else(|| cannot(io::ErrorKind::NotFound.into()));
+                    .ok_or_else(|| cannot(io::ErrorKind::NotFound.into()))?;
+                return match text.len() as u64 > MAX_FILE_BYTES {
+                    true => Err(too_large()),
+                    false => Ok(text.clone()),
+                };
             }
         };
+        if bytes.len() as u64 > MAX_FILE_BYTES {
+            return Err(too_large());
+        }
         String::from_utf8(bytes).map_err(|_| Unread {
             message: "the file is not UTF-8 text".into(),
             hint: Some("save it as UTF-8"),

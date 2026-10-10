@@ -209,7 +209,7 @@ fn nesting_too_deep_is_one_error_not_a_stack_overflow() {
             "for {head:?}:\n{rendered}"
         );
         assert!(
-            rendered.contains("error: nesting too deep"),
+            rendered.contains("error: nesting deeper than 128"),
             "for {head:?}:\n{rendered}"
         );
         // The declaration after it still parses.

@@ -15,6 +15,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
+use afkd_lang::package::{MAX_FILE_BYTES, MAX_IMPORT_DEPTH};
 use afkd_lang::{
     check, check_top, load, parse_settings, resolve, CheckOptions, Diagnostic, InstalledPlugin,
     LabelKind, LoadOptions, PluginShape, SettingsFile, Severity, SourceFile,
@@ -32,7 +33,7 @@ struct Case {
     /// must carry, so a cascade or a fixture typo cannot stand in for it.
     expect: &'static str,
     /// The config tree, each file a `/`-separated path and its text.
-    files: Vec<(&'static str, String)>,
+    files: Vec<(String, String)>,
     /// Files written after `files`, as bytes a `&str` cannot hold.
     raw: Vec<(&'static str, &'static [u8])>,
     /// The installed plugins, by install name and shape.
@@ -44,11 +45,14 @@ struct Case {
 }
 
 /// The case `name`, whose tree is `files`.
-fn case(name: &'static str, expect: &'static str, files: &[(&'static str, &str)]) -> Case {
+fn case(name: &'static str, expect: &'static str, files: &[(&str, &str)]) -> Case {
     Case {
         name,
         expect,
-        files: files.iter().map(|(p, t)| (*p, t.to_string())).collect(),
+        files: files
+            .iter()
+            .map(|(p, t)| (p.to_string(), t.to_string()))
+            .collect(),
         raw: Vec::new(),
         installed: Vec::new(),
         bare: None,
@@ -109,7 +113,11 @@ impl Case {
                 diagnostics,
             };
         }
-        let files: Vec<(&str, &str)> = self.files.iter().map(|(p, t)| (*p, t.as_str())).collect();
+        let files: Vec<(&str, &str)> = self
+            .files
+            .iter()
+            .map(|(p, t)| (p.as_str(), t.as_str()))
+            .collect();
         let dir = config_dir(&files);
         for (path, bytes) in &self.raw {
             let path = dir.path().join(path);
@@ -155,6 +163,21 @@ impl Case {
     }
 }
 
+/// A tree whose packages import one another in a line `depth` long: `main` imports
+/// `p1`, which imports `p2`, down to `p<depth>`.
+fn import_chain(depth: usize) -> Vec<(String, String)> {
+    let import = |i: usize| format!("import \"p{i}\"\n");
+    std::iter::once((D.to_string(), import(1)))
+        .chain((1..=depth).map(|i| {
+            let text = match i < depth {
+                true => import(i + 1),
+                false => "X :: 1\n".to_string(),
+            };
+            (format!("p{i}/p{i}.afkd"), text)
+        }))
+        .collect()
+}
+
 /// What one case raised.
 struct Run {
     /// Every diagnostic in the §18.1 text form, back to back.
@@ -168,6 +191,7 @@ struct Run {
 fn cases() -> Vec<Case> {
     use PluginShape::{Companion, ConfPack, Provider};
     let deep = format!("X :: {}1\n", "-".repeat(129));
+    let big = "\n".repeat(MAX_FILE_BYTES as usize + 1);
     vec![
         // --- Lexer ----------------------------------------------------------------------
         main_case(
@@ -345,7 +369,7 @@ fn cases() -> Vec<Case> {
             "import \"vendor:claude\"\nsite :: agent(claude) { model \"opus\" effort high }\n",
         ),
         main_case("parser/unclosed", "unclosed `[`", "X :: [1, 2\n"),
-        main_case("parser/nesting_too_deep", "nesting too deep", &deep),
+        main_case("parser/nesting_too_deep", "nesting deeper than", &deep),
         case(
             "parser/import_after_a_declaration",
             "imports come before",
@@ -591,6 +615,19 @@ fn cases() -> Vec<Case> {
         ),
         main_case("package/not_utf8", "not UTF-8", "import \"apps\"\n")
             .raw("apps/bad.afkd", b"X :: 1\n// caf\xe9\n"),
+        case(
+            "package/file_larger_than_4mib",
+            "file larger than 4 MiB",
+            &[(D, "import \"apps\"\n"), ("apps/big.afkd", &big)],
+        ),
+        Case {
+            files: import_chain(MAX_IMPORT_DEPTH + 1),
+            ..case(
+                "package/import_chain_deeper_than_64",
+                "import chain deeper than 64",
+                &[],
+            )
+        },
         case(
             "package/missing_directory_near",
             "no package directory",
@@ -2270,7 +2307,8 @@ fn case_names_are_unique() {
 /// One site raises more than one kind and is not catalogued whole: `Unread::diagnostic`
 /// in package.rs raises the OS's own `cannot read the file: <error>`, uncatalogued since
 /// its text is the OS's and an unreadable file cannot be made reliably when tests run as
-/// root, and `the file is not UTF-8 text`, which is catalogued. Package.rs's `cannot read
+/// root, and `the file is not UTF-8 text` and `file larger than 4 MiB`, which are
+/// catalogued. Package.rs's `cannot read
 /// the directory: <error>` is uncatalogued for the same reason; both are exempt from the
 /// hint rule, since the message alone is the fix.
 ///
@@ -2280,7 +2318,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 321;
+const SITES: usize = 322;
 
 #[test]
 fn the_catalogue_covers_every_site() {
