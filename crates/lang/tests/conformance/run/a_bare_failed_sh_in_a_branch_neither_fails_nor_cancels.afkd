@@ -1,0 +1,15 @@
+// case: run
+// spec: 7.7, 7.9
+// A branch fails only when something in it faults, and a bare `sh` that failed does not:
+// its sibling still runs, and the statement passes.
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    parallel(max=1) {
+      sh("exit 101 # cargo test --workspace — 日本") // warning: never used
+      $ echo sibling
+    }
+    $ echo after
+  }
+}

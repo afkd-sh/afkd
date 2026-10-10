@@ -1,0 +1,11 @@
+// case: run
+// spec: 6.7
+// `int` of 2^63, the first float past the greatest int, fails the run.
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    f := 9223372036854775808.0
+    $ echo #{int(f)}
+  }
+}

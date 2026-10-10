@@ -1,0 +1,13 @@
+// case: run
+// spec: 7.7
+// A `max` below one, known only at run time, fails the run before any branch starts.
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    m := 0
+    parallel(max=m) {
+      $ echo a
+    }
+  }
+}

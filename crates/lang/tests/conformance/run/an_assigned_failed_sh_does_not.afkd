@@ -1,0 +1,11 @@
+// case: run
+// spec: 7.9, 5.4
+// An assigned `sh` is used: its failure is the result's to read.
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    r := sh("exit 1")
+    $ echo #{r.code} #{r.error}
+  }
+}

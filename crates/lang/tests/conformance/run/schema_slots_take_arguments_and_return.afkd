@@ -1,0 +1,40 @@
+// case: run
+// spec: 5.11
+// A slot is called in the caller's context with its schema's signature, through an
+// instance named outright or any value of the schema's type, and returns its value.
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    chosen := staging.pick([ "a", "line one\nline 二" ])
+    $ echo #{chosen}
+    production.on_done("nothing runs")
+    for t in TARGETS {
+      $ echo #{t.host} #{t.notify ?? "none"} #{t.pick([ "x", "y" ])}
+    }
+  }
+}
+
+Target :: schema {
+  host:    string,
+  notify:  string?,
+  pick:    proc(xs: list[string]) -> string,
+  on_done: proc(note: string),
+}
+
+staging :: Target {
+  host   "staging.example.com"
+  notify "ops ✓"
+  pick(xs: list[string]) {
+    return xs[len(xs) - 1]
+  }
+}
+
+production :: Target {
+  host "例え.example.com"
+  pick(items: list[string]) {
+    return items[0]
+  }
+}
+
+TARGETS :: [ staging, production ]

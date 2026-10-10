@@ -1,0 +1,4 @@
+deploy staging.example.com
+notify staging
+deploy example.com
+5 3

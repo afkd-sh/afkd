@@ -1,0 +1,13 @@
+// case: run
+// spec: 8.4, 12.6
+// `self` is the service running: its name, and equal to the service named outright.
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    $ echo #{self.name}
+    if self == site {
+      $ echo mine
+    }
+  }
+}

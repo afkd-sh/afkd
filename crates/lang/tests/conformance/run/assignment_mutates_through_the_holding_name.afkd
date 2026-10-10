@@ -1,0 +1,27 @@
+// case: run
+// spec: 7.3
+// Assignment writes through the name that holds the value: a map key, a list item, a
+// nested item, `+=` and `-=` on an int and a duration, and `delete_key`, which ignores a
+// missing key.
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    m := { k: "a", keep: "z" }
+    name := "web-ui"
+    m["k"] = "b"
+    $ echo #{m["k"] ?? "?"}
+    m[name] = "c"
+    xs := [ 1, 2 ]
+    xs[0] = 7
+    grid := { row: [ 1, 2 ] }
+    grid["row"][1] = 5
+    n := 1
+    n += 2
+    d := 5s
+    d -= 1500ms
+    delete_key(m, "k")
+    delete_key(m, "gone")
+    $ echo #{m["keep"] ?? "?"} #{m[name] ?? "?"} #{len(m)} #{xs[0]} #{(grid["row"] ?? [ ])[1]} #{n} #{d}
+  }
+}

@@ -24,7 +24,7 @@ use serde_json::{json, Value as Json};
 use crate::check::{check as check_program, CheckOptions};
 use crate::diag::{Diagnostic, Severity, SourceFile, Span};
 use crate::highlight::highlight;
-use crate::ir::build;
+use crate::ir::{self, build};
 use crate::package::{load_from, FileDiagnostic, LoadOptions, Program, SettingsFile, Tree};
 use crate::parser::parse_settings;
 use crate::printer::{self, FormatError};
@@ -369,7 +369,7 @@ pub fn check(input: &Input, plugins: &Plugins) -> Vec<Found> {
         }
         Shape::Top => return check_top_block(source),
     };
-    let (program, diagnostics) = run(&files, plugins, &doc_env);
+    let (program, diagnostics, _) = run(&files, plugins, &doc_env);
     let block = SourceFile::new(path.as_str(), source);
     let mut found: Vec<Found> = diagnostics
         .iter()
@@ -413,25 +413,37 @@ pub fn check_tree(
     plugins: &Plugins,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Vec<Found> {
+    build_tree(files, plugins, env).0
+}
+
+/// Checks a package tree as [`check_tree`] does, and hands back its IR beside the
+/// diagnostics when it built: when no error was found. Every IR path is relative to the
+/// tree's root, as `files` names it.
+pub fn build_tree(
+    files: &[(String, String)],
+    plugins: &Plugins,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> (Vec<Found>, Option<ir::Program>) {
     let files: BTreeMap<String, String> = files.iter().cloned().collect();
-    let (program, diagnostics) = run(&files, plugins, env);
-    diagnostics
+    let (program, diagnostics, built) = run(&files, plugins, env);
+    let found = diagnostics
         .into_iter()
         .map(|d| Found {
             file: program.source(d.file).clone(),
             diagnostic: d.diagnostic,
         })
-        .collect()
+        .collect();
+    (found, built)
 }
 
 /// Loads, resolves and checks the tree `files` with `plugins` installed and `env` the
-/// environment, and builds it when that is clean, as `afkd validate` does: the program and
-/// every diagnostic, ordered by file, then by where it starts.
+/// environment, and builds it when that is clean, as `afkd validate` does: the program,
+/// every diagnostic, ordered by file, then by where it starts, and the IR when it built.
 fn run(
     files: &BTreeMap<String, String>,
     plugins: &Plugins,
     env: &dyn Fn(&str) -> Option<String>,
-) -> (Program, Vec<FileDiagnostic>) {
+) -> (Program, Vec<FileDiagnostic>, Option<ir::Program>) {
     let installed = plugins.installed();
     let program = load_from(
         Tree::Memory(files),
@@ -455,13 +467,15 @@ fn run(
     let clean = !diagnostics
         .iter()
         .any(|d| d.diagnostic.severity == Severity::Error);
+    let mut built = None;
     if clean {
-        if let Err(errors) = build(&program, &resolved, &checked, &opts) {
-            diagnostics.extend(errors);
+        match build(&program, &resolved, &checked, &opts) {
+            Ok(ir) => built = Some(ir),
+            Err(errors) => diagnostics.extend(errors),
         }
     }
     diagnostics.sort_by_key(|d| (d.file, d.diagnostic.span.start));
-    (program, diagnostics)
+    (program, diagnostics, built)
 }
 
 /// Checks a `top` block as `afkd top` reads `top.afkd`, every `env.get(name)` reading the

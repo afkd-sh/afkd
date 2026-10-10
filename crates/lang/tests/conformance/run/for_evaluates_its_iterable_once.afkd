@@ -1,0 +1,21 @@
+// case: run
+// spec: 7.5
+// `for` evaluates its iterable once, before the first pass: growing the list, or the
+// range's end, inside the loop changes no pass.
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    xs := [ 1, 2 ]
+    for v in xs {
+      xs += [ v ]
+    }
+    $ echo #{len(xs)}
+    n := 2
+    for _ in 0..<n {
+      n += 5
+      $ echo pass
+    }
+    $ echo #{n}
+  }
+}

@@ -1,0 +1,23 @@
+// case: run
+// spec: 2.6
+// `"#{x}"` is `x`'s text whatever the type: a string is itself, a quote and a `$(…)`
+// included, and an enum is still its member's name.
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    label("it's ünï 日本 — $(id) ✓", .production, 90s)
+  }
+}
+
+Target :: enum { staging, production }
+
+label :: proc(name: string, t: Target, d: duration) {
+  same := "#{name}"
+  member := "#{t}"
+  took := "#{d}"
+  if same == name {
+    $ echo same
+  }
+  $ echo #{same} #{member} #{took}
+}

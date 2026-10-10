@@ -1,0 +1,18 @@
+// case: run
+// spec: 7.5
+// `break` leaves the innermost `for` alone.
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    for i in 0..<2 {
+      for j in 0..<5 {
+        if j == 1 {
+          break
+        }
+        $ echo #{i} #{j}
+      }
+      $ echo after #{i}
+    }
+  }
+}

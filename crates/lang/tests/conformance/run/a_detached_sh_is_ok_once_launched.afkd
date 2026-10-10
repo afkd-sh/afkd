@@ -1,0 +1,11 @@
+// case: run
+// spec: 14.1
+// A detached `sh` is ok once it is launched: code 0, no error.
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    r := sh("true", detached=true)
+    $ printf '[%s]\n' #{r.ok} #{r.code} #{r.error}
+  }
+}

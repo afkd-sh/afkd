@@ -1,0 +1,16 @@
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    done := 3
+    total := 4
+    ratio := float(done) / float(total)
+    if ratio >= PARK_AT { fail("over budget: #{ratio}") }
+    capacity := int(ratio * 7.0)
+    $ echo #{0.92} #{2.0} #{ratio} #{capacity} #{BUDGET} #{-REARM_AT}
+  }
+}
+
+PARK_AT :: 0.92
+REARM_AT :: 0.87
+BUDGET :: 1_250.50

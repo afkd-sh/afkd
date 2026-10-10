@@ -1,0 +1,11 @@
+first line
+日本語 ✓ it's
+<false>
+<3>
+<first line
+日本語 ✓ it's
+>
+<warn: ünïcode
+>
+<exit status 3>
+false -1 killed by SIGTERM

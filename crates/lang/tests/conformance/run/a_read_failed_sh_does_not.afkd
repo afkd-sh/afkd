@@ -1,0 +1,14 @@
+// case: run
+// spec: 7.9
+// A failed `sh` read through `.ok` is used, so the run goes on.
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    if sh("exit 101").ok {
+      $ echo yes
+    } else {
+      $ echo no
+    }
+  }
+}

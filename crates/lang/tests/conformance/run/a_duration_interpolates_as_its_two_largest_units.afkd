@@ -1,0 +1,14 @@
+// case: run
+// spec: 5.10, 2.6
+// A duration reads as its two largest units, rounded to the nearest of the smaller, in a
+// string and as a `$` line's word alike: a day past 23h59m30s, `0ms` for none, a minus
+// sign for a negative one.
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    t := "took #{24h + 14h + 22m} #{48h + 5m} #{3h + 5m + 40s} #{1m + 30s + 900ms} #{59s + 600ms} #{1h + 59m + 31s} #{30s + 400ms} #{150ms} #{0s} #{59s + 400ms} #{59m + 59s + 500ms} #{23h + 59m + 30s} #{30s - 2m} ✓"
+    $ echo #{t}
+    $ echo #{24h + 14h + 22m} #{48h + 5m} #{3h + 5m + 40s} #{1m + 30s + 900ms} #{59s + 600ms} #{1h + 59m + 31s} #{30s + 400ms} #{150ms} #{0s} #{59s + 400ms} #{59m + 59s + 500ms} #{23h + 59m + 30s} #{30s - 2m}
+  }
+}

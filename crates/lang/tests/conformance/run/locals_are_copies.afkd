@@ -1,0 +1,22 @@
+// case: run
+// spec: 5.6
+// A list is copied on assignment and on a call: growing the copy, or the parameter,
+// leaves the original as it was.
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    a := [ 1, 2 ]
+    b := a
+    b += [ 3 ]
+    $ echo #{len(a)} #{len(b)}
+    xs := [ 1 ]
+    grow(xs)
+    $ echo #{len(xs)}
+  }
+}
+
+grow :: proc(items: list[int]) {
+  items += [ 9 ]
+  $ echo #{len(items)}
+}

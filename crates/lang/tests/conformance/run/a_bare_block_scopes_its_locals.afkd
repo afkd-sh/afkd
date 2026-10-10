@@ -1,0 +1,15 @@
+// case: run
+// spec: 7.1, 7.2
+// A local declared in a bare block is gone at its end, so the outer `x` is a new one.
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    {
+      x := 1
+      $ echo #{x}
+    }
+    x := 2
+    $ echo #{x}
+  }
+}

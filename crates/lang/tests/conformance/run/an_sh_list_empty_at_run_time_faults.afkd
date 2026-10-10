@@ -1,0 +1,15 @@
+// case: run
+// spec: 14.1
+// An `sh` list that is empty when it runs has no command to run: the run fails.
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    go([])
+    $ echo after
+  }
+}
+
+go :: proc(argv: list[string]) {
+  _ = sh(argv)
+}

@@ -1,0 +1,13 @@
+// case: run
+// spec: 7.10
+// `fail()` with no reason fails the run as `failed`.
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    $ echo before
+    fail()
+    // warning-next: code after fail(…) never runs // note: fail(…) ends the run here
+    $ echo never
+  }
+}

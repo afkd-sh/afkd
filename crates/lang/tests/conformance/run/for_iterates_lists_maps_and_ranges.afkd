@@ -1,0 +1,31 @@
+// case: run
+// spec: 7.5
+// `for` walks a list's items, with or without their index, a map's keys and values in
+// byte-wise key order (`B` < `a` < `b` < `日本`), and a half-open range, which may be empty.
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    for v in [ "a", "b" ] {
+      $ echo #{v}
+    }
+    for i, v in [ "x", "y" ] {
+      $ echo #{i} #{v}
+    }
+    for k, v in { b: 1, B: 2, a: 3, "日本": 4 } {
+      $ echo #{k} #{v}
+    }
+    for v in { b: 1, a: 3 } {
+      $ echo #{v}
+    }
+    for _ in 0..<3 {
+      $ echo tick
+    }
+    for i in 2..<4 {
+      $ echo #{i}
+    }
+    for i in 5..<5 {
+      $ echo never #{i}
+    }
+  }
+}

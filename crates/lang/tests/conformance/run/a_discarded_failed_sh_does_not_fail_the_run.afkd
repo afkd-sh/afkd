@@ -1,0 +1,19 @@
+// case: run
+// spec: 7.9
+// `_ =` is a use: the failure is dropped with the value, a multi-value call's values all
+// at once. A bare multi-value call drops them too, with a warning.
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    _ = sh("false")
+    _ = pair()
+    pair() // warning: never used
+    $ echo next
+  }
+}
+
+pair :: proc() -> (string, int) {
+  $ echo in pair
+  return "日本", 1
+}

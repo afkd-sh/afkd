@@ -1,0 +1,28 @@
+// case: run
+// spec: 12.6, 5.11
+// `_` skips a parameter of a schema's slot: the arguments after it keep their places, and
+// nothing is bound under `_`.
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    one.pair(1, "ü 二")
+    two.pair(1, "ü 二")
+  }
+}
+
+Pairs :: schema {
+  pair: proc(a: int, b: string),
+}
+
+one :: Pairs {
+  pair(_: int, b: string) {
+    $ echo #{b}
+  }
+}
+
+two :: Pairs {
+  pair(_: int, _: string) {
+    $ echo none
+  }
+}

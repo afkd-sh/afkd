@@ -1,0 +1,11 @@
+// case: run
+// spec: 6.7
+// `int` of the first float below the least int fails the run.
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    f := -9223372036854777856.0
+    $ echo #{int(f)}
+  }
+}

@@ -1,0 +1,15 @@
+// case: run
+// spec: 7.6
+// A bare `return` in a slot ends the run, and the run succeeds.
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    done := true
+    $ echo one
+    if done {
+      return
+    }
+    $ echo two
+  }
+}

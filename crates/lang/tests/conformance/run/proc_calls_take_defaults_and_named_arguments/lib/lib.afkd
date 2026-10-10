@@ -1,0 +1,7 @@
+tidy :: proc() {
+  $ echo lib
+  r := sh("exit 2 # make lint")
+  if !r.ok {
+    $ echo lint #{r.code}
+  }
+}

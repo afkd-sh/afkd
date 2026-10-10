@@ -1,0 +1,29 @@
+// case: run
+// spec: 7.6
+// `return` ends a proc with its value, from inside a `for` and an `if` too; a bare one
+// ends a proc that returns nothing.
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    $ echo #{first_big([ 3, 12, 40 ])} #{first_big([ 1 ])}
+    maybe(false)
+    maybe(true)
+  }
+}
+
+first_big :: proc(xs: list[int]) -> int {
+  for x in xs {
+    if x > 10 {
+      return x
+    }
+  }
+  return -1
+}
+
+maybe :: proc(go: bool) {
+  if !go {
+    return
+  }
+  $ echo went
+}

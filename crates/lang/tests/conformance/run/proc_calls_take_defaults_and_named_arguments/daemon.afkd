@@ -1,0 +1,19 @@
+// case: run
+// spec: 8.1, 8.2
+// A proc call binds its arguments by position, then by name, a default filling what is
+// not passed; another package's proc is called by its qualified name.
+import "core"; import "core:manual"
+
+import "lib"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    tidy("web")
+    tidy("docs ✓", 3, verbose=true)
+    lib.tidy()
+  }
+}
+
+tidy :: proc(dir: string, tries := 2, ~verbose: bool = false) {
+  $ echo #{dir} #{tries} #{verbose}
+}

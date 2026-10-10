@@ -1,0 +1,11 @@
+// case: run
+// spec: 6.5
+// An index past a list's end fails the run.
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    xs := [ 1, 2 ]
+    $ echo #{xs[5]}
+  }
+}

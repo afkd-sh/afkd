@@ -1,0 +1,14 @@
+// case: run
+// spec: 8.4, 12.6
+// `self` is lexical: a proc takes the service as a parameter.
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    notify_done(self)
+  }
+}
+
+notify_done :: proc(s: core.Service) {
+  $ echo done: #{s.name}
+}

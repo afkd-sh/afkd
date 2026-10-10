@@ -1,0 +1,30 @@
+// case: run
+// spec: 7.8, 15.1
+// A `with` scope ends however its block is left: at the block's end, by a `return` from
+// the proc around it, and by a `break` from the `for` around it.
+import "core"; import "core:manual"; import "core:env"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    with env.vars({ CASE_A: "in ✓" }) {
+      $ echo "[$CASE_A]"
+    }
+    $ echo "[${CASE_A-unset}]"
+    tidy()
+    $ echo "[${CASE_A-unset}]"
+    for _ in [ 1, 2 ] {
+      with env.vars({ CASE_A: "loop" }) {
+        $ echo "[$CASE_A]"
+        break
+      }
+    }
+    $ echo "[${CASE_A-unset}]"
+  }
+}
+
+tidy :: proc() {
+  with env.vars({ CASE_A: "proc" }) {
+    $ echo "[$CASE_A]"
+    return
+  }
+}

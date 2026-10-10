@@ -1,0 +1,13 @@
+// case: run
+// spec: 7.3
+// `+=` on a map key that is not there fails the run, as every other `+=` does.
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    m := { a: "x" }
+    k := "gone"
+    m[k] += "y"
+    $ echo after
+  }
+}

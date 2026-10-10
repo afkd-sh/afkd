@@ -1,0 +1,11 @@
+// case: run
+// spec: 7.11, 7.9
+// A `$` statement that exits nonzero fails the run, naming the command and its status.
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    $ exit 2
+    $ echo next
+  }
+}

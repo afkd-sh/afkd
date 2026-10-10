@@ -1,0 +1,29 @@
+// case: run
+// spec: 7.9
+// Passing a result on, or returning it, is a use: the receiver decides what its failure
+// means.
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    report(sh("false"))
+    passed := check(sh("exit 101", timeout=30m))
+    n, r := lint()
+    $ echo #{passed} #{n} #{r.code}
+  }
+}
+
+report :: proc(r: core.Process_Result) {
+  $ echo report: #{r.code} #{r.error}
+}
+
+check :: proc(r: core.Process_Result) -> bool {
+  if !r.ok {
+    $ echo "tests failed: #{r.error}"
+  }
+  return r.ok
+}
+
+lint :: proc() -> (int, core.Process_Result) {
+  return 1, sh("exit 2 # cargo clippy -- -D warnings")
+}

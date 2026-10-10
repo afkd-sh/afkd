@@ -1,0 +1,20 @@
+// case: run
+// spec: 7.7, 5.6
+// Each branch gets its own copy of the outer locals: growing one changes neither the
+// other branch's nor the outer one.
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    xs := [ "ünï" ]
+    parallel(max=1) {
+      {
+        ys := xs
+        ys += [ "日本" ]
+        $ echo #{len(ys)}
+      }
+      $ echo #{len(xs)}
+    }
+    $ echo #{len(xs)}
+  }
+}

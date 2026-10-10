@@ -1,7 +1,12 @@
 //! Small v2 programs, loaded, checked, built and lowered for real, then run through
-//! the interpreter's `Step::Code` arm over the test doubles: one test per §7
-//! statement and per §7.9 row, plus results, trace nodes and §6's runtime values, one
-//! per reply field (§9.3) and one per std function (§14).
+//! the interpreter's `Step::Code` arm over the test doubles: what a run's output cannot
+//! show. What a statement, a proc call, a `$` line, `sh`, `parallel`, a `with` scope or a
+//! §7.9 rule prints and how it fails is the conformance suite's run cases
+//! (`crates/lang/tests/conformance/run/`, run for real by
+//! `crates/system/tests/conformance_run.rs`); here are the trace nodes and requests those
+//! programs make, stops, wind-downs, timeouts and host failures a real run cannot cause,
+//! one test per reply field (§9.3), the std functions (§14), payloads, hooks and plugin
+//! actions.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -248,6 +253,19 @@ fn service(body: &str, rest: &str) -> String {
     format!("{imports}\n\nsite :: service(manual) {{\n  on_run(run: core.Run) {{\n{body}  }}\n}}\n{rest}")
 }
 
+/// The text of the conformance suite's run case `run/<name>.afkd`, whose output the
+/// suite's runner checks: a test here reads it for what the output cannot show, so the
+/// program is written once.
+macro_rules! run_case {
+    ($name:literal) => {
+        include_str!(concat!(
+            "../../../lang/tests/conformance/run/",
+            $name,
+            ".afkd"
+        ))
+    };
+}
+
 /// A recording [`TraceSink`].
 #[derive(Default)]
 struct RecordingTrace(Mutex<Vec<TraceEvent>>);
@@ -319,6 +337,12 @@ impl Harness {
     #[track_caller]
     fn new(body: &str, rest: &str) -> Self {
         Self::files(&[("daemon.afkd", &service(body, rest))])
+    }
+
+    /// `site` as the conformance suite's run case `daemon` writes it, its `daemon.afkd`.
+    #[track_caller]
+    fn case(daemon: &str) -> Self {
+        Self::files(&[("daemon.afkd", daemon)])
     }
 
     #[track_caller]
@@ -556,298 +580,37 @@ fn exited(code: i32) -> ShellOutcome {
 // --- §7 statements ---------------------------------------------------------------------
 
 #[test]
-fn a_bare_block_scopes_its_locals() {
-    let h = Harness::new("{\n  x := 1\n  $ echo #{x}\n}\nx := 2\n$ echo #{x}", "");
-    assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(h.commands.seen(), ["echo '1'", "echo '2'"]);
-}
-
-#[test]
-fn locals_are_copies() {
-    let h = Harness::new(
-        "a := [ 1, 2 ]\nb := a\nb += [ 3 ]\n$ echo #{len(a)} #{len(b)}\nxs := [ 1 ]\ngrow(xs)\n$ echo #{len(xs)}",
-        "grow :: proc(items: list[int]) {\n  items += [ 9 ]\n  $ echo #{len(items)}\n}\n",
-    );
-    assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(h.commands.seen(), ["echo '2' '3'", "echo '2'", "echo '1'"]);
-}
-
-#[test]
-fn assignment_mutates_through_the_holding_name() {
-    let h = Harness::new(
-        r#"m := { k: "a", keep: "z" }
-name := "web-ui"
-m["k"] = "b"
-$ echo #{m["k"] ?? "?"}
-m[name] = "c"
-xs := [ 1, 2 ]
-xs[0] = 7
-grid := { row: [ 1, 2 ] }
-grid["row"][1] = 5
-n := 1
-n += 2
-d := 5s
-d -= 1500ms
-delete_key(m, "k")
-delete_key(m, "gone")
-$ echo #{m["keep"] ?? "?"} #{m[name] ?? "?"} #{len(m)} #{xs[0]} #{(grid["row"] ?? [ ])[1]} #{n} #{d}"#,
-        "",
-    );
+fn schema_slots_are_call_nodes_named_by_instance() {
+    // A slot is a call node of the run tree under its `<instance>::<slot>` identity,
+    // called by name or through a value of the schema's type; the run case checks what
+    // it prints.
+    let h = Harness::case(run_case!("schema_slots_take_arguments_and_return"));
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(
-        h.commands.seen(),
-        ["echo 'b'", "echo 'z' 'c' '2' '7' '5' '3' '4s'"]
-    );
-}
-
-#[test]
-fn strings_join_and_append() {
-    // `+` joins two strings and `+=` appends on a local, a parameter and a map or list
-    // item (§6.2, §7.3). `URL` is folded at load and `BASE + "/api"` at run time, through
-    // the one operator, so they agree; a `+` in a `$` line is shell text.
-    let h = Harness::new(
-        r##"first := "Zoë"
-last := "日本 🦀"
-full := first + " " + last
-full += ""
-label := tag(full, 2)
-m := { k: "a" }
-key := "web-ui"
-m[key] = "b"
-m["k"] += "1"
-m[key] += "2"
-xs := [ "x", "y" ]
-xs[1] += "🦀"
-$ echo #{full} #{label} #{m["k"] ?? "?"} #{m[key] ?? "?"} #{xs[1]} #{URL} #{BASE + "/api"} #{"a" + first == "aZoë"}
-$ echo #{first} + #{last}"##,
-        r#"
-BASE :: "/srv/日本"
-URL  :: BASE + "/api"
-
-tag :: proc(name: string, n: int) -> string {
-  name += " (#{n})"
-  return name + "\n✓"
-}
-"#,
-    );
-    assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(
-        h.commands.seen(),
-        [
-            "echo 'Zoë 日本 🦀' 'Zoë 日本 🦀 (2)\n✓' 'a1' 'b2' 'y🦀' '/srv/日本/api' '/srv/日本/api' 'true'",
-            "echo 'Zoë' + '日本 🦀'",
-        ]
-    );
-
-    // A missing key fails the run, as for every other `+=`.
-    let h = Harness::new(
-        "m := { a: \"x\" }\nk := \"gone\"\nm[k] += \"y\"\n$ echo after",
-        "",
-    );
-    assert_eq!(h.run(), h.fault("m[k]", "no key \"gone\""));
-    assert!(h.commands.seen().is_empty());
-}
-
-#[test]
-fn structs_are_values() {
-    // A struct is copied on assignment, call and return (§5.8), compares by its
-    // fields, and reads and writes its fields like a map's keys.
-    let h = Harness::new(
-        r##"local := AFKD_REPO
-local.branch = "日本/next"
-rename(local)
-$ echo #{AFKD_REPO.branch} #{local.branch}
-same := Repo{ path: "/srv/afkd", branch: "master", checks: [ "cargo test" ] }
-$ echo #{same == AFKD_REPO} #{local != AFKD_REPO} #{contains([ same ], AFKD_REPO)}
-grown := grow(AFKD_REPO)
-$ echo #{len(grown.checks)} #{len(AFKD_REPO.checks)} #{grown == AFKD_REPO}
-built := Repo{ path: "#{AFKD_REPO.path}/sub dir", branch: local.branch, checks: grown.checks }
-$ echo #{built.path} #{built.checks[1]}"##,
-        r#"
-Repo :: struct {
-  path:   string,
-  branch: string,
-  checks: list[string],
-}
-
-AFKD_REPO :: Repo{ path: "/srv/afkd", branch: "master", checks: [ "cargo test" ] }
-
-rename :: proc(repo: Repo) {
-  repo.branch = "renamed"
-  $ echo #{repo.branch}
-}
-
-grow :: proc(repo: Repo) -> Repo {
-  repo.checks += [ "cargo doc" ]
-  return repo
-}
-"#,
-    );
-    assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(
-        h.commands.seen(),
-        [
-            "echo 'renamed'",
-            "echo 'master' '日本/next'",
-            "echo 'true' 'true' 'true'",
-            "echo '2' '1' 'false'",
-            "echo '/srv/afkd/sub dir' 'cargo doc'",
-        ]
-    );
-}
-
-/// The schema example of lang-v2 §5.11, verbatim.
-const TARGETS: &str = r#"
-Target :: schema {
-  host:    string,
-  retries: int = 3,
-  notify:  string?,
-  on_done: proc(),
-}
-
-staging :: Target {
-  host "staging.example.com"
-  on_done() {
-    $ ./notify.sh staging
-  }
-}
-
-production :: Target {
-  host    "example.com"
-  retries 5
-}
-
-deploy :: proc(t: Target) {
-  $ ./deploy.sh #{t.host}
-  t.on_done()
-}
-"#;
-
-#[test]
-fn schema_instances_run() {
-    // `deploy(staging)` runs the notify command, `deploy(production)` does not: it
-    // leaves `on_done` out, so calling it does nothing (§5.11). A left-out field takes
-    // its default.
-    let h = Harness::new(
-        "deploy(staging)\ndeploy(production)\n$ echo #{production.retries} #{staging.retries}",
-        TARGETS,
-    );
-    assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(
-        h.commands.seen(),
-        [
-            "./deploy.sh 'staging.example.com'",
-            "./notify.sh staging",
-            "./deploy.sh 'example.com'",
-            "echo '5' '3'",
-        ]
-    );
-}
-
-#[test]
-fn schema_slots_take_arguments_and_return() {
-    // A slot is called in the caller's context with its schema's signature, through an
-    // instance named outright or any value of the schema's type, and is a call node of
-    // the run tree under its `<instance>::<slot>` identity.
-    let h = Harness::new(
-        r#"chosen := staging.pick([ "a", "line one\nline 二" ])
-$ echo #{chosen}
-production.on_done("nothing runs")
-for t in TARGETS {
-  $ echo #{t.host} #{t.notify ?? "none"} #{t.pick([ "x", "y" ])}
-}"#,
-        r#"
-Target :: schema {
-  host:    string,
-  notify:  string?,
-  pick:    proc(xs: list[string]) -> string,
-  on_done: proc(note: string),
-}
-
-staging :: Target {
-  host   "staging.example.com"
-  notify "ops ✓"
-  pick(xs: list[string]) {
-    return xs[len(xs) - 1]
-  }
-}
-
-production :: Target {
-  host "例え.example.com"
-  pick(items: list[string]) {
-    return items[0]
-  }
-}
-
-TARGETS :: [ staging, production ]
-"#,
-    );
-    assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(
-        h.commands.seen(),
-        [
-            "echo 'line one\nline 二'",
-            "echo 'staging.example.com' 'ops ✓' 'y'",
-            "echo '例え.example.com' 'none' 'x'",
-        ]
-    );
-    let calls: Vec<String> = h
-        .opened()
-        .into_iter()
-        .filter(|(_, _, kind, _)| *kind == NodeKind::Workflow)
-        .map(|(.., label)| label)
-        .collect();
-    assert_eq!(
-        calls,
+        h.calls(),
         ["staging::pick", "staging::pick", "production::pick"]
     );
 }
 
 #[test]
-fn schema_instances_run_across_packages() {
-    // An instance and its schema are exported like any definition (§5.11): a slot of
-    // another package's instance is called by its qualified name, and a local
-    // instance of that package's schema passes as its type.
-    let main = service(
-        "deploy.staging.on_done()\nship(local_target)\n$ echo #{deploy.staging.host}",
-        r#"
-ship :: proc(t: deploy.Target) {
-  t.on_done()
-}
-
-local_target :: deploy.Target {
-  host "local ✓"
-  on_done() {
-    $ ./notify.sh local
-  }
-}
-"#,
-    )
-    .replacen("\n", "\n\nimport \"deploy\"\n", 1);
+fn another_packages_slots_are_call_nodes_named_by_qualified_instance() {
     let h = Harness::files(&[
-        ("daemon.afkd", &main),
+        (
+            "daemon.afkd",
+            include_str!(
+                "../../../lang/tests/conformance/run/schema_instances_run_across_packages/daemon.afkd"
+            ),
+        ),
         (
             "deploy/targets.afkd",
-            "\n\nTarget :: schema {\n  host:    string,\n  on_done: proc(),\n}\n\nstaging :: Target {\n  host \"staging.example.com\"\n  on_done() {\n    $ ./notify.sh staging\n  }\n}\n",
+            include_str!(
+                "../../../lang/tests/conformance/run/schema_instances_run_across_packages/deploy/targets.afkd"
+            ),
         ),
     ]);
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(
-        h.commands.seen(),
-        [
-            "./notify.sh staging",
-            "./notify.sh local",
-            "echo 'staging.example.com'",
-        ]
-    );
-    let calls: Vec<String> = h
-        .opened()
-        .into_iter()
-        .filter(|(_, _, kind, _)| *kind == NodeKind::Workflow)
-        .map(|(.., label)| label)
-        .collect();
-    assert_eq!(
-        calls,
+        h.calls(),
         ["deploy.staging::on_done", "ship", "local_target::on_done"]
     );
 }
@@ -994,250 +757,20 @@ fn a_call_through_a_value_faults_on_what_is_not_a_proc() {
 }
 
 #[test]
-fn schema_slot_discards_bind_nothing() {
-    // `_` skips a parameter of a schema's slot (§12.6): the arguments after it keep
-    // their places, and nothing is bound under `_`.
-    let h = Harness::new(
-        r#"one.pair(1, "ü 二")
-two.pair(1, "ü 二")"#,
-        r#"
-Pairs :: schema {
-  pair: proc(a: int, b: string),
-}
-
-one :: Pairs {
-  pair(_: int, b: string) {
-    $ echo #{b}
-  }
-}
-
-two :: Pairs {
-  pair(_: int, _: string) {
-    $ echo none
-  }
-}
-"#,
-    );
+fn a_dollar_line_is_a_cmd_node_labelled_as_it_ran() {
+    // The run case checks the words the shell got; the node shows the line quoted.
+    let h = Harness::case(run_case!("a_dollar_line_quotes_each_interpolation"));
     assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(h.commands.seen(), ["echo 'ü 二'", "echo none"]);
-}
-
-#[test]
-fn if_takes_the_first_true_branch() {
-    let h = Harness::new(
-        "pick(1)\npick(2)\npick(3)",
-        "pick :: proc(n: int) {\n  if n == 1 {\n    $ echo one\n  } else if n == 2 {\n    $ echo two\n  } else {\n    $ echo other\n  }\n}\n",
-    );
-    assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(h.commands.seen(), ["echo one", "echo two", "echo other"]);
-}
-
-#[test]
-fn for_iterates_lists_maps_and_ranges() {
-    let h = Harness::new(
-        r#"for v in [ "a", "b" ] {
-  $ echo #{v}
-}
-for i, v in [ "x", "y" ] {
-  $ echo #{i} #{v}
-}
-for k, v in { b: 1, B: 2, a: 3, "日本": 4 } {
-  $ echo #{k} #{v}
-}
-for v in { b: 1, a: 3 } {
-  $ echo #{v}
-}
-for _ in 0..<3 {
-  $ echo tick
-}
-for i in 2..<4 {
-  $ echo #{i}
-}
-for i in 5..<5 {
-  $ echo never #{i}
-}"#,
-        "",
-    );
-    assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(
-        h.commands.seen(),
-        [
-            "echo 'a'",
-            "echo 'b'",
-            "echo '0' 'x'",
-            "echo '1' 'y'",
-            // Byte-wise: `B` < `a` < `b` < `日本`.
-            "echo 'B' '2'",
-            "echo 'a' '3'",
-            "echo 'b' '1'",
-            "echo '日本' '4'",
-            "echo '3'",
-            "echo '1'",
-            "echo tick",
-            "echo tick",
-            "echo tick",
-            "echo '2'",
-            "echo '3'",
-        ]
-    );
-}
-
-#[test]
-fn for_evaluates_its_iterable_once() {
-    let h = Harness::new(
-        "xs := [ 1, 2 ]\nfor v in xs {\n  xs += [ v ]\n}\n$ echo #{len(xs)}\nn := 2\nfor _ in 0..<n {\n  n += 5\n  $ echo pass\n}\n$ echo #{n}",
-        "",
-    );
-    assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(
-        h.commands.seen(),
-        ["echo '4'", "echo pass", "echo pass", "echo '12'"]
-    );
-}
-
-#[test]
-fn break_leaves_the_innermost_for() {
-    let h = Harness::new(
-        "for i in 0..<2 {\n  for j in 0..<5 {\n    if j == 1 {\n      break\n    }\n    $ echo #{i} #{j}\n  }\n  $ echo after #{i}\n}",
-        "",
-    );
-    assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(
-        h.commands.seen(),
-        [
-            "echo '0' '0'",
-            "echo after '0'",
-            "echo '1' '0'",
-            "echo after '1'"
-        ]
-    );
-}
-
-#[test]
-fn return_ends_a_proc_with_its_value() {
-    let h = Harness::new(
-        "$ echo #{first_big([ 3, 12, 40 ])} #{first_big([ 1 ])}\nmaybe(false)\nmaybe(true)",
-        "first_big :: proc(xs: list[int]) -> int {\n  for x in xs {\n    if x > 10 {\n      return x\n    }\n  }\n  return -1\n}\n\nmaybe :: proc(go: bool) {\n  if !go {\n    return\n  }\n  $ echo went\n}\n",
-    );
-    assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(h.commands.seen(), ["echo '12' '-1'", "echo went"]);
-}
-
-#[test]
-fn multiple_return_values_destructure_in_order() {
-    // Each value reaches its own name, `_` drops one, and an existing local and a map
-    // key take theirs; a return from inside a `for`/`if` gives its values too.
-    let h = Harness::new(
-        r#"line := "x"
-head, tail := split(line)
-head2, _ := split(line)
-m := { k: "" }
-a := ""
-a, m["k"] = split(line)
-q, u := quote([ "a", "b c", "日本 x" ])
-_, rest := quote([])
-n, names := counted([ "it's", "" ])
-$ echo #{head} #{tail} #{head2} #{a} #{m["k"] ?? "?"}
-$ echo #{q} #{u} #{rest}
-$ echo #{n} #{names[0]} #{names[1]}"#,
-        r#"
-split :: proc(s: string) -> (string, string) {
-  return "a", "b"
-}
-
-quote :: proc(xs: list[string]) -> (string, string) {
-  for x in xs {
-    if x == "日本 x" {
-      return x, "it's"
-    }
-  }
-  return "none", "line one\nline two"
-}
-
-counted :: proc(xs: list[string]) -> (int, list[string]) {
-  return len(xs), xs
-}
-"#,
-    );
-    assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(
-        h.commands.seen(),
-        [
-            "echo 'a' 'b' 'a' 'a' 'b'",
-            "echo '日本 x' 'it'\\''s' 'line one\nline two'",
-            "echo '2' 'it'\\''s' ''",
-        ]
-    );
-}
-
-#[test]
-fn bare_return_ends_a_slot_with_success() {
-    let h = Harness::new(
-        "done := true\n$ echo one\nif done {\n  return\n}\n$ echo two",
-        "",
-    );
-    assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(h.commands.seen(), ["echo one"]);
-}
-
-#[test]
-fn fail_ends_the_run_with_its_reason() {
-    // A reason held in a local, not a literal: any string expression.
-    let h = Harness::new(
-        "n := 3\nreason := \"#{n} tests failed: ünï 😀\"\n$ echo before\nfail(reason)\n$ echo never",
-        "",
-    );
-    assert_eq!(h.run(), h.fault("fail(reason)", "3 tests failed: ünï 😀"));
-    assert_eq!(h.commands.seen(), ["echo before"]);
-
-    let literal = Harness::new("fail(\"日本 ✗\")\n$ echo never", "");
-    assert_eq!(literal.run(), literal.fault("fail(", "日本 ✗"));
-    assert!(literal.commands.seen().is_empty());
-
-    let bare = Harness::new("$ echo before\nfail()\n$ echo never", "");
-    assert_eq!(bare.run(), bare.fault("fail()", "failed"));
-    assert_eq!(bare.commands.seen(), ["echo before"]);
-}
-
-#[test]
-fn a_fail_in_an_expression_faults_only_when_reached() {
-    // `fail(…)` inside an expression (§7.10) ends the run with the statement's fault, and
-    // only once it is evaluated: `??` on nil, `&&` and `||` past their short circuit.
-    let h = Harness::new(
-        "m := { \"web-ui\": \"日本 ✓\" }\nx := m[\"web-ui\"] ?? fail(\"missing\")\n$ echo #{x}\nif false && fail(\"no\") {\n  $ echo and\n}\nif true || fail() {\n  $ echo or\n}\ny := m[\"api-v2\"] ?? fail(\"no api — 決して\")\n$ echo never",
-        "",
-    );
-    assert_eq!(h.run(), h.fault("y :=", "no api — 決して"));
-    assert_eq!(h.commands.seen(), ["echo '日本 ✓'", "echo or"]);
-
-    let bare = Harness::new(
-        "m := { \"web-ui\": \"日本 ✓\" }\n$ echo before\nz := len(m[\"api-v2\"] ?? fail())\n$ echo never #{z}",
-        "",
-    );
-    assert_eq!(bare.run(), bare.fault("z :=", "failed"));
-    assert_eq!(bare.commands.seen(), ["echo before"]);
-}
-
-#[test]
-fn a_dollar_line_quotes_each_interpolation() {
-    let h = Harness::new(
-        "path := \"x/a b;c'd\"\nnote := \"line one\\nline two 日本\"\nempty := \"\"\n$ touch #{path} $AFKD_SCRATCH_DIR/*.ok\n$ printf %s #{note} #{empty}",
-        "",
-    );
-    assert_eq!(h.run(), Signal::Proceed);
-    let touch = r"touch 'x/a b;c'\''d' $AFKD_SCRATCH_DIR/*.ok";
-    assert_eq!(
-        h.commands.seen(),
-        [touch, "printf %s 'line one\nline two 日本' ''"]
-    );
+    let line = "printf '[%s]\\n' 'x/a b;c'\\''d' 'line one\nline two 日本' ''";
+    assert_eq!(h.commands.seen()[0], line);
     let opened = h.opened();
-    assert_eq!((opened[0].2, opened[0].3.as_str()), (NodeKind::Cmd, touch));
-    assert_eq!(h.closed(touch).0, NodeStatus::Ok);
+    assert_eq!((opened[0].2, opened[0].3.as_str()), (NodeKind::Cmd, line));
+    assert_eq!(h.closed(line).0, NodeStatus::Ok);
 }
 
 #[test]
-fn a_failing_dollar_line_fails_the_run() {
-    let h = Harness::new("$ make lint\n$ echo next", "");
+fn a_failing_dollar_line_closes_its_node_failed_or_killed() {
+    let h = Harness::case(run_case!("a_failing_dollar_line_fails_the_run"));
     h.commands.push_outcome(CommandOutcome {
         status: CommandStatus::code(2),
         elapsed: Duration::from_millis(40),
@@ -1245,22 +778,18 @@ fn a_failing_dollar_line_fails_the_run() {
     });
     assert_eq!(
         h.run(),
-        h.fault("make lint", "command failed: make lint (exit status 2)")
+        h.fault("$ exit 2", "command failed: exit 2 (exit status 2)")
     );
-    assert_eq!(h.commands.seen(), ["make lint"]);
     assert_eq!(
-        h.closed("make lint"),
+        h.closed("exit 2"),
         (NodeStatus::Failed, 40, Some(OutSize::Lines(7)))
     );
 
-    let killed = Harness::new("$ sleep 60\n$ echo next", "");
+    let killed = Harness::case(run_case!("a_killed_dollar_line_fails_the_run"));
+    killed.commands.push(CommandStatus::ok());
     killed.commands.push(CommandStatus::signalled());
-    assert_eq!(
-        killed.run(),
-        killed.fault("sleep 60", "command failed: sleep 60 (killed by a signal)")
-    );
-    assert_eq!(killed.commands.seen(), ["sleep 60"]);
-    assert_eq!(killed.closed("sleep 60").0, NodeStatus::Killed);
+    assert!(matches!(killed.run(), Signal::Fault(_)));
+    assert_eq!(killed.closed("kill -9 $$").0, NodeStatus::Killed);
 }
 
 #[test]
@@ -1637,40 +1166,11 @@ fn a_sandbox_scope_confines_sends_too() {
 }
 
 #[test]
-fn env_overlays_stack_with_the_inner_value_winning() {
-    let h = Harness::new(
-        r#"with env.vars({ A: "outer", B: "outer" }) {
-  with env.vars({ B: "ünï 日本\nsecond line" }) {
-    $ echo one
-    sh("two", env={ A: "call" })
-  }
-  $ echo three
-}
-$ echo four"#,
-        "",
-    );
+fn an_env_scope_opens_no_node() {
+    // The run case checks the values each command sees; the scope opens no node of its
+    // own, since its values may be secrets.
+    let h = Harness::case(run_case!("env_overlays_stack_with_the_inner_value_winning"));
     assert_eq!(h.run(), Signal::Proceed);
-    let env = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
-        pairs
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect()
-    };
-    let inner = "ünï 日本\nsecond line";
-    assert_eq!(h.commands.seen(), ["echo one", "echo three", "echo four"]);
-    assert_eq!(
-        h.commands.extra_envs(),
-        [
-            env(&[("A", "outer"), ("B", inner)]),
-            env(&[("A", "outer"), ("B", "outer")]),
-            env(&[]),
-        ]
-    );
-    assert_eq!(
-        h.commands.shells()[0].extra_env,
-        env(&[("A", "call"), ("B", inner)])
-    );
-    // No node for the env scope: its values may be secrets.
     assert!(
         h.opened()
             .iter()
@@ -1942,13 +1442,9 @@ impl ProcessGroups for GatedGroups {
 }
 
 #[test]
-fn parallel_max_one_runs_branches_in_written_order() {
-    let h = Harness::new(
-        "parallel(max=1) for n in [ 3, 1, 2 ] {\n  $ echo #{n}\n}",
-        "",
-    );
+fn parallel_branches_are_numbered_nodes_under_the_statement() {
+    let h = Harness::case(run_case!("parallel_max_one_runs_branches_in_written_order"));
     assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(h.commands.seen(), ["echo '3'", "echo '1'", "echo '2'"]);
     let (id, _, kind) = h.node("parallel(max=1)");
     assert_eq!(kind, NodeKind::Parallel);
     let branches: Vec<(Option<u64>, String)> = h
@@ -2003,16 +1499,6 @@ fn parallel_without_max_starts_every_branch_at_once() {
 }
 
 #[test]
-fn a_runtime_max_below_one_fails() {
-    let h = Harness::new("m := 0\nparallel(max=m) {\n  $ echo a\n}", "");
-    assert_eq!(
-        h.run(),
-        h.fault("parallel(max=m)", "max must be at least 1, not 0")
-    );
-    assert!(h.commands.seen().is_empty());
-}
-
-#[test]
 fn the_first_failing_branch_cancels_the_rest() {
     let h = Harness::new(
         "parallel(max=2) {\n  $ slow\n  $ fail\n  $ echo never\n}\n$ echo after",
@@ -2042,18 +1528,16 @@ fn the_first_failing_branch_cancels_the_rest() {
 }
 
 #[test]
-fn a_bare_failed_sh_in_a_branch_neither_fails_nor_cancels() {
-    // §7.7, §7.9: a branch fails only when something in it faults, and a bare `sh` that
-    // failed does not, so its sibling still runs and the statement passes.
-    let h = Harness::new(
-        "parallel(max=1) {\n  sh(\"cargo test --workspace — 日本\")\n  $ echo sibling\n}\n$ echo after",
-        "",
-    );
+fn a_bare_failed_sh_in_a_branch_fails_its_node_alone() {
+    // The run case checks the sibling and the statement after ran; the failed `sh`'s
+    // node fails while its branch's and the statement's close ok.
+    let h = Harness::case(run_case!(
+        "a_bare_failed_sh_in_a_branch_neither_fails_nor_cancels"
+    ));
     h.commands.push_shell(exited(101));
     assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(h.commands.seen(), ["echo sibling", "echo after"]);
     assert_eq!(
-        h.closed("cargo test --workspace — 日本").0,
+        h.closed("exit 101 # cargo test --workspace — 日本").0,
         NodeStatus::Failed
     );
     assert_eq!(h.closed("branch 1").0, NodeStatus::Ok);
@@ -2129,56 +1613,6 @@ fn branch_tokens_are_unique_across_slots_of_one_run() {
 }
 
 #[test]
-fn branches_get_copies_of_outer_locals() {
-    let h = Harness::new(
-        "xs := [ \"ünï\" ]\nparallel {\n  {\n    ys := xs\n    ys += [ \"日本\" ]\n    $ echo #{len(ys)}\n  }\n  $ echo #{len(xs)}\n}\n$ echo #{len(xs)}",
-        "",
-    );
-    assert_eq!(h.run(), Signal::Proceed);
-    let seen = h.commands.seen();
-    let mut branches = seen[..2].to_vec();
-    branches.sort();
-    assert_eq!(branches, ["echo '1'", "echo '2'"]);
-    assert_eq!(seen[2], "echo '1'");
-}
-
-#[test]
-fn parallel_for_binds_each_item_in_its_own_branch() {
-    let h = Harness::new(
-        "parallel for i, v in [ \"ünï 日本\", \"two\\nlines\" ] {\n  $ echo #{i} #{v}\n}\nparallel for k, v in { b: \"\", a: \"x y\" } {\n  $ echo #{k} #{v}\n}\nparallel for n in 2..<4 {\n  $ echo #{n}\n}",
-        "",
-    );
-    assert_eq!(h.run(), Signal::Proceed);
-    let mut seen = h.commands.seen();
-    seen.sort();
-    assert_eq!(
-        seen,
-        [
-            "echo '0' 'ünï 日本'",
-            "echo '1' 'two\nlines'",
-            "echo '2'",
-            "echo '3'",
-            "echo 'a' 'x y'",
-            "echo 'b' ''",
-        ]
-    );
-}
-
-#[test]
-fn branches_inherit_the_enclosing_scopes() {
-    let h = Harness::new(
-        "with env.vars({ K: \"v\" }) {\n  parallel {\n    $ echo a\n    $ echo b\n  }\n}\n$ echo after",
-        "",
-    );
-    assert_eq!(h.run(), Signal::Proceed);
-    let envs = h.commands.extra_envs();
-    assert!(envs[..2]
-        .iter()
-        .all(|env| env.get("K").map(String::as_str) == Some("v")));
-    assert!(envs[2].is_empty());
-}
-
-#[test]
 fn a_worktree_in_each_branch_gets_its_own_branch() {
     let h = Harness::new(
         "parallel {\n  with git.worktree(\"main\") {\n    sh(\"make\")\n  }\n  with git.worktree(\"main\") {\n    sh(\"make\")\n  }\n}",
@@ -2203,76 +1637,14 @@ fn a_worktree_in_each_branch_gets_its_own_branch() {
 // --- §7.9: a failure fails the run when nothing uses it ------------------------------
 
 #[test]
-fn an_unused_failed_sh_lets_the_run_continue() {
-    // §7.9: no call fails the run by itself; a bare `sh` drops its failed result.
-    let h = Harness::new("sh(\"make lint — 日本\")\n$ echo next", "");
-    h.commands.push_shell(exited(1));
-    assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(h.commands.seen(), ["echo next"]);
-    assert_eq!(h.commands.shells()[0].req.cmd, "make lint — 日本".into());
-}
-
-#[test]
-fn a_read_failed_sh_does_not() {
-    let h = Harness::new(
-        "if sh(\"cargo test\").ok {\n  $ echo yes\n} else {\n  $ echo no\n}",
-        "",
-    );
-    h.commands.push_shell(exited(101));
-    assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(h.commands.seen(), ["echo no"]);
-}
-
-#[test]
-fn an_assigned_failed_sh_does_not() {
-    let h = Harness::new("r := sh(\"cargo test\")\n$ echo #{r.code} #{r.error}", "");
-    h.commands.push_shell(exited(1));
-    assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(h.commands.seen(), ["echo '1' 'exit status 1'"]);
-}
-
-#[test]
-fn a_discarded_failed_sh_does_not_fail_the_run() {
-    // `_ =` is a use (§7.9): the failure is dropped with the value, a multi-value
-    // call's values all at once.
-    let h = Harness::new(
-        "_ = sh(\"false\")\n_ = pair()\n$ echo next",
-        "pair :: proc() -> (string, int) {\n  $ echo in pair\n  return \"日本\", 1\n}\n",
-    );
-    h.commands.push_shell(exited(1));
-    assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(h.commands.seen(), ["echo in pair", "echo next"]);
-
-    // Bare, the same failure is dropped too.
-    let bare = Harness::new(
-        "sh(\"false\")\npair()\n$ echo next",
-        "pair :: proc() -> (string, int) {\n  $ echo in pair\n  return \"日本\", 1\n}\n",
-    );
-    bare.commands.push_shell(exited(1));
-    assert_eq!(bare.run(), Signal::Proceed);
-    assert_eq!(bare.commands.seen(), ["echo in pair", "echo next"]);
-}
-
-#[test]
 fn a_dollar_value_runs_as_sh_with_its_defaults() {
-    // §7.11: a `$` value is `sh`'s captured call, each `#{…}` one quoted word; assigned,
-    // discarded or returned, its failure is used rather than failing the run (§7.9).
-    let h = Harness::new(
-        "p := \"a b;c\"\nr := $ make lint #{p} // the shell's\n_ = $ false\nt := tests()\n$ echo #{r.code} #{r.error} #{r.stdout} #{t.ok}",
-        "tests :: proc() -> core.Process_Result {\n  return $ cargo test \\\n    --workspace\n}\n",
-    );
-    h.commands.push_shell(ShellOutcome {
-        end: ShellEnd::Exited(2),
-        stdout: "lint: 日本 it's\nwarned".into(),
-        ..ShellOutcome::ok()
-    });
+    // The run case checks what each `$` value hands back; each is `sh`'s captured call
+    // under the 10m default, a failed one's node failed.
+    let h = Harness::case(run_case!("a_dollar_value_runs_as_sh"));
+    h.commands.push_shell(exited(2));
     h.commands.push_shell(exited(1));
     h.commands.push_shell(ShellOutcome::ok());
     assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(
-        h.commands.seen(),
-        ["echo '2' 'exit status 2' 'lint: 日本 it'\\''s\nwarned' 'true'"]
-    );
     let req = |cmd: &str| ShellRequest {
         cmd: cmd.into(),
         cwd: None,
@@ -2280,14 +1652,14 @@ fn a_dollar_value_runs_as_sh_with_its_defaults() {
         capture: true,
         detached: false,
     };
-    let lint = "make lint 'a b;c' // the shell's";
+    let lint = r#"printf '[%s]\n' 'a b;c' "it's // the shell's" && exit 2"#;
     let reqs: Vec<ShellRequest> = h.commands.shells().into_iter().map(|s| s.req).collect();
     assert_eq!(
         reqs,
         [
             req(lint),
             req("false"),
-            req("cargo test \\\n    --workspace")
+            req("printf '%s\\n' \"日本 ✓\" \\\n    --workspace")
         ]
     );
     assert_eq!(h.opened()[0].2, NodeKind::Cmd);
@@ -2357,158 +1729,59 @@ fn an_sh_call_runs_as_the_dollar_line_afkd_fmt_writes_for_it() {
 }
 
 #[test]
-fn a_passed_returned_or_stored_failure_does_not_fail_the_run() {
-    // Passing a result on, returning it or storing it is a use (§7.9): the receiver
-    // decides what its failure means.
-    let procs = "report :: proc(r: core.Process_Result) {\n  $ echo report: #{r.code} #{r.error}\n}\n\ncheck :: proc(r: core.Process_Result) -> bool {\n  if !r.ok {\n    $ notify \"tests failed: #{r.error}\"\n  }\n  return r.ok\n}\n\nlint :: proc() -> (int, core.Process_Result) {\n  return 1, sh(\"cargo clippy -- -D warnings\")\n}\n";
-    let h = Harness::new(
-        "report(sh(\"false\"))\npassed := check(sh(\"cargo test\", timeout=30m))\nn, r := lint()\n$ echo #{passed} #{n} #{r.code}",
-        procs,
-    );
-    for code in [1, 101, 2] {
-        h.commands.push_shell(exited(code));
-    }
-    assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(
-        h.commands.seen(),
-        [
-            "echo report: '1' 'exit status 1'",
-            "notify \"tests failed: 'exit status 101'\"",
-            "echo 'false' '1' '2'",
-        ]
-    );
-
-    let stored = Harness::new(
-        "rs := [ sh(\"false\") ]\nran := Ran{ result: sh(\"make lint\") }\nby := { lint: sh(\"make lint\") }\nl := by[\"lint\"]\nif l != nil {\n  $ echo #{rs[0].code} #{ran.result.error} #{l.ok}\n}",
-        "Ran :: struct { result: core.Process_Result }\n",
-    );
-    for code in [1, 2, 2] {
-        stored.commands.push_shell(exited(code));
-    }
-    assert_eq!(stored.run(), Signal::Proceed);
-    assert_eq!(stored.commands.seen(), ["echo '1' 'exit status 2' 'false'"]);
-
-    // A proc that returns a result is a call like `sh`: on its own line or dropped with
-    // `_ =`, its returned failure does not fail the run either.
-    let keep = "keep :: proc(r: core.Process_Result) -> core.Process_Result {\n  return r\n}\n";
-    let bare = Harness::new("keep(sh(\"make lint\"))\n$ echo next", keep);
-    bare.commands.push_shell(exited(1));
-    assert_eq!(bare.run(), Signal::Proceed);
-    assert_eq!(bare.commands.seen(), ["echo next"]);
-    let dropped = Harness::new("_ = keep(sh(\"make lint\"))\n$ echo next", keep);
-    dropped.commands.push_shell(exited(1));
-    assert_eq!(dropped.run(), Signal::Proceed);
-    assert_eq!(dropped.commands.seen(), ["echo next"]);
-
-    // So is a proc that returns a package's error: a non-nil one is dropped on its own
-    // line, and read when assigned.
-    let make = "make :: proc(p: string) -> fs.Error? {\n  return fs.make_dir(p)\n}\n";
-    let bare = Harness::new("make(\"logs/今日 ✓\")\n$ echo next", make);
-    assert_eq!(bare.run(), Signal::Proceed);
-    assert_eq!(bare.commands.seen(), ["echo next"]);
-    let assigned = Harness::new(
-        "err := make(\"logs/今日 ✓\")\nif err != nil {\n  $ echo #{err.path}\n}\n$ echo next",
-        make,
-    );
-    assert_eq!(assigned.run(), Signal::Proceed);
-    assert_eq!(
-        assigned.commands.seen(),
-        ["echo 'logs/今日 ✓'", "echo next"]
-    );
-}
-
-#[test]
-fn other_failures_always_fail() {
-    // A failing proc: its fault reaches the caller unchanged, naming the proc's line.
-    let h = Harness::new(
-        "boom()\n$ echo after",
-        "boom :: proc() {\n  $ echo in\n  fail(\"boom\")\n}\n",
-    );
+fn a_failing_proc_closes_its_node_failed() {
+    let h = Harness::case(run_case!("a_failing_procs_fault_reaches_the_caller"));
     assert_eq!(h.run(), h.fault("fail(\"boom\")", "boom"));
-    assert_eq!(h.commands.seen(), ["echo in"]);
     assert_eq!(h.closed("boom").0, NodeStatus::Failed);
-
-    let max = format!("big := {}.0\n$ echo #{{big + big}}", f64::MAX);
-    let cases = [
-        (
-            "xs := [ 1, 2 ]\n$ echo #{xs[5]}",
-            "index 5 is out of range for a list of 2 items",
-        ),
-        ("zero := 0\n$ echo #{1 / zero}", "division by zero"),
-        (
-            "big := 9223372036854775807\n$ echo #{big + 1}",
-            "integer overflow",
-        ),
-        ("zero := 0.0\n$ echo #{1.0 / zero}", "division by zero"),
-        ("zero := -0.0\n$ echo #{zero / zero}", "division by zero"),
-        (max.as_str(), "float overflow"),
-        (
-            "f := 10_000_000_000_000_000_000.5\n$ echo #{int(f)}",
-            "int: 10000000000000000000.0 is outside the 64-bit integer range",
-        ),
-        // 2^63, the first float past the greatest int, and the first below the least.
-        (
-            "f := 9223372036854775808.0\n$ echo #{int(f)}",
-            "int: 9223372036854776000.0 is outside the 64-bit integer range",
-        ),
-        (
-            "f := -9223372036854777856.0\n$ echo #{int(f)}",
-            "int: -9223372036854778000.0 is outside the 64-bit integer range",
-        ),
-    ];
-    for (body, message) in cases {
-        let h = Harness::new(body, "");
-        assert_eq!(h.run(), h.fault("$ echo", message), "{body}");
-        assert!(h.commands.seen().is_empty());
-    }
-
-    // A timed-out call is a failed result like any other: nothing using it does not
-    // fail the run.
-    let h = Harness::new("sh(\"make slow\", timeout=5s)\n$ echo after", "");
-    h.commands.push_shell(ShellOutcome {
-        end: ShellEnd::TimedOut,
-        ..ShellOutcome::ok()
-    });
-    assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(h.commands.seen(), ["echo after"]);
 }
 
 #[test]
-fn a_timed_out_assigned_sh_is_a_result() {
-    let h = Harness::new(
-        "r := sh(\"make slow\", timeout=5s)\n$ echo #{r.ok} #{r.code} #{r.error}",
-        "",
-    );
+fn a_timed_out_sh_closes_its_node_killed() {
+    let h = Harness::case(run_case!("a_timed_out_assigned_sh_is_a_result"));
     h.commands.push_shell(ShellOutcome {
         end: ShellEnd::TimedOut,
-        elapsed: Duration::from_secs(5),
+        elapsed: Duration::from_millis(200),
         ..ShellOutcome::ok()
     });
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(
         h.commands.seen(),
-        ["echo 'false' '-1' 'timed out after 5s'"]
+        ["echo 'false' '-1' 'timed out after 200ms'"]
     );
-    assert_eq!(h.closed("make slow").0, NodeStatus::Killed);
+    assert_eq!(h.closed("sleep 5").0, NodeStatus::Killed);
 }
 
 // --- Results and trace nodes -----------------------------------------------------------
 
 #[test]
 fn sh_returns_a_result() {
-    let h = Harness::new(
-        "r := sh(\"cargo test\")\n$ printf %s #{r.ok} #{r.code} #{r.stdout} #{r.stderr} #{r.error} #{r.duration}\nk := sh(\"serve\")\n$ echo #{k.ok} #{k.code} #{k.error}\nf := sh(\"x\")\n$ echo #{f.code} #{f.error} #{f.stdout}",
-        "",
-    );
+    // The run case checks the fields a real exit and a real signal give; here, the
+    // nodes they close, and the ends a run cannot cause: a host failure, and a span.
+    let h = Harness::case(run_case!("sh_returns_a_result"));
     h.commands.push_shell(ShellOutcome {
         end: ShellEnd::Exited(3),
         elapsed: Duration::from_millis(1500),
         out: OutSize::Lines(3),
-        stdout: "first line\n日本語 ✓ it's\n".into(),
-        stderr: "warn: ünïcode\n".into(),
+        ..ShellOutcome::ok()
     });
     h.commands.push_shell(ShellOutcome {
         end: ShellEnd::Signalled(15),
+        ..ShellOutcome::ok()
+    });
+    assert_eq!(h.run(), Signal::Proceed);
+    let first = h.shell_lines()[0].clone();
+    assert_eq!(
+        h.closed(&first),
+        (NodeStatus::Failed, 1500, Some(OutSize::Lines(3)))
+    );
+    assert_eq!(h.closed("kill -TERM $$").0, NodeStatus::Killed);
+
+    let h = Harness::new(
+        "r := sh(\"cargo test\")\nf := sh(\"x\")\n$ echo #{r.duration} #{f.code} #{f.error} #{f.stdout}",
+        "",
+    );
+    h.commands.push_shell(ShellOutcome {
+        elapsed: Duration::from_millis(1500),
         ..ShellOutcome::ok()
     });
     h.commands.push_shell(ShellOutcome {
@@ -2518,17 +1791,8 @@ fn sh_returns_a_result() {
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(
         h.commands.seen(),
-        [
-            "printf %s 'false' '3' 'first line\n日本語 ✓ it'\\''s\n' 'warn: ünïcode\n' 'exit status 3' '2s'",
-            "echo 'false' '-1' 'killed by SIGTERM'",
-            "echo '-1' 'could not launch /bin/sh: No such file or directory' ''",
-        ]
+        ["echo '2s' '-1' 'could not launch /bin/sh: No such file or directory' ''"]
     );
-    assert_eq!(
-        h.closed("cargo test"),
-        (NodeStatus::Failed, 1500, Some(OutSize::Lines(3)))
-    );
-    assert_eq!(h.closed("serve").0, NodeStatus::Killed);
     assert_eq!(h.closed("x").0, NodeStatus::Failed);
 }
 
@@ -2548,47 +1812,6 @@ fn a_spans_duration_rounds_to_the_millisecond() {
     assert_eq!(h.commands.seen(), ["echo '1s' '999ms'"]);
     // The trace node keeps its own whole milliseconds.
     assert_eq!(h.closed("x").1, 999);
-}
-
-#[test]
-fn a_duration_interpolates_as_its_two_largest_units() {
-    let rows = [
-        ("24h + 14h + 22m", "1d14h"),
-        ("48h + 5m", "2d"),
-        ("3h + 5m + 40s", "3h6m"),
-        ("1m + 30s + 900ms", "1m31s"),
-        ("59s + 600ms", "1m"),
-        ("1h + 59m + 31s", "2h"),
-        ("30s + 400ms", "30s"),
-        ("150ms", "150ms"),
-        ("0s", "0ms"),
-        ("59s + 400ms", "59s"),
-        ("59m + 59s + 500ms", "1h"),
-        ("23h + 59m + 30s", "1d"),
-        ("30s - 2m", "-1m30s"),
-    ];
-    let parts: Vec<String> = rows
-        .iter()
-        .map(|(expr, _)| format!("#{{{expr}}}"))
-        .collect();
-    let parts = parts.join(" ");
-    let h = Harness::new(
-        &format!("t := \"took {parts} ✓\"\n$ echo #{{t}}\n$ echo {parts}"),
-        "",
-    );
-    assert_eq!(h.run(), Signal::Proceed);
-    let texts: Vec<&str> = rows.iter().map(|&(_, text)| text).collect();
-    let quoted: Vec<String> = texts.iter().map(|text| shell_quote(text)).collect();
-    assert_eq!(
-        h.commands.seen(),
-        [
-            format!(
-                "echo {}",
-                shell_quote(&format!("took {} ✓", texts.join(" ")))
-            ),
-            format!("echo {}", quoted.join(" ")),
-        ]
-    );
 }
 
 #[test]
@@ -2719,17 +1942,16 @@ $ echo #{a.ok} #{a.code} #{a.error} / #{b.error} / #{c.ok} #{c.code} #{c.error}"
 
 #[test]
 fn sh_list_passes_its_items_and_labels_the_node_quoted() {
-    let h = Harness::new(
-        r#"name := "my box"
-r := sh([ "docker", "stop", name ])
-_ = sh([ "printf", "[%s]\n", "a b", "$HOME", ";ls", "日本 ✓", "" ])
-$ echo #{r.ok}"#,
-        "",
-    );
+    // The run case checks the words the command got; here, the argv and the node label,
+    // the list shell-quoted.
+    let h = Harness::case(run_case!("sh_list_passes_its_items_as_they_are"));
     assert_eq!(h.run(), Signal::Proceed);
     let shells = h.commands.shells();
     let argv = |items: &[&str]| ShellCommand::Argv(items.iter().map(|i| i.to_string()).collect());
-    assert_eq!(shells[0].req.cmd, argv(&["docker", "stop", "my box"]));
+    assert_eq!(
+        shells[0].req.cmd,
+        argv(&["printf", "<%s>\n", "stop", "my box"])
+    );
     assert_eq!(
         shells[1].req.cmd,
         argv(&["printf", "[%s]\n", "a b", "$HOME", ";ls", "日本 ✓", ""])
@@ -2737,14 +1959,14 @@ $ echo #{r.ok}"#,
     assert_eq!(
         h.shell_lines(),
         [
-            "docker stop 'my box'",
+            "printf '<%s>\n' stop 'my box'",
             "printf '[%s]\n' 'a b' '$HOME' ';ls' '日本 ✓' ''",
         ]
     );
     // The run tree shows each as the command line it is.
-    let (_, _, kind) = h.node("docker stop 'my box'");
+    let (_, _, kind) = h.node("printf '<%s>\n' stop 'my box'");
     assert_eq!(kind, NodeKind::Cmd);
-    assert_eq!(h.closed("docker stop 'my box'").0, NodeStatus::Ok);
+    assert_eq!(h.closed("printf '<%s>\n' stop 'my box'").0, NodeStatus::Ok);
     h.node("printf '[%s]\n' 'a b' '$HOME' ';ls' '日本 ✓' ''");
 }
 
@@ -2787,99 +2009,34 @@ fn sh_list_and_string_forms_take_every_option_alike() {
 }
 
 #[test]
-fn a_failed_list_sh_reads_as_a_failed_string_sh() {
-    // Both forms hand a failed result back the same way (§7.9): assigned or bare, neither
-    // fails the run.
-    let h = Harness::new(
-        r#"a := sh("nosuch")
-b := sh([ "nosuch" ])
-sh("nosuch")
-sh([ "nosuch" ])
-$ echo #{a.ok} #{a.code} #{a.error} / #{b.ok} #{b.code} #{b.error} / #{b.stderr}"#,
-        "",
-    );
-    let missing = || ShellOutcome {
-        end: ShellEnd::Exited(127),
-        stderr: "/bin/sh: 1: nosuch: not found\n".into(),
-        ..ShellOutcome::ok()
-    };
-    for _ in 0..4 {
-        h.commands.push_shell(missing());
-    }
-    assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(
-        h.commands.seen(),
-        ["echo 'false' '127' 'exit status 127' / 'false' '127' 'exit status 127' / '/bin/sh: 1: nosuch: not found\n'"]
-    );
-    let statuses: Vec<NodeStatus> = h
-        .opened()
-        .iter()
-        .filter(|(_, _, _, label)| label == "nosuch")
-        .map(|(id, ..)| {
-            h.events()
-                .into_iter()
-                .find_map(|ev| match ev {
-                    TraceEvent::Closed {
-                        id: closed, status, ..
-                    } if closed == *id => Some(status),
-                    _ => None,
-                })
-                .unwrap()
-        })
-        .collect();
-    assert_eq!(statuses, [NodeStatus::Failed; 4]);
-}
-
-#[test]
-fn an_sh_list_empty_at_run_time_faults() {
-    let h = Harness::new(
-        "go([])\n$ echo after",
-        "\ngo :: proc(argv: list[string]) {\n  _ = sh(argv)\n}\n",
-    );
-    assert_eq!(h.run(), h.fault("sh(argv)", "sh's command list is empty"));
-    assert!(h.commands.shells().is_empty());
-    assert!(h.commands.seen().is_empty());
-}
-
-#[test]
-fn a_detached_sh_is_ok_once_launched() {
-    let h = Harness::new(
-        "r := sh(\"serve --port 8080\", detached=true)\n$ echo #{r.ok} #{r.code} #{r.error}",
-        "",
-    );
+fn a_detached_sh_closes_its_node_ok_at_once() {
+    let h = Harness::case(run_case!("a_detached_sh_is_ok_once_launched"));
     h.commands.push_shell(ShellOutcome {
         end: ShellEnd::Launched,
         ..ShellOutcome::ok()
     });
     assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(h.commands.seen(), ["echo 'true' '0' ''"]);
-    assert_eq!(h.closed("serve --port 8080"), (NodeStatus::Ok, 0, None));
+    assert_eq!(h.closed("true"), (NodeStatus::Ok, 0, None));
 }
 
 #[test]
 fn proc_calls_are_workflow_nodes() {
-    let main = service(
-        "tidy(\"web\")\ntidy(\"docs ✓\", 3, verbose=true)\nlib.tidy()",
-        "\ntidy :: proc(dir: string, tries := 2, ~verbose: bool = false) {\n  $ echo #{dir} #{tries} #{verbose}\n}\n",
-    )
-    .replacen("\n", "\n\nimport \"lib\"\n", 1);
     let h = Harness::files(&[
-        ("daemon.afkd", &main),
+        (
+            "daemon.afkd",
+            include_str!(
+                "../../../lang/tests/conformance/run/proc_calls_take_defaults_and_named_arguments/daemon.afkd"
+            ),
+        ),
         (
             "lib/lib.afkd",
-            "\n\ntidy :: proc() {\n  $ echo lib\n  r := sh(\"make lint\")\n}\n",
+            include_str!(
+                "../../../lang/tests/conformance/run/proc_calls_take_defaults_and_named_arguments/lib/lib.afkd"
+            ),
         ),
     ]);
     h.commands.push_shell(exited(2));
     assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(
-        h.commands.seen(),
-        [
-            "echo 'web' '2' 'false'",
-            "echo 'docs ✓' '3' 'true'",
-            "echo lib"
-        ]
-    );
     let opened = h.opened();
     let labels: Vec<(NodeKind, &str)> = opened
         .iter()
@@ -2894,7 +2051,8 @@ fn proc_calls_are_workflow_nodes() {
             (NodeKind::Cmd, "echo 'docs ✓' '3' 'true'"),
             (NodeKind::Workflow, "lib.tidy"),
             (NodeKind::Cmd, "echo lib"),
-            (NodeKind::Cmd, "make lint"),
+            (NodeKind::Cmd, "exit 2 # make lint"),
+            (NodeKind::Cmd, "echo lint '2'"),
         ]
     );
     // Each proc node is a root of the slot; its commands are its children.
@@ -2905,136 +2063,8 @@ fn proc_calls_are_workflow_nodes() {
     assert_eq!(parent(5), Some(opened[4].0));
     assert_eq!(parent(6), Some(opened[4].0));
     // A used failed `sh` fails its own node, not its proc's.
-    assert_eq!(h.closed("make lint").0, NodeStatus::Failed);
+    assert_eq!(h.closed("exit 2 # make lint").0, NodeStatus::Failed);
     assert_eq!(h.closed("lib.tidy").0, NodeStatus::Ok);
-}
-
-/// The optional types card's program (lang-v2 §5.7): a proc that may have no problem
-/// to hand back returns `nil` in a multi-value return, the caller narrows it with
-/// `!= nil`, and `??` gives a `string?` parameter its fallback.
-const OPTIONAL_CARD: &str = r##"
-Problem :: struct { reason: string, hint: string? }
-
-check :: proc(path: string) -> (int, Problem?) {
-  if !fs.is_file(path) {
-    return 0, Problem{ reason: "日本 missing: #{path}", hint: nil }
-  }
-  return 1, nil
-}
-
-go :: proc(p: string, name: string?) {
-  n, problem := check(p)
-  if problem != nil {
-    fail(problem.reason)
-  }
-  label := name ?? "unnamed"
-  $ echo #{n} #{label}
-}
-"##;
-
-#[test]
-fn the_optional_example_runs() {
-    // The file is there: no problem, and `label` falls back only when `name` is nil.
-    let h = Harness::new(
-        "go(\"web/index.html\", nil)\ngo(\"web/index.html\", \"サイト ✓\")",
-        OPTIONAL_CARD,
-    );
-    tree(&h);
-    assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(
-        h.commands.seen(),
-        ["echo '1' 'unnamed'", "echo '1' 'サイト ✓'"]
-    );
-
-    // It is not: the problem is narrowed, and its reason fails the run.
-    let h = Harness::new("go(\"gone 日本.txt\", \"x\")\n$ echo after", OPTIONAL_CARD);
-    tree(&h);
-    assert_eq!(
-        h.run(),
-        h.fault("fail(problem.reason)", "日本 missing: gone 日本.txt")
-    );
-    assert!(h.commands.seen().is_empty(), "{:?}", h.commands.seen());
-}
-
-#[test]
-fn missing_keys_and_unset_env_read_as_nil() {
-    // A key read off a local map is a `V?`: missing is `nil`, a literal key or a
-    // computed one, and `nil` compares equal only to `nil`, deep inside a struct too.
-    let h = Harness::new(
-        r#"m := { "web-ui": "ウェブ", blog: "" }
-key := "日本"
-a := m["shop"]
-b := m[key]
-c := m["web-ui"]
-if a == nil && b == nil && c != nil {
-  $ echo #{c} [#{m["blog"] ?? "-"}]
-}
-unset := env.get("AFKD_EVAL_UNSET_9C1E_ÜNÏ")
-if unset == nil {
-  $ echo unset
-}
-one := Pair{ left: "x", right: nil }
-two := Pair{ left: "x", right: nil }
-three := Pair{ left: "x", right: "" }
-if one == two && one != three && one.right == nil {
-  $ echo same
-}"#,
-        "Pair :: struct { left: string, right: string? }\n",
-    );
-    assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(
-        h.commands.seen(),
-        ["echo 'ウェブ' ['']", "echo unset", "echo same"]
-    );
-}
-
-#[test]
-fn coalesce_supplies_a_missing_key() {
-    let h = Harness::new(
-        "m := { a: 1 }\nname := \"b\"\n$ echo #{m[\"k\"] ?? 3} #{m[name] ?? 4} #{m[\"a\"] ?? 9}\nr := m[\"a\"] ?? sh(\"never\").code\n$ echo #{r}",
-        "",
-    );
-    assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(h.commands.seen(), ["echo '3' '4' '1'", "echo '1'"]);
-    assert!(
-        h.commands.shells().is_empty(),
-        "a present left side leaves the right unevaluated"
-    );
-}
-
-#[test]
-fn floats_compute_and_interpolate() {
-    // The card's quota check: ratios as floats, converted to and from ints explicitly.
-    let consts = "PARK_AT :: 0.92\nREARM_AT :: 0.87\nBUDGET :: 1_250.50\n";
-    let body = |done: i64, total: i64| {
-        format!(
-            "done := {done}\ntotal := {total}\nratio := float(done) / float(total)\n\
-             if ratio >= PARK_AT {{ fail(\"over budget: #{{ratio}}\") }}\n\
-             capacity := int(ratio * 7.0)\n\
-             $ echo #{{0.92}} #{{2.0}} #{{ratio}} #{{capacity}} #{{BUDGET}} #{{-REARM_AT}}"
-        )
-    };
-    let h = Harness::new(&body(3, 4), consts);
-    assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(
-        h.commands.seen(),
-        ["echo '0.92' '2.0' '0.75' '5' '1250.5' '-0.87'"]
-    );
-
-    let over = Harness::new(&body(19, 20), consts);
-    assert_eq!(over.run(), over.fault("fail(", "over budget: 0.95"));
-    assert!(over.commands.seen().is_empty());
-
-    // `int` drops the fraction toward zero, down to the least int.
-    let h = Harness::new(
-        "f := -2.9\nleast := -9223372036854775808.0\n$ echo #{int(f)} #{int(least)} #{float(-3)}",
-        "",
-    );
-    assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(
-        h.commands.seen(),
-        ["echo '-2' '-9223372036854775808' '-3.0'"]
-    );
 }
 
 /// Expressions the constant evaluator folds at load and the evaluator computes at
@@ -3470,18 +2500,13 @@ fn a_sandbox_omitting_scratch_still_binds_it() {
 }
 
 #[test]
-fn self_names_the_running_service() {
-    let h = Harness::new(
-        "$ notify #{self.name}\nif self == site {\n  $ echo mine\n}",
-        "",
-    );
-    assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(h.commands.seen(), ["notify 'site'", "echo mine"]);
-
+fn self_outside_a_service_run_faults() {
+    // The run case checks `self` in a service's run; outside one there is none.
+    let h = Harness::case(run_case!("self_names_the_running_service"));
     let outside = RunContext::new("/work", "/scratch/run1", RunToken::new("run1"));
     assert_eq!(
         h.run_over(&h.commands, &outside),
-        h.fault("notify", "self is not available outside a service run")
+        h.fault("self.name", "self is not available outside a service run")
     );
 }
 
@@ -4068,38 +3093,6 @@ fn session_equality_is_the_conversation() {
     assert_eq!(
         h.commands.seen(),
         ["echo 'true' 'false' 'true' 'false' 'false' 'true'"]
-    );
-}
-
-#[test]
-fn has_key_and_contains_answer_at_run_time() {
-    // `has_key` reads a map's keys, string or enum, after a `delete_key` too; `contains`
-    // finds an item by `==` (§6.3), `-0.0` equal to `0.0`, and an empty list holds
-    // nothing. `!` negates either.
-    let h = Harness::new(
-        r##"m := { keep: 1, "日本": 2 }
-delete_key(m, "keep")
-$ echo #{has_key(m, "keep")} #{has_key(m, "日本")} #{!has_key(m, "keep")} #{has_key(SITES, "web-ui")} #{has_key({ a: 1 }, "b")}
-names := [ "naïve — 素朴", "日本 🦀" ]
-$ echo #{contains(names, "日本 🦀")} #{contains(names, "日本")} #{!contains(names, "x")} #{contains([ 1, 2, 3 ], 3)} #{contains([ -0.0 ], 0.0)} #{contains([ ], "x")}
-t := Target.production
-$ echo #{contains(TARGETS, .staging)} #{contains(TARGETS, t)} #{has_key(COUNTS, t)} #{has_key(COUNTS, Target.staging)}"##,
-        r#"
-Target :: enum { staging, production }
-
-TARGETS :: [ Target.staging ]
-SITES   :: { blog: "ada", "web-ui": "グレース" }
-COUNTS  :: { production: 2 }
-"#,
-    );
-    assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(
-        h.commands.seen(),
-        [
-            "echo 'false' 'true' 'true' 'true' 'false'",
-            "echo 'true' 'false' 'true' 'true' 'true' 'false'",
-            "echo 'true' 'false' 'true' 'false'",
-        ]
     );
 }
 
@@ -5354,21 +4347,14 @@ fn the_strconv_example_runs() {
 
 #[test]
 fn self_passed_to_a_proc_is_the_running_service() {
-    // `self` is lexical (§12.6): a proc takes the service as a parameter.
-    let h = Harness::new(
-        "notify_done(self)",
-        "notify_done :: proc(s: core.Service) {\n  $ notify #{s.name}\n}\n",
-    );
-    assert_eq!(h.run(), Signal::Proceed);
-    // The slot running for another service passes that one.
+    // The run case checks the service passes; the slot running for another service
+    // passes that one.
+    let h = Harness::case(run_case!("self_passed_to_a_proc_is_the_running_service"));
     assert_eq!(
         h.run_over(&h.commands, &h.ctx().with_service("afkd.develop")),
         Signal::Proceed
     );
-    assert_eq!(
-        h.commands.seen(),
-        ["notify 'site'", "notify 'afkd.develop'"]
-    );
+    assert_eq!(h.commands.seen(), ["echo done: 'afkd.develop'"]);
 }
 
 // --- §13.8 trigger hooks and §16.3 plugin actions --------------------------------------
@@ -5509,74 +4495,14 @@ fn a_hooks_actions_reach_its_plugin_in_written_order() {
 }
 
 #[test]
-fn a_lone_interpolation_runs_as_its_values_text() {
-    // `"#{x}"` is `x`'s text whatever the type (lang-v2 §2.6): a string is itself, a
-    // quote and a `$(…)` included, and an enum is still its member's name.
-    let h = Harness::new(
-        r#"label("it's ünï 日本 — $(id) ✓", .production, 90s)"#,
-        r##"
-Target :: enum { staging, production }
-
-label :: proc(name: string, t: Target, d: duration) {
-  same := "#{name}"
-  member := "#{t}"
-  took := "#{d}"
-  if same == name {
-    $ echo same
-  }
-  $ echo #{same} #{member} #{took}
-}
-"##,
-    );
-    assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(
-        h.commands.seen(),
-        [
-            "echo same",
-            r#"echo 'it'\''s ünï 日本 — $(id) ✓' 'production' '1m30s'"#,
-        ]
-    );
-}
-
-#[test]
-fn enum_values_run_as_their_members_names() {
-    // The card's program (lang-v2 §5.2): a `.member` argument and return, a typed local
-    // compared with `==` and `!=`, interpolated, a map key read, tested with `in` and
-    // deleted, and a plugin's `at=.bottom`. Each is its member's name at run time.
-    let decls = r#"import "@test/kanban"
-
-Target :: enum { staging, production }
-
-ship :: proc(target: Target) {
-  if target == .production {
-    $ deploy --prod
-  }
-  $ deploy --target #{target}
-}
-
-pick :: proc(urgent: bool) -> Target {
-  if urgent {
-    return .production
-  }
-  return Target.staging
-}"#;
+fn an_enum_argument_reaches_its_plugin_as_its_members_name() {
+    // The run case checks an enum value in code; a plugin's `at=.bottom` reaches the
+    // plugin as the member's name too.
     let h = Harness::files(&[(
         "daemon.afkd",
         &kanban(
-            decls,
+            "import \"@test/kanban\"",
             r#"  on_claim(card: kanban.Card) {
-    ship(.staging)
-    t := pick(true)
-    ship(t)
-    $ echo shipped to #{t} — 出荷
-    counts := { staging: 1, production: 2 }
-    if has_key(counts, t) {
-      $ echo count #{counts[t] ?? 0}
-    }
-    delete_key(counts, t)
-    if !has_key(counts, t) && t != .staging {
-      $ echo gone
-    }
     kanban.move_to("Review — 着地", at=.bottom)
   }"#,
         ),
@@ -5584,17 +4510,6 @@ pick :: proc(urgent: bool) -> Target {
     let plugin = RecordingActions::refusing("comment", "unused");
     let ctx = h.ctx().with_actions(ActionHandle::new(plugin.clone()));
     assert_eq!(h.run_hook("on_claim", &ctx), Signal::Proceed);
-    assert_eq!(
-        h.commands.seen(),
-        [
-            "deploy --target 'staging'",
-            "deploy --prod",
-            "deploy --target 'production'",
-            "echo shipped to 'production' — 出荷",
-            "echo count '2'",
-            "echo gone",
-        ]
-    );
     let text = |t: &str| Value::Str(t.into());
     assert_eq!(
         plugin.calls(),

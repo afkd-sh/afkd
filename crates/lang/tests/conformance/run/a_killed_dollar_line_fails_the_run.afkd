@@ -1,0 +1,12 @@
+// case: run
+// spec: 7.11, 7.9
+// A `$` statement killed by a signal fails the run, saying so.
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    $ echo before
+    $ kill -9 $$
+    $ echo next
+  }
+}

@@ -1,0 +1,39 @@
+// case: run
+// spec: 7.6, 7.2
+// Each value reaches its own name, `_` drops one, and an existing local and a map key
+// take theirs; a return from inside a `for` or an `if` gives its values too.
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    line := "x"
+    head, tail := split(line)
+    head2, _ := split(line)
+    m := { k: "" }
+    a := ""
+    a, m["k"] = split(line)
+    q, u := quote([ "a", "b c", "日本 x" ])
+    _, rest := quote([])
+    n, names := counted([ "it's", "" ])
+    $ echo #{head} #{tail} #{head2} #{a} #{m["k"] ?? "?"}
+    $ printf '[%s]\n' #{q} #{u} #{rest}
+    $ printf '[%s]\n' #{n} #{names[0]} #{names[1]}
+  }
+}
+
+split :: proc(s: string) -> (string, string) {
+  return "a", "b"
+}
+
+quote :: proc(xs: list[string]) -> (string, string) {
+  for x in xs {
+    if x == "日本 x" {
+      return x, "it's"
+    }
+  }
+  return "none", "line one\nline two"
+}
+
+counted :: proc(xs: list[string]) -> (int, list[string]) {
+  return len(xs), xs
+}

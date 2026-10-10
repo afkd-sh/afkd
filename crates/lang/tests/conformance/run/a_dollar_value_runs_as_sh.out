@@ -1,0 +1,14 @@
+[a b;c]
+[it's // the shell's]
+日本 ✓
+--workspace
+<2>
+<exit status 2>
+<[a b;c]
+[it's // the shell's]
+>
+<false>
+<true>
+<日本 ✓
+--workspace
+>

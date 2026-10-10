@@ -1,0 +1,21 @@
+// case: run
+// spec: 7.11, 7.9
+// A `$` value is `sh`'s captured call, each `#{…}` one quoted word and a `//` the shell's;
+// assigned, discarded or returned, its failure is used rather than failing the run. Its
+// stdout is printed as it runs and kept in the result too.
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    p := "a b;c"
+    r := $ printf '[%s]\n' #{p} "it's // the shell's" && exit 2
+    _ = $ false
+    t := tests()
+    $ printf '<%s>\n' #{r.code} #{r.error} #{r.stdout} #{r.ok} #{t.ok} #{t.stdout}
+  }
+}
+
+tests :: proc() -> core.Process_Result {
+  return $ printf '%s\n' "日本 ✓" \
+    --workspace
+}

@@ -1,0 +1,35 @@
+// Each is its member's name at run time.
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    ship(.staging)
+    t := pick(true)
+    ship(t)
+    $ echo shipped to #{t} — 出荷
+    counts := { staging: 1, production: 2 }
+    if has_key(counts, t) {
+      $ echo count #{counts[t] ?? 0}
+    }
+    delete_key(counts, t)
+    if !has_key(counts, t) && t != .staging {
+      $ echo gone
+    }
+  }
+}
+
+Target :: enum { staging, production }
+
+ship :: proc(target: Target) {
+  if target == .production {
+    $ echo deploy --prod
+  }
+  $ echo deploy --target #{target}
+}
+
+pick :: proc(urgent: bool) -> Target {
+  if urgent {
+    return .production
+  }
+  return Target.staging
+}

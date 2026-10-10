@@ -1,0 +1,3 @@
+report: 1 exit status 1
+tests failed: 'exit status 101'
+false 1 2

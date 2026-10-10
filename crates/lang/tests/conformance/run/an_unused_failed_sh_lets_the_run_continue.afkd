@@ -1,0 +1,11 @@
+// case: run
+// spec: 7.9
+// No call fails the run by itself: a bare `sh` drops its failed result, with a warning.
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    sh("exit 1 # make lint — 日本") // warning: never used
+    $ echo next
+  }
+}

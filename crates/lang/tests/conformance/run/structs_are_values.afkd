@@ -1,0 +1,38 @@
+// case: run
+// spec: 5.8
+// A struct is copied on assignment, call and return, compares by its fields, and reads
+// and writes its fields as a map's keys.
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    local := AFKD_REPO
+    local.branch = "日本/next"
+    rename(local)
+    $ echo #{AFKD_REPO.branch} #{local.branch}
+    same := Repo{ path: "/srv/afkd", branch: "master", checks: [ "cargo test" ] }
+    $ echo #{same == AFKD_REPO} #{local != AFKD_REPO} #{contains([ same ], AFKD_REPO)}
+    grown := grow(AFKD_REPO)
+    $ echo #{len(grown.checks)} #{len(AFKD_REPO.checks)} #{grown == AFKD_REPO}
+    built := Repo{ path: "#{AFKD_REPO.path}/sub dir", branch: local.branch, checks: grown.checks }
+    $ printf '[%s]\n' #{built.path} #{built.checks[1]}
+  }
+}
+
+Repo :: struct {
+  path:   string,
+  branch: string,
+  checks: list[string],
+}
+
+AFKD_REPO :: Repo{ path: "/srv/afkd", branch: "master", checks: [ "cargo test" ] }
+
+rename :: proc(repo: Repo) {
+  repo.branch = "renamed"
+  $ echo #{repo.branch}
+}
+
+grow :: proc(repo: Repo) -> Repo {
+  repo.checks += [ "cargo doc" ]
+  return repo
+}

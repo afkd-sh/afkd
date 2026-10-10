@@ -1,0 +1,6 @@
+deploy --target staging
+deploy --prod
+deploy --target production
+shipped to production — 出荷
+count 2
+gone
