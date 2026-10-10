@@ -1,0 +1,22 @@
+# A provider that marks no main kind: its one trigger kind `check` is written
+# `service(plain.check)`.
+name = "@test/plain"
+version = "0.1.0"
+proto = 2
+shape = "provider"
+exec = "afkd-test-plain"
+
+[[kind]]
+name = "check"
+role = "trigger"
+
+  [[kind.setting]]
+  name = "every"
+  type = "duration"
+
+  [[kind.slot]]
+  name = "on_run"
+
+    [[kind.slot.param]]
+    name = "run"
+    type = "afkd.Run"

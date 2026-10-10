@@ -1,0 +1,2 @@
+
+daemon { } // error: a `daemon` block belongs in package main // hint: move it into a file of the entry file's directory

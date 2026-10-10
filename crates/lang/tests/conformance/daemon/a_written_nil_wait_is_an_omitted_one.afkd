@@ -1,0 +1,31 @@
+// case: fail
+// spec: 14.3
+import "core"; import "core:daemon"; import "core:manual"
+
+daemon {
+  runs_dir "/srv/afkd/runs"
+}
+
+heavy :: queue {
+  capacity 2
+}
+
+web :: service(manual) {
+  queue heavy
+  on_run(run: core.Run) {
+    $ echo 起動
+  }
+}
+
+upkeep :: service(manual) {
+  on_run(run: core.Run) {
+    _ = daemon.stop(web, wait=nil)
+    _ = daemon.stop(self, wait=nil)
+    _ = daemon.stop(self, wait=nil, timeout=5m) // error: timeout bounds a wait, and this call does not wait // hint: a call on the running service never waits: drop the timeout
+    _ = daemon.stop(self, timeout=5m) // error: timeout bounds a wait, and this call does not wait // hint: a call on the running service never waits: drop the timeout
+    _ = daemon.stop(web, wait="yes") // error: expected bool?, found string // note: parameter wait of daemon.stop takes a bool?
+    _ = daemon.restart(web, wait=false)
+    _ = daemon.run(self)
+    _ = daemon.stop(web, timeout=2h)     // 長い: a drain that outlasts 10m
+  }
+}

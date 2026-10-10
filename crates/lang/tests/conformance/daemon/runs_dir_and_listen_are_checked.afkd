@@ -1,0 +1,8 @@
+// case: fail
+// spec: 17.1
+
+
+daemon {
+  runs_dir "runs" // error: runs_dir takes an absolute path, not "runs" // hint: start it with /; a relative path, "." included, is an error here
+  listen   "0.0.0.0:8788" // error: listen needs a password // hint: set password, or password nil to bind unauthenticated
+}

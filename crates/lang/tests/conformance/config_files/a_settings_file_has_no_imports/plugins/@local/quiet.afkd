@@ -1,0 +1,2 @@
+endpoint "orion:8788"
+import "shared" // error: a settings file has no imports // hint: `top.afkd` and plugin config files hold settings only

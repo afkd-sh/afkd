@@ -1,0 +1,24 @@
+// case: fail
+// spec: 11.3, 14.4
+import "core"; import "core:daemon"; import "core:manual"
+
+daemon {
+  runs_dir "/srv/afkd/runs"
+}
+
+heavy :: queue {
+  capacity 2
+}
+
+web :: service(manual) {
+  queue heavy
+  on_run(run: core.Run) {
+    $ echo 起動
+  }
+}
+
+upkeep :: service(manual) {
+  on_run(run: core.Run) {
+    daemon.reset_slots(heavy) // error: daemon.reset_slots is now daemon.reset_capacity // hint: write daemon.reset_capacity
+  }
+}

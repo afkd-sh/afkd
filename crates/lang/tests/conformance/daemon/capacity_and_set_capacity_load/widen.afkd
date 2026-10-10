@@ -1,0 +1,5 @@
+import "core:daemon" as d
+
+widen :: proc() {
+  _ = d.set_capacity(heavy, 2)
+}

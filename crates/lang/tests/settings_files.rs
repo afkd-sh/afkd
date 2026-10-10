@@ -1,6 +1,7 @@
 //! Settings-only files (lang-v2 §16.4, §17.2): `top.afkd` and plugin config files parse
-//! as top-level `key value` settings, and a `package` line, an import, a declaration or
-//! code in one is an error, each as the full §18.1 text a user reads.
+//! as top-level `key value` settings, read here as the body `parse_settings` builds and
+//! the file `load_settings` finds. That a `package` line, an import, a declaration or code
+//! in one is an error is the conformance cases in `tests/conformance/config_files/`.
 
 use afkd_lang::ast::{ExprKind, SettingValue};
 use afkd_lang::{load_settings, parse_settings, SourceFile};
@@ -62,97 +63,6 @@ fn the_top_conf_example_parses_clean() {
         &overview.settings[2].value,
         SettingValue::Expr(e) if matches!(&e.kind, ExprKind::List(items) if items.is_empty())
     ));
-}
-
-#[test]
-fn the_plugin_config_example_parses_clean() {
-    // §16.4's example.
-    let src = "// ~/.config/afkd/plugins/@examples/web_ui.afkd\nport  8080\ntheme dark\ntoken env.get(\"WEB_UI_TOKEN\") ?? \"REPLACE_ME\"\n";
-    assert_diagnostics(src, "");
-    let keys: Vec<String> = parse_settings(src)
-        .body
-        .settings
-        .into_iter()
-        .map(|s| s.key.name)
-        .collect();
-    assert_eq!(keys, ["port", "theme", "token"]);
-}
-
-#[test]
-fn a_settings_file_has_no_imports_and_no_package_line() {
-    assert_diagnostics(
-        "package main\nendpoint \"orion:8788\"\n",
-        r#"top.afkd:1:1: error: a file's package is its directory; delete this line
-package main
-^^^^^^^^^^^^
-  hint: without it, the file goes on with `endpoint "orion:8788"` (top.afkd:2)
-"#,
-    );
-    assert_diagnostics(
-        "endpoint \"orion:8788\"\nimport \"shared\"\n",
-        r#"top.afkd:2:1: error: a settings file has no imports
-import "shared"
-^^^^^^
-  hint: `top.afkd` and plugin config files hold settings only
-"#,
-    );
-}
-
-#[test]
-fn a_settings_file_declares_nothing() {
-    assert_diagnostics(
-        "PORT :: 8080\nport PORT\n",
-        r#"top.afkd:1:1: error: a settings file declares nothing
-PORT :: 8080
-^^^^
-  hint: write `key value`
-"#,
-    );
-}
-
-#[test]
-fn a_settings_file_holds_no_code() {
-    assert_diagnostics(
-        "port 8080\non_run { sh(\"make deploy\") }\n",
-        r#"top.afkd:2:8: error: a settings file holds no code
-on_run { sh("make deploy") }
-       ^^^^^^^^^^^^^^^^^^^^^
-  hint: code lives in the config tree's services; this file takes `key value` settings
-"#,
-    );
-    // A slot, parameters and all, and one with nothing in its body.
-    assert_diagnostics(
-        "on_run(run) {\n  $ echo #{run.id} → 本番\n}\non_stop() { }\n",
-        r#"top.afkd:1:7: error: a settings file holds no code
-on_run(run) {
-      ^^^^^^^
-  hint: code lives in the config tree's services; this file takes `key value` settings
-top.afkd:4:8: error: a settings file holds no code
-on_stop() { }
-       ^^^^^^
-  hint: code lives in the config tree's services; this file takes `key value` settings
-"#,
-    );
-    // At any depth, and a block spanning lines is underlined to the end of its first.
-    assert_diagnostics(
-        "keys {\n  global {\n    quit {\n      notify(\"通知 👋\")\n    }\n  }\n}\n",
-        r#"top.afkd:3:10: error: a settings file holds no code
-    quit {
-         ^
-  hint: code lives in the config tree's services; this file takes `key value` settings
-"#,
-    );
-    // Empty braces read as an empty map or body.
-    assert_diagnostics("theme { }\nkeys {\n  global { }\n}\n", "");
-}
-
-#[test]
-fn a_stray_closing_brace() {
-    assert_diagnostics(
-        "color truecolor\n}\n",
-        "top.afkd:2:1: error: unmatched `}`\n}\n^\n  \
-         hint: nothing before it opens it: delete it, or add the `{` it closes\n",
-    );
 }
 
 #[test]

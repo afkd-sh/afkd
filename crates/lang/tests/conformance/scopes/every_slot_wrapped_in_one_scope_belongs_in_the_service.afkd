@@ -1,0 +1,63 @@
+// case: fail
+// spec: 15.1
+import "core"; import "core:env"; import "core:manual"
+import "@test/kanban"
+
+jail  :: sandbox { network none }
+cage  :: sandbox { network host }
+
+wrapped :: service(manual) { // error: every slot of service "wrapped" runs inside the same sandbox(jail) // hint: use the service's sandbox setting, which applies the sandbox to every slot
+  on_start() {
+    with sandbox(jail) {
+      $ make setup
+    }
+  }
+  on_run(run: core.Run) {
+    with sandbox(jail) {
+      $ make
+    }
+  }
+}
+
+overlaid :: service(kanban) { // error: every slot of service "overlaid" runs inside the same env.vars({ LOG: "debug", MODE: "日本" }) // hint: use the service's env setting, which applies the env overlay to every slot
+  board "b"; api_key "k"; token "t"; pick_from "Up for Grabs"
+  on_start() {
+    with env.vars({ LOG: "debug", MODE: "日本" }) {
+      $ make setup
+    }
+  }
+  on_run(run: core.Run, card: kanban.Card) {
+    with env.vars({ LOG: "debug", MODE: "日本" }) {
+      $ make
+    }
+  }
+  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
+    with env.vars({ LOG: "debug", MODE: "日本" }) {
+      $ make report
+    }
+  }
+}
+
+partial :: service(manual) {
+  on_start() {
+    $ make setup
+  }
+  on_run(run: core.Run) {
+    with sandbox(jail) {
+      $ make
+    }
+  }
+}
+
+different :: service(manual) {
+  on_start() {
+    with sandbox(jail) {
+      $ make setup
+    }
+  }
+  on_run(run: core.Run) {
+    with sandbox(cage) {
+      $ make
+    }
+  }
+}

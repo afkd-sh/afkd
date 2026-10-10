@@ -350,7 +350,7 @@ impl Found {
 /// `env.get(name)` reads [`PLACEHOLDER`].
 pub fn check(input: &Input, plugins: &Plugins) -> Vec<Found> {
     let (shape, source) = match input {
-        Input::Tree(files) => return check_tree(files, plugins),
+        Input::Tree(files) => return check_tree(files, plugins, &doc_env),
         Input::Block { shape, source } => (*shape, source.as_str()),
     };
     let (path, files, frame) = match shape {
@@ -369,7 +369,7 @@ pub fn check(input: &Input, plugins: &Plugins) -> Vec<Found> {
         }
         Shape::Top => return check_top_block(source),
     };
-    let (program, diagnostics) = run(&files, plugins);
+    let (program, diagnostics) = run(&files, plugins, &doc_env);
     let block = SourceFile::new(path.as_str(), source);
     let mut found: Vec<Found> = diagnostics
         .iter()
@@ -400,10 +400,21 @@ fn outside(diagnostic: &Diagnostic) -> Diagnostic {
     mapped
 }
 
-/// Checks a package tree, each diagnostic against the file it is about.
-fn check_tree(files: &[(String, String)], plugins: &Plugins) -> Vec<Found> {
+/// What a [`check`] reads from the environment: [`DOC_HOME`] for `HOME`, and every other
+/// name unset.
+fn doc_env(name: &str) -> Option<String> {
+    (name == "HOME").then(|| DOC_HOME.to_string())
+}
+
+/// Checks a package tree as [`check`] does, reading the environment from `env`: each
+/// diagnostic against the file it is about.
+pub fn check_tree(
+    files: &[(String, String)],
+    plugins: &Plugins,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Vec<Found> {
     let files: BTreeMap<String, String> = files.iter().cloned().collect();
-    let (program, diagnostics) = run(&files, plugins);
+    let (program, diagnostics) = run(&files, plugins, env);
     diagnostics
         .into_iter()
         .map(|d| Found {
@@ -413,28 +424,25 @@ fn check_tree(files: &[(String, String)], plugins: &Plugins) -> Vec<Found> {
         .collect()
 }
 
-/// Loads, resolves and checks the tree `files` with `plugins` installed, and builds it
-/// when that is clean, as `afkd validate` does: the program and every diagnostic, ordered
-/// by file, then by where it starts.
-fn run(files: &BTreeMap<String, String>, plugins: &Plugins) -> (Program, Vec<FileDiagnostic>) {
-    let env = |name: &str| (name == "HOME").then(|| DOC_HOME.to_string());
+/// Loads, resolves and checks the tree `files` with `plugins` installed and `env` the
+/// environment, and builds it when that is clean, as `afkd validate` does: the program and
+/// every diagnostic, ordered by file, then by where it starts.
+fn run(
+    files: &BTreeMap<String, String>,
+    plugins: &Plugins,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> (Program, Vec<FileDiagnostic>) {
     let installed = plugins.installed();
     let program = load_from(
         Tree::Memory(files),
         Path::new(ENTRY_FILE),
         &LoadOptions { installed },
     );
-    let resolved = resolve(
-        &program,
-        &ResolveOptions {
-            installed,
-            env: &env,
-        },
-    );
+    let resolved = resolve(&program, &ResolveOptions { installed, env });
     let opts = CheckOptions {
         installed,
         schemas: plugins,
-        env: &env,
+        env,
     };
     let checked = check_program(&program, &resolved, &opts);
     let mut diagnostics: Vec<FileDiagnostic> = program

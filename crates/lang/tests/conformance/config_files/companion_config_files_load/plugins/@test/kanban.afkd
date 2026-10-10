@@ -1,0 +1,2 @@
+this is not a package // warning: @test/kanban is a provider plugin, which reads no config file, so this file is ignored // hint: its settings go in the services and agents of its kinds
+x :: (

@@ -1,0 +1,23 @@
+// case: fail
+// spec: 7.7
+
+
+fanout :: proc(xs: list[string], total: int) {
+  count := 0
+  m := { done: 0 }
+  parallel {
+    count = 1 // error: a parallel branch cannot assign count, declared outside it // note: count is declared here (daemon.afkd:6) // hint: declare a local in the branch with :=, or assign after the parallel
+    m["done"] = 2 // error: a parallel branch cannot assign m, declared outside it // note: m is declared here (daemon.afkd:7) // hint: declare a local in the branch with :=, or assign after the parallel
+    {
+      mine := 3
+      mine = 4
+    }
+    total += 1 // error: a parallel branch cannot assign total, declared outside it // note: total is declared here (daemon.afkd:5) // hint: declare a local in the branch with :=, or assign after the parallel
+  }
+  parallel(max=2) for x in xs {
+    count += 1 // error: a parallel branch cannot assign count, declared outside it // note: count is declared here (daemon.afkd:6) // hint: declare a local in the branch with :=, or assign after the parallel
+    n := len(x)
+    n = 0
+  }
+  count = 5
+}

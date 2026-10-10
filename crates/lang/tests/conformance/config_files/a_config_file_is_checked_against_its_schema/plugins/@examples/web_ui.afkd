@@ -1,0 +1,4 @@
+// ~/.config/afkd/plugins/@examples/web_ui.afkd // error: missing required setting "token" for plugin @examples/web_ui // hint: add token "…"
+port  "8080" // error: expected int, found string // note: setting "port" takes an int // hint: write 8080 without quotes
+theme blue // error: theme has no value "blue" // hint: write one of its words, such as theme light // note: theme takes light or dark
+thme  dark // error: unknown setting "thme" for plugin @examples/web_ui // hint: did you mean "theme"?

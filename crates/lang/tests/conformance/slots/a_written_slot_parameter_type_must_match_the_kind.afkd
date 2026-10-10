@@ -1,0 +1,35 @@
+// case: fail
+// spec: 12.6
+import "core"; import "core:fswatch"; import "core:daily"; import "core:manual"; import "core:webhook"
+import "@test/kanban"
+
+nightly :: service(daily) {
+  at [ "09:00" ]
+  on_run(run: string) { } // error: parameter "run" of on_run is core.Run under service(daily), not string // hint: write on_run(run: core.Run)
+}
+
+cards :: service(kanban) {
+  board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
+  on_claim(card: kanban.Pull_Request) { } // error: parameter "card" of on_claim is kanban.Card under service(kanban), not kanban.Pull_Request // hint: write on_claim(card: kanban.Card)
+  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) { }
+  on_run(run: core.Run, card: kanban.Card) { }
+}
+
+watch :: service(fswatch) {
+  paths [ "src" ]
+  on_run(run: core.Run, changes: list[int]) { } // error: parameter "changes" of on_run is list[string] under service(fswatch), not list[int] // hint: write on_run(run: core.Run, changes: list[string])
+}
+
+hook :: service(webhook) {
+  secret "0123456789abcdef0123456789abcdef"
+  on_run(run: core.Run, request: webhook.Request) { }
+}
+
+typo :: service(manual) {
+  on_run(run: afkd.Rn) { } // error: unknown type "afkd.Rn" // hint: did you mean "core.Run"?
+  on_stop() { }
+}
+
+elsewhere :: service(manual) {
+  on_run(run: board.Card) { } // error: unknown type "board.Card" // hint: a qualified type is a std package's type such as core.Run or fs.Error, a handle type of a plugin this file imports, such as kanban.Card, or a struct or enum of a package it imports, such as shared.Repo
+}

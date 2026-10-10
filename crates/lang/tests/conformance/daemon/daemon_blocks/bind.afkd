@@ -1,0 +1,3 @@
+// 監視
+
+daemon { runs_dir "/srv/afkd/runs" } // error: only one `daemon` block // note: the first is here (daemon.afkd:5) // hint: merge their settings into one block

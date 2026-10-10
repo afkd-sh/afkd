@@ -1,0 +1,4 @@
+name = "@local/notifier"
+version = "0.1.0"
+proto = 2
+shape = "companion"

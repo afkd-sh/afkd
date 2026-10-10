@@ -1,0 +1,18 @@
+// case: fail
+// spec: 10.1
+import "core"; import "core:daily"
+
+jail :: sandbox {
+  network    loopback
+  read_write [ "/srv/リポ", run.scratch_dir ] // warning: the run's scratch dir is bound automatically // hint: remove it: every sandbox binds the run's scratch dir read-write
+  read_only  [ run.scratch_dir, "/usr/" ] // warning: the run's scratch dir is bound automatically // hint: remove it: every sandbox binds the run's scratch dir read-write
+}
+
+nightly :: service(daily) {
+  at       [ "09:00" ]
+  work_dir "/srv/リポ/app"
+  sandbox  jail
+  on_run(run: core.Run) {
+    $ ls #{run.scratch_dir}
+  }
+}

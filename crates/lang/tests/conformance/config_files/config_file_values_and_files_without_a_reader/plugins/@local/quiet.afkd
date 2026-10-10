@@ -1,0 +1,1 @@
+volume 3 // warning: plugin @local/quiet has no config schema, so this file is ignored // hint: delete the file, or check the plugin's docs for where its settings go

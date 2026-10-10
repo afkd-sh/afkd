@@ -1,0 +1,5 @@
+# A companion with no config file: it runs on its defaults, and nothing is reported.
+name = "@local/pager"
+version = "0.1.0"
+proto = 2
+shape = "companion"

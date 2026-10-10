@@ -1,0 +1,27 @@
+// case: fail
+// spec: 12.6
+import "core"; import "core:daily"; import "core:manual"
+import "@test/kanban"
+
+nightly :: service(daily) {
+  at [ "09:00" ]
+  on_start { // error: slot "on_start" needs parentheses // hint: write on_start() { … }
+    $ ./warm-cache.sh
+  }
+  on_run { // error: slot "on_run" needs parentheses // hint: write on_run(run: core.Run) { … }
+    $ echo "#{run.id}"
+  }
+}
+
+cards :: service(kanban) {
+  board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
+  on_done { // error: slot "on_done" needs parentheses // hint: write on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) { … }
+    kanban.comment(card, "landed in #{outcome.duration} ✓") // warning: the kanban.Error? that kanban.comment returns is never used // hint: check it, as in err := kanban.comment(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.comment(…)
+  }
+  on_run(run: core.Run, card: kanban.Card) { }
+}
+
+plain :: service(manual) {
+  env(run) { } // error: "env" is not a code slot: only a slot takes parameters // hint: drop the parameters: env …
+  on_run(run: core.Run) { }
+}

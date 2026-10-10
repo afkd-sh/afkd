@@ -1,0 +1,21 @@
+// case: fail
+// spec: 15.1
+import "core:env"; import "core:git"
+
+jail :: sandbox { network none }
+
+scoped :: proc() {
+  with 3 { // error: with takes a core.Scope, found int // hint: with enters a scope, such as sandbox(…), git.worktree(…) or env.vars(…)
+    $ true
+  }
+  with sh("make") { // error: with takes a core.Scope, found core.Process_Result // hint: with enters a scope, such as sandbox(…), git.worktree(…) or env.vars(…)
+    $ true
+  }
+  git.worktree("origin/master") // error: a core.Scope is valid only directly after with // hint: enter it: with git.worktree("origin/master") { … }
+  wt := git.worktree("origin/master") // error: a core.Scope is valid only directly after with // hint: enter it: with git.worktree("origin/master") { … }
+  with (sandbox(jail)) {
+    with env.vars({ DEPLOY_ENV: "staging" }) {
+      $ ./deploy.sh
+    }
+  }
+}

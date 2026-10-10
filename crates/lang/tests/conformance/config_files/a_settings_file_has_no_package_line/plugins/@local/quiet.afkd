@@ -1,0 +1,2 @@
+package main // error: a file's package is its directory; delete this line // hint: without it, the file goes on with `endpoint "orion:8788"` (plugins/@local/quiet.afkd:2)
+endpoint "orion:8788"

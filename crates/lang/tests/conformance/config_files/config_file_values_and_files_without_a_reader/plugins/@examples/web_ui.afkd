@@ -1,0 +1,2 @@
+port  env.get("WEB_UI_PORT") // error: expected int, found string? // note: setting "port" takes an int
+token "#{run.id}" // error: a settings file value is a literal or env.get(…) // hint: write the value itself, or env.get("NAME") ?? … to read it from the environment

@@ -1,0 +1,36 @@
+// case: fail
+// spec: 12.6, 14.7
+import "core"; import "core:daily"; import "vendor:claude"
+import "@test/kanban"
+
+SCRATCH :: "#{run.scratch_dir}/cache" // error: unknown name "run" // hint: settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR
+
+stamp :: proc() {
+  // error-next: unknown name "run" // hint: there is no run namespace: run data is a run slot's first parameter, as in on_run(run: core.Run) { … }, and a proc takes it as run: core.Run
+  $ touch #{run.scratch_dir}/started
+}
+
+keep :: proc(run: core.Run) {
+  $ touch #{run.scratch_dir}/kept
+}
+
+bot :: agent(claude) {
+  session run.claim // error: unknown name "run" // hint: settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR // error: session takes a bare word // hint: write one of none, per_claim or shared
+}
+
+jail :: sandbox {
+  read_write [ "#{run.scratch_dir}/x" ] // error: unknown name "run" // hint: settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR
+}
+
+nightly :: service(daily) {
+  at       [ "09:00" ]
+  work_dir "/srv/runs/#{run.id}" // error: unknown name "run" // hint: settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR
+  env      { CARD: run.claim, LABEL: "日本 ✓" } // error: unknown name "run" // hint: settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR
+  sandbox  jail
+  on_run(run: core.Run) {
+    $ echo #{run.id}
+  }
+  on_stop() {
+    keep(run) // error: proc "keep" takes a core.Run, and on_stop has no run // note: on_start, on_stop and a hook run before the run, such as on_claim, are not part of any run (lang-v2 §12.6) // hint: call it from a run slot, such as on_run // error: unknown name "run" // hint: there is no run namespace: run data is a run slot's first parameter, as in on_run(run: core.Run) { … }, and a proc takes it as run: core.Run
+  }
+}

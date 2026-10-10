@@ -1,0 +1,80 @@
+// case: fail
+// spec: 4.3, 22.16
+import "core"; import "core:fswatch"; import "core:monthly"; import "vendor:claude"
+
+DOC_PATHS :: [ "docs", "日本/設計 ノート" ]
+EVENTS    :: [ "create" ]
+
+jail :: sandbox {
+  read_write "/srv/api"
+  read_only  run.scratch_dir // warning: the run's scratch dir is bound automatically // hint: remove it: every sandbox binds the run's scratch dir read-write
+}
+
+loose :: sandbox {
+  read_only "./相対" // error: read_only takes an absolute path, not "./相対" // hint: start it with /; a relative path, "." included, is an error here
+}
+
+coder :: agent(claude) {
+  skills "missing-日本" // warning: skill "missing-日本" is not bundled or provided by an installed plugin // note: afkd doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/
+  tools  "Bash"
+}
+
+docs :: service(fswatch) {
+  paths  DOC_PATHS
+  events modify
+  match  "**/*.md"
+  on_run(run: core.Run, changes: list[string]) {
+    $ make docs
+  }
+}
+
+home :: service(fswatch) {
+  paths  "~/src/日本" // error: a path in paths cannot start with ~ // hint: write "#{HOME}/…", with HOME :: env.get("HOME") ?? "/root"
+  events "modify" // error: modify is a bare word here // hint: write modify, without quotes
+  on_run(run: core.Run, changes: list[string]) {
+    $ make
+  }
+}
+
+typo :: service(fswatch) {
+  paths  "src"
+  events modfy // error: events has no value "modfy" // hint: did you mean "modify"? // note: events takes create, modify or delete
+  ignore EVENTS
+  on_run(run: core.Run, changes: list[string]) {
+    $ make
+  }
+}
+
+words :: service(fswatch) {
+  paths  "src"
+  events EVENTS // error: events takes a bare word // hint: write one of create, modify or delete
+  on_run(run: core.Run, changes: list[string]) {
+    $ make
+  }
+}
+
+month_end :: service(monthly) {
+  day      31 // warning: day 31 never runs in a month shorter than 31 days // note: such a month is skipped, not shifted to its last day // hint: use last or a last_<weekday> token for the end of every month
+  at       "02:00"
+  work_dir "/srv/api/sub"
+  sandbox  jail
+  on_run(run: core.Run) {
+    $ make
+  }
+}
+
+late :: service(monthly) {
+  day 32 // error: day must be 1 to 31 or last, first_mon, first_tue, first_wed, first_thu, first_fri, first_sat, first_sun, first_weekday, second_mon, second_tue, second_wed, …, not 32
+  at  5 // error: expected list[string], found int // note: setting "at" takes a list[string]
+  on_run(run: core.Run) {
+    $ make
+  }
+}
+
+last :: service(monthly) {
+  day last
+  at  "03:00"
+  on_run(run: core.Run) {
+    $ make
+  }
+}

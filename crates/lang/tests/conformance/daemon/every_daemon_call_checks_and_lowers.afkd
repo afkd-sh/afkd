@@ -1,0 +1,35 @@
+// case: check
+// spec: 14.3, 14.4
+import "core"; import "core:daemon"; import "core:manual"
+
+daemon {
+  runs_dir "/srv/afkd/runs"
+}
+
+heavy :: queue {
+  capacity 2
+}
+
+web :: service(manual) {
+  queue heavy
+  on_run(run: core.Run) {
+    $ echo 起動
+  }
+}
+
+upkeep :: service(manual) {
+  on_run(run: core.Run) {
+    r := daemon.start(web)
+    _ = daemon.stop(self)
+    _ = daemon.restart(web, wait=true, timeout=5m)
+    _ = daemon.run(web, wait=false)
+    _ = daemon.set_capacity(heavy, 1)
+    _ = daemon.reset_capacity(heavy)
+    q := daemon.reload()
+    _ = daemon.quit()
+    $ echo "#{r == nil} — 再起動: #{q == nil}"
+    if q != nil {
+      $ echo "#{q.message} #{q.service}"
+    }
+  }
+}

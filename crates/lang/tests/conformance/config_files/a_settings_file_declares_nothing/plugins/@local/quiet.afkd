@@ -1,0 +1,2 @@
+PORT :: 8080 // error: a settings file declares nothing // hint: write `key value`
+port PORT

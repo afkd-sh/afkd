@@ -1,0 +1,2 @@
+color truecolor
+} // error: unmatched `}` // hint: nothing before it opens it: delete it, or add the `{` it closes

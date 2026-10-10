@@ -1,0 +1,80 @@
+// case: fail
+// spec: 9.1, 9.2
+import "core"; import "core:interval"; import "vendor:claude"; import "vendor:codex"
+
+import "@test/kanban"
+
+CARD :: "card"
+
+coder :: agent(codex) {
+  tools   [ "Bash" ] // error: unknown setting "tools" for agent(codex) // note: tools is a setting of claude // hint: remove it, or declare agent(claude)
+  modle   "gpt-5.1-codex" // error: unknown setting "modle" for agent(codex) // hint: did you mean "model"?
+  effort  max // error: effort has no value "max" // hint: write one of its words, such as effort minimal // note: effort takes minimal, low, medium, high or xhigh
+  timeout "4h" // error: expected duration, found string // note: setting "timeout" takes a duration // hint: write 4h without quotes
+}
+
+zero :: agent(claude) {
+  timeout 0s // error: timeout must be longer than 0s // hint: write a duration above 0s, such as 30m
+}
+
+sessioned :: agent(claude) {
+  session per_claim // error: session per_claim needs a trigger that claims work // note: agent "sessioned" is used by service "ticker" (daemon.afkd:55), and service(interval) claims nothing // hint: drop session per_claim, or use the agent only under a claiming trigger
+}
+
+fast :: agent(kanban.fast) {
+  tier    large
+  timeout 10m
+  model   "fast-1" // error: unknown setting "model" for agent(kanban.fast) // hint: its settings are timeout, skills, session or tier
+}
+
+main_worker :: agent(kanban) { // error: plugin kanban marks no main agent kind // hint: name one of its kinds: agent(kanban.fast)
+  timeout 10m
+}
+
+use_fast :: proc(a: kanban.Fast_Agent) -> string {
+  r := a <- "go"
+  return r.text
+}
+
+use_slow :: proc(a: kanban.Fast_Agent) {
+  a <- "go" // warning: the kanban.Fast_Reply that a <- … returns is never used // hint: check it, as in r := a <- … then if !r.ok { fail(r.error) }, or drop it with _ = a <- …
+}
+
+ask :: proc() {
+  sessioned <- "summarise the card" // warning: the claude.Reply that sessioned <- … returns is never used // hint: check it, as in r := sessioned <- … then if !r.ok { fail(r.error) }, or drop it with _ = sessioned <- …
+}
+
+note :: proc(run: core.Run) {
+  $ echo "took #{run.id}"
+}
+
+report :: proc(outcome: core.Outcome) {
+  $ echo "ok #{outcome.ok} after #{outcome.duration}: #{outcome.error}"
+}
+
+ticker :: service(interval) {
+  every 1s
+  on_run(run: core.Run) {
+    ask()
+    $ echo #{run.id} #{CARD}
+    $ echo #{run.scratch_dir}
+  }
+}
+
+cards :: service(kanban) {
+  board     "b"
+  api_key   "k"
+  token     "t"
+  pick_from "Up for Grabs"
+  on_claim(card: kanban.Card) {
+    $ echo claimed #{card.key}
+  }
+  on_run(run: core.Run, card: kanban.Card) {
+    note(run)
+    ask()
+  }
+  on_done(_: core.Run, card: kanban.Card, outcome: core.Outcome) {
+    report(outcome)
+    $ echo "done in #{outcome.duration}"
+  }
+}

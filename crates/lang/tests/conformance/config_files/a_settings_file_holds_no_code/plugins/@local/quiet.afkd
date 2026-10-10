@@ -1,0 +1,17 @@
+port 8080
+on_run { sh("make deploy") } // error: a settings file holds no code // hint: code lives in the config tree's services; this file takes `key value` settings
+
+// A slot, parameters and all, and one with nothing in its body.
+on_run(run) { // error: a settings file holds no code // hint: code lives in the config tree's services; this file takes `key value` settings
+  $ echo #{run.id} → 本番
+}
+on_stop() { } // error: a settings file holds no code // hint: code lives in the config tree's services; this file takes `key value` settings
+
+// At any depth, and a block spanning lines is underlined to the end of its first.
+keys {
+  global {
+    quit { // error: a settings file holds no code // hint: code lives in the config tree's services; this file takes `key value` settings
+      notify("通知 👋")
+    }
+  }
+}

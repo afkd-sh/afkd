@@ -1,22 +1,32 @@
 //! lang-v2's two worked examples parse without an error: §24's selfdev package tree
 //! and §20.5's v2 half, copied under `fixtures/` with the tracker plugin renamed
 //! `kanban` and no `package` lines, since each file's directory names its package.
-//! `schemas.rs` checks the selfdev tree, this file the before-and-after one, and `ir.rs`
-//! builds them.
+//! This file checks both, and `ir.rs` builds them.
 
 mod support;
+
+use std::fs;
+use std::path::Path;
 
 use afkd_lang::ast::{
     DeclValue, DefKind, ExprKind, ForIter, ImportKind, Item, SettingValue, Stmt, StmtKind,
     TypeKind, UnaryOp,
 };
 use afkd_lang::{parse, Parsed};
-use support::{assert_typecheck, config_dir};
+use support::{assert_typecheck, config_dir, provider};
 
 const MAIN: &str = include_str!("fixtures/selfdev/daemon.afkd");
 const QUEUES: &str = include_str!("fixtures/selfdev/shared/queues.afkd");
 const SELFDEV: &str = include_str!("fixtures/selfdev/selfdev/selfdev.afkd");
 const BEFORE_AFTER: &str = include_str!("fixtures/before_after.afkd");
+
+/// The environment §24's selfdev fixture reads.
+const SELFDEV_ENV: [(&str, &str); 4] = [
+    ("HOME", "/home/user"),
+    ("KANBAN_API_KEY", "key"),
+    ("KANBAN_TOKEN", "token"),
+    ("GH_TOKEN", "ghp_x"),
+];
 
 #[track_caller]
 fn parse_clean(src: &str) -> Parsed {
@@ -401,4 +411,37 @@ fn the_before_and_after_example_parses_clean() {
 fn the_before_and_after_example_type_checks_clean() {
     let dir = config_dir(&[("daemon.afkd", BEFORE_AFTER)]);
     assert_typecheck(dir.path(), &[], &[], "");
+}
+
+#[test]
+fn the_complete_example_checks_clean_against_the_kanban_double() {
+    // §24 as a tree, the tracker renamed `kanban`: every agent, sandbox, lane and
+    // service setting, the plugin's main kind and hooks with their parameters, procs
+    // taking the run as `core.Run`, `session per_claim` on an agent only claiming
+    // services use, and the outcome in post-run hooks.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/selfdev");
+    let installed = [provider(&root, "@test/kanban")];
+    assert_typecheck(&root, &installed, &SELFDEV_ENV, "");
+
+    // The same tree with `board` dropped from `develop`: the pass above is not vacuous.
+    let read = |path: &str| fs::read_to_string(root.join(path)).unwrap();
+    let selfdev = read("selfdev/selfdev.afkd");
+    let without_board = selfdev.replacen("  board         KANBAN_BOARD\n", "", 1);
+    assert_ne!(selfdev, without_board);
+    let dir = config_dir(&[
+        ("daemon.afkd", &read("daemon.afkd")),
+        ("shared/queues.afkd", &read("shared/queues.afkd")),
+        ("selfdev/selfdev.afkd", &without_board),
+    ]);
+    let installed = [provider(dir.path(), "@test/kanban")];
+    assert_typecheck(
+        dir.path(),
+        &installed,
+        &SELFDEV_ENV,
+        r#"selfdev/selfdev.afkd:161:1: error: missing required setting "board" for service(kanban)
+develop :: service(kanban) {
+^^^^^^^
+  hint: add board "…"
+"#,
+    );
 }

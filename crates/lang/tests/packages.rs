@@ -1,8 +1,10 @@
 //! The package loader over real directory trees (lang-v2 §3, §16.6, §17.1): a directory
-//! is a package, imports are paths from the config root, per-file imports, conf packs,
-//! `daemon` blocks and companion config files, what a load holds, and the trees no case
-//! can hold (permissions, symlinks, unreadable files). The `package` line's error and
-//! the §18.2 "Packages" errors are the conformance cases in `tests/conformance/packages/`.
+//! is a package, imports are paths from the config root, per-file imports, conf packs and
+//! companion config files, what a load holds, and the trees no case can hold
+//! (permissions, symlinks, unreadable files). The `package` line's error and the §18.2
+//! "Packages" errors are the conformance cases in `tests/conformance/packages/`; the
+//! `daemon` block's are in `tests/conformance/daemon/`, and what a companion's config
+//! file and a leftover `.conf` report is in `tests/conformance/config_files/`.
 
 mod support;
 
@@ -473,33 +475,6 @@ fn a_conf_pack_imported_under_as_keeps_its_identity() {
 }
 
 #[test]
-fn daemon_blocks() {
-    let dir = tree(&[
-        (
-            "daemon.afkd",
-            "import \"apps\"\n\ndaemon {\n  listen   \"0.0.0.0:8788\"\n  password env.get(\"AFKD_PASSWORD\") ?? \"REPLACE_ME\"\n}\n",
-        ),
-        ("bind.afkd", "// 監視\n\ndaemon { runs_dir \"/srv/afkd/runs\" }\n"),
-        ("apps/selfdev.afkd", "\ndaemon { }\n"),
-        ("old/selfdev.afkd", "daemon { }\n"),
-    ]);
-    assert_rendered(
-        &dir,
-        &[],
-        r#"bind.afkd:3:1: error: only one `daemon` block
-daemon { runs_dir "/srv/afkd/runs" }
-^^^^^^
-  note: the first is here (daemon.afkd:3)
-  hint: merge their settings into one block
-apps/selfdev.afkd:2:1: error: a `daemon` block belongs in package main
-daemon { }
-^^^^^^
-  hint: move it into a file of the entry file's directory
-"#,
-    );
-}
-
-#[test]
 fn companion_config_files_load() {
     let dir = tree(&[
         ("daemon.afkd", ""),
@@ -520,19 +495,6 @@ fn companion_config_files_load() {
         plugin(&dir, "@test/kanban", PluginShape::Provider),
     ];
     let program = load_tree(&dir, &installed);
-    // A provider reads no config file, so its file is ignored with a warning (§16.4).
-    assert_eq!(
-        program.render_diagnostics(),
-        r##"plugins/@local/notifier.afkd:1:1: error: a file's package is its directory; delete this line
-package notifier
-^^^^^^^^^^^^^^^^
-  hint: without it, the file goes on with `channel "#ops"` (plugins/@local/notifier.afkd:2)
-plugins/@test/kanban.afkd:1:1: warning: @test/kanban is a provider plugin, which reads no config file, so this file is ignored
-
-^
-  hint: its settings go in the services and agents of its kinds
-"##
-    );
     // `@local/pager` has no file, so it runs on its manifest's defaults.
     let configs: Vec<&str> = program.plugin_configs.keys().map(String::as_str).collect();
     assert_eq!(configs, ["@examples/web_ui", "@local/notifier"]);
@@ -569,22 +531,6 @@ fn leftover_conf_settings_files_warn() {
     ]);
     let installed = [plugin(&dir, "@examples/web_ui", PluginShape::Companion)];
     let program = load_tree(&dir, &installed);
-    assert_eq!(
-        program.render_diagnostics(),
-        r#"top.conf:1:1: warning: the client file is top.afkd, so this file is ignored
-
-^
-  hint: rename it to top.afkd
-plugins/@examples/web_ui.conf:1:1: warning: a plugin's settings file is plugins/@examples/web_ui.afkd, so this file is ignored
-
-^
-  hint: rename it to plugins/@examples/web_ui.afkd
-plugins/@nobody/gone.conf:1:1: warning: a plugin's settings file is plugins/@nobody/gone.afkd, so this file is ignored
-
-^
-  hint: rename it to plugins/@nobody/gone.afkd
-"#
-    );
     // The companion's settings come from its `.afkd` file alone.
     let web_ui = &program.plugin_configs["@examples/web_ui"];
     let port = &web_ui.body.settings[0];

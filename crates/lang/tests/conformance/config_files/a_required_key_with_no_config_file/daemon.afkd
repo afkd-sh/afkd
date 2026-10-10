@@ -1,0 +1,3 @@
+// case: fail // error: missing required setting "token" for plugin @examples/web_ui, which has no config file // hint: create plugins/@examples/web_ui.afkd and set token there
+// spec: 16.4
+

@@ -1,0 +1,8 @@
+// case: fail
+// spec: 17.1
+import "apps"; import "core:env"
+
+daemon {
+  listen   "0.0.0.0:8788"
+  password env.get("AFKD_PASSWORD") ?? "REPLACE_ME"
+}
