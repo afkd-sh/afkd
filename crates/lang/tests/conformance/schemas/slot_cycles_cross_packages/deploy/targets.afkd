@@ -1,0 +1,21 @@
+
+
+Target :: schema {
+  host:    string,
+  on_done: proc(),
+}
+
+ship :: proc(t: Target) {
+  t.on_done()
+}
+
+retry :: proc() {
+  staging.on_done() // error: recursive call: deploy.retry -> deploy.staging::on_done -> deploy.retry // hint: a proc cannot call itself, directly or through other procs
+}
+
+staging :: Target {
+  host "staging.example.com"
+  on_done() {
+    retry()
+  }
+}

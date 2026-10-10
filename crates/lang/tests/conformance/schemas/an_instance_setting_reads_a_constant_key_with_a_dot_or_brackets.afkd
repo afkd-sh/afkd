@@ -1,0 +1,18 @@
+// case: check
+// spec: 5.11
+// An instance's setting is a settings line, so it keeps the dot (§4.3), in an
+// interpolation too, and reads the key the brackets do.
+
+SITES :: { blog: { dir: "/srv/ブログ 📝" }, "web-ui": { dir: "ui — 日本" } }
+
+Target :: schema { dir: string, url: string }
+
+dotted :: Target {
+  dir SITES.blog.dir
+  url "https://#{SITES["web-ui"].dir}/x"
+}
+
+bracketed :: Target {
+  dir SITES["blog"]["dir"]
+  url "https://#{SITES["web-ui"]["dir"]}/x"
+}

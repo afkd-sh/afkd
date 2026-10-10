@@ -1,0 +1,11 @@
+// case: fail
+// spec: 5.11
+// A field's default is a load-time value of its field's type.
+import "core:time"
+
+Target :: schema {
+  retries: int = "three", // error: expected int, found string // note: field retries is declared here (daemon.afkd:7)
+  host:    string = run.scratch_dir, // error: unknown name "run" // hint: settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR
+  stamp:   string = time.now(), // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+  notify:  string? = nil,
+}

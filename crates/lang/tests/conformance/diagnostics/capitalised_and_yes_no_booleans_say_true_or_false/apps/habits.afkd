@@ -1,0 +1,9 @@
+
+flags :: proc() {
+  verbose := True // error: unknown name "True" // hint: did you mean "true"?
+  quiet := False // error: unknown name "False" // hint: did you mean "false"?
+  dry := no // error: unknown name "no" // hint: did you mean "false"?
+  if yes { // error: unknown name "yes" // hint: did you mean "true"?
+    $ echo "#{verbose} #{quiet} #{dry}"
+  }
+}

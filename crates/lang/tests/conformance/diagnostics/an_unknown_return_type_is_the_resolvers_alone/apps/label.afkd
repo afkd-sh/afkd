@@ -1,0 +1,7 @@
+
+label :: proc(ok: bool) -> Strng { // error: unknown type "Strng" // hint: did you mean "string"?
+  if ok {
+    return
+  }
+  $ echo fell through
+}

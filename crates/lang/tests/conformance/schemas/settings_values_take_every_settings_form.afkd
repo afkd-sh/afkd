@@ -1,0 +1,43 @@
+// case: check
+// spec: 5.11
+// env: HOME=/home/ünï
+// A value is written as in any settings body: an enum field's bare word, a list field's
+// lone item, an instance by name, `nil`, a struct literal, a constant and `env.get(…)`.
+import "core"; import "core:env"
+
+Stage :: enum { canary, stable }
+
+Repo :: struct { path: string, branch: string }
+
+Hook :: schema {
+  command: string,
+}
+
+Target :: schema {
+  host:    string,
+  stage:   Stage = .canary,
+  regions: list[string] = [ "eu" ],
+  stages:  list[Stage],
+  backup:  Hook?,
+  notify:  string?,
+  repo:    Repo,
+  labels:  map[string] = { team: "ops" },
+  home:    string = env.get("HOME") ?? "/home/afkd",
+}
+
+MAIN_BRANCH :: "日本/main"
+
+pager :: Hook {
+  command "./page.sh --to 'on call'"
+}
+
+staging :: Target {
+  host    "staging.example.com"
+  stage   stable
+  regions "us-east"
+  stages  canary
+  backup  pager
+  notify  nil
+  repo    Repo{ path: "/srv/リポ", branch: MAIN_BRANCH }
+  labels  { }
+}

@@ -1,0 +1,4 @@
+// case: fail
+// spec: 18.2
+// `null`, `undefined` and `None` say there is no null, and a bare `nil` has no type.
+import "apps"

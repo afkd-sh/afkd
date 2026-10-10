@@ -1,0 +1,40 @@
+// case: check
+// spec: 5.11
+// A constant list holds instances by name, a proc passes them as their schema's type,
+// and a slot an instance leaves out is called all the same: it does nothing.
+import "core"
+
+Target :: schema {
+  host:    string,
+  retries: int = 3,
+  notify:  string?,
+  on_done: proc(),
+}
+
+staging :: Target {
+  host "staging.example.com"
+  on_done() {
+    $ ./notify.sh staging
+  }
+}
+
+production :: Target {
+  host    "example.com"
+  retries 5
+}
+
+deploy :: proc(t: Target) {
+  $ ./deploy.sh #{t.host}
+  t.on_done()
+}
+
+TARGETS :: [ staging, production ]
+
+ship_all :: proc() {
+  deploy(staging)
+  deploy(production)
+  production.on_done()
+  for t in TARGETS {
+    $ echo #{t.host} #{t.retries} #{t.notify ?? "–"}
+  }
+}

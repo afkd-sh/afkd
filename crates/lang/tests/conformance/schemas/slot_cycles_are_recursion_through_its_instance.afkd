@@ -1,0 +1,17 @@
+// case: fail
+// spec: 5.11, 8.2
+// A written slot is a node of the acyclic call graph (§8.2): called through its
+// instance, it is one edge.
+import "core"
+
+Target :: schema {
+  host:    string,
+  on_done: proc(),
+}
+
+staging :: Target {
+  host "staging.example.com"
+  on_done() {
+    staging.on_done() // error: recursive call: staging::on_done -> staging::on_done // hint: a proc cannot call itself, directly or through other procs
+  }
+}

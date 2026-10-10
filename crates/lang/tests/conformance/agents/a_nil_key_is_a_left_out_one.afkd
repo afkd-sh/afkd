@@ -1,0 +1,22 @@
+// case: check
+// spec: 9.5
+// `key: string? = nil` (§9.5): `nil`, written or passed on from a `string?`, loads as a
+// left-out key does.
+import "core"; import "core:manual"; import "vendor:claude"; import "vendor:codex"
+
+coder :: agent(claude) { model "opus" }
+reviewer :: agent(codex) { model "gpt-5.1-codex" }
+
+open_with :: proc(key: string? = nil) -> claude.Session {
+  return claude.session_open(coder, key)
+}
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    fresh := claude.session_open(coder)
+    none := claude.session_open(coder, nil)
+    passed := open_with()
+    keyed := open_with("card — カード #{run.id}")
+    $ echo "#{fresh == none} #{passed == keyed}"
+  }
+}

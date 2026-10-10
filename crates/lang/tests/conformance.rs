@@ -5,8 +5,10 @@
 //! A case lives in `tests/conformance/<topic>/`. It is one `.afkd` file, the tree's
 //! `daemon.afkd`, or a directory holding a package tree whose entry is `daemon.afkd`.
 //! Every case sits in a topic folder: `lexical/`, `syntax/`, `shell/`, `names/`,
-//! `packages/`, `constants/`, `types/`, `calls/`, `procs/`, `scopes/`, `slots/`,
-//! `services/`, `daemon/`, `config_files/` (a plugin's config file, §16.4), and the
+//! `packages/`, `constants/`, `types/`, `schemas/` (a user schema and its instances,
+//! §5.11), `calls/`, `procs/`, `agents/` (a session, §9.5), `scopes/`, `slots/`,
+//! `services/`, `daemon/`, `config_files/` (a plugin's config file, §16.4),
+//! `diagnostics/` (one mistake, one error, and other languages' habits, §18), and the
 //! topic the next change brings (`run/`).
 //!
 //! Every case sees the same installed plugins: the docs' stand-ins and
@@ -79,6 +81,7 @@ const WEB_UI_MANIFEST: &str =
 ///   claiming `pr` kind, a `fast` worker kind and the `Pull_Request` handle;
 /// - `@test/scribe`, a provider of workers only: its main kind `scribe` and `deep`, each
 ///   with its own agent and reply types;
+/// - `@test/plain`, a provider that marks no main kind: its one trigger kind `check`;
 /// - `@acme/ghost`, a provider whose manifest declares nothing;
 /// - `@local/notes`, `@acme/notes` and `@acme/main`, conf packs for the rules on a
 ///   package's name: one leaf in two scopes, and the entry package's own name;
@@ -95,6 +98,12 @@ const TEST_PLUGINS: &[(&str, PluginShape, &str, &[&str])] = &[
         "@test/scribe",
         PluginShape::Provider,
         include_str!("conformance_plugins/@test/scribe/afkd-plugin.toml"),
+        &[],
+    ),
+    (
+        "@test/plain",
+        PluginShape::Provider,
+        include_str!("conformance_plugins/@test/plain/afkd-plugin.toml"),
         &[],
     ),
     ("@acme/ghost", PluginShape::Provider, EMPTY_PROVIDER, &[]),

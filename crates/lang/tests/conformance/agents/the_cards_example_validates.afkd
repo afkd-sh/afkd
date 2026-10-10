@@ -1,0 +1,33 @@
+import "core"
+import "vendor:claude"
+import "@test/kanban"
+
+coder :: agent(claude) {
+  model "opus"
+}
+
+develop :: service(kanban) {
+  board     "b"
+  api_key   "k"
+  token     "t"
+  pick_from "Up for Grabs"
+  on_claim(card: kanban.Card) {
+    chat := claude.session_open(coder)                 // a new conversation
+    _ = chat <- "read task.md and plan the change"
+    _ = chat <- "now implement the plan"               // same conversation
+    review(chat)
+
+    memory := claude.session_open(coder, card.key)     // resumes this card's conversation across runs
+    _ = memory <- "the reviewer asked for changes, apply them"
+
+    _ = coder <- "summarise the repo"                  // a plain send is unchanged
+  }
+  on_run(run: core.Run, card: kanban.Card) {
+    $ echo "#{card.key}"
+  }
+}
+
+review :: proc(chat: claude.Session) {
+  r := chat <- "list the risks in what you just wrote"
+  if !r.ok { fail(r.error) }
+}

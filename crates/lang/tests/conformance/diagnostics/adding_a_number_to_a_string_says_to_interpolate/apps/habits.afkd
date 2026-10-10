@@ -1,0 +1,6 @@
+
+greet :: proc(first: string, last: string, tries: int) {
+  full := first + " " + last
+  label := "try " + tries // error: cannot apply + to string and int // hint: write "try #{tries}"
+  $ echo #{full} #{label}
+}

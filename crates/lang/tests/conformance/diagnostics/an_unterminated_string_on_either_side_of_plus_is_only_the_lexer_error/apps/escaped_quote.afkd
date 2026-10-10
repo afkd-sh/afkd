@@ -1,0 +1,4 @@
+go_again :: proc(n: int) {
+  // error-next: unterminated string // hint: a "..." string ends on its own line
+  y := n + "ab\"
+}

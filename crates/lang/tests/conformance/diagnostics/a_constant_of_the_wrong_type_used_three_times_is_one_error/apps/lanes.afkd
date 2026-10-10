@@ -1,0 +1,14 @@
+import "core:daemon"
+LIMIT :: "3"
+
+heavy :: queue {
+  capacity LIMIT // error: expected int, found string // note: setting "capacity" takes an int // note: "LIMIT" is a string, declared here (apps/lanes.afkd:2)
+}
+
+light :: queue {
+  capacity LIMIT
+}
+
+widen :: proc() {
+  daemon.set_capacity(heavy, LIMIT) // warning: the daemon.Error? that daemon.set_capacity returns is never used // hint: check it, as in err := daemon.set_capacity(…) then if err != nil { fail(err.message) }, or drop it with _ = daemon.set_capacity(…)
+}

@@ -1,0 +1,8 @@
+
+greet :: proc(name: string) {
+  $ echo #{name}
+}
+
+go :: proc() {
+  greet(nme="世界") // error: greet has no parameter "nme" // hint: did you mean "name"?
+}

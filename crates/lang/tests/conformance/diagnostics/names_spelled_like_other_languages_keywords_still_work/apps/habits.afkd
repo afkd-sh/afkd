@@ -1,0 +1,17 @@
+
+while :: proc(n: int) {
+  $ echo "#{n} ✓"
+}
+
+go :: proc(n: int) {
+  let := "日本"
+  if n > 0 {
+    $ echo #{let}
+  }
+  elif := n
+  while(elif)
+  var := [
+    "長い",
+  ]
+  $ echo #{len(var)}
+}

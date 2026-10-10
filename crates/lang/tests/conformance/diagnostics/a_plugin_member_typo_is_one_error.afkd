@@ -1,0 +1,12 @@
+// case: fail
+// spec: 18.1
+// A misspelt plugin action is one error, not also one where its result is read.
+
+import "@test/kanban"
+
+go :: proc(card: kanban.Card) {
+  r := kanban.coment(card, "landed ✓") // error: plugin kanban has no action "coment" // hint: did you mean "comment"?
+  if r != nil {
+    $ echo #{r.message}
+  }
+}

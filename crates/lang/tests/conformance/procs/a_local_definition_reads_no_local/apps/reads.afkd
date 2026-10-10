@@ -1,0 +1,19 @@
+import "core"; import "core:env"; import "vendor:claude"
+
+ship :: proc(model: string, paths: list[string]) {
+  tag := "v1 — ünï"
+  writer :: agent(claude) {
+    model model // error: parameter "model" cannot be read in a local definition // note: "writer" is evaluated at load, before any run, as a top-level definition is // hint: use a literal, a constant or env.get(…)
+  }
+  LABEL :: "release #{tag}" // error: local "tag" cannot be read in a local definition // note: "LABEL" is evaluated at load, before any run, as a top-level definition is // hint: use a literal, a constant or env.get(…)
+  for p in paths {
+    jail :: sandbox {
+      read_only p // error: loop variable "p" cannot be read in a local definition // note: "jail" is evaluated at load, before any run, as a top-level definition is // hint: use a literal, a constant or env.get(…)
+    }
+  }
+  helper :: proc() -> string {
+    return model // error: local proc "helper" cannot capture parameter "model" // hint: add a parameter to "helper" and pass model in
+  }
+  REGION_NAME :: env.get("REGION") ?? "eu-north"
+  writer <- "ship #{LABEL} to #{REGION_NAME}: #{helper()}" // warning: the claude.Reply that writer <- … returns is never used // hint: check it, as in r := writer <- … then if !r.ok { fail(r.error) }, or drop it with _ = writer <- …
+}

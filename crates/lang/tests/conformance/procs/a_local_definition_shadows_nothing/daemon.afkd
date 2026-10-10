@@ -1,0 +1,6 @@
+// case: fail
+// spec: 4.4
+// A local definition shadows nothing: no local, parameter, top-level name, import or
+// enclosing local definition; two in one block clash, as two differing only in case do.
+
+import "apps"

@@ -1,0 +1,20 @@
+// case: fail
+// spec: 5.11
+// A key written twice is an error.
+import "core"
+
+Target :: schema {
+  host:    string,
+  retries: int = 3,
+  notify:  string?,
+  on_done: proc(),
+  pick:    proc(xs: list[string]) -> string,
+}
+
+staging :: Target {
+  host "staging.example.com"
+  host "例え.example.com" // error: setting "host" is set twice // note: the first is here (daemon.afkd:15) // hint: remove one of them
+  pick(xs: list[string]) {
+    return xs[0]
+  }
+}

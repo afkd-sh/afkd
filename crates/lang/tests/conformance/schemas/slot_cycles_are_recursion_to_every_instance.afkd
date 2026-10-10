@@ -1,0 +1,25 @@
+// case: fail
+// spec: 5.11, 8.2
+// Conservative: `production` writes no slot, but `deploy`'s call reaches every
+// instance's `on_done`, `staging`'s among them.
+import "core"
+
+Target :: schema {
+  host:    string,
+  on_done: proc(),
+}
+
+deploy :: proc(t: Target) {
+  t.on_done() // error: recursive call: deploy -> staging::on_done -> deploy // hint: a proc cannot call itself, directly or through other procs
+}
+
+staging :: Target {
+  host "staging.example.com"
+  on_done() {
+    deploy(production)
+  }
+}
+
+production :: Target {
+  host "example.com"
+}

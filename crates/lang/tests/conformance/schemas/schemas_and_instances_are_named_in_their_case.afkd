@@ -1,0 +1,21 @@
+// case: fail
+// spec: 5.11
+// A schema's name is Ada_Case, an instance's lower_snake.
+import "core"
+
+Target :: schema {
+  host:    string,
+  retries: int = 3,
+  notify:  string?,
+  on_done: proc(),
+  pick:    proc(xs: list[string]) -> string,
+}
+
+deploy_target :: schema { host: string } // error: schema "deploy_target" is not Ada_Case // hint: rename it to "Deploy_Target"
+
+Staging :: Target { // error: instance "Staging" is not lower_snake // hint: rename it to "staging"
+  host "staging.example.com"
+  pick(xs: list[string]) {
+    return xs[0]
+  }
+}

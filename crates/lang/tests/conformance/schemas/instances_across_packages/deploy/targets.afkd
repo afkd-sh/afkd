@@ -1,0 +1,13 @@
+
+
+Target :: schema {
+  host:    string,
+  on_done: proc(),
+}
+
+staging :: Target {
+  host "staging.example.com"
+  on_done() {
+    $ ./notify.sh "stäging"
+  }
+}

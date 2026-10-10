@@ -1,0 +1,7 @@
+// case: fail
+// spec: 4.4
+// env: REGION=eu-west-1
+// A local definition is evaluated at load, so it reads no parameter, local or loop
+// variable, and a local proc captures none; a constant and `env.get(…)` are fine.
+
+import "apps"

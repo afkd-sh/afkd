@@ -5,5 +5,10 @@ NAME :: 'kanban' // error: unexpected character `'` // hint: strings are written
 // The parser then meets the name between the two backticks.
 X :: "媒体 #{`a`} done" // error: a backtick string cannot appear inside `#{...}` // hint: bind the text to a local first // error: a backtick string cannot appear inside `#{...}` // error: unexpected `a` in interpolation
 SAY :: 'say "hi" ✓' // error: unexpected character `'` // hint: strings are written in double quotes: "say \"hi\" ✓"
+// In a proc too, the hint writes the text in double quotes (§18.2).
+draft :: proc() {
+  label := 'ドラフト ✓' // error: unexpected character `'` // hint: strings are written in double quotes: "ドラフト ✓"
+  $ echo #{label}
+}
 // error-next: unexpected character `'` // hint: strings are written in double quotes: "..." // error-next: missing `;` between two declarations
 TITLE :: 'it

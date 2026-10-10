@@ -1,0 +1,30 @@
+// case: check
+// spec: 5.11, 8.2
+// No false edge (§8.2): a slot left out, a slot that calls another instance's, and a
+// value passed down a proc that calls none back.
+import "core"
+
+Target :: schema {
+  host:    string,
+  on_done: proc(),
+}
+
+deploy :: proc(t: Target) {
+  t.on_done()
+}
+
+staging :: Target {
+  host "staging.example.com"
+  on_done() {
+    production.on_done()
+  }
+}
+
+production :: Target {
+  host "example.com"
+}
+
+run_all :: proc() {
+  deploy(staging)
+  staging.on_done()
+}

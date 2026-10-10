@@ -1,0 +1,4 @@
+// case: fail
+// spec: 18.1
+// An unknown return type is the resolver's error alone, not also the checker's.
+import "apps"

@@ -1,0 +1,13 @@
+
+greet :: proc(name: string) {
+  $ echo #{name}
+}
+
+go :: proc(n: int) {
+  label := n + "日本 ✓" // error: cannot apply + to int and string // hint: write "#{n}日本 ✓"
+  $ echo #{label}
+  greet(label)
+  if label == "x" {
+    $ echo same
+  }
+}

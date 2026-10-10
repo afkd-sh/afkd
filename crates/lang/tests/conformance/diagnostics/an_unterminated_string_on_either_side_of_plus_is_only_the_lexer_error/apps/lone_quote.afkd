@@ -1,0 +1,2 @@
+// error-next: unterminated string // hint: a "..." string ends on its own line
+Y :: 1 + "

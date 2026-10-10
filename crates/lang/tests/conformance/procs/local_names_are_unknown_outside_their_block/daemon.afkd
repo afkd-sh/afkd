@@ -1,0 +1,7 @@
+// case: fail
+// spec: 4.4
+// A local definition is unknown outside its block: in another proc, in a slot, in
+// another file of the package and in another package.
+
+import "apps"
+import "shared"

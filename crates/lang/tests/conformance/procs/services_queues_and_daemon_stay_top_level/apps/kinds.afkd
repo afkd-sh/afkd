@@ -1,0 +1,22 @@
+import "core"; import "core:interval"
+
+deploy :: proc() {
+  lane :: queue // error: a queue is declared at the top level, not inside a proc or slot // hint: move "lane" to the top level of the file: the daemon finds services, queues and the daemon block only there
+  nightly :: service(interval) { every 1h } // error: a service is declared at the top level, not inside a proc or slot // hint: move "nightly" to the top level of the file: the daemon finds services, queues and the daemon block only there
+  daemon { listen "127.0.0.1:7070" } // error: the daemon block is declared at the top level, not inside a proc or slot // hint: move it to the top level of a file of package main: the daemon finds its block only there
+  $ echo after
+}
+
+site :: service(interval) {
+  every 30m
+  on_run(run: core.Run) {
+    jobs :: queue { capacity 2 } // error: a queue is declared at the top level, not inside a proc or slot // hint: move "jobs" to the top level of the file: the daemon finds services, queues and the daemon block only there
+    watcher :: service(interval) { // error: a service is declared at the top level, not inside a proc or slot // hint: move "watcher" to the top level of the file: the daemon finds services, queues and the daemon block only there
+      every 5m
+    }
+    daemon { // error: the daemon block is declared at the top level, not inside a proc or slot // hint: move it to the top level of a file of package main: the daemon finds its block only there
+      runs_dir "/srv/runs"
+    }
+    $ echo run
+  }
+}

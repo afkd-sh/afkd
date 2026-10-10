@@ -1,0 +1,23 @@
+// case: fail
+// spec: 5.11
+// A value field takes no parameters, a slot is not written as a value, and a slot's
+// parentheses are not left out.
+import "core"
+
+Target :: schema {
+  host:    string,
+  retries: int = 3,
+  notify:  string?,
+  on_done: proc(),
+  pick:    proc(xs: list[string]) -> string,
+}
+
+staging :: Target {
+  host() { // error: "host" is not a code slot: only a slot takes parameters // hint: drop the parameters: host …
+    $ echo staging
+  }
+  on_done "./notify.sh" // error: on_done is a code slot // hint: write on_done() { statements }
+  pick { // error: slot "pick" needs parentheses // hint: write pick(xs: list[string]) { … }
+    return "x"
+  }
+}

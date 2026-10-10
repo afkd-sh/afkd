@@ -1,0 +1,2 @@
+
+again :: proc() -> int { return MAX_TRIES + 1 } // error: unknown name "MAX_TRIES"

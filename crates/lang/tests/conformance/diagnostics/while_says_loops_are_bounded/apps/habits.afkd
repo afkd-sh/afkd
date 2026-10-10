@@ -1,0 +1,13 @@
+
+drain :: proc(n: int, done: bool) {
+  while n > 0 { // error: `while` is not a keyword // hint: loops are bounded: write `for _ in 0..<n { … }`
+    $ echo #{n}
+  }
+  while !done { // error: `while` is not a keyword // hint: loops are bounded: write `for _ in 0..<n { … }`
+    $ echo waiting
+  }
+  while (n > 0) { // error: `while` is not a keyword // hint: loops are bounded: write `for _ in 0..<n { … }`
+    $ echo again
+  }
+  $ echo drained
+}

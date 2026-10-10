@@ -1,0 +1,8 @@
+
+copy :: proc(src: string, dest: string) {
+  $ cp #{src} #{dest}
+}
+
+go :: proc() {
+  copy(src="/srv/日本", "/tmp/x") // error: src is positional // hint: pass it without the name: "/srv/日本"
+}

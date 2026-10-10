@@ -1,0 +1,20 @@
+// case: fail
+// spec: 5.11
+// An unknown key is an error, with a did-you-mean.
+import "core"
+
+Target :: schema {
+  host:    string,
+  retries: int = 3,
+  notify:  string?,
+  on_done: proc(),
+  pick:    proc(xs: list[string]) -> string,
+}
+
+staging :: Target {
+  host    "staging.example.com"
+  retires 5 // error: unknown setting "retires" for instance of Target // hint: did you mean "retries"?
+  pick(xs: list[string]) {
+    return xs[0]
+  }
+}

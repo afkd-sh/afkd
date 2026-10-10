@@ -1,0 +1,34 @@
+import "core"; import "core:daily"; import "vendor:claude"
+
+likes :: proc() {
+  max_tries :: 3 // error: constant "max_tries" is not UPPER_SNAKE // hint: rename it to "MAX_TRIES"
+  Critic :: agent(claude) { modle "opus" } // error: unknown setting "modle" for agent(claude) // hint: did you mean "model"? // error: agent "Critic" is not lower_snake // hint: rename it to "critic"
+  A :: B // error: constant cycle: A -> B -> A // hint: a constant cannot depend on itself
+  B :: A
+  CALLED :: len("x") // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+  helper :: proc() {
+    s := self // error: self is valid only in a service's own slots // hint: a proc takes the service as a parameter, such as s: core.Service, and the slot passes self
+    helper() // error: recursive call: helper -> helper // hint: a proc cannot call itself, directly or through other procs
+  }
+  Repo :: struct { path: string, tries: int }
+  Stage :: enum { draft, live }
+  R :: Repo{ path: "/srv/日本", tries: 2 }
+  p: string = R.path
+  st: Stage = .live
+  q: Stage = Stage.live
+  wrong: int = R.path // error: expected int, found string // note: local wrong is declared here (apps/likes.afkd:19)
+  ZERO :: 0
+  parallel(max=ZERO) { // error: max must be at least 1, not 0 // hint: give max 1 or more, or drop it to start every branch at once
+    $ echo a
+  }
+}
+
+nightly :: service(daily) {
+  at [ "09:00" ]
+  on_run(run: core.Run) {
+    groomer :: agent(claude) {
+      session per_claim // error: session per_claim needs a trigger that claims work // note: agent "groomer" is used by service "nightly" (apps/likes.afkd:26), and service(daily) claims nothing // hint: drop session per_claim, or use the agent only under a claiming trigger
+    }
+    groomer <- "groom" // warning: the claude.Reply that groomer <- … returns is never used // hint: check it, as in r := groomer <- … then if !r.ok { fail(r.error) }, or drop it with _ = groomer <- …
+  }
+}

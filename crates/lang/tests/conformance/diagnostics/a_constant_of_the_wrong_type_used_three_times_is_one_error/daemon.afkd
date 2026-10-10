@@ -1,0 +1,5 @@
+// case: fail
+// spec: 18.1
+// Two lanes and a call all want an int, and the constant is a string: one error, at its
+// first use.
+import "apps"

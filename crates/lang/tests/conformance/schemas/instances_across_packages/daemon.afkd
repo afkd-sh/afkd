@@ -1,0 +1,26 @@
+// case: check
+// spec: 5.11
+// A schema and its instances are exported like any definition: `deploy.Target` is a type
+// and an instance header, `deploy.staging` a value and the receiver of a slot call.
+import "core"; import "core:manual"
+import "deploy"
+
+ship :: proc(t: deploy.Target) {
+  $ ./deploy.sh #{t.host}
+  t.on_done()
+}
+
+local_target :: deploy.Target {
+  host "localhost"
+  on_done() {
+    $ ./notify.sh local
+  }
+}
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    deploy.staging.on_done()
+    ship(local_target)
+    ship(deploy.staging)
+  }
+}

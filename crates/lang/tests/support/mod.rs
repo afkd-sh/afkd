@@ -973,6 +973,17 @@ fn hold_expr<'a>(expr: &'a Expr, out: &mut Vec<Holder<'a>>) {
     }
 }
 
+/// A conformance case's source without its header, the leading run of `// ` lines that
+/// say what the case expects: the text an API test loads where it shares a case's
+/// source, so its lines are the ones the case's author wrote.
+pub(crate) fn case_source(case: &str) -> &str {
+    let mut rest = case;
+    while rest.starts_with("// ") {
+        rest = rest.split_once('\n').map_or("", |(_, next)| next);
+    }
+    rest
+}
+
 /// A config directory holding `files`, each a `/`-separated path and its text.
 pub(crate) fn config_dir(files: &[(&str, &str)]) -> TempDir {
     let dir = tempfile::tempdir().expect("a temp dir");

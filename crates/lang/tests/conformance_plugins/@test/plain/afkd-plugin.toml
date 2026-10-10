@@ -1,5 +1,6 @@
-# A provider that marks no main kind: its one trigger kind `check` is written
-# `service(plain.check)`.
+# The made-up provider the conformance cases import as `@test/plain`: it marks no main
+# kind, so its one trigger kind `check` is written `service(plain.check)`, and it
+# declares no actions. It transcribes the Rust tests' `support::TestSchemas`.
 name = "@test/plain"
 version = "0.1.0"
 proto = 2

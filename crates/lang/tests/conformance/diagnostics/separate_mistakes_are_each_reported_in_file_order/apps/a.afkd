@@ -1,0 +1,12 @@
+import "core:daemon"; import "core:time"
+LIMIT :: "3"
+
+greet :: proc(name: string) {
+  $ echo #{name}
+}
+
+go :: proc() {
+  greet(xyz="x") // error: missing argument name of greet // note: greet is declared here (apps/a.afkd:4) // error: greet has no parameter "xyz" // hint: its parameters are name
+  daemon.set_capacity(heavy, LIMIT) // warning: the daemon.Error? that daemon.set_capacity returns is never used // hint: check it, as in err := daemon.set_capacity(…) then if err != nil { fail(err.message) }, or drop it with _ = daemon.set_capacity(…) // error: expected int, found string // note: parameter capacity of daemon.set_capacity takes an int // note: "LIMIT" is a string, declared here (apps/a.afkd:2)
+  time.sleep(LIMIT) // error: expected duration, found string // note: parameter d of time.sleep takes a duration // note: "LIMIT" is a string, declared here (apps/a.afkd:2)
+}

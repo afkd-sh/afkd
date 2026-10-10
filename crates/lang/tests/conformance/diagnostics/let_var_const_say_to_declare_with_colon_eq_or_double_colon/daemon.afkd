@@ -1,0 +1,5 @@
+// case: fail
+// spec: 18.2
+// `let`, `var` and `const`, at the top level and in a proc, each say to declare with `::`
+// or `:=`, quoting the name and value.
+import "apps"

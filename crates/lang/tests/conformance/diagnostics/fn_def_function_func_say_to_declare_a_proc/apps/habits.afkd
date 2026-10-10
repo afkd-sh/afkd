@@ -1,0 +1,15 @@
+
+fn deploy(repo) { // error: `fn` is not a keyword // hint: a proc is declared with `::`: write `deploy :: proc(…) { … }`
+  $ make deploy
+}
+
+def build_all() { // error: `def` is not a keyword // hint: a proc is declared with `::`: write `build_all :: proc(…) { … }`
+  $ make
+}
+
+function notifyTeam(msg) { // error: `function` is not a keyword // hint: a proc is declared with `::`: write `notify_team :: proc(…) { … }`
+  $ echo "#{msg} ✓"
+}
+
+func Cleanup() { // error: `func` is not a keyword // hint: a proc is declared with `::`: write `cleanup :: proc(…) { … }`
+}

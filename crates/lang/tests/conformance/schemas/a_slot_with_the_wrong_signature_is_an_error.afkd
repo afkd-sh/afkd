@@ -1,0 +1,30 @@
+// case: fail
+// spec: 5.11, 12.6
+// A slot writes the schema's whole signature (§12.6): every parameter, in order, each of
+// its type; the names are free, and the return type is the schema's.
+import "core"
+
+Target :: schema {
+  host:    string,
+  retries: int = 3,
+  notify:  string?,
+  on_done: proc(),
+  pick:    proc(xs: list[string]) -> string,
+}
+
+staging :: Target {
+  host "staging.example.com"
+  on_done(code: int) { // error: too many parameters: on_done takes none // hint: write on_done()
+    $ echo #{code}
+  }
+  pick(xs: map[string]) { // error: parameter "xs" of pick is list[string], not map[string] // hint: write pick(xs: list[string])
+    return "x"
+  }
+}
+
+production :: Target {
+  host "example.com"
+  pick() { // error: pick is missing parameter "xs" // hint: write pick(xs: list[string])
+    return "y"
+  }
+}

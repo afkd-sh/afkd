@@ -1,0 +1,4 @@
+
+Repo :: struct { url: string, branch: string }
+
+MAIN_REPO :: Repo{ url: "/srv/リポ", brnch: "main" } // error: Repo has no field "brnch" // hint: did you mean "branch"?

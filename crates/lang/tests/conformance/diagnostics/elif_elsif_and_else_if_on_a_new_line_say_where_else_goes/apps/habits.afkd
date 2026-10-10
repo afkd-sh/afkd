@@ -1,0 +1,26 @@
+
+pick :: proc(n: int, name: string) {
+  if n > 1 {
+    $ echo many
+  }
+  elif n == 1 { // error: `elif` is not a keyword // hint: write `} else if … {` on the closing brace's line
+    $ echo one
+  }
+  if n == 0 {
+    $ echo none
+  } elsif n < 0 { // error: `elsif` is not a keyword // hint: write `} else if … {` on the closing brace's line
+    $ echo negative
+  }
+  if n > 9 {
+    $ echo big
+  }
+  else if n > 5 { // error: `else` must follow `}` on the same line // hint: write `} else if … {`
+    $ echo mid
+  }
+  if n == 2 {
+    $ echo two
+  }
+  elif name { // error: a condition is a bool, found string // hint: compare it: name != "" // error: `elif` is not a keyword // hint: write `} else if … {` on the closing brace's line
+    $ echo "名前 #{name}"
+  }
+}

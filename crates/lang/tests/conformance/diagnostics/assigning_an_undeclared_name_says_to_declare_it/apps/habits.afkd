@@ -1,0 +1,9 @@
+
+greet :: proc() {
+  label = "日本" // error: "label" is not declared // hint: declare it with `:=`: write `label := "日本"`
+  $ echo #{label}
+  if label == "x" {
+    $ echo same
+  }
+  count += 1 // error: unknown name "count"
+}

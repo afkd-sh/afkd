@@ -1,0 +1,20 @@
+// case: fail
+// spec: 5.11
+// An instance and a schema are declared at the top level only.
+import "core"
+
+Target :: schema {
+  host:    string,
+  retries: int = 3,
+  notify:  string?,
+  on_done: proc(),
+  pick:    proc(xs: list[string]) -> string,
+}
+
+ship :: proc() {
+  staging :: Target { // error: an instance is declared at the top level, not inside a proc or slot // hint: move "staging" to the top level of the file
+    host "staging.example.com"
+  }
+  Local :: schema { host: string } // error: a schema is declared at the top level, not inside a proc or slot // hint: move "Local" to the top level of the file
+  $ echo shipped
+}
