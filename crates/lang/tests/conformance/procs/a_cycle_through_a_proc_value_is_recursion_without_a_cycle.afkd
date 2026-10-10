@@ -1,0 +1,14 @@
+// case: check
+// spec: 8.1, 8.2
+// `b` calls nothing, so `a` reaches no cycle.
+HOOKS :: [ b ]
+
+a :: proc() {
+  for h in HOOKS {
+    h()
+  }
+}
+
+b :: proc() {
+  $ echo b — ✓
+}

@@ -1,0 +1,58 @@
+import "core"; import "core:daily"
+import "shared"
+
+MASTER :: "master"
+
+Repo :: struct {
+  path:   string,
+  branch: string,
+  checks: list[string],
+}
+
+Fleet :: struct {
+  primary: Repo,
+  mirrors: list[Repo],
+  by_host: map[Repo],
+  remote:  shared.Remote,
+  stage:   Stage,
+}
+
+Stage :: enum { canary, stable }
+
+AFKD_REPO :: Repo{ path: "/srv/日本/afkd", branch: MASTER, checks: [ "cargo test", "cargo clippy -- -D warnings" ] }
+
+PROD_FLEET :: Fleet{
+  primary: AFKD_REPO,
+  mirrors: [ AFKD_REPO, Repo{ path: "/srv/mirror", branch: "main", checks: [ ] } ],
+  by_host: { "ci.example": AFKD_REPO },
+  remote:  shared.Remote{ name: "origin", url: "https://git.example/afkd.git" },
+  stage:   .canary,
+}
+
+nightly :: proc(repo: Repo, ~dry: bool = false) -> Repo {
+  for check in repo.checks {
+    if !dry {
+      r := sh(check)
+      if !r.ok { fail("#{check}: #{r.error}") }
+    }
+  }
+  copy := repo
+  copy.branch = "nightly/#{repo.branch}"
+  return copy
+}
+
+primary :: proc(f: Fleet) -> Repo {
+  return f.primary
+}
+
+remotes :: proc() -> list[shared.Remote] {
+  return [ PROD_FLEET.remote, shared.Remote{ name: "backup", url: "ssh://backup/afkd" } ]
+}
+
+site :: service(daily) {
+  at [ "09:00" ]
+  on_run(run: core.Run) {
+    built := nightly(primary(PROD_FLEET), dry=true)
+    $ echo "#{built.path} #{built.branch} #{len(remotes())}"
+  }
+}

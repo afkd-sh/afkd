@@ -1,0 +1,10 @@
+import "core:env"
+
+HOME_DIR :: env["HOME"] ?? "/root" // error: env[…] is now env.get(…) // hint: write env.get("HOME")
+
+roots :: proc(repo: string) {
+  b := env["HOME"] // error: env[…] is now env.get(…) // hint: write env.get("HOME")
+  e := env["HOOK_#{repo}"] ?? "" // error: env[…] is now env.get(…) // hint: write env.get("HOOK_#{repo}")
+  g := env[3] // error: env[…] is now env.get(…) // hint: write env.get(3) // error: expected string, found int // hint: write "3"
+  $ echo #{b ?? "-"} #{e}
+}

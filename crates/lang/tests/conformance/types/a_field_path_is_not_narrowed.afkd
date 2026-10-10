@@ -1,0 +1,25 @@
+// case: fail
+// spec: 5.7
+import "core:fs"
+Inner :: struct { c: string }
+Outer :: struct { b: Inner? }
+
+narrow_path :: proc(a: Outer) {
+  if a.b != nil {
+    // error-next: cannot read .c of an Inner?, which may be nil // hint: copy it into a local and check that: x := a.b, then if x != nil { … }
+    $ echo #{a.b.c}
+  }
+  b := a.b
+  if b != nil {
+    $ echo #{b.c}
+  }
+}
+
+Problem :: struct { reason: string, hint: string? }
+
+check :: proc(path: string) -> (int, Problem?) {
+  if !fs.is_file(path) {
+    return 0, Problem{ reason: "日本 missing", hint: nil }
+  }
+  return 1, nil
+}

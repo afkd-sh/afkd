@@ -1,0 +1,10 @@
+// case: check
+// spec: 14.2
+import "core:fs"
+
+save :: proc(dir: string, notes: string) {
+  err := fs.write_file("#{dir}/notes.md", notes)
+  if err != nil { fail("could not save notes: #{err.message}") }
+
+  _ = fs.write_file("#{dir}/plan.md", notes)   // best effort: a failure is dropped
+}

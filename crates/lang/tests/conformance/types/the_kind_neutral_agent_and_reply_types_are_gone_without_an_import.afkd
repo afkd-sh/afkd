@@ -1,0 +1,8 @@
+// case: fail
+// spec: 9.2
+// There is no kind-neutral agent or reply type, with `core` imported or not.
+
+
+ask :: proc(a: core.Agent, q: string) -> core.Reply { // error: unknown type "core.Agent" // hint: an agent's type names its kind: claude.Agent from import "vendor:claude", codex.Agent from import "vendor:codex", or a plugin worker kind's <leaf>.Agent // error: unknown type "core.Reply" // hint: a reply's type names its kind: claude.Reply from import "vendor:claude", codex.Reply from import "vendor:codex", or a plugin worker kind's <leaf>.Reply
+  return a <- q
+}

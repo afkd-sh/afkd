@@ -1,0 +1,2 @@
+
+take_sandbox :: proc(x: sandbox) { } // error: unknown type `sandbox` // hint: built-in types live in core: write `core.Sandbox`

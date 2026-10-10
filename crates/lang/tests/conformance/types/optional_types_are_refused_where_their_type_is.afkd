@@ -1,0 +1,15 @@
+// case: fail
+// spec: 5.7
+import "core"; import "core:fs"
+bad :: proc(r: fs.Error?) -> core.Scope? { // error: core.Scope cannot be a parameter or return type // hint: a core.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
+  return nil
+}
+
+Problem :: struct { reason: string, hint: string? }
+
+check :: proc(path: string) -> (int, Problem?) {
+  if !fs.is_file(path) {
+    return 0, Problem{ reason: "日本 missing", hint: nil }
+  }
+  return 1, nil
+}

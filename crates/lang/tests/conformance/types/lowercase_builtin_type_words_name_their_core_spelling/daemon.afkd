@@ -1,0 +1,4 @@
+// case: fail
+// spec: 5.10
+// The lowercase type words of old name their spelling now. The parser stops a file at
+// its first bad type, so each word has a file of its own.

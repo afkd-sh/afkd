@@ -1,0 +1,19 @@
+
+import "shared"
+
+AFKD_REPO :: Repo{ path: "/srv/日本/afkd", branch: "main", checks: [ ] }
+LABEL :: "repo #{AFKD_REPO}" // error: cannot interpolate a Repo // hint: interpolate one of its fields: #{AFKD_REPO.<field>}
+PATH  :: "#{AFKD_REPO.path}/target"
+
+report :: proc(repo: Repo) {
+  // error-next: cannot interpolate a Repo // hint: interpolate one of its fields: #{repo.<field>}
+  $ echo #{repo}
+  line := "building #{repo} at #{repo.path}" // error: cannot interpolate a Repo // hint: interpolate one of its fields: #{repo.<field>}
+  $ echo #{repo.path} #{repo.branch} #{len(repo.checks)} #{line}
+}
+
+Repo :: struct {
+  path:   string,
+  branch: string,
+  checks: list[string],
+}

@@ -1,0 +1,3 @@
+import "core:env" as e
+
+TOKEN :: e.GH_TOKEN ?? "none" // error: e.GH_TOKEN is now e.get("GH_TOKEN") // hint: write e.get("GH_TOKEN") // note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset

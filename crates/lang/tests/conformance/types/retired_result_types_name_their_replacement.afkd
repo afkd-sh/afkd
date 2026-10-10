@@ -1,0 +1,33 @@
+// case: fail
+// spec: 5.10
+import "core"; import "core:fs"
+import "@test/kanban"
+
+keep :: proc(r: afkd.Result) { } // error: unknown type "afkd.Result" // hint: a call that can fail returns its package's error, nil when it worked: fs.Error, git.Error, daemon.Error, strconv.Error, or <plugin>.Error for a plugin's actions
+ran :: proc(p: core.Process_Result) { }
+typo :: proc(e: fs.Eror) { } // error: unknown type "fs.Eror" // hint: fs's only type is fs.Error
+odd :: proc(w: kanban.Widget, e: kanban.Error?) { } // error: plugin kanban has no handle type "Widget" // hint: its handle types are kanban.Card or kanban.Pull_Request, and its worker kinds' types kanban.Fast_Agent or kanban.Fast_Reply
+
+develop :: service(kanban) {
+  board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
+  on_run(run: core.Run, card: kanban.Card) {
+    if fs.make_dir("cache ünï").ok { // error: fs.Error? has no field "ok" // hint: a call that can fail returns its error, nil when it worked: copy it into a local, err := fs.make_dir("cache ünï"), then test err == nil, and read err.message once err != nil
+      $ echo made
+    }
+    err := fs.remove_dir("old/日本", recursive=true)
+    err2 := fs.remove_file("old/notes — 古い.txt")
+    if err != nil {
+      // error-next: fs.Error has no field "error" // hint: a call that can fail returns its error, nil when it worked: test err == nil, and read err.message once err != nil
+      $ echo #{err.error}
+      // error-next: cannot interpolate an fs.Error // hint: interpolate one of its fields: #{err.<field>}
+      $ echo "failed: #{err}"
+    }
+    if err == err2 { // error: fs.Error? values cannot be compared // hint: an error compares only with nil: err != nil
+      $ echo same
+    }
+    moved := kanban.move_to(card, "Done ✓")
+    if moved { // error: a condition is a bool, found kanban.Error? // hint: compare it with nil: moved != nil
+      $ echo moved
+    }
+  }
+}

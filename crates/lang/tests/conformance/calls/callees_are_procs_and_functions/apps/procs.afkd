@@ -1,0 +1,13 @@
+import "core:time"
+
+retry :: proc(cmd: string, tries := 3, ~pause: duration = 5s) -> bool {
+  for _ in 0..<tries {
+    if sh(cmd).ok { return true }
+    time.sleep(pause)
+  }
+  return false
+}
+
+deploy :: proc(target: string, version: string) {
+  $ deploy #{target} #{version}
+}

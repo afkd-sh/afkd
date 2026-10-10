@@ -1,0 +1,19 @@
+// case: fail
+// spec: 5.7
+import "core:fs"
+greet :: proc(s: string) {
+  $ echo "こんにちは #{s}"
+}
+
+go :: proc() {
+  greet(nil) // error: expected string, found nil // note: parameter s of greet is declared here (daemon.afkd:4) // hint: declare s: string? to take nil, then check it with if s != nil { … }
+}
+
+Problem :: struct { reason: string, hint: string? }
+
+check :: proc(path: string) -> (int, Problem?) {
+  if !fs.is_file(path) {
+    return 0, Problem{ reason: "日本 missing", hint: nil }
+  }
+  return 1, nil
+}

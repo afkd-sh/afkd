@@ -1085,10 +1085,11 @@ daemon.afkd:16:18: error: constant map SITES has no key "shop 日本"
 
 #[test]
 fn constant_reads_fold_and_optional_reads_do_not() {
-    // The builder folds by the checker's rule (`optionals.rs`), which judges the base and
-    // the keys, so parentheses do not matter: a literal key path off a constant is its
-    // value, and every read the checker types `V?` stays a read for the run, `nil` when
-    // missing.
+    // The builder folds by the checker's rule (the case
+    // `conformance/types/constant_reads_are_plain_whatever_their_parentheses.afkd`), which
+    // judges the base and the keys, so parentheses do not matter: a literal key path off a
+    // constant is its value, and every read the checker types `V?` stays a read for the
+    // run, `nil` when missing.
     let program = ir_of(
         r#"import "core"; import "core:manual"
 

@@ -1,0 +1,19 @@
+// case: fail
+// spec: 8.1
+import "core"; import "core:fs"
+fetch :: proc() -> (int, fs.Error?) {
+  return 1, fs.make_dir("/srv/キャッシュ")
+}
+
+fetched :: proc() -> bool {
+  n, r := fetch()
+  return n > 0 && r == nil
+}
+
+scoped :: proc() -> (int, core.Scope) { // error: core.Scope cannot be a parameter or return type // hint: a core.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
+  fail("never")
+}
+
+split :: proc(s: string) -> (string, string) {
+  return s, "日本 x"
+}

@@ -1,0 +1,13 @@
+// case: fail
+// spec: 5.1
+// A path in one file whose head types another file's constant or default reports
+// that declaration's dots there, once, never in the reading path.
+import "pkg"
+
+reads :: proc() {
+  x := pkg.BASE
+  y := (pkg.BASE)
+  g := pkg.go
+  $ echo #{pkg.BASE} #{x} #{y}
+  g("日本 ✓")
+}

@@ -1,0 +1,24 @@
+
+import "shared"
+
+import "core"; import "core:daily"
+MASTER :: "master"
+BAD :: Repo{ path: 42, branch: MASTER, checks: "cargo test" } // error: expected string, found int // note: field path of Repo is declared here (apps/repos.afkd:21) // hint: write "42" // error: expected list[string], found string // note: field checks of Repo is declared here (apps/repos.afkd:23) // hint: write [ "cargo test" ]
+
+build :: proc(repo: Repo) {
+  $ echo #{repo.path}
+}
+
+site :: service(daily) {
+  at [ "09:00" ]
+  on_run(run: core.Run) {
+    build({ path: "/srv", branch: "main" }) // error: expected Repo, found map[string] // note: parameter repo of build is declared here (apps/repos.afkd:8) // hint: build a Repo with Repo{ … }
+    build({ }) // error: expected Repo, found map // note: parameter repo of build is declared here (apps/repos.afkd:8) // hint: build a Repo with Repo{ … }
+  }
+}
+
+Repo :: struct {
+  path:   string,
+  branch: string,
+  checks: list[string],
+}

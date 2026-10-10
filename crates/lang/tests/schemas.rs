@@ -8,10 +8,10 @@
 //! it is: a missing kind by the parser (`conformance/syntax/`); an unknown compiled-in kind,
 //! a plugin not imported in the file, and a plugin name equal to an imported package or a
 //! std namespace by the resolver (`conformance/names/`, `conformance/packages/`); reply
-//! fields a kind lacks by the type checker (`types.rs`); a plugin that is not installed by
-//! the loader (`conformance/packages/`); and `daemon` outside main or repeated, and the
-//! §18.3 warning for a package the scan found but nothing imports, by the loader
-//! (`packages.rs`).
+//! fields a kind lacks by the type checker (`conformance/types/`); a plugin that is not
+//! installed by the loader (`conformance/packages/`); and `daemon` outside main or
+//! repeated, and the §18.3 warning for a package the scan found but nothing imports, by
+//! the loader (`packages.rs`).
 
 mod support;
 

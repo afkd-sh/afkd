@@ -1,0 +1,41 @@
+// case: fail
+// spec: 8.1, 7.9
+// `fs.read_file` has no one-value form (§7.9): a `:=`, a send, an argument, an
+// interpolation and a one-value `return` are each the multi-value error every call
+// gets, and a bare statement the multi-value statement error.
+import "core:fs"; import "vendor:claude"
+NOTES :: "/srv/notes ünï"
+
+builder :: agent(claude)
+
+both :: proc(p: string) -> (string, fs.Error?) {
+  return fs.read_file(p) // error: return gives 1 value, but proc "both" returns 2 // hint: give one value per return type, comma-separated: (string, fs.Error?)
+}
+
+whole :: proc(p: string) -> string {
+  return fs.read_file(p) // error: fs.read_file returns 2 values, where one value is expected // hint: destructure them first, one name per value: text, err := fs.read_file(…)
+}
+
+wc :: proc(text: string) -> int {
+  return len(text)
+}
+
+go :: proc(p: string) {
+  text, err := fs.read_file(p)
+  // error-next: cannot interpolate an fs.Error? // hint: err is nil when the call worked: check it first, then read a field: if err != nil { … #{err.message} … }
+  $ echo #{text} #{err}
+  a, b, c := fs.read_file(p) // error: 3 names, but fs.read_file(p) gives 2 values // hint: give one name per value; _ drops one
+  s := ""
+  _, s = fs.read_file(p) // error: expected string, found fs.Error? // note: s is declared here (daemon.afkd:28)
+  fs.read_file(p) // warning: the 2 values that fs.read_file returns are never used // hint: use them: text, err := fs.read_file(…), or drop them with _ = fs.read_file(…)
+  $ echo #{a} #{b} #{c} #{s}
+  x := fs.read_file(p) // error: fs.read_file returns 2 values, where one value is expected // hint: destructure them first, one name per value: text, err := fs.read_file(…)
+  builder <- fs.read_file("#{NOTES}/プロンプト ✓.md") // warning: the claude.Reply that builder <- … returns is never used // hint: check it, as in r := builder <- … then if !r.ok { fail(r.error) }, or drop it with _ = builder <- … // error: fs.read_file returns 2 values, where one value is expected // hint: destructure them first, one name per value: text, err := fs.read_file(…)
+  n := wc(fs.read_file(p)) // error: fs.read_file returns 2 values, where one value is expected // hint: destructure them first, one name per value: text, err := fs.read_file(…)
+  // error-next: fs.read_file returns 2 values, where one value is expected // hint: destructure them first, one name per value: text, err := fs.read_file(…)
+  $ echo #{fs.read_file(p)} #{x} #{n}
+}
+
+split :: proc(s: string) -> (string, string) {
+  return s, "日本 x"
+}

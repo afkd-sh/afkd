@@ -1,0 +1,24 @@
+// case: fail
+// spec: 8.1
+// Nothing gives `fail(…)` a type on the right of `:=`, a destructuring or `_ =`, so
+// it is an error, whose hint writes the call when it is the whole value; a call that
+// returns nothing keeps its own.
+
+import "core:time"
+
+go :: proc(m: map[string], reason: string) {
+  x := fail() // error: fail never returns, so it has no value to bind // hint: call it on a line of its own: fail()
+  x2 := (fail("日本 — no value ✓")) // error: fail never returns, so it has no value to bind // hint: call it on a line of its own: fail("日本 — no value ✓")
+  a, b := fail() // error: fail never returns, so it has no value to bind // hint: call it on a line of its own: fail()
+  a2 := ""
+  b2 := ""
+  a2, b2 = fail(reason) // error: fail never returns, so it has no value to bind // hint: call it on a line of its own: fail(reason)
+  _ = fail("r") // error: fail never returns, so it has no value to bind // hint: call it on a line of its own: fail("r")
+  n := -fail("negated — ✓") // error: fail never returns, so it has no value to bind // hint: call fail(…) on a line of its own
+  d := delete_key(m, "k") // error: delete_key returns nothing, so it is a statement only // hint: call it on a line of its own
+  t := time.sleep(1s) // error: time.sleep returns nothing, so it is a statement only // hint: call it on a line of its own
+}
+
+split :: proc(s: string) -> (string, string) {
+  return s, "日本 x"
+}

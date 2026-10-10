@@ -1,0 +1,50 @@
+// case: fail
+// spec: 5.7
+// `else`, `&&`, `||`, `!` and an `if` that returns or fails all narrow; only the read
+// after an `if` that does not end, and the one after the checked block, are errors.
+import "core:fs"
+narrow :: proc(a: string?, b: string?, c: string?, d: bool?) {
+  if a == nil {
+    $ echo none
+  } else if len(a) > 0 {
+    $ echo #{a}
+  }
+  if a != nil && len(a) > 1 {
+    $ echo #{a}
+  }
+  if a == nil || len(a) > 2 {
+    $ echo short
+  }
+  if !(a == nil) {
+    $ echo #{a}
+  }
+  if b == nil || c == nil {
+    return
+  }
+  $ echo #{b} #{c}
+  if d == nil {
+    fail("no d — 日本")
+  }
+  if d {
+    $ echo yes
+  }
+  if a == nil {
+    $ echo nope
+  }
+  // error-next: cannot interpolate a string? // hint: a may be nil: #{a ?? "…"}, or check it first: if a != nil { … }
+  $ echo #{a}
+  if a != nil {
+    $ echo #{a}
+  }
+  // error-next: cannot interpolate a string? // hint: a may be nil: #{a ?? "…"}, or check it first: if a != nil { … }
+  $ echo #{a}
+}
+
+Problem :: struct { reason: string, hint: string? }
+
+check :: proc(path: string) -> (int, Problem?) {
+  if !fs.is_file(path) {
+    return 0, Problem{ reason: "日本 missing", hint: nil }
+  }
+  return 1, nil
+}

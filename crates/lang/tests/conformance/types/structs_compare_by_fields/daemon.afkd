@@ -1,0 +1,6 @@
+// case: check
+// spec: 5.8
+// Structs compare by their fields with `==` and `!=`, nested and recursive ones too,
+// and `contains` finds one in a list.
+
+import "apps"

@@ -1,0 +1,23 @@
+// case: fail
+// spec: 14, 14.5
+// `git.is_merged` answers and hands back a `git.Error?` beside the answer (§14.5): used
+// where one value is expected it is the multi-value error, whose hint names the answer
+// `merged`; `??` and `== nil` read absence, not its failure.
+import "core:git"
+
+landed :: proc(branch: string) -> bool {
+  if !git.is_merged("HEAD", into="origin/master") { fail("the push did not land") } // error: git.is_merged returns 2 values, where one value is expected // hint: destructure them first, one name per value: merged, err := git.is_merged(…)
+  x := git.is_merged(branch, into="master") // error: git.is_merged returns 2 values, where one value is expected // hint: destructure them first, one name per value: merged, err := git.is_merged(…)
+  takes(git.is_merged(branch, into="master")) // error: git.is_merged returns 2 values, where one value is expected // hint: destructure them first, one name per value: merged, err := git.is_merged(…)
+  // error-next: git.is_merged returns 2 values, where one value is expected // hint: destructure them first, one name per value: merged, err := git.is_merged(…)
+  $ echo #{git.is_merged("feat/ünï — 日本", into="master")}
+  git.is_merged(branch, into="main") // warning: the 2 values that git.is_merged returns are never used // hint: use them: merged, err := git.is_merged(…), or drop them with _ = git.is_merged(…)
+  y := git.is_merged(branch, into="master") ?? false // error: ?? cannot read the error git.is_merged returns // hint: destructure it and check the error: merged, err := git.is_merged(…), then if err != nil { merged = false }
+  if git.is_merged(branch, into="master") == nil { return false } // error: == nil cannot read the error git.is_merged returns // hint: destructure it and test the error, nil when the call worked: _, err := git.is_merged(…), then if err != nil { … }
+  merged, err := git.is_merged(branch, into="master")
+  // error-next: cannot read .message of a git.Error?, which may be nil // hint: check it first: if err != nil { … err.message … }
+  $ echo #{err.message}
+  return git.is_merged(branch, into="master") // error: git.is_merged returns 2 values, where one value is expected // hint: destructure them first, one name per value: merged, err := git.is_merged(…)
+}
+
+takes :: proc(merged: bool) { }

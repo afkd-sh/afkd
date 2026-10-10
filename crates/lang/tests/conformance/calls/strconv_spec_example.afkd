@@ -1,0 +1,15 @@
+// case: check
+// spec: 14.9
+import "core:strconv"
+import "vendor:claude"
+
+budget :: proc(input: string, reply: claude.Reply) -> (int, float) {
+  ratio, err := strconv.parse_float(reply.text)
+  if err != nil { ratio = 0.5 }
+
+  n, _ := strconv.parse_int(input)                 // 0 when it does not parse
+
+  _, bad := strconv.parse_int(input)
+  if bad != nil { fail("not a number: #{input}: #{bad.message}") }
+  return n, ratio
+}

@@ -1,0 +1,21 @@
+// case: fail
+// spec: 5.1
+import "core"; import "core:daemon"
+
+ROOTS :: { blog: "/srv/blog", "日本": "/srv/日本 ✓" }
+
+deploy :: proc(n: int, site: core.Service) {
+  for i in 0..<"3" { // error: expected int, found string // hint: write 3 without quotes
+    $ echo #{i}
+  }
+  for name, root in ROOTS {
+    $ echo #{name} #{root}
+    daemon.stop(root) // error: expected core.Service, found string // note: parameter s of daemon.stop takes a core.Service // note: "root" is a string, declared here (daemon.afkd:11) // warning: the daemon.Error? that daemon.stop returns is never used // hint: check it, as in err := daemon.stop(…) then if err != nil { fail(err.message) }, or drop it with _ = daemon.stop(…)
+  }
+  for x in n { // error: cannot iterate an int // hint: a for iterates a list, a map or a range such as 0..<n
+    $ echo #{x}
+  }
+  for i, j in 0..<n { // error: a range binds one name // hint: bind one name: for i in …
+    $ echo #{i}
+  }
+}

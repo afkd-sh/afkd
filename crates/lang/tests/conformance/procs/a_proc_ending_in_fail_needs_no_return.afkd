@@ -1,0 +1,36 @@
+// case: check
+// spec: 8.1, 7.10, 7.6, 5.7
+// `fail(…)` never returns (lang-v2 §7.10): it ends a path for §7.6, and narrows the
+// rest of its block after `if x == nil { fail(…) }` as `return` does (§5.7).
+
+NOTES :: { plan: "計画 ✓" }
+
+last :: proc(reason: string) -> int {
+  fail(reason)
+}
+
+pick :: proc(ok: bool) -> (int, string) {
+  if ok {
+    return 1, "日本 ✓"
+  } else if !ok {
+    fail()
+  } else {
+    fail("never — 決して")
+  }
+}
+
+size :: proc(key: string) -> int {
+  path := NOTES[key]
+  if path == nil {
+    fail("no path for #{key} — 日本")
+  }
+  return len(path)
+}
+
+wrapped :: proc() -> int {
+  (fail("in parentheses"))
+}
+
+split :: proc(s: string) -> (string, string) {
+  return s, "日本 x"
+}

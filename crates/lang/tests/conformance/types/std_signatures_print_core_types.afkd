@@ -1,0 +1,23 @@
+// case: fail
+// spec: 5.10
+import "core"; import "core:daemon"; import "core:fs"; import "core:git"; import "core:manual"; import "vendor:claude"
+
+builder :: agent(claude) { model "opus" }
+
+code :: proc() -> int {
+  return sh("make") // error: expected int, found core.Process_Result // note: code returns int (daemon.afkd:7)
+}
+
+made :: proc() -> bool {
+  return fs.make_dir("d") // error: expected bool, found fs.Error? // note: made returns bool (daemon.afkd:11)
+}
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    daemon.stop(builder) // warning: the daemon.Error? that daemon.stop returns is never used // hint: check it, as in err := daemon.stop(…) then if err != nil { fail(err.message) }, or drop it with _ = daemon.stop(…) // error: expected core.Service, found claude.Agent // note: parameter s of daemon.stop takes a core.Service
+    x := git.worktree("main") // error: a core.Scope is valid only directly after with // hint: enter it: with git.worktree("main") { … }
+    with 3 { // error: with takes a core.Scope, found int // hint: with enters a scope, such as sandbox(…), git.worktree(…) or env.vars(…)
+      $ echo never
+    }
+  }
+}

@@ -1,0 +1,8 @@
+// case: fail
+// spec: 14
+// Read as a value, `fs.read` is the same error, not "is a function" or "has no member".
+import "core:fs"
+
+go :: proc() {
+  reader := fs.read // error: fs.read is now fs.read_file // hint: write fs.read_file
+}

@@ -1,0 +1,22 @@
+// case: fail
+// spec: 8
+import "core"; import "core:manual"
+
+notify :: proc(msg: string) {
+  $ echo #{msg}
+  return msg // error: proc "notify" declares no return type, so return takes no value // hint: declare one with -> T after the parameters
+}
+
+count :: proc() -> int {
+  return // error: return needs a value of type int // hint: return an int: return …
+}
+
+label :: proc() -> string {
+  return 42 // error: expected string, found int // note: label returns string (daemon.afkd:14) // hint: write "42"
+}
+
+nightly :: service(manual) {
+  on_run(run: core.Run) {
+    return 1 // error: a slot returns no value // hint: a slot returns nothing: write `return` alone, keep the value in a local, or `fail(reason)`
+  }
+}

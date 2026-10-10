@@ -1,0 +1,29 @@
+// case: fail
+// spec: 5.10
+import "core"; import "core:daemon"; import "core:fs"; import "core:git"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    r := sh("cargo test")
+    $ echo "#{r.ok} #{r.code} #{r.stdout} #{r.stderr} #{r.error} #{r.duration}"
+    d := fs.make_dir("out/ünï 日本")
+    if d != nil {
+      $ echo "#{d.message} — #{d.path}"
+      // error-next: fs.Error has no field "code" // hint: its fields are message and path
+      $ echo #{d.code}
+    }
+    f := git.fetch("origin", "main")
+    $ echo #{f.stdout}
+    s := daemon.reload()
+    if s != nil {
+      $ echo "#{s.message} #{s.service}"
+      // error-next: daemon.Error has no field "path" // hint: its fields are message and service
+      $ echo #{s.path}
+    }
+    q := fs.remove_file("x")
+    if q != nil {
+      // error-next: fs.Error has no field "stdout" // hint: its fields are message and path
+      $ echo #{q.stdout}
+    }
+  }
+}

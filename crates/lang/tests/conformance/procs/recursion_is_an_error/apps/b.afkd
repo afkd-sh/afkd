@@ -1,0 +1,11 @@
+import "core:fs"
+
+review :: proc() {
+  if !fs.is_file("plan.ok") {
+    revise()
+  }
+}
+
+revise :: proc() {
+  plan()
+}

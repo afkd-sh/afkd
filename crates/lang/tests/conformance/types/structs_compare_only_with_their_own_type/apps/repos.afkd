@@ -1,0 +1,24 @@
+
+import "shared"
+
+import "core"
+Job :: struct { name: string, run: core.Run }
+Other :: struct { path: string, branch: string, checks: list[string] }
+
+compare :: proc(a: Repo, o: Other, j: Job, k: Job) {
+  if a == "x" { // error: cannot compare Repo with string // hint: compare values of one type
+    $ echo string
+  }
+  if a == o { // error: cannot compare Repo with Other // hint: compare values of one type
+    $ echo other
+  }
+  if j == k { // error: Job values cannot be compared // hint: compare their fields one by one
+    $ echo job
+  }
+}
+
+Repo :: struct {
+  path:   string,
+  branch: string,
+  checks: list[string],
+}

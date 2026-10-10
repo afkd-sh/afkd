@@ -1,0 +1,22 @@
+// case: fail
+// spec: 5.7
+import "core:fs"
+Node :: struct { name: string, next: Node? }
+
+compare :: proc(s: string, maybe: string?, a: Node, b: Node) {
+  if s == nil || nil == nil { // error: s is a string, which is never nil // hint: only a T? may be nil, and a string always holds a value: drop the comparison // error: nil compared with nil // hint: compare a T? value with nil: if x != nil { … }
+    $ echo never
+  }
+  if maybe == s || "日本" == maybe || maybe != nil || a == b || a.next == nil {
+    $ echo fine
+  }
+}
+
+Problem :: struct { reason: string, hint: string? }
+
+check :: proc(path: string) -> (int, Problem?) {
+  if !fs.is_file(path) {
+    return 0, Problem{ reason: "日本 missing", hint: nil }
+  }
+  return 1, nil
+}

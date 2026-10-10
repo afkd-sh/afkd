@@ -1,0 +1,3 @@
+
+
+Remote :: struct { name: string, url: string }

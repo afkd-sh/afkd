@@ -1,0 +1,6 @@
+// case: fail
+// spec: 5.8
+// A struct compares only with a value of its own type, and one holding a field that
+// cannot be compared cannot be compared either.
+
+import "apps"

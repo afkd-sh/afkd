@@ -1,0 +1,8 @@
+
+
+// How far a rollout has gone.
+Stage :: enum { canary, stable }
+
+roll :: proc(stage: Stage) -> bool {
+  return stage == .stable
+}

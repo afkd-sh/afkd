@@ -1,0 +1,8 @@
+// case: fail
+// spec: 5.1
+// `env.NAME` is an error at every site, whose hint writes `env.get("NAME")` under the
+// name the file binds `core:env` as. The read has no type, so nothing after it is
+// reported again: not unset, not never nil, not a cascade; and set or not, the
+// diagnostics are the same: `HOME` is set, `A` and `B` are not.
+
+import "apps"

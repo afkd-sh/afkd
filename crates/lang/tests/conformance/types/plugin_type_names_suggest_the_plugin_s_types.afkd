@@ -1,0 +1,10 @@
+// case: fail
+// spec: 9.2
+// A misspelt plugin type suggests the nearest; a trigger-only kind has no reply type.
+import "@test/scribe"; import "@test/kanban"
+
+typo :: proc(a: scribe.Agnt) { } // error: plugin scribe has no handle type "Agnt" // hint: did you mean "scribe.Agent"?
+trigger_only :: proc(r: kanban.Reply) { } // error: plugin kanban has no handle type "Reply" // hint: its handle types are kanban.Card or kanban.Pull_Request, and its worker kinds' types kanban.Fast_Agent or kanban.Fast_Reply
+fast :: proc(a: kanban.Fast_Agent) -> kanban.Fast_Reply {
+  return a <- "go"
+}

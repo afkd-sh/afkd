@@ -1,0 +1,39 @@
+// case: fail
+// spec: 8
+import "core:fs"; import "core:git"
+
+pick :: proc(ok: bool) -> string {
+  if ok { return "yes" }
+} // error: proc "pick" can reach its end without returning string // hint: end every path with return or fail(…)
+
+scan :: proc(xs: list[string]) -> int {
+  for x in xs {
+    return len(x)
+  }
+} // error: proc "scan" can reach its end without returning int // hint: end every path with return or fail(…)
+
+first :: proc(xs: list[string]) -> string {
+  for x in xs {
+    return x
+  }
+  return ""
+}
+
+Decision :: enum { go, stop, wait }
+
+decide :: proc(ok: bool) -> Decision {
+  if ok {
+    return .go
+  } else if !ok {
+    fail("not ok: 日本語の理由")
+  } else {
+    return .wait
+  }
+}
+
+version :: proc() -> string {
+  with git.worktree("origin/master") {
+    text, _ := fs.read_file("VERSION")
+    return text
+  }
+}

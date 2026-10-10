@@ -1,0 +1,25 @@
+// case: fail
+// spec: 5.10
+import "core"; import "core:manual"; import "vendor:claude"; import "vendor:codex"
+
+builder :: agent(claude) { model "opus" }
+reviewer :: agent(codex) { model "gpt-5.1-codex" }
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    a := builder
+    r := a <- "go"
+    $ echo #{r.cost}
+    for w in [builder] {
+      s := w <- "x"
+      $ echo #{s.turns}
+    }
+    a = reviewer // error: expected claude.Agent, found codex.Agent // note: a is declared here (daemon.afkd:10)
+    m := { x: builder }
+    m["y"] = reviewer // error: expected claude.Agent, found codex.Agent
+    l := [builder]
+    l += [reviewer] // error: expected claude.Agent, found codex.Agent
+    r2 := builder <- "go"
+    $ echo "#{r2.cost} #{len(m)} #{len(l)}"
+  }
+}

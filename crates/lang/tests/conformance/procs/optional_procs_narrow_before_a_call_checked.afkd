@@ -1,0 +1,14 @@
+// case: check
+// spec: 8.1
+// An optional proc narrowed by `!= nil`, or by an `== nil` that returns, is called.
+run_all :: proc(on_fail: proc(name: string)? = nil, on_done: (proc() -> bool)? = nil) {
+  if on_fail != nil {
+    on_fail("lint — 失敗")
+  }
+  if on_done == nil {
+    return
+  }
+  if !on_done() {
+    fail("done refused")
+  }
+}

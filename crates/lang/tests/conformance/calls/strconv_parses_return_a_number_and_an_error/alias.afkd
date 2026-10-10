@@ -1,0 +1,11 @@
+import "core:strconv" as conv
+
+first :: proc(lines: list[string]) -> (int, conv.Error?) {
+  last: conv.Error? = nil
+  for line in lines {
+    n, err := conv.parse_int(line)
+    if err == nil { return n, nil }
+    last = err
+  }
+  return 0, last
+}

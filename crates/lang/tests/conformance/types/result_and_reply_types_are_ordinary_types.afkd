@@ -1,0 +1,64 @@
+// case: check
+// spec: 5.10
+import "core"; import "core:fs"; import "core:manual"; import "vendor:claude"; import "vendor:codex"
+
+builder :: agent(claude) { model "opus" }
+reviewer :: agent(codex) { model "gpt-5.1-codex" }
+
+Ran :: struct {
+  result: core.Process_Result,
+  replies: list[claude.Reply],
+  last: codex.Reply?,
+}
+
+check :: proc(r: core.Process_Result) -> bool {
+  if !r.ok {
+    $ notify "tests failed: #{r.error}"
+  }
+  return r.ok
+}
+
+fetch :: proc() -> (int, fs.Error?) {
+  return 1, fs.make_dir("/srv/キャッシュ")
+}
+
+ask :: proc(who: codex.Agent, q: string) -> codex.Reply {
+  return who <- q
+}
+
+draft :: proc(task: string) -> claude.Reply {
+  return builder <- task
+}
+
+settle :: proc(r: fs.Error? = nil) -> string {
+  if r != nil {
+    return r.message
+  }
+  return "nothing failed"
+}
+
+tally :: proc(runs: list[Ran], made: map[fs.Error?]) -> int {
+  n := 0
+  for ran in runs {
+    if ran.result.ok && len(ran.replies) > 0 {
+      n += ran.replies[0].turns
+    }
+    last := ran.last
+    if last != nil {
+      n += last.turns
+    }
+  }
+  return n + len(made)
+}
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    passed := check(sh("cargo test", timeout=30m))
+    n, r := fetch()
+    made := { cache: r }
+    made["logs"] = fs.make_dir("/var/log/ログ 📦")
+    ran := Ran{ result: sh("make lint"), replies: [ draft("fix the lint"), builder <- "again" ], last: reviewer <- "review it" }
+    plain := ask(reviewer, "summarise #{run.id}")
+    $ echo "#{passed} #{n} #{settle(r)} #{settle()} #{tally([ ran ], made)} #{plain.text} #{ran.result.code}"
+  }
+}

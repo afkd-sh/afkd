@@ -1,0 +1,25 @@
+// case: fail
+// spec: 5.7
+import "core:env"; import "core:fs"
+takes :: proc(s: string) {
+  $ echo #{s}
+}
+
+chain :: proc(a: string?, b: string?, m: map[int], key: string) {
+  takes(a ?? b ?? "c")
+  takes(a ?? b) // error: expected string, found string? // note: parameter s of takes is declared here (daemon.afkd:4) // hint: a ?? b may be nil: give a fallback with a ?? b ?? …, or copy it into a local and check that: x := a ?? b, then if x != nil { … }
+  takes(env.get("UNSET_NAME") ?? "フォールバック")
+  takes(env.get(key) ?? "")
+  x := a ?? nil // error: expected string, found nil // hint: only a string? holds nil; a string never does
+  y := m["k"] ?? "3" // error: expected int, found string // hint: write 3 without quotes
+  z := key ?? "k" // error: the left side of ?? is never nil // hint: ?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)
+}
+
+Problem :: struct { reason: string, hint: string? }
+
+check :: proc(path: string) -> (int, Problem?) {
+  if !fs.is_file(path) {
+    return 0, Problem{ reason: "日本 missing", hint: nil }
+  }
+  return 1, nil
+}

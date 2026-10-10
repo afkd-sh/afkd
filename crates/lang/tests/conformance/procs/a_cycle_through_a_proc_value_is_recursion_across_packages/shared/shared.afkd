@@ -1,0 +1,11 @@
+
+HOOKS :: [ step ]
+
+step :: proc() {
+}
+
+tick :: proc() {
+  for h in HOOKS {
+    h()
+  }
+}

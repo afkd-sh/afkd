@@ -1,0 +1,45 @@
+// case: check
+// spec: 5.7
+import "core:env"; import "core:fs"
+SITES :: { blog: { dir: "/srv/日本 blog" }, "web-ui": { dir: "/srv/ui" } }
+HOME  :: env.get("HOME") ?? "/root"
+
+named :: proc(name: string?, ~fallback: string? = nil) -> string {
+  return name ?? fallback ?? "unnamed"
+}
+
+go :: proc(p: string, name: string?, hooks: map[string], key: string) {
+  n, problem := check(p)
+  if problem != nil {
+    fail(problem.reason)
+  }
+  label := name ?? "unnamed"
+  $ echo #{n} #{label} #{HOME} "#{HOME}/x"
+  api := env.get("HOOK_API") ?? "dev-hook"
+  h := env.get(key)
+  if h != nil {
+    $ echo #{h}
+  }
+  k := hooks["k"]
+  if k != nil {
+    $ echo #{k}
+  }
+  ui := hooks["web-ui"]
+  if ui == nil {
+    return
+  }
+  $ echo #{ui} #{api} #{SITES["blog"]["dir"]} #{SITES["web-ui"]["dir"]}
+  maybes := [ name, nil, "x" ]
+  table := { a: name, b: nil }
+  first := maybes[0] ?? table["a"] ?? "—"
+  $ echo #{first} #{named(nil)} #{named(name, fallback="ラベル")}
+}
+
+Problem :: struct { reason: string, hint: string? }
+
+check :: proc(path: string) -> (int, Problem?) {
+  if !fs.is_file(path) {
+    return 0, Problem{ reason: "日本 missing", hint: nil }
+  }
+  return 1, nil
+}

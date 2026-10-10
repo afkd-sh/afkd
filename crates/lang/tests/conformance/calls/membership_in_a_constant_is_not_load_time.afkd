@@ -1,0 +1,7 @@
+// case: fail
+// spec: 6.7
+// Being calls, neither is evaluated at load, as `len` in a constant is not.
+
+SITES  :: { blog: 1, "web-ui": 2 }
+HAS    :: has_key(SITES, "blog") // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+LISTED :: contains([ "blog" ], "blog") // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals

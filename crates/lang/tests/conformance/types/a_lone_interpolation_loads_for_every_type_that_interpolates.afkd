@@ -1,0 +1,23 @@
+// case: check
+// spec: 5.1, 2.6
+// `"#{x}"` is legal whatever `x` interpolates as, in a setting and in code: for a
+// string it is redundant, not an error, and no warning marks it (§2.6, decision 159).
+import "vendor:claude"
+
+MODEL :: "opus — 日本"
+
+Target :: enum { staging, production }
+
+builder :: agent(claude) {
+  model "#{MODEL}"
+}
+
+go :: proc(name: string, t: Target, n: int, f: float, d: duration, flag: bool) {
+  label := "#{name}"
+  member := "#{t}"
+  count := "#{n}"
+  ratio := "#{f}"
+  took := "#{d}"
+  yes := "#{flag}"
+  $ echo #{label} #{member} #{count} #{ratio} #{took} #{yes}
+}

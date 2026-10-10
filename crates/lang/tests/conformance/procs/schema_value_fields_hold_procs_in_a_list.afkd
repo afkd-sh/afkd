@@ -1,0 +1,38 @@
+// case: check
+// spec: 8.1, 5.11
+// A value field may hold procs inside a list (§5.11).
+import "core"
+
+Target :: schema {
+  host:    string,
+  checks:  list[proc() -> bool],
+  on_done: proc(),
+}
+
+lint :: proc() -> bool {
+  $ echo lint
+  return true
+}
+
+run_tests :: proc() -> bool {
+  return sh("cargo test").ok
+}
+
+staging :: Target {
+  host   "staging.example.com"
+  checks lint, run_tests
+}
+
+production :: Target {
+  host   "例え.example.com"
+  checks lint
+}
+
+deploy :: proc(t: Target) {
+  for check in t.checks {
+    if !check() {
+      fail("#{t.host} failed a check")
+    }
+  }
+  t.on_done()
+}

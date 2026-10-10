@@ -1,0 +1,20 @@
+
+import "shared"
+
+AFKD_REPO :: Repo{ path: "/srv", branch: "main", checks: [ ] }
+TYPE :: Repo // error: struct "Repo" is a type, not a value // hint: build one with Repo{ … }
+
+touch :: proc(repo: Repo) {
+  AFKD_REPO.branch = "next" // error: cannot assign to constant "AFKD_REPO" // hint: constants are immutable; copy it into a local with :=
+  repo.branch = "next"
+  Repo = AFKD_REPO // error: cannot assign to struct "Repo" // hint: a struct is a type
+  r := Repo // error: struct "Repo" is a type, not a value // hint: build one with Repo{ … }
+  Repo(AFKD_REPO) // error: struct "Repo" is not callable // note: only procs, prelude functions, std functions and plugin actions are called // hint: build one with a literal: Repo{ … }
+  $ echo #{repo.branch} #{len(r)}
+}
+
+Repo :: struct {
+  path:   string,
+  branch: string,
+  checks: list[string],
+}

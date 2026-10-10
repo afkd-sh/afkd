@@ -1,0 +1,21 @@
+// case: fail
+// spec: 5.1
+import "core"; import "core:monthly"; import "vendor:claude"
+
+REPOS :: [ "blog", "api" ]
+
+reviewer :: agent(claude) {
+  effort high
+  skills [ ]
+  tools  [ "Bash", "Read" ]
+  deny   REPOS
+}
+
+nightly :: service(monthly) {
+  day      [ 1, 15, last ]; at [ "02:30" ]
+  work_dir "/srv/#{REPOS}" // error: cannot interpolate a list[string] // hint: #{…} takes a string, int, duration or bool
+  env { }
+  on_run(run: core.Run) {
+    $ echo nightly
+  }
+}

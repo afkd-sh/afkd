@@ -1,0 +1,11 @@
+// case: fail
+// spec: 8.1, 8.2
+// A call through a value of a proc type reaches every proc of the type used as a
+// value anywhere (§8.2): here `a` itself.
+HOOKS :: [ a ]
+
+a :: proc() {
+  for h in HOOKS {
+    h() // error: recursive call: a -> a // hint: a proc cannot call itself, directly or through other procs
+  }
+}

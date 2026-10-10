@@ -1,0 +1,31 @@
+// case: check
+// spec: 5.1, 6.2, 7.3
+// `+` joins two strings and `+=` appends to any string place (§6.2, §7.3); `+`
+// binds tighter than `==`, and `+=` keeps a narrowed local a `string`.
+import "core:env"
+
+BASE :: "/srv/日本"
+URL  :: BASE + "/api"
+
+join :: proc(a: string, b: string) -> string {
+  return a + b
+}
+
+joins :: proc(first: string, last: string, name: string, n: int, key: string) {
+  full: string = first + " " + last
+  same: bool = "a" + first == last
+  label := name + "-日本 🦀"
+  label += " (#{n})"
+  name += "\n"
+  m: map[string] = { k: "v" }
+  m["k"] += "x"
+  m[key] += "y"
+  xs: list[string] = [ "a", "b" ]
+  xs[0] += "z"
+  t := env.get("T")
+  if t != nil {
+    t += "/x"
+    $ echo #{t + ""}
+  }
+  $ echo #{full} #{same} #{label} #{name} #{join(URL, label)} #{xs[0]}
+}

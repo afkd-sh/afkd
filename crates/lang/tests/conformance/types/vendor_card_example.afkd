@@ -1,0 +1,10 @@
+// case: check
+// spec: 9.2
+import "vendor:claude"
+
+coder :: agent(claude) { model "opus"; effort high }
+
+implement :: proc(a: claude.Agent, task: string) -> bool {
+  reply: claude.Reply = a <- task
+  return reply.ok
+}

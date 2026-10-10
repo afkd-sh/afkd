@@ -1,0 +1,5 @@
+import "core:env" as e
+
+hook :: proc(repo: string) {
+  h := e["HOOK_#{repo}_日本"] // error: e[…] is now e.get(…) // hint: write e.get("HOOK_#{repo}_日本")
+}

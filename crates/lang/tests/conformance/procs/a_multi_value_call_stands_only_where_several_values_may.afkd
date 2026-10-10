@@ -1,0 +1,33 @@
+// case: fail
+// spec: 8.1
+import "vendor:claude"
+critic :: agent(claude)
+
+Pair :: struct { head: string }
+
+take :: proc(s: string) -> string {
+  return s
+}
+
+shout :: proc(s: string) -> string {
+  return split(s) // error: split returns 2 values, where one value is expected // hint: destructure them first, one name per value: a, b := split(…)
+}
+
+go :: proc(x: string) {
+  y := take(split(x)) // error: split returns 2 values, where one value is expected // hint: destructure them first, one name per value: a, b := split(…)
+  m := split(x) + "!" // error: split returns 2 values, where one value is expected // hint: destructure them first, one name per value: a, b := split(…)
+  // error-next: split returns 2 values, where one value is expected // hint: destructure them first, one name per value: a, b := split(…)
+  $ echo #{split(x)}
+  if split(x) { // error: split returns 2 values, where one value is expected // hint: destructure them first, one name per value: a, b := split(…)
+  }
+  r := critic <- split(x) // error: split returns 2 values, where one value is expected // hint: destructure them first, one name per value: a, b := split(…)
+  xs := [ split(x) ] // error: split returns 2 values, where one value is expected // hint: destructure them first, one name per value: a, b := split(…)
+  p := Pair{ head: split(x) } // error: split returns 2 values, where one value is expected // hint: destructure them first, one name per value: a, b := split(…)
+  z := split(x) // error: split returns 2 values, where one value is expected // hint: destructure them first, one name per value: a, b := split(…)
+  split(x) // warning: the 2 values that split returns are never used // hint: use them: a, b := split(…), or drop them with _ = split(…)
+  $ echo #{y} #{m} #{r.text} #{xs[0]} #{p.head} #{z}
+}
+
+split :: proc(s: string) -> (string, string) {
+  return s, "日本 x"
+}

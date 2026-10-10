@@ -1,0 +1,26 @@
+// case: fail
+// spec: 5.1
+// `PORTS.shop` and `(PORTS).api` are constant reads, checked at load and never nil,
+// whatever their parentheses. `m.blog ?? m.api` is a `string?`, which chains.
+import "core:env"
+
+PORTS :: { blog: 8788, api: 8789 }
+API   :: env.get("HOOK_API") ?? "dev-hook"
+PORT  :: PORTS["shop"] ?? 8000 // error: the left side of ?? is never nil // hint: ?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)
+BAD   :: false ?? true // error: the left side of ?? is never nil // hint: ?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)
+MIXED :: env.get("HOOK_API") ?? 1 // error: expected string, found int // hint: write "1"
+LOOSE :: (PORTS)["api"] ?? 8000 // error: the left side of ?? is never nil // hint: ?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)
+
+hook :: proc(n: int, m: map[string]) {
+  a := env.get("HOOK_#{n}") ?? ""
+  b := m["blog"] ?? "x"
+  c := m["web-ui"] ?? "y"
+  d := (m["api"]) ?? "z"
+  e := env.get("HOOK_API") ?? env.get("HOOK_ALT") ?? "none"
+  f := n ?? 3 // error: the left side of ?? is never nil // hint: ?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)
+  g := m["blog"] ?? 3 // error: expected string, found int // hint: write "3"
+  h := m["blog"] ?? m["api"] ?? "日本 none"
+  i := m["blog"] ?? nil // error: expected string, found nil // hint: only a string? holds nil; a string never does
+  j := (PORTS)["api"] ?? 1 // error: the left side of ?? is never nil // hint: ?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)
+  $ echo #{a} #{b} #{c} #{d} #{e} #{h} #{LOOSE}
+}

@@ -1,0 +1,21 @@
+// case: fail
+// spec: 5.1
+// A read may be unset, so it is a `string?` wherever it is written: a `string` asks
+// for a fallback or a nil check, and the name it reads is a string.
+import "core:env"
+
+TOKEN :: env.get("GH_TOKEN")
+NEEDS :: TOKEN + "/x" // error: cannot apply + to string? and string // hint: TOKEN may be nil: check it first with if TOKEN != nil { … }, or give a fallback: TOKEN ?? …
+OK    :: env.get("GH_TOKEN") ?? "none"
+
+reads :: proc(repo: string, label: string = env.get("LABEL") ?? "ラベル") {
+  x: string = env.get("A") // error: expected string, found string? // note: local x is declared here (daemon.afkd:12) // hint: env.get("A") may be nil: give a fallback with env.get("A") ?? …, or copy it into a local and check that: x := env.get("A"), then if x != nil { … }
+  y: string = env.get("A") ?? "d"
+  h := env.get("HOOK_#{repo}")
+  if h != nil {
+    $ curl -fsS #{h}
+  }
+  n := env.get(3) // error: expected string, found int // note: parameter name of env.get takes a string // hint: write "3"
+  m := env.get("A") ?? 1 // error: expected string, found int // hint: write "1"
+  $ echo #{x} #{y} #{n ?? ""} #{OK} #{label}
+}

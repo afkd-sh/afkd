@@ -1,0 +1,18 @@
+// case: fail
+// spec: 6.7
+// An item of another type, a value that is not a list or map, a key that is
+// neither a string nor an enum value, and a `.member` the list's enum lacks.
+
+Target :: enum { staging, production }
+
+TARGETS :: [ Target.staging ]
+
+go :: proc(name: string, xs: list[string], m: map[int], maybe: list[string]?) {
+  a := contains([ "a", "日本" ], 3) // error: cannot compare int with string // hint: the second argument of contains is one item of the list
+  b := contains("abc", name) // error: expected a list, found string
+  c := has_key(xs, "a") // error: expected a map, found list[string]
+  d := has_key(m, 3) // error: expected string, found int // hint: write "3"
+  e := contains(TARGETS, .stagng) // error: Target has no member "stagng" // hint: did you mean .staging?
+  f := contains(maybe, name) // error: expected a list, found list[string]? // hint: maybe may be nil: check it first with if maybe != nil { … }, or give a fallback: maybe ?? …
+  g := contains([ sh("true") ], sh("false")) // error: core.Process_Result values cannot be compared // hint: compare their fields one by one
+}

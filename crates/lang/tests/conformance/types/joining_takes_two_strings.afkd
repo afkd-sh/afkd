@@ -1,0 +1,23 @@
+// case: fail
+// spec: 5.1, 6.2
+// Nothing converts: a mixed `+` hints one interpolated string, a `string?` side
+// its nil check, and a list side what `+` takes (§6.2).
+import "core:env"
+
+mixed :: proc(count: int, n: int, ok: bool, xs: list[string]) {
+  a := "n=" + 3 // error: cannot apply + to string and int // hint: write "n=3"
+  b := "n=" + count // error: cannot apply + to string and int // hint: write "n=#{count}"
+  c := count + "x" // error: cannot apply + to int and string // hint: write "#{count}x"
+  d := ok + "!" // error: cannot apply + to bool and string // hint: write "#{ok}!"
+  s := "日本"
+  s += 3 // error: expected string, found int // note: s is declared here (daemon.afkd:12) // hint: write "3"
+  s += n // error: expected string, found int // note: s is declared here (daemon.afkd:12) // note: "n" is an int, declared here (daemon.afkd:7) // hint: interpolate it: "#{n}"
+  s -= "x" // error: -= needs an int, float or duration, found string // hint: use = to replace the value
+  t := env.get("T")
+  u := t + "x" // error: cannot apply + to string? and string // hint: t may be nil: check it first with if t != nil { … }, or give a fallback: t ?? …
+  v := "a" - "b" // error: cannot apply - to string and string // hint: - takes two ints, two floats or two durations
+  w := "a" * 2 // error: cannot apply * to string and int // hint: * takes two ints or two floats
+  y := [ "a" ] + "b" // error: cannot apply + to list[string] and string // hint: + takes two ints, two floats, two durations, two strings or two lists
+  z := xs + "b" // error: cannot apply + to list[string] and string // hint: + takes two ints, two floats, two durations, two strings or two lists
+  $ echo #{a} #{b} #{c} #{d} #{s} #{u} #{v} #{w} #{y} #{z}
+}

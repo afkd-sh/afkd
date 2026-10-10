@@ -1,0 +1,5 @@
+import "core:strconv" as conv
+
+count :: proc(s: string) -> int {
+  return conv.parse_int(s) ?? 0 // error: ?? cannot read the error conv.parse_int returns // hint: destructure it and check the error: n, err := conv.parse_int(…), then if err != nil { n = 0 }
+}

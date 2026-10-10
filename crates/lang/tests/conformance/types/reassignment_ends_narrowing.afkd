@@ -1,0 +1,43 @@
+// case: fail
+// spec: 5.7
+// `x = …` ends it from there on, a loop that assigns `n` ends it in the whole loop, and
+// `n += 1` keeps it; a field written through a narrowed local is fine, and one through
+// an unchecked one is the nil error, not "read-only".
+import "core:fs"
+Box :: struct { label: string }
+
+maybe :: proc() -> string? {
+  return nil
+}
+
+again :: proc(x: string?, n: int?, box: Box?, other: Box?) {
+  if x != nil {
+    $ echo #{x}
+    x = maybe()
+    // error-next: cannot interpolate a string? // hint: x may be nil: #{x ?? "…"}, or check it first: if x != nil { … }
+    $ echo #{x}
+  }
+  if n == nil {
+    return
+  }
+  n += 1
+  $ echo #{n}
+  for i in 0..<3 {
+    // error-next: cannot interpolate an int? // hint: n may be nil: #{n ?? "…"}, or check it first: if n != nil { … }
+    $ echo #{n}
+    n = i
+  }
+  if box != nil {
+    box.label = "ラベル"
+  }
+  other.label = "x" // error: cannot read .label of a Box?, which may be nil // hint: check it first: if other != nil { … other.label … }
+}
+
+Problem :: struct { reason: string, hint: string? }
+
+check :: proc(path: string) -> (int, Problem?) {
+  if !fs.is_file(path) {
+    return 0, Problem{ reason: "日本 missing", hint: nil }
+  }
+  return 1, nil
+}

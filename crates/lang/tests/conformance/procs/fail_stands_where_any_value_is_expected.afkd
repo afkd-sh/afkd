@@ -1,0 +1,38 @@
+// case: check
+// spec: 8.1, 7.10
+// `fail(…)` is `never` (lang-v2 §7.10): it fits every expected type, and where it
+// meets another type the result is that type, so `?? fail(…)` gives a plain `T`.
+
+greet :: proc(name: string) { }
+names :: proc(xs: list[string]) { }
+count :: proc(m: map[string]) -> int {
+  return fail("no count — 日本 ✓")
+}
+
+go :: proc(state: map[string], ok: bool, n: int) {
+  branch := state["web-ui"] ?? fail("no branch for 日本 ✓")
+  greet(branch)
+  greet(fail())
+  ys := [ fail("a"), "b" ]
+  names(ys)
+  names([ "x", fail("no second — 決して") ])
+  m := { a: fail(), b: "x" }
+  greet(m["a"] ?? "")
+  if ok && fail() { }
+  if ok || fail("short — ✓") { }
+  if fail() { }
+  if n == fail() { }
+  if fail("first") < n { }
+  total := n + fail()
+  $ echo #{fail("in a command")} #{total}
+  y: int = fail()
+  z := 1
+  z = fail()
+  w := len(fail())
+  $ echo "#{fail()} #{y} #{z} #{w}"
+  if contains(ys, fail()) || has_key(state, fail()) { }
+}
+
+split :: proc(s: string) -> (string, string) {
+  return s, "日本 x"
+}

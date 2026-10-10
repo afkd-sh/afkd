@@ -1,0 +1,26 @@
+// case: fail
+// spec: 5.1
+import "vendor:claude"
+
+MODEL :: "opus"
+
+builder :: agent(claude) {
+  model   "#{MODEL}"
+}
+
+notify :: proc(repos: list[string], ports: map[int], attempt: int, reason: string) {
+  // error-next: cannot interpolate a list[string] // hint: #{…} takes a string, int, duration or bool
+  $ echo #{repos}
+  r := sh("cargo test")
+  builder <- "summarise #{r} and #{ports}" // warning: the claude.Reply that builder <- … returns is never used // hint: check it, as in r := builder <- … then if !r.ok { fail(r.error) }, or drop it with _ = builder <- … // error: cannot interpolate a core.Process_Result // hint: #{…} takes a string, int, duration or bool // error: cannot interpolate a map[int] // hint: #{…} takes a string, int, duration or bool
+  // warning-next: the claude.Reply that builder <- … returns is never used // hint: check it, as in r := builder <- … then if !r.ok { fail(r.error) }, or drop it with _ = builder <- …
+  builder <- `
+    Implement task.md, try #{attempt + 1}.
+    // error-next: cannot interpolate a list[string] // hint: takes a string, int, duration or bool
+    日本語のメモ: #{repos} is not text.
+    `
+  label := "#{reason}"
+  count := "#{attempt}"
+  since := "#{r.duration}"
+  fail(reason)
+}

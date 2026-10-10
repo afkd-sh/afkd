@@ -1,0 +1,40 @@
+// case: fail
+// spec: 5.1
+// Any key, an identifier one too, in a proc, a slot, a constant and a setting; a
+// write and an update. Only the int key is an error.
+import "core"; import "core:manual"
+
+SITES :: {
+  blog:     { dir: "/srv/ブログ 📝" },
+  "web-ui": { dir: "web/ui" },
+}
+BLOG_DIR :: SITES["blog"]["dir"]
+
+Target :: schema { dir: string }
+
+blog :: Target {
+  dir SITES["blog"]["dir"]
+}
+
+need :: proc(s: string) {
+  $ echo #{s}
+}
+
+roots :: proc(m: map[string], repo: string) {
+  a := m["blog"]
+  c := m["web-ui"]
+  d := m["#{repo}-dir"]
+  need(SITES["blog"]["dir"])
+  need(BLOG_DIR)
+  m["blog"] = "x"
+  m["n"] += "y"
+  $ echo #{a ?? ""} #{c ?? ""} #{d ?? ""} #{m["blog"] ?? "—"}
+  f := m[1] // error: expected string, found int // hint: write "1"
+}
+
+site :: service(manual) {
+  work_dir SITES["blog"]["dir"]
+  on_run(run: core.Run) {
+    need(SITES["web-ui"]["dir"])
+  }
+}

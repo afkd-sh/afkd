@@ -1,0 +1,25 @@
+// case: check
+// spec: 5.1
+
+
+Ratio :: struct { value: float, parts: list[float] }
+
+LIMITS :: { soft: 0.87, hard: 0.92 }
+
+scale :: proc(x: float, ~by: float = 2.0) -> float {
+  return x * by
+}
+
+floats :: proc(n: int, x: float, xs: list[float], m: map[float]) {
+  a := x + 0.5 - x * 2.0 / 1_000.25
+  b := -x
+  c := x < 1.5 && x >= 0.0 && x == 2.0 && x != -0.5 && contains(xs, 0.5)
+  d := scale(x, by = 0.5)
+  e := float(n) + x
+  f := int(x) + n
+  r := Ratio{ value: x, parts: xs + [ 0.25 ] }
+  y := x
+  y += 1.5
+  y -= 0.5
+  $ echo #{a} #{b} #{c} #{d} #{e} #{f} #{r.value} #{y} #{xs[0]} #{m["k"] ?? 0.0} #{LIMITS["hard"]}
+}

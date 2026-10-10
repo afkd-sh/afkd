@@ -1,0 +1,33 @@
+// case: check
+// spec: 8, 7.9
+// Assigned, to a name or to `_`, read in a condition, passed, returned or stored: each
+// is a use, so none warns (§7.9).
+import "core"; import "core:fs"; import "core:git"; import "vendor:claude"
+import "@test/kanban"
+
+critic :: agent(claude) { model "opus" }
+
+report :: proc(r: core.Process_Result) {
+  $ echo #{r.code}
+}
+
+uses :: proc(p: string, card: kanban.Card) -> core.Process_Result {
+  _ = sh("make lint — 日本")
+  _ = critic <- "review ✓"
+  _ = git.is_merged("HEAD", into="origin/master")
+  _ = kanban.comment(card, "done")
+  r := sh("cargo test --workspace")
+  err := fs.make_dir("#{p}/ünï")
+  reply := critic <- `
+    Review the tree. 日本語でも可。
+    `
+  if sh("make check").ok {
+    $ echo #{r.ok} #{err == nil} #{reply.ok}
+  }
+  if fs.make_dir(p) != nil {
+    report(sh("make clean"))
+  }
+  rs := [ sh("a"), sh("b") ]
+  $ echo #{len(rs)}
+  return sh("make")
+}

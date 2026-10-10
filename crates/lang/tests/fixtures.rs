@@ -1,6 +1,8 @@
 //! lang-v2's two worked examples parse without an error: §24's selfdev package tree
 //! and §20.5's v2 half, copied under `fixtures/` with the tracker plugin renamed
-//! `kanban` and no `package` lines, since each file's directory names its package. `schemas.rs` checks them and `ir.rs` builds them.
+//! `kanban` and no `package` lines, since each file's directory names its package.
+//! `schemas.rs` checks the selfdev tree, this file the before-and-after one, and `ir.rs`
+//! builds them.
 
 mod support;
 
@@ -9,6 +11,7 @@ use afkd_lang::ast::{
     TypeKind, UnaryOp,
 };
 use afkd_lang::{parse, Parsed};
+use support::{assert_typecheck, config_dir};
 
 const MAIN: &str = include_str!("fixtures/selfdev/daemon.afkd");
 const QUEUES: &str = include_str!("fixtures/selfdev/shared/queues.afkd");
@@ -392,4 +395,10 @@ fn the_before_and_after_example_parses_clean() {
   $ git commit -am 'automated change'
 "##
     );
+}
+
+#[test]
+fn the_before_and_after_example_type_checks_clean() {
+    let dir = config_dir(&[("daemon.afkd", BEFORE_AFTER)]);
+    assert_typecheck(dir.path(), &[], &[], "");
 }

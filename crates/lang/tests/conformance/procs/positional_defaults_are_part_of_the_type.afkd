@@ -1,0 +1,19 @@
+// case: fail
+// spec: 8.1
+// A proc with positional defaults is a value of its full signature (§8.1).
+retry :: proc(cmd: string, tries := 3) -> bool {
+  return tries > 0 && cmd != ""
+}
+
+with_tries :: proc(step: proc(c: string, t: int) -> bool) -> bool {
+  return step("make — テスト", 2)
+}
+
+without :: proc(step: proc(c: string) -> bool) -> bool {
+  return step("make")
+}
+
+go :: proc() {
+  _ = with_tries(retry)
+  _ = without(retry) // error: expected proc(c: string) -> bool, found proc(cmd: string, tries: int) -> bool // note: parameter step of without is declared here (daemon.afkd:12)
+}

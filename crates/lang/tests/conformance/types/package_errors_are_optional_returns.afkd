@@ -1,0 +1,49 @@
+import "core"; import "core:daemon"; import "core:fs"; import "core:git"; import "core:manual"
+import "@test/kanban"
+
+NOTES :: "notes/今日 — draft.md"
+
+Tried :: struct {
+  last: daemon.Error?,
+  moved: kanban.Error?,
+  fetched: git.Error?,
+}
+
+make :: proc(p: string) -> fs.Error? {
+  return fs.make_dir(p, parents=true)
+}
+
+exited :: proc(r: core.Process_Result) -> int {
+  return r.code
+}
+
+develop :: service(kanban) {
+  board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
+  on_run(run: core.Run, card: kanban.Card) {
+    err := fs.make_dir("cache ünï", parents=true)
+    if err != nil {
+      fail("cannot make cache: #{err.message} at #{err.path}")
+    }
+    text, read_err := fs.read_file(NOTES)
+    if read_err != nil {
+      $ echo "no notes: #{read_err.message} (#{read_err.path})"
+    }
+    move_err := kanban.move_to(card, "Review — 着地")
+    if move_err != nil {
+      $ echo "cannot move #{card.title}: #{move_err.message}"
+    }
+    tried := Tried{ last: daemon.stop(site), moved: move_err, fetched: nil }
+    _ = make("out/日本")
+    code := exited(sh("make"))
+    $ echo "#{text} #{code} #{tried.moved == nil} #{tried.last == nil}"
+  }
+}
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    stop_err := daemon.stop(develop)
+    if stop_err != nil {
+      $ echo "#{stop_err.service}: #{stop_err.message}"
+    }
+  }
+}

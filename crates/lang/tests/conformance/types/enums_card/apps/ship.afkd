@@ -1,0 +1,82 @@
+import "core"
+import "shared"
+import "@test/kanban"
+
+// Where a build ships.
+Target :: enum { staging, production }
+
+// The locales a release is cut for, 日本語 first.
+Locale :: enum {
+  ja_jp, // 日本語
+  en_gb,
+  pt_br,
+}
+
+Release :: struct { target: Target, locale: Locale }
+
+FIRST :: Release{ target: .staging, locale: Locale.ja_jp }
+PROD  :: Target.production
+
+PORTS :: { staging: 8080, production: 443 }
+
+ship :: proc(target: Target) {
+  if target == .production {
+    $ ./deploy --prod
+  }
+  $ ./deploy --target #{target} --label "出荷 — #{target}"
+}
+
+ship_all :: proc(targets: list[Target], ~locale: Locale = .ja_jp) {
+  for target in targets {
+    if .staging != target {
+      ship(target)
+    }
+  }
+}
+
+pick :: proc(urgent: bool) -> Target {
+  if urgent {
+    return .production
+  }
+  return .staging
+}
+
+develop :: service(kanban) {
+  board     "https://kanban.example/b/1"
+  api_key   "k"
+  token     "t"
+  pick_from "Up for Grabs"
+
+  on_claim(card: kanban.Card) {
+    ship(.staging)
+    t := Target.production
+    $ echo shipped to #{t}
+    _ = kanban.move_to(card, "Review — 着地", at=.bottom)
+    ship_all([ .staging, .production ], locale=.pt_br)
+    mixed := [ Target.staging, .production ]
+    x := pick(false)
+    x = .production
+    release := Release{ target: x, locale: .en_gb }
+    if release.target == FIRST.target || release == FIRST {
+      $ echo same
+    }
+    counts := { staging: 1, production: 2 }
+    if has_key(counts, t) {
+      $ echo #{counts[t] ?? 0} on #{PORTS[t] ?? 0}
+    }
+    if contains(mixed, .staging) && !contains(mixed, x) {
+      $ echo listed
+    }
+    counts[t] = 3
+    delete_key(counts, t)
+    label := "#{t}"
+    $ echo #{label} #{len(mixed)} #{PROD}
+    if shared.roll(.canary) && shared.Stage.stable != .canary {
+      $ echo rolled
+    }
+  }
+
+  on_run(run: core.Run, card: kanban.Card) {
+    $ make
+  }
+}

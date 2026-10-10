@@ -1,0 +1,20 @@
+// case: check
+// spec: 14, 5.4
+// Destructured, half-dropped with `_`, or dropped whole with `_ =`, both values are
+// taken, and the error is a `git.Error?` like any package's (§5.4).
+import "core:git"
+
+pushed :: proc(branch: string, e: git.Error?) -> bool {
+  merged, err := git.is_merged("HEAD", into="origin/master")
+  if err != nil { fail("cannot tell whether HEAD reached origin/master: #{err.message}") }
+  if !merged { fail("the commit never reached origin/master - the push did not land") }
+  answer, _ := git.is_merged(branch, into="feat/ünï — 日本 it's")
+  _, broken := git.is_merged(branch, into="master")
+  _ = git.is_merged(branch, into="main")
+  m: bool = false
+  m, _ = git.is_merged(branch, into="master")
+  last: git.Error? = broken
+  if last != nil { return false }
+  if e != nil { fail(e.message) }
+  return answer && m
+}

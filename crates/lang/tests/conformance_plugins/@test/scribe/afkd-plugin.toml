@@ -1,0 +1,27 @@
+# The made-up provider of workers only the conformance cases import as `@test/scribe`:
+# its main kind `scribe`, written `agent(scribe)`, and `deep`, written
+# `agent(scribe.deep)`, each with the agent and reply types of its own. It transcribes
+# the Rust tests' `support::TestSchemas`.
+name = "@test/scribe"
+version = "0.1.0"
+proto = 2
+shape = "provider"
+exec = "afkd-test-scribe"
+
+[[kind]]
+name = "scribe"
+role = "worker"
+main = true
+
+  [[kind.setting]]
+  name = "model"
+  type = "string"
+
+[[kind]]
+name = "deep"
+role = "worker"
+
+  [[kind.setting]]
+  name = "tier"
+  type = "enum"
+  values = ["small", "large"]

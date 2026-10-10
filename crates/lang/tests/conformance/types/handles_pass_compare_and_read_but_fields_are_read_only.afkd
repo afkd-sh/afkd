@@ -1,0 +1,27 @@
+// case: fail
+// spec: 5.10
+import "core"
+import "@test/kanban"
+
+same :: proc(a: kanban.Card, b: kanban.Card) -> bool {
+  return a == b
+}
+
+touch :: proc(card: kanban.Card) {
+  $ echo #{card.id}
+}
+
+cards :: service(kanban) {
+  board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
+  on_run(run: core.Run, card: kanban.Card) {
+    if same(card, card) {
+      touch(card)
+    }
+    card.id = "x" // error: fields of kanban.Card are read-only // hint: copy it into a local with :=
+    r := sh("make")
+    r.ok = false // error: fields of core.Process_Result are read-only // hint: copy it into a local with :=
+    run.id = "r-2" // error: fields of core.Run are read-only // hint: copy it into a local with :=
+    m := { title: "t" }
+    m["title"] = "new"
+  }
+}

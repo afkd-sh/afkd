@@ -1,0 +1,18 @@
+// case: fail
+// spec: 8.1
+
+go :: proc() {
+  x := _ // error: "_" cannot be read // hint: give the value a name to read it
+  _ += 1 // error: "_" cannot be read // hint: give the value a name to read it
+  _.k = "v" // error: "_" cannot be read // hint: give the value a name to read it
+  // error-next: "_" cannot be read // hint: give the value a name to read it
+  $ echo #{_}
+  _ := 3 // error: "_" discards a value and declares nothing // hint: drop the value with `_ = …`, or give it a name
+  _, _ := split("a") // error: a destructuring of only _ keeps nothing // hint: drop every value with `_ = …`
+  _, _ = split("a") // error: a destructuring of only _ keeps nothing // hint: drop every value with `_ = …`
+  $ echo #{x}
+}
+
+split :: proc(s: string) -> (string, string) {
+  return s, "日本 x"
+}

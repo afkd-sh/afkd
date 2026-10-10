@@ -1,0 +1,19 @@
+// case: fail
+// spec: 5.1
+
+
+MIXED  :: [ "Bash(git push *)", 3, true ] // error: list items share one type: expected string, found int // hint: write "3" // error: list items share one type: expected string, found bool // hint: write "true"
+NESTED :: [ [ 1, 2 ], [ "a" ] ] // error: list items share one type: expected list[int], found list[string] // hint: every item has the first item's type, list[int]
+ROOTS  :: { blog: "/srv/blog", api: 8789 } // error: map values share one type: expected string, found int // hint: write "8789"
+GROWN  :: [ [ ], [ 1 ] ]
+
+Site :: enum { blog, api }
+
+pick :: proc() -> Site { return .api }
+
+join :: proc() {
+  names := [ pick(), .blog ]
+  for name in names {
+    $ echo #{name}
+  }
+}

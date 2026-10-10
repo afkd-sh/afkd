@@ -1,0 +1,28 @@
+// case: fail
+// spec: 5.1
+import "core"; import "core:fs"; import "core:manual"; import "vendor:codex"
+
+reviewer :: agent(codex) { model "gpt-5.1-codex" }
+
+develop :: service(manual) {
+  instances 2
+  on_run(run: core.Run) {
+    $ notify "#{self.name} as #{develop.1.name}"
+    r := sh("cargo test")
+    code := r.code + r.exit // error: core.Process_Result has no field "exit" // hint: its fields are ok, code, stdout, stderr, error and duration
+    reply := reviewer <- "review the diff"
+    cost := reply.cost // error: codex.Reply has no field "cost" // note: cost is a field of claude.Reply // hint: read it from a claude.Reply
+    turns := reply.turns + 1
+    dir := fs.scrtch_dir // error: std namespace fs has no member "scrtch_dir" // hint: its members are read_file, write_file, is_file, is_dir, exists, make_dir, remove_file and remove_dir
+    read := fs.read_file // error: fs.read_file is a function // hint: call it: fs.read_file(…)
+    copy := develop.1
+    other := self.names // error: core.Service has no field "names" // hint: did you mean "name"?
+  }
+}
+
+ask :: proc(a: codex.Agent, prompt: string, m: map[string]) -> string {
+  r := a <- prompt
+  s := r.cost // error: codex.Reply has no field "cost" // note: cost is a field of claude.Reply // hint: read it from a claude.Reply
+  x := m.1 // error: .1 selects a service's instance copy // note: this is a map[string] // hint: drop .1
+  return r.text
+}

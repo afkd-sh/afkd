@@ -1,0 +1,20 @@
+// case: fail
+// spec: 5.1
+
+
+mixes :: proc(n: int, a: int, b: int, x: float) {
+  p := 1 + 0.5 // error: cannot apply + to int and float // hint: write `float(1) + 0.5`
+  q := n < 0.5 // error: cannot compare int with float // hint: write `float(n) < 0.5`
+  r := 0.5 * 2 // error: cannot apply * to float and int // hint: write `0.5 * float(2)`
+  s := a + b + 0.5 // error: cannot apply + to int and float // hint: write `float(a + b) + 0.5`
+  t := (a + b) * 0.5 // error: cannot apply * to int and float // hint: write `float(a + b) * 0.5`
+  u := n * (x + 0.5) // error: cannot apply * to int and float // hint: write `float(n) * (x + 0.5)`
+  v := int(1) // error: expected float, found int // note: parameter x of int takes a float // hint: write 1.0
+  w := float(1.5) // error: expected int, found float // note: parameter x of float takes an int // hint: write int(1.5), which drops the fraction
+  z := int // error: prelude function "int" is not a value // hint: call it: int(…)
+  y := x
+  y += 1 // error: expected float, found int // note: y is declared here (daemon.afkd:15) // hint: write 1.0
+  k := (n + // error: cannot apply + to int and float // hint: convert the int side with `float(…)`
+    x)
+  $ echo #{p} #{q} #{r} #{s} #{t} #{u} #{v} #{w} #{z} #{y} #{k}
+}

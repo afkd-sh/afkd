@@ -1,0 +1,17 @@
+// case: fail
+// spec: 5.7
+import "core:fs"
+go :: proc(p: string) {
+  n, problem := check(p)
+  // error-next: cannot read .reason of a Problem?, which may be nil // hint: check it first: if problem != nil { … problem.reason … }
+  $ echo #{n} #{problem.reason}
+}
+
+Problem :: struct { reason: string, hint: string? }
+
+check :: proc(path: string) -> (int, Problem?) {
+  if !fs.is_file(path) {
+    return 0, Problem{ reason: "日本 missing", hint: nil }
+  }
+  return 1, nil
+}

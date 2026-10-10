@@ -1,0 +1,30 @@
+// case: check
+// spec: 8.1
+
+Pair :: struct { head: string, tail: string }
+
+go :: proc(line: string) -> (int, list[string]) {
+  head, tail := split(line)
+  head2, _ := split(line)
+  _, tail2 := (split(line))
+  m := { k: "" }
+  xs := [ "", "" ]
+  p := Pair{ head: "", tail: "" }
+  head, m["k"] = split(line)
+  xs[1], _ = split(line)
+  p.tail, head2 = split(line)
+  _ = sh("cargo fmt --check")
+  _ = split(line)
+  _ = len(xs)
+  for c in [ "a", "it's" ] {
+    if c == tail {
+      return 1, [ c, head ]
+    }
+  }
+  $ echo #{head} #{tail} #{head2} #{tail2} #{m["k"] ?? ""} #{xs[1]} #{p.tail}
+  return len(head), [ tail ]
+}
+
+split :: proc(s: string) -> (string, string) {
+  return s, "日本 x"
+}

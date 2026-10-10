@@ -1,0 +1,89 @@
+// case: fail
+// spec: 8.1, 18.3
+// §18.3: one warning per block, on its first statement that never runs, with a note
+// at what ended every path. Validation still passes.
+
+import "core"; import "core:git"; import "core:manual"
+
+after_return :: proc() -> int {
+  return 1
+  // warning-next: code after return never runs // note: return ends the proc here (daemon.afkd:9)
+  $ echo "never — 日本"
+  $ echo twice
+}
+
+after_fail :: proc(reason: string) {
+  fail(reason)
+  // warning-next: code after fail(…) never runs // note: fail(…) ends the run here (daemon.afkd:16)
+  $ echo never
+  return
+}
+
+after_parens :: proc() {
+  (fail())
+  // warning-next: code after fail(…) never runs // note: fail(…) ends the run here (daemon.afkd:23)
+  $ echo never
+}
+
+after_if :: proc(ok: bool) -> int {
+  if ok {
+    return 1
+  } else if !ok {
+    fail("both — ✓")
+  } else {
+    return 2
+  }
+  // warning-next: code after if/else never runs // note: each branch of this if/else returns, breaks or fails (daemon.afkd:29)
+  $ echo never
+}
+
+after_with :: proc(rev: string) -> int {
+  with git.worktree(rev) {
+    return 1
+  }
+  // warning-next: code after return never runs // note: return ends the proc here (daemon.afkd:42)
+  $ echo never
+}
+
+after_block :: proc() {
+  {
+    fail()
+  }
+  // warning-next: code after fail(…) never runs // note: fail(…) ends the run here (daemon.afkd:50)
+  $ echo never
+}
+
+in_a_loop :: proc(xs: list[string]) {
+  for x in xs {
+    break
+    // warning-next: code after break never runs // note: break leaves the loop here (daemon.afkd:58)
+    $ echo "#{x}"
+  }
+}
+
+plain :: service(manual) {
+  on_run(run: core.Run) {
+    if run.id == "" {
+      return
+      // warning-next: code after return never runs // note: return ends the slot here (daemon.afkd:67)
+      $ echo never
+    }
+  }
+}
+
+fine :: proc(ok: bool, x: string?) -> int {
+  if ok {
+    return 1
+  }
+  y := x ?? fail()
+  z: int = fail()
+  parallel {
+    fail("a")
+    $ echo b
+  }
+  return len(y) + z
+}
+
+split :: proc(s: string) -> (string, string) {
+  return s, "日本 x"
+}
