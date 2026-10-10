@@ -1,0 +1,33 @@
+// case: check
+// spec: 11, 11.1, 11.2
+// §11's example: a lane with a capacity, a bare one of capacity 1, and services that
+// join one each, with and without a priority.
+import "core"; import "core:fswatch"; import "core:manual"
+
+heavy :: queue { capacity 2 }
+light :: queue                      // capacity 1
+
+builder :: service(fswatch) {
+  paths    "src"
+  queue    heavy
+  priority high
+
+  on_run(run: core.Run, changes: list[string]) {
+    $ ./build.sh
+  }
+}
+
+tidy :: service(manual) {
+  queue    light
+  priority low
+  on_run(run: core.Run) {
+    $ echo "整頓 ✓"
+  }
+}
+
+lint :: service(manual) {
+  queue heavy
+  on_run(run: core.Run) {
+    $ ./lint.sh
+  }
+}

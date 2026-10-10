@@ -2116,7 +2116,8 @@ impl<'s> Parser<'s> {
         if !is_place(&target) {
             self.diags.push(
                 Diagnostic::error(target.span, "cannot assign to this expression").hint(
-                    "assign to a local, or into its fields and indexes: `m.k = v`, `xs[i] = v`",
+                    "assign to a local, or into its fields, keys and indexes: `s.field = v`, \
+                     `m[\"k\"] = v`, `xs[i] = v`",
                 ),
             );
             return Err(Bail);

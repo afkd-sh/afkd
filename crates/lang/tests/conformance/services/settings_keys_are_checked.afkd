@@ -1,5 +1,5 @@
 // case: fail
-// spec: 4.3, 10.1, 11.1, 12.1, 13.1
+// spec: 4.3, 10.1, 11.1, 12.1, 13.1, 13.2, 13.3, 13.5
 import "core"; import "core:fswatch"; import "core:interval"; import "core:daily"; import "core:hourly"; import "core:manual"; import "vendor:claude"
 
 REPO    :: "/srv/afkd"

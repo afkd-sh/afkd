@@ -1,0 +1,26 @@
+// case: check
+// spec: 16.2
+// Two installed plugins share the leaf `kanban`: a file importing both renames one
+// with `as`, and reaches each by its own name.
+import "core"
+import "@test/kanban"
+import "@acme/kanban" as acme_kanban
+
+develop :: service(kanban) {
+  board     "b"
+  api_key   "k"
+  token     "t"
+  pick_from "Up for Grabs"
+  on_run(run: core.Run, card: kanban.Card) {
+    $ echo "#{card.key} — 日本"
+  }
+}
+
+triage :: service(acme_kanban) {
+  board     "acme-b"
+  api_key   "acme-k"
+  token     "acme-t"
+  on_run(run: core.Run, card: acme_kanban.Card) {
+    $ echo "#{card.key} ✓"
+  }
+}

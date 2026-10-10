@@ -47,6 +47,18 @@
 //! environment. These are compiletest's `//@ rustc-env:` and
 //! `//@ aux-build:`.
 //!
+//! A case that follows the spec where the code does not yet carries `// skip: <card short
+//! link>: <reason>` after its spec line, before any env line, naming the change that
+//! tracks the mismatch. A skipped run case's golden is the spec's and is never blessed.
+//! This is Go's `test/` `// skip` and compiletest's `//@ ignore-*`, with the tracking card
+//! required.
+//!
+//! The spec gate holds every numbered section of `docs/lang-v2.md` in chapters [`GATED`]
+//! with text of its own to two sides: a `check` or `run` case, and a `fail` case, each
+//! naming it on its spec line; a skipped case counts. [`EXEMPT`] excuses one side or both
+//! of a section no case can hold, each with why, and an entry that excuses nothing is
+//! reported too.
+//!
 //! A marker claims one diagnostic on its line, as Rust's UI tests and Go's `test/` do:
 //!
 //! ```text
@@ -76,15 +88,182 @@
 
 mod conformance_cases;
 
+use std::ops::RangeInclusive;
 use std::path::Path;
 
 use afkd_lang::fence::{check_tree, Plugins, DOC_HOME, ENTRY_FILE};
 use afkd_lang::PluginShape;
 
 use conformance_cases::{
-    case, cases, check_case, header, installed, markers, own_plugin, shared, verdict, Case, Kind,
-    ROOT, SHOWN_ROOT,
+    case, cases, check_case, header, installed, markers, own_plugin, shared, skipped,
+    spec_sections, verdict, Case, Kind, Section, LANG_V2, ROOT, SHOWN_ROOT,
 };
+
+/// The chapters of `docs/lang-v2.md` whose sections the gate holds to cases. The others
+/// are not the language's rules: §1 is the overview and the document's conventions, §20
+/// the migration guide, §21 the implementation checklist and §23 the parked items; §22's
+/// decisions each name the section above that they decide, and §24's example tree is
+/// made of constructs the sections above define.
+const GATED: RangeInclusive<u32> = 2..=19;
+
+/// The side of the gate an [`EXEMPT`] entry excuses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Need {
+    /// A `check` or `run` case.
+    Pass,
+    /// A `fail` case.
+    Fail,
+    /// Either.
+    Both,
+}
+
+impl Need {
+    fn excuses(self, side: Need) -> bool {
+        self == Need::Both || self == side
+    }
+}
+
+/// The gated sections a case cannot hold to one side, each with why.
+const EXEMPT: &[(&str, Need, &str)] = &[
+    (
+        "8.3",
+        Need::Fail,
+        "a proc's context is its caller's at run time; no load rule names it",
+    ),
+    (
+        "8.5",
+        Need::Both,
+        "the run tree, not stdout, records proc nodes, and a run case compares stdout (19.8)",
+    ),
+    (
+        "9.7",
+        Need::Both,
+        "the sandbox, not tools/allow/deny, bounds an agent: host confinement, with no load \
+         rule and no output",
+    ),
+    (
+        "16.5",
+        Need::Both,
+        "`afkd install`'s rules, applied before any config loads, are not the language's",
+    ),
+    (
+        "17.2",
+        Need::Pass,
+        "validate never reads top.afkd, which only `afkd top` checks (tests/top_file.rs); \
+         the mismatch with 18.2 is a skipped case",
+    ),
+    (
+        "18.1",
+        Need::Pass,
+        "a diagnostic's shape: a check case has none, and tests/diag.rs renders 18.1's example",
+    ),
+    (
+        "19.3",
+        Need::Fail,
+        "where a relative path resolves is a run-time fact; no load rule names it",
+    ),
+    (
+        "19.4",
+        Need::Fail,
+        "the layers a child sees are run time; env.get's load rules are 14.6's",
+    ),
+    (
+        "19.7",
+        Need::Fail,
+        "stops, drains and step timeouts happen at run time in the daemon, whose e2e tests \
+         own them",
+    ),
+    (
+        "19.8",
+        Need::Both,
+        "the run tree is not stdout, which is all a run case compares; afkd trace and the \
+         engine's tests own it",
+    ),
+];
+
+/// Whether the gate holds `section` to cases: a numbered heading in a [`GATED`] chapter
+/// with text of its own.
+fn is_gated(section: &Section) -> bool {
+    let chapter = section.number.split('.').next().unwrap_or_default();
+    section.has_body
+        && chapter
+            .parse()
+            .is_ok_and(|chapter| GATED.contains(&chapter))
+}
+
+/// Every way the cases, as `(kind, the sections their spec line names)`, fall short of
+/// the gated `sections`, given what `exempt` excuses: a side of a section no case names
+/// and no entry excuses, an entry for no gated section, and an entry that excuses a side
+/// a case covers.
+fn gaps(
+    sections: &[Section],
+    cases: &[(Kind, &[String])],
+    exempt: &[(&str, Need, &str)],
+) -> Vec<String> {
+    let covers = |number: &str, side: Need| {
+        cases.iter().any(|(kind, spec)| {
+            let on_side = match side {
+                Need::Pass => matches!(kind, Kind::Check | Kind::Run),
+                _ => *kind == Kind::Fail,
+            };
+            on_side && spec.iter().any(|named| named == number)
+        })
+    };
+    let excused = |number: &str, side: Need| {
+        exempt
+            .iter()
+            .any(|&(exempt, need, _)| exempt == number && need.excuses(side))
+    };
+    let mut gaps = Vec::new();
+    for section in sections.iter().filter(|section| is_gated(section)) {
+        for (side, case) in [(Need::Pass, "check or run case"), (Need::Fail, "fail case")] {
+            if !covers(&section.number, side) && !excused(&section.number, side) {
+                gaps.push(format!(
+                    "docs/lang-v2.md §{} {}: no {case} names it in its `// spec:` line",
+                    section.number, section.title
+                ));
+            }
+        }
+    }
+    for &(number, need, _) in exempt {
+        if !sections
+            .iter()
+            .any(|section| section.number == number && is_gated(section))
+        {
+            gaps.push(format!(
+                "EXEMPT names §{number}, which is not a gated section"
+            ));
+            continue;
+        }
+        for (side, case) in [(Need::Pass, "check or run case"), (Need::Fail, "fail case")] {
+            if need.excuses(side) && covers(number, side) {
+                gaps.push(format!(
+                    "§{number} is exempt from a {case} but has one: take that side out of EXEMPT"
+                ));
+            }
+        }
+    }
+    gaps
+}
+
+/// Every case under [`ROOT`] that reads, as `(kind, spec)`; one that does not is the
+/// other entry points' to report.
+fn spec_lines() -> Vec<(Kind, Vec<String>)> {
+    cases(Path::new(ROOT))
+        .into_iter()
+        .flatten()
+        .map(|case| (case.kind, case.spec))
+        .collect()
+}
+
+/// The [`gaps`] of `cases` against the real spec and [`EXEMPT`].
+fn real_gaps(cases: &[(Kind, Vec<String>)]) -> Vec<String> {
+    let cases: Vec<(Kind, &[String])> = cases
+        .iter()
+        .map(|(kind, spec)| (*kind, spec.as_slice()))
+        .collect();
+    gaps(&spec_sections(LANG_V2), &cases, EXEMPT)
+}
 
 /// Checks every case of `kind`, which does not run, and reports every case that could not be read, panicking
 /// with every failure at once.
@@ -107,7 +286,7 @@ fn run(kind: Kind) {
                         }
                     },
                 };
-                failures.extend(verdict(&case, &found));
+                failures.extend(skipped(&case, verdict(&case, &found)));
             }
             Ok(_) => {}
             Err(problem) => failures.push(problem),
@@ -135,19 +314,18 @@ fn fail_cases() {
 /// The failures of the in-memory case `text`, shown as `tests/conformance/t/x.afkd`.
 fn failures_of(text: &str) -> Vec<String> {
     let shown = "tests/conformance/t/x.afkd";
-    let (kind, env) = match header(shown, text) {
+    let header = match header(shown, text) {
         Ok(header) => header,
         Err(problem) => return vec![problem],
     };
-    let case = Case {
-        path: Path::new(ROOT).join("t/x.afkd"),
-        shown: shown.to_string(),
-        files: vec![(ENTRY_FILE.to_string(), text.to_string())],
-        kind,
-        env,
-        plugins: Vec::new(),
-    };
-    verdict(&case, &check_case(&case, &plugins()))
+    let case = Case::new(
+        Path::new(ROOT).join("t/x.afkd"),
+        shown.to_string(),
+        vec![(ENTRY_FILE.to_string(), text.to_string())],
+        header,
+        Vec::new(),
+    );
+    skipped(&case, verdict(&case, &check_case(&case, &plugins())))
 }
 
 /// Every case's plugins, installed.
@@ -302,8 +480,8 @@ fn a_marker_on_the_case_line_claims_line_one() {
     // A one-file case's line 1 is its header, so no check can report there; a directory
     // case's `config_files/a_required_key_with_no_config_file/` claims a real one.
     let text = "// case: fail // error: x // hint: y\nX :: 1\n";
-    let (kind, env) = header("t.afkd", text).expect("the header reads");
-    assert_eq!((kind, env), (Kind::Fail, Vec::new()));
+    let header = header("t.afkd", text).expect("the header reads");
+    assert_eq!((header.kind, header.env), (Kind::Fail, Vec::new()));
     let markers = markers(text).expect("the markers read");
     assert_eq!(markers.len(), 1, "{markers:#?}");
     assert_eq!(markers[0].line, 1);
@@ -441,5 +619,198 @@ fn a_run_case_takes_warnings_but_no_error_and_no_env_line() {
             "tests/conformance/t/x.afkd:3: a run case takes no env line: its run reads the \
              real environment"
         ]
+    );
+}
+
+#[test]
+fn every_section_has_a_passing_and_a_failing_case() {
+    let gaps = real_gaps(&spec_lines());
+    assert!(
+        gaps.is_empty(),
+        "{} gap(s) between docs/lang-v2.md and the cases:\n{}",
+        gaps.len(),
+        gaps.join("\n")
+    );
+}
+
+#[test]
+fn removing_a_sections_only_case_reddens_the_gate_with_its_number() {
+    let all = spec_lines();
+    let sections = spec_sections(LANG_V2);
+    let before = real_gaps(&all);
+    for (side, kinds, case) in [
+        (Need::Fail, &[Kind::Fail][..], "fail case"),
+        (
+            Need::Pass,
+            &[Kind::Check, Kind::Run][..],
+            "check or run case",
+        ),
+    ] {
+        // The first gated section exactly one case of the side names, picked by data.
+        let naming = |section: &Section| -> Vec<usize> {
+            all.iter()
+                .enumerate()
+                .filter(|(_, (kind, spec))| kinds.contains(kind) && spec.contains(&section.number))
+                .map(|(at, _)| at)
+                .collect()
+        };
+        let (section, only) = sections
+            .iter()
+            .filter(|section| is_gated(section))
+            .filter(|section| {
+                !EXEMPT
+                    .iter()
+                    .any(|&(number, need, _)| number == section.number && need.excuses(side))
+            })
+            .find_map(|section| match naming(section).as_slice() {
+                [only] => Some((section, *only)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no gated section is named by exactly one {case}"));
+        let mut fewer = all.clone();
+        fewer.remove(only);
+        let new: Vec<String> = real_gaps(&fewer)
+            .into_iter()
+            .filter(|gap| !before.contains(gap))
+            .collect();
+        assert_eq!(
+            new,
+            [format!(
+                "docs/lang-v2.md §{} {}: no {case} names it in its `// spec:` line",
+                section.number, section.title
+            )]
+        );
+    }
+}
+
+#[test]
+fn the_gate_holds_only_gated_sections_and_honest_exemptions() {
+    let spec = "\
+## 1. Overview
+What this is.
+## 2. Lexical structure
+
+### 2.1 `日本` ✓
+A file is UTF-8.
+### 2.2 Comments
+`//` to the end of the line.
+## 20. Migration guide
+From v1.
+";
+    let sections = spec_sections(spec);
+    assert_eq!(
+        sections
+            .iter()
+            .map(|section| (
+                section.number.as_str(),
+                section.title.as_str(),
+                section.has_body
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("1", "Overview", true),
+            ("2", "Lexical structure", false),
+            ("2.1", "`日本` ✓", true),
+            ("2.2", "Comments", true),
+            ("20", "Migration guide", true),
+        ]
+    );
+    let (first, second) = (["2.1".to_string()], ["2.2".to_string()]);
+    // §2 has no text of its own, and §1 and §20 are not gated: nothing is asked of them.
+    assert_eq!(
+        gaps(
+            &sections,
+            &[
+                (Kind::Check, &first),
+                (Kind::Fail, &first),
+                (Kind::Run, &second),
+                (Kind::Fail, &second)
+            ],
+            &[]
+        ),
+        Vec::<String>::new()
+    );
+    // Each side is asked for on its own, and the title is quoted as written.
+    assert_eq!(
+        gaps(
+            &sections,
+            &[(Kind::Check, &first), (Kind::Fail, &second)],
+            &[]
+        ),
+        [
+            "docs/lang-v2.md §2.1 `日本` ✓: no fail case names it in its `// spec:` line",
+            "docs/lang-v2.md §2.2 Comments: no check or run case names it in its `// spec:` line",
+        ]
+    );
+    // An entry excuses only the side it names.
+    assert_eq!(
+        gaps(
+            &sections,
+            &[],
+            &[("2.1", Need::Fail, "why"), ("2.2", Need::Both, "why")]
+        ),
+        ["docs/lang-v2.md §2.1 `日本` ✓: no check or run case names it in its `// spec:` line"]
+    );
+    // An entry for a side a case covers, or for a section the gate does not hold, is
+    // reported.
+    assert_eq!(
+        gaps(
+            &sections,
+            &[(Kind::Check, &first), (Kind::Fail, &first)],
+            &[
+                ("2.1", Need::Fail, "why"),
+                ("2.2", Need::Both, "why"),
+                ("2", Need::Pass, "why"),
+                ("20", Need::Both, "why"),
+                ("99.1", Need::Fail, "why"),
+            ]
+        ),
+        [
+            "§2.1 is exempt from a fail case but has one: take that side out of EXEMPT",
+            "EXEMPT names §2, which is not a gated section",
+            "EXEMPT names §20, which is not a gated section",
+            "EXEMPT names §99.1, which is not a gated section",
+        ]
+    );
+}
+
+#[test]
+fn a_skip_line_names_its_card_and_a_reason() {
+    for line in [
+        "// skip: no",
+        "// skip: AbCd1234:",
+        "// skip: AbCd12: x",
+        "// skip:",
+    ] {
+        assert_eq!(
+            failures_of(&format!("// case: check\n// spec: 2.2\n{line}\nX :: 1\n")),
+            ["tests/conformance/t/x.afkd:3: a skip line is // skip: <card short link>: <reason>"],
+            "{line}"
+        );
+    }
+    let skip = "// skip: AbCd1234: the code gives no error where §2.2 says it does ✗";
+    let read = header("t.afkd", &format!("// case: fail\n{skip}\nX :: 1\n")).expect("it reads");
+    assert_eq!(
+        read.skip,
+        Some((
+            2,
+            "AbCd1234: the code gives no error where §2.2 says it does ✗".to_string()
+        ))
+    );
+    // A skipped case that passes is stale; one that misses is quiet.
+    assert_eq!(
+        failures_of(&format!("// case: check\n// spec: 2.2\n{skip}\nX :: 1\n")),
+        ["tests/conformance/t/x.afkd:3: a skipped case passes: drop its skip line"]
+    );
+    assert_eq!(
+        failures_of(&format!("// case: fail\n// spec: 2.2\n{skip}\nX :: 1\n")),
+        Vec::<String>::new()
+    );
+    // The env lines follow it.
+    assert_eq!(
+        failures_of(&format!(
+            "// case: fail\n// spec: 2.2\n{skip}\n// env: P=日本\nX :: 1 // error: nothing\n"
+        )),
+        Vec::<String>::new()
     );
 }

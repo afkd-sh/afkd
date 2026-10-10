@@ -10,7 +10,7 @@ F :: "#{A B}" // error: unexpected `B` in interpolation // hint: an interpolatio
 one :: proc() -> int { return 1 }
 q :: proc() {
   m := { b: 1 }
-  one() = 1 // error: cannot assign to this expression // hint: assign to a local, or into its fields and indexes: `m.k = v`, `xs[i] = v`
+  one() = 1 // error: cannot assign to this expression // hint: assign to a local, or into its fields, keys and indexes: `s.field = v`, `m["k"] = v`, `xs[i] = v`
   m.b := 1 // error: `:=` declares a plain name // hint: assign into a field or index with `=`
 }
 box :: sandbox { read_only [ "/srv" ]; network } // error: setting `network` has no value // hint: write `network value` or `network { ... }`

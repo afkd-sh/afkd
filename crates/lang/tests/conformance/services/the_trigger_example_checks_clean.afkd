@@ -1,0 +1,43 @@
+// case: check
+// spec: 13, 13.2, 13.6, 13.7
+// §13's example: a daily service and a webhook one whose package is imported under
+// another name, so its kind and request type are written by that name; and §13.7's
+// manual deploy, beside a daily service taking two times and a few days.
+import "core"
+import "core:daily"
+import "core:manual"
+import "core:webhook" as hook
+
+nightly :: service(daily) {
+  at "02:00"
+
+  on_run(run: core.Run) {
+    $ make nightly
+  }
+}
+
+twice :: service(daily) {
+  at       "09:00", "17:30"
+  days     mon, wed, fri
+  timezone "Asia/Tokyo"
+  catch_up true
+
+  on_run(run: core.Run) {
+    $ echo "日報 ✓"
+  }
+}
+
+ring :: service(hook) {
+  secret "0123456789abcdef0123456789abcdef"
+  listen "127.0.0.1:8787"
+
+  on_run(run: core.Run, request: hook.Request) {
+    $ echo #{request.method} #{request.path} #{request.body}
+  }
+}
+
+deploy :: service(manual) {
+  on_run(run: core.Run) {
+    $ ./deploy.sh
+  }
+}

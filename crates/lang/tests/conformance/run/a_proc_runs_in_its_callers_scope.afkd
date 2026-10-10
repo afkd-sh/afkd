@@ -1,0 +1,26 @@
+// case: run
+// spec: 8.3, 15.1
+// A proc has no context of its own: it runs in the scopes its caller set up, through
+// every call between, and outside them it sees none.
+import "core"; import "core:manual"; import "core:env"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    show()
+    with env.vars({ GREETING: "日本 ✓\nZoë" }) {
+      show()
+      relay()
+    }
+    show()
+  }
+}
+
+relay :: proc() {
+  with env.vars({ DEPTH: "nested" }) {
+    show()
+  }
+}
+
+show :: proc() {
+  $ printf '[%s|%s]\n' "${GREETING-unset}" "${DEPTH-none}"
+}

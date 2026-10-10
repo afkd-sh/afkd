@@ -1,0 +1,17 @@
+// case: check
+// spec: 13.3
+// An hourly service at two minutes past each hour, within a half-open window, on two
+// days of the week.
+import "core"; import "core:hourly"
+
+sync :: service(hourly) {
+  at       ":15", ":45"
+  between  "08:00", "18:00"
+  days     mon, fri
+  timezone "Europe/Oslo"
+  catch_up false
+
+  on_run(run: core.Run) {
+    $ echo "同期 ✓"
+  }
+}

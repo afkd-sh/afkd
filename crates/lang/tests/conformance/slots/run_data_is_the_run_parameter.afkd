@@ -1,0 +1,19 @@
+// case: check
+// spec: 14.7, 19.2
+// Run data is the run slot's `run` parameter, passed on to procs as an argument; the
+// commands' environment carries `$AFKD_SCRATCH_DIR` and the instance variables.
+import "core"; import "core:fs"; import "core:manual"
+
+note :: proc(run: core.Run, text: string) {
+  err := fs.write_file("#{run.scratch_dir}/note-#{run.id}.md", text)
+  if err != nil { fail(err.message) }
+}
+
+develop :: service(manual) {
+  instances 2
+  on_run(run: core.Run) {
+    note(run, "日本 ✓ run #{run.id}")
+    $ ls "$AFKD_SCRATCH_DIR" "#{run.scratch_dir}"
+    $ echo "$AFKD_INSTANCE/$AFKD_INSTANCE_COUNT"
+  }
+}

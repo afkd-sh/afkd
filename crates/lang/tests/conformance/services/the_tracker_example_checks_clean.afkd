@@ -1,0 +1,42 @@
+// case: check
+// spec: 13.8, 16, 16.1, 16.3, 5.9
+// §13.8's trello service: the tracker's own keys and afkd's three, its hooks calling
+// the plugin's actions under its import name, and its handle read for its id, its key
+// and a declared field.
+import "core"
+import "@afkd/trello"
+
+TRELLO_BOARD   :: "b0ard1d"
+TRELLO_API_KEY :: "k"
+TRELLO_TOKEN   :: "t"
+
+develop :: service(trello) {
+  board           TRELLO_BOARD
+  api_key         TRELLO_API_KEY
+  token           TRELLO_TOKEN
+  pick_from       "Up for Grabs"
+  poll_interval   1m~3m
+  max_attempts    3
+  follow_comments 2m
+
+  on_claim(card: trello.Card) {
+    added := trello.add_member(card)
+    if added != nil { fail("trello.add_member: #{added.message}") }
+    moved := trello.move_to(card, "In Progress", at=.top)
+    if moved != nil { fail("trello.move_to: #{moved.message}") }
+  }
+  on_run(run: core.Run, card: trello.Card) { task(run, card) }
+  on_done(run: core.Run, card: trello.Card, outcome: core.Outcome) {
+    err := trello.comment(card, "landed in #{outcome.duration} ✓")
+    if err != nil { fail("trello.comment: #{err.message}") }
+  }
+  on_fail(run: core.Run, card: trello.Card, outcome: core.Outcome) {
+    last: trello.Error? = nil
+    last = trello.comment(card, "失敗: #{outcome.error}")
+    if last != nil { fail(last.message) }
+  }
+}
+
+task :: proc(run: core.Run, card: trello.Card) {
+  $ echo working on #{card.title} #{card.id} #{card.key}
+}

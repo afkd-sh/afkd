@@ -1,0 +1,49 @@
+// case: check
+// spec: 12, 12.1, 12.2, 12.4
+// §12's nightly service: trigger settings, then every service setting, then its three
+// code slots; `keep_runs on_fail`, `stop_on_fail`, an icon and a description beside
+// them.
+import "core"; import "core:daily"; import "core:fs"
+
+REPO :: "/home/user/Projects/webshop"
+
+repo_jail :: sandbox {
+  network    loopback
+  read_write REPO
+}
+
+heavy :: queue { capacity 2 }
+
+nightly :: service(daily) {
+  at       "02:30"
+  days     mon, tue, wed, thu, fri
+  timezone "Europe/Oslo"
+  catch_up true
+
+  work_dir     REPO
+  sandbox      repo_jail
+  queue        heavy
+  priority     high
+  autostart    false
+  keep_runs    on_fail
+  stop_on_fail true
+  instances    1
+  icon         "🌙"
+  description  "the nightly ship — 夜間 ✓"
+  env {
+    LOG_LEVEL:      "info",
+    RUST_BACKTRACE: "1",
+  }
+
+  on_start() {
+    err := fs.make_dir("cache/tmp", parents=true)
+    if err != nil { fail(err.message) }
+  }
+  on_run(run: core.Run) {
+    $ ./ship.sh production
+  }
+  on_stop() {
+    err := fs.remove_dir("cache/tmp", recursive=true, force=true)
+    if err != nil { fail(err.message) }
+  }
+}

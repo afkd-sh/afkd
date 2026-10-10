@@ -1,5 +1,5 @@
 // case: fail
-// spec: 6.6
+// spec: 6.6, 12.3
 import "core"
 
 bad :: proc(ints: list[int], maybe: string?) {

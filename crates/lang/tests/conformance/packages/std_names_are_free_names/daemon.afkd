@@ -1,5 +1,5 @@
 // case: check
-// spec: 3.4, 3.5
+// spec: 3.4, 3.5, 2.5
 // Package directories, locals and parameters spelled like std packages and kinds, in
 // files that do not import those packages: all clean.
 import "core"

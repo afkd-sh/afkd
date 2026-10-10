@@ -1,0 +1,19 @@
+// case: check
+// spec: 4, 4.1
+// The constants of §4.1, verbatim, and one used above its declaration: top-level
+// names are order-independent within a package.
+import "core:env"
+
+REPO       :: "/home/user/Projects/webshop"
+TRIES      :: 3
+GH_TOKEN   :: env.get("GH_TOKEN")
+HOOK       :: env.get("HOOK_API") ?? "dev-hook"
+GIT_WRITES :: [ "Bash(git push *)", "Bash(git reset *)" ]
+SITES      :: {
+  blog: { dir: "/srv/blog", host: "blog.example.com" },
+  shop: { dir: "/srv/shop", host: "shop.example.com" },
+}
+
+LATER   :: EARLIER + TRIES
+EARLIER :: 1
+LABEL   :: "#{REPO} — 日本 ✓ #{LATER}"

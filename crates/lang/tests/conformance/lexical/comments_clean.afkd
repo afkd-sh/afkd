@@ -1,0 +1,19 @@
+// case: check
+// spec: 2.2
+/* A block comment nests, so commenting out code that already holds one works:
+   /* SITES :: { blog: "/srv/blog" } */
+   X :: 1
+*/
+import "core"; import "core:manual"
+
+// Neither comment form is one inside a string, which keeps its `//` and `/*`.
+URL :: "https://afkd.sh/docs // not a comment /* nor this */ 日本"
+
+announce :: service(manual) {
+  on_run(run: core.Run) { /* a trailing block comment */
+    // `#` starts no comment: on a `$` line it is the shell's, and `//` there is
+    // the shell's text too.
+    $ echo "#{URL}" # the shell's own comment // still the shell's
+    $ printf '%s\n' "a // b /* c */"
+  } // after a closing brace
+}

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.7
+// spec: 5.7, 6.3
 import "core:fs"
 Node :: struct { name: string, next: Node? }
 

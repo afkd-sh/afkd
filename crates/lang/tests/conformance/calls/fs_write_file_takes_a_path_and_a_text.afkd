@@ -1,5 +1,5 @@
 // case: fail
-// spec: 14
+// spec: 14, 14.2
 // Two strings in, an `fs.Error?` out, and a run-time call: no constant holds one.
 import "core:fs"
 

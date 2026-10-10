@@ -89,8 +89,8 @@ pub(crate) enum Kind {
     Run,
 }
 
-/// One case: where it is and is shown, its tree as `(path, text)`, what it expects, the
-/// variables its `// env:` lines set, and the plugins it installs for itself.
+/// One case: where it is and is shown, its tree as `(path, text)`, what its header says,
+/// and the plugins it installs for itself.
 pub(crate) struct Case {
     /// The `.afkd` file, or the directory.
     pub(crate) path: PathBuf,
@@ -98,11 +98,35 @@ pub(crate) struct Case {
     pub(crate) shown: String,
     pub(crate) files: Vec<(String, String)>,
     pub(crate) kind: Kind,
+    /// The sections its `// spec:` line names.
+    pub(crate) spec: Vec<String>,
+    /// Its `// skip:` line, as [`Header::skip`].
+    pub(crate) skip: Option<(usize, String)>,
     pub(crate) env: Vec<(String, String)>,
     pub(crate) plugins: Vec<StandIn>,
 }
 
 impl Case {
+    /// The case at `path`, shown as `shown`, of `files` and its entry's `header`.
+    pub(crate) fn new(
+        path: PathBuf,
+        shown: String,
+        files: Vec<(String, String)>,
+        header: Header,
+        plugins: Vec<StandIn>,
+    ) -> Case {
+        Case {
+            path,
+            shown,
+            files,
+            kind: header.kind,
+            spec: header.spec,
+            skip: header.skip,
+            env: header.env,
+            plugins,
+        }
+    }
+
     /// Where the tree's `path` is shown: the case file itself, or the file in its
     /// directory.
     pub(crate) fn shown_path(&self, path: &str) -> String {
@@ -385,21 +409,92 @@ pub(crate) fn verdict(case: &Case, found: &[Found]) -> Vec<String> {
     failures
 }
 
+/// What a case's `misses` come to under its `// skip:` line: none, for a skipped case
+/// that misses, as the spec it follows and the code differ, and one for a skipped case
+/// that misses nothing, whose skip line is then stale. A case with no skip line keeps
+/// its misses.
+pub(crate) fn skipped(case: &Case, misses: Vec<String>) -> Vec<String> {
+    match (&case.skip, misses.is_empty()) {
+        (None, _) => misses,
+        (Some(_), false) => Vec::new(),
+        (Some((line, _)), true) => vec![format!(
+            "{}:{line}: a skipped case passes: drop its skip line",
+            case.shown
+        )],
+    }
+}
+
+/// One numbered heading of `docs/lang-v2.md`: `2.3` for `### 2.3 Strings`, `2` for
+/// `## 2. Lexical`, its title, and whether any non-blank line sits under it before the
+/// next numbered heading.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Section {
+    pub(crate) number: String,
+    pub(crate) title: String,
+    pub(crate) has_body: bool,
+}
+
+/// The numbered headings of the spec `text`, in order.
+pub(crate) fn spec_sections(text: &str) -> Vec<Section> {
+    let heading = |line: &str| -> Option<(String, String)> {
+        let rest = line
+            .strip_prefix("##")?
+            .trim_start_matches('#')
+            .strip_prefix(' ')?;
+        let (number, title) = rest.split_once(' ').unwrap_or((rest, ""));
+        number
+            .starts_with(|c: char| c.is_ascii_digit())
+            .then(|| (number.trim_end_matches('.').to_string(), title.to_string()))
+    };
+    let mut sections: Vec<Section> = Vec::new();
+    for line in text.lines() {
+        match heading(line) {
+            Some((number, title)) => sections.push(Section {
+                number,
+                title,
+                has_body: false,
+            }),
+            None => {
+                if let Some(section) = sections.last_mut() {
+                    section.has_body |= !line.trim().is_empty();
+                }
+            }
+        }
+    }
+    sections
+}
+
 /// The sections `docs/lang-v2.md` has headings for: `2.3`, and `2` for `## 2. …`.
 pub(crate) fn sections() -> BTreeSet<String> {
-    LANG_V2
-        .lines()
-        .filter(|line| line.starts_with("##"))
-        .filter_map(|line| line.trim_start_matches('#').strip_prefix(' '))
-        .filter_map(|title| title.split(' ').next())
-        .map(|number| number.trim_end_matches('.').to_string())
-        .filter(|number| number.starts_with(|c: char| c.is_ascii_digit()))
+    spec_sections(LANG_V2)
+        .into_iter()
+        .map(|section| section.number)
         .collect()
 }
 
-/// The case `kind` its entry `text` declares and the variables its `// env:` lines set,
-/// after checking the header, shown as `shown`.
-pub(crate) fn header(shown: &str, text: &str) -> Result<(Kind, Vec<(String, String)>), String> {
+/// What a case's header says: its kind, the sections its `// spec:` line names in
+/// written order, its `// skip:` line as `(line, text after "// skip: ")`, and the
+/// variables its `// env:` lines set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Header {
+    pub(crate) kind: Kind,
+    pub(crate) spec: Vec<String>,
+    pub(crate) skip: Option<(usize, String)>,
+    pub(crate) env: Vec<(String, String)>,
+}
+
+/// Whether `text`, after `// skip: `, is `<card short link>: <reason>`: eight ASCII
+/// letters and digits, then `: ` and a reason.
+fn is_skip(text: &str) -> bool {
+    text.split_once(": ").is_some_and(|(link, reason)| {
+        link.len() == 8
+            && link.chars().all(|c| c.is_ascii_alphanumeric())
+            && !reason.trim().is_empty()
+    })
+}
+
+/// The header of a case's entry `text`, after checking it, shown as `shown`.
+pub(crate) fn header(shown: &str, text: &str) -> Result<Header, String> {
     let mut lines = text.lines().enumerate().peekable();
     let first = lines.next().map(|(_, line)| line);
     // A marker may follow the kind, claiming a diagnostic at line 1.
@@ -413,18 +508,31 @@ pub(crate) fn header(shown: &str, text: &str) -> Result<(Kind, Vec<(String, Stri
         Some(other) => return Err(format!("{shown}:1: unknown case kind `{other}`")),
         None => return Err(format!("{shown}:1: no `// case: check|fail|run` line")),
     };
-    if let Some(spec) = lines
+    let mut spec = Vec::new();
+    if let Some(line) = lines
         .next_if(|(_, line)| line.starts_with("// spec: "))
         .map(|(_, line)| &line["// spec: ".len()..])
     {
         let known = sections();
-        for section in spec.split(',').map(str::trim) {
+        for section in line.split(',').map(str::trim) {
             if !known.contains(section) {
                 return Err(format!(
                     "{shown}:2: docs/lang-v2.md has no section `{section}`"
                 ));
             }
+            spec.push(section.to_string());
         }
+    }
+    let mut skip = None;
+    if let Some((index, line)) = lines.next_if(|(_, line)| line.starts_with("// skip:")) {
+        let text = line["// skip:".len()..].trim_start();
+        if !is_skip(text) {
+            return Err(format!(
+                "{shown}:{}: a skip line is // skip: <card short link>: <reason>",
+                index + 1
+            ));
+        }
+        skip = Some((index + 1, text.to_string()));
     }
     let mut env = Vec::new();
     while let Some((index, line)) = lines.next_if(|(_, line)| line.starts_with("// env: ")) {
@@ -442,7 +550,12 @@ pub(crate) fn header(shown: &str, text: &str) -> Result<(Kind, Vec<(String, Stri
             _ => return Err(format!("{shown}:{}: an env line is NAME=value", index + 1)),
         }
     }
-    Ok((kind, env))
+    Ok(Header {
+        kind,
+        spec,
+        skip,
+        env,
+    })
 }
 
 /// The shape a case's own manifest `text` declares on its `shape = "…"` line.
@@ -543,18 +656,11 @@ pub(crate) fn case(root: &Path, path: &Path) -> Result<Case, String> {
         false => return Err(format!("{shown}: a case is a `.afkd` file or a directory")),
     };
     let entry = &files.iter().find(|(path, _)| path == ENTRY_FILE).unwrap().1;
-    let (kind, env) = match path.is_dir() {
+    let header = match path.is_dir() {
         true => header(&format!("{shown}/{ENTRY_FILE}"), entry)?,
         false => header(&shown, entry)?,
     };
-    Ok(Case {
-        path: path.to_path_buf(),
-        shown,
-        files,
-        kind,
-        env,
-        plugins,
-    })
+    Ok(Case::new(path.to_path_buf(), shown, files, header, plugins))
 }
 
 /// Every case under `root` ([`ROOT`] but in the runners' own tests), in path order, or

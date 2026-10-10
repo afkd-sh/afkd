@@ -1,0 +1,6 @@
+import "core:env"
+
+daemon {
+  listen   "0.0.0.0:8788"
+  password env.get("AFKD_PASSWORD") ?? "s3cret ✓ 日本"
+}

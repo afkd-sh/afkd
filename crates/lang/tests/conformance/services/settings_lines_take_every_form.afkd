@@ -1,0 +1,44 @@
+// case: check
+// spec: 4.3, 2.3, 13.5
+// Every form a settings line takes: `key value` one per line or `;`-separated, a list
+// without brackets, a list of one, a constant that already is a list, a list carried
+// over lines by a trailing `,` past a comment and a blank line, the empty list in its
+// brackets, brackets kept, a map's dot read, `env.get(…) ?? …` for a string, and an
+// `env { … }` map.
+import "core"; import "core:env"; import "core:fswatch"
+
+REPO      :: "/srv/afkd"
+DOC_PATHS :: [ "docs", "README.md" ]
+SITES     :: { blog: { dir: "/srv/blog", host: "blog.example.com" } }
+
+docs :: service(fswatch) {
+  paths    DOC_PATHS
+  match    "**/*.md"
+  ignore   "**/node_modules/**",
+           // generated files
+
+           "*.tmp",
+           "日本/**"
+  events   create, modify; debounce 2s
+  work_dir REPO
+  env {
+    LOG_LEVEL: env.get("LOG_LEVEL") ?? "info",
+    SITE:      "#{SITES.blog.host} ✓",
+  }
+
+  on_run(run: core.Run, changes: list[string]) {
+    for path in changes {
+      $ echo #{path}
+    }
+  }
+}
+
+blog :: service(fswatch) {
+  paths    [ "content", "templates" ]
+  ignore   [ ]
+  work_dir SITES.blog.dir
+
+  on_run(run: core.Run, changes: list[string]) {
+    $ make build
+  }
+}

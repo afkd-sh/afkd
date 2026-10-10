@@ -294,13 +294,13 @@ fn diff(expected: &str, actual: &str) -> String {
     out
 }
 
-/// Every way the run cases under [`ROOT`] miss, run with the shared plugins, and how many
-/// ran.
-fn run_all(bless: bool) -> (Vec<String>, usize) {
+/// Every way the run cases under `root` ([`ROOT`] but in this runner's own tests) miss,
+/// run with the shared plugins, and how many ran.
+fn run_all(root: &Path, bless: bool) -> (Vec<String>, usize) {
     let shared = cases::shared();
     let mut failures = Vec::new();
     let mut ran = 0;
-    for case in cases::cases(Path::new(ROOT)) {
+    for case in cases::cases(root) {
         let case = match case {
             Ok(case) if case.kind == Kind::Run => case,
             Ok(_) => continue,
@@ -317,10 +317,15 @@ fn run_all(bless: bool) -> (Vec<String>, usize) {
                 continue;
             }
         };
-        match outcome(&case, &plugins) {
-            Ok(actual) => failures.extend(settle(&case.golden(), &actual, bless).err()),
-            Err(problems) => failures.extend(problems),
-        }
+        // A skipped case's golden is the spec's, never the run's: it is not blessed.
+        let misses = match outcome(&case, &plugins) {
+            Ok(actual) => settle(&case.golden(), &actual, bless && case.skip.is_none())
+                .err()
+                .into_iter()
+                .collect(),
+            Err(problems) => problems,
+        };
+        failures.extend(cases::skipped(&case, misses));
     }
     (failures, ran)
 }
@@ -328,7 +333,7 @@ fn run_all(bless: bool) -> (Vec<String>, usize) {
 #[test]
 fn run_cases() {
     let bless = std::env::var_os("AFKD_BLESS").is_some_and(|value| value == "1");
-    let (failures, ran) = run_all(bless);
+    let (failures, ran) = run_all(Path::new(ROOT), bless);
     assert!(ran > 0, "no run case under {SHOWN_ROOT}");
     assert!(
         failures.is_empty(),
@@ -341,15 +346,14 @@ fn run_cases() {
 /// The in-memory run case `text`, shown as `tests/conformance/t/x.afkd`.
 fn case_of(text: &str) -> Case {
     let shown = "tests/conformance/t/x.afkd";
-    let (kind, env) = cases::header(shown, text).unwrap_or_else(|problem| panic!("{problem}"));
-    Case {
-        path: Path::new(ROOT).join("t/x.afkd"),
-        shown: shown.to_string(),
-        files: vec![(ENTRY_FILE.to_string(), text.to_string())],
-        kind,
-        env,
-        plugins: Vec::new(),
-    }
+    let header = cases::header(shown, text).unwrap_or_else(|problem| panic!("{problem}"));
+    Case::new(
+        Path::new(ROOT).join("t/x.afkd"),
+        shown.to_string(),
+        vec![(ENTRY_FILE.to_string(), text.to_string())],
+        header,
+        Vec::new(),
+    )
 }
 
 /// What the in-memory run case `text` printed, or every way it could not run.
@@ -501,4 +505,42 @@ fn a_diff_shows_the_changed_lines_in_their_context() {
         "  2\n  3\n- 4\n+ 4 ✓\n  5\n  6\n  7\n- 8\n+ 8\n\\ no line break"
     );
     assert_eq!(diff("", "a\n"), "+ a");
+}
+
+#[test]
+fn a_skipped_run_case_is_never_blessed_and_reddens_once_it_passes() {
+    let root = tempfile::tempdir().expect("a temp dir");
+    let topic = root.path().join("run");
+    std::fs::create_dir(&topic).unwrap();
+    let skipped = |body: &str| {
+        site(body, "").replacen(
+            "// case: run\n",
+            "// case: run\n// spec: 7.11\n// skip: AbCd1234: the shell's line is the spec's ✓\n",
+            1,
+        )
+    };
+    // One whose output is its golden: the skip is stale.
+    std::fs::write(topic.join("passes.afkd"), skipped("$ echo 'Zoë 日本'")).unwrap();
+    std::fs::write(topic.join("passes.out"), "Zoë 日本\n").unwrap();
+    // One whose output is not: quiet, and its golden, the spec's, stays as written.
+    std::fs::write(
+        topic.join("differs.afkd"),
+        skipped("$ echo 'what the code prints'"),
+    )
+    .unwrap();
+    std::fs::write(topic.join("differs.out"), "what the spec says ✓\n").unwrap();
+    for bless in [false, true] {
+        let (failures, ran) = run_all(root.path(), bless);
+        assert_eq!(ran, 2);
+        assert_eq!(
+            failures,
+            ["tests/conformance/run/passes.afkd:3: a skipped case passes: drop its skip line"],
+            "bless {bless}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(topic.join("differs.out")).unwrap(),
+            "what the spec says ✓\n",
+            "bless {bless}"
+        );
+    }
 }

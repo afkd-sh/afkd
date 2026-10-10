@@ -350,7 +350,7 @@ daemon.afkd:3:3: error: `:=` declares a plain name
 daemon.afkd:2:3: error: cannot assign to this expression
   len("a") = 2
   ^^^^^^^^
-  hint: assign to a local, or into its fields and indexes: `m.k = v`, `xs[i] = v`
+  hint: assign to a local, or into its fields, keys and indexes: `s.field = v`, `m["k"] = v`, `xs[i] = v`
 == parser/destructure_only_discards ==
 daemon.afkd:6:3: error: a destructuring of only _ keeps nothing
   _, _ := split("a b")

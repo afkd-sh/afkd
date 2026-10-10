@@ -1,0 +1,18 @@
+// case: fail
+// spec: 12.4
+// `keep_runs` takes `always` or `on_fail`, bare.
+import "core"; import "core:manual"
+
+tidy :: service(manual) {
+  keep_runs never // error: keep_runs has no value "never" // hint: write one of its words, such as keep_runs always // note: keep_runs takes always or on_fail
+  on_run(run: core.Run) {
+    $ echo "整頓 ✓"
+  }
+}
+
+ship :: service(manual) {
+  keep_runs "on_fail" // error: on_fail is a bare word here // hint: write on_fail, without quotes
+  on_run(run: core.Run) {
+    $ ./ship.sh
+  }
+}

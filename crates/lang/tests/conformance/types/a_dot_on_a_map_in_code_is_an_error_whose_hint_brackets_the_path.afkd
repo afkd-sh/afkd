@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.1
+// spec: 5.1, 6.5
 // A read gives one error per path, over the whole path, whose hint brackets every
 // map key along it; a write gives one per target. A settings line keeps the dot.
 import "core"; import "core:env"; import "core:webhook"

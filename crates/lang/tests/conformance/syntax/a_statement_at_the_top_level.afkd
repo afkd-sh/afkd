@@ -1,0 +1,11 @@
+// case: fail
+// spec: 4, 7
+// The top level holds imports, declarations and the `daemon` block; a statement runs
+// only inside a proc or a slot.
+REPO :: "/srv/日本"
+
+x := 1 // error: expected `::` after `x`, found `:=` // hint: a top-level name is declared with `::`: x :: …
+if REPO == "" { } // error: expected a declaration, found `if`
+return // error: expected a declaration, found `return`
+// error-next: expected a declaration, found a `$` line
+$ echo "日本 ✓"

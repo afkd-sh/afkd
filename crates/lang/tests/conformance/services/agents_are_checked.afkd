@@ -1,5 +1,5 @@
 // case: fail
-// spec: 9.1, 9.2
+// spec: 9.1, 9.2, 9
 import "core"; import "core:interval"; import "vendor:claude"; import "vendor:codex"
 
 import "@test/kanban"

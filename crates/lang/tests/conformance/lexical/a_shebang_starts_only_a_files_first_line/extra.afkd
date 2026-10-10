@@ -1,0 +1,3 @@
+#!/usr/bin/env afkd
+// Read as the entry's package's, so the entry uses the constant below.
+GREETING :: "日本 ✓ — #! is only special on line 1"

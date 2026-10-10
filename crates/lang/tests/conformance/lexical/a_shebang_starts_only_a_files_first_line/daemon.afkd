@@ -1,0 +1,11 @@
+// case: check
+// spec: 2.1
+// A file other than the entry, whose line 1 is the header, may open with `#!`, which
+// is ignored: the rest of the file is read as any other is.
+import "core"; import "core:manual"
+
+greet :: service(manual) {
+  on_run(run: core.Run) {
+    $ printf '%s\n' #{GREETING}
+  }
+}

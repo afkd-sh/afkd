@@ -1,0 +1,23 @@
+// case: check
+// spec: 12.5
+// A service of several instances is addressed whole by its name, one copy as
+// `develop.1`, and a computed copy as `develop[i]`.
+import "core"; import "core:daemon"; import "core:manual"
+
+develop :: service(manual) {
+  instances 3
+  on_run(run: core.Run) {
+    $ echo "開発 $AFKD_INSTANCE of $AFKD_INSTANCE_COUNT"
+  }
+}
+
+upkeep :: service(manual) {
+  on_run(run: core.Run) {
+    _ = daemon.stop(develop)
+    _ = daemon.start(develop.1)
+    for i in 0..<3 {
+      _ = daemon.restart(develop[i])
+    }
+    _ = daemon.run(develop.0)
+  }
+}

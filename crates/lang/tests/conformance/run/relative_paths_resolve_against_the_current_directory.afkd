@@ -1,0 +1,21 @@
+// case: run
+// spec: 19.3, 19.1, 14.2
+// A run starts in its working directory, and `sh`, `$` lines and `fs.*` resolve a
+// relative path against it; `fs.read_file` reads when its line runs, so it sees what
+// the run wrote before it.
+import "core"; import "core:fs"; import "core:manual"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    err := fs.make_dir("ノート", parents=true)
+    if err != nil { fail(err.message) }
+    err = fs.write_file("ノート/note.txt", "日本 ✓\nsecond line\n")
+    if err != nil { fail(err.message) }
+    $ cat ノート/note.txt
+    _ = sh("printf '%s\\n' appended >> ノート/note.txt")
+    text, read := fs.read_file("ノート/note.txt")
+    if read != nil { fail(read.message) }
+    $ printf '[%s]\n' #{text}
+    $ printf '%s\n' #{fs.is_file("ノート/note.txt")} #{fs.is_dir("ノート")} #{fs.is_file("note.txt")}
+  }
+}

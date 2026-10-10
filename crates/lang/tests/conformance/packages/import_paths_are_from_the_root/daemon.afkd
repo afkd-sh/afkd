@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.4
+// spec: 3.4, 3
 // An import path starts at the config root, whichever file imports it.
 import "clients/acme"
 import "../shared" // error: an import path cannot go up with ".." // hint: import paths start at the config root, whichever file imports them

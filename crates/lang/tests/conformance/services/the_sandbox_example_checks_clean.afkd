@@ -1,0 +1,33 @@
+// case: check
+// spec: 10, 10.1, 10.2
+// §10's sandbox, applied to a whole service by its setting, with a `work_dir` under a
+// bound path, and to one block by `with`, beside a plain statement; a `/dev` path is
+// bound read-write as a device.
+import "core"; import "core:manual"
+
+REPO :: "/home/user/Projects/webshop"
+
+repo_jail :: sandbox {
+  network    loopback
+  read_write REPO, "/dev/null"
+  read_only  "/usr/", "/etc/ssl/", "/etc/resolv.conf"
+}
+
+offline :: sandbox {
+  network none
+}
+
+build :: service(manual) {
+  work_dir "#{REPO}/crates"
+  sandbox  repo_jail
+
+  on_start() {
+    $ echo "準備 ✓"
+  }
+  on_run(run: core.Run) {
+    $ cargo build
+    with sandbox(offline) {
+      $ cargo test --offline
+    }
+  }
+}

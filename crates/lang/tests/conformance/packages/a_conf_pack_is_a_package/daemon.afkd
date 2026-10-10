@@ -1,0 +1,15 @@
+// case: check
+// spec: 16.6, 3.6
+// A conf pack's import makes a package of the `.afkd` files directly in its install
+// directory, named for its leaf, its subdirectories unread. Imported `as other`, its
+// definitions are reached as `other.…`, and its services load with it.
+import "core"; import "core:daemon"; import "core:manual"
+
+import "@local/notes" as other
+
+digest :: service(manual) {
+  on_run(run: core.Run) {
+    _ = daemon.run(other.triage)
+    $ echo #{other.GREETING}
+  }
+}

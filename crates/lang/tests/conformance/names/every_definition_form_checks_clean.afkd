@@ -1,0 +1,55 @@
+// case: check
+// spec: 4.2
+// Every definition form of §4.2's table, each used, with a struct type beside them:
+// a queue bare and with a body, a sandbox, an agent, a proc, a service, a schema and
+// an instance of it.
+import "core"; import "core:manual"; import "vendor:claude"
+
+light :: queue
+heavy :: queue {
+  capacity 2
+}
+
+jail :: sandbox {
+  network   none
+  read_only "/usr/", "/etc/ssl/"
+}
+
+writer :: agent(claude) {
+  timeout 20m
+  model   "opus"
+}
+
+Note :: struct {
+  title: string,
+  tries: int,
+}
+
+Target :: schema {
+  host:  string,
+  ready: bool = false,
+}
+
+staging :: Target {
+  host "staging.example.com"
+}
+
+describe :: proc(t: Target, n: Note) -> string {
+  return "#{t.host} — #{n.title} ×#{n.tries}"
+}
+
+publish :: service(manual) {
+  queue   heavy
+  sandbox jail
+  on_run(run: core.Run) {
+    r := writer <- describe(staging, Note{ title: "日本 ✓", tries: 2 })
+    if !r.ok { fail(r.error) }
+  }
+}
+
+tidy :: service(manual) {
+  queue light
+  on_run(run: core.Run) {
+    $ echo "整頓"
+  }
+}

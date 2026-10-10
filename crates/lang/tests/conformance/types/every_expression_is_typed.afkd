@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.1
+// spec: 5.1, 5
 
 
 sums :: proc(n: int, d: duration, xs: list[string], name: string) {

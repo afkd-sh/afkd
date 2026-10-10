@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.7
+// spec: 5.7, 6.4
 import "core:env"; import "core:fs"
 takes :: proc(s: string) {
   $ echo #{s}

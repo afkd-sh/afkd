@@ -1,5 +1,5 @@
 // case: fail
-// spec: 2.2
+// spec: 2.2, 2.1
 // Each is skipped to its line end, so its text raises nothing more.
 # v1 comment: "unclosed // error: `#` does not start a comment // hint: use `//`
 X :: 1

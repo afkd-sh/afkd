@@ -1,0 +1,2 @@
+SALUTATION :: "hello from #{HOST}"
+HOST :: "acme"
