@@ -434,9 +434,9 @@ impl<'a> TaskEnvelope<'a> {
             run_token: &task.run_token,
             extra_env: &task.extra_env,
             granted_dirs: task.granted_dirs.iter().map(|p| path(p)).collect(),
-            scratch_dir: task.scratch_dir.as_deref().map(&path),
+            scratch_dir: task.scratch_dir.as_deref().map(path),
             read_only_carveouts: task.read_only_carveouts.iter().map(|p| path(p)).collect(),
-            skill_staging_dir: task.skill_staging_dir.as_deref().map(&path),
+            skill_staging_dir: task.skill_staging_dir.as_deref().map(path),
             claim: task.claim.as_deref(),
             service_name: task.service_name.as_deref(),
         }
