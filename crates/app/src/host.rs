@@ -2083,8 +2083,8 @@ const ACCEPT_RECOVERY_QUIET: Duration = Duration::from_secs(1);
 /// Whether an `accept` error ends the loop. Fatal is the closed set — the listener is
 /// gone, or was never one; everything else is a stumble the loop must survive, because a
 /// silent, permanent loss of the control plane is worse than a 50ms retry cadence.
-/// `EMFILE`/`ENFILE`/`ENOBUFS` carry no stable `ErrorKind` (all `Uncategorized`), which
-/// is why this reads the errno.
+/// `ENOBUFS` shares `ErrorKind::Uncategorized` with the fatal `EBADF`/`ENOTSOCK`/`EFAULT`,
+/// so `kind()` cannot tell a stumble from a dead listener — which is why this reads the errno.
 fn accept_is_fatal(err: &io::Error) -> bool {
     matches!(
         err.raw_os_error(),
@@ -10186,11 +10186,13 @@ mod tests {
 
     #[test]
     fn accept_is_fatal_reads_the_errno_not_the_kind() {
-        // Measured here rather than asserted from memory.
+        // EMFILE (24) and ENFILE (23) have their own `TooManyOpenFiles` since rustc 1.99,
+        // which is why the pair is ENOBUFS/EBADF. Measured here rather than asserted from
+        // memory.
         assert_eq!(
-            io::Error::from_raw_os_error(libc::EMFILE).kind(),
+            io::Error::from_raw_os_error(libc::ENOBUFS).kind(),
             io::Error::from_raw_os_error(libc::EBADF).kind(),
-            "a fd-exhaustion error and a dead-listener error share one ErrorKind, so the \
+            "a buffer-exhaustion error and a dead-listener error share one ErrorKind, so the \
              classification must read raw_os_error()"
         );
 

@@ -377,8 +377,8 @@ impl AcceptConn for TcpListener {
 /// Whether an `accept` error ends the loop. Fatal is the closed set — the listener is
 /// gone, or was never one; everything else is a stumble the loop must survive, because a
 /// silent, permanent loss of the doorbell is worse than a 50ms retry cadence.
-/// `EMFILE`/`ENFILE`/`ENOBUFS` carry no stable `ErrorKind` (all `Uncategorized`), which
-/// is why this reads the errno.
+/// `ENOBUFS` shares `ErrorKind::Uncategorized` with the fatal `EBADF`/`ENOTSOCK`/`EFAULT`,
+/// so `kind()` cannot tell a stumble from a dead listener — which is why this reads the errno.
 ///
 /// Deliberately a twin of the control plane's `afkd_app::host::accept_is_fatal` rather
 /// than a shared helper: `afkd-app` depends on `afkd-system`, so the dependency cannot run
@@ -1386,9 +1386,11 @@ mod tests {
 
     #[test]
     fn accept_is_fatal_reads_the_errno_not_the_kind() {
-        // Locked so nobody "simplifies" the classifier back to `kind()`: the fd-pressure
-        // errnos that MUST be survived and the listener-is-gone errnos that must end the
-        // loop are indistinguishable by `ErrorKind` — both `Uncategorized`.
+        // Locked so nobody "simplifies" the classifier back to `kind()`: the fd/buffer-
+        // pressure errnos that MUST be survived and the listener-is-gone errnos that must
+        // end the loop are not separable by `ErrorKind` — ENOBUFS shares `Uncategorized`
+        // with EBADF, ENOTSOCK and EFAULT (measured on rustc 1.99, where EMFILE/ENFILE
+        // became `TooManyOpenFiles`), and the assert at the end measures that pair.
         for errno in [
             libc::EMFILE,
             libc::ENFILE,
@@ -1411,7 +1413,7 @@ mod tests {
         // An error carrying no errno at all is transient, not a reason to go deaf.
         assert!(!accept_is_fatal(&io::Error::other("no errno here")));
         assert_eq!(
-            io::Error::from_raw_os_error(libc::EMFILE).kind(),
+            io::Error::from_raw_os_error(libc::ENOBUFS).kind(),
             io::Error::from_raw_os_error(libc::EBADF).kind(),
             "`kind()` cannot be the discriminator — that is the whole point of the errno read"
         );
