@@ -4,7 +4,7 @@
 
 mod support;
 
-use afkd_lang::{lex, Segment, TokenKind};
+use afkd_lang::{lex, parse, Item, Segment, Token, TokenKind};
 
 /// The segments of the one string-like token `src` starts with, as text or as the
 /// `#{…}` source slice, after checking the file lexed cleanly.
@@ -151,4 +151,162 @@ fn a_literal_hash_brace_and_the_rest_of_the_specs_string_examples() {
     );
     // `##{` in a fence too, and a lone `#` is text everywhere.
     assert_eq!(segments("`\n  ##{x} # #{y}\n  `\n"), ["#{x} # ", "#{y}"]);
+}
+
+/// `n` interpolations, each in a string of its own, around `inside`.
+fn nest(n: usize, inside: &str) -> String {
+    "\"#{".repeat(n) + inside + &"}\"".repeat(n)
+}
+
+/// The segments of the string `wrappers` interpolations into the first string in
+/// `tokens`, each wrapper an interpolation that is a whole string's first segment.
+fn innermost(tokens: &[Token], wrappers: usize) -> &[Segment] {
+    let mut kind = tokens
+        .iter()
+        .map(|t| &t.kind)
+        .find(|kind| matches!(kind, TokenKind::Str(_)))
+        .expect("a string");
+    for level in 0..wrappers {
+        let TokenKind::Str(segments) = kind else {
+            panic!("level {level} is {kind:?}");
+        };
+        let Some(Segment::Interp(interp)) = segments.first() else {
+            panic!("level {level} starts with {:?}", segments.first());
+        };
+        kind = &interp.tokens[0].kind;
+    }
+    let TokenKind::Str(segments) = kind else {
+        panic!("the innermost level is {kind:?}");
+    };
+    segments
+}
+
+/// Runs `f` on a thread with the stack a config load gets, which a tree nested to the
+/// bound needs in a debug build.
+fn on_a_load_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    std::thread::Builder::new()
+        .stack_size(afkd_lang::parser::LOAD_STACK)
+        .spawn(f)
+        .expect("spawn the lexing thread")
+        .join()
+        .expect("the lexer stayed inside its stack")
+}
+
+#[test]
+fn an_interpolation_nested_past_the_bound_is_one_error_and_the_next_line_lexes() {
+    on_a_load_stack(|| {
+        let src = format!("X :: {}\nY :: 1\n", nest(300, "\"a\""));
+        // The `#{` that opens level 256, the parser's bound.
+        let (crossing, _) = src.match_indices("#{").nth(255).unwrap();
+        let lexed = lex(&src);
+        let [diag] = lexed.diagnostics.as_slice() else {
+            panic!("{:?}", lexed.diagnostics);
+        };
+        assert_eq!(diag.message, "nesting deeper than 256");
+        assert_eq!((diag.span.start, diag.span.end), (crossing, crossing + 2));
+        assert!(lexed.too_deep);
+        let after: Vec<_> = lexed.tokens[3..].iter().map(|t| &t.kind).collect();
+        assert_eq!(
+            after,
+            [
+                &TokenKind::Newline,
+                &TokenKind::Ident("Y".into()),
+                &TokenKind::ColonColon,
+                &TokenKind::Int(1),
+                &TokenKind::Newline,
+                &TokenKind::Eof,
+            ]
+        );
+
+        let parsed = parse(&src);
+        assert_eq!(parsed.diagnostics, lexed.diagnostics);
+        let names: Vec<_> = parsed
+            .file
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Decl(decl) => Some(decl.name.name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(names, ["X", "Y"]);
+
+        // In brackets, which an unterminated `#{` would cascade through, and with a
+        // second nest and a bracket nest past the bound after it: still the one error,
+        // the lexer's, at the first nest.
+        let deep = nest(300, "\"a\"");
+        for src in [
+            format!("X :: [ {deep}, 1 ]\nY :: {deep}\nZ :: 1\n"),
+            format!("X :: len({deep}, 1)\nY :: {deep}\nZ :: 1\n"),
+            format!(
+                "X :: len({deep})\nY :: {}{}\n",
+                "[".repeat(300),
+                "]".repeat(300)
+            ),
+        ] {
+            let (crossing, _) = src.match_indices("#{").nth(255).unwrap();
+            let parsed = parse(&src);
+            let [diag] = parsed.diagnostics.as_slice() else {
+                panic!("{:?}", parsed.diagnostics);
+            };
+            assert_eq!(diag.message, "nesting deeper than 256");
+            assert_eq!(diag.span.start, crossing);
+            assert_eq!(parsed.file.items.len(), src.lines().count());
+        }
+    });
+}
+
+#[test]
+fn the_skipped_interpolation_ends_where_the_lexer_would_end_it() {
+    // What the skip past the bound reads as code without lexing it, beside what the
+    // lexer makes of the same text one level deep: where a `}` closes, and whether one
+    // does on the line.
+    let closed = [
+        "name",
+        r#"env.get("X") ?? "}""#,
+        "len({ a: 1 })",
+        r#""a \" } b""#,
+        r###""##{ not }""###,
+        r#""日本 #{"✓}"} 😀""#,
+        "x /* } /* } */ */ + 1",
+        "'}'",
+        "`",
+    ];
+    let unclosed = ["f( }", "x // }", "$ echo }", "# }", "\"open"];
+    on_a_load_stack(move || {
+        for (inside, closes) in closed
+            .iter()
+            .map(|s| (s, true))
+            .chain(unclosed.iter().map(|s| (s, false)))
+        {
+            let string = format!("\"#{{{inside}}} tail\"");
+            for wrappers in [0, 255] {
+                let src = format!("X :: {}\n", nest(wrappers, &string));
+                let lexed = lex(&src);
+                let errors: Vec<_> = lexed.diagnostics.iter().map(|d| &d.message).collect();
+                if !closes {
+                    assert_eq!(
+                        errors,
+                        ["unterminated interpolation"],
+                        "{inside:?} in {wrappers}"
+                    );
+                    assert_eq!(
+                        lexed.diagnostics[0].span.start, 6,
+                        "{inside:?} in {wrappers}"
+                    );
+                    continue;
+                }
+                let segments = innermost(&lexed.tokens, wrappers);
+                let [Segment::Interp(interp), Segment::Text(tail)] = segments else {
+                    panic!("{inside:?} in {wrappers}: {segments:?}");
+                };
+                let span = &src[interp.span.start..interp.span.end];
+                assert_eq!(span, format!("#{{{inside}}}"), "in {wrappers}");
+                assert_eq!(tail, " tail", "{inside:?} in {wrappers}");
+                if wrappers > 0 {
+                    assert_eq!(errors, ["nesting deeper than 256"], "{inside:?}");
+                }
+            }
+        }
+    });
 }

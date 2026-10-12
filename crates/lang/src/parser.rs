@@ -77,8 +77,10 @@
 //!   needs a shape no v2 code has, a word right before a name or value, so a local
 //!   named `while` keeps working.
 //! - **Nesting** deeper than [`MAX_DEPTH`] levels of brackets, blocks, bodies,
-//!   `else if`s and operator chains is one error, so neither the
+//!   `else if`s, operator chains and `#{…}` interpolations is one error, so neither the
 //!   parser's recursion nor the tree's recursive `Drop` can run a thread's stack out.
+//!   The lexer stops a `#{…}` at the same bound, and the two report one error per file
+//!   between them.
 //! - **A queue's `slots N`** is an error whose hint writes `capacity N`, the key it was
 //!   renamed to (§11.1). It still reads as `capacity N`, so nothing past the parser
 //!   sees the old key or reports it again, and `afkd fmt` refuses the file.
@@ -107,7 +109,7 @@ use crate::naming::Case;
 use crate::suggest::{shortened, snippet};
 use crate::trivia;
 
-/// How deep brackets, blocks, bodies and operator chains may nest. A tree this deep
+/// How deep brackets, blocks, bodies, operator chains and interpolations may nest. A tree this deep
 /// takes the whole load, parse to IR, about 4 MiB of stack in a debug build, parsing
 /// alone 2–3 MiB, and under 1 MiB optimized: inside [`LOAD_STACK`].
 pub const MAX_DEPTH: usize = 256;
@@ -117,6 +119,14 @@ pub const MAX_DEPTH: usize = 256;
 /// build. A constant chain of any length costs no stack per link, so nothing else
 /// grows it.
 pub const LOAD_STACK: usize = 8 << 20;
+
+/// "nesting deeper than [`MAX_DEPTH`]" at `span`; the lexer reports a `#{…}` nested
+/// past it with the same error.
+pub(crate) fn nesting_too_deep(span: Span) -> Diagnostic {
+    Diagnostic::error(span, format!("nesting deeper than {MAX_DEPTH}")).hint(format!(
+        "brackets, blocks, bodies, operator chains and interpolations nest at most {MAX_DEPTH} deep"
+    ))
+}
 
 /// What [`parse`] returns: the tree, and every lexical and syntax error, in source
 /// order.
@@ -173,6 +183,8 @@ fn run<T>(src: &str, top: impl FnOnce(&mut Parser<'_>) -> T) -> (T, Vec<Diagnost
     let lexed = lex(src);
     let broken: Vec<Span> = lexed.diagnostics.iter().map(|d| d.span).collect();
     let mut parser = Parser::new(src, lexed.tokens, &broken, 0, false);
+    // The lexer's report of a `#{…}` nested too deep is the file's one.
+    parser.too_deep = lexed.too_deep;
     let out = top(&mut parser);
     let mut diagnostics = lexed.diagnostics;
     diagnostics.extend(parser.diags.into_iter().filter(|d| {
@@ -663,12 +675,7 @@ impl<'s> Parser<'s> {
             if !self.too_deep {
                 self.too_deep = true;
                 let span = self.peek().span;
-                self.diags
-                    .push(
-                        Diagnostic::error(span, format!("nesting deeper than {MAX_DEPTH}")).hint(
-                            format!("brackets, blocks, bodies and operator chains nest at most {MAX_DEPTH} deep"),
-                        ),
-                    );
+                self.diags.push(nesting_too_deep(span));
             }
             return Err(Bail);
         }

@@ -32,6 +32,13 @@
 //! - **Interpolation.** `#{…}` is lexed as a nested token run up to the `}` that
 //!   closes it, and must close on its own line. `##{` is a literal `#{` in all three
 //!   forms that interpolate: `"…"`, backtick strings and `$` lines.
+//! - **Interpolation depth.** The `#{` that opens level [`MAX_DEPTH`] is "nesting deeper
+//!   than [`MAX_DEPTH`]", the parser's error, once per file between the two. Every string
+//!   but an import's sits at least one parser level deep and the parser charges one level
+//!   per `#{`, so it would cross there too: no string it accepts is refused. That `#{` is
+//!   skipped to its `}` without lexing its inside, so the lexer recurses at most
+//!   [`MAX_DEPTH`] deep and the rest of the line lexes as written; one with no `}` on its
+//!   line is an unterminated interpolation, as any other is.
 //! - **Backtick strings (§2.6).** Indentation is compared byte for byte against the
 //!   closing fence's, so a tab where the fence has spaces is under-indented; a
 //!   whitespace-only line is an empty line. Blanks may trail an opening fence and
@@ -51,6 +58,7 @@ use std::cell::Cell;
 
 use crate::diag::{Diagnostic, Span};
 use crate::float::Float;
+use crate::parser::{nesting_too_deep, MAX_DEPTH};
 
 /// One lexed token and the bytes it came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -359,11 +367,14 @@ pub struct Lexed {
     /// or a `/* */` with the pairs nested in it, running to the end of the file if it
     /// never closes.
     pub comments: Vec<Span>,
+    /// A `#{…}` nested deeper than [`MAX_DEPTH`] is reported among `diagnostics`, so the
+    /// parser reports no second "nesting deeper than".
+    pub too_deep: bool,
 }
 
 /// Lexes one file's text.
 pub fn lex(src: &str) -> Lexed {
-    let mut lexer = Lexer::new(src, 0, src.len(), false);
+    let mut lexer = Lexer::new(src, 0, src.len(), 0);
     lexer.run();
     let end = src.len();
     lexer.tokens.push(Token {
@@ -376,6 +387,7 @@ pub fn lex(src: &str) -> Lexed {
         tokens: lexer.tokens,
         diagnostics: lexer.diags,
         comments: lexer.comments,
+        too_deep: lexer.too_deep,
     }
 }
 
@@ -392,8 +404,10 @@ struct Lexer<'a> {
     pos: usize,
     /// Where this lexer stops: the file's end, or for a `#{…}` its line's end.
     end: usize,
-    /// Lexing the inside of a `#{…}`: stop at its closing `}`.
-    interp: bool,
+    /// How many `#{…}` this lexer is inside; inside one it stops at its closing `}`.
+    depth: usize,
+    /// "nesting deeper than [`MAX_DEPTH`]" has been reported.
+    too_deep: bool,
     tokens: Vec<Token>,
     diags: Vec<Diagnostic>,
     /// The comments met; a `#{…}`'s are not recorded.
@@ -412,13 +426,15 @@ struct Lexer<'a> {
 }
 
 impl<'a> Lexer<'a> {
-    fn new(src: &'a str, pos: usize, end: usize, interp: bool) -> Self {
+    fn new(src: &'a str, pos: usize, end: usize, depth: usize) -> Self {
+        let interp = depth > 0;
         Self {
             src,
             bytes: src.as_bytes(),
             pos,
             end,
-            interp,
+            depth,
+            too_deep: false,
             tokens: Vec::new(),
             diags: Vec::new(),
             comments: Vec::new(),
@@ -435,7 +451,7 @@ impl<'a> Lexer<'a> {
     fn run(&mut self) -> bool {
         while self.pos < self.end {
             let b = self.bytes[self.pos];
-            if self.interp {
+            if self.in_interp() {
                 if b == b'\n' {
                     return false;
                 }
@@ -447,6 +463,11 @@ impl<'a> Lexer<'a> {
             self.step(b);
         }
         false
+    }
+
+    /// Whether this lexer reads the inside of a `#{…}`.
+    fn in_interp(&self) -> bool {
+        self.depth > 0
     }
 
     fn step(&mut self, b: u8) {
@@ -566,7 +587,7 @@ impl<'a> Lexer<'a> {
 
     /// Records a comment, unless inside a `#{…}`, whose text is its string's.
     fn comment(&mut self, span: Span) {
-        if !self.interp {
+        if !self.in_interp() {
             self.comments.push(span);
         }
     }
@@ -643,7 +664,7 @@ impl<'a> Lexer<'a> {
     /// Whether a `$` here is the whole right side of a `:=`, `=` or `return` in a
     /// statement that starts its own line, so the command may run to the line's end.
     fn after_assignment(&self) -> bool {
-        !self.interp
+        !self.in_interp()
             && !self.mid_statement
             && matches!(self.brackets.last(), None | Some(b'{'))
             && self.tokens.last().is_some_and(|t| {
@@ -684,11 +705,19 @@ impl<'a> Lexer<'a> {
     /// Lexes the `#{…}` at `start`, which must close before `limit`, its line's end.
     /// Returns it and whether it closed; an unclosed one is diagnosed here.
     fn interpolation(&mut self, start: usize, limit: usize) -> (Interp, bool) {
-        let mut inner = Lexer::new(self.src, start + 2, limit, true);
-        let closed = inner.run();
-        if closed {
-            self.diags.append(&mut inner.diags);
+        let (tokens, end, closed) = if self.depth + 1 >= MAX_DEPTH {
+            self.too_deep_interpolation(start, limit)
         } else {
+            let mut inner = Lexer::new(self.src, start + 2, limit, self.depth + 1);
+            inner.too_deep = self.too_deep;
+            let closed = inner.run();
+            if closed {
+                self.diags.append(&mut inner.diags);
+                self.too_deep = inner.too_deep;
+            }
+            (inner.tokens, inner.pos, closed)
+        };
+        if !closed {
             // Without its `}` the rest of the line was read as code, so whatever the
             // inner lexer made of it (the string's own closing `"` opening a new one)
             // is a cascade of this one error.
@@ -698,10 +727,109 @@ impl<'a> Lexer<'a> {
             );
         }
         let interp = Interp {
-            tokens: inner.tokens,
-            span: Span::new(start, inner.pos),
+            tokens,
+            span: Span::new(start, end),
         };
         (interp, closed)
+    }
+
+    /// The `#{` at `start` that opens level [`MAX_DEPTH`]: its inside is one
+    /// [`TokenKind::Invalid`], skipped to its `}` rather than lexed, and if it closes it
+    /// is "nesting deeper than [`MAX_DEPTH`]", reported once per file. Returns its
+    /// tokens, where it ends and whether it closed.
+    fn too_deep_interpolation(&mut self, start: usize, limit: usize) -> (Vec<Token>, usize, bool) {
+        let end = self.interpolation_end(start, limit);
+        if end.is_some() && !self.too_deep {
+            self.too_deep = true;
+            self.diags
+                .push(nesting_too_deep(Span::new(start, start + 2)));
+        }
+        let inside = Span::new(start + 2, end.map_or(limit, |end| end - 1));
+        let tokens = vec![Token {
+            kind: TokenKind::Invalid,
+            span: inside,
+        }];
+        (tokens, end.unwrap_or(limit), end.is_some())
+    }
+
+    /// The offset just past the `}` that closes the `#{` at `start`, or `None` if it does
+    /// not close before `limit`, found without lexing its inside, by the rules the lexer
+    /// ends one by: strings, their escapes and their `#{…}`; brackets, a closer popping
+    /// back to its opener as [`Lexer::close`] does; a `'…'` and a nesting `/* */` read
+    /// whole; and a `//`, `#` or `$` running to the line's end.
+    fn interpolation_end(&self, start: usize, limit: usize) -> Option<usize> {
+        let bytes = &self.bytes[..limit];
+        // `#` is an open `#{`, `"` an open string, and `(`, `[` and `{` the brackets open
+        // in the innermost `#{`, innermost last.
+        let mut open = vec![b'#'];
+        let mut i = start + 2;
+        while i < limit {
+            let b = bytes[i];
+            if open.last() == Some(&b'"') {
+                match b {
+                    b'"' => _ = open.pop(),
+                    b'\\' => i += 1,
+                    b'#' if bytes[i..].starts_with(b"##{") => i += 2,
+                    b'#' if bytes[i..].starts_with(b"#{") => {
+                        open.push(b'#');
+                        i += 1;
+                    }
+                    _ => {}
+                }
+                i += 1;
+                continue;
+            }
+            match b {
+                b'"' | b'(' | b'[' | b'{' => open.push(b),
+                b')' | b']' | b'}' => {
+                    let interp = open.iter().rposition(|&o| o == b'#')?;
+                    if b == b'}' && interp + 1 == open.len() {
+                        open.pop();
+                        if open.is_empty() {
+                            return Some(i + 1);
+                        }
+                    } else {
+                        let opener = match b {
+                            b')' => b'(',
+                            b']' => b'[',
+                            _ => b'{',
+                        };
+                        if let Some(at) = open[interp..].iter().rposition(|&o| o == opener) {
+                            open.drain(interp + at..);
+                        }
+                    }
+                }
+                b'\'' => {
+                    if let Some(close) = bytes[i + 1..].iter().position(|&b| b == b'\'') {
+                        i += 1 + close;
+                    }
+                }
+                b'/' if bytes[i..].starts_with(b"/*") => {
+                    let mut depth = 0usize;
+                    loop {
+                        let rest = bytes.get(i..).filter(|rest| !rest.is_empty())?;
+                        if rest.starts_with(b"/*") {
+                            depth += 1;
+                            i += 2;
+                        } else if rest.starts_with(b"*/") {
+                            depth -= 1;
+                            i += 2;
+                            if depth == 0 {
+                                break;
+                            }
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    continue;
+                }
+                b'/' if bytes[i..].starts_with(b"//") => return None,
+                b'#' | b'$' => return None,
+                _ => {}
+            }
+            i += 1;
+        }
+        None
     }
 
     /// A `"…"` string on one line, with the four escapes and interpolation.
@@ -785,7 +913,7 @@ impl<'a> Lexer<'a> {
         let fence = Span::new(start, self.scan(start, |b| b == b'`'));
         let n = fence.end - fence.start;
         self.pos = fence.end;
-        if self.interp {
+        if self.in_interp() {
             self.diags.push(
                 Diagnostic::error(fence, "a backtick string cannot appear inside `#{...}`")
                     .hint("bind the text to a local first, then interpolate the local"),

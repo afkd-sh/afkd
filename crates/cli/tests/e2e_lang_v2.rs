@@ -438,6 +438,55 @@ fn a_reload_loads_a_10000_long_constant_chain_and_refuses_a_tree_nested_257_deep
     );
 }
 
+#[test]
+fn a_reload_refuses_interpolations_nested_20000_deep_and_keeps_serving() {
+    // The lexer stops a `#{…}` at the nesting bound, so a balanced nest far past it is
+    // the one diagnostic, not a recursion per level that overflows the daemon's stack.
+    let home = home_with_tree();
+    let daemon = spawn_headless(home.path(), &[]);
+    assert!(
+        wait_for(&home.path().join(DONE), BUDGET),
+        "the v2 service never finished a run"
+    );
+    let depth = 20_000;
+    let mut line = 0;
+    edit(home.path(), "daemon.afkd", |s| {
+        line = s.lines().count() + 1;
+        let nest = "\"#{".repeat(depth) + "\"✓ 日本\"" + &"}\"".repeat(depth);
+        format!("{s}DEEP :: {nest}\n")
+    });
+    let out = run_subcommand(home.path(), "reload");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    // At the `#{` that opens level 256: `DEEP :: ` and 255 levels of `"#{` before it.
+    assert!(
+        said.contains(&format!(
+            "daemon.afkd:{line}:775: error: nesting deeper than 256"
+        )) && said.contains("previous config still active"),
+        "the reload names the nesting error and keeps the old config:\n{said}"
+    );
+    assert_eq!(said.matches("error:").count(), 1, "{said}");
+
+    // The daemon is still up on its previous config: `beat` completes another run.
+    std::fs::remove_file(home.path().join(DONE)).expect("clear the marker");
+    assert!(
+        wait_for(&home.path().join(DONE), BUDGET),
+        "the running config stopped working after a refused reload"
+    );
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// A proto 2 provider as its author ships it, unscoped: a handle type, a claiming main
 /// trigger with typed settings and slots either side of the run, a second trigger, a
 /// worker, an action taking the handle, a value and a withable (docs/plugins.md, "Manifest

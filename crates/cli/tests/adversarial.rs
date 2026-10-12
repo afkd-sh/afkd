@@ -62,7 +62,7 @@ const FILE_LIMIT: usize = 4 * 1024 * 1024;
 /// The deepest package that loads, in imports from `main` (§3.4).
 const IMPORT_DEPTH: usize = 64;
 
-/// How deep brackets, blocks and operator chains nest.
+/// How deep brackets, blocks, bodies, operator chains and interpolations nest.
 const NESTING: usize = 256;
 
 /// The entry file of every case's tree.
@@ -266,6 +266,17 @@ fn nesting() -> Vec<Adversary> {
             &format!("nesting/{form}_{depth}_deep"),
             entry(write(depth)),
             errors(&[(ENTRY, 4 + crossing, &too_deep)]),
+        ));
+    }
+    // Interpolations, each in a string of its own: the lexer stops at the `#{` that
+    // crosses the bound and skips it to its `}`, so a balanced nest of any depth is the one
+    // error on its line.
+    let interpolations = |n: usize| format!("X :: {}\"a\"{}\n", "\"#{".repeat(n), "}\"".repeat(n));
+    for depth in [20_000, 100_000] {
+        out.push(Adversary::new(
+            &format!("nesting/interpolations_{depth}_deep"),
+            entry(interpolations(depth)),
+            errors(&[(ENTRY, 1, &too_deep)]),
         ));
     }
     out
