@@ -348,6 +348,96 @@ fn a_broken_reload_keeps_the_running_v2_config() {
     );
 }
 
+#[test]
+fn a_reload_loads_a_10000_long_constant_chain_and_refuses_a_tree_nested_257_deep() {
+    // The load forces constants on a work stack, not a native frame per link, so the
+    // daemon's main thread, which reloads, takes a chain of any length; and a tree past
+    // the nesting bound is one diagnostic, not an overflow that takes the daemon down.
+    let home = home_with_tree();
+    let daemon = spawn_headless(home.path(), &[]);
+    assert!(
+        wait_for(&home.path().join(DONE), BUDGET),
+        "the v2 service never finished a run"
+    );
+    let links = 10_000;
+    edit(home.path(), "daemon.afkd", |s| {
+        let mut s = s.to_string();
+        for i in 0..links {
+            s += &format!("C{i} :: C{} + 1\n", i + 1);
+        }
+        s += &format!("C{links} :: 0\n\nchained :: service(manual) {{\n  on_run(run: core.Run) {{\n    $ echo #{{C0}} ✓ 日本 > chained.txt\n  }}\n}}\n");
+        s
+    });
+    let out = run_subcommand(home.path(), "reload");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert!(
+        said.contains("1 added"),
+        "the reload added `chained`:\n{said}"
+    );
+
+    // The reloaded service holds the chain's value. A service a reload adds starts
+    // stopped.
+    for verb in ["start", "run"] {
+        let out = run_subcommand_args(home.path(), &[verb, "chained"]);
+        assert_eq!(out.status.code(), Some(0), "afkd {verb}: {out:?}");
+    }
+    let chained = home.path().join("chained.txt");
+    assert!(wait_for(&chained, BUDGET), "chained never ran");
+    let read = || std::fs::read_to_string(&chained).unwrap_or_default();
+    let deadline = std::time::Instant::now() + BUDGET;
+    while read().is_empty() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(read(), "10000 ✓ 日本\n");
+
+    // One level past the bound is refused with the parser's one error, at the opener
+    // that crosses it: `DEEP :: ` and 256 parentheses before it.
+    let depth = 257;
+    let mut line = 0;
+    edit(home.path(), "daemon.afkd", |s| {
+        line = s.lines().count() + 1;
+        format!("{s}DEEP :: {}1{}\n", "(".repeat(depth), ")".repeat(depth))
+    });
+    let out = run_subcommand(home.path(), "reload");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(
+        said.contains(&format!(
+            "daemon.afkd:{line}:265: error: nesting deeper than 256"
+        )) && said.contains("previous config still active"),
+        "the reload names the nesting error and keeps the old config:\n{said}"
+    );
+    assert_eq!(said.matches("error:").count(), 1, "{said}");
+
+    // The running config is the reloaded one: `beat` runs on, and `chained` fires again.
+    std::fs::remove_file(home.path().join(DONE)).expect("clear the marker");
+    std::fs::remove_file(&chained).expect("clear chained's output");
+    assert!(
+        wait_for(&home.path().join(DONE), BUDGET),
+        "the running config stopped working after a refused reload"
+    );
+    let fired = run_subcommand_args(home.path(), &["run", "chained"]);
+    assert_eq!(fired.status.code(), Some(0), "{fired:?}");
+    assert!(wait_for(&chained, BUDGET), "chained never ran again");
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// A proto 2 provider as its author ships it, unscoped: a handle type, a claiming main
 /// trigger with typed settings and slots either side of the run, a second trigger, a
 /// worker, an action taking the handle, a value and a withable (docs/plugins.md, "Manifest

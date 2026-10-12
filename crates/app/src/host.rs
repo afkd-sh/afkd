@@ -2149,6 +2149,9 @@ fn accept_loop<L: AcceptStream>(
                 let auth = auth.clone();
                 if std::thread::Builder::new()
                     .name("afkd-host-conn".into())
+                    // It answers `validate` by loading the config, which a debug build
+                    // needs more than a default 2 MiB stack for at the nesting bound.
+                    .stack_size(afkd_lang::parser::LOAD_STACK)
                     .spawn(move || handle_connection(stream, auth, shared, control, reload))
                     .is_err()
                 {
@@ -2926,6 +2929,9 @@ fn doctor_answer(shared: &Shared, gated: bool) -> Arc<str> {
     let clear = Arc::clone(&running);
     let spawned = std::thread::Builder::new()
         .name("afkd-doctor-pass".into())
+        // A pass loads the config, which a debug build needs more than a default 2 MiB
+        // stack for at the nesting bound.
+        .stack_size(afkd_lang::parser::LOAD_STACK)
         .spawn(move || {
             let _clear = ClearOnDrop(clear);
             // The receiver may already have given up on the deadline; the send is best-effort

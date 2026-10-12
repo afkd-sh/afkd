@@ -107,10 +107,16 @@ use crate::naming::Case;
 use crate::suggest::{shortened, snippet};
 use crate::trivia;
 
-/// How deep brackets, blocks, bodies and operator chains may nest. At this depth the
-/// costliest path, nested map literals, takes about 1.5 MB of stack in a debug build
-/// and under 256 KB optimized, inside a default 2 MiB thread.
-pub const MAX_DEPTH: usize = 128;
+/// How deep brackets, blocks, bodies and operator chains may nest. A tree this deep
+/// takes the whole load, parse to IR, about 4 MiB of stack in a debug build, parsing
+/// alone 2–3 MiB, and under 1 MiB optimized: inside [`LOAD_STACK`].
+pub const MAX_DEPTH: usize = 256;
+
+/// The stack a thread that loads a config gets: the main thread's default. A tree
+/// nested [`MAX_DEPTH`] deep needs more than a default 2 MiB thread has in a debug
+/// build. A constant chain of any length costs no stack per link, so nothing else
+/// grows it.
+pub const LOAD_STACK: usize = 8 << 20;
 
 /// What [`parse`] returns: the tree, and every lexical and syntax error, in source
 /// order.

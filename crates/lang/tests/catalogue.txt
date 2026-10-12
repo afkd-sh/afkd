@@ -207,10 +207,10 @@ X :: [1, 2
      ^
   hint: close it with `]`
 == parser/nesting_too_deep ==
-daemon.afkd:1:134: error: nesting deeper than 128
-X :: ---------------------------------------------------------------------------------------------------------------------------------1
-                                                                                                                                     ^
-  hint: brackets, blocks, bodies and operator chains nest at most 128 deep
+daemon.afkd:1:262: error: nesting deeper than 256
+X :: -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------1
+                                                                                                                                                                                                                                                                     ^
+  hint: brackets, blocks, bodies and operator chains nest at most 256 deep
 == parser/import_after_a_declaration ==
 daemon.afkd:2:1: error: imports come before any declaration
 import "shared"

@@ -57,7 +57,7 @@ use crate::float::Float;
 use crate::lexer::is_identifier;
 use crate::package::FileId;
 use crate::resolve::{
-    flatten, identity, member_key, member_span, self_outside, slot_identity, type_not_value,
+    flatten, identity, member_key, member_span, reads, self_outside, slot_identity, type_not_value,
     unknown_run, Resolver, Target, TypeUse,
 };
 use crate::stdlib;
@@ -278,10 +278,19 @@ enum Node<'p> {
     Default(&'p str, &'p str, usize),
 }
 
+/// Where a node's evaluation is.
+enum State {
+    /// Under way: the node is on the memo's stack.
+    Forcing,
+    /// Done, with a value or without one.
+    Done(Option<Value>),
+}
+
 /// The evaluator's memo, and the stack cycles are found on.
 #[derive(Default)]
 pub(crate) struct Memo<'p> {
-    values: HashMap<Node<'p>, Option<Value>>,
+    /// Each node forced, so one being forced already, a cycle, is found in one lookup.
+    states: HashMap<Node<'p>, State>,
     stack: Vec<Node<'p>>,
     /// Nodes on a cycle: they end with no value, whatever they computed.
     poisoned: HashSet<Node<'p>>,
@@ -290,12 +299,20 @@ pub(crate) struct Memo<'p> {
 impl<'p> Memo<'p> {
     /// The value of constant `name` of `pkg`, if it evaluated.
     pub(crate) fn const_value(&self, pkg: &'p str, name: &'p str) -> Option<Value> {
-        self.values.get(&Node::Const(pkg, name)).cloned().flatten()
+        self.value(Node::Const(pkg, name))
     }
 
     /// The value of local constant `id`, if it evaluated.
     pub(crate) fn local_value(&self, id: usize) -> Option<Value> {
-        self.values.get(&Node::Local(id)).cloned().flatten()
+        self.value(Node::Local(id))
+    }
+
+    /// The value `node` evaluated to, if it did.
+    fn value(&self, node: Node<'p>) -> Option<Value> {
+        match self.states.get(&node) {
+            Some(State::Done(value)) => value.clone(),
+            Some(State::Forcing) | None => None,
+        }
     }
 }
 
@@ -350,48 +367,144 @@ impl<'p> Resolver<'p, '_> {
 
     /// The value of top-level constant or instance `name` of `pkg`.
     fn force_const(&mut self, pkg: &'p str, name: &'p str) -> Option<Value> {
-        let node = Node::Const(pkg, name);
-        if let Some(value) = self.memo.values.get(&node) {
-            return value.clone();
-        }
-        if self.cycle(node) {
-            return None;
-        }
-        let top = &self.tables[pkg][name];
-        let (decl, file) = (top.decl, top.file);
-        let cx = Cx { file, local: false };
-        self.memo.stack.push(node);
-        let value = match &decl.value {
-            DeclValue::Const(expr) => self.at_top(|this| this.eval(cx, expr)),
-            DeclValue::Instance(instance) => {
-                let identity = identity(pkg, name);
-                self.at_top(|this| this.eval_instance(cx, instance, identity))
-            }
-            _ => None,
-        };
-        self.done(node, value)
+        self.force(Node::Const(pkg, name))
     }
 
     /// The default of field `index` of schema `name` of `pkg` (§5.11), evaluated in the
     /// schema's file as a constant is.
     fn force_default(&mut self, pkg: &'p str, name: &'p str, index: usize) -> Option<Value> {
-        let node = Node::Default(pkg, name, index);
-        if let Some(value) = self.memo.values.get(&node) {
-            return value.clone();
+        self.force(Node::Default(pkg, name, index))
+    }
+
+    /// The value of local constant `id` (§4.4), evaluated in its own block's scope.
+    pub(crate) fn force_local(&mut self, id: usize) -> Option<Value> {
+        self.force(Node::Local(id))
+    }
+
+    /// The value of `root`, memoized. What it reads is forced first, depth first, on a
+    /// work stack rather than one native frame per link, so a chain of any length
+    /// evaluates in constant stack. Every node being forced is on the memo's stack, as
+    /// it would be under native recursion, so a cycle is found where it would be.
+    fn force(&mut self, root: Node<'p>) -> Option<Value> {
+        match self.memo.states.get(&root) {
+            Some(State::Done(value)) => return value.clone(),
+            Some(State::Forcing) => {
+                self.cycle(root);
+                return None;
+            }
+            None => {}
         }
-        if self.cycle(node) {
-            return None;
+        self.enter(root);
+        let mut frames = vec![(root, self.deps(root), 0)];
+        let mut value = None;
+        while let Some((node, deps, next)) = frames.last_mut() {
+            if let Some(&dep) = deps.get(*next) {
+                *next += 1;
+                // A dep being forced is a cycle, which evaluating the reader reports.
+                if !self.memo.states.contains_key(&dep) {
+                    self.enter(dep);
+                    frames.push((dep, self.deps(dep), 0));
+                }
+                continue;
+            }
+            let node = *node;
+            frames.pop();
+            value = self.eval_node(node);
+            value = self.done(node, value);
         }
-        let top = &self.tables[pkg][name];
-        let (decl, file) = (top.decl, top.file);
-        let DeclValue::Schema(schema) = &decl.value else {
-            return None;
-        };
-        let expr = schema.fields.get(index)?.default.as_ref()?;
+        value
+    }
+
+    /// Starts `node`'s evaluation.
+    fn enter(&mut self, node: Node<'p>) {
         self.memo.stack.push(node);
-        let cx = Cx { file, local: false };
-        let value = self.at_top(|this| this.eval(cx, expr));
-        self.done(node, value)
+        self.memo.states.insert(node, State::Forcing);
+    }
+
+    /// The nodes `node`'s value reads, in the order evaluating it reads them, looked up
+    /// where it is evaluated without recording a use: evaluating it records them.
+    fn deps(&mut self, node: Node<'p>) -> Vec<Node<'p>> {
+        let (file, expr, scope) = match node {
+            Node::Const(pkg, name) => {
+                let top = &self.tables[pkg][name];
+                match &top.decl.value {
+                    DeclValue::Const(expr) => (top.file, expr, None),
+                    // An instance's fields are evaluated as its schema takes them.
+                    _ => return Vec::new(),
+                }
+            }
+            Node::Default(pkg, name, index) => {
+                let file = self.tables[pkg][name].file;
+                let field = self.schema_field(pkg, name, index);
+                match field.and_then(|f| f.default.as_ref()) {
+                    Some(expr) => (file, expr, None),
+                    None => return Vec::new(),
+                }
+            }
+            Node::Local(id) => {
+                let site = &self.locals[id];
+                match &site.decl.value {
+                    DeclValue::Const(expr) => (site.file, expr, Some(site.scope)),
+                    _ => return Vec::new(),
+                }
+            }
+        };
+        let mut found = Vec::new();
+        reads(expr, &mut found);
+        let outer = std::mem::replace(&mut self.scope, scope);
+        let deps = found
+            .iter()
+            .filter(|read| read.name != "_")
+            .filter_map(|read| match self.lookup(file, read.name)? {
+                Target::Decl { pkg, decl } => self.const_node(file, pkg, decl),
+                Target::Package(pkg) => {
+                    let key = member_key(read.member?);
+                    let top = self.tables[pkg].get(key.as_str())?;
+                    self.const_node(file, pkg, top.decl)
+                }
+                _ => None,
+            })
+            .collect();
+        self.scope = outer;
+        deps
+    }
+
+    /// `node`'s value, evaluated where it is declared.
+    fn eval_node(&mut self, node: Node<'p>) -> Option<Value> {
+        match node {
+            Node::Const(pkg, name) => {
+                let top = &self.tables[pkg][name];
+                let (decl, file) = (top.decl, top.file);
+                let cx = Cx { file, local: false };
+                match &decl.value {
+                    DeclValue::Const(expr) => self.at_top(|this| this.eval(cx, expr)),
+                    DeclValue::Instance(instance) => {
+                        let identity = identity(pkg, name);
+                        self.at_top(|this| this.eval_instance(cx, instance, identity))
+                    }
+                    _ => None,
+                }
+            }
+            Node::Default(pkg, name, index) => {
+                let file = self.tables[pkg][name].file;
+                let field = self.schema_field(pkg, name, index);
+                let expr = field?.default.as_ref()?;
+                let cx = Cx { file, local: false };
+                self.at_top(|this| this.eval(cx, expr))
+            }
+            Node::Local(id) => {
+                let site = &self.locals[id];
+                let DeclValue::Const(expr) = &site.decl.value else {
+                    return None;
+                };
+                let (file, scope) = (site.file, site.scope);
+                let cx = Cx { file, local: true };
+                let outer = self.scope.replace(scope);
+                let value = self.eval(cx, expr);
+                self.scope = outer;
+                value
+            }
+        }
     }
 
     /// Runs `f` outside every block, where no local definition is in scope: a top-level
@@ -403,42 +516,19 @@ impl<'p> Resolver<'p, '_> {
         out
     }
 
-    /// The value of local constant `id` (§4.4), evaluated in its own block's scope.
-    pub(crate) fn force_local(&mut self, id: usize) -> Option<Value> {
-        let node = Node::Local(id);
-        if let Some(value) = self.memo.values.get(&node) {
-            return value.clone();
-        }
-        if self.cycle(node) {
-            return None;
-        }
-        let site = &self.locals[id];
-        let DeclValue::Const(expr) = &site.decl.value else {
-            return None;
-        };
-        let (file, scope) = (site.file, site.scope);
-        self.memo.stack.push(node);
-        let cx = Cx { file, local: true };
-        let outer = self.scope.replace(scope);
-        let value = self.eval(cx, expr);
-        self.scope = outer;
-        self.done(node, value)
-    }
-
     /// Ends `node`'s evaluation with `value`, or with none when it is on a cycle.
     fn done(&mut self, node: Node<'p>, value: Option<Value>) -> Option<Value> {
         self.memo.stack.pop();
         let value = value.filter(|_| !self.memo.poisoned.contains(&node));
-        self.memo.values.insert(node, value.clone());
+        self.memo.states.insert(node, State::Done(value.clone()));
         value
     }
 
-    /// Whether `node` is being evaluated already: a cycle, reported once at `node` and
-    /// ended with no value for every node on it.
-    fn cycle(&mut self, node: Node<'p>) -> bool {
-        let Some(start) = self.memo.stack.iter().position(|n| *n == node) else {
-            return false;
-        };
+    /// Reports `node`, being evaluated already, as a cycle, once at `node`, and ends
+    /// every node on it with no value.
+    fn cycle(&mut self, node: Node<'p>) {
+        let start = self.memo.stack.iter().position(|n| *n == node);
+        let start = start.expect("a node being forced is on the stack");
         let chain: Vec<Node<'p>> = self.memo.stack[start..].to_vec();
         let names: Vec<String> = chain
             .iter()
@@ -452,7 +542,6 @@ impl<'p> Resolver<'p, '_> {
             Diagnostic::error(span, format!("constant cycle: {}", names.join(" -> ")))
                 .hint("a constant cannot depend on itself"),
         );
-        true
     }
 
     /// How a cycle's chain names `node`: a top-level constant's identity, or a local
@@ -828,30 +917,45 @@ impl<'p> Resolver<'p, '_> {
         decl: &'p ast::Decl,
     ) -> Option<Value> {
         let written = self.text(cx.file, span);
-        let local = self
-            .local_ids
-            .get(&(cx.file, decl.name.span.start))
-            .copied()
-            .filter(|&id| std::ptr::eq(self.locals[id].decl, decl));
         match &decl.value {
-            DeclValue::Const(_) => match local {
-                Some(id) => self.force_local(id),
-                None => self.force_const(pkg, &decl.name.name),
-            },
+            DeclValue::Const(_) | DeclValue::Instance(_) => {
+                let node = self.const_node(cx.file, pkg, decl)?;
+                self.force(node)
+            }
             DeclValue::Def(def) => {
                 self.not_load_time(cx, span, &format!("{} \"{written}\"", def.kind.as_str()))
             }
             // A `~` parameter makes it no value, which the checker reports.
             DeclValue::Proc(proc) if proc.params.iter().any(|p| p.named_only.is_some()) => None,
-            DeclValue::Proc(_) => Some(Value::Proc(match local {
+            DeclValue::Proc(_) => Some(Value::Proc(match self.local_id(cx.file, decl) {
                 Some(_) => ProcRef::Local(cx.file, decl.name.span.start),
                 None => ProcRef::Named(identity(pkg, &decl.name.name)),
             })),
-            DeclValue::Instance(_) => self.force_const(pkg, &decl.name.name),
             DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Schema(_) => {
                 self.push(cx.file, type_not_value(span, written, &decl.value));
                 None
             }
+        }
+    }
+
+    /// The local definition `decl` is, read in `file`, if it is one.
+    fn local_id(&self, file: FileId, decl: &'p ast::Decl) -> Option<usize> {
+        self.local_ids
+            .get(&(file, decl.name.span.start))
+            .copied()
+            .filter(|&id| std::ptr::eq(self.locals[id].decl, decl))
+    }
+
+    /// The node `decl` of `pkg`, read in `file`, is evaluated as: a local constant's, a
+    /// top-level constant's or an instance's. `None` for any other declaration.
+    fn const_node(&self, file: FileId, pkg: &'p str, decl: &'p ast::Decl) -> Option<Node<'p>> {
+        match &decl.value {
+            DeclValue::Const(_) => Some(match self.local_id(file, decl) {
+                Some(id) => Node::Local(id),
+                None => Node::Const(pkg, &decl.name.name),
+            }),
+            DeclValue::Instance(_) => Some(Node::Const(pkg, &decl.name.name)),
+            _ => None,
         }
     }
 

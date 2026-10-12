@@ -254,6 +254,43 @@ fn a_remote_validate_matches_a_local_validate_of_the_same_config() {
     drain(daemon);
 }
 
+/// A config nested to the parser's bound checks the same over the wire: the daemon answers
+/// a remote `validate` on a connection thread, which gets the stack a load needs, so the
+/// tree a local `validate` loads on its main thread does not overflow it.
+#[test]
+fn a_remote_validate_checks_a_config_nested_to_the_bound() {
+    let port = free_loopback_port();
+    let depth = 255;
+    let deep = format!(
+        "{}\nDEEP :: {}\"媒体 ✓\"{}\n",
+        daemon_config(port),
+        "(".repeat(depth),
+        ")".repeat(depth)
+    );
+    let (dir, daemon) = daemon_with(&deep);
+    let client = client_home(Some(PASSWORD));
+    let target = format!("@127.0.0.1:{port}");
+
+    let (local_code, local_out, local_err) = afkd(dir.path(), &["validate"]);
+    let (remote_code, remote_out, remote_err) = afkd(client.path(), &[&target, "validate"]);
+    assert_eq!(
+        (remote_code, &remote_out, &remote_err),
+        (local_code, &local_out, &local_err),
+        "the remote verdict is the local one"
+    );
+    assert_eq!(
+        local_code,
+        Some(0),
+        "stdout=\n{local_out}\nstderr=\n{local_err}"
+    );
+    assert!(
+        local_out.contains("Checked 2 files under "),
+        "stdout=\n{local_out}"
+    );
+
+    drain(daemon);
+}
+
 /// The plugin half of the parity rule (ADR-0082): a manifest fault is discovered on the
 /// **daemon's** host, crosses the wire as an ordinary card row, and renders byte-identically
 /// to the local card — including its lead position ahead of the config's own errors.

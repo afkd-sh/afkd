@@ -161,12 +161,12 @@ ok :: 1
     ));
 }
 
-/// Parses `src` on a thread with the default 2 MiB stack, so a test pins that the
-/// nesting cap keeps the parser inside it.
-fn parse_on_a_default_thread(src: String) -> String {
+/// Runs `f` on a thread with the stack a config load gets, so a test pins that the
+/// nesting cap keeps parsing inside it.
+fn on_a_load_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     std::thread::Builder::new()
-        .stack_size(2 << 20)
-        .spawn(move || support::parse_diagnostics(&src))
+        .stack_size(afkd_lang::parser::LOAD_STACK)
+        .spawn(f)
         .expect("spawn the parsing thread")
         .join()
         .expect("the parser stayed inside its stack")
@@ -174,7 +174,7 @@ fn parse_on_a_default_thread(src: String) -> String {
 
 #[test]
 fn nesting_too_deep_is_one_error_not_a_stack_overflow() {
-    let n = 200;
+    let n = 300;
     let cases = [
         format!("X :: {}1{}\n", "(".repeat(n), ")".repeat(n)),
         format!("X :: {}1{}\n", "{a: ".repeat(n), "}".repeat(n)),
@@ -201,7 +201,8 @@ fn nesting_too_deep_is_one_error_not_a_stack_overflow() {
         ),
     ];
     for src in cases {
-        let rendered = parse_on_a_default_thread(src.clone() + "ok :: 1\n");
+        let full = src.clone() + "ok :: 1\n";
+        let rendered = on_a_load_stack(move || support::parse_diagnostics(&full));
         let head: String = src.chars().take(40).collect();
         assert_eq!(
             rendered.matches("error:").count(),
@@ -209,15 +210,19 @@ fn nesting_too_deep_is_one_error_not_a_stack_overflow() {
             "for {head:?}:\n{rendered}"
         );
         assert!(
-            rendered.contains("error: nesting deeper than 128"),
+            rendered.contains("error: nesting deeper than 256"),
             "for {head:?}:\n{rendered}"
         );
         // The declaration after it still parses.
-        assert_eq!(decl_names(&(src + "ok :: 1\n")).last().unwrap(), "ok");
+        let names = on_a_load_stack(move || decl_names(&(src + "ok :: 1\n")));
+        assert_eq!(names.last().unwrap(), "ok");
     }
     // At the cap itself, it parses.
-    let at_cap = format!("X :: {}1{}\n", "(".repeat(120), ")".repeat(120));
-    assert_eq!(parse_on_a_default_thread(at_cap), "");
+    let at_cap = format!("X :: {}1{}\n", "(".repeat(255), ")".repeat(255));
+    assert_eq!(
+        on_a_load_stack(move || support::parse_diagnostics(&at_cap)),
+        ""
+    );
 }
 
 #[test]

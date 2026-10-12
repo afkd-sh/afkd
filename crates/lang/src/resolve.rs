@@ -2957,6 +2957,72 @@ pub(crate) fn flatten(expr: &Expr) -> (&Expr, Vec<(&Member, Span)>) {
     (root, members)
 }
 
+/// A name an expression reads at load: a constant it may force, and the first member of
+/// the field chain it roots, which names a package's constant when it is a package.
+pub(crate) struct Read<'e> {
+    pub(crate) name: &'e str,
+    pub(crate) span: Span,
+    pub(crate) member: Option<&'e Member>,
+}
+
+/// Every name `expr` reads where the constant evaluator evaluates, in the order it
+/// evaluates them, so the evaluator and the checker can force what a constant reads
+/// before it, on a work stack, rather than one native frame per link of a chain. A
+/// read it misses is still forced when the constant is evaluated, natively. Calls are
+/// left out: `env.get(…)` is the only one a constant makes, and its argument is a
+/// literal in practice.
+pub(crate) fn reads<'e>(expr: &'e Expr, out: &mut Vec<Read<'e>>) {
+    match &expr.kind {
+        ExprKind::Name(name) => out.push(Read {
+            name,
+            span: expr.span,
+            member: None,
+        }),
+        ExprKind::Field { .. } => {
+            let (root, members) = flatten(expr);
+            match &root.kind {
+                ExprKind::Name(name) => out.push(Read {
+                    name,
+                    span: root.span,
+                    member: Some(members[0].0),
+                }),
+                _ => reads(root, out),
+            }
+        }
+        ExprKind::Paren(inner) => reads(inner, out),
+        ExprKind::Unary { operand, .. } => reads(operand, out),
+        ExprKind::Binary { lhs, rhs, .. } => {
+            reads(lhs, out);
+            reads(rhs, out);
+        }
+        ExprKind::Index { base, index } => {
+            reads(base, out);
+            reads(index, out);
+        }
+        ExprKind::List(items) => items.iter().for_each(|item| reads(item, out)),
+        ExprKind::Map(entries) => entries.iter().for_each(|e| reads(&e.value, out)),
+        ExprKind::StructLit { fields, .. } => fields.iter().for_each(|f| reads(&f.value, out)),
+        ExprKind::Str(lit) => {
+            for part in &lit.parts {
+                if let StrPart::Interp(expr) = part {
+                    reads(expr, out);
+                }
+            }
+        }
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Duration { .. }
+        | ExprKind::Bool(_)
+        | ExprKind::Nil
+        | ExprKind::SelfRef
+        | ExprKind::EnumValue(_)
+        | ExprKind::Call { .. }
+        | ExprKind::Send { .. }
+        | ExprKind::Shell(_)
+        | ExprKind::Error => {}
+    }
+}
+
 /// A member as a key: its name, or a copy index in decimal (§12.5).
 pub(crate) fn member_key(member: &Member) -> String {
     match member {

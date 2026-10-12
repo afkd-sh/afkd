@@ -125,8 +125,8 @@ use crate::ir;
 use crate::lexer::{self, is_identifier, Keyword, TokenKind};
 use crate::package::{FileDiagnostic, FileId, InstalledPlugin, PluginShape, Program};
 use crate::resolve::{
-    flatten, identity, member_key, member_span, slot_identity, type_not_value, Origin, Resolved,
-    Target, INSTANCE_FIXED, PRELUDE,
+    flatten, identity, member_key, member_span, reads, slot_identity, type_not_value, Origin,
+    Resolved, Target, INSTANCE_FIXED, PRELUDE,
 };
 use crate::schema::{
     or_list, CallSchema, ParamType, PluginSchema, Schemas, ValueType, AGENT_KINDS, HANDLE_CORE,
@@ -1071,24 +1071,78 @@ impl<'a> Checker<'a> {
         Scope::new(self.sites[&key(decl)].file, site)
     }
 
-    /// Constant `decl`'s type, from its value, typed once.
+    /// Constant `decl`'s type, from its value, typed once. The constants it reads are
+    /// typed first, depth first, on a work stack rather than one native frame per link,
+    /// so a chain of any length types in constant stack.
     fn const_type(&mut self, decl: &'a ast::Decl) -> Type {
         let k = key(decl);
         if let Some(ty) = self.consts.get(&k) {
             return ty.clone();
         }
-        let DeclValue::Const(value) = &decl.value else {
+        if !matches!(decl.value, DeclValue::Const(_)) {
             return Type::Unknown;
-        };
+        }
         // On a cycle, which the evaluator reports.
         if !self.typing.insert(k) {
             return Type::Unknown;
         }
-        let mut sc = self.site_scope(decl, Site::LoadTime);
-        let ty = self.expr(&mut sc, value, None, VALUE);
+        let mut frames = vec![(decl, self.const_deps(decl), 0)];
+        let mut ty = Type::Unknown;
+        while let Some((decl, deps, next)) = frames.last_mut() {
+            if let Some(&dep) = deps.get(*next) {
+                *next += 1;
+                // A dep being typed is a cycle, which typing the reader types `Unknown`.
+                let k = key(dep);
+                if !self.consts.contains_key(&k) && self.typing.insert(k) {
+                    frames.push((dep, self.const_deps(dep), 0));
+                }
+                continue;
+            }
+            let decl = *decl;
+            frames.pop();
+            ty = self.type_const(decl);
+        }
+        ty
+    }
+
+    /// Types constant `decl`, being typed until now, from its value.
+    fn type_const(&mut self, decl: &'a ast::Decl) -> Type {
+        let ty = match &decl.value {
+            DeclValue::Const(value) => {
+                let mut sc = self.site_scope(decl, Site::LoadTime);
+                self.expr(&mut sc, value, None, VALUE)
+            }
+            _ => Type::Unknown,
+        };
+        let k = key(decl);
         self.typing.remove(&k);
         self.consts.insert(k, ty.clone());
         ty
+    }
+
+    /// The constants `decl`'s value reads, in the order typing it reads them.
+    fn const_deps(&self, decl: &'a ast::Decl) -> Vec<&'a ast::Decl> {
+        let DeclValue::Const(value) = &decl.value else {
+            return Vec::new();
+        };
+        let file = self.sites[&key(decl)].file;
+        let mut found = Vec::new();
+        reads(value, &mut found);
+        found
+            .iter()
+            .filter(|read| read.name != "_")
+            .filter_map(|read| {
+                let decl = match self.lookup(file, read.name, read.span)? {
+                    Target::Decl { decl, .. } => decl,
+                    Target::Package(pkg) => {
+                        let member = member_key(read.member?);
+                        self.resolved.packages.get(pkg)?.names.get(&member)?.decl
+                    }
+                    _ => return None,
+                };
+                matches!(decl.value, DeclValue::Const(_)).then_some(decl)
+            })
+            .collect()
     }
 
     /// The code `sc` is in, when calls and agents there are recorded.

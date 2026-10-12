@@ -6,7 +6,8 @@ mod support;
 
 use afkd_lang::{resolve, InstalledPlugin, PluginShape};
 use support::{
-    assert_check, assert_text, assert_typecheck, config_dir, env_of, load_dir, values, with_env,
+    assert_check, assert_text, assert_typecheck, config_dir, env_of, load_dir, typecheck, values,
+    with_env,
 };
 
 /// Each top-level name of package `pkg` of `dir`'s config and its value.
@@ -370,4 +371,108 @@ SUM [SUM] = 2h
 TEXT [TEXT] = "2d12h 2h30m 2s"
 "#,
     );
+}
+
+/// `files`' config loaded, resolved and checked on a 2 MiB thread, the default for a
+/// spawned one: every diagnostic, then the values of main's top-level names.
+fn on_a_2_mib_thread(files: Vec<(String, String)>) -> (String, String) {
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || {
+            let files: Vec<(&str, &str)> = files
+                .iter()
+                .map(|(p, t)| (p.as_str(), t.as_str()))
+                .collect();
+            let dir = config_dir(&files);
+            let program = load_dir(dir.path(), &[]);
+            let env = env_of(&[]);
+            let resolved = resolve(&program, &with_env(&[], &env));
+            let diagnostics = typecheck(dir.path(), &[], &[]);
+            (diagnostics, values(&resolved, "main"))
+        })
+        .expect("spawn the loading thread")
+        .join()
+        .expect("the load stayed inside its stack")
+}
+
+/// `n` constants `{name}0` to `{name}{n}`, each but the last one more than the next,
+/// the last 0, one per line, each line led by `lead`.
+fn chain(name: &str, n: usize, lead: &str) -> String {
+    let links: String = (0..n)
+        .map(|i| format!("{lead}{name}{i} :: {name}{} + 1\n", i + 1))
+        .collect();
+    links + &format!("{lead}{name}{n} :: 0\n")
+}
+
+#[test]
+fn a_constant_chain_of_10000_links_evaluates_and_types_on_a_2_mib_thread() {
+    // Neither the evaluator nor the checker spends a native frame per link: at a frame
+    // per link, 10,000 links took about 200 MiB of stack. The chain is read through
+    // each path a constant forces another by: a top-level name, a package's member, a
+    // local constant, and a schema field's default.
+    let n = 10_000;
+    // Locals resolve by a scan of their block, so 1,000 of them, which natively took
+    // about 8 MiB of stack, keep the test quick and still prove it.
+    let locals = 1_000;
+    let main = format!(
+        "import \"other\"\n\n{}X :: other.D0\nY :: [ X, C0 ]\n\nSized :: schema {{\n  \
+         size: int = C0,\n}}\n\nstandard :: Sized {{ }}\nZ :: standard.size\n\n\
+         p :: proc() -> int {{\n{}  PROBE :: [ 0 ][ L0 ]\n  return PROBE\n}}\n",
+        chain("C", n, ""),
+        chain("L", locals, "  ")
+    );
+    let other = format!("\n{}", chain("D", n, ""));
+    let (diagnostics, values) = on_a_2_mib_thread(vec![
+        ("daemon.afkd".into(), main),
+        ("other/chain.afkd".into(), other),
+    ]);
+    // The local chain's value shows in the one error, a probe's.
+    let probe = n + 16 + locals;
+    assert_text(
+        &diagnostics,
+        &format!(
+            "daemon.afkd:{probe}:12: error: index 1000 is out of range for a list of 1 item\n  \
+             PROBE :: [ 0 ][ L0 ]\n           ^^^^^^^^^^^\n  hint: its indexes are 0 to 0\n"
+        ),
+    );
+    let values: Vec<&str> = values
+        .lines()
+        .filter(|line| !line.starts_with('C') || line.starts_with("C0 "))
+        .collect();
+    assert_eq!(
+        values,
+        [
+            "C0 [C0] = 10000",
+            "Sized [Sized] = -",
+            "X [X] = 10000",
+            "Y [Y] = [ 10000, 10000 ]",
+            "Z [Z] = 10000",
+            "p [p] = -",
+            "standard [standard] = standard",
+        ]
+    );
+}
+
+#[test]
+fn a_constant_cycle_of_1000_is_one_error_naming_every_link() {
+    // The work stack holds the chain being forced, so the link that closes the cycle
+    // finds it whole, as one error at the first link's name.
+    let n = 1_000;
+    let main: String = (0..n)
+        .map(|i| format!("C{i} :: C{} + 1\n", (i + 1) % n))
+        .collect();
+    let (diagnostics, values) = on_a_2_mib_thread(vec![("daemon.afkd".into(), main)]);
+    let path: Vec<String> = (0..n).chain([0]).map(|i| format!("C{i}")).collect();
+    assert_eq!(diagnostics.matches("error:").count(), 1, "{diagnostics}");
+    let first = diagnostics.lines().next().unwrap();
+    assert_eq!(
+        first,
+        format!(
+            "daemon.afkd:1:1: error: constant cycle: {}",
+            path.join(" -> ")
+        )
+    );
+    // No link has a value.
+    assert_eq!(values.lines().count(), n);
+    assert!(values.lines().all(|line| line.ends_with("= -")), "{values}");
 }

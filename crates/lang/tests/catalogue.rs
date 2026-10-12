@@ -190,7 +190,7 @@ struct Run {
 /// checks.
 fn cases() -> Vec<Case> {
     use PluginShape::{Companion, ConfPack, Provider};
-    let deep = format!("X :: {}1\n", "-".repeat(129));
+    let deep = format!("X :: {}1\n", "-".repeat(257));
     let big = "\n".repeat(MAX_FILE_BYTES as usize + 1);
     vec![
         // --- Lexer ----------------------------------------------------------------------

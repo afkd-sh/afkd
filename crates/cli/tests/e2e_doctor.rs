@@ -224,6 +224,41 @@ fn a_remote_doctor_matches_a_local_doctor_of_the_same_config() {
     }
 }
 
+/// A config nested to the parser's bound passes the same over the wire: the daemon's doctor
+/// pass runs on a thread that gets the stack a load needs, so the tree a local `doctor`
+/// loads on its main thread does not overflow it.
+#[test]
+fn a_remote_doctor_of_a_config_nested_to_the_bound_matches_the_local_one() {
+    let bin = stub_bin_dir();
+    let port = free_loopback_port();
+    let depth = 255;
+    let main = format!(
+        "{}\nDEEP :: {}\"媒体 ✓\"{}\n",
+        daemon_config(port),
+        "(".repeat(depth),
+        ")".repeat(depth)
+    );
+    let (dir, daemon) = daemon_with(&main, bin.path());
+    let client = client_home(Some(PASSWORD));
+
+    let (local_code, local_out, local_err) = afkd(dir.path(), bin.path(), &["doctor"]);
+    let (remote_code, remote_out, remote_err) = afkd(
+        client.path(),
+        bin.path(),
+        &[&format!("@127.0.0.1:{port}"), "doctor"],
+    );
+    assert_eq!(
+        (remote_code, &remote_out),
+        (local_code, &local_out),
+        "the remote report is the local one;\nlocal stderr=\n{local_err}\n\
+         remote stderr=\n{remote_err}"
+    );
+    assert_eq!(local_code, Some(0), "stdout=\n{local_out}");
+    assert!(remote_out.contains("✓ ready"), "stdout=\n{remote_out}");
+
+    drain(daemon);
+}
+
 /// The negative half, and the only case that catches the worst possible implementation: a
 /// client that ran the pass **itself** and called it remote.
 ///

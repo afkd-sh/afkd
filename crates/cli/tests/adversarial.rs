@@ -62,12 +62,8 @@ const FILE_LIMIT: usize = 4 * 1024 * 1024;
 /// The deepest package that loads, in imports from `main` (§3.4).
 const IMPORT_DEPTH: usize = 64;
 
-/// How deep brackets, blocks and operator chains nest today.
-const NESTING: usize = 128;
-
-/// The skip of every case a stack-safe load fixes.
-const STACK_SAFE: &str =
-    "x8S7KE5i: needs a stack-safe load, so a deep tree cannot overflow the stack";
+/// How deep brackets, blocks and operator chains nest.
+const NESTING: usize = 256;
 
 /// The entry file of every case's tree.
 const ENTRY: &str = "daemon.afkd";
@@ -112,11 +108,6 @@ impl Adversary {
 
     fn link(mut self, path: &str, target: &str) -> Self {
         self.links.push((path.to_string(), target.to_string()));
-        self
-    }
-
-    fn skip(mut self, why: &str) -> Self {
-        self.skip = Some(why.to_string());
         self
     }
 }
@@ -238,6 +229,9 @@ fn nested_statements(opener: &str, depth: usize) -> String {
 /// A tree of one form nested to a depth.
 type Nest<'a> = &'a dyn Fn(usize) -> String;
 
+/// The nesting cases past the bound: each form 10,000 deep, one error where it crosses
+/// [`NESTING`]. The pairs at the bound, the deepest that loads and the first that does
+/// not, are committed in `adversarial/nesting/`.
 fn nesting() -> Vec<Adversary> {
     let parens = |n: usize| format!("X :: {}1{}\n", "(".repeat(n), ")".repeat(n));
     let lists = |n: usize| format!("X :: {}1{}\n", "[".repeat(n), "]".repeat(n));
@@ -246,58 +240,33 @@ fn nesting() -> Vec<Adversary> {
     let blocks = |n: usize| nested_statements("{", n);
     let list_cascade = "cannot infer the item type of an empty list";
     let map_cascade = "cannot infer the value type of an empty map";
-    let deeper = |bound: usize| format!("nesting deeper than {bound}");
+    let too_deep = format!("nesting deeper than {NESTING}");
+    let depth = 10_000;
     let mut out = Vec::new();
-    for (bound, depth, skip) in [(NESTING, 10_000, None), (256, 256, Some(STACK_SAFE))] {
-        let too_deep = deeper(bound);
-        let one_line: [(&str, Nest, Option<&str>); 3] = [
-            ("parens", &parens, None),
-            ("lists", &lists, Some(list_cascade)),
-            ("maps", &maps, Some(map_cascade)),
-        ];
-        let mut made = Vec::new();
-        for (form, write, cascade) in one_line {
-            let mut expected = vec![(ENTRY, 1, too_deep.as_str())];
-            expected.extend(cascade.map(|cascade| (ENTRY, 1, cascade)));
-            made.push(Adversary::new(
-                &format!("nesting/{form}_{depth}_deep"),
-                entry(write(depth)),
-                errors(&expected),
-            ));
-            if bound != NESTING {
-                made.push(Adversary::new(
-                    &format!("nesting/{form}_{}_deep", depth - 1),
-                    entry(write(depth - 1)),
-                    Expect::Clean,
-                ));
-            }
-        }
-        // The service and its `on_run` take two levels, so the statements cross the
-        // bound one level sooner: at the opener on line `4 + crossing`.
-        let crossing = bound - 1;
-        let depth = match bound == NESTING {
-            true => depth,
-            false => crossing,
-        };
-        let statements: [(&str, Nest); 2] = [("ifs", &ifs), ("blocks", &blocks)];
-        for (form, write) in statements {
-            made.push(Adversary::new(
-                &format!("nesting/{form}_{depth}_deep"),
-                entry(write(depth)),
-                errors(&[(ENTRY, 4 + crossing, &too_deep)]),
-            ));
-            if bound != NESTING {
-                made.push(Adversary::new(
-                    &format!("nesting/{form}_{}_deep", depth - 1),
-                    entry(write(depth - 1)),
-                    Expect::Clean,
-                ));
-            }
-        }
-        out.extend(made.into_iter().map(|case| match skip {
-            Some(why) => case.skip(why),
-            None => case,
-        }));
+    let one_line: [(&str, Nest, Option<&str>); 3] = [
+        ("parens", &parens, None),
+        ("lists", &lists, Some(list_cascade)),
+        ("maps", &maps, Some(map_cascade)),
+    ];
+    for (form, write, cascade) in one_line {
+        let mut expected = vec![(ENTRY, 1, too_deep.as_str())];
+        expected.extend(cascade.map(|cascade| (ENTRY, 1, cascade)));
+        out.push(Adversary::new(
+            &format!("nesting/{form}_{depth}_deep"),
+            entry(write(depth)),
+            errors(&expected),
+        ));
+    }
+    // The service and its `on_run` take two levels, so the statements cross the bound
+    // one level sooner: at the opener on line `4 + crossing`.
+    let crossing = NESTING - 1;
+    let statements: [(&str, Nest); 2] = [("ifs", &ifs), ("blocks", &blocks)];
+    for (form, write) in statements {
+        out.push(Adversary::new(
+            &format!("nesting/{form}_{depth}_deep"),
+            entry(write(depth)),
+            errors(&[(ENTRY, 4 + crossing, &too_deep)]),
+        ));
     }
     out
 }
@@ -408,14 +377,12 @@ fn expansion() -> Vec<Adversary> {
             "expansion/a_constant_chain_of_10000",
             entry(chain(10_000)),
             Expect::Clean,
-        )
-        .skip(STACK_SAFE),
+        ),
         Adversary::new(
             "expansion/a_constant_cycle_of_1000",
             entry(cycle(1_000)),
             errors(&[(ENTRY, 1, cycled)]),
-        )
-        .skip(STACK_SAFE),
+        ),
     ]
 }
 
