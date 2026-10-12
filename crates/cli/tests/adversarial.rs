@@ -1,6 +1,6 @@
 //! The adversarial corpus: hostile and broken config, each case run through the real
-//! `afkd validate` as a child process held to a wall clock and an address space, so a
-//! panic, a hang or a blow-up fails its case and not this test.
+//! `afkd validate` as a child process held to CPU time, a looser wall-clock backstop and
+//! an address space, so a panic, a hang or a blow-up fails its case and not this test.
 //!
 //! A case is committed or generated. The lang crate's runners leave that folder out.
 //! Every input a committed file should not hold — bytes that are not UTF-8 text,
@@ -22,17 +22,33 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read};
+use std::mem;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use afkd_lang::Severity;
 use cases::{Kind, Marker, Part, ADVERSARIAL, ROOT, SHOWN_ROOT};
 
-/// The wall clock one `afkd validate` gets.
-const TIMEOUT: Duration = Duration::from_secs(5);
+/// The bounds one run is held to.
+#[derive(Clone, Copy)]
+struct Bounds {
+    /// The CPU time it gets, user and system, in whole seconds as `RLIMIT_CPU` counts. This
+    /// is the bound that catches a quadratic pass: on a shared host the wall clock measures
+    /// the host's load, and CPU time the compiler's own work.
+    cpu: Duration,
+    /// The wall clock it gets: a backstop for a child that hangs without spending CPU,
+    /// far past what `cpu` takes on a loaded host.
+    wall: Duration,
+}
+
+/// The bounds of every `afkd validate`: 5 s of CPU time, and 60 s of wall clock.
+const BOUNDS: Bounds = Bounds {
+    cpu: Duration::from_secs(5),
+    wall: Duration::from_secs(60),
+};
 
 /// The address space one `afkd validate` gets: 1 GiB.
 const ADDRESS_SPACE: libc::rlim_t = 1 << 30;
@@ -706,55 +722,107 @@ fn tail(stderr: &[u8]) -> String {
         .collect()
 }
 
-/// Runs `cmd` with no environment but `env`, under [`TIMEOUT`] and [`ADDRESS_SPACE`],
-/// killed with this thread if it dies first. `Ok` when it exits 0 or 1; otherwise how it
-/// ended: timed out, panicked, another code, or killed by a signal (an abort on a stack
-/// overflow or a failed allocation under the cap among them).
-fn bounded(mut cmd: Command, env: &[(&str, &Path)]) -> Result<Exit, String> {
+/// Sets `resource`'s soft limit to `cur` and its hard limit to `max`. One system call, so
+/// it is async-signal-safe and may run between `fork` and `execve`.
+fn limit(
+    resource: libc::__rlimit_resource_t,
+    cur: libc::rlim_t,
+    max: libc::rlim_t,
+) -> io::Result<()> {
+    let limit = libc::rlimit {
+        rlim_cur: cur,
+        rlim_max: max,
+    };
+    // SAFETY: `limit` is a live `rlimit` that `setrlimit` only reads.
+    match unsafe { libc::setrlimit(resource, &limit) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// The CPU time a reaped child spent, user and system.
+fn cpu_time(usage: &libc::rusage) -> Duration {
+    let time = |at: libc::timeval| {
+        Duration::from_secs(at.tv_sec.unsigned_abs())
+            + Duration::from_micros(at.tv_usec.unsigned_abs())
+    };
+    time(usage.ru_utime) + time(usage.ru_stime)
+}
+
+/// Runs `cmd` with no environment but `env`, under `bounds` and [`ADDRESS_SPACE`], killed
+/// with this thread if it dies first, and the CPU time it spent: zero when it never ran
+/// or the backstop killed it. `Ok` when it exits 0 or 1; otherwise how it ended: past its
+/// CPU time (at the soft limit's SIGXCPU, or the hard limit's SIGKILL when it ignores
+/// that), past the wall-clock backstop, panicked, another code, or killed by a signal (an
+/// abort on a stack overflow or a failed allocation under the cap among them).
+fn bounded(
+    mut cmd: Command,
+    env: &[(&str, &Path)],
+    bounds: Bounds,
+) -> (Result<Exit, String>, Duration) {
     cmd.env_clear()
         .env("PATH", "/usr/bin:/bin")
         .envs(env.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    let cpu = bounds.cpu.as_secs();
     // SAFETY: the closure runs in the forked child before `execve`, so it must be
-    // async-signal-safe: `prctl` and `setrlimit` are single system calls, and reading
-    // `errno` allocates nothing. It never touches the parent's memory.
+    // async-signal-safe: `prctl` and each `setrlimit` in `limit` are single system calls,
+    // and reading `errno` allocates nothing. It never touches the parent's memory. The
+    // hard CPU limit sits a second above the soft one, so the soft limit's SIGXCPU comes
+    // first, and no core is dumped for it.
     unsafe {
-        cmd.pre_exec(|| {
+        cmd.pre_exec(move || {
             libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
-            let limit = libc::rlimit {
-                rlim_cur: ADDRESS_SPACE,
-                rlim_max: ADDRESS_SPACE,
-            };
-            match libc::setrlimit(libc::RLIMIT_AS, &limit) {
-                0 => Ok(()),
-                _ => Err(io::Error::last_os_error()),
-            }
+            limit(libc::RLIMIT_AS, ADDRESS_SPACE, ADDRESS_SPACE)?;
+            limit(libc::RLIMIT_CPU, cpu, cpu + 1)?;
+            limit(libc::RLIMIT_CORE, 0, 0)
         });
     }
-    let mut child = cmd.spawn().map_err(|err| format!("cannot spawn: {err}"))?;
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(err) => return (Err(format!("cannot spawn: {err}")), Duration::ZERO),
+    };
     let stdout = drain(child.stdout.take().expect("piped stdout"));
     let stderr = drain(child.stderr.take().expect("piped stderr"));
-    let deadline = Instant::now() + TIMEOUT;
+    let pid = libc::pid_t::try_from(child.id()).expect("a pid fits pid_t");
+    let deadline = Instant::now() + bounds.wall;
+    let mut status = 0;
+    // SAFETY: `rusage` is a plain C struct, for which all zeroes is a valid value.
+    let mut usage: libc::rusage = unsafe { mem::zeroed() };
+    // Reaped here by `wait4`, for its `rusage`, and never killed or waited on after: its
+    // pid may be reused. Dropping `child` does not wait.
     let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Ok(status),
-            Ok(None) if Instant::now() >= deadline => {
+        // SAFETY: `status` and `usage` are live and writable, of the types `wait4` fills.
+        match unsafe { libc::wait4(pid, &mut status, libc::WNOHANG, &mut usage) } {
+            0 if Instant::now() >= deadline => {
                 stop(&mut child);
-                break Err(format!("timed out after {} s", TIMEOUT.as_secs()));
+                break Err(format!(
+                    "timed out: past the {} s wall-clock backstop",
+                    bounds.wall.as_secs()
+                ));
             }
-            Ok(None) => thread::sleep(Duration::from_millis(10)),
-            Err(err) => {
-                stop(&mut child);
-                break Err(format!("cannot wait: {err}"));
+            0 => thread::sleep(Duration::from_millis(10)),
+            -1 => {
+                let err = io::Error::last_os_error();
+                if err.kind() != io::ErrorKind::Interrupted {
+                    stop(&mut child);
+                    break Err(format!("cannot wait: {err}"));
+                }
             }
+            _ => break Ok(ExitStatus::from_raw(status)),
         }
     };
     let stdout = stdout.join().expect("the stdout reader");
     let stderr = stderr.join().expect("the stderr reader");
-    let status = status.map_err(|why| why + &tail(&stderr))?;
-    match (status.code(), status.signal()) {
+    let status = match status {
+        Ok(status) => status,
+        Err(why) => return (Err(why + &tail(&stderr)), Duration::ZERO),
+    };
+    let spent = cpu_time(&usage);
+    let past_cpu = || format!("timed out: past {cpu} s of CPU time{}", tail(&stderr));
+    let ended = match (status.code(), status.signal()) {
         (Some(code @ (0 | 1)), _) => Ok(Exit {
             code,
             stdout: String::from_utf8_lossy(&stdout).into_owned(),
@@ -762,9 +830,12 @@ fn bounded(mut cmd: Command, env: &[(&str, &Path)]) -> Result<Exit, String> {
         }),
         (Some(101), _) => Err(format!("panicked{}", tail(&stderr))),
         (Some(code), _) => Err(format!("exited {code}{}", tail(&stderr))),
+        (None, Some(libc::SIGXCPU)) => Err(past_cpu()),
+        (None, Some(libc::SIGKILL)) if spent >= bounds.cpu => Err(past_cpu()),
         (None, Some(signal)) => Err(format!("killed by signal {signal}{}", tail(&stderr))),
         (None, None) => Err(format!("ended with {status}{}", tail(&stderr))),
-    }
+    };
+    (ended, spent)
 }
 
 // --- The verdicts ---------------------------------------------------------------------------
@@ -971,9 +1042,16 @@ fn text_verdict(
 
 // --- The runner -----------------------------------------------------------------------------
 
+/// How long a case's runs took: the most CPU time and the most wall clock of either.
+#[derive(Clone, Copy)]
+struct Took {
+    cpu: Duration,
+    wall: Duration,
+}
+
 /// Writes `case`'s tree under `root`, then checks it in both forms, with `home` its
-/// `HOME`: every way it misses, and how long its slower run took.
-fn check(case: &Adversary, root: &Path, home: &Path) -> (Vec<String>, Duration) {
+/// `HOME`: every way it misses, and how long its runs took.
+fn check(case: &Adversary, root: &Path, home: &Path) -> (Vec<String>, Took) {
     for (path, bytes) in &case.files {
         let path = root.join(path);
         fs::create_dir_all(path.parent().expect("a file has a parent")).expect("a case directory");
@@ -992,11 +1070,16 @@ fn check(case: &Adversary, root: &Path, home: &Path) -> (Vec<String>, Duration) 
         }
         cmd.arg(root.join(ENTRY));
         let started = Instant::now();
-        (bounded(cmd, &[("HOME", home)]), started.elapsed())
+        let (ended, cpu) = bounded(cmd, &[("HOME", home)], BOUNDS);
+        let wall = started.elapsed();
+        (ended, Took { cpu, wall })
     };
     let (json, json_took) = validate(true);
     let (text, text_took) = validate(false);
-    let took = json_took.max(text_took);
+    let took = Took {
+        cpu: json_took.cpu.max(text_took.cpu),
+        wall: json_took.wall.max(text_took.wall),
+    };
     let mut failures = Vec::new();
     let errors = match json {
         Ok(exit) => {
@@ -1037,7 +1120,7 @@ fn under_skip(case: &Adversary, failures: Vec<String>) -> Vec<String> {
 #[test]
 fn every_adversarial_case_ends_in_a_diagnostic_within_bounds() {
     let mut failures = String::new();
-    let mut slowest: Vec<(Duration, String)> = Vec::new();
+    let mut slowest: Vec<(Took, String)> = Vec::new();
     let mut ran = 0;
     let generated = generated();
     let mut names: Vec<&str> = generated.iter().map(|case| case.name.as_str()).collect();
@@ -1068,9 +1151,13 @@ fn every_adversarial_case_ends_in_a_diagnostic_within_bounds() {
         slowest.push((took, case.name));
         ran += 1;
     }
-    slowest.sort_by_key(|(took, _)| std::cmp::Reverse(*took));
+    slowest.sort_by_key(|(took, _)| std::cmp::Reverse(took.cpu));
     for (took, name) in slowest.iter().take(5) {
-        eprintln!("{name}: {:.2} s", took.as_secs_f64());
+        eprintln!(
+            "{name}: {:.2} s CPU, {:.2} s wall",
+            took.cpu.as_secs_f64(),
+            took.wall.as_secs_f64()
+        );
     }
     assert!(ran > 60, "the corpus holds {ran} cases");
     assert!(
@@ -1081,35 +1168,66 @@ fn every_adversarial_case_ends_in_a_diagnostic_within_bounds() {
 
 // --- The runner's own bounds ----------------------------------------------------------------
 
-/// `script` run by `sh` under the runner's bounds.
-fn sh(script: &str) -> Result<Exit, String> {
+/// `script` run by `sh` under `bounds`.
+fn sh(script: &str, bounds: Bounds) -> Result<Exit, String> {
     let mut cmd = Command::new("sh");
     cmd.args(["-c", script]);
-    bounded(cmd, &[])
+    bounded(cmd, &[], bounds).0
 }
 
 #[test]
-fn a_run_past_the_wall_clock_is_killed_and_fails() {
+fn a_run_holds_5_s_of_cpu_time_and_a_1_gib_address_space() {
+    // Soft, hard, then the address space in KiB.
+    let exit = sh("ulimit -t; ulimit -H -t; ulimit -v", BOUNDS).expect("ulimit runs");
+    assert_eq!(exit.stdout.trim(), "5\n6\n1048576");
+}
+
+#[test]
+fn a_run_past_its_cpu_time_is_killed_and_fails() {
+    let bounds = Bounds {
+        cpu: Duration::from_secs(1),
+        ..BOUNDS
+    };
     let started = Instant::now();
-    let ended = sh("exec sleep 30").expect_err("a hang fails");
-    assert!(ended.starts_with("timed out after 5 s"), "{ended}");
+    let ended = sh("echo spinning >&2; while :; do :; done", bounds).expect_err("a spin fails");
+    assert!(
+        ended.starts_with("timed out: past 1 s of CPU time"),
+        "{ended}"
+    );
+    assert!(ended.ends_with("| spinning"), "the stderr tail: {ended}");
+    assert!(started.elapsed() < BOUNDS.wall / 2, "the backstop ended it");
+    // A child that ignores the soft limit's SIGXCPU is killed at the hard one.
+    let ended = sh("trap '' XCPU; while :; do :; done", bounds).expect_err("a spin fails");
+    assert!(
+        ended.starts_with("timed out: past 1 s of CPU time"),
+        "{ended}"
+    );
+}
+
+#[test]
+fn a_run_past_the_wall_clock_backstop_is_killed_and_fails() {
+    let bounds = Bounds {
+        wall: Duration::from_secs(2),
+        ..BOUNDS
+    };
+    let started = Instant::now();
+    let ended = sh("echo sleeping >&2; exec sleep 30", bounds).expect_err("a hang fails");
+    assert!(
+        ended.starts_with("timed out: past the 2 s wall-clock backstop"),
+        "{ended}"
+    );
+    assert!(ended.ends_with("| sleeping"), "the stderr tail: {ended}");
     assert!(started.elapsed() < Duration::from_secs(15), "killed late");
 }
 
 #[test]
-fn a_run_holds_a_1_gib_address_space() {
-    let exit = sh("ulimit -v").expect("ulimit runs");
-    assert_eq!(exit.stdout.trim(), "1048576");
-}
-
-#[test]
 fn a_run_killed_by_a_signal_or_panicking_fails() {
-    let ended = sh("echo dying >&2; kill -ABRT $$").expect_err("an abort fails");
+    let ended = sh("echo dying >&2; kill -ABRT $$", BOUNDS).expect_err("an abort fails");
     assert!(ended.starts_with("killed by signal 6"), "{ended}");
     assert!(ended.ends_with("| dying"), "the stderr tail: {ended}");
-    let ended = sh("exit 101").expect_err("a panic fails");
+    let ended = sh("exit 101", BOUNDS).expect_err("a panic fails");
     assert!(ended.starts_with("panicked"), "{ended}");
-    let ended = sh("exit 2").expect_err("an unknown code fails");
+    let ended = sh("exit 2", BOUNDS).expect_err("an unknown code fails");
     assert!(ended.starts_with("exited 2"), "{ended}");
 }
 
