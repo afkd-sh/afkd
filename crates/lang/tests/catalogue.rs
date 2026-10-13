@@ -196,6 +196,21 @@ fn cases() -> Vec<Case> {
         "[".repeat(255),
         "]".repeat(255)
     );
+    // Each constant ten of the one before: `X` is 111,111 values.
+    let large_value: String = ["A", "B", "C", "D", "X"]
+        .windows(2)
+        .map(|w| format!("{} :: [ {} ]\n", w[1], [w[0]; 10].join(", ")))
+        .fold(
+            "A :: [ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 ]\n".to_string(),
+            |text, line| text + &line,
+        );
+    // Each string eight of the one before: `T5` is 2.75 MiB, so `T6` crosses 4 MiB.
+    let large_text: String = (1..=6)
+        .map(|i| format!("T{i} :: \"{}\"\n", format!("#{{T{}}}", i - 1).repeat(8)))
+        .fold(
+            format!("T0 :: \"{}\"\n", "日本 ✓ ".repeat(8)),
+            |text, line| text + &line,
+        );
     let big = "\n".repeat(MAX_FILE_BYTES as usize + 1);
     vec![
         // --- Lexer ----------------------------------------------------------------------
@@ -1195,6 +1210,16 @@ fn cases() -> Vec<Case> {
         )
         .bare("the message names the fault"),
         main_case("consts/value_nesting_too_deep", "nesting deeper than", &deep_value),
+        main_case(
+            "consts/value_too_large",
+            "value larger than 100000 values",
+            &large_value,
+        ),
+        main_case(
+            "consts/value_text_too_large",
+            "value larger than 4 MiB of text",
+            &large_text,
+        ),
         // --- Types --------------------------------------------------------------------
         main_case(
             "check/mismatch_interpolate",
@@ -2324,7 +2349,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 323;
+const SITES: usize = 324;
 
 #[test]
 fn the_catalogue_covers_every_site() {

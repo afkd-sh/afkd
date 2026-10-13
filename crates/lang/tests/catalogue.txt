@@ -1005,6 +1005,16 @@ daemon.afkd:2:1: error: nesting deeper than 256
 X :: [ DEEP ]
 ^
   hint: lists, maps, structs and instances nest at most 256 deep in a constant's value and in its type
+== consts/value_too_large ==
+daemon.afkd:5:1: error: value larger than 100000 values
+X :: [ D, D, D, D, D, D, D, D, D, D ]
+^
+  hint: a constant's value holds at most 100000 values and 4 MiB of text, and each constant it reads counts whole
+== consts/value_text_too_large ==
+daemon.afkd:7:1: error: value larger than 4 MiB of text
+T6 :: "#{T5}#{T5}#{T5}#{T5}#{T5}#{T5}#{T5}#{T5}"
+^^
+  hint: a constant's value holds at most 100000 values and 4 MiB of text, and each constant it reads counts whole
 == check/mismatch_interpolate ==
 daemon.afkd:6:9: error: expected string, found int
   greet(n)

@@ -22,6 +22,11 @@
 //! - **A value nests at most [`MAX_DEPTH`] deep** (§4.1), as its source does, measured
 //!   once per memoized value: a chain of constants that wrap one another is one error
 //!   at the constant that crosses it, which has no value, so nothing reads past it.
+//! - **A value holds at most 100,000 values and 4 MiB of text**
+//!   (§4.1), every string it owns counted, measured once per memoized value. Each
+//!   constant a value reads counts whole, before the read copies it, so a chain of
+//!   constants that each read the next twice is one error at the constant that crosses
+//!   the bound, and a reader past it builds nothing.
 //! - **`run` and `self` are not load-time names.** An unbound `run` is an unknown name
 //!   whose hint says a constant is read before any run, and `self` is valid only in a
 //!   service's own slots (§12.6).
@@ -286,8 +291,52 @@ enum Node<'p> {
 enum State {
     /// Under way: the node is on the memo's stack.
     Forcing,
-    /// Done, with a value or without one.
-    Done(Option<Value>),
+    /// Done, with a value and its size, or without one.
+    Done(Option<(Value, Size)>),
+}
+
+/// The most values a constant's value holds (§4.1).
+const MAX_VALUES: usize = 100_000;
+
+/// The most text a constant's value holds (§4.1), in UTF-8 bytes: 4 MiB, as much as one
+/// file holds.
+const MAX_TEXT: usize = 4 << 20;
+
+/// How large a value is (§4.1): each value counts one, a list, map, struct or instance
+/// besides what it holds, and its text is every string it owns, in UTF-8 bytes: a
+/// string's, a map's keys, a struct's name and field names, an instance's schema,
+/// identity, field and slot names and slot identities, and a named proc's identity.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+struct Size {
+    values: usize,
+    text: usize,
+}
+
+/// Which bound a value is past.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Over {
+    Values,
+    Text,
+}
+
+impl Size {
+    fn plus(self, other: Size) -> Size {
+        Size {
+            values: self.values.saturating_add(other.values),
+            text: self.text.saturating_add(other.text),
+        }
+    }
+
+    /// The bound `self` is past, if any.
+    fn over(self) -> Option<Over> {
+        if self.values > MAX_VALUES {
+            Some(Over::Values)
+        } else if self.text > MAX_TEXT {
+            Some(Over::Text)
+        } else {
+            None
+        }
+    }
 }
 
 /// The evaluator's memo, and the stack cycles are found on.
@@ -298,6 +347,8 @@ pub(crate) struct Memo<'p> {
     stack: Vec<Node<'p>>,
     /// Nodes on a cycle: they end with no value, whatever they computed.
     poisoned: HashSet<Node<'p>>,
+    /// What the node being evaluated has read out of the memo so far (§4.1).
+    copied: Size,
 }
 
 impl<'p> Memo<'p> {
@@ -314,7 +365,7 @@ impl<'p> Memo<'p> {
     /// The value `node` evaluated to, if it did.
     fn value(&self, node: Node<'p>) -> Option<Value> {
         match self.states.get(&node) {
-            Some(State::Done(value)) => value.clone(),
+            Some(State::Done(done)) => done.as_ref().map(|(value, _)| value.clone()),
             Some(State::Forcing) | None => None,
         }
     }
@@ -353,12 +404,12 @@ impl<'p> Resolver<'p, '_> {
                     }
                     match &decl.value {
                         DeclValue::Const(_) | DeclValue::Instance(_) => {
-                            self.force_const(pkg, name);
+                            self.force(Node::Const(pkg, name));
                         }
                         DeclValue::Schema(schema) => {
                             for (i, field) in schema.fields.iter().enumerate() {
                                 if field.default.is_some() {
-                                    self.force_default(pkg, name, i);
+                                    self.force(Node::Default(pkg, name, i));
                                 }
                             }
                         }
@@ -369,38 +420,38 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    /// The value of top-level constant or instance `name` of `pkg`.
-    fn force_const(&mut self, pkg: &'p str, name: &'p str) -> Option<Value> {
-        self.force(Node::Const(pkg, name))
+    /// Evaluates local constant `id` (§4.4), in its own block's scope.
+    pub(crate) fn force_local(&mut self, id: usize) {
+        self.force(Node::Local(id));
     }
 
-    /// The default of field `index` of schema `name` of `pkg` (§5.11), evaluated in the
-    /// schema's file as a constant is.
-    fn force_default(&mut self, pkg: &'p str, name: &'p str, index: usize) -> Option<Value> {
-        self.force(Node::Default(pkg, name, index))
+    /// The value of `node`, read by the node being evaluated, which pays its whole size
+    /// before it is copied (§4.1): a read past the bound copies nothing and fails
+    /// silently, and the reader reports it.
+    fn read(&mut self, node: Node<'p>) -> Option<Value> {
+        self.force(node);
+        let Some(State::Done(Some((value, size)))) = self.memo.states.get(&node) else {
+            return None;
+        };
+        self.memo.copied = self.memo.copied.plus(*size);
+        self.memo.copied.over().is_none().then(|| value.clone())
     }
 
-    /// The value of local constant `id` (§4.4), evaluated in its own block's scope.
-    pub(crate) fn force_local(&mut self, id: usize) -> Option<Value> {
-        self.force(Node::Local(id))
-    }
-
-    /// The value of `root`, memoized. What it reads is forced first, depth first, on a
-    /// work stack rather than one native frame per link, so a chain of any length
-    /// evaluates in constant stack. Every node being forced is on the memo's stack, as
-    /// it would be under native recursion, so a cycle is found where it would be.
-    fn force(&mut self, root: Node<'p>) -> Option<Value> {
+    /// Evaluates `root`, memoized. What it reads is forced first, depth first, on a work
+    /// stack rather than one native frame per link, so a chain of any length evaluates
+    /// in constant stack. Every node being forced is on the memo's stack, as it would be
+    /// under native recursion, so a cycle is found where it would be.
+    fn force(&mut self, root: Node<'p>) {
         match self.memo.states.get(&root) {
-            Some(State::Done(value)) => return value.clone(),
+            Some(State::Done(_)) => return,
             Some(State::Forcing) => {
                 self.cycle(root);
-                return None;
+                return;
             }
             None => {}
         }
         self.enter(root);
         let mut frames = vec![(root, self.deps(root), 0)];
-        let mut value = None;
         while let Some((node, deps, next)) = frames.last_mut() {
             if let Some(&dep) = deps.get(*next) {
                 *next += 1;
@@ -413,15 +464,41 @@ impl<'p> Resolver<'p, '_> {
             }
             let node = *node;
             frames.pop();
-            value = self.eval_node(node);
-            if value.as_ref().is_some_and(|v| nests_deeper(v, MAX_DEPTH)) {
-                let (file, span) = self.node_site(node);
-                self.push(file, value_too_deep(span));
-                value = None;
-            }
-            value = self.done(node, value);
+            // A dep forced lazily inside counts its own reads, not this node's.
+            let outer = std::mem::take(&mut self.memo.copied);
+            let value = self.eval_node(node);
+            let copied = std::mem::replace(&mut self.memo.copied, outer);
+            let value = self.bounded(node, value, copied);
+            self.done(node, value);
         }
-        value
+    }
+
+    /// `node`'s value, which read `copied` out of the memo, with its size: none, reported
+    /// at `node`, when it or what it read is past a bound (§4.1). The depth is checked
+    /// before the size is walked, so the walk recurses at most [`MAX_DEPTH`] deep.
+    fn bounded(
+        &mut self,
+        node: Node<'p>,
+        value: Option<Value>,
+        copied: Size,
+    ) -> Option<(Value, Size)> {
+        let (file, span) = self.node_site(node);
+        let fault = if let Some(over) = copied.over() {
+            value_too_large(span, over)
+        } else {
+            let value = value?;
+            if nests_deeper(&value, MAX_DEPTH) {
+                value_too_deep(span)
+            } else {
+                let mut size = Size::default();
+                match measure(&value, &mut size) {
+                    Ok(()) => return Some((value, size)),
+                    Err(over) => value_too_large(span, over),
+                }
+            }
+        };
+        self.push(file, fault);
+        None
     }
 
     /// Starts `node`'s evaluation.
@@ -526,11 +603,10 @@ impl<'p> Resolver<'p, '_> {
     }
 
     /// Ends `node`'s evaluation with `value`, or with none when it is on a cycle.
-    fn done(&mut self, node: Node<'p>, value: Option<Value>) -> Option<Value> {
+    fn done(&mut self, node: Node<'p>, value: Option<(Value, Size)>) {
         self.memo.stack.pop();
         let value = value.filter(|_| !self.memo.poisoned.contains(&node));
-        self.memo.states.insert(node, State::Done(value.clone()));
-        value
+        self.memo.states.insert(node, State::Done(value));
     }
 
     /// Reports `node`, being evaluated already, as a cycle, once at `node`, and ends
@@ -777,7 +853,7 @@ impl<'p> Resolver<'p, '_> {
                 continue;
             }
             let value = match &field.ty {
-                _ if field.default.is_some() => self.force_default(pkg, name, i),
+                _ if field.default.is_some() => self.read(Node::Default(pkg, name, i)),
                 Some(ast::Type {
                     kind: TypeKind::Optional(_),
                     ..
@@ -929,7 +1005,7 @@ impl<'p> Resolver<'p, '_> {
         match &decl.value {
             DeclValue::Const(_) | DeclValue::Instance(_) => {
                 let node = self.const_node(cx.file, pkg, decl)?;
-                self.force(node)
+                self.read(node)
             }
             DeclValue::Def(def) => {
                 self.not_load_time(cx, span, &format!("{} \"{written}\"", def.kind.as_str()))
@@ -1332,6 +1408,58 @@ pub(crate) fn value_too_deep(span: Span) -> Diagnostic {
     ))
 }
 
+/// "value larger than …" at `span`, a constant whose value, or what it reads, is past
+/// [`MAX_VALUES`] values or [`MAX_TEXT`] bytes of text.
+fn value_too_large(span: Span, over: Over) -> Diagnostic {
+    let message = match over {
+        Over::Values => format!("value larger than {MAX_VALUES} values"),
+        Over::Text => format!("value larger than {} MiB of text", MAX_TEXT >> 20),
+    };
+    Diagnostic::error(span, message).hint(format!(
+        "a constant's value holds at most {MAX_VALUES} values and {} MiB of text, and each \
+         constant it reads counts whole",
+        MAX_TEXT >> 20
+    ))
+}
+
+/// Adds `value`'s size to `size`, stopping at the first bound it passes. Recurses as
+/// deep as `value` nests, so a value is measured once its depth is known to be bounded.
+fn measure(value: &Value, size: &mut Size) -> Result<(), Over> {
+    size.values += 1;
+    size.text += match value {
+        Value::Str(text) => text.len(),
+        Value::Struct { name, .. } => name.len(),
+        Value::Instance(instance) => {
+            let slots = instance.slots.iter();
+            instance.schema.len()
+                + instance.identity.len()
+                + slots
+                    .map(|(name, proc)| name.len() + proc.len())
+                    .sum::<usize>()
+        }
+        Value::Proc(ProcRef::Named(identity)) => identity.len(),
+        _ => 0,
+    };
+    if let Some(over) = size.over() {
+        return Err(over);
+    }
+    let entries = match value {
+        Value::List(items) => {
+            return items.iter().try_for_each(|item| measure(item, size));
+        }
+        Value::Map(entries)
+        | Value::Struct {
+            fields: entries, ..
+        } => entries,
+        Value::Instance(instance) => &instance.fields,
+        _ => return Ok(()),
+    };
+    entries.iter().try_for_each(|(key, item)| {
+        size.text += key.len();
+        measure(item, size)
+    })
+}
+
 /// Whether `value` nests deeper than `levels`, a value that holds no other being one
 /// level and each list, map, struct or instance one more than its deepest item. Looks
 /// at most `levels + 1` deep, however deep `value` is.
@@ -1554,6 +1682,68 @@ mod tests {
             unreachable!()
         };
         assert!(!nests_deeper(&items[0], MAX_DEPTH));
+    }
+
+    #[test]
+    fn value_size_counts_each_value_and_every_string_it_owns() {
+        let size = |values, text| Size { values, text };
+        let target = Value::Instance(Box::new(Instance {
+            schema: "deploy.Target".into(),
+            identity: "staging".into(),
+            fields: BTreeMap::from([("hosts".into(), Value::List(vec![text("日本")]))]),
+            slots: BTreeMap::from([("on_done".into(), "staging::on_done".into())]),
+        }));
+        // The size of each value, and the value.
+        let rows = [
+            (size(1, 0), Value::Int(1)),
+            (size(1, 0), Value::Nil),
+            (size(1, 0), text("")),
+            (size(1, 6), text("日本")),
+            (size(1, 0), Value::List(vec![])),
+            (size(3, 0), Value::List(vec![Value::Int(1), Value::Int(2)])),
+            (
+                size(2, 10),
+                Value::Map(BTreeMap::from([("日本 ✓".into(), Value::Int(1))])),
+            ),
+            (
+                size(3, 14),
+                Value::Struct {
+                    name: "Repo".into(),
+                    fields: BTreeMap::from([
+                        ("next".into(), Value::Nil),
+                        ("日本".into(), Value::Nil),
+                    ]),
+                },
+            ),
+            // The schema, the identity, a field's name and value, and a slot's name and
+            // the proc it is.
+            (size(3, 13 + 7 + 5 + 6 + 7 + 16), target),
+            (
+                size(1, 11),
+                Value::Proc(ProcRef::Named("deploy.ship".into())),
+            ),
+        ];
+        for (want, value) in rows {
+            let mut got = Size::default();
+            assert_eq!(measure(&value, &mut got), Ok(()), "{value}");
+            assert_eq!(got, want, "{value}");
+        }
+
+        // The walk stops at the first bound it passes, and says which.
+        let at = Value::List(vec![Value::Nil; MAX_VALUES - 1]);
+        let mut got = Size::default();
+        assert_eq!(measure(&at, &mut got), Ok(()));
+        assert_eq!(got.over(), None);
+        let mut got = Size {
+            values: 10,
+            text: 0,
+        };
+        assert_eq!(measure(&at, &mut got), Err(Over::Values));
+        assert_eq!(got.values, MAX_VALUES + 1, "it stopped where it crossed");
+        let long = Value::List(vec![text(&"✓".repeat(MAX_TEXT / 3)), text("ab")]);
+        let mut got = Size::default();
+        assert_eq!(measure(&long, &mut got), Err(Over::Text));
+        assert_eq!(got.text, MAX_TEXT + 1);
     }
 
     #[test]

@@ -71,6 +71,9 @@ const IMPORT_DEPTH: usize = 64;
 /// constant's value.
 const NESTING: usize = 256;
 
+/// The most values a constant's value holds (§4.1).
+const VALUES: usize = 100_000;
+
 /// The entry file of every case's tree.
 const ENTRY: &str = "daemon.afkd";
 
@@ -364,7 +367,8 @@ fn numbers() -> Vec<Adversary> {
     )]
 }
 
-/// Constants that refer to one another in a long line, or a ring, or wrap one another.
+/// Constants that refer to one another in a long line, or a ring, wrap one another, or
+/// each read the next one twice.
 fn expansion() -> Vec<Adversary> {
     let chain = |n: usize| -> String {
         let mut text: String = (0..n - 1)
@@ -399,6 +403,31 @@ fn expansion() -> Vec<Adversary> {
         |c| format!("Repo{{ next: {c}, name: \"リポ\" }}"),
         "Repo{ next: nil, name: \"\" }",
         2,
+    );
+    // `n` constants after `head`, each reading the next one twice in `double`, the last
+    // one `leaf`, `values` values; and the line of the first link, up from the leaf,
+    // whose value is past [`VALUES`].
+    let doubling = |n: usize, head: &str, double: fn(&str) -> String, leaf: &str, values| {
+        let mut text = head.to_string();
+        for i in 0..n - 1 {
+            text.push_str(&format!("C{i} :: {}\n", double(&format!("C{}", i + 1))));
+        }
+        text.push_str(&format!("C{} :: {leaf}\n", n - 1));
+        let (mut link, mut size) = (n - 1, values);
+        while size <= VALUES {
+            (link, size) = (link - 1, 1 + 2 * size);
+        }
+        (text, head.lines().count() + link + 1)
+    };
+    let too_large = format!("value larger than {VALUES} values");
+    let (twice, twice_at) = doubling(64, "", |c| format!("[ {c}, {c} ]"), "1", 1);
+    let (keys, keys_at) = doubling(64, "", |c| format!("{{ a: {c}, \"日本 ✓\": {c} }}"), "1", 1);
+    let (pair, pair_at) = doubling(
+        64,
+        "Pair :: struct { a: Pair?, b: Pair? }\n",
+        |c| format!("Pair{{ a: {c}, b: {c} }}"),
+        "Pair{ a: nil, b: nil }",
+        3,
     );
     vec![
         Adversary::new(
@@ -435,6 +464,21 @@ fn expansion() -> Vec<Adversary> {
             "expansion/a_wrapping_struct_chain_of_10000",
             entry(repo),
             errors(&[(ENTRY, repo_at, &too_deep)]),
+        ),
+        Adversary::new(
+            "expansion/a_doubling_list_chain_of_64",
+            entry(twice),
+            errors(&[(ENTRY, twice_at, &too_large)]),
+        ),
+        Adversary::new(
+            "expansion/a_doubling_map_chain_of_64",
+            entry(keys),
+            errors(&[(ENTRY, keys_at, &too_large)]),
+        ),
+        Adversary::new(
+            "expansion/a_doubling_struct_chain_of_64",
+            entry(pair),
+            errors(&[(ENTRY, pair_at, &too_large)]),
         ),
     ]
 }
