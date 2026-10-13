@@ -250,30 +250,37 @@ pub enum CardLine<'a> {
 /// errors past the first [`MAX_ERRORS_PER_FILE`] give way to one [`CardLine::More`] after
 /// the file's last row. Warnings are neither capped nor counted.
 pub fn card_lines(rows: &[CardRow]) -> Vec<CardLine<'_>> {
-    // Each file's error count, and the index of its last row.
-    let mut files: HashMap<&str, (usize, usize)> = HashMap::new();
+    // Each file's tally — its error count, the index of its last row, and the errors
+    // printed so far — and each row's file as an index into the tallies, so a row's file
+    // is hashed once.
+    let mut files: HashMap<&str, usize> = HashMap::new();
+    let mut tallies: Vec<(usize, usize, usize)> = Vec::new();
+    let mut file_of = Vec::with_capacity(rows.len());
     for (i, row) in rows.iter().enumerate() {
-        let (errors, last) = files.entry(split_loc(&row.loc).0).or_default();
+        let next = tallies.len();
+        let at = *files.entry(split_loc(&row.loc).0).or_insert(next);
+        if at == next {
+            tallies.push((0, 0, 0));
+        }
+        let (errors, last, _) = &mut tallies[at];
         *errors += usize::from(row.glyph == '✗');
         *last = i;
+        file_of.push(at);
     }
-    let mut printed: HashMap<&str, usize> = HashMap::new();
     let mut lines = Vec::with_capacity(rows.len());
-    for (i, row) in rows.iter().enumerate() {
-        let file = split_loc(&row.loc).0;
+    for ((i, row), at) in rows.iter().enumerate().zip(file_of) {
+        let (errors, last, printed) = &mut tallies[at];
         let keep = row.glyph != '✗' || {
-            let n = printed.entry(file).or_default();
-            *n += 1;
-            *n <= MAX_ERRORS_PER_FILE
+            *printed += 1;
+            *printed <= MAX_ERRORS_PER_FILE
         };
         if keep {
             lines.push(CardLine::Row(row));
         }
-        let (errors, last) = files[file];
-        if last == i && errors > MAX_ERRORS_PER_FILE {
+        if *last == i && *errors > MAX_ERRORS_PER_FILE {
             lines.push(CardLine::More {
                 file: shown_file(row),
-                more: errors - MAX_ERRORS_PER_FILE,
+                more: *errors - MAX_ERRORS_PER_FILE,
             });
         }
     }

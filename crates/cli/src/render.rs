@@ -9,7 +9,9 @@ use afkd_app::{
     RunsReport, ServiceDescription, StatusReport, TraceReadError, UninstallReport, UnpackReport,
     UnpackSkillsError, UpdateOutcome, UpdateReport, ValidateCard, ValidationReport,
 };
-use termcolor::{Color, ColorChoice, ColorSpec, StandardStream, WriteColor};
+use termcolor::{
+    BufferedStandardStream, Color, ColorChoice, ColorSpec, StandardStream, WriteColor,
+};
 use unicode_width::UnicodeWidthStr;
 
 use std::io::{self, IsTerminal, Write};
@@ -53,6 +55,13 @@ fn stdout_stream() -> StandardStream {
 /// Decided from stderr's own handle: one stream may be a terminal while the other is piped.
 fn stderr_stream() -> StandardStream {
     StandardStream::stderr(color_choice(io::stderr().is_terminal()))
+}
+
+/// [`stderr_stream`] behind a buffer, for a card of many rows: stderr is unbuffered, so
+/// each row would otherwise cost its own writes. Flush it before anything goes to stdout,
+/// so the two interleave as they would unbuffered.
+fn stderr_buffered() -> BufferedStandardStream {
+    BufferedStandardStream::stderr(color_choice(io::stderr().is_terminal()))
 }
 
 /// Print the polished help screen to stdout — the `-h`/`--help` path; the caller
@@ -779,8 +788,9 @@ pub(crate) fn validate_card(card: &ValidateCard, json: bool) {
     // **stderr** (the glyph coloured through a color-aware sink), the verdict to
     // **stdout** (the established "notices to stderr, verdict to stdout" split).
     if card.n_errors > 0 {
-        let mut out = stderr_stream();
+        let mut out = stderr_buffered();
         let _ = write_findings(&mut out, &card.rows, json);
+        let _ = out.flush();
         // The verdict names the file(s) the errors actually live in, never the root when
         // the root is clean (an include-only break must not brand the main config).
         let verdict = afkd_app::invalid_verdict(
@@ -797,7 +807,9 @@ pub(crate) fn validate_card(card: &ValidateCard, json: bool) {
     // No errors ⇒ the `✓ valid` path. Warnings (if any) render through the SAME card the
     // `✗` path renders — aligned and source-sorted, minus the `✗` rows — so a reader
     // learns one shape rather than two (ADR-0074).
-    let _ = write_findings(&mut stderr_stream(), &card.rows, json);
+    let mut err = stderr_buffered();
+    let _ = write_findings(&mut err, &card.rows, json);
+    let _ = err.flush();
     let verdict = afkd_app::valid_verdict(&card.config_path);
     let mut out = stdout_stream();
     let _ = write_severity_line(&mut out, &verdict);

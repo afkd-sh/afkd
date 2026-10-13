@@ -14,6 +14,10 @@
 //! each file's errors as it counted them: the first [`CAP`], then one
 //! `... and N more in <file>` line for the rest. A skipped case may miss either way, abort
 //! or time out included, but one that passes must lose its skip line.
+//!
+//! A run that ends on its own must also keep half its CPU bound spare: CPU time grows on a
+//! loaded host (shared caches, SMT siblings), so a case that only just fits flakes, and a
+//! quadratic pass blows far past either line.
 
 #[path = "../../lang/tests/conformance_cases/mod.rs"]
 mod cases;
@@ -37,7 +41,8 @@ use cases::{Kind, Marker, Part, ADVERSARIAL, ROOT, SHOWN_ROOT};
 struct Bounds {
     /// The CPU time it gets, user and system, in whole seconds as `RLIMIT_CPU` counts. This
     /// is the bound that catches a quadratic pass: on a shared host the wall clock measures
-    /// the host's load, and CPU time the compiler's own work.
+    /// the host's load, and CPU time the compiler's own work. A run that ends on its own
+    /// still fails past half of it, by [`past_headroom`].
     cpu: Duration,
     /// The wall clock it gets: a backstop for a child that hangs without spending CPU,
     /// far past what `cpu` takes on a loaded host.
@@ -1054,6 +1059,7 @@ fn check(case: &Adversary, root: &Path, home: &Path) -> (Vec<String>, Took) {
     };
     let (json, json_took) = validate(true);
     let (text, text_took) = validate(false);
+    let (json_ok, text_ok) = (json.is_ok(), text.is_ok());
     let took = Took {
         cpu: json_took.cpu.max(text_took.cpu),
         wall: json_took.wall.max(text_took.wall),
@@ -1082,7 +1088,29 @@ fn check(case: &Adversary, root: &Path, home: &Path) -> (Vec<String>, Took) {
         }
         Err(why) => failures.push(format!("validate {why}")),
     }
+    let forms = [
+        ("validate --log-format=json", json_ok, json_took.cpu),
+        ("validate", text_ok, text_took.cpu),
+    ];
+    failures.extend(
+        forms
+            .into_iter()
+            .filter(|&(_, ok, _)| ok)
+            .filter_map(|(form, _, cpu)| past_headroom(form, cpu, BOUNDS)),
+    );
     (failures, took)
+}
+
+/// Why `form`'s run fails for the `cpu` it spent under `bounds`, though it ended on its
+/// own: past half of its CPU bound.
+fn past_headroom(form: &str, cpu: Duration, bounds: Bounds) -> Option<String> {
+    (cpu > bounds.cpu / 2).then(|| {
+        format!(
+            "{form} spent {:.2} s of CPU, past half its {} s bound",
+            cpu.as_secs_f64(),
+            bounds.cpu.as_secs()
+        )
+    })
 }
 
 /// What `case`'s `failures` come to under its skip: none for a skipped case that misses,
@@ -1179,6 +1207,26 @@ fn a_run_past_its_cpu_time_is_killed_and_fails() {
     assert!(
         ended.starts_with("timed out: past 1 s of CPU time"),
         "{ended}"
+    );
+}
+
+#[test]
+fn a_run_past_half_its_cpu_time_fails_its_case() {
+    let at = |millis| past_headroom("validate", Duration::from_millis(millis), BOUNDS);
+    assert_eq!(at(2_500), None, "half the bound is still inside it");
+    assert_eq!(
+        at(2_600).as_deref(),
+        Some("validate spent 2.60 s of CPU, past half its 5 s bound")
+    );
+    let bounds = Bounds {
+        cpu: Duration::from_secs(1),
+        ..BOUNDS
+    };
+    let at = |millis| past_headroom("validate", Duration::from_millis(millis), bounds);
+    assert_eq!(at(500), None);
+    assert_eq!(
+        at(501).as_deref(),
+        Some("validate spent 0.50 s of CPU, past half its 1 s bound")
     );
 }
 

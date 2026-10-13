@@ -2661,16 +2661,19 @@ impl<'p> Resolver<'p, '_> {
         }
         let mut packages = BTreeMap::new();
         for (&pkg, table) in &self.tables {
-            let mut names = BTreeMap::new();
-            for (&name, top) in table {
-                let declared = Declared {
-                    identity: identity(pkg, name),
-                    file: top.file,
-                    decl: top.decl,
-                    value: self.memo.const_value(pkg, name),
-                };
-                names.insert(name.to_string(), declared);
-            }
+            // The table iterates in name order, so `collect` builds the map in one pass.
+            let names = table
+                .iter()
+                .map(|(&name, top)| {
+                    let declared = Declared {
+                        identity: identity(pkg, name),
+                        file: top.file,
+                        decl: top.decl,
+                        value: self.memo.const_value(pkg, name),
+                    };
+                    (name.to_string(), declared)
+                })
+                .collect();
             packages.insert(pkg.to_string(), PackageNames { names });
         }
         let installed = self.opts.installed;

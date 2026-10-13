@@ -31,7 +31,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.312"
+version = "0.2.313"
 edition = "2021"
 license = "MIT"
 homepage = "https://afkd.sh"
@@ -86,3 +86,12 @@ toml = { version = "1", default-features = false, features = ["std", "parse", "s
 # tarball fetch (ADR-0082 §11). Promoted to the workspace so two crates cannot pin the
 # transport independently.
 ureq = "3"
+
+# The compiler's per-declaration and per-diagnostic work is mostly std collections and
+# hashing instantiated in this crate, about 4x slower at opt-level 0. Optimizing it keeps
+# the adversarial corpus (`crates/cli/tests/adversarial.rs`) at half its CPU bound in a
+# debug build; debug info, debug assertions and overflow checks stay on. It is set on
+# `dev`, not `test`: `cargo test` builds the `afkd` binary the tests run with the `test`
+# profile, which inherits it. The price is a slower afkd-lang rebuild.
+[profile.dev.package.afkd-lang]
+opt-level = 2
