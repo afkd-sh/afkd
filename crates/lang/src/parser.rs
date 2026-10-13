@@ -109,9 +109,10 @@ use crate::naming::Case;
 use crate::suggest::{shortened, snippet};
 use crate::trivia;
 
-/// How deep brackets, blocks, bodies, operator chains and interpolations may nest. A tree this deep
-/// takes the whole load, parse to IR, about 4 MiB of stack in a debug build, parsing
-/// alone 2–3 MiB, and under 1 MiB optimized: inside [`LOAD_STACK`].
+/// How deep brackets, blocks, bodies, operator chains and interpolations may nest, and
+/// a constant's value and its type (consts.rs). A tree this deep takes the whole load,
+/// parse to IR, about 4 MiB of stack in a debug build, parsing alone 2–3 MiB, and under
+/// 1 MiB optimized: inside [`LOAD_STACK`].
 pub const MAX_DEPTH: usize = 256;
 
 /// The stack a thread that loads a config gets: the main thread's default. A tree

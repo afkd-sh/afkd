@@ -1000,6 +1000,11 @@ LONG :: 2562047788016h
 daemon.afkd:1:10: error: division by zero
 SHARE :: 100 / 0
          ^^^^^^^
+== consts/value_nesting_too_deep ==
+daemon.afkd:2:1: error: nesting deeper than 256
+X :: [ DEEP ]
+^
+  hint: lists, maps, structs and instances nest at most 256 deep in a constant's value and in its type
 == check/mismatch_interpolate ==
 daemon.afkd:6:9: error: expected string, found int
   greet(n)

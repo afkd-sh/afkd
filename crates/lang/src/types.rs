@@ -292,6 +292,30 @@ impl Type {
         matches!(self, Type::String)
     }
 
+    /// Whether this type nests deeper than `levels`, a list or map being one level more
+    /// than its item, an optional as deep as its `T`, and any other type one level: the
+    /// rule a constant's value nests by (§4.1). Looks at most `levels + 1` lists or maps
+    /// deep, however deep the type is.
+    pub(crate) fn nests_deeper_than(&self, levels: usize) -> bool {
+        match self {
+            Type::List(item) | Type::Map(item) => match levels.checked_sub(1) {
+                Some(inner) => item.nests_deeper_than(inner),
+                None => true,
+            },
+            Type::Optional(inner) => inner.nests_deeper_than(levels),
+            _ => levels == 0,
+        }
+    }
+
+    /// Whether an `Unknown` is inside this type's lists, maps and optionals: part of it
+    /// was reported already, or is not typeable here.
+    pub(crate) fn holds_unknown(&self) -> bool {
+        match self {
+            Type::List(item) | Type::Map(item) | Type::Optional(item) => item.holds_unknown(),
+            ty => *ty == Type::Unknown,
+        }
+    }
+
     /// Whether `?` after this type needs it in parentheses: a proc type that returns
     /// something, whose `?` would bind to its last return type.
     fn parenthesized(&self) -> bool {
@@ -1150,5 +1174,29 @@ mod tests {
         assert_eq!(reply_field(&fast(), "score"), ReplyField::Open);
         assert_eq!(reply_field(&fast(), "ok"), ReplyField::Found(Type::Bool));
         assert_eq!(reply_field(&CLAUDE, "txt"), ReplyField::Missing);
+    }
+
+    #[test]
+    fn a_type_nests_as_a_value_of_it_would() {
+        let list = |item| Type::List(Box::new(item));
+        let map = |item| Type::Map(Box::new(item));
+        // The depth of each type: a list or map is one more than its item, an optional
+        // as deep as its `T`, anything else one.
+        let rows = [
+            (1, Type::Int),
+            (1, Type::optional(Type::String)),
+            (1, user_enum("main", "Target", &["staging"])),
+            (2, list(Type::Int)),
+            (3, list(map(Type::Bool))),
+            (3, Type::optional(list(Type::optional(list(Type::Int))))),
+        ];
+        for (depth, ty) in rows {
+            assert!(!ty.nests_deeper_than(depth), "{ty} is {depth} deep");
+            assert!(ty.nests_deeper_than(depth - 1), "{ty} is {depth} deep");
+        }
+        assert!(!Type::Int.holds_unknown());
+        assert!(!list(Type::optional(Type::Duration)).holds_unknown());
+        assert!(map(list(Type::Unknown)).holds_unknown());
+        assert!(Type::optional(list(Type::Unknown)).holds_unknown());
     }
 }

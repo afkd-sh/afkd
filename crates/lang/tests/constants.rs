@@ -476,3 +476,137 @@ fn a_constant_cycle_of_1000_is_one_error_naming_every_link() {
     assert_eq!(values.lines().count(), n);
     assert!(values.lines().all(|line| line.ends_with("= -")), "{values}");
 }
+
+/// A chain of constants `C0` to `C{n}` that wrap one another in `form`, one per line
+/// from line 1: each link is the next one wrapped (`[ C1 ]`, `{ k: C1 }`,
+/// `Repo{ next: C1 }`, `{ a: [ C1 ] }[K]`), and the last is `leaf`. The struct and key
+/// the forms need are declared after it.
+fn wrapping(form: &str, n: usize, leaf: &str) -> String {
+    let mut text: String = (0..n)
+        .map(|i| {
+            let next = format!("C{}", i + 1);
+            let wrapped = match form {
+                "list" => format!("[ {next} ]"),
+                "map" => format!("{{ k: {next} }}"),
+                "struct" => format!("Repo{{ next: {next} }}"),
+                "nil" => format!("{{ a: [ {next} ] }}[K]"),
+                _ => unreachable!("no form {form}"),
+            };
+            format!("C{i} :: {wrapped}\n")
+        })
+        .collect();
+    text += &format!("C{n} :: {leaf}\n\nRepo :: struct {{ next: Repo? }}\nK :: \"b\"\n");
+    text
+}
+
+/// "nesting deeper than 256" at the constant on `line`, `text`.
+fn too_deep(line: usize, text: &str) -> String {
+    let marks = "^".repeat(text.find(' ').unwrap());
+    format!(
+        "daemon.afkd:{line}:1: error: nesting deeper than 256\n{text}\n{marks}\n  \
+         hint: lists, maps, structs and instances nest at most 256 deep in a constant's value \
+         and in its type\n"
+    )
+}
+
+#[test]
+fn a_chain_that_wraps_255_deep_loads_and_one_more_is_the_bound() {
+    // A value nests as deep as source does (§4.1), its innermost value a level: `C0`
+    // is 256 deep and loads, and one more level is one error at `C0`, which has no
+    // value. `C1`, the chain below it, keeps its own.
+    let forms = [
+        ("list", "1", "[ ", "1", " ]"),
+        ("map", "1", "{ k: ", "1", " }"),
+        // `Repo{ next: nil }` is 2 deep itself.
+        ("struct", "Repo{ next: nil }", "Repo{ next: ", "nil", " }"),
+    ];
+    for (form, leaf, open, inner, close) in forms {
+        let leaf_depth = if form == "struct" { 2 } else { 1 };
+        let shown = |depth: usize| {
+            let wraps = depth - 1;
+            format!("{}{inner}{}", open.repeat(wraps), close.repeat(wraps))
+        };
+        let links = 256 - leaf_depth;
+        let (diagnostics, values) =
+            on_a_2_mib_thread(vec![("daemon.afkd".into(), wrapping(form, links, leaf))]);
+        assert_text(&diagnostics, "");
+        let c0 = values.lines().find(|l| l.starts_with("C0 ")).unwrap();
+        assert_eq!(c0, format!("C0 [C0] = {}", shown(256)), "{form}");
+
+        let (diagnostics, values) = on_a_2_mib_thread(vec![(
+            "daemon.afkd".into(),
+            wrapping(form, links + 1, leaf),
+        )]);
+        let first = match form {
+            "list" => "C0 :: [ C1 ]",
+            "map" => "C0 :: { k: C1 }",
+            _ => "C0 :: Repo{ next: C1 }",
+        };
+        assert_text(&diagnostics, &too_deep(1, first));
+        let line = |name: &str| {
+            let lead = format!("{name} ");
+            values
+                .lines()
+                .find(|l| l.starts_with(&lead))
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(line("C0"), "C0 [C0] = -", "{form}");
+        assert_eq!(line("C1"), format!("C1 [C1] = {}", shown(256)), "{form}");
+    }
+}
+
+#[test]
+fn the_checker_bounds_a_constant_type_whose_value_stays_shallow() {
+    // `{ a: [ C1 ] }[K]` reads a computed key, so every link's value is `nil`, while its
+    // type, `list[…]?`, nests one level deeper per link. The checker cuts the type by
+    // the value's bound, so the chain is one error where its type crosses it, and every
+    // cut above that one, over the `Unknown` it left, is silent.
+    let (diagnostics, values) =
+        on_a_2_mib_thread(vec![("daemon.afkd".into(), wrapping("nil", 255, "1"))]);
+    assert_text(&diagnostics, "");
+    assert!(values.contains("C0 [C0] = nil\n"), "{values}");
+
+    let first = "C0 :: { a: [ C1 ] }[K]";
+    let (diagnostics, values) =
+        on_a_2_mib_thread(vec![("daemon.afkd".into(), wrapping("nil", 256, "1"))]);
+    assert_text(&diagnostics, &too_deep(1, first));
+    assert!(values.contains("C0 [C0] = nil\n"), "{values}");
+
+    let (diagnostics, _) =
+        on_a_2_mib_thread(vec![("daemon.afkd".into(), wrapping("nil", 9_999, "1"))]);
+    let crossing = 9_999 - 256;
+    assert_text(
+        &diagnostics,
+        &too_deep(
+            crossing + 1,
+            &format!("C{crossing} :: {{ a: [ C{} ] }}[K]", crossing + 1),
+        ),
+    );
+}
+
+#[test]
+fn a_wrapping_chain_of_10000_is_one_error_on_a_2_mib_thread() {
+    // Today's chain grew its value a level per link: 10,000 links held about 50 million
+    // copied nodes and overflowed the stack. Bounded, it is one error where it crosses
+    // 256, and every link above that one has no value, silently.
+    for (form, leaf, wrapped) in [
+        ("list", "1", "[ C{} ]"),
+        ("map", "1", "{ k: C{} }"),
+        ("struct", "Repo{ next: nil }", "Repo{ next: C{} }"),
+    ] {
+        let (diagnostics, values) =
+            on_a_2_mib_thread(vec![("daemon.afkd".into(), wrapping(form, 9_999, leaf))]);
+        let leaf_depth = if form == "struct" { 2 } else { 1 };
+        // The link 257 deep, counted down from the leaf on line 10,000.
+        let crossing = 9_999 + leaf_depth - 257;
+        let text = format!(
+            "C{crossing} :: {}",
+            wrapped.replace("{}", &(crossing + 1).to_string())
+        );
+        assert_text(&diagnostics, &too_deep(crossing + 1, &text));
+        assert!(values.contains("C0 [C0] = -\n"), "{form}");
+        let below = format!("C{} [C{0}] = ", crossing + 1);
+        assert!(values.contains(&below), "{form}");
+    }
+}

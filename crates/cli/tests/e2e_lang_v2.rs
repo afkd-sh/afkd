@@ -487,6 +487,61 @@ fn a_reload_refuses_interpolations_nested_20000_deep_and_keeps_serving() {
     );
 }
 
+#[test]
+fn a_reload_refuses_a_chain_of_10000_wrapping_constants_and_keeps_serving() {
+    // Each link wraps the next, so the chain's values nest a level per link: bounded at
+    // 256, it is one error where it crosses, not a value 10,000 deep whose copies and
+    // recursive passes exhaust the daemon's memory and stack.
+    let home = home_with_tree();
+    let daemon = spawn_headless(home.path(), &[]);
+    assert!(
+        wait_for(&home.path().join(DONE), BUDGET),
+        "the v2 service never finished a run"
+    );
+    let n = 10_000;
+    let mut first = 0;
+    edit(home.path(), "daemon.afkd", |s| {
+        first = s.lines().count() + 1;
+        let links: String = (0..n - 1)
+            .map(|i| format!("W{i} :: {{ \"日本 ✓\": [ W{} ] }}\n", i + 1))
+            .collect();
+        format!("{s}{links}W{} :: \"✓ 日本\"\n", n - 1)
+    });
+    let out = run_subcommand(home.path(), "reload");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    // Each link is two levels over the next, and the leaf one: the first link past 256
+    // deep is the one 128 links over the leaf.
+    let crossing = n - 1 - 128;
+    assert!(
+        said.contains(&format!(
+            "daemon.afkd:{}:1: error: nesting deeper than 256",
+            first + crossing
+        )) && said.contains("previous config still active"),
+        "the reload names the nesting error and keeps the old config:\n{said}"
+    );
+    assert_eq!(said.matches("error:").count(), 1, "{said}");
+
+    // The daemon is still up on its previous config: `beat` completes another run.
+    std::fs::remove_file(home.path().join(DONE)).expect("clear the marker");
+    assert!(
+        wait_for(&home.path().join(DONE), BUDGET),
+        "the running config stopped working after a refused reload"
+    );
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// A proto 2 provider as its author ships it, unscoped: a handle type, a claiming main
 /// trigger with typed settings and slots either side of the run, a second trigger, a
 /// worker, an action taking the handle, a value and a withable (docs/plugins.md, "Manifest

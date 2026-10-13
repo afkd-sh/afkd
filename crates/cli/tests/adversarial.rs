@@ -67,7 +67,8 @@ const FILE_LIMIT: usize = 4 * 1024 * 1024;
 /// The deepest package that loads, in imports from `main` (§3.4).
 const IMPORT_DEPTH: usize = 64;
 
-/// How deep brackets, blocks, bodies, operator chains and interpolations nest.
+/// How deep brackets, blocks, bodies, operator chains and interpolations nest, and a
+/// constant's value.
 const NESTING: usize = 256;
 
 /// The entry file of every case's tree.
@@ -363,7 +364,7 @@ fn numbers() -> Vec<Adversary> {
     )]
 }
 
-/// Constants that refer to one another in a long line, or a ring.
+/// Constants that refer to one another in a long line, or a ring, or wrap one another.
 fn expansion() -> Vec<Adversary> {
     let chain = |n: usize| -> String {
         let mut text: String = (0..n - 1)
@@ -378,6 +379,27 @@ fn expansion() -> Vec<Adversary> {
             .collect()
     };
     let cycled = "constant cycle: C0 -> C1 -> C2";
+    // `n` constants, each the next one wrapped by `wrap`, the last one `leaf`, `depth`
+    // deep, after `head`; and the line of the link whose value is one past [`NESTING`].
+    let wrapping = |n: usize, head: &str, wrap: fn(&str) -> String, leaf: &str, depth: usize| {
+        let mut text = head.to_string();
+        for i in 0..n - 1 {
+            text.push_str(&format!("C{i} :: {}\n", wrap(&format!("C{}", i + 1))));
+        }
+        text.push_str(&format!("C{} :: {leaf}\n", n - 1));
+        let crossing = n - 1 - (NESTING + 1 - depth);
+        (text, head.lines().count() + crossing + 1)
+    };
+    let too_deep = format!("nesting deeper than {NESTING}");
+    let (list, list_at) = wrapping(10_000, "", |c| format!("[ {c} ]"), "1", 1);
+    let (map, map_at) = wrapping(10_000, "", |c| format!("{{ \"日本 ✓\": {c} }}"), "1", 1);
+    let (repo, repo_at) = wrapping(
+        10_000,
+        "Repo :: struct { next: Repo?, name: string }\n",
+        |c| format!("Repo{{ next: {c}, name: \"リポ\" }}"),
+        "Repo{ next: nil, name: \"\" }",
+        2,
+    );
     vec![
         Adversary::new(
             "expansion/a_constant_chain_of_600",
@@ -398,6 +420,21 @@ fn expansion() -> Vec<Adversary> {
             "expansion/a_constant_cycle_of_1000",
             entry(cycle(1_000)),
             errors(&[(ENTRY, 1, cycled)]),
+        ),
+        Adversary::new(
+            "expansion/a_wrapping_list_chain_of_10000",
+            entry(list),
+            errors(&[(ENTRY, list_at, &too_deep)]),
+        ),
+        Adversary::new(
+            "expansion/a_wrapping_map_chain_of_10000",
+            entry(map),
+            errors(&[(ENTRY, map_at, &too_deep)]),
+        ),
+        Adversary::new(
+            "expansion/a_wrapping_struct_chain_of_10000",
+            entry(repo),
+            errors(&[(ENTRY, repo_at, &too_deep)]),
         ),
     ]
 }

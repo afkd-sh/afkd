@@ -119,11 +119,12 @@ use crate::ast::{
     Proc, QName, SettingValue, Stmt, StmtKind, StrLit, StrPart, UnaryOp,
 };
 use crate::collection::{self, StdType};
-use crate::consts::Value;
+use crate::consts::{self, Value};
 use crate::diag::{Diagnostic, Severity, Span};
 use crate::ir;
 use crate::lexer::{self, is_identifier, Keyword, TokenKind};
 use crate::package::{FileDiagnostic, FileId, InstalledPlugin, PluginShape, Program};
+use crate::parser::MAX_DEPTH;
 use crate::resolve::{
     flatten, identity, member_key, member_span, reads, slot_identity, type_not_value, Origin,
     Resolved, Target, INSTANCE_FIXED, PRELUDE,
@@ -1105,15 +1106,27 @@ impl<'a> Checker<'a> {
         ty
     }
 
-    /// Types constant `decl`, being typed until now, from its value.
+    /// Types constant `decl`, being typed until now, from its value. A type that nests
+    /// deeper than [`MAX_DEPTH`], as its value would (§4.1), is cut to `Unknown`, so a
+    /// chain of constants that wrap one another types in linear time. The cut is
+    /// reported only for a type that grew past the bound alone: a value that crossed it
+    /// was reported by the evaluator and has none, and an `Unknown` inside was reported
+    /// at a cut below.
     fn type_const(&mut self, decl: &'a ast::Decl) -> Type {
-        let ty = match &decl.value {
+        let mut ty = match &decl.value {
             DeclValue::Const(value) => {
                 let mut sc = self.site_scope(decl, Site::LoadTime);
                 self.expr(&mut sc, value, None, VALUE)
             }
             _ => Type::Unknown,
         };
+        if ty.nests_deeper_than(MAX_DEPTH) {
+            if self.const_value(decl).is_some() && !ty.holds_unknown() {
+                let file = self.sites[&key(decl)].file;
+                self.push(file, consts::value_too_deep(decl.name.span));
+            }
+            ty = Type::Unknown;
+        }
         let k = key(decl);
         self.typing.remove(&k);
         self.consts.insert(k, ty.clone());

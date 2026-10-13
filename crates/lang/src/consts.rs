@@ -19,6 +19,9 @@
 //!   do not matter: `(SITES)["shop"]` is a missing literal key, as `SITES["shop"]` is.
 //! - **No cascades.** A failed constant has no value, and whatever reads it fails
 //!   silently.
+//! - **A value nests at most [`MAX_DEPTH`] deep** (§4.1), as its source does, measured
+//!   once per memoized value: a chain of constants that wrap one another is one error
+//!   at the constant that crosses it, which has no value, so nothing reads past it.
 //! - **`run` and `self` are not load-time names.** An unbound `run` is an unknown name
 //!   whose hint says a constant is read before any run, and `self` is valid only in a
 //!   service's own slots (§12.6).
@@ -56,6 +59,7 @@ use crate::diag::{Diagnostic, Span};
 use crate::float::Float;
 use crate::lexer::is_identifier;
 use crate::package::FileId;
+use crate::parser::MAX_DEPTH;
 use crate::resolve::{
     flatten, identity, member_key, member_span, reads, self_outside, slot_identity, type_not_value,
     unknown_run, Resolver, Target, TypeUse,
@@ -410,6 +414,11 @@ impl<'p> Resolver<'p, '_> {
             let node = *node;
             frames.pop();
             value = self.eval_node(node);
+            if value.as_ref().is_some_and(|v| nests_deeper(v, MAX_DEPTH)) {
+                let (file, span) = self.node_site(node);
+                self.push(file, value_too_deep(span));
+                value = None;
+            }
             value = self.done(node, value);
         }
         value
@@ -1314,6 +1323,34 @@ pub(crate) fn missing_key(shown: &str, span: Span, key: &str, keys: &[&str]) -> 
     }
 }
 
+/// "nesting deeper than [`MAX_DEPTH`]" at `span`, a constant whose value or type nests
+/// past the bound; the checker reports a type that crosses it alone with the same error.
+pub(crate) fn value_too_deep(span: Span) -> Diagnostic {
+    Diagnostic::error(span, format!("nesting deeper than {MAX_DEPTH}")).hint(format!(
+        "lists, maps, structs and instances nest at most {MAX_DEPTH} deep in a constant's \
+         value and in its type"
+    ))
+}
+
+/// Whether `value` nests deeper than `levels`, a value that holds no other being one
+/// level and each list, map, struct or instance one more than its deepest item. Looks
+/// at most `levels + 1` deep, however deep `value` is.
+fn nests_deeper(value: &Value, levels: usize) -> bool {
+    let Some(inner) = levels.checked_sub(1) else {
+        return true;
+    };
+    let deeper = |item: &Value| nests_deeper(item, inner);
+    match value {
+        Value::List(items) => items.iter().any(deeper),
+        Value::Map(entries)
+        | Value::Struct {
+            fields: entries, ..
+        } => entries.values().any(deeper),
+        Value::Instance(instance) => instance.fields.values().any(deeper),
+        _ => false,
+    }
+}
+
 /// The value of `member` of enum `decl`, its name; `None` when the enum lacks it, which
 /// the checker reports.
 fn enum_member(decl: &ast::Decl, member: &Member) -> Option<Value> {
@@ -1469,6 +1506,54 @@ mod tests {
         assert_eq!(Value::Bool(false).interp_text().as_deref(), Some("false"));
         assert_eq!(text("a\"b").interp_text().as_deref(), Some("a\"b"));
         assert_eq!(Value::List(vec![]).interp_text(), None);
+    }
+
+    #[test]
+    fn value_depth_counts_each_container_and_the_innermost_value() {
+        let list = |item| Value::List(vec![item]);
+        let map = |item| Value::Map(BTreeMap::from([("k".into(), item)]));
+        let repo = |item| Value::Struct {
+            name: "Repo".into(),
+            fields: BTreeMap::from([("next".into(), item), ("日本".into(), Value::Nil)]),
+        };
+        let target = |item| {
+            Value::Instance(Box::new(Instance {
+                schema: "Target".into(),
+                identity: "staging".into(),
+                fields: BTreeMap::from([("data".into(), item)]),
+                slots: BTreeMap::from([("on_done".into(), "staging::on_done".into())]),
+            }))
+        };
+        // The depth of each value, and the value.
+        let rows = [
+            (1, Value::Int(1)),
+            (1, text("")),
+            (1, Value::Nil),
+            (1, Value::Proc(ProcRef::Named("lint".into()))),
+            (1, Value::List(vec![])),
+            (1, Value::Map(BTreeMap::new())),
+            (2, list(Value::Int(1))),
+            (3, list(list(Value::Int(1)))),
+            // The deepest item counts, wherever it is.
+            (
+                3,
+                Value::List(vec![Value::Int(1), list(text("a")), Value::List(vec![])]),
+            ),
+            (3, map(map(Value::Nil))),
+            (3, repo(repo(Value::Nil))),
+            (3, target(target(Value::Int(1)))),
+            (5, list(map(repo(target(Value::Int(1)))))),
+        ];
+        for (depth, value) in rows {
+            assert!(!nests_deeper(&value, depth), "{value} is {depth} deep");
+            assert!(nests_deeper(&value, depth - 1), "{value} is {depth} deep");
+        }
+        let deep = (1..=MAX_DEPTH).fold(Value::Int(1), |value, _| list(value));
+        assert!(nests_deeper(&deep, MAX_DEPTH));
+        let Value::List(items) = deep else {
+            unreachable!()
+        };
+        assert!(!nests_deeper(&items[0], MAX_DEPTH));
     }
 
     #[test]

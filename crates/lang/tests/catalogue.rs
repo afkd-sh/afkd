@@ -191,6 +191,11 @@ struct Run {
 fn cases() -> Vec<Case> {
     use PluginShape::{Companion, ConfPack, Provider};
     let deep = format!("X :: {}1\n", "-".repeat(257));
+    let deep_value = format!(
+        "DEEP :: {}1{}\nX :: [ DEEP ]\n",
+        "[".repeat(255),
+        "]".repeat(255)
+    );
     let big = "\n".repeat(MAX_FILE_BYTES as usize + 1);
     vec![
         // --- Lexer ----------------------------------------------------------------------
@@ -1189,6 +1194,7 @@ fn cases() -> Vec<Case> {
             "SHARE :: 100 / 0\n",
         )
         .bare("the message names the fault"),
+        main_case("consts/value_nesting_too_deep", "nesting deeper than", &deep_value),
         // --- Types --------------------------------------------------------------------
         main_case(
             "check/mismatch_interpolate",
@@ -2318,7 +2324,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 322;
+const SITES: usize = 323;
 
 #[test]
 fn the_catalogue_covers_every_site() {
