@@ -1,0 +1,21 @@
+// case: fail
+// spec: 4.1
+// A load's constants read at most 400,000 values in all, each read counted whole
+// before it is copied. A1 to A4 read 12,330, AT 99,999, R1 and R2 100,000 each, R3
+// 77,777, R4 8,888, R5 999 and R6 7: exactly 400,000, which loads. OVER reads one more
+// and is one error at the constant whose read crossed, which has no value, and LATE,
+// past the bound too, fails without a message.
+A1   :: [ 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 ]
+A2   :: [ A1, A1, A1, A1, A1, A1, A1, A1, A1, A1 ]
+A3   :: [ A2, A2, A2, A2, A2, A2, A2, A2, A2, A2 ]
+A4   :: [ A3, A3, A3, A3, A3, A3, A3, A3, A3, A3 ]
+AT   :: [ A4, A4, A4, A4, A4, A4, A4, A4, A4 ]
+R1   :: AT
+R2   :: AT
+R3   :: [ A4, A4, A4, A4, A4, A4, A4 ]
+R4   :: [ A3, A3, A3, A3, A3, A3, A3, A3 ]
+R5   :: [ A2, A2, A2, A2, A2, A2, A2, A2, A2 ]
+ONE  :: 1
+R6   :: [ ONE, ONE, ONE, ONE, ONE, ONE, ONE ]
+OVER :: ONE // error: constants read more than 400000 values in all // hint: the constants of a load read at most 400000 values and 16 MiB of text in all, and each read counts the constant it reads whole
+LATE :: ONE

@@ -597,6 +597,80 @@ fn a_reload_refuses_a_chain_of_64_doubling_constants_and_keeps_serving() {
     );
 }
 
+#[test]
+fn a_reload_refuses_1000_constants_reading_one_large_value_and_keeps_serving() {
+    // Every read of a constant copies its value, so 1,000 constants that each read one of
+    // 65,535 values would hold 65 million as the reload loads them. A load's constants
+    // read at most 400,000 values in all: the reload that crosses is refused with one
+    // error, and one that reads under the bound applies.
+    let home = home_with_tree();
+    let daemon = spawn_headless(home.path(), &[]);
+    assert!(
+        wait_for(&home.path().join(DONE), BUDGET),
+        "the v2 service never finished a run"
+    );
+    let fixture = std::fs::read_to_string(config_dir(home.path()).join("daemon.afkd"))
+        .expect("read the fixture");
+    let first = fixture.lines().count() + 1;
+    // `Z0 :: [ Z1, Z1 ]` to `Z15` from line `first`, then `n` constants that read `Z0`.
+    let readers = |n: usize| {
+        let links: String = (0..15)
+            .map(|i| format!("Z{i} :: [ Z{}, Z{0} ]\n", i + 1))
+            .collect();
+        let reads: String = (0..n).map(|i| format!("Y{i} :: Z0\n")).collect();
+        format!("{fixture}{links}Z15 :: \"✓ 日本\"\n{reads}")
+    };
+    edit(home.path(), "daemon.afkd", |_| readers(1_000));
+    let out = run_subcommand(home.path(), "reload");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    // `Z0` holds 65,535 values and the chain reads 131,038: the fifth reader, `Y4`, takes
+    // the load's reads past 400,000.
+    assert!(
+        said.contains(&format!(
+            "daemon.afkd:{}:1: error: constants read more than 400000 values in all",
+            first + 20
+        )) && said.contains("previous config still active"),
+        "the reload names the read bound and keeps the old config:\n{said}"
+    );
+    assert_eq!(said.matches("error:").count(), 1, "{said}");
+
+    // The daemon is still up on its previous config: `beat` completes another run.
+    std::fs::remove_file(home.path().join(DONE)).expect("clear the marker");
+    assert!(
+        wait_for(&home.path().join(DONE), BUDGET),
+        "the running config stopped working after a refused reload"
+    );
+
+    // Four readers read 393,178 values in all, under the bound: the reload applies.
+    edit(home.path(), "daemon.afkd", |_| readers(4));
+    let out = run_subcommand(home.path(), "reload");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    std::fs::remove_file(home.path().join(DONE)).expect("clear the marker");
+    assert!(
+        wait_for(&home.path().join(DONE), BUDGET),
+        "the reloaded config stopped working"
+    );
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// A proto 2 provider as its author ships it, unscoped: a handle type, a claiming main
 /// trigger with typed settings and slots either side of the run, a second trigger, a
 /// worker, an action taking the handle, a value and a withable (docs/plugins.md, "Manifest

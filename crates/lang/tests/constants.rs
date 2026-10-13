@@ -730,3 +730,161 @@ fn a_reader_past_the_bound_copies_nothing() {
     assert_eq!(value_line(&values, "WIDE"), "WIDE [WIDE] = -");
     assert_eq!(value_line(&values, "FIRST"), "FIRST [FIRST] = -");
 }
+
+/// "constants read more than …" at `name` on `line`, `text`, past `bound`.
+fn too_much_read(line: usize, text: &str, name: &str, bound: &str) -> String {
+    let column = text.find(name).unwrap();
+    let marks = " ".repeat(column) + &"^".repeat(name.len());
+    format!(
+        "daemon.afkd:{line}:{}: error: constants read more than {bound} in all\n{text}\n\
+         {marks}\n  hint: the constants of a load read at most 400000 values and 16 MiB of \
+         text in all, and each read counts the constant it reads whole\n",
+        column + 1
+    )
+}
+
+/// The value of `name` in `values`, as it prints after its name and identity.
+fn value_of<'v>(values: &'v str, name: &str) -> &'v str {
+    let line = value_line(values, name);
+    &line[line.find(" = ").unwrap() + 3..]
+}
+
+/// `R1 :: AT` and `R2 :: AT`, each 100,000 values, after `tens()` and `AT`, nine `A4`:
+/// what the load has read is then 312,329 values.
+fn read_twice() -> String {
+    format!("{}AT :: {}\nR1 :: AT\nR2 :: AT\n", tens(), list_of("A4", 9))
+}
+
+#[test]
+fn a_load_at_the_read_bound_loads_and_one_value_more_is_the_bound() {
+    // A load's constants read at most 400,000 values in all (§4.1): `tens()` reads
+    // 12,330, `AT` 99,999, `R1` and `R2` 100,000 each, `R3` 77,777, `R4` 8,888, `R5` 999
+    // and `R6` 7, exactly 400,000, and the load is clean. `OVER` reads one more and is one
+    // error, with no value, and `LATE`, past the bound too, fails without a message.
+    let main = format!(
+        "{}R3 :: {}\nR4 :: {}\nR5 :: {}\nONE :: 1\nR6 :: {}\n",
+        read_twice(),
+        list_of("A4", 7),
+        list_of("A3", 8),
+        list_of("A2", 9),
+        list_of("ONE", 7),
+    );
+    let (diagnostics, values) = on_a_2_mib_thread(vec![("daemon.afkd".into(), main.clone())]);
+    assert_text(&diagnostics, "");
+    assert_eq!(value_of(&values, "R1"), value_of(&values, "AT"));
+    assert_eq!(value_of(&values, "R6"), list_of("1", 7));
+
+    let main = main + "OVER :: ONE\nLATE :: ONE\n";
+    let (diagnostics, values) = on_a_2_mib_thread(vec![("daemon.afkd".into(), main)]);
+    assert_text(
+        &diagnostics,
+        &too_much_read(13, "OVER :: ONE", "OVER", "400000 values"),
+    );
+    assert_eq!(value_of(&values, "R6"), list_of("1", 7));
+    assert_eq!(value_of(&values, "OVER"), "-");
+    assert_eq!(value_of(&values, "LATE"), "-");
+}
+
+#[test]
+fn a_load_at_the_text_read_bound_loads_and_one_byte_more_is_the_bound() {
+    // A load's constants read at most 16 MiB of text in all (§4.1): the doubling of `S18`
+    // into `S0` reads 8 MiB less 32 bytes, `R1` and `R2` 4 MiB each and `R3` 32 bytes,
+    // exactly 16 MiB, and the load is clean. `OVER` reads 16 bytes more and is one error.
+    let mut main: String = (0..18)
+        .map(|i| format!("S{i} :: S{} + S{0}\n", i + 1))
+        .collect();
+    main += "S18 :: \"0123456789abcdef\"\nR1 :: S0\nR2 :: S0\nR3 :: S17\n";
+    let (diagnostics, values) = on_a_2_mib_thread(vec![("daemon.afkd".into(), main.clone())]);
+    assert_text(&diagnostics, "");
+    let s17 = format!("\"{}\"", "0123456789abcdef".repeat(2));
+    assert_eq!(value_of(&values, "R3"), s17);
+
+    let main = main + "OVER :: S18\n";
+    let (diagnostics, values) = on_a_2_mib_thread(vec![("daemon.afkd".into(), main)]);
+    assert_text(
+        &diagnostics,
+        &too_much_read(23, "OVER :: S18", "OVER", "16 MiB of text"),
+    );
+    assert_eq!(value_of(&values, "OVER"), "-");
+}
+
+/// `C0 :: [ C1, C1 ]` to `C15 :: 1` on lines 1 to 16, `C0` 65,535 values, then `A0` to
+/// `A{n - 1}`, each `form` with `C0` for `{}`.
+fn readers(form: &str, n: usize) -> String {
+    let mut text: String = (0..15)
+        .map(|i| format!("C{i} :: [ C{}, C{0} ]\n", i + 1))
+        .collect();
+    text += "C15 :: 1\n";
+    for i in 0..n {
+        text += &format!("A{i} :: {}\n", form.replace("{}", "C0"));
+    }
+    text
+}
+
+#[test]
+fn aliases_of_a_large_value_are_one_error_where_the_reads_cross() {
+    // Every read copies what it reads (§4.1), so 1,000 constants that each read `C0`,
+    // 65,535 values, would hold 65 million. The chain reads 131,038 values and each
+    // reader 65,535, so `A4`, on line 21, crosses the load's bound: one error, and every
+    // reader after it fails without a message. The readers under it keep their values.
+    for form in ["{}", "[ {} ]", "{}[0]"] {
+        let main = readers(form, 1_000);
+        let (diagnostics, values) = on_a_2_mib_thread(vec![("daemon.afkd".into(), main)]);
+        let a4 = format!("A4 :: {}", form.replace("{}", "C0"));
+        assert_text(&diagnostics, &too_much_read(21, &a4, "A4", "400000 values"));
+        let expected = match form {
+            "{}" => value_of(&values, "C0").to_string(),
+            "[ {} ]" => list_of(value_of(&values, "C0"), 1),
+            _ => value_of(&values, "C1").to_string(),
+        };
+        assert_eq!(value_of(&values, "A3"), expected, "{form}");
+        assert_eq!(value_of(&values, "A4"), "-", "{form}");
+        assert_eq!(value_of(&values, "A999"), "-", "{form}");
+    }
+}
+
+#[test]
+fn a_crossing_is_reported_by_the_constant_whose_own_read_crossed() {
+    // `INST` reads `big`, an instance, which `deps(INST)` lists, so `big` is evaluated in
+    // a frame of its own before `INST`'s. `big` is declared before its schema, so the
+    // default of `extra` is forced while `big` is being evaluated, and counts its own
+    // reads in a fresh charge. The load has read 390,106 values before `big`.
+    let main = |held: &str, extra: &str| {
+        format!(
+            "{}R3 :: {}\nINST :: [ big.held.items ]\n\nbig :: Batch {{\n  held Holder{{ items: {held} }}\n}}\n\n\
+             Holder :: struct {{ items: list[list[list[list[int]]]] }}\n\
+             Batch :: schema {{ held: Holder, extra: list[list[list[list[int]]]] = {extra} }}\n",
+            read_twice(),
+            list_of("A4", 7),
+        )
+    };
+    // `big` reads nine `A3`, 9,999 values, and crosses; the default then reads past the
+    // bound and fails without a message. One error, at `big`.
+    let (diagnostics, values) = on_a_2_mib_thread(vec![(
+        "daemon.afkd".into(),
+        main(&list_of("A3", 9), "[ A3 ]"),
+    )]);
+    assert_text(
+        &diagnostics,
+        &too_much_read(11, "big :: Batch {", "big", "400000 values"),
+    );
+    assert_eq!(value_of(&values, "big"), "-");
+    assert_eq!(value_of(&values, "INST"), "-");
+
+    // `big` reads one `A3`, and the default nine, which cross: one error, at the default,
+    // and `big`, which reads it, fails without a message.
+    let (diagnostics, values) = on_a_2_mib_thread(vec![(
+        "daemon.afkd".into(),
+        main("[ A3 ]", &list_of("A3", 9)),
+    )]);
+    let batch = format!(
+        "Batch :: schema {{ held: Holder, extra: list[list[list[list[int]]]] = {} }}",
+        list_of("A3", 9)
+    );
+    assert_text(
+        &diagnostics,
+        &too_much_read(16, &batch, "extra", "400000 values"),
+    );
+    assert_eq!(value_of(&values, "big"), "-");
+    assert_eq!(value_of(&values, "INST"), "-");
+}

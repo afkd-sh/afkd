@@ -2659,6 +2659,8 @@ impl<'p> Resolver<'p, '_> {
         for ((file, _), (span, fix)) in std::mem::take(&mut self.std_fixes) {
             self.push(file, collection::std_fix_error(span, &fix));
         }
+        // Each value moves out of the memo, so a load never holds two copies of it.
+        let mut memo = std::mem::take(&mut self.memo);
         let mut packages = BTreeMap::new();
         for (&pkg, table) in &self.tables {
             // The table iterates in name order, so `collect` builds the map in one pass.
@@ -2669,7 +2671,7 @@ impl<'p> Resolver<'p, '_> {
                         identity: identity(pkg, name),
                         file: top.file,
                         decl: top.decl,
-                        value: self.memo.const_value(pkg, name),
+                        value: memo.take_const(pkg, name),
                     };
                     (name.to_string(), declared)
                 })
@@ -2714,7 +2716,7 @@ impl<'p> Resolver<'p, '_> {
                     decl: site.decl,
                     file: site.file,
                     pkg: site.pkg,
-                    value: self.memo.local_value(id),
+                    value: memo.take_local(id),
                 };
                 (key(site), def)
             })

@@ -1015,6 +1015,16 @@ daemon.afkd:7:1: error: value larger than 4 MiB of text
 T6 :: "#{T5}#{T5}#{T5}#{T5}#{T5}#{T5}#{T5}#{T5}"
 ^^
   hint: a constant's value holds at most 100000 values and 4 MiB of text, and each constant it reads counts whole
+== consts/reads_too_large ==
+daemon.afkd:8:1: error: constants read more than 400000 values in all
+R3 :: X
+^^
+  hint: the constants of a load read at most 400000 values and 16 MiB of text in all, and each read counts the constant it reads whole
+== consts/reads_text_too_large ==
+daemon.afkd:11:1: error: constants read more than 16 MiB of text in all
+R5 :: T5
+^^
+  hint: the constants of a load read at most 400000 values and 16 MiB of text in all, and each read counts the constant it reads whole
 == check/mismatch_interpolate ==
 daemon.afkd:6:9: error: expected string, found int
   greet(n)

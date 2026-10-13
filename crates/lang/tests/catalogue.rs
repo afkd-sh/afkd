@@ -204,13 +204,25 @@ fn cases() -> Vec<Case> {
             "A :: [ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 ]\n".to_string(),
             |text, line| text + &line,
         );
+    // `X` nine of `D`, 100,000 values, read three times: the load's reads pass 400,000
+    // at `R3`.
+    let large_reads = format!(
+        "{}X :: [ {} ]\nR1 :: X\nR2 :: X\nR3 :: X\n",
+        &large_value[..large_value.find("X ::").unwrap()],
+        ["D"; 9].join(", ")
+    );
     // Each string eight of the one before: `T5` is 2.75 MiB, so `T6` crosses 4 MiB.
-    let large_text: String = (1..=6)
-        .map(|i| format!("T{i} :: \"{}\"\n", format!("#{{T{}}}", i - 1).repeat(8)))
-        .fold(
-            format!("T0 :: \"{}\"\n", "日本 ✓ ".repeat(8)),
-            |text, line| text + &line,
-        );
+    let text_upto = |last: usize| -> String {
+        (1..=last)
+            .map(|i| format!("T{i} :: \"{}\"\n", format!("#{{T{}}}", i - 1).repeat(8)))
+            .fold(
+                format!("T0 :: \"{}\"\n", "日本 ✓ ".repeat(8)),
+                |text, line| text + &line,
+            )
+    };
+    let large_text = text_upto(6);
+    // `T5` read five times: the load's reads pass 16 MiB of text at `R5`.
+    let large_text_reads = (1..=5).fold(text_upto(5), |text, i| text + &format!("R{i} :: T5\n"));
     let big = "\n".repeat(MAX_FILE_BYTES as usize + 1);
     vec![
         // --- Lexer ----------------------------------------------------------------------
@@ -1219,6 +1231,16 @@ fn cases() -> Vec<Case> {
             "consts/value_text_too_large",
             "value larger than 4 MiB of text",
             &large_text,
+        ),
+        main_case(
+            "consts/reads_too_large",
+            "constants read more than 400000 values in all",
+            &large_reads,
+        ),
+        main_case(
+            "consts/reads_text_too_large",
+            "constants read more than 16 MiB of text in all",
+            &large_text_reads,
         ),
         // --- Types --------------------------------------------------------------------
         main_case(

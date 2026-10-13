@@ -74,6 +74,9 @@ const NESTING: usize = 256;
 /// The most values a constant's value holds (§4.1).
 const VALUES: usize = 100_000;
 
+/// The most values a load's constants read in all, each read counted whole (§4.1).
+const READS: usize = 400_000;
+
 /// The entry file of every case's tree.
 const ENTRY: &str = "daemon.afkd";
 
@@ -367,8 +370,8 @@ fn numbers() -> Vec<Adversary> {
     )]
 }
 
-/// Constants that refer to one another in a long line, or a ring, wrap one another, or
-/// each read the next one twice.
+/// Constants that refer to one another in a long line, or a ring, wrap one another, each
+/// read the next one twice, or each read one large constant.
 fn expansion() -> Vec<Adversary> {
     let chain = |n: usize| -> String {
         let mut text: String = (0..n - 1)
@@ -429,6 +432,38 @@ fn expansion() -> Vec<Adversary> {
         "Pair{ a: nil, b: nil }",
         3,
     );
+    // `C0 :: [ C1, C1 ]` to `C15 :: 1`, `C0` 65,535 values, then 1,000 constants that each
+    // read `C0` in `read`; and the line of the reader whose read takes the load's reads
+    // past [`READS`].
+    let readers = |read: fn(&str) -> String| {
+        let mut text: String = (0..15)
+            .map(|i| format!("C{i} :: [ C{}, C{0} ]\n", i + 1))
+            .collect();
+        text.push_str("C15 :: 1\n");
+        let mut reads: usize = (1..16).map(|j| 2 * ((1 << j) - 1)).sum();
+        let mut crossing = None;
+        for i in 0..1_000 {
+            text.push_str(&format!("A{i} :: {}\n", read("C0")));
+            reads += (1 << 16) - 1;
+            if reads > READS && crossing.is_none() {
+                crossing = Some(16 + i + 1);
+            }
+        }
+        (text, crossing.unwrap())
+    };
+    let too_much_read = format!("constants read more than {READS} values in all");
+    let (alias, alias_at) = readers(|c| c.to_string());
+    let (wrapped, wrapped_at) = readers(|c| format!("[ {c} ]"));
+    let (indexed, indexed_at) = readers(|c| format!("{c}[0]"));
+    // The largest load the read bound takes, in the form that holds the most memory per
+    // value: `M` one-entry maps 100 deep, 101 values, `L` 990 of it, read 99,990, and
+    // three readers of `L`, 299,973, so 399,963 values read in all.
+    let maps = format!(
+        "M :: {}1{}\nL :: [ {} ]\nA0 :: L\nA1 :: L\nA2 :: L\n",
+        "{ a: ".repeat(100),
+        " }".repeat(100),
+        ["M"; 990].join(", ")
+    );
     vec![
         Adversary::new(
             "expansion/a_constant_chain_of_600",
@@ -479,6 +514,28 @@ fn expansion() -> Vec<Adversary> {
             "expansion/a_doubling_struct_chain_of_64",
             entry(pair),
             errors(&[(ENTRY, pair_at, &too_large)]),
+        ),
+        Adversary::new(
+            "expansion/1000_aliases_of_a_large_constant",
+            entry(alias),
+            errors(&[(ENTRY, alias_at, &too_much_read)]),
+        ),
+        Adversary::new(
+            "expansion/1000_lists_of_a_large_constant",
+            entry(wrapped),
+            errors(&[(ENTRY, wrapped_at, &too_much_read)]),
+        ),
+        Adversary::new(
+            "expansion/1000_indexes_into_a_large_constant",
+            entry(indexed),
+            errors(&[(ENTRY, indexed_at, &too_much_read)]),
+        ),
+        // It must fit the address space with the whole pipeline, which only a clean load
+        // runs: the checker, the IR builder and lowering.
+        Adversary::new(
+            "expansion/the_largest_load_the_read_bound_takes",
+            entry(maps),
+            Expect::Clean,
         ),
     ]
 }

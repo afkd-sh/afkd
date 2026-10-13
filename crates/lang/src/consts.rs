@@ -27,6 +27,11 @@
 //!   constant a value reads counts whole, before the read copies it, so a chain of
 //!   constants that each read the next twice is one error at the constant that crosses
 //!   the bound, and a reader past it builds nothing.
+//! - **A load's constants read at most 400,000 values and 16 MiB of text in all**
+//!   (§4.1), four times what one value holds, each read counted whole before it is
+//!   copied. Only the read that crosses the bound reports, at the constant that made
+//!   it, which has no value; every read after it fails silently, so many constants
+//!   that each read one large value are one error, not one per reader.
 //! - **`run` and `self` are not load-time names.** An unbound `run` is an unknown name
 //!   whose hint says a constant is read before any run, and `self` is valid only in a
 //!   service's own slots (§12.6).
@@ -302,6 +307,12 @@ const MAX_VALUES: usize = 100_000;
 /// file holds.
 const MAX_TEXT: usize = 4 << 20;
 
+/// The most values a load's constants read in all (§4.1): four values at the bound.
+const MAX_READ_VALUES: usize = 4 * MAX_VALUES;
+
+/// The most text a load's constants read in all (§4.1), in UTF-8 bytes: 16 MiB.
+const MAX_READ_TEXT: usize = 4 * MAX_TEXT;
+
 /// How large a value is (§4.1): each value counts one, a list, map, struct or instance
 /// besides what it holds, and its text is every string it owns, in UTF-8 bytes: a
 /// string's, a map's keys, a struct's name and field names, an instance's schema,
@@ -327,16 +338,44 @@ impl Size {
         }
     }
 
-    /// The bound `self` is past, if any.
+    /// The bound on one value `self` is past, if any.
     fn over(self) -> Option<Over> {
-        if self.values > MAX_VALUES {
+        self.past(MAX_VALUES, MAX_TEXT)
+    }
+
+    /// The bound on a load's reads `self` is past, if any.
+    fn over_reads(self) -> Option<Over> {
+        self.past(MAX_READ_VALUES, MAX_READ_TEXT)
+    }
+
+    /// The bound of `values` values and `text` bytes of text `self` is past, if any.
+    fn past(self, values: usize, text: usize) -> Option<Over> {
+        if self.values > values {
             Some(Over::Values)
-        } else if self.text > MAX_TEXT {
+        } else if self.text > text {
             Some(Over::Text)
         } else {
             None
         }
     }
+}
+
+/// Which bound a diagnostic reports (§4.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Bound {
+    /// One constant's value.
+    Value,
+    /// What a load's constants read in all.
+    Reads,
+}
+
+/// What the node being evaluated has read out of the memo (§4.1).
+#[derive(Clone, Copy, Default)]
+struct Charge {
+    /// Every value it read, counted against the bound on its own value.
+    copied: Size,
+    /// The bound on a load's reads its read crossed, if one did.
+    crossed: Option<Over>,
 }
 
 /// The evaluator's memo, and the stack cycles are found on.
@@ -348,24 +387,26 @@ pub(crate) struct Memo<'p> {
     /// Nodes on a cycle: they end with no value, whatever they computed.
     poisoned: HashSet<Node<'p>>,
     /// What the node being evaluated has read out of the memo so far (§4.1).
-    copied: Size,
+    charge: Charge,
+    /// What every read of the load has copied (§4.1).
+    spent: Size,
 }
 
 impl<'p> Memo<'p> {
-    /// The value of constant `name` of `pkg`, if it evaluated.
-    pub(crate) fn const_value(&self, pkg: &'p str, name: &'p str) -> Option<Value> {
-        self.value(Node::Const(pkg, name))
+    /// The value of constant `name` of `pkg`, if it evaluated, moved out of the memo.
+    pub(crate) fn take_const(&mut self, pkg: &'p str, name: &'p str) -> Option<Value> {
+        self.take(Node::Const(pkg, name))
     }
 
-    /// The value of local constant `id`, if it evaluated.
-    pub(crate) fn local_value(&self, id: usize) -> Option<Value> {
-        self.value(Node::Local(id))
+    /// The value of local constant `id`, if it evaluated, moved out of the memo.
+    pub(crate) fn take_local(&mut self, id: usize) -> Option<Value> {
+        self.take(Node::Local(id))
     }
 
-    /// The value `node` evaluated to, if it did.
-    fn value(&self, node: Node<'p>) -> Option<Value> {
-        match self.states.get(&node) {
-            Some(State::Done(done)) => done.as_ref().map(|(value, _)| value.clone()),
+    /// The value `node` evaluated to, if it did, moved out of the memo.
+    fn take(&mut self, node: Node<'p>) -> Option<Value> {
+        match self.states.remove(&node) {
+            Some(State::Done(done)) => done.map(|(value, _)| value),
             Some(State::Forcing) | None => None,
         }
     }
@@ -426,15 +467,28 @@ impl<'p> Resolver<'p, '_> {
     }
 
     /// The value of `node`, read by the node being evaluated, which pays its whole size
-    /// before it is copied (§4.1): a read past the bound copies nothing and fails
-    /// silently, and the reader reports it.
+    /// before it is copied, against its own value's bound and then the load's (§4.1): a
+    /// read past either copies nothing and fails silently. The reader reports its own
+    /// value's bound, and the load's only when this read crossed it from under it.
     fn read(&mut self, node: Node<'p>) -> Option<Value> {
         self.force(node);
         let Some(State::Done(Some((value, size)))) = self.memo.states.get(&node) else {
             return None;
         };
-        self.memo.copied = self.memo.copied.plus(*size);
-        self.memo.copied.over().is_none().then(|| value.clone())
+        let charge = &mut self.memo.charge;
+        charge.copied = charge.copied.plus(*size);
+        if charge.copied.over().is_some() {
+            return None;
+        }
+        let was = self.memo.spent;
+        self.memo.spent = was.plus(*size);
+        if let Some(over) = self.memo.spent.over_reads() {
+            if was.over_reads().is_none() {
+                charge.crossed = Some(over);
+            }
+            return None;
+        }
+        Some(value.clone())
     }
 
     /// Evaluates `root`, memoized. What it reads is forced first, depth first, on a work
@@ -465,26 +519,29 @@ impl<'p> Resolver<'p, '_> {
             let node = *node;
             frames.pop();
             // A dep forced lazily inside counts its own reads, not this node's.
-            let outer = std::mem::take(&mut self.memo.copied);
+            let outer = std::mem::take(&mut self.memo.charge);
             let value = self.eval_node(node);
-            let copied = std::mem::replace(&mut self.memo.copied, outer);
-            let value = self.bounded(node, value, copied);
+            let charge = std::mem::replace(&mut self.memo.charge, outer);
+            let value = self.bounded(node, value, charge);
             self.done(node, value);
         }
     }
 
-    /// `node`'s value, which read `copied` out of the memo, with its size: none, reported
-    /// at `node`, when it or what it read is past a bound (§4.1). The depth is checked
-    /// before the size is walked, so the walk recurses at most [`MAX_DEPTH`] deep.
+    /// `node`'s value, which read `charge` out of the memo, with its size: none, reported
+    /// at `node`, when it or what it read is past a bound, or its read crossed the load's
+    /// (§4.1). The depth is checked before the size is walked, so the walk recurses at
+    /// most [`MAX_DEPTH`] deep.
     fn bounded(
         &mut self,
         node: Node<'p>,
         value: Option<Value>,
-        copied: Size,
+        charge: Charge,
     ) -> Option<(Value, Size)> {
         let (file, span) = self.node_site(node);
-        let fault = if let Some(over) = copied.over() {
-            value_too_large(span, over)
+        let fault = if let Some(over) = charge.copied.over() {
+            value_too_large(span, over, Bound::Value)
+        } else if let Some(over) = charge.crossed {
+            value_too_large(span, over, Bound::Reads)
         } else {
             let value = value?;
             if nests_deeper(&value, MAX_DEPTH) {
@@ -493,7 +550,7 @@ impl<'p> Resolver<'p, '_> {
                 let mut size = Size::default();
                 match measure(&value, &mut size) {
                     Ok(()) => return Some((value, size)),
-                    Err(over) => value_too_large(span, over),
+                    Err(over) => value_too_large(span, over, Bound::Value),
                 }
             }
         };
@@ -1409,17 +1466,36 @@ pub(crate) fn value_too_deep(span: Span) -> Diagnostic {
 }
 
 /// "value larger than …" at `span`, a constant whose value, or what it reads, is past
-/// [`MAX_VALUES`] values or [`MAX_TEXT`] bytes of text.
-fn value_too_large(span: Span, over: Over) -> Diagnostic {
-    let message = match over {
-        Over::Values => format!("value larger than {MAX_VALUES} values"),
-        Over::Text => format!("value larger than {} MiB of text", MAX_TEXT >> 20),
+/// [`MAX_VALUES`] values or [`MAX_TEXT`] bytes of text; or, for [`Bound::Reads`],
+/// "constants read more than …", the constant whose read took the load's reads past
+/// [`MAX_READ_VALUES`] values or [`MAX_READ_TEXT`] bytes of text.
+fn value_too_large(span: Span, over: Over, bound: Bound) -> Diagnostic {
+    let message = match (bound, over) {
+        (Bound::Value, Over::Values) => format!("value larger than {MAX_VALUES} values"),
+        (Bound::Value, Over::Text) => format!("value larger than {} MiB of text", MAX_TEXT >> 20),
+        (Bound::Reads, Over::Values) => {
+            format!("constants read more than {MAX_READ_VALUES} values in all")
+        }
+        (Bound::Reads, Over::Text) => {
+            format!(
+                "constants read more than {} MiB of text in all",
+                MAX_READ_TEXT >> 20
+            )
+        }
     };
-    Diagnostic::error(span, message).hint(format!(
-        "a constant's value holds at most {MAX_VALUES} values and {} MiB of text, and each \
-         constant it reads counts whole",
-        MAX_TEXT >> 20
-    ))
+    let hint = match bound {
+        Bound::Value => format!(
+            "a constant's value holds at most {MAX_VALUES} values and {} MiB of text, and \
+             each constant it reads counts whole",
+            MAX_TEXT >> 20
+        ),
+        Bound::Reads => format!(
+            "the constants of a load read at most {MAX_READ_VALUES} values and {} MiB of \
+             text in all, and each read counts the constant it reads whole",
+            MAX_READ_TEXT >> 20
+        ),
+    };
+    Diagnostic::error(span, message).hint(hint)
 }
 
 /// Adds `value`'s size to `size`, stopping at the first bound it passes. Recurses as
