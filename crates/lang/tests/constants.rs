@@ -373,6 +373,57 @@ TEXT [TEXT] = "2d12h 2h30m 2s"
     );
 }
 
+#[test]
+fn an_instance_field_written_as_a_list_keeps_it_and_a_lone_item_is_a_list_of_it() {
+    // A lone value of a list field is the list of it, and a value that already is a
+    // list is that list (§4.3, §5.11), at every level of a nested list type: a
+    // `list[list[int]]` field written as a constant once came back a level deeper than
+    // its type, and a four-deep one three levels deeper.
+    let main = r##"
+A2   :: [ [ 1, 2 ], [ ] ]
+A4   :: [ [ [ [ 1 ] ], [ ] ], [ ] ]
+TAGS :: [ "日本 ✓", "b" ]
+
+Batch :: schema {
+  pairs:   list[list[int]],
+  maybe:   list[list[int]]?,
+  summed:  list[list[int]],
+  deep:    list[list[list[list[int]]]],
+  wrapped: list[list[int]],
+  one:     list[string],
+  names:   list[string],
+}
+
+big :: Batch {
+  pairs   A2
+  maybe   A2
+  summed  A2 + [ [ 3 ] ]
+  deep    A4
+  wrapped [ 1 ]
+  one     "日本 ✓"
+  names   TAGS
+}
+
+P :: big.pairs
+M :: big.maybe
+S :: big.summed
+D :: big.deep
+W :: big.wrapped
+O :: big.one
+N :: big.names
+"##;
+    let (diagnostics, values) = on_a_2_mib_thread(vec![("daemon.afkd".into(), main.into())]);
+    assert_text(&diagnostics, "");
+    assert_eq!(value_of(&values, "A2"), "[ [ 1, 2 ], [ ] ]");
+    assert_eq!(value_of(&values, "P"), value_of(&values, "A2"));
+    assert_eq!(value_of(&values, "M"), value_of(&values, "A2"));
+    assert_eq!(value_of(&values, "S"), "[ [ 1, 2 ], [ ], [ 3 ] ]");
+    assert_eq!(value_of(&values, "D"), value_of(&values, "A4"));
+    assert_eq!(value_of(&values, "W"), "[ [ 1 ] ]");
+    assert_eq!(value_of(&values, "O"), r#"[ "日本 ✓" ]"#);
+    assert_eq!(value_of(&values, "N"), value_of(&values, "TAGS"));
+}
+
 /// `files`' config loaded, resolved and checked on a 2 MiB thread, the default for a
 /// spawned one: every diagnostic, then the values of main's top-level names.
 fn on_a_2_mib_thread(files: Vec<(String, String)>) -> (String, String) {

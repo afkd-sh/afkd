@@ -44,10 +44,10 @@
 //!   missing one has no value, silently.
 //! - **An instance is a value** (§5.11), evaluated as a constant is: every value field of
 //!   its schema, a written one as a settings body takes it (a bare word of an enum
-//!   field is its member, a lone value of a list field the list of it), one left out
-//!   its default, evaluated once in the schema's file, or `nil` for a `T?`. Its written
-//!   slots are procs, by identity. What the settings check reports leaves it with no
-//!   value, silently.
+//!   field is its member, a lone value of a list field the list of it, a value that
+//!   already is a list that list), one left out its default, evaluated once in the
+//!   schema's file, or `nil` for a `T?`. Its written slots are procs, by identity. What
+//!   the settings check reports leaves it with no value, silently.
 //! - **A proc is a value** (§8.1), by identity: a top-level or imported one's
 //!   ([`ProcRef::Named`]). A local proc's hidden identity is the IR builder's to give, so
 //!   a local constant holds one by place ([`ProcRef::Local`]), which the builder names.
@@ -937,7 +937,8 @@ impl<'p> Resolver<'p, '_> {
     /// `expr`, the value an instance writes for a field of type `ty` declared in
     /// `schema_file`, as a settings body takes it (§4.3): a bare word of the field's
     /// enum is that member, a bare word that names nothing is the settings check's to
-    /// report, and a lone value of a list field is the list of it.
+    /// report, a lone value of a list field is the list of it, and a value that already
+    /// is a list is that list.
     fn eval_field(
         &mut self,
         cx: Cx,
@@ -957,8 +958,10 @@ impl<'p> Resolver<'p, '_> {
                     .collect();
                 items.into_iter().collect::<Option<_>>().map(Value::List)
             }
+            // A lone item is the list of it; a value that already is a list is that list,
+            // at every level, as the settings check takes it (schema.rs).
             (TypeKind::List(item), _) => match self.eval_field(cx, expr, item, schema_file)? {
-                list @ Value::List(_) if !matches!(item.kind, TypeKind::List(_)) => Some(list),
+                list @ Value::List(_) => Some(list),
                 one => Some(Value::List(vec![one])),
             },
             (TypeKind::Named(name), ExprKind::Name(word))

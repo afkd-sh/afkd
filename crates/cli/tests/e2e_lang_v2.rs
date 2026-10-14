@@ -216,6 +216,58 @@ fn a_package_imported_under_as_runs_under_its_identity() {
 }
 
 #[test]
+fn a_run_reads_a_nested_list_field_written_as_a_constant() {
+    // An instance's `list[list[int]]` field written as a constant is that constant, not
+    // a list of it (§4.3, §5.11): the run reads two rows, and `rows[1]` is in range.
+    // A lone string in a `list[string]` field is still the list of it.
+    let home = home_with_tree();
+    let reader = r#"
+GRID :: [ [ 1, 2, 3 ], [ 4 ] ]
+
+Layout :: schema { rows: list[list[int]], tags: list[string] }
+
+board :: Layout {
+  rows GRID
+  tags "日本 ✓"
+}
+
+reader :: service(interval) {
+  every 100ms
+
+  on_run(run: core.Run) {
+    rows := board.rows
+    $ echo rows: #{len(rows)} #{len(rows[0])} #{rows[1][0]} tags: #{len(board.tags)} #{board.tags[0]}
+    $ touch reader.marker
+  }
+}
+"#;
+    edit(home.path(), "daemon.afkd", |s| {
+        let s = s.replacen(
+            "import \"core:manual\"\n",
+            "import \"core:interval\"; import \"core:manual\"\n",
+            1,
+        );
+        format!("{s}{reader}")
+    });
+    let validate = run_subcommand(home.path(), "validate");
+    let stderr = String::from_utf8_lossy(&validate.stderr);
+    assert_eq!(validate.status.code(), Some(0), "stderr=\n{stderr}");
+    assert_eq!(stderr, "", "the instance loads clean");
+
+    let out = run_observing(home.path(), "reader.marker");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
+    let logs: String = run_logs(home.path(), "reader")
+        .iter()
+        .map(|log| std::fs::read_to_string(log).expect("read a run.log"))
+        .collect();
+    assert!(
+        logs.contains("rows: 2 3 4 tags: 1 日本 ✓"),
+        "no `rows:` line in the reader's run logs:\n{logs}"
+    );
+}
+
+#[test]
 fn validate_prints_every_v2_error_in_the_18_1_shape() {
     let home = home_with_tree();
     break_tree(home.path());
