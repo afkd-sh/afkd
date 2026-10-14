@@ -15,11 +15,12 @@
 //!
 //! Decisions the spec leaves to the resolver:
 //! - **Enum words.** In a setting a bare word is a schema enum value where the schema
-//!   can take one: the setting's whole value, or an item of a list that is its whole
-//!   value (`effort high`, `days [ mon ]`). There an unresolved name is left to the
-//!   schema check. In code an enum value is written `.word`, but an unresolved bare name
-//!   that is a whole argument of a std or plugin call is left to the checker too, which
-//!   knows the parameter and reports it with its `.word` spelling
+//!   can take one: the setting's whole value, an item of a list that is its whole
+//!   value, or an entry value of a map that is (`effort high`, `days [ mon ]`,
+//!   `by { web: canary }`). There an unresolved name is left to the schema check. In
+//!   code an enum value is written `.word`, but an unresolved bare name that is a whole
+//!   argument of a std or plugin call is left to the checker too, which knows the
+//!   parameter and reports it with its `.word` spelling
 //!   (`kanban.move_to(card, "Review", at=top)`). Anywhere else it is an error.
 //! - **Dotted first segment.** A top-level name of the current package is a first
 //!   segment too, ahead of imports, std packages and plugins, since `sites.blog` and
@@ -1801,6 +1802,15 @@ impl<'p> Resolver<'p, '_> {
                                 _ => VALUE,
                             };
                             self.walk_expr(w, item, pos);
+                        }
+                    }
+                    ExprKind::Map(entries) => {
+                        for entry in entries {
+                            let pos = match entry.value.kind {
+                                ExprKind::Name(_) => SETTING,
+                                _ => VALUE,
+                            };
+                            self.walk_expr(w, &entry.value, pos);
                         }
                     }
                     _ if paths && listed_scratch(value) && w.local("run").is_none() => {

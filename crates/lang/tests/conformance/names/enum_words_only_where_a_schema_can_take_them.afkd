@@ -1,8 +1,9 @@
 // case: fail
 // spec: 3.5, 5.2
-// A bare word is left to the schema check as a setting's whole value or an item of a
-// list that is one, where the schema names the words it takes; elsewhere it is an
-// unknown name, and a call's argument writes its enum value with a leading dot.
+// A bare word is left to the schema check as a setting's whole value, an item of a list
+// or an entry value of a map that is one, where the schema names the words it takes;
+// elsewhere it is an unknown name, and a call's argument writes its enum value with a
+// leading dot.
 import "core"; import "core:daily"; import "@test/kanban"; import "vendor:claude"
 
 gate :: proc(level: string) { }
@@ -14,7 +15,7 @@ builder :: agent(claude) {
 nightly :: service(daily) {
   at   [ "02:00" ]
   days [ mon, tue, wed ]
-  env { MODE: hihg } // error: unknown name "hihg" // error: unknown name "hihg" // hint: a string is quoted: "hihg"
+  env { MODE: hihg } // error: unknown name "hihg" // hint: a string is quoted: "hihg"
   on_run(run: core.Run) { }
   on_stop() {
     gate(hihg) // error: unknown name "hihg"

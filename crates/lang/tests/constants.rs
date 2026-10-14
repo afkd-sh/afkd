@@ -575,6 +575,82 @@ daemon.afkd:11:10: error: pinned has no value "redd"
     );
 }
 
+#[test]
+fn a_map_field_of_a_user_enum_takes_its_members_bare_and_an_unknown_word_once() {
+    // An entry value of a map that is a setting's whole value takes a bare enum word as a
+    // list item does (§4.3, §5.11), a `map[E?]`'s `nil` and a `map[E]?`'s members
+    // included. Every member was refused as `unknown name "red"`, by the resolver and
+    // again by the evaluator. An unknown word is one error with its did-you-mean, as for
+    // an `E` field.
+    let dir = config_dir(&[(
+        "daemon.afkd",
+        r##"
+Color :: enum { red, green }
+
+Batch :: schema {
+  by:  map[Color],
+  opt: map[Color?],
+  may: map[Color]?,
+}
+
+big :: Batch {
+  by  { a: red, b: green }
+  opt { a: nil, b: green }
+  may { a: red }
+}
+
+B :: big.by
+O :: big.opt
+M :: big.may
+"##,
+    )]);
+    assert_typecheck(dir.path(), &[], &[], "");
+    let values = evaluated(dir.path(), &[], &[], "main");
+    assert_eq!(value_of(&values, "B"), r#"{ a: "red", b: "green" }"#);
+    assert_eq!(value_of(&values, "O"), r#"{ a: nil, b: "green" }"#);
+    assert_eq!(value_of(&values, "M"), r#"{ a: "red" }"#);
+
+    let dir = config_dir(&[(
+        "daemon.afkd",
+        r##"
+Color :: enum { red, green }
+
+Batch :: schema {
+  by:  map[Color],
+  opt: map[Color?],
+  may: map[Color]?,
+}
+
+big :: Batch {
+  by  { a: redd }
+  opt { a: gren }
+  may { a: redd }
+}
+"##,
+    )]);
+    assert_typecheck(
+        dir.path(),
+        &[],
+        &[],
+        r#"daemon.afkd:11:12: error: by has no value "redd"
+  by  { a: redd }
+           ^^^^
+  hint: did you mean "red"?
+  note: by takes red or green
+daemon.afkd:12:12: error: opt has no value "gren"
+  opt { a: gren }
+           ^^^^
+  hint: did you mean "green"?
+  note: opt takes red or green
+daemon.afkd:13:12: error: may has no value "redd"
+  may { a: redd }
+           ^^^^
+  hint: did you mean "red"?
+  note: may takes red or green
+"#,
+    );
+}
+
 /// `files`' config loaded, resolved and checked on a 2 MiB thread, the default for a
 /// spawned one: every diagnostic, then the values of main's top-level names.
 fn on_a_2_mib_thread(files: Vec<(String, String)>) -> (String, String) {

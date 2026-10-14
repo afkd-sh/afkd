@@ -45,9 +45,10 @@
 //! - **An instance is a value** (§5.11), evaluated as a constant is: every value field of
 //!   its schema, a written one as a settings body takes it (a bare word of an enum
 //!   field is its member, a lone value of a list field the list of it, a value that
-//!   already is a list that list), one left out its default, evaluated once in the
-//!   schema's file, or `nil` for a `T?`. Its written slots are procs, by identity. What
-//!   the settings check reports leaves it with no value, silently.
+//!   already is a list that list, a map field's entry values each as its item type
+//!   takes them), one left out its default, evaluated once in the schema's file, or
+//!   `nil` for a `T?`. Its written slots are procs, by identity. What the settings check
+//!   reports leaves it with no value, silently.
 //! - **A proc is a value** (§8.1), by identity: a top-level or imported one's
 //!   ([`ProcRef::Named`]). A local proc's hidden identity is the IR builder's to give, so
 //!   a local constant holds one by place ([`ProcRef::Local`]), which the builder names.
@@ -938,7 +939,8 @@ impl<'p> Resolver<'p, '_> {
     /// `schema_file`, as a settings body takes it (§4.3): a bare word of the field's
     /// enum is that member, a bare word that names nothing is the settings check's to
     /// report, a lone value of a list field is the list of it, a value that already is a
-    /// list is that list, and `nil` for a `list[T]?` field is `nil`.
+    /// list is that list, a map field's entry values are each as its item type takes
+    /// them, and `nil` for a `list[T]?` field is `nil`.
     fn eval_field(
         &mut self,
         cx: Cx,
@@ -965,6 +967,19 @@ impl<'p> Resolver<'p, '_> {
                 Value::Nil if optional => Some(Value::Nil),
                 one => Some(Value::List(vec![one])),
             },
+            (TypeKind::Map(item), ExprKind::Map(entries)) => {
+                let mut map = BTreeMap::new();
+                let mut ok = true;
+                for entry in entries {
+                    match self.eval_field(cx, &entry.value, item, schema_file) {
+                        Some(value) => {
+                            map.entry(entry.key.name.clone()).or_insert(value);
+                        }
+                        None => ok = false,
+                    }
+                }
+                ok.then_some(Value::Map(map))
+            }
             (TypeKind::Named(name), ExprKind::Name(word))
                 if self.enum_named(schema_file, name).is_some() =>
             {

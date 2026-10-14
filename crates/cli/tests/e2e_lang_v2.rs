@@ -387,6 +387,65 @@ reader :: service(interval) {
 }
 
 #[test]
+fn a_run_reads_a_member_out_of_a_map_field_of_a_user_enum() {
+    // A map field of a user enum takes its members bare as entry values (§4.3, §5.11),
+    // and the run reads each one as the member. The bare words were refused as unknown
+    // names.
+    let home = home_with_tree();
+    let reader = r#"
+Color :: enum { red, green }
+
+Batch :: schema { by: map[Color] }
+
+big :: Batch {
+  by { web: red, docs: green }
+}
+
+reader :: service(interval) {
+  every 100ms
+
+  on_run(run: core.Run) {
+    $ echo web: #{big.by["web"]}
+    if big.by["docs"] == .green {
+      $ echo docs: green
+    }
+    $ touch reader.marker
+  }
+}
+"#;
+    edit(home.path(), "daemon.afkd", |s| {
+        let s = s.replacen(
+            "import \"core:manual\"\n",
+            "import \"core:interval\"; import \"core:manual\"\n",
+            1,
+        );
+        format!("{s}{reader}")
+    });
+    let validate = run_subcommand(home.path(), "validate");
+    let stderr = String::from_utf8_lossy(&validate.stderr);
+    assert_eq!(validate.status.code(), Some(0), "stderr=\n{stderr}");
+    assert_eq!(stderr, "", "the instance loads clean");
+
+    // The marker is touched either way, so a wrong value is a missing line, not a
+    // timeout.
+    let out = run_observing(home.path(), "reader.marker");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
+    let logs: String = run_logs(home.path(), "reader")
+        .iter()
+        .map(|log| std::fs::read_to_string(log).expect("read a run.log"))
+        .collect();
+    assert!(
+        logs.contains("web: red"),
+        "no `web: red` line in the reader's run logs:\n{logs}"
+    );
+    assert!(
+        logs.contains("docs: green"),
+        "no `docs: green` line in the reader's run logs:\n{logs}"
+    );
+}
+
+#[test]
 fn validate_prints_every_v2_error_in_the_18_1_shape() {
     let home = home_with_tree();
     break_tree(home.path());
