@@ -651,6 +651,69 @@ daemon.afkd:13:12: error: may has no value "redd"
     );
 }
 
+#[test]
+fn a_dotted_member_in_a_map_entry_is_hinted_as_the_entry_and_elsewhere_as_the_key() {
+    // A `.word` where a setting takes a bare word is one error whose hint is the bare word
+    // (§4.3, §5.2). For an entry value of a map the hint wrote the setting's key, `write
+    // dot red`, which writes a word where a map is expected; it now writes the entry,
+    // `write b: red`, with its key as written. A whole value and a list item keep `write
+    // one red`.
+    let dir = config_dir(&[(
+        "daemon.afkd",
+        r##"
+Color :: enum { red, green }
+
+Batch :: schema {
+  one:  Color,
+  days: list[Color],
+  dot:  map[Color],
+  opt:  map[Color?],
+  may:  map[Color]?,
+  q:    map[Color],
+}
+
+big :: Batch {
+  one  .red
+  days .red, green
+  dot  { a: green, b: .red }
+  opt  { a: .green }
+  may  { a: .red }
+  q    { "x-y": .red }
+}
+"##,
+    )]);
+    assert_typecheck(
+        dir.path(),
+        &[],
+        &[],
+        r#"daemon.afkd:14:8: error: .red is written bare in a setting
+  one  .red
+       ^^^^
+  hint: write one red
+daemon.afkd:15:8: error: .red is written bare in a setting
+  days .red, green
+       ^^^^
+  hint: write days red
+daemon.afkd:16:23: error: .red is written bare in a setting
+  dot  { a: green, b: .red }
+                      ^^^^
+  hint: write b: red
+daemon.afkd:17:13: error: .green is written bare in a setting
+  opt  { a: .green }
+            ^^^^^^
+  hint: write a: green
+daemon.afkd:18:13: error: .red is written bare in a setting
+  may  { a: .red }
+            ^^^^
+  hint: write a: red
+daemon.afkd:19:17: error: .red is written bare in a setting
+  q    { "x-y": .red }
+                ^^^^
+  hint: write "x-y": red
+"#,
+    );
+}
+
 /// `files`' config loaded, resolved and checked on a 2 MiB thread, the default for a
 /// spawned one: every diagnostic, then the values of main's top-level names.
 fn on_a_2_mib_thread(files: Vec<(String, String)>) -> (String, String) {

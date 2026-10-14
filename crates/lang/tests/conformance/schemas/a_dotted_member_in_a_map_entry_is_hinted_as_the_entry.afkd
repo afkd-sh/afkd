@@ -1,0 +1,17 @@
+// case: fail
+// spec: 4.3, 5.2
+// A `.word` where a setting takes a bare word is hinted with the bare word: after the key
+// for a whole value or a list item, and as the entry itself for a map entry.
+Stage :: enum { canary, stable }
+
+Target :: schema {
+  pinned: Stage,
+  order:  list[Stage],
+  by:     map[Stage],
+}
+
+staging :: Target {
+  pinned .canary // error: .canary is written bare in a setting // hint: write pinned canary
+  order  .canary, stable // error: .canary is written bare in a setting // hint: write order canary
+  by     { web: canary, docs: .stable } // error: .stable is written bare in a setting // hint: write docs: stable
+}

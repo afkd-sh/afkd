@@ -984,7 +984,8 @@ fn jitter<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, lo: &'a Expr, hi: &'a Ex
 fn check_value<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr, ty: &ValueType) {
     let name = key.name.as_str();
     match ty {
-        ValueType::Enum(words) | ValueType::Or(_, words) if dotted_word(cx, name, expr, words) => {}
+        ValueType::Enum(words) | ValueType::Or(_, words)
+            if dotted_word(cx, name, expr, words, name) => {}
         ValueType::Enum(words) => enum_word(cx, name, expr, words),
         ValueType::Or(base, words) => {
             if !or_word(cx, name, expr, base, words) {
@@ -1015,7 +1016,11 @@ fn check_value<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr, ty:
                             .hint(format!("write {}", env_name(&entry.key.name))),
                         );
                     }
-                    check_value(cx, key, &entry.value, item);
+                    let entry_key = format!("{}:", cx.text(entry.key.span));
+                    match entry_words(item) {
+                        Some(words) if dotted_word(cx, name, &entry.value, words, &entry_key) => {}
+                        _ => check_value(cx, key, &entry.value, item),
+                    }
                 }
             }
             _ => scalar(cx, key, expr, ty, &[]),
@@ -1060,7 +1065,9 @@ fn list_value<'a, C: SettingsCx<'a>>(
         return;
     }
     if let ValueType::Or(base, words) = item {
-        if dotted_word(cx, &key.name, expr, words) || or_word(cx, &key.name, expr, base, words) {
+        if dotted_word(cx, &key.name, expr, words, &key.name)
+            || or_word(cx, &key.name, expr, base, words)
+        {
             return;
         }
     }
@@ -1387,11 +1394,14 @@ pub(crate) fn lone_value(item: &ValueType, value: Value) -> ir::SettingValue {
 
 /// Whether `expr` is a `.word`, the code spelling of an enum value, where setting `key`
 /// takes a bare word: reported once, with the bare spelling when it is one of `words`.
+/// The hint writes `write` ahead of the bare word: the key for a whole value or a list
+/// item, and the entry's `key:` for a map entry.
 fn dotted_word<'a, C: SettingsCx<'a>>(
     cx: &mut C,
     key: &str,
     expr: &Expr,
     words: &[String],
+    write: &str,
 ) -> bool {
     let ExprKind::EnumValue(member) = &expr.kind else {
         return false;
@@ -1399,7 +1409,7 @@ fn dotted_word<'a, C: SettingsCx<'a>>(
     let word = member.name.as_str();
     let diag = if words.iter().any(|w| w == word) {
         Diagnostic::error(expr.span, format!(".{word} is written bare in a setting"))
-            .hint(format!("write {key} {word}"))
+            .hint(format!("write {write} {word}"))
     } else {
         let takes = format!("{key} takes {}", or_list(words));
         word_error(expr.span, key, word, words, takes)
@@ -1407,6 +1417,15 @@ fn dotted_word<'a, C: SettingsCx<'a>>(
     };
     cx.push(diag);
     true
+}
+
+/// The bare words an entry of a map of `ty` takes, a `T?`'s included.
+fn entry_words(ty: &ValueType) -> Option<&[String]> {
+    match ty {
+        ValueType::Enum(words) | ValueType::Or(_, words) => Some(words),
+        ValueType::Optional(inner, _) => entry_words(inner),
+        _ => None,
+    }
 }
 
 /// A value that must be one of `words`, written bare.
