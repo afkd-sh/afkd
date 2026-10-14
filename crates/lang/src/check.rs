@@ -330,6 +330,10 @@ struct Checker<'a> {
     charged: HashSet<(FileId, usize)>,
     /// An instance's fields are being typed, whose reads the evaluator counted.
     instance_fields: bool,
+    /// Each sandbox's bound paths, once loaded (§10.1).
+    binds: HashMap<DeclKey, Option<HashSet<String>>>,
+    /// Whether `binds` were loaded past the load's read bound.
+    binds_past: bool,
     diags: Vec<FileDiagnostic>,
 }
 
@@ -635,6 +639,8 @@ impl<'a> Checker<'a> {
             reads: resolved.reads,
             charged: HashSet::new(),
             instance_fields: false,
+            binds: HashMap::new(),
+            binds_past: false,
             diags: Vec::new(),
         };
         for (pkg, package) in &program.packages {

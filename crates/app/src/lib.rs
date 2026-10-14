@@ -2431,14 +2431,14 @@ fn scratch_root(config: &Config, service: &Service) -> std::path::PathBuf {
 /// moved to another config — and its card falls free to whoever can take it, rather than being
 /// stranded forever waiting on a service that will never poll again.
 fn service_roster(config: &Config) -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
-    for service in &config.services {
-        let base = instance_base(&service.name).unwrap_or(&service.name);
-        if !names.iter().any(|n| n == base) {
-            names.push(base.to_string());
-        }
-    }
-    names
+    let mut seen = std::collections::HashSet::new();
+    config
+        .services
+        .iter()
+        .map(|service| instance_base(&service.name).unwrap_or(&service.name))
+        .filter(|base| seen.insert(*base))
+        .map(str::to_string)
+        .collect()
 }
 
 /// The **ephemeral** per-service scratch base a `persist_runs false` service's runs — a

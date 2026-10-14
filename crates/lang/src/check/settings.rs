@@ -836,42 +836,24 @@ impl<'a> Checker<'a> {
             return;
         };
         let jail_file = self.sites[&key(jail)].file;
-        let jail_sc = Scope::new(jail_file, Site::Setting);
-        let mut binds = Vec::new();
-        for setting in def.body.iter().flat_map(|b| &b.settings) {
-            if !matches!(setting.key.name.as_str(), "read_only" | "read_write") {
-                continue;
-            }
-            let SettingValue::Expr(value) = &setting.value else {
-                return;
-            };
-            // A listed scratch dir, which is bound per run anyway, never covers.
-            let loaded = match &value.kind {
-                ExprKind::List(items) => items
-                    .iter()
-                    .filter(|item| !listed_scratch(item))
-                    .map(|item| self.load_value(&jail_sc, item))
-                    .collect::<Option<Vec<_>>>(),
-                _ if listed_scratch(value) => Some(Vec::new()),
-                // A constant list, or one path alone.
-                _ => match self.load_value(&jail_sc, value) {
-                    Some(Value::List(items)) => Some(items),
-                    Some(value) => Some(vec![value]),
-                    None => None,
-                },
-            };
-            match loaded {
-                Some(items) => binds.extend(items),
-                None => return,
-            }
+        // Past the load's read bound a constant read is refused, so binds loaded before then
+        // are loaded again, once.
+        if self.reads.is_past() && !self.binds_past {
+            self.binds.clear();
+            self.binds_past = true;
         }
-        let under = |bind: &str| {
-            let (dir, bind) = (dir.trim_end_matches('/'), bind.trim_end_matches('/'));
-            dir == bind || dir.starts_with(&format!("{bind}/"))
+        if !self.binds.contains_key(&key(jail)) {
+            let binds = self.sandbox_binds(jail_file, def);
+            self.binds.insert(key(jail), binds);
+        }
+        let Some(binds) = &self.binds[&key(jail)] else {
+            return;
         };
-        let covered = binds
-            .iter()
-            .any(|b| matches!(b, Value::Str(bind) if under(bind)));
+        let trimmed = dir.trim_end_matches('/');
+        let covered = binds.contains(trimmed)
+            || trimmed
+                .match_indices('/')
+                .any(|(i, _)| binds.contains(&trimmed[..i]));
         if covered {
             return;
         }
@@ -889,6 +871,39 @@ impl<'a> Checker<'a> {
             .note(note)
             .hint("bind work_dir in read_write or read_only, or move it under a bound path"),
         );
+    }
+
+    /// The paths sandbox `def`'s `read_only` and `read_write` bind, each without a trailing
+    /// `/`, or `None` when one is not known at load (§10.1).
+    fn sandbox_binds(&self, jail_file: FileId, def: &'a Definition) -> Option<HashSet<String>> {
+        let jail_sc = Scope::new(jail_file, Site::Setting);
+        let mut binds = HashSet::new();
+        for setting in def.body.iter().flat_map(|b| &b.settings) {
+            if !matches!(setting.key.name.as_str(), "read_only" | "read_write") {
+                continue;
+            }
+            let SettingValue::Expr(value) = &setting.value else {
+                return None;
+            };
+            // A listed scratch dir, which is bound per run anyway, never covers; a
+            // constant list, or one path alone.
+            let (items, spread) = match &value.kind {
+                ExprKind::List(items) => (items.as_slice(), false),
+                _ => (std::slice::from_ref(value), true),
+            };
+            for item in items.iter().filter(|item| !listed_scratch(item)) {
+                let paths = match self.load_value(&jail_sc, item)? {
+                    Value::List(paths) if spread => paths,
+                    path => vec![path],
+                };
+                for path in paths {
+                    if let Value::Str(path) = path {
+                        binds.insert(path.trim_end_matches('/').to_string());
+                    }
+                }
+            }
+        }
+        Some(binds)
     }
 
     /// The definition a setting's value names: `lane`, `pkg.lane`.

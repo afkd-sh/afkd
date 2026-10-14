@@ -157,6 +157,16 @@ fn error(line: usize, message: &str) -> Marker {
     }
 }
 
+/// A warning marker at `line` naming `message`.
+fn warning(line: usize, message: &str) -> Marker {
+    Marker {
+        line,
+        severity: Severity::Warning,
+        message: message.to_string(),
+        labels: Vec::new(),
+    }
+}
+
 // --- The committed cases --------------------------------------------------------------------
 
 /// Every committed case, in path order, or why one could not be read.
@@ -487,6 +497,26 @@ fn expansion() -> Vec<Adversary> {
         let spent: usize = (1..16).map(|j| 2 * ((1 << j) + 1)).sum();
         (text, 19 + 8 * (crossing(spent, (1 << 16) + 1) - 1) + 2)
     };
+    // `S0 :: S1 + S1` to `S15 :: [ "/srv/a", "/srv/a" ]` on lines 3 to 18, `S0` 65,536
+    // paths, one sandbox on line 19 that binds `S0` read-only, then 1,000 eight-line
+    // services from line 20 that each use it, their `work_dir` on the fourth line of
+    // each, outside every bind.
+    let shared_sandbox = {
+        let mut text = "import \"core\"\nimport \"core:interval\"\n".to_string();
+        text.extend((0..15).map(|i| format!("S{i} :: S{} + S{0}\n", i + 1)));
+        text.push_str("S15 :: [ \"/srv/a\", \"/srv/a\" ]\njail :: sandbox { read_only S0 }\n");
+        for i in 0..1_000 {
+            text.push_str(&format!(
+                "w{i} :: service(interval) {{\n  every 1h\n  sandbox jail\n  work_dir \"/srv/w\"\n  \
+                 on_run(run: core.Run) {{\n    $ echo hi\n  }}\n}}\n"
+            ));
+        }
+        let unbound = "work_dir \"/srv/w\" is not under a path the sandbox binds";
+        let marked = (0..1_000)
+            .map(|i| (ENTRY.to_string(), warning(20 + 8 * i + 3, unbound)))
+            .collect();
+        (text, Expect::Marked(marked))
+    };
     // The largest load the read bound takes, in the form that holds the most memory per
     // value: `M` one-entry maps 100 deep, 101 values, `L` 990 of it, read 99,990, and
     // three readers of `L`, 299,973, so 399,963 values read in all.
@@ -582,6 +612,11 @@ fn expansion() -> Vec<Adversary> {
             "expansion/1000_services_reading_a_large_constant_in_a_setting",
             entry(in_settings.0),
             errors(&[(ENTRY, in_settings.1, &too_much_read)]),
+        ),
+        Adversary::new(
+            "expansion/1000_services_sharing_a_sandbox_of_a_large_constant",
+            entry(shared_sandbox.0),
+            shared_sandbox.1,
         ),
         Adversary::new(
             "expansion/code_reading_maps_at_the_read_bound",
