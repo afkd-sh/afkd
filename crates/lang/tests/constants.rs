@@ -424,6 +424,73 @@ N :: big.names
     assert_eq!(value_of(&values, "N"), value_of(&values, "TAGS"));
 }
 
+#[test]
+fn an_optional_list_or_map_field_written_nil_is_nil_and_a_lone_value_is_still_a_list() {
+    // `nil` may be written for a `T?` field (§5.11), a `list[T]?` or `map[T]?` one
+    // included, and so may a value that may be `nil`: the field is then `nil`. These
+    // were refused as "expected list[int], found nil", and the evaluator made a list of
+    // the `nil`. Any other lone value is still the list of it (§4.3), and an item of
+    // a `list[list[int]?]` may be `nil` alike.
+    let dir = config_dir(&[(
+        "daemon.afkd",
+        r##"import "core:env"
+
+TAGS  :: [ "日本 ✓", "b" ]
+SET   :: env.get("LANG_SET")
+UNSET :: env.get("LANG_UNSET")
+
+Color :: enum { red, green }
+
+Batch :: schema {
+  items:  list[int]?,
+  labels: map[string]?,
+  hues:   list[Color]?,
+  paren:  list[int]?,
+  one:    list[string]?,
+  names:  list[string]?,
+  set:    list[string]?,
+  unset:  list[string]?,
+  rows:   list[list[int]?],
+  left:   list[int]?,
+}
+
+big :: Batch {
+  items  nil
+  labels nil
+  hues   nil
+  paren  (nil)
+  one    "日本 ✓"
+  names  TAGS
+  set    SET
+  unset  UNSET
+  rows   [ nil, [ 1 ] ]
+}
+
+I :: big.items
+L :: big.labels
+H :: big.hues
+P :: big.paren
+O :: big.one
+N :: big.names
+S :: big.set
+U :: big.unset
+R :: big.rows
+F :: big.left
+"##,
+    )]);
+    let vars = [("LANG_SET", "set ✓")];
+    assert_typecheck(dir.path(), &[], &vars, "");
+    let values = evaluated(dir.path(), &[], &vars, "main");
+    for name in ["I", "L", "H", "P", "U", "F"] {
+        assert_eq!(value_of(&values, name), "nil", "{name}");
+    }
+    assert_eq!(value_of(&values, "O"), r#"[ "日本 ✓" ]"#);
+    assert_eq!(value_of(&values, "TAGS"), r#"[ "日本 ✓", "b" ]"#);
+    assert_eq!(value_of(&values, "N"), value_of(&values, "TAGS"));
+    assert_eq!(value_of(&values, "S"), r#"[ "set ✓" ]"#);
+    assert_eq!(value_of(&values, "R"), "[ nil, [ 1 ] ]");
+}
+
 /// `files`' config loaded, resolved and checked on a 2 MiB thread, the default for a
 /// spawned one: every diagnostic, then the values of main's top-level names.
 fn on_a_2_mib_thread(files: Vec<(String, String)>) -> (String, String) {

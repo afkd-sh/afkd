@@ -937,8 +937,8 @@ impl<'p> Resolver<'p, '_> {
     /// `expr`, the value an instance writes for a field of type `ty` declared in
     /// `schema_file`, as a settings body takes it (§4.3): a bare word of the field's
     /// enum is that member, a bare word that names nothing is the settings check's to
-    /// report, a lone value of a list field is the list of it, and a value that already
-    /// is a list is that list.
+    /// report, a lone value of a list field is the list of it, a value that already is a
+    /// list is that list, and `nil` for a `list[T]?` field is `nil`.
     fn eval_field(
         &mut self,
         cx: Cx,
@@ -946,9 +946,9 @@ impl<'p> Resolver<'p, '_> {
         ty: &'p ast::Type,
         schema_file: FileId,
     ) -> Option<Value> {
-        let ty = match &ty.kind {
-            TypeKind::Optional(inner) => inner,
-            _ => ty,
+        let (ty, optional) = match &ty.kind {
+            TypeKind::Optional(inner) => (&**inner, true),
+            _ => (ty, false),
         };
         match (&ty.kind, &expr.kind) {
             (TypeKind::List(item), ExprKind::List(items)) => {
@@ -962,6 +962,7 @@ impl<'p> Resolver<'p, '_> {
             // at every level, as the settings check takes it (schema.rs).
             (TypeKind::List(item), _) => match self.eval_field(cx, expr, item, schema_file)? {
                 list @ Value::List(_) => Some(list),
+                Value::Nil if optional => Some(Value::Nil),
                 one => Some(Value::List(vec![one])),
             },
             (TypeKind::Named(name), ExprKind::Name(word))

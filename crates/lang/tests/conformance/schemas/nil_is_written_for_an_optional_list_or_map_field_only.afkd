@@ -1,0 +1,17 @@
+// case: fail
+// spec: 5.11
+// `nil` may be written for a `T?` field, a `list[T]?` or `map[T]?` one included, which
+// is then `nil`; a `list[T]` field never holds it.
+Target :: schema {
+  hosts:   list[string]?,
+  labels:  map[string]?,
+  tags:    list[string]?,
+  retries: list[int],
+}
+
+staging :: Target {
+  hosts   nil
+  labels  nil
+  tags    "例え ✓"
+  retries nil // error: expected list[int], found nil // hint: only a list[int]? holds nil; a list[int] never does
+}

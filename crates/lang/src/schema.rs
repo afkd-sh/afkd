@@ -179,6 +179,9 @@ pub enum ValueType {
     List(Box<ValueType>),
     /// A `map` of the type, keyed as the rule says.
     Map(Box<ValueType>, MapKeys),
+    /// `nil`, a value that may be `nil`, or a value the type takes: a user schema's
+    /// `list[T]?` or `map[T]?` field (§5.11).
+    Optional(Box<ValueType>),
     /// A sandbox's name.
     Sandbox,
     /// A queue's name.
@@ -226,6 +229,7 @@ impl ValueType {
             ValueType::Or(base, _) => return base.ty(),
             ValueType::List(item) => Type::List(Box::new(item.ty().unwrap_or(Type::Unknown))),
             ValueType::Map(item, _) => Type::Map(Box::new(item.ty().unwrap_or(Type::Unknown))),
+            ValueType::Optional(inner) => return inner.ty().map(Type::optional),
             ValueType::Sandbox => Type::Sandbox,
             ValueType::Queue => Type::Queue,
             ValueType::Typed(ty) => ty.clone(),
@@ -993,7 +997,7 @@ fn check_value<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr, ty:
                     check_value(cx, key, value, item);
                 }
             }
-            _ => list_value(cx, key, expr, item),
+            _ => list_value(cx, key, expr, item, false),
         },
         ValueType::Map(item, keys) => match &expr.kind {
             ExprKind::Map(entries) => {
@@ -1016,14 +1020,34 @@ fn check_value<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr, ty:
             }
             _ => scalar(cx, key, expr, ty, &[]),
         },
+        // Ahead of a list of bare words, which would take `nil` for an item.
+        ValueType::Optional(_) if is_nil(expr) => {
+            cx.ty(expr, ty.ty().as_ref());
+        }
+        ValueType::Optional(inner) => match (&**inner, &expr.kind) {
+            (ValueType::List(item), kind) if !matches!(kind, ExprKind::List(_)) => {
+                list_value(cx, key, expr, item, true)
+            }
+            (ValueType::Map(..), kind) if !matches!(kind, ExprKind::Map(_)) => {
+                scalar(cx, key, expr, ty, &[])
+            }
+            _ => check_value(cx, key, expr, inner),
+        },
         ValueType::Password { open } => password(cx, key, expr, *open),
         _ => scalar(cx, key, expr, ty, &[]),
     }
 }
 
 /// A list key's value written as something other than a list: a lone item, which is
-/// a list of one, or a value that already is a list, such as a constant (§4.3).
-fn list_value<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr, item: &ValueType) {
+/// a list of one, or a value that already is a list, such as a constant (§4.3); where
+/// `optional`, the list may be `nil`, and so may the lone item.
+fn list_value<'a, C: SettingsCx<'a>>(
+    cx: &mut C,
+    key: &Key,
+    expr: &'a Expr,
+    item: &ValueType,
+    optional: bool,
+) {
     // A list of bare words holds nothing else, so a lone value is an item.
     if let ValueType::Enum(_) = item {
         check_value(cx, key, expr, item);
@@ -1045,10 +1069,12 @@ fn list_value<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr, item
     }
     let list = ValueType::list(item.clone());
     let want = list.ty().unwrap_or(Type::Unknown);
+    let want = if optional { Type::optional(want) } else { want };
     let found = cx.ty(expr, Some(&want));
+    let lone = if optional { found.non_nil() } else { &found };
     let rules = if found.fits(&want) {
         &list
-    } else if !matches!(found, Type::List(_)) && item.ty().is_some_and(|t| found.fits(&t)) {
+    } else if !matches!(lone, Type::List(_)) && item.ty().is_some_and(|t| lone.fits(&t)) {
         item
     } else {
         cx.mismatch(expr, key, &want, &found);
@@ -1314,6 +1340,7 @@ fn value_rules<'a, C: SettingsCx<'a>>(
             }
         }
         (ValueType::Or(base, words), value) => value_rules(cx, key, span, value, base, words),
+        (ValueType::Optional(inner), value) => value_rules(cx, key, span, value, inner, words),
         _ => {}
     }
 }
@@ -1494,7 +1521,7 @@ fn example(ty: &ValueType) -> String {
         ValueType::Enum(words) | ValueType::Or(_, words) => {
             words.first().cloned().unwrap_or_else(|| "…".into())
         }
-        ValueType::List(item) => example(item),
+        ValueType::List(item) | ValueType::Optional(item) => example(item),
         ValueType::Map(..) | ValueType::Tree(_) => "{ … }".into(),
         ValueType::Sandbox => "<sandbox>".into(),
         ValueType::Queue => "<queue>".into(),

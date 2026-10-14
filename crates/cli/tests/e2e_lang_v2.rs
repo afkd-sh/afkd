@@ -268,6 +268,66 @@ reader :: service(interval) {
 }
 
 #[test]
+fn a_run_reads_an_optional_list_or_map_field_written_nil_as_nil() {
+    // `nil` written for a `list[T]?` or `map[T]?` field is `nil` (§5.11), not a list of
+    // it, and the run sees it so. A lone string in a `list[string]?` field is still the
+    // list of it (§4.3).
+    let home = home_with_tree();
+    let reader = r#"
+Batch :: schema { items: list[int]?, labels: map[string]?, tags: list[string]? }
+
+big :: Batch {
+  items  nil
+  labels nil
+  tags   "日本 ✓"
+}
+
+reader :: service(interval) {
+  every 100ms
+
+  on_run(run: core.Run) {
+    if big.items == nil && big.labels == nil {
+      $ echo fields: nil
+    }
+    tags := big.tags ?? [ "-", "-" ]
+    $ echo tags: #{len(tags)} #{tags[0]}
+    $ touch reader.marker
+  }
+}
+"#;
+    edit(home.path(), "daemon.afkd", |s| {
+        let s = s.replacen(
+            "import \"core:manual\"\n",
+            "import \"core:interval\"; import \"core:manual\"\n",
+            1,
+        );
+        format!("{s}{reader}")
+    });
+    let validate = run_subcommand(home.path(), "validate");
+    let stderr = String::from_utf8_lossy(&validate.stderr);
+    assert_eq!(validate.status.code(), Some(0), "stderr=\n{stderr}");
+    assert_eq!(stderr, "", "the instance loads clean");
+
+    // The marker is touched either way, so a `nil` lost to `[ nil ]` is a missing line,
+    // not a timeout.
+    let out = run_observing(home.path(), "reader.marker");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
+    let logs: String = run_logs(home.path(), "reader")
+        .iter()
+        .map(|log| std::fs::read_to_string(log).expect("read a run.log"))
+        .collect();
+    assert!(
+        logs.contains("fields: nil"),
+        "no `fields: nil` line in the reader's run logs:\n{logs}"
+    );
+    assert!(
+        logs.contains("tags: 1 日本 ✓"),
+        "no `tags:` line in the reader's run logs:\n{logs}"
+    );
+}
+
+#[test]
 fn validate_prints_every_v2_error_in_the_18_1_shape() {
     let home = home_with_tree();
     break_tree(home.path());
