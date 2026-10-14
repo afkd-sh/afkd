@@ -179,9 +179,9 @@ pub enum ValueType {
     List(Box<ValueType>),
     /// A `map` of the type, keyed as the rule says.
     Map(Box<ValueType>, MapKeys),
-    /// `nil`, a value that may be `nil`, or a value the type takes: a user schema's
-    /// `list[T]?` or `map[T]?` field (§5.11).
-    Optional(Box<ValueType>),
+    /// `nil`, a value that may be `nil`, or a value the first type takes: a user
+    /// schema's `list[T]?`, `map[T]?` or enum `E?` field (§5.11), of the declared type.
+    Optional(Box<ValueType>, Type),
     /// A sandbox's name.
     Sandbox,
     /// A queue's name.
@@ -229,7 +229,7 @@ impl ValueType {
             ValueType::Or(base, _) => return base.ty(),
             ValueType::List(item) => Type::List(Box::new(item.ty().unwrap_or(Type::Unknown))),
             ValueType::Map(item, _) => Type::Map(Box::new(item.ty().unwrap_or(Type::Unknown))),
-            ValueType::Optional(inner) => return inner.ty().map(Type::optional),
+            ValueType::Optional(_, ty) => ty.clone(),
             ValueType::Sandbox => Type::Sandbox,
             ValueType::Queue => Type::Queue,
             ValueType::Typed(ty) => ty.clone(),
@@ -1021,10 +1021,10 @@ fn check_value<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr, ty:
             _ => scalar(cx, key, expr, ty, &[]),
         },
         // Ahead of a list of bare words, which would take `nil` for an item.
-        ValueType::Optional(_) if is_nil(expr) => {
+        ValueType::Optional(..) if is_nil(expr) => {
             cx.ty(expr, ty.ty().as_ref());
         }
-        ValueType::Optional(inner) => match (&**inner, &expr.kind) {
+        ValueType::Optional(inner, _) => match (&**inner, &expr.kind) {
             (ValueType::List(item), kind) if !matches!(kind, ExprKind::List(_)) => {
                 list_value(cx, key, expr, item, true)
             }
@@ -1048,8 +1048,14 @@ fn list_value<'a, C: SettingsCx<'a>>(
     item: &ValueType,
     optional: bool,
 ) {
-    // A list of bare words holds nothing else, so a lone value is an item.
-    if let ValueType::Enum(_) = item {
+    // A list of bare words holds nothing else, so a lone value is an item; a lone `nil`
+    // is the list's value, not an item's, as for any `list[T?]`.
+    let words = match item {
+        ValueType::Enum(_) => true,
+        ValueType::Optional(words, _) => matches!(**words, ValueType::Enum(_)) && !is_nil(expr),
+        _ => false,
+    };
+    if words {
         check_value(cx, key, expr, item);
         return;
     }
@@ -1340,7 +1346,7 @@ fn value_rules<'a, C: SettingsCx<'a>>(
             }
         }
         (ValueType::Or(base, words), value) => value_rules(cx, key, span, value, base, words),
-        (ValueType::Optional(inner), value) => value_rules(cx, key, span, value, inner, words),
+        (ValueType::Optional(inner, _), value) => value_rules(cx, key, span, value, inner, words),
         _ => {}
     }
 }
@@ -1521,7 +1527,7 @@ fn example(ty: &ValueType) -> String {
         ValueType::Enum(words) | ValueType::Or(_, words) => {
             words.first().cloned().unwrap_or_else(|| "…".into())
         }
-        ValueType::List(item) | ValueType::Optional(item) => example(item),
+        ValueType::List(item) | ValueType::Optional(item, _) => example(item),
         ValueType::Map(..) | ValueType::Tree(_) => "{ … }".into(),
         ValueType::Sandbox => "<sandbox>".into(),
         ValueType::Queue => "<queue>".into(),

@@ -329,8 +329,8 @@ fn user_schema(fields: &[SchemaFieldOf<'_>]) -> Schema {
 
 /// What a schema field of type `ty` takes in an instance's body: a list's items as
 /// their type takes them, a user enum's members as bare words (§4.3, §5.2), a
-/// `list[T]?` or `map[T]?` as nil or the list or map (§5.11), anything else as a value
-/// of the type.
+/// `list[T]?`, `map[T]?` or enum `E?` as nil or what the non-optional type takes
+/// (§5.11), anything else as a value of the type.
 fn field_value_type(ty: &Type) -> ValueType {
     match ty {
         Type::List(item) => ValueType::list(field_value_type(item)),
@@ -338,10 +338,7 @@ fn field_value_type(ty: &Type) -> ValueType {
         Type::Enum(e) if e.name.is_some() => ValueType::Enum(e.members.clone()),
         Type::Optional(inner) => match field_value_type(inner) {
             ValueType::Typed(_) => ValueType::Typed(ty.clone()),
-            shaped @ (ValueType::List(_) | ValueType::Map(..)) => {
-                ValueType::Optional(Box::new(shaped))
-            }
-            words => words,
+            shaped => ValueType::Optional(Box::new(shaped), ty.clone()),
         },
         ty => ValueType::Typed(ty.clone()),
     }

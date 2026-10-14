@@ -491,6 +491,90 @@ F :: big.left
     assert_eq!(value_of(&values, "R"), "[ nil, [ 1 ] ]");
 }
 
+#[test]
+fn an_optional_enum_field_written_nil_is_nil_and_a_word_is_still_a_member() {
+    // `nil` may be written for an enum `E?` field (§5.11), and for an `E?` item of a list
+    // or value of a map: the field or item is then `nil`. These were refused as "nil has no type
+    // here" and "hue takes a bare word". A bare word is still the member, a lone one into
+    // a `list[E?]` still the list of it (§4.3), and an unknown word one error with its
+    // did-you-mean, as for an `E` field.
+    let dir = config_dir(&[(
+        "daemon.afkd",
+        r##"
+Color :: enum { red, green }
+
+Batch :: schema {
+  hue:   Color?,
+  tint:  Color?,
+  paren: Color?,
+  left:  Color?,
+  order: list[Color?],
+  one:   list[Color?],
+  by:    map[Color?],
+}
+
+big :: Batch {
+  hue   nil
+  tint  red
+  paren (nil)
+  order [ nil, green ]
+  one   red
+  by    { a: nil }
+}
+
+H   :: big.hue
+T   :: big.tint
+P   :: big.paren
+L   :: big.left
+O   :: big.order
+ONE :: big.one
+B   :: big.by
+"##,
+    )]);
+    assert_typecheck(dir.path(), &[], &[], "");
+    let values = evaluated(dir.path(), &[], &[], "main");
+    for name in ["H", "P", "L"] {
+        assert_eq!(value_of(&values, name), "nil", "{name}");
+    }
+    assert_eq!(value_of(&values, "T"), r#""red""#);
+    assert_eq!(value_of(&values, "O"), r#"[ nil, "green" ]"#);
+    assert_eq!(value_of(&values, "ONE"), r#"[ "red" ]"#);
+    assert_eq!(value_of(&values, "B"), "{ a: nil }");
+
+    let dir = config_dir(&[(
+        "daemon.afkd",
+        r##"
+Color :: enum { red, green }
+
+Batch :: schema {
+  hue:    Color?,
+  pinned: Color,
+}
+
+big :: Batch {
+  hue    redd
+  pinned redd
+}
+"##,
+    )]);
+    assert_typecheck(
+        dir.path(),
+        &[],
+        &[],
+        r#"daemon.afkd:10:10: error: hue has no value "redd"
+  hue    redd
+         ^^^^
+  hint: did you mean "red"?
+  note: hue takes red or green
+daemon.afkd:11:10: error: pinned has no value "redd"
+  pinned redd
+         ^^^^
+  hint: did you mean "red"?
+  note: pinned takes red or green
+"#,
+    );
+}
+
 /// `files`' config loaded, resolved and checked on a 2 MiB thread, the default for a
 /// spawned one: every diagnostic, then the values of main's top-level names.
 fn on_a_2_mib_thread(files: Vec<(String, String)>) -> (String, String) {

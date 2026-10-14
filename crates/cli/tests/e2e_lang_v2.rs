@@ -328,6 +328,65 @@ reader :: service(interval) {
 }
 
 #[test]
+fn a_run_reads_an_optional_enum_field_written_nil_as_nil() {
+    // `nil` written for an enum `E?` field is `nil` (§5.11), and the run sees it so. A
+    // bare word in another `E?` field is still the member.
+    let home = home_with_tree();
+    let reader = r#"
+Color :: enum { red, green }
+
+Batch :: schema { hue: Color?, tint: Color? }
+
+big :: Batch {
+  hue  nil
+  tint green
+}
+
+reader :: service(interval) {
+  every 100ms
+
+  on_run(run: core.Run) {
+    if big.hue == nil {
+      $ echo hue: nil
+    }
+    $ echo tint: #{big.tint ?? .red}
+    $ touch reader.marker
+  }
+}
+"#;
+    edit(home.path(), "daemon.afkd", |s| {
+        let s = s.replacen(
+            "import \"core:manual\"\n",
+            "import \"core:interval\"; import \"core:manual\"\n",
+            1,
+        );
+        format!("{s}{reader}")
+    });
+    let validate = run_subcommand(home.path(), "validate");
+    let stderr = String::from_utf8_lossy(&validate.stderr);
+    assert_eq!(validate.status.code(), Some(0), "stderr=\n{stderr}");
+    assert_eq!(stderr, "", "the instance loads clean");
+
+    // The marker is touched either way, so a wrong value is a missing line, not a
+    // timeout.
+    let out = run_observing(home.path(), "reader.marker");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
+    let logs: String = run_logs(home.path(), "reader")
+        .iter()
+        .map(|log| std::fs::read_to_string(log).expect("read a run.log"))
+        .collect();
+    assert!(
+        logs.contains("hue: nil"),
+        "no `hue: nil` line in the reader's run logs:\n{logs}"
+    );
+    assert!(
+        logs.contains("tint: green"),
+        "no `tint: green` line in the reader's run logs:\n{logs}"
+    );
+}
+
+#[test]
 fn validate_prints_every_v2_error_in_the_18_1_shape() {
     let home = home_with_tree();
     break_tree(home.path());

@@ -1,0 +1,19 @@
+// case: fail
+// spec: 5.11
+// `nil` may be written for an enum `E?` field, which is then `nil`, and for an `E?` item of
+// a list; a bare word is still a member, and an `E` field never holds `nil`.
+Stage :: enum { canary, stable }
+
+Target :: schema {
+  stage:  Stage?,
+  backup: Stage?,
+  order:  list[Stage?],
+  pinned: Stage,
+}
+
+staging :: Target {
+  stage  nil
+  backup stable
+  order  [ nil, canary ]
+  pinned nil // error: nil has no type here // hint: nil is a value only where a T? is expected // error: pinned takes a bare word // hint: write one of canary or stable
+}
