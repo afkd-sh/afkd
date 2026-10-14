@@ -61,7 +61,24 @@ pub(crate) fn load_tree_with<S: AsRef<str>>(
     providers: &ProviderRegistry,
 ) -> Config {
     let (_dir, entry) = write_tree(files);
-    let (outcome, _) = configload::collecting(&entry, providers);
+    load_entry(&entry, providers)
+}
+
+/// The configs of the one-file programs `old` and `new`, each written as `daemon.afkd`
+/// in turn in the **same** temp dir and loaded, as a reload reads an edited file: the
+/// pair differs in the text alone, never in a path a load records.
+pub(crate) fn reload_src(old: &str, new: &str) -> (Config, Config) {
+    let providers = ProviderRegistry::builtin();
+    let (_dir, entry) = write_tree(&[("daemon.afkd", old)]);
+    let before = load_entry(&entry, &providers);
+    std::fs::write(&entry, new).expect("rewrite daemon.afkd");
+    (before, load_entry(&entry, &providers))
+}
+
+/// The config `entry` loads to under `providers`, panicking with every error's headline
+/// when it does not load.
+fn load_entry(entry: &Path, providers: &ProviderRegistry) -> Config {
+    let (outcome, _) = configload::collecting(entry, providers);
     if !outcome.errors.is_empty() {
         let errors: Vec<String> = outcome
             .errors

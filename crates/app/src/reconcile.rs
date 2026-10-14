@@ -29,6 +29,10 @@ use afkd_config::{
     Agent, Config, Guard, RunsDirSetting, Sandbox, Service, SettingsSchema, Step, StripSpans,
     Workflow,
 };
+use afkd_lang::ast::DefKind;
+use afkd_lang::consts::{Instance, ProcRef};
+use afkd_lang::ir;
+use afkd_lang::Value;
 
 /// The app-held **config-of-record** (ADR-0028): the last-good [`Config`] plus the
 /// shared orphan stash. Held by [`crate::run_headless`] for the length of the run; swapped on a
@@ -130,8 +134,8 @@ impl OrphanStash {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EffectiveDef {
     service: Service,
-    /// The reachable workflow definitions, sorted by name (a `run_workflow` target,
-    /// transitively), so an edit to a shared workflow drifts every caller.
+    /// The reachable workflow definitions, sorted by name (a `run_workflow` target or a v2
+    /// proc, transitively), so an edit to a shared workflow drifts every caller.
     workflows: Vec<Workflow>,
     /// The referenced agent definitions, sorted by name, so an edit to a shared agent
     /// drifts every referencing service.
@@ -165,8 +169,8 @@ impl EffectiveDef {
     }
 }
 
-/// The distinct shared-resource names a service reaches: workflow targets, agent
-/// names, and sandbox names, gathered across its reachable bodies.
+/// The distinct shared-resource names a service reaches: workflow targets and v2 procs,
+/// agent names, and sandbox names, gathered across its reachable bodies.
 #[derive(Default)]
 pub(crate) struct ReachableRefs {
     workflows: Vec<String>,
@@ -174,9 +178,9 @@ pub(crate) struct ReachableRefs {
     sandboxes: Vec<String>,
 }
 
-/// Compute a service's [`EffectiveDef`] (ADR-0028): walk its `init`/`on_trigger`/
-/// `cleanup` (descending into nested bodies and `run_workflow` targets once) for the
-/// shared resources it references, then snapshot those definitions resolved against
+/// Compute a service's [`EffectiveDef`] (ADR-0028): walk its bodies, including v2 code
+/// and the procs it reaches (descending into nested bodies and `run_workflow` targets
+/// once), for the shared resources it references, then snapshot those definitions resolved against
 /// `config`, span-stripped — plus `config`'s process-global `runs_dir`, which no walk
 /// reaches and every service depends on (ADR-0028 amendment). Pure — no I/O, no host
 /// read.
@@ -219,10 +223,11 @@ fn resolve_sorted<T: Clone>(names: &[String], defs: &[T], name_of: impl Fn(&T) -
     out
 }
 
-/// Walk `steps` (and nested bodies, plus `run_workflow` targets once) appending the
-/// distinct shared-resource names referenced. Mirrors the existing reachability walks
+/// Walk `steps` (and nested bodies, plus `run_workflow` targets and v2 procs once)
+/// appending the distinct shared-resource names referenced. A v2 [`Step::Code`] body is
+/// walked through its IR by [`collect_code_refs`]. Mirrors the existing reachability walks
 /// ([`crate::collect_in_sandbox_names`]/[`crate::collect_retuning`]); `seen_workflows` breaks a
-/// `run_workflow` reference cycle so the walk terminates.
+/// `run_workflow` or proc reference cycle so the walk terminates.
 ///
 /// The `match` below is **deliberately exhaustive**: no `_ =>` arm, no `..` in a
 /// pattern. Reload staleness must have no false negatives, so a new ref-bearing or
@@ -268,15 +273,7 @@ pub(crate) fn collect_reachable_refs<'a>(
             } => {
                 collect_reachable_refs(body, config, refs, seen_workflows);
             }
-            Step::RunWorkflow { name } => {
-                if !seen_workflows.contains(&name.as_str()) {
-                    push_unique(&mut refs.workflows, name);
-                    seen_workflows.push(name);
-                    if let Some(wf) = config.workflows.iter().find(|w| &w.name == name) {
-                        collect_reachable_refs(&wf.steps, config, refs, seen_workflows);
-                    }
-                }
-            }
+            Step::RunWorkflow { name } => reach_workflow(name, config, refs, seen_workflows),
             // Leaves that name no shared resource. Listed one by one, and destructured
             // in full, so a new field on any of them is a compile error too.
             Step::RunCmd {
@@ -324,10 +321,9 @@ pub(crate) fn collect_reachable_refs<'a>(
                 line: _,
                 file: _,
             } => {}
-            // The daemon loads no v2 program until step 15, so no body holds one yet.
-            // Step 15 must replace this arm with the agents, sandboxes and procs the
-            // IR names, or a v2 service would miss a stale-marker on their edit.
-            Step::Code { code: _ } => {}
+            // A v2 slot or proc body: walk its IR for the agents, sandboxes and procs it
+            // names.
+            Step::Code { code } => collect_code_refs(code, config, refs, seen_workflows),
         }
     }
 }
@@ -354,6 +350,321 @@ fn collect_guard_refs<'a>(
             collect_guard_refs(lhs, config, refs, seen_workflows);
             collect_guard_refs(rhs, config, refs, seen_workflows);
         }
+    }
+}
+
+/// Reach the workflow `name` — a v1 `run_workflow` target or a v2 proc, which lowers to
+/// a workflow named by its identity — once: record it and walk its steps. A name seen
+/// before is skipped, which is what makes a reference cycle terminate.
+fn reach_workflow<'a>(
+    name: &'a str,
+    config: &'a Config,
+    refs: &mut ReachableRefs,
+    seen_workflows: &mut Vec<&'a str>,
+) {
+    if !seen_workflows.contains(&name) {
+        push_unique(&mut refs.workflows, name);
+        seen_workflows.push(name);
+        if let Some(wf) = config.workflows.iter().find(|w| w.name == name) {
+            collect_reachable_refs(&wf.steps, config, refs, seen_workflows);
+        }
+    }
+}
+
+/// Walk a v2 code body (lang-v2 §7, §8) for the shared resources it names: every agent
+/// and sandbox written by identity, and every proc it calls or holds as a value, each
+/// walked in turn through [`reach_workflow`].
+///
+/// Syntactic, like the v1 walk: a reference in a branch that never runs still counts,
+/// and an agent held in a local or passed as an argument counts where it is written. The
+/// walk below is as **deliberately exhaustive** as [`collect_reachable_refs`]: no `_ =>`
+/// arm, no `..` in a pattern, so a new IR form or field that could carry a reference
+/// does not build until it is classified.
+fn collect_code_refs<'a>(
+    code: &'a ir::Code,
+    config: &'a Config,
+    refs: &mut ReachableRefs,
+    seen_workflows: &mut Vec<&'a str>,
+) {
+    let ir::Code {
+        file: _,
+        line: _,
+        params,
+        slot_params: _,
+        passed_run: _,
+        body,
+    } = code;
+    for ir::Param {
+        name: _,
+        named_only: _,
+        default,
+    } in params
+    {
+        if let Some(value) = default {
+            value_refs(value, config, refs, seen_workflows);
+        }
+    }
+    block_refs(body, config, refs, seen_workflows);
+}
+
+fn block_refs<'a>(
+    block: &'a ir::Block,
+    config: &'a Config,
+    refs: &mut ReachableRefs,
+    seen_workflows: &mut Vec<&'a str>,
+) {
+    let ir::Block { stmts } = block;
+    for ir::Stmt { kind, line: _ } in stmts {
+        stmt_refs(kind, config, refs, seen_workflows);
+    }
+}
+
+fn stmt_refs<'a>(
+    stmt: &'a ir::StmtKind,
+    config: &'a Config,
+    refs: &mut ReachableRefs,
+    seen_workflows: &mut Vec<&'a str>,
+) {
+    match stmt {
+        ir::StmtKind::Let { name: _, value }
+        | ir::StmtKind::LetMany { names: _, value }
+        | ir::StmtKind::Discard(value)
+        | ir::StmtKind::Expr(value) => expr_refs(value, config, refs, seen_workflows),
+        ir::StmtKind::Assign {
+            target,
+            op: _,
+            value,
+        } => {
+            expr_refs(target, config, refs, seen_workflows);
+            expr_refs(value, config, refs, seen_workflows);
+        }
+        ir::StmtKind::AssignMany { targets, value } => {
+            for target in targets.iter().flatten() {
+                expr_refs(target, config, refs, seen_workflows);
+            }
+            expr_refs(value, config, refs, seen_workflows);
+        }
+        ir::StmtKind::If(stmt) => if_refs(stmt, config, refs, seen_workflows),
+        ir::StmtKind::For(stmt) => for_refs(stmt, config, refs, seen_workflows),
+        ir::StmtKind::Parallel { max, body } => {
+            if let Some(max) = max {
+                expr_refs(max, config, refs, seen_workflows);
+            }
+            match body {
+                ir::ParallelBody::Block(block) => block_refs(block, config, refs, seen_workflows),
+                ir::ParallelBody::For(stmt) => for_refs(stmt, config, refs, seen_workflows),
+            }
+        }
+        ir::StmtKind::With { scope, body } => {
+            expr_refs(scope, config, refs, seen_workflows);
+            block_refs(body, config, refs, seen_workflows);
+        }
+        ir::StmtKind::Return(values) => {
+            for value in values {
+                expr_refs(value, config, refs, seen_workflows);
+            }
+        }
+        ir::StmtKind::Fail(reason) => {
+            if let Some(reason) = reason {
+                expr_refs(reason, config, refs, seen_workflows);
+            }
+        }
+        ir::StmtKind::Block(body) => block_refs(body, config, refs, seen_workflows),
+        ir::StmtKind::Shell(parts) => part_refs(parts, config, refs, seen_workflows),
+        ir::StmtKind::Break => {}
+    }
+}
+
+fn if_refs<'a>(
+    stmt: &'a ir::If,
+    config: &'a Config,
+    refs: &mut ReachableRefs,
+    seen_workflows: &mut Vec<&'a str>,
+) {
+    let ir::If { cond, then, else_ } = stmt;
+    expr_refs(cond, config, refs, seen_workflows);
+    block_refs(then, config, refs, seen_workflows);
+    match else_ {
+        Some(ir::Else::If(stmt)) => if_refs(stmt, config, refs, seen_workflows),
+        Some(ir::Else::Block(block)) => block_refs(block, config, refs, seen_workflows),
+        None => {}
+    }
+}
+
+fn for_refs<'a>(
+    stmt: &'a ir::For,
+    config: &'a Config,
+    refs: &mut ReachableRefs,
+    seen_workflows: &mut Vec<&'a str>,
+) {
+    let ir::For {
+        binds: _,
+        iter,
+        body,
+    } = stmt;
+    match iter {
+        ir::Iter::Expr(value) => expr_refs(value, config, refs, seen_workflows),
+        ir::Iter::Range { lo, hi } => {
+            expr_refs(lo, config, refs, seen_workflows);
+            expr_refs(hi, config, refs, seen_workflows);
+        }
+    }
+    block_refs(body, config, refs, seen_workflows);
+}
+
+fn expr_refs<'a>(
+    expr: &'a ir::Expr,
+    config: &'a Config,
+    refs: &mut ReachableRefs,
+    seen_workflows: &mut Vec<&'a str>,
+) {
+    match expr {
+        ir::Expr::Value(value) => value_refs(value, config, refs, seen_workflows),
+        ir::Expr::Def(def) => def_ref(def, refs),
+        // A local holds what was named where it was bound, and that site is walked.
+        ir::Expr::Local(_) | ir::Expr::SelfRef => {}
+        ir::Expr::EnvGet(inner)
+        | ir::Expr::Field {
+            base: inner,
+            name: _,
+        }
+        | ir::Expr::Unary {
+            op: _,
+            operand: inner,
+        } => expr_refs(inner, config, refs, seen_workflows),
+        ir::Expr::List(items) => {
+            for item in items {
+                expr_refs(item, config, refs, seen_workflows);
+            }
+        }
+        ir::Expr::Map(entries) => {
+            for (_, value) in entries {
+                expr_refs(value, config, refs, seen_workflows);
+            }
+        }
+        ir::Expr::Str(parts) | ir::Expr::Shell(parts) => {
+            part_refs(parts, config, refs, seen_workflows)
+        }
+        ir::Expr::Binary { op: _, lhs, rhs } => {
+            expr_refs(lhs, config, refs, seen_workflows);
+            expr_refs(rhs, config, refs, seen_workflows);
+        }
+        ir::Expr::Index { base, index } => {
+            expr_refs(base, config, refs, seen_workflows);
+            expr_refs(index, config, refs, seen_workflows);
+        }
+        ir::Expr::Call { callee, args } => {
+            callee_refs(callee, config, refs, seen_workflows);
+            for ir::Arg { name: _, value } in args {
+                expr_refs(value, config, refs, seen_workflows);
+            }
+        }
+        ir::Expr::Send { agent, prompt } => {
+            expr_refs(agent, config, refs, seen_workflows);
+            expr_refs(prompt, config, refs, seen_workflows);
+        }
+        ir::Expr::Fail(reason) => {
+            if let Some(reason) = reason {
+                expr_refs(reason, config, refs, seen_workflows);
+            }
+        }
+    }
+}
+
+fn callee_refs<'a>(
+    callee: &'a ir::Callee,
+    config: &'a Config,
+    refs: &mut ReachableRefs,
+    seen_workflows: &mut Vec<&'a str>,
+) {
+    match callee {
+        ir::Callee::Proc(identity) => reach_workflow(identity, config, refs, seen_workflows),
+        ir::Callee::Slot { instance, slot: _ } => expr_refs(instance, config, refs, seen_workflows),
+        ir::Callee::Value(value) => expr_refs(value, config, refs, seen_workflows),
+        // A std function or a plugin's action names no config definition, like
+        // `run_plugin`; the call's arguments are walked by the caller.
+        ir::Callee::Std { ns: _, name: _ }
+        | ir::Callee::Plugin {
+            install: _,
+            action: _,
+        } => {}
+    }
+}
+
+fn part_refs<'a>(
+    parts: &'a [ir::Part],
+    config: &'a Config,
+    refs: &mut ReachableRefs,
+    seen_workflows: &mut Vec<&'a str>,
+) {
+    for part in parts {
+        match part {
+            ir::Part::Text(_) => {}
+            ir::Part::Interp(value) => expr_refs(value, config, refs, seen_workflows),
+        }
+    }
+}
+
+/// Walk a value known at load for the procs it holds: a proc value, and the procs in a
+/// list, map, struct or instance — a constant `HOOKS :: [ groom ]` or an instance's
+/// slots. A value never holds a definition, so this reaches procs only.
+fn value_refs<'a>(
+    value: &'a Value,
+    config: &'a Config,
+    refs: &mut ReachableRefs,
+    seen_workflows: &mut Vec<&'a str>,
+) {
+    match value {
+        Value::Proc(ProcRef::Named(identity)) => {
+            reach_workflow(identity, config, refs, seen_workflows)
+        }
+        // The IR builder names every local proc, so a built program holds none.
+        Value::Proc(ProcRef::Local(_, _)) => {}
+        Value::List(items) => {
+            for item in items {
+                value_refs(item, config, refs, seen_workflows);
+            }
+        }
+        Value::Map(entries)
+        | Value::Struct {
+            name: _,
+            fields: entries,
+        } => {
+            for item in entries.values() {
+                value_refs(item, config, refs, seen_workflows);
+            }
+        }
+        Value::Instance(instance) => {
+            let Instance {
+                schema: _,
+                identity: _,
+                fields,
+                slots,
+            } = &**instance;
+            for item in fields.values() {
+                value_refs(item, config, refs, seen_workflows);
+            }
+            for identity in slots.values() {
+                reach_workflow(identity, config, refs, seen_workflows);
+            }
+        }
+        Value::Int(_)
+        | Value::Float(_)
+        | Value::Bool(_)
+        | Value::Str(_)
+        | Value::Duration(_)
+        | Value::Nil => {}
+    }
+}
+
+/// Record a definition named in code. A queue or service reference is daemon control,
+/// like v1's `afkd_queue` and `afkd_lifecycle`: no effective def closes over it.
+fn def_ref(def: &ir::DefRef, refs: &mut ReachableRefs) {
+    let ir::DefRef { kind, identity } = def;
+    match kind {
+        DefKind::Agent => push_unique(&mut refs.agents, identity),
+        DefKind::Sandbox => push_unique(&mut refs.sandboxes, identity),
+        DefKind::Queue | DefKind::Service => {}
     }
 }
 

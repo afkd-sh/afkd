@@ -1239,6 +1239,175 @@ discuss :: service(manual) {{
     );
 }
 
+#[test]
+fn an_agent_edit_behind_a_v2_service_stages_on_reload_and_restart_adopts_it() {
+    // The live miss, end to end: a v2 service reaches its agent only through its code, so
+    // an edit to just the agent's `timeout` was no drift at all — the reload said nothing,
+    // nothing was staged, and `afkd restart` re-armed the old definition, whose 1h timeout
+    // kept killing runs the new 2h one would have let finish.
+    //
+    // The worker is a PATH stub `claude` that takes 3s per turn, so the agent's `timeout`
+    // decides each run's outcome: `1s` times the send out (`r.ok` is false), `1m` lets it
+    // finish. Each run appends that outcome to `discuss.runs`. The agent lives in a file of
+    // its own, and the reload rewrites **only** that file.
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+
+    let runs = "discuss.runs";
+    let agents = |timeout: &str| {
+        format!(
+            r#"import "vendor:claude"
+
+// The discusser: one long, wide turn — 議論 — per run.
+bot :: agent(claude) {{
+  timeout {timeout}
+  model   "sonnet"
+}}
+"#
+        )
+    };
+    let dir = dir_with_config(&main_package(&["ops"], ""));
+    write_sibling(dir.path(), "ops/agents.afkd", &agents("1s"));
+    write_sibling(
+        dir.path(),
+        "ops/ops.afkd",
+        &format!(
+            r#"import "core"; import "core:manual"
+
+discuss :: service(manual) {{
+  on_run(run: core.Run) {{
+    r := bot <- "weigh the card's two plans\nand pick one — 日本語で"
+    $ echo #{{r.ok}} >> {runs}
+  }}
+}}
+"#
+        ),
+    );
+
+    let stub = dir.path().join("stub");
+    std::fs::create_dir_all(&stub).expect("mk stub dir");
+    let claude = stub.join("claude");
+    std::fs::write(
+        &claude,
+        "#!/bin/sh\n\
+         if [ \"$1\" = \"--version\" ]; then echo \"afkd-stub-claude 0.0.0\"; exit 0; fi\n\
+         sleep 3\n\
+         printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"done\",\"num_turns\":1}'\n",
+    )
+    .expect("write stub claude");
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).expect("chmod stub");
+    let path = format!(
+        "{}:{}",
+        stub.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let child = spawn_headless_with_env(dir.path(), &[], &[("PATH", &path)]);
+    let runs_path = dir.path().join(runs);
+
+    assert!(
+        wait_for_daemon_log(dir.path(), "service ops.discuss: armed", 1),
+        "the service must arm before the first run"
+    );
+    let socket = socket_path(dir.path());
+    assert!(
+        wait_for(&socket, Duration::from_secs(10)),
+        "the daemon binds the control socket"
+    );
+    let stream = UnixStream::connect(&socket).expect("attach to the control socket");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let mut writer = stream.try_clone().unwrap();
+    let mut reader = BufReader::new(stream);
+    writer
+        .write_all(b"{\"afkd\":\"hello\",\"proto\":1}\n")
+        .unwrap();
+    writer.flush().unwrap();
+    let mut welcome = String::new();
+    reader.read_line(&mut welcome).unwrap();
+    assert!(
+        welcome.contains(r#""afkd":"welcome""#),
+        "welcomed: {welcome}"
+    );
+
+    let run = b"{\"type\":\"command\",\"command\":\"run\",\"service\":\"ops.discuss\"}\n";
+
+    // The control: under the 1s timeout the 3s worker is cut off.
+    writer.write_all(run).unwrap();
+    writer.flush().unwrap();
+    let ran_before = wait_for_further_runs(&runs_path, 0, 1);
+
+    // Edit only the agent, reload, and read the verdict the reload broadcasts.
+    write_sibling(dir.path(), "ops/agents.afkd", &agents("1m"));
+    writer
+        .write_all(b"{\"type\":\"command\",\"command\":\"reload\"}\n")
+        .unwrap();
+    writer.flush().unwrap();
+    let reloaded: serde_json::Value = loop {
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => panic!("the daemon must broadcast a reload verdict"),
+            Ok(_) if line.contains(r#""meta":"reloaded""#) => {
+                break serde_json::from_str(&line).expect("the frame is JSON")
+            }
+            Ok(_) => {}
+        }
+    };
+    let staged = wait_for_daemon_log(
+        dir.path(),
+        "Service `ops.discuss` config changed; staged (restart to adopt)",
+        1,
+    );
+
+    // Adopt it: the run after the restart has the 1m timeout and finishes.
+    writer
+        .write_all(b"{\"type\":\"command\",\"command\":\"restart\",\"service\":\"ops.discuss\"}\n")
+        .unwrap();
+    writer.flush().unwrap();
+    let readopted = wait_for_daemon_log(dir.path(), "service ops.discuss: armed", 2);
+    writer.write_all(run).unwrap();
+    writer.flush().unwrap();
+    let ran_after_adopt = wait_for_further_runs(&runs_path, 1, 1);
+    let outcomes = std::fs::read_to_string(&runs_path).unwrap_or_default();
+
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(ran_before, "the first run must finish; {stderr}");
+    assert!(
+        reloaded["message"]
+            .as_str()
+            .expect("a message")
+            .contains("Config reloaded · 1 changed"),
+        "the reload must count the service whose agent changed: {reloaded}"
+    );
+    assert_eq!(
+        reloaded["stale"],
+        serde_json::json!(["ops.discuss"]),
+        "the running service must be marked 🕸️ stale: {reloaded}"
+    );
+    assert!(
+        staged,
+        "the reload must stage the running service whose agent changed; {stderr}"
+    );
+    assert!(readopted, "the restart must re-arm the service; {stderr}");
+    assert!(
+        ran_after_adopt,
+        "the run after the restart must finish; {stderr}"
+    );
+    assert_eq!(
+        outcomes.lines().collect::<Vec<_>>(),
+        vec!["false", "true"],
+        "the 1s agent times the 3s worker out, and after the restart the 1m one lets it \
+         finish"
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon still drains cleanly on SIGINT"
+    );
+}
+
 /// Send one control command to the daemon rooted at `dir` over a freshly attached session:
 /// hello, block on the welcome, then the command. The two `runs_dir` tests below need the
 /// operator gestures a reload deliberately does **not** make for them — a parked service's

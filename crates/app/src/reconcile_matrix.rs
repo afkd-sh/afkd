@@ -39,9 +39,11 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use afkd_config::{semantically_eq, variant_name, AgentOverride, Config, Step};
+use afkd_lang::ir;
 
 use super::{effective_def, ConfigOfRecord, OrphanStash, Reconcile};
 use crate::factories::BuiltinSchema;
+use crate::testconfig::reload_src;
 use crate::testconfig::v1::{load_files, load_src};
 
 // --- Fixtures and the one assertion helper ----------------------------------
@@ -937,6 +939,320 @@ fn a_dep_reached_only_through_cleanup_drifts_its_service() {
     assert_eq!(
         drift(src, &src.replace("run_cmd \"other\"", "run_cmd \"OTHER\"")),
         names(&["bystander"]),
+    );
+}
+
+// --- Axes 3 + 4 on v2: code reaches agents, sandboxes and procs -------------
+
+/// The v2 Axis 3/4 fixture: the [`A3`] shape in v2, where a service reaches its agents,
+/// sandboxes and procs only through its code. `reacher` reaches `aa` and `sa` through
+/// the proc `wa`, `al` through a local and `ap` as an argument to `ask`; `bystander`
+/// reaches `sb` by its `sandbox` key, `ab` by a send and `wb` by a call; nothing reaches
+/// `au`.
+const A3_V2: &str = r#"import "core"; import "core:manual"; import "vendor:claude"
+
+sa :: sandbox { network none }
+sb :: sandbox { network host }
+
+aa :: agent(claude) { timeout 1h; model "opus" }
+ab :: agent(claude) { model "sonnet" }
+al :: agent(claude) { model "sonnet" }
+ap :: agent(claude) { model "sonnet" }
+au :: agent(claude) { model "sonnet" }
+
+wa :: proc() {
+  with sandbox(sa) {
+    _ = aa <- "review the diff — 日本語のコメントも"
+  }
+}
+
+wb :: proc() {
+  $ echo b
+}
+
+ask :: proc(a: claude.Agent) {
+  _ = a <- "plan the next step"
+}
+
+reacher :: service(manual) {
+  on_run(run: core.Run) {
+    wa()
+    l := al
+    _ = l <- "summarise\nthe thread"
+    ask(ap)
+  }
+}
+
+bystander :: service(manual) {
+  sandbox sb
+  on_run(run: core.Run) {
+    wb()
+    _ = ab <- "triage"
+  }
+}
+"#;
+
+/// [`drift_between`] over the v2 programs `old` and `new`, loaded from one dir as a
+/// reload reads them.
+fn drift_v2(old: &str, new: &str) -> Vec<String> {
+    let (old, new) = reload_src(old, new);
+    drift_between(&old, &new)
+}
+
+/// Assert `edit` drifts exactly `expected`, from the shared v2 Axis 3/4 fixture.
+fn a3_v2(edit: &str, replacement: &str, expected: &[&str]) {
+    assert!(A3_V2.contains(edit), "fixture no longer contains `{edit}`");
+    assert_eq!(
+        drift_v2(A3_V2, &A3_V2.replace(edit, replacement)),
+        names(expected),
+        "editing `{edit}` must drift exactly {expected:?}"
+    );
+}
+
+#[test]
+fn a_v2_agent_edit_drifts_only_the_services_whose_code_reaches_it() {
+    // The live miss: `aa` is reached only through the proc `wa`, and its timeout doubled.
+    a3_v2(
+        "aa :: agent(claude) { timeout 1h; model \"opus\" }",
+        "aa :: agent(claude) { timeout 2h; model \"opus\" }",
+        &["reacher"],
+    );
+    a3_v2(
+        "aa :: agent(claude) { timeout 1h; model \"opus\" }",
+        "aa :: agent(claude) { timeout 1h; model \"haiku\" }",
+        &["reacher"],
+    );
+    // The other side: `ab` is sent to by `bystander`'s own slot.
+    a3_v2(
+        "ab :: agent(claude) { model \"sonnet\" }",
+        "ab :: agent(claude) { model \"haiku\" }",
+        &["bystander"],
+    );
+}
+
+#[test]
+fn a_v2_agent_held_in_a_local_or_passed_as_an_argument_drifts_its_service() {
+    a3_v2(
+        "al :: agent(claude) { model \"sonnet\" }",
+        "al :: agent(claude) { model \"haiku\" }",
+        &["reacher"],
+    );
+    a3_v2(
+        "ap :: agent(claude) { model \"sonnet\" }",
+        "ap :: agent(claude) { model \"haiku\" }",
+        &["reacher"],
+    );
+}
+
+#[test]
+fn a_v2_sandbox_edit_drifts_the_services_that_enter_it() {
+    // `sa` is entered by a `with sandbox` inside a called proc.
+    a3_v2(
+        "sa :: sandbox { network none }",
+        "sa :: sandbox { network loopback }",
+        &["reacher"],
+    );
+    a3_v2(
+        "sb :: sandbox { network host }",
+        "sb :: sandbox { network none }",
+        &["bystander"],
+    );
+}
+
+#[test]
+fn a_v2_proc_edit_drifts_the_services_that_call_it() {
+    a3_v2(
+        "    _ = aa <- \"review the diff — 日本語のコメントも\"\n",
+        "    _ = aa <- \"review the diff — 日本語のコメントも\"\n    $ echo more\n",
+        &["reacher"],
+    );
+    a3_v2("  $ echo b\n", "  $ echo changed\n", &["bystander"]);
+    a3_v2(
+        "  _ = a <- \"plan the next step\"\n",
+        "  _ = a <- \"plan the next two steps\"\n",
+        &["reacher"],
+    );
+}
+
+#[test]
+fn a_v2_proc_cycle_terminates_and_still_drifts() {
+    // The checker refuses every recursive call, through a proc value too, so no loaded
+    // program holds a cycle: splice `q → p` and `q → q` into the IR by hand, as a guard
+    // against the walk ever recursing forever.
+    let src = r#"import "core"; import "core:manual"; import "vendor:claude"
+
+c :: agent(claude) { model "opus" }
+
+p :: proc() {
+  _ = c <- "x"
+  q()
+}
+
+q :: proc() {
+  $ echo q
+}
+
+reacher :: service(manual) {
+  on_run(run: core.Run) {
+    p()
+  }
+}
+"#;
+    let splice = |config: &mut Config| {
+        let q = config
+            .workflows
+            .iter_mut()
+            .find(|w| w.name == "q")
+            .expect("q lowers to a workflow");
+        let [Step::Code { code }] = q.steps.as_mut_slice() else {
+            panic!("a proc lowers to one code step");
+        };
+        for callee in ["p", "q"] {
+            Arc::make_mut(code).body.stmts.push(ir::Stmt {
+                kind: ir::StmtKind::Expr(ir::Expr::Call {
+                    callee: ir::Callee::Proc(callee.to_string()),
+                    args: Vec::new(),
+                }),
+                line: 0,
+            });
+        }
+    };
+    let edited = src.replace("model \"opus\"", "model \"haiku\"");
+    let (mut old, mut new) = reload_src(src, &edited);
+    splice(&mut old);
+    splice(&mut new);
+
+    let def = effective_def(&old, &old.services[0]);
+    let workflows: Vec<&str> = def.workflows.iter().map(|w| w.name.as_str()).collect();
+    assert_eq!(workflows, ["p", "q"], "each proc once, the cycle broken");
+    let agents: Vec<&str> = def.agents.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(agents, ["c"]);
+    assert_eq!(drift_between(&old, &new), names(&["reacher"]));
+}
+
+#[test]
+fn a_v2_proc_value_or_instance_slot_drifts_its_service() {
+    // A proc held in a constant, called through a loop variable.
+    let src = r#"import "core"; import "core:manual"; import "vendor:claude"
+
+g :: agent(claude) { model "opus" }
+o :: agent(claude) { model "opus" }
+
+groom :: proc() {
+  _ = g <- "groom"
+}
+
+HOOKS :: [ groom ]
+
+nightly :: service(manual) {
+  on_run(run: core.Run) {
+    for hook in HOOKS {
+      hook()
+    }
+  }
+}
+
+other :: service(manual) {
+  on_run(run: core.Run) {
+    _ = o <- "x"
+  }
+}
+"#;
+    assert_eq!(
+        drift_v2(
+            src,
+            &src.replace(
+                "g :: agent(claude) { model \"opus\" }",
+                "g :: agent(claude) { model \"haiku\" }"
+            )
+        ),
+        names(&["nightly"])
+    );
+
+    // A schema instance's slot, called through the instance.
+    let src = r#"import "core"; import "core:manual"; import "vendor:claude"
+
+s :: agent(claude) { model "opus" }
+o :: agent(claude) { model "opus" }
+
+Target :: schema {
+  host:    string,
+  on_done: proc(),
+}
+
+staging :: Target {
+  host "staging.example.com"
+  on_done() {
+    _ = s <- "groom the deploy of #{staging.host} — 日本"
+  }
+}
+
+deployer :: service(manual) {
+  on_run(run: core.Run) {
+    staging.on_done()
+  }
+}
+
+other :: service(manual) {
+  on_run(run: core.Run) {
+    _ = o <- "x"
+  }
+}
+"#;
+    assert_eq!(
+        drift_v2(
+            src,
+            &src.replace(
+                "s :: agent(claude) { model \"opus\" }",
+                "s :: agent(claude) { model \"haiku\" }"
+            )
+        ),
+        names(&["deployer"])
+    );
+}
+
+#[test]
+fn an_edit_to_an_agent_no_v2_service_reaches_drifts_nothing() {
+    a3_v2(
+        "au :: agent(claude) { model \"sonnet\" }",
+        "au :: agent(claude) { model \"haiku\" }",
+        &[],
+    );
+    // The control: the same edit to a reached agent drifts its service.
+    a3_v2(
+        "ab :: agent(claude) { model \"sonnet\" }",
+        "ab :: agent(claude) { model \"haiku\" }",
+        &["bystander"],
+    );
+}
+
+#[test]
+fn a_comment_or_layout_edit_to_a_reached_v2_definition_drifts_nothing() {
+    let edited = A3_V2
+        .replace(
+            "  with sandbox(sa) {\n",
+            "  // confine the review to the repo\n\n  with sandbox(sa) {\n",
+        )
+        .replace(
+            "aa :: agent(claude) { timeout 1h; model \"opus\" }",
+            "// the reviewer, at most an hour a turn\naa :: agent(claude) {\n  timeout 1h\n\n  model   \"opus\"\n}\n",
+        );
+    assert_ne!(A3_V2, edited, "the fixture does not actually differ");
+    let (old, new) = reload_src(A3_V2, &edited);
+    assert!(
+        behaves_the_same(&old, &new),
+        "a comment or layout edit changed the config's meaning"
+    );
+    assert_eq!(
+        drift_between(&old, &new),
+        Vec::<String>::new(),
+        "a comment or layout edit marked a service stale"
+    );
+    // The control: a real edit to the same agent drifts its service.
+    a3_v2(
+        "aa :: agent(claude) { timeout 1h; model \"opus\" }",
+        "aa :: agent(claude) { timeout 2h; model \"opus\" }",
+        &["reacher"],
     );
 }
 

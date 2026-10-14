@@ -789,8 +789,9 @@ fn build_service_trigger(
 /// unit that a keyless service does not have, so it is a hard `path:line` fault — one
 /// per offending atom.
 ///
-/// The reachable agents come from the same `[init, on_trigger, cleanup]` walk
-/// [`crate::reconcile::effective_def`] makes; the reference is detected beside the
+/// The reachable agents come from the same walk [`crate::reconcile::effective_def`]
+/// makes over `[init, on_trigger, cleanup]`, v2 slots and hooks included, and the procs
+/// they reach; the reference is detected beside the
 /// `@{run:…}` grammar via [`run_ref::mentions_pre_run`], never a raw string scan. The
 /// const pass leaves
 /// `@{run:…}` literal, so the reference survives verbatim into `agent.settings`.
