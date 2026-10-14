@@ -371,7 +371,8 @@ fn numbers() -> Vec<Adversary> {
 }
 
 /// Constants that refer to one another in a long line, or a ring, wrap one another, each
-/// read the next one twice, or each read one large constant.
+/// read the next one twice, or each read one large constant; and code and settings that
+/// read one large constant many times.
 fn expansion() -> Vec<Adversary> {
     let chain = |n: usize| -> String {
         let mut text: String = (0..n - 1)
@@ -455,15 +456,50 @@ fn expansion() -> Vec<Adversary> {
     let (alias, alias_at) = readers(|c| c.to_string());
     let (wrapped, wrapped_at) = readers(|c| format!("[ {c} ]"));
     let (indexed, indexed_at) = readers(|c| format!("{c}[0]"));
+    // How many reads of `each` values, after the load has read `spent`, the first read
+    // past [`READS`] is.
+    let crossing = |spent: usize, each: usize| (1..).find(|n| spent + n * each > READS).unwrap();
+    // `C0` to `C15` as above, read 131,038, then a proc that reads `C0` 1,000 times, one
+    // read a line from line 18, each copied into the program.
+    let in_code = {
+        let mut text: String = (0..15)
+            .map(|i| format!("C{i} :: [ C{}, C{0} ]\n", i + 1))
+            .collect();
+        text.push_str("C15 :: 1\ngo :: proc() {\n  x := C0\n");
+        text.push_str(&"  x = C0\n".repeat(999));
+        text.push_str("  if x == [ ] {\n    $ echo hi\n  }\n}\n");
+        let spent: usize = (1..16).map(|j| 2 * ((1 << j) - 1)).sum();
+        (text, 17 + crossing(spent, (1 << 16) - 1))
+    };
+    // `S0 :: S1 + S1` to `S15 :: [ "a", "a" ]` on lines 3 to 18, `S0` 65,536 strings,
+    // read 131,098, then 1,000 eight-line services from line 19 whose `ignore` setting
+    // each reads `S0`, on the third line of each.
+    let in_settings = {
+        let mut text = "import \"core\"\nimport \"core:fswatch\"\n".to_string();
+        text.extend((0..15).map(|i| format!("S{i} :: S{} + S{0}\n", i + 1)));
+        text.push_str("S15 :: [ \"a\", \"a\" ]\n");
+        for i in 0..1_000 {
+            text.push_str(&format!(
+                "w{i} :: service(fswatch) {{\n  paths \"src\"\n  ignore S0\n  work_dir \"/srv/w\"\n  \
+                 on_run(run: core.Run, changes: list[string]) {{\n    $ echo hi\n  }}\n}}\n"
+            ));
+        }
+        let spent: usize = (1..16).map(|j| 2 * ((1 << j) + 1)).sum();
+        (text, 19 + 8 * (crossing(spent, (1 << 16) + 1) - 1) + 2)
+    };
     // The largest load the read bound takes, in the form that holds the most memory per
     // value: `M` one-entry maps 100 deep, 101 values, `L` 990 of it, read 99,990, and
     // three readers of `L`, 299,973, so 399,963 values read in all.
     let maps = format!(
-        "M :: {}1{}\nL :: [ {} ]\nA0 :: L\nA1 :: L\nA2 :: L\n",
+        "M :: {}1{}\nL :: [ {} ]\n",
         "{ a: ".repeat(100),
         " }".repeat(100),
         ["M"; 990].join(", ")
     );
+    let aliases = format!("{maps}A0 :: L\nA1 :: L\nA2 :: L\n");
+    // The same three reads in code, which the IR builder copies into the program.
+    let maps_in_code =
+        format!("{maps}go :: proc() {{\n  x := L\n  x = L\n  x = L\n  if x == [ ] {{\n    $ echo hi\n  }}\n}}\n");
     vec![
         Adversary::new(
             "expansion/a_constant_chain_of_600",
@@ -534,7 +570,22 @@ fn expansion() -> Vec<Adversary> {
         // runs: the checker, the IR builder and lowering.
         Adversary::new(
             "expansion/the_largest_load_the_read_bound_takes",
-            entry(maps),
+            entry(aliases),
+            Expect::Clean,
+        ),
+        Adversary::new(
+            "expansion/a_proc_reading_a_large_constant_1000_times",
+            entry(in_code.0),
+            errors(&[(ENTRY, in_code.1, &too_much_read)]),
+        ),
+        Adversary::new(
+            "expansion/1000_services_reading_a_large_constant_in_a_setting",
+            entry(in_settings.0),
+            errors(&[(ENTRY, in_settings.1, &too_much_read)]),
+        ),
+        Adversary::new(
+            "expansion/code_reading_maps_at_the_read_bound",
+            entry(maps_in_code),
             Expect::Clean,
         ),
     ]

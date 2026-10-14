@@ -1247,7 +1247,8 @@ impl<'a> Builder<'a> {
     }
 
     /// What `declared`, read as the text at `span`, is as a value: a constant's or an
-    /// instance's value, or a definition or proc by identity.
+    /// instance's value, or a definition or proc by identity. A value is copied whole,
+    /// a read the checker counted against the load's read bound (§4.1).
     fn declared(&mut self, file: FileId, span: Span, declared: &Declared) -> Expr {
         match &declared.decl.value {
             DeclValue::Const(_) | DeclValue::Instance(_) => match &declared.value {
@@ -1271,7 +1272,9 @@ impl<'a> Builder<'a> {
     }
 
     /// What local definition `local` (§4.4), read as the text at `span`, is as a value:
-    /// a constant's value, its local procs named, or a hoisted definition or proc.
+    /// a constant's value, its local procs named, or a hoisted definition or proc. A
+    /// value is copied whole, a read the checker counted against the load's read bound
+    /// (§4.1).
     fn local(&mut self, cx: &Cx<'_>, span: Span, local: &LocalDef) -> Expr {
         let decl = local.decl;
         match &decl.value {

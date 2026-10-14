@@ -1,0 +1,41 @@
+// case: fail
+// spec: 4.1
+// A read of a constant in code or a setting is copied into the program, so it counts
+// against the load's read bound after the constants' own reads. A1 to A4 read 12,330,
+// AT 99,999, R1 and R2 100,000 each, R3 77,777, R4 8,888, R5 999 and R6 6: 399,999.
+// The read in at_bound makes it exactly 400,000, which loads. The first read in over
+// is one more, one error at that read, and the reads after it, in over and in tick's
+// instances setting, fail without a message.
+import "core"
+import "core:interval"
+
+A1  :: [ 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 ]
+A2  :: [ A1, A1, A1, A1, A1, A1, A1, A1, A1, A1 ]
+A3  :: [ A2, A2, A2, A2, A2, A2, A2, A2, A2, A2 ]
+A4  :: [ A3, A3, A3, A3, A3, A3, A3, A3, A3, A3 ]
+AT  :: [ A4, A4, A4, A4, A4, A4, A4, A4, A4 ]
+R1  :: AT
+R2  :: AT
+R3  :: [ A4, A4, A4, A4, A4, A4, A4 ]
+R4  :: [ A3, A3, A3, A3, A3, A3, A3, A3 ]
+R5  :: [ A2, A2, A2, A2, A2, A2, A2, A2, A2 ]
+ONE :: 1
+R6  :: [ ONE, ONE, ONE, ONE, ONE, ONE ]
+
+at_bound :: proc() -> int {
+  return ONE
+}
+
+over :: proc() -> int {
+  x := ONE // error: constants read more than 400000 values in all // hint: the constants of a load read at most 400000 values and 16 MiB of text in all, and each read counts the constant it reads whole
+  return x + ONE
+}
+
+tick :: service(interval) {
+  every     1h
+  instances ONE
+
+  on_run(run: core.Run) {
+    $ echo hi
+  }
+}

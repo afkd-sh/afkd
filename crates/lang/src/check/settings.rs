@@ -43,7 +43,7 @@ use crate::ast::{
     SettingValue, StrPart, Trivia, UnaryOp,
 };
 use crate::collection;
-use crate::consts::Value;
+use crate::consts::{Size, Value};
 use crate::diag::{Diagnostic, Span};
 use crate::float::Float;
 use crate::ir;
@@ -85,10 +85,15 @@ struct CheckerCx<'c, 'a> {
 
 impl<'a> SettingsCx<'a> for CheckerCx<'_, 'a> {
     fn ty(&mut self, expr: &'a Expr, expected: Option<&Type>) -> Type {
-        self.checker
+        // An instance's fields are its value, whose reads the evaluator counted (§4.1).
+        let fields = std::mem::replace(&mut self.checker.instance_fields, self.instance.is_some());
+        let ty = self
+            .checker
             .in_code(self.sc, Site::Setting, Code::None, |this, sc| {
                 this.expr(sc, expr, expected, VALUE)
-            })
+            });
+        self.checker.instance_fields = fields;
+        ty
     }
 
     fn value(&mut self, expr: &'a Expr) -> Option<Value> {
@@ -1187,6 +1192,8 @@ impl<'a> Checker<'a> {
             },
             ExprKind::Name(name) if sc.local(name).is_none() => {
                 match self.lookup(sc.file, name, expr.span)? {
+                    // A load past its read bound copies no more (§4.1).
+                    Target::Decl { .. } if self.reads.is_past() => return None,
                     Target::Decl { decl, .. } => self.const_value(decl)?.clone(),
                     _ => return None,
                 }
@@ -1200,6 +1207,7 @@ impl<'a> Checker<'a> {
                     return None;
                 };
                 match self.lookup(sc.file, name, root.span)? {
+                    Target::Package(_) if self.reads.is_past() => return None,
                     Target::Package(pkg) => {
                         let names = &self.resolved.packages.get(pkg)?.names;
                         names.get(&member_key(member))?.value.clone()?
@@ -1213,20 +1221,24 @@ impl<'a> Checker<'a> {
 
     /// Constant `decl`'s value, when it evaluated.
     pub(super) fn const_value(&self, decl: &ast::Decl) -> Option<&'a Value> {
+        self.const_entry(decl).map(|(value, _)| value)
+    }
+
+    /// Constant or instance `decl`'s value, when it evaluated, and its size (§4.1).
+    pub(super) fn const_entry(&self, decl: &ast::Decl) -> Option<(&'a Value, Size)> {
         let site = self.sites.get(&key(decl))?;
         let resolved: &'a crate::resolve::Resolved<'a> = self.resolved;
         // A local one's (§4.4).
         if let Some(local) = resolved.local(site.file, decl) {
-            return local.value.as_ref();
+            return Some((local.value.as_ref()?, local.size));
         }
-        resolved
+        let declared = resolved
             .packages
             .get(site.pkg)?
             .names
             .get(&decl.name.name)
-            .filter(|declared| std::ptr::eq(declared.decl, decl))?
-            .value
-            .as_ref()
+            .filter(|declared| std::ptr::eq(declared.decl, decl))?;
+        Some((declared.value.as_ref()?, declared.size))
     }
 
     /// The package `file` belongs to.

@@ -308,10 +308,12 @@ const MAX_VALUES: usize = 100_000;
 /// file holds.
 const MAX_TEXT: usize = 4 << 20;
 
-/// The most values a load's constants read in all (§4.1): four values at the bound.
+/// The most values a load's constants read in all (§4.1), in constants' values, code and
+/// settings: four values at the bound.
 const MAX_READ_VALUES: usize = 4 * MAX_VALUES;
 
-/// The most text a load's constants read in all (§4.1), in UTF-8 bytes: 16 MiB.
+/// The most text a load's constants read in all (§4.1), in constants' values, code and
+/// settings, in UTF-8 bytes: 16 MiB.
 const MAX_READ_TEXT: usize = 4 * MAX_TEXT;
 
 /// How large a value is (§4.1): each value counts one, a list, map, struct or instance
@@ -319,14 +321,14 @@ const MAX_READ_TEXT: usize = 4 * MAX_TEXT;
 /// string's, a map's keys, a struct's name and field names, an instance's schema,
 /// identity, field and slot names and slot identities, and a named proc's identity.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
-struct Size {
+pub(crate) struct Size {
     values: usize,
     text: usize,
 }
 
 /// Which bound a value is past.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Over {
+pub(crate) enum Over {
     Values,
     Text,
 }
@@ -361,6 +363,42 @@ impl Size {
     }
 }
 
+/// What a load has read out of its constants in all (§4.1): the evaluator's reads, then
+/// those of code and settings, which the checker counts.
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct ReadBudget {
+    spent: Size,
+}
+
+/// What one read did to a load's [`ReadBudget`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Charged {
+    /// It is under the bound.
+    Fits,
+    /// It took the load past the bound from under it: the one read reported.
+    Crossed(Over),
+    /// The load was past the bound before it: it fails without a message.
+    Past,
+}
+
+impl ReadBudget {
+    /// Adds a read of a value of `size`.
+    pub(crate) fn charge(&mut self, size: Size) -> Charged {
+        let was = self.spent;
+        self.spent = was.plus(size);
+        match (self.spent.over_reads(), was.over_reads()) {
+            (None, _) => Charged::Fits,
+            (Some(over), None) => Charged::Crossed(over),
+            (Some(_), Some(_)) => Charged::Past,
+        }
+    }
+
+    /// Whether the load's reads are past the bound.
+    pub(crate) fn is_past(self) -> bool {
+        self.spent.over_reads().is_some()
+    }
+}
+
 /// Which bound a diagnostic reports (§4.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Bound {
@@ -390,26 +428,33 @@ pub(crate) struct Memo<'p> {
     /// What the node being evaluated has read out of the memo so far (§4.1).
     charge: Charge,
     /// What every read of the load has copied (§4.1).
-    spent: Size,
+    reads: ReadBudget,
 }
 
 impl<'p> Memo<'p> {
-    /// The value of constant `name` of `pkg`, if it evaluated, moved out of the memo.
-    pub(crate) fn take_const(&mut self, pkg: &'p str, name: &'p str) -> Option<Value> {
+    /// The value of constant `name` of `pkg` and its size, if it evaluated, moved out of
+    /// the memo.
+    pub(crate) fn take_const(&mut self, pkg: &'p str, name: &'p str) -> Option<(Value, Size)> {
         self.take(Node::Const(pkg, name))
     }
 
-    /// The value of local constant `id`, if it evaluated, moved out of the memo.
-    pub(crate) fn take_local(&mut self, id: usize) -> Option<Value> {
+    /// The value of local constant `id` and its size, if it evaluated, moved out of the
+    /// memo.
+    pub(crate) fn take_local(&mut self, id: usize) -> Option<(Value, Size)> {
         self.take(Node::Local(id))
     }
 
-    /// The value `node` evaluated to, if it did, moved out of the memo.
-    fn take(&mut self, node: Node<'p>) -> Option<Value> {
+    /// The value `node` evaluated to and its size, if it did, moved out of the memo.
+    fn take(&mut self, node: Node<'p>) -> Option<(Value, Size)> {
         match self.states.remove(&node) {
-            Some(State::Done(done)) => done.map(|(value, _)| value),
+            Some(State::Done(done)) => done,
             Some(State::Forcing) | None => None,
         }
+    }
+
+    /// What the load's constants have read in all, which code and settings read on from.
+    pub(crate) fn reads(&self) -> ReadBudget {
+        self.reads
     }
 }
 
@@ -481,15 +526,14 @@ impl<'p> Resolver<'p, '_> {
         if charge.copied.over().is_some() {
             return None;
         }
-        let was = self.memo.spent;
-        self.memo.spent = was.plus(*size);
-        if let Some(over) = self.memo.spent.over_reads() {
-            if was.over_reads().is_none() {
+        match self.memo.reads.charge(*size) {
+            Charged::Fits => Some(value.clone()),
+            Charged::Crossed(over) => {
                 charge.crossed = Some(over);
+                None
             }
-            return None;
+            Charged::Past => None,
         }
-        Some(value.clone())
     }
 
     /// Evaluates `root`, memoized. What it reads is forced first, depth first, on a work
@@ -1482,6 +1526,12 @@ pub(crate) fn value_too_deep(span: Span) -> Diagnostic {
         "lists, maps, structs and instances nest at most {MAX_DEPTH} deep in a constant's \
          value and in its type"
     ))
+}
+
+/// "constants read more than …" at `span`, a read in code or a setting that took the
+/// load's reads past [`MAX_READ_VALUES`] values or [`MAX_READ_TEXT`] bytes of text.
+pub(crate) fn reads_too_large(span: Span, over: Over) -> Diagnostic {
+    value_too_large(span, over, Bound::Reads)
 }
 
 /// "value larger than …" at `span`, a constant whose value, or what it reads, is past

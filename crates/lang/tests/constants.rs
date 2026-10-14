@@ -4,10 +4,12 @@
 
 mod support;
 
+use afkd_lang::ir::{Expr, StmtKind};
+use afkd_lang::Value;
 use afkd_lang::{resolve, InstalledPlugin, PluginShape};
 use support::{
-    assert_check, assert_text, assert_typecheck, config_dir, env_of, load_dir, typecheck, values,
-    with_env,
+    assert_check, assert_text, assert_typecheck, build_ir, config_dir, env_of, load_dir, typecheck,
+    values, with_env,
 };
 
 /// Each top-level name of package `pkg` of `dir`'s config and its value.
@@ -1306,4 +1308,202 @@ fn a_crossing_is_reported_by_the_constant_whose_own_read_crossed() {
     );
     assert_eq!(value_of(&values, "big"), "-");
     assert_eq!(value_of(&values, "INST"), "-");
+}
+
+/// `{name} :: [ "{item}", … ]` on one line, a literal of `n` values with the list,
+/// which reads nothing.
+fn list_of_strings(name: &str, item: &str, n: usize) -> String {
+    format!("{name} :: {}\n", list_of(&format!("\"{item}\""), n - 1))
+}
+
+/// `P`, 100,000 values.
+fn hundred_thousand(name: &str, item: &str) -> String {
+    list_of_strings(name, item, 100_000)
+}
+
+/// Proc `name`, which reads `value` `n` times, one read a line from the line after its
+/// name, then tests the last read against `empty`.
+fn reading(name: &str, value: &str, n: usize, empty: &str) -> String {
+    let reads = format!("  x := {value}\n") + &format!("  x = {value}\n").repeat(n - 1);
+    format!("{name} :: proc() {{\n{reads}  if x == {empty} {{\n    $ echo hi\n  }}\n}}\n")
+}
+
+/// The line of `text` that is `line`, counted from 1.
+fn line_of(text: &str, line: &str) -> usize {
+    let mut at = text.lines().enumerate().filter(|(_, l)| *l == line);
+    let (i, _) = at.next().unwrap_or_else(|| panic!("no line {line:?}"));
+    assert!(at.next().is_none(), "one line {line:?}");
+    i + 1
+}
+
+#[test]
+fn code_reads_at_the_read_bound_build_and_one_more_is_the_bound() {
+    // Each read of a constant in code is copied into the program whole (§4.1), so it
+    // counts against the load's read bound. `P` reads nothing; four reads of it are
+    // exactly 400,000 values, which build, each read holding `P`'s value. A fifth is one
+    // error, at that read.
+    let main = hundred_thousand("P", "p") + &reading("go", "P", 4, "[ ]");
+    let dir = config_dir(&[("daemon.afkd", &main)]);
+    let program = build_ir(dir.path(), &[], &[]).expect("a load at the bound builds");
+    let p = Value::List(vec![Value::Str("p".into()); 99_999]);
+    let [go] = program.procs.as_slice() else {
+        panic!("one proc: {:?}", program.procs.len());
+    };
+    let reads: Vec<&Expr> = go
+        .code
+        .body
+        .stmts
+        .iter()
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Let { value, .. } | StmtKind::Assign { value, .. } => Some(value),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reads.len(), 4);
+    for read in reads {
+        assert!(
+            matches!(read, Expr::Value(value) if *value == p),
+            "every read holds P"
+        );
+    }
+
+    // `P` is line 1 and `go` line 2, so the fifth read is line 7.
+    let main = hundred_thousand("P", "p") + &reading("go", "P", 5, "[ ]");
+    let dir = config_dir(&[("daemon.afkd", &main)]);
+    assert_typecheck(
+        dir.path(),
+        &[],
+        &[],
+        &too_much_read(7, "  x = P", "P", "400000 values"),
+    );
+}
+
+#[test]
+fn every_code_and_setting_read_of_a_constant_counts() {
+    // Each read the IR builder copies counts (§4.1): a name or a package's member, of a
+    // constant, a local constant or an instance, in a proc, a slot, a parameter's
+    // default or a setting. Each form comes after `before` has read `P`, 100,000 values,
+    // four times, the bound; a local constant's value and an instance's field read `P`
+    // or `H` once more at load, so `before` reads `P` three times there.
+    let services = "import \"core\"\nimport \"core:fswatch\"\nimport \"core:interval\"\n";
+    let box_of_h = format!(
+        "Box :: schema {{\n  items: list[string],\n}}\n\n{}b :: Box {{\n  items H\n}}\n",
+        list_of_strings("H", "h", 99_999),
+    );
+    let forms: [(&str, &str, usize, &str, &str, &str); 7] = [
+        ("", "", 4, "after :: proc() -> list[string] {\n  return P\n}\n", "  return P", "P"),
+        (
+            "import \"other\"\n",
+            "",
+            4,
+            "after :: proc() -> list[string] {\n  return other.Q\n}\n",
+            "  return other.Q",
+            "other.Q",
+        ),
+        (
+            "",
+            "",
+            3,
+            "after :: proc() -> list[string] {\n  L :: P\n  return L\n}\n",
+            "  return L",
+            "L",
+        ),
+        (
+            "",
+            &box_of_h,
+            3,
+            "after :: proc() -> list[string] {\n  return b.items\n}\n",
+            "  return b.items",
+            "b",
+        ),
+        (
+            services,
+            "",
+            4,
+            "w :: service(interval) {\n  every 1h\n  on_run(run: core.Run) {\n    if P == [ ] {\n      $ echo hi\n    }\n  }\n}\n",
+            "    if P == [ ] {",
+            "P",
+        ),
+        (
+            "",
+            "",
+            4,
+            "after :: proc(x := P) -> list[string] {\n  return x\n}\n",
+            "after :: proc(x := P) -> list[string] {",
+            "P",
+        ),
+        (
+            services,
+            "",
+            4,
+            "w :: service(fswatch) {\n  paths \"src\"\n  ignore P\n  work_dir \"/srv/w\"\n  \
+             on_run(run: core.Run, changes: list[string]) {\n    $ echo hi\n  }\n}\n",
+            "  ignore P",
+            "P",
+        ),
+    ];
+    for (imports, decls, prior, form, line, name) in forms {
+        let main = format!(
+            "{imports}{}{decls}{}{form}",
+            hundred_thousand("P", "p"),
+            reading("before", "P", prior, "[ ]"),
+        );
+        let other = hundred_thousand("Q", "q");
+        let dir = config_dir(&[("daemon.afkd", &main), ("other/q.afkd", &other)]);
+        assert_typecheck(
+            dir.path(),
+            &[],
+            &[],
+            &too_much_read(line_of(&main, line), line, name, "400000 values"),
+        );
+    }
+}
+
+#[test]
+fn an_instance_field_and_a_constant_value_are_counted_once() {
+    // What a constant's value or an instance's field reads, the evaluator counted
+    // (§4.1): the checker does not count it again. `b`'s field reads `H`, 99,999
+    // values, and `Q` reads `P`, 100,000; each with three reads of `P` in code is under
+    // or at the bound, and builds, where counting the read twice would cross it.
+    let box_of_h = format!(
+        "Box :: schema {{\n  items: list[string],\n}}\n\n{}b :: Box {{\n  items H\n}}\n",
+        list_of_strings("H", "h", 99_999),
+    );
+    for decls in [box_of_h.as_str(), "Q :: P\n"] {
+        let main = format!(
+            "{}{decls}{}",
+            hundred_thousand("P", "p"),
+            reading("go", "P", 3, "[ ]")
+        );
+        let dir = config_dir(&[("daemon.afkd", &main)]);
+        if let Err(errors) = build_ir(dir.path(), &[], &[]) {
+            panic!("{decls:?} builds, got:\n{errors}");
+        }
+    }
+}
+
+#[test]
+fn a_code_read_past_the_text_read_bound_is_the_bound() {
+    // The text half of the read bound counts code's reads too (§4.1): the doubling into
+    // `S0`, 4 MiB, reads 8 MiB less 32 bytes, and two reads of `S0` in code take the
+    // load to 16 MiB less 32 bytes, which builds. A third is one error, at that read.
+    let mut chain: String = (0..18)
+        .map(|i| format!("S{i} :: S{} + S{0}\n", i + 1))
+        .collect();
+    chain += "S18 :: \"0123456789abcdef\"\n";
+    let main = chain.clone() + &reading("go", "S0", 2, "\"\"");
+    let dir = config_dir(&[("daemon.afkd", &main)]);
+    if let Err(errors) = build_ir(dir.path(), &[], &[]) {
+        panic!("two reads build, got:\n{errors}");
+    }
+
+    // The chain is lines 1 to 19 and `go` line 20, so the third read is line 23.
+    let main = chain + &reading("go", "S0", 3, "\"\"");
+    let dir = config_dir(&[("daemon.afkd", &main)]);
+    assert_typecheck(
+        dir.path(),
+        &[],
+        &[],
+        &too_much_read(23, "  x = S0", "S0", "16 MiB of text"),
+    );
 }

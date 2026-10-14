@@ -80,7 +80,7 @@ use crate::ast::{
     StrPart, TypeKind,
 };
 use crate::collection::{self, StdBindings, StdFix, StdFixKey, StdPackage, StdType};
-use crate::consts::{Memo, Value};
+use crate::consts::{Memo, ReadBudget, Size, Value};
 use crate::diag::{Diagnostic, Severity, Span};
 use crate::naming;
 use crate::package::{
@@ -199,6 +199,9 @@ pub struct Resolved<'p> {
     pub diagnostics: Vec<FileDiagnostic>,
     /// The local definitions (§4.4), and the uses that bind to them.
     pub(crate) locals: LocalDefs<'p>,
+    /// What the constants read in all (§4.1), which code's and settings' reads count on
+    /// from.
+    pub(crate) reads: ReadBudget,
 }
 
 /// Every local definition (§4.4), and where each is used: what the checker and the IR
@@ -223,6 +226,8 @@ pub(crate) struct LocalDef<'p> {
     pub(crate) pkg: &'p str,
     /// A constant's value, when it evaluated.
     pub(crate) value: Option<Value>,
+    /// Its value's size (§4.1), what a read of it in code counts.
+    pub(crate) size: Size,
 }
 
 impl Resolved<'_> {
@@ -260,6 +265,8 @@ pub struct Declared<'p> {
     pub decl: &'p ast::Decl,
     /// A constant's value, when it evaluated.
     pub value: Option<Value>,
+    /// Its value's size (§4.1), what a read of it in code or a setting counts.
+    pub(crate) size: Size,
 }
 
 /// The names one file imports (§3.4, §16.2).
@@ -2677,11 +2684,13 @@ impl<'p> Resolver<'p, '_> {
             let names = table
                 .iter()
                 .map(|(&name, top)| {
+                    let (value, size) = memo.take_const(pkg, name).unzip();
                     let declared = Declared {
                         identity: identity(pkg, name),
                         file: top.file,
                         decl: top.decl,
-                        value: memo.take_const(pkg, name),
+                        value,
+                        size: size.unwrap_or_default(),
                     };
                     (name.to_string(), declared)
                 })
@@ -2722,11 +2731,13 @@ impl<'p> Resolver<'p, '_> {
             .iter()
             .enumerate()
             .map(|(id, site)| {
+                let (value, size) = memo.take_local(id).unzip();
                 let def = LocalDef {
                     decl: site.decl,
                     file: site.file,
                     pkg: site.pkg,
-                    value: memo.take_local(id),
+                    value,
+                    size: size.unwrap_or_default(),
                 };
                 (key(site), def)
             })
@@ -2752,6 +2763,7 @@ impl<'p> Resolver<'p, '_> {
                 uses,
                 captured: self.captured,
             },
+            reads: memo.reads(),
         }
     }
 }

@@ -323,6 +323,13 @@ struct Checker<'a> {
     /// The constants, locals and parameters already reported as the wrong type for a
     /// use, by declaration file and start and the type the use expected.
     mistyped: HashSet<(FileId, usize, String)>,
+    /// What the load has read out of its constants so far (§4.1): the evaluator's
+    /// reads, then each read in code or a setting.
+    reads: consts::ReadBudget,
+    /// The reads in code and settings already counted, by file and start.
+    charged: HashSet<(FileId, usize)>,
+    /// An instance's fields are being typed, whose reads the evaluator counted.
+    instance_fields: bool,
     diags: Vec<FileDiagnostic>,
 }
 
@@ -625,6 +632,9 @@ impl<'a> Checker<'a> {
             agent_refs: Vec::new(),
             agent_per_claim: HashMap::new(),
             mistyped: HashSet::new(),
+            reads: resolved.reads,
+            charged: HashSet::new(),
+            instance_fields: false,
             diags: Vec::new(),
         };
         for (pkg, package) in &program.packages {
@@ -1207,6 +1217,13 @@ impl<'a> Checker<'a> {
                 self.agent_refs.push((owner, key(decl)));
             }
         }
+        // A constant's value and an instance's fields are the evaluator's to count.
+        if matches!(decl.value, DeclValue::Const(_) | DeclValue::Instance(_))
+            && sc.site != Site::LoadTime
+            && !self.instance_fields
+        {
+            self.charge_read(sc.file, span, decl);
+        }
         match &decl.value {
             DeclValue::Const(_) => self.const_type(decl),
             // Not known at load, which the evaluator reports.
@@ -1227,6 +1244,23 @@ impl<'a> Checker<'a> {
                 self.push(sc.file, type_not_value(span, shown, &decl.value));
                 Type::Unknown
             }
+        }
+    }
+
+    /// A read at `span` of `file` of constant or instance `decl` in code or a setting,
+    /// which the IR builder copies whole, counted against the load's reads (§4.1): the
+    /// read that takes them past the bound is reported, and every read after it is
+    /// not. Each read is counted once, however often it is typed.
+    fn charge_read(&mut self, file: FileId, span: Span, decl: &ast::Decl) {
+        if !self.charged.insert((file, span.start)) {
+            return;
+        }
+        // One without a value is not copied.
+        let Some((_, size)) = self.const_entry(decl) else {
+            return;
+        };
+        if let consts::Charged::Crossed(over) = self.reads.charge(size) {
+            self.push(file, consts::reads_too_large(span, over));
         }
     }
 
