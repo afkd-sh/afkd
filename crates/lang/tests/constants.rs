@@ -714,6 +714,84 @@ daemon.afkd:19:17: error: .red is written bare in a setting
     );
 }
 
+#[test]
+fn an_unknown_word_in_a_map_entry_is_hinted_as_the_entry_and_elsewhere_as_the_key() {
+    // A word a setting does not take, with no near member, is one error whose hint writes
+    // one it does take (§4.3, §5.2). For an entry value of a map, bare or dotted, the hint
+    // wrote the setting's key, `such as bad red`, which writes a word where a map is
+    // expected; it now writes the entry, `such as a: red`, with its key as written. A
+    // whole value and a list item keep `such as one red`.
+    let dir = config_dir(&[(
+        "daemon.afkd",
+        r##"
+Color :: enum { red, green }
+
+Batch :: schema {
+  one:  Color,
+  days: list[Color],
+  bad:  map[Color],
+  dot:  map[Color],
+  opt:  map[Color?],
+  may:  map[Color]?,
+  q:    map[Color],
+}
+
+big :: Batch {
+  one  blue
+  days blue, green
+  bad  { a: blue }
+  dot  { a: green, b: .blue }
+  opt  { a: blue }
+  may  { a: .blue }
+  q    { "x-y": blue }
+}
+"##,
+    )]);
+    assert_typecheck(
+        dir.path(),
+        &[],
+        &[],
+        r#"daemon.afkd:15:8: error: one has no value "blue"
+  one  blue
+       ^^^^
+  hint: write one of its words, such as one red
+  note: one takes red or green
+daemon.afkd:16:8: error: days has no value "blue"
+  days blue, green
+       ^^^^
+  hint: write one of its words, such as days red
+  note: days takes red or green
+daemon.afkd:17:13: error: bad has no value "blue"
+  bad  { a: blue }
+            ^^^^
+  hint: write one of its words, such as a: red
+  note: bad takes red or green
+daemon.afkd:18:23: error: dot has no value "blue"
+  dot  { a: green, b: .blue }
+                      ^^^^^
+  hint: write one of its words, such as b: red
+  note: dot takes red or green
+  note: a setting's word is written bare, without the leading dot
+daemon.afkd:19:13: error: opt has no value "blue"
+  opt  { a: blue }
+            ^^^^
+  hint: write one of its words, such as a: red
+  note: opt takes red or green
+daemon.afkd:20:13: error: may has no value "blue"
+  may  { a: .blue }
+            ^^^^^
+  hint: write one of its words, such as a: red
+  note: may takes red or green
+  note: a setting's word is written bare, without the leading dot
+daemon.afkd:21:17: error: q has no value "blue"
+  q    { "x-y": blue }
+                ^^^^
+  hint: write one of its words, such as "x-y": red
+  note: q takes red or green
+"#,
+    );
+}
+
 /// `files`' config loaded, resolved and checked on a 2 MiB thread, the default for a
 /// spawned one: every diagnostic, then the values of main's top-level names.
 fn on_a_2_mib_thread(files: Vec<(String, String)>) -> (String, String) {

@@ -945,7 +945,7 @@ fn check_setting<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, setting: &'a Sett
             }
             jitter(cx, key, lo, hi, *span);
         }
-        (ty, SettingValue::Expr(expr)) => check_value(cx, key, expr, ty),
+        (ty, SettingValue::Expr(expr)) => check_value(cx, key, expr, ty, &key.name),
     }
 }
 
@@ -980,22 +980,30 @@ fn jitter<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, lo: &'a Expr, hi: &'a Ex
     }
 }
 
-/// `expr`, a setting's value or an item or entry of one, against `ty`.
-fn check_value<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr, ty: &ValueType) {
+/// `expr`, a setting's value or an item or entry of one, against `ty`. A hint writes
+/// `write` ahead of a word: the key for a whole value or a list item, and the entry's
+/// `key:` for a map entry.
+fn check_value<'a, C: SettingsCx<'a>>(
+    cx: &mut C,
+    key: &Key,
+    expr: &'a Expr,
+    ty: &ValueType,
+    write: &str,
+) {
     let name = key.name.as_str();
     match ty {
         ValueType::Enum(words) | ValueType::Or(_, words)
-            if dotted_word(cx, name, expr, words, name) => {}
-        ValueType::Enum(words) => enum_word(cx, name, expr, words),
+            if dotted_word(cx, name, expr, words, write) => {}
+        ValueType::Enum(words) => enum_word(cx, name, expr, words, write),
         ValueType::Or(base, words) => {
-            if !or_word(cx, name, expr, base, words) {
+            if !or_word(cx, name, expr, base, words, write) {
                 scalar(cx, key, expr, base, words);
             }
         }
         ValueType::List(item) => match &expr.kind {
             ExprKind::List(items) => {
                 for value in items {
-                    check_value(cx, key, value, item);
+                    check_value(cx, key, value, item, write);
                 }
             }
             _ => list_value(cx, key, expr, item, false),
@@ -1017,10 +1025,7 @@ fn check_value<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr, ty:
                         );
                     }
                     let entry_key = format!("{}:", cx.text(entry.key.span));
-                    match entry_words(item) {
-                        Some(words) if dotted_word(cx, name, &entry.value, words, &entry_key) => {}
-                        _ => check_value(cx, key, &entry.value, item),
-                    }
+                    check_value(cx, key, &entry.value, item, &entry_key);
                 }
             }
             _ => scalar(cx, key, expr, ty, &[]),
@@ -1036,7 +1041,7 @@ fn check_value<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr, ty:
             (ValueType::Map(..), kind) if !matches!(kind, ExprKind::Map(_)) => {
                 scalar(cx, key, expr, ty, &[])
             }
-            _ => check_value(cx, key, expr, inner),
+            _ => check_value(cx, key, expr, inner, write),
         },
         ValueType::Password { open } => password(cx, key, expr, *open),
         _ => scalar(cx, key, expr, ty, &[]),
@@ -1061,12 +1066,12 @@ fn list_value<'a, C: SettingsCx<'a>>(
         _ => false,
     };
     if words {
-        check_value(cx, key, expr, item);
+        check_value(cx, key, expr, item, &key.name);
         return;
     }
     if let ValueType::Or(base, words) = item {
         if dotted_word(cx, &key.name, expr, words, &key.name)
-            || or_word(cx, &key.name, expr, base, words)
+            || or_word(cx, &key.name, expr, base, words, &key.name)
         {
             return;
         }
@@ -1106,6 +1111,7 @@ fn or_word<'a, C: SettingsCx<'a>>(
     expr: &'a Expr,
     base: &ValueType,
     words: &[String],
+    write: &str,
 ) -> bool {
     if let ExprKind::Name(word) = &expr.kind {
         if words.contains(word) {
@@ -1114,7 +1120,7 @@ fn or_word<'a, C: SettingsCx<'a>>(
         if !cx.resolves(word, expr.span) {
             let base = base.ty().map_or_else(String::new, |ty| format!("{ty} or "));
             let takes = format!("{key} takes {base}{}", or_list(words));
-            cx.push(word_error(expr.span, key, word, words, takes));
+            cx.push(word_error(expr.span, key, word, words, takes, write));
             return true;
         }
     }
@@ -1412,29 +1418,26 @@ fn dotted_word<'a, C: SettingsCx<'a>>(
             .hint(format!("write {write} {word}"))
     } else {
         let takes = format!("{key} takes {}", or_list(words));
-        word_error(expr.span, key, word, words, takes)
+        word_error(expr.span, key, word, words, takes, write)
             .note("a setting's word is written bare, without the leading dot")
     };
     cx.push(diag);
     true
 }
 
-/// The bare words an entry of a map of `ty` takes, a `T?`'s included.
-fn entry_words(ty: &ValueType) -> Option<&[String]> {
-    match ty {
-        ValueType::Enum(words) | ValueType::Or(_, words) => Some(words),
-        ValueType::Optional(inner, _) => entry_words(inner),
-        _ => None,
-    }
-}
-
 /// A value that must be one of `words`, written bare.
-fn enum_word<'a, C: SettingsCx<'a>>(cx: &mut C, key: &str, expr: &'a Expr, words: &[String]) {
+fn enum_word<'a, C: SettingsCx<'a>>(
+    cx: &mut C,
+    key: &str,
+    expr: &'a Expr,
+    words: &[String],
+    write: &str,
+) {
     match &expr.kind {
         ExprKind::Name(word) if words.contains(word) => {}
         ExprKind::Name(word) if !cx.resolves(word, expr.span) => {
             let takes = format!("{key} takes {}", or_list(words));
-            cx.push(word_error(expr.span, key, word, words, takes));
+            cx.push(word_error(expr.span, key, word, words, takes, write));
         }
         _ => {
             if let Some(word) = quoted_word(expr, words) {
@@ -1487,7 +1490,7 @@ fn tree<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, body: &'a Body, leaf: &Val
                     ty: leaf.clone(),
                     ..key.clone()
                 };
-                check_value(cx, &named, expr, leaf);
+                check_value(cx, &named, expr, leaf, &named.name);
             }
             value => {
                 let name = &setting.key.name;
@@ -1514,17 +1517,19 @@ fn strs(words: &[String]) -> Vec<&str> {
 }
 
 /// `key has no value "word"` at `span`, where one of `words` is wanted: the nearest of
-/// them, or the first written out, with the note `takes` saying what `key` takes.
+/// them, or the first written out after `write`, with the note `takes` saying what `key`
+/// takes.
 pub(crate) fn word_error(
     span: Span,
     key: &str,
     word: &str,
     words: &[String],
     takes: String,
+    write: &str,
 ) -> Diagnostic {
     let hint = match (nearest(word, &strs(words)), words.first()) {
         (Some(near), _) => format!("did you mean \"{near}\"?"),
-        (None, Some(first)) => format!("write one of its words, such as {key} {first}"),
+        (None, Some(first)) => format!("write one of its words, such as {write} {first}"),
         (None, None) => format!("{key} takes no bare word"),
     };
     Diagnostic::error(span, format!("{key} has no value \"{word}\""))
