@@ -238,7 +238,7 @@ pub(crate) struct PluginSpine {
     service: String,
     /// Every service this daemon runs, in config order — how the plugin tells a sibling's
     /// parked item (left alone) from one whose service is gone (taken over).
-    roster: Vec<String>,
+    roster: Arc<[String]>,
     /// This process's claim id (`afkd-<pid>`), the same string the in-tree trackers post.
     owner: String,
     /// The service's log sink, which the child's stderr is streamed into.
@@ -339,7 +339,7 @@ impl PluginSpine {
         hooks: &[TriggerHook],
         root: &Path,
         service_name: &str,
-        roster: &[String],
+        roster: &Arc<[String]>,
         sink: Arc<dyn LogSink>,
         process_groups: &Arc<ChildProcessGroups>,
     ) -> Result<Self, SettingsError> {
@@ -366,7 +366,7 @@ impl PluginSpine {
             root: root.to_path_buf(),
             token: service_name.to_string(),
             service: crate::factories::park_service(service_name).to_string(),
-            roster: roster.to_vec(),
+            roster: Arc::clone(roster),
             owner: crate::factories::claim_owner(),
             sink,
             process_groups: Arc::clone(process_groups),
@@ -769,7 +769,7 @@ struct Wire {
     root: PathBuf,
     token: String,
     service: String,
-    roster: Vec<String>,
+    roster: Arc<[String]>,
     owner: String,
     sink: Arc<dyn LogSink>,
     process_groups: Arc<ChildProcessGroups>,
@@ -1419,7 +1419,7 @@ impl ForgeUnits for PluginUnits {
                 root: cfg.root.clone(),
                 token: cfg.token.clone(),
                 service: cfg.service.clone(),
-                roster: cfg.roster.clone(),
+                roster: Arc::clone(&cfg.roster),
                 owner: cfg.owner.clone(),
                 sink: Arc::clone(&cfg.sink),
                 process_groups: Arc::clone(&cfg.process_groups),
@@ -2723,7 +2723,7 @@ durations = ["poll_interval", "follow_comments"]
                 &roster
                     .iter()
                     .map(|name| name.to_string())
-                    .collect::<Vec<_>>(),
+                    .collect::<Arc<[String]>>(),
                 Arc::clone(&sink) as Arc<dyn LogSink>,
                 &ChildProcessGroups::new(),
             )

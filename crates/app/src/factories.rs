@@ -132,8 +132,9 @@ pub(crate) struct ServiceCtx {
     /// Every service this daemon runs, instance suffixes stripped and de-duplicated
     /// ([`crate::service_roster`]). Carried for the claim-bearing trigger factory, whose
     /// plugin has to tell a sibling service from one this config no longer runs — a plugin
-    /// trigger's `hello` hands it over. Empty on a build that never polls.
-    pub(crate) service_roster: Vec<String>,
+    /// trigger's `hello` hands it over. Empty on a build that never polls. Shared: one
+    /// allocation per build, not one per service.
+    pub(crate) service_roster: Arc<[String]>,
     /// The service's log sink, shared with the runner + supervisor fault path.
     pub(crate) sink: Arc<dyn afkd_engine::log::LogSink>,
     /// The service's report handle (ADR-0024): the observer-bound handle on a supervised
@@ -365,6 +366,14 @@ impl ProviderRegistry {
             Some(factory) => Some(TriggerProvision::Builtin(factory)),
             None => self.plugins.trigger(kind).map(TriggerProvision::Plugin),
         }
+    }
+
+    /// This registry with `kind`'s compiled-in factory replaced by `factory`: how a test
+    /// sees the [`ServiceCtx`] a build hands each trigger.
+    #[cfg(test)]
+    pub(crate) fn with_trigger(mut self, kind: &'static str, factory: TriggerFactory) -> Self {
+        self.triggers.insert(kind, factory);
+        self
     }
 
     /// The plugin declaration for trigger kind `kind`, if a plugin provides it — the seam
@@ -2852,7 +2861,7 @@ mod tests {
             scratch_root: PathBuf::from("/scratch"),
             service_name: service.to_string(),
             // No roster: these factories never poll, so nothing reads it.
-            service_roster: Vec::new(),
+            service_roster: Arc::from([]),
             sink: afkd_engine::log::stdio_sink(),
             report: afkd_engine::report::ReportHandle::noop(),
             naming_clock: Arc::new(afkd_engine::logclock::EpochLogClock),
@@ -3245,7 +3254,7 @@ mod tests {
             scratch_root: PathBuf::from("/scratch"),
             service_name: "triage".to_string(),
             // No roster: these factories never poll, so nothing reads it.
-            service_roster: Vec::new(),
+            service_roster: Arc::from([]),
             sink: Arc::clone(&capture) as Arc<dyn afkd_engine::log::LogSink>,
             report: recorder.handle("triage"),
             naming_clock: Arc::new(afkd_engine::logclock::EpochLogClock),
@@ -3346,7 +3355,7 @@ mod tests {
             scratch_root: PathBuf::from("/scratch"),
             service_name: "selfupdate".to_string(),
             // No roster: these factories never poll, so nothing reads it.
-            service_roster: Vec::new(),
+            service_roster: Arc::from([]),
             sink: afkd_engine::log::stdio_sink(),
             report: afkd_engine::report::ReportHandle::noop(),
             naming_clock: Arc::new(afkd_engine::logclock::EpochLogClock),
@@ -3426,7 +3435,7 @@ mod tests {
             scratch_root: PathBuf::from("/scratch"),
             service_name: service_name.to_string(),
             // No roster: these factories never poll, so nothing reads it.
-            service_roster: Vec::new(),
+            service_roster: Arc::from([]),
             sink: afkd_engine::log::stdio_sink(),
             report: afkd_engine::report::ReportHandle::noop(),
             naming_clock: Arc::new(afkd_engine::logclock::EpochLogClock),

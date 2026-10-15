@@ -802,6 +802,20 @@ fn size() -> Vec<Adversary> {
             ),
             Expect::Clean,
         ),
+        // Every service's trigger build reads the daemon's roster of services.
+        Adversary::new(
+            "size/6000_services",
+            entry(format!(
+                "import \"core\"\nimport \"core:interval\"\n{}",
+                (0..6_000)
+                    .map(|i| format!(
+                        "w{i} :: service(interval) {{\n  every 1h\n  \
+                         on_run(run: core.Run) {{\n    $ echo hi\n  }}\n}}\n"
+                    ))
+                    .collect::<String>()
+            )),
+            Expect::Clean,
+        ),
         Adversary::new(
             "size/a_name_of_100000_characters",
             entry(format!("{upper} :: 1\n")),

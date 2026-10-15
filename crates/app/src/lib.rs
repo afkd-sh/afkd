@@ -614,6 +614,7 @@ fn collect_wiring_errors(
     let agents = resolved_agents(config);
     // A plain, unconfined chokepoint: construction never spawns (ADR-0010).
     let process_groups = ChildProcessGroups::new();
+    let roster: Arc<[String]> = service_roster(config).into();
 
     // The shared worker router is first-`Err` (D4): its one failure is one finding. On
     // success it yields the worker warnings — stamp each with the root config `path`
@@ -649,7 +650,7 @@ fn collect_wiring_errors(
     // plugin kind missing a required setting) surfaces. Each service is independent, so
     // one bad trigger does not mask another.
     for service in &config.services {
-        match build_service_trigger(providers, config, service, &process_groups) {
+        match build_service_trigger(providers, config, &roster, service, &process_groups) {
             Ok(built) => {
                 // Stamp each trigger warning with the root config `path` (the factory left
                 // `file` empty), exactly as the worker warnings are stamped above, so a
@@ -723,10 +724,12 @@ fn collect_wiring_errors(
 /// **returning the whole [`BuiltTrigger`]** — its non-fatal [`ConfigWarning`]s (today a
 /// `monthly` overshoot, ADR-0048) with an empty `file` for the caller to stamp, plus its
 /// `provides_claim` capability flag the caller's keyless-gate check reads. Hermetic — a
-/// minimal, never-emitting context.
+/// minimal, never-emitting context. `roster` is the caller's [`service_roster`], computed
+/// once per config, so a load does not pay one roster per service.
 fn build_service_trigger(
     providers: &ProviderRegistry,
     config: &Config,
+    roster: &Arc<[String]>,
     service: &Service,
     process_groups: &Arc<ChildProcessGroups>,
 ) -> Result<BuiltTrigger, ConfigError> {
@@ -743,7 +746,7 @@ fn build_service_trigger(
         root: service.root.clone(),
         scratch_root: scratch_root(config, service),
         service_name: service.name.clone(),
-        service_roster: service_roster(config),
+        service_roster: Arc::clone(roster),
         sink: SupervisedService::stdio_sink(),
         report: afkd_engine::report::ReportHandle::noop(),
         // The hermetic `validate`/`doctor` warning-collection path constructs the
@@ -1630,6 +1633,7 @@ fn build_selected(
         queues,
         fs: &fs,
         name_width,
+        roster: service_roster(config).into(),
         sink_for,
         reporter,
         format,
@@ -1686,6 +1690,8 @@ struct ConfigWiring<'a> {
     /// service name across the config, so each built service's [`LinePrefix`] pads
     /// to a common width.
     name_width: usize,
+    /// The daemon's [`service_roster`], computed once for the whole build.
+    roster: Arc<[String]>,
     /// The optional per-service log-sink factory (ADR-0027): `Some(f)` would mint a
     /// sink per service name, but no caller passes one (see [`SinkFor`]); every build —
     /// the supervised headless run and the hermetic `validate`/`doctor` construct-and-drop
@@ -1781,6 +1787,7 @@ fn build_service(
         queues,
         fs,
         name_width,
+        roster,
         sink_for,
         reporter,
         format,
@@ -1978,7 +1985,7 @@ fn build_service(
         root: service.root.clone(),
         scratch_root: scratch_root(config, service),
         service_name: service.name.clone(),
-        service_roster: service_roster(config),
+        service_roster: Arc::clone(roster),
         sink: Arc::clone(&sink),
         report,
         // The naming clock + file-log tee the vendor `CallerPrepared` triggers mint
@@ -3732,6 +3739,86 @@ mod tests {
         );
     }
 
+    #[test]
+    fn every_service_built_from_one_config_is_handed_the_one_roster() {
+        // The roster is a config-wide fact, so it is computed once per build and shared:
+        // computed per service, a load of `n` services pays `n` rosters of `n` names each.
+        // Both builds — `validate`'s wiring pass and the run path — hand every service's
+        // trigger the same `Arc`, holding what `service_roster` says: one entry per
+        // authored service, a pool collapsed to its base, in config order.
+        thread_local! {
+            static HANDED: std::cell::RefCell<Vec<Arc<[String]>>> =
+                const { std::cell::RefCell::new(Vec::new()) };
+        }
+        fn recording(
+            settings: &SettingsTree,
+            ctx: &factories::ServiceCtx,
+            groups: &Arc<ChildProcessGroups>,
+        ) -> Result<factories::BuiltTrigger, ConfigError> {
+            HANDED.with(|handed| handed.borrow_mut().push(Arc::clone(&ctx.service_roster)));
+            let Some(TriggerProvision::Builtin(none)) =
+                ProviderRegistry::builtin().trigger(NONE_KIND)
+            else {
+                unreachable!("`none` is compiled in")
+            };
+            none(settings, ctx, groups)
+        }
+        let config = load_tree(&[
+            ("daemon.afkd", "\n\nimport \"selfdev\"\n"),
+            (
+                "selfdev/selfdev.afkd",
+                r#"import "core"; import "core:manual"
+
+                develop :: service(manual) {
+                  instances 3
+                  on_run(run: core.Run) {
+                    $ true
+                  }
+                }
+
+                discuss :: service(manual) {
+                  on_run(run: core.Run) {
+                    $ true
+                  }
+                }
+                "#,
+            ),
+        ]);
+        let providers = ProviderRegistry::builtin().with_trigger(NONE_KIND, recording);
+        let built = |pass: &str| {
+            let handed = HANDED.with(|handed| handed.take());
+            assert_eq!(
+                handed.len(),
+                config.services.len(),
+                "{pass}: one build per service"
+            );
+            for roster in &handed {
+                assert!(
+                    Arc::ptr_eq(roster, &handed[0]),
+                    "{pass}: every service is handed the one roster"
+                );
+            }
+            assert_eq!(*handed[0], ["selfdev.develop", "selfdev.discuss"], "{pass}");
+        };
+
+        let (findings, _warnings) =
+            collect_wiring_errors(&providers, &config, Path::new("/etc/afkd.conf"));
+        assert!(findings.is_empty(), "{findings:?}");
+        built("validate");
+        build_services(
+            &providers,
+            &config,
+            &ChildProcessGroups::new(),
+            &ActiveRuns::new(),
+            &QueueRegistry::new(),
+            None,
+            None,
+            LogFormat::Console,
+        )
+        .expect("constructs");
+        built("run");
+    }
+
     /// A `runs_dir "/central"` entry file importing package `deploy`, whose one service
     /// `nightly` carries `settings`.
     fn deploy_tree(settings: &str) -> Config {
@@ -4169,8 +4256,14 @@ mod tests {
                  trigger {kind} {body}\n  run {{ run_cmd \"true\" }}\n}}\n"
             );
             let config = v1::load_src(&src);
-            let built = build_service_trigger(&registry, &config, &config.services[0], &groups)
-                .unwrap_or_else(|e| panic!("`{kind}` must build: {e}"));
+            let built = build_service_trigger(
+                &registry,
+                &config,
+                &service_roster(&config).into(),
+                &config.services[0],
+                &groups,
+            )
+            .unwrap_or_else(|e| panic!("`{kind}` must build: {e}"));
             let warned = pool_warnings_with(&registry, &config).len();
             assert_eq!(
                 warned == 1,
@@ -7914,8 +8007,14 @@ probe_args = ["--version"]
         let service = &config.services[0];
         let groups = ChildProcessGroups::new();
 
-        let built = build_service_trigger(&providers, &config, service, &groups)
-            .expect("the plugin kind resolves and constructs");
+        let built = build_service_trigger(
+            &providers,
+            &config,
+            &service_roster(&config).into(),
+            service,
+            &groups,
+        )
+        .expect("the plugin kind resolves and constructs");
         assert!(
             built.provides_claim,
             "a plugin trigger claims a unit, so `@{{run:thread}}` resolves under it"
@@ -7926,7 +8025,13 @@ probe_args = ["--version"]
         );
         assert!(built.warnings.is_empty());
 
-        match build_service_trigger(&ProviderRegistry::builtin(), &config, service, &groups) {
+        match build_service_trigger(
+            &ProviderRegistry::builtin(),
+            &config,
+            &service_roster(&config).into(),
+            service,
+            &groups,
+        ) {
             Err(ConfigError::UnknownKind { role, kind, .. }) => {
                 assert_eq!((role.as_str(), kind.as_str()), ("trigger", "linear"));
             }
@@ -7949,6 +8054,7 @@ probe_args = ["--version"]
         let built = build_service_trigger(
             &providers,
             &config,
+            &service_roster(&config).into(),
             &config.services[0],
             &ChildProcessGroups::new(),
         )
@@ -8088,6 +8194,7 @@ probe_args = ["--version"]
         match build_service_trigger(
             &providers,
             &config,
+            &service_roster(&config).into(),
             &config.services[0],
             &ChildProcessGroups::new(),
         ) {
@@ -8120,6 +8227,7 @@ probe_args = ["--version"]
         match build_service_trigger(
             &providers,
             &config,
+            &service_roster(&config).into(),
             &config.services[0],
             &ChildProcessGroups::new(),
         ) {
@@ -8147,6 +8255,7 @@ probe_args = ["--version"]
             build_service_trigger(
                 &providers,
                 &config,
+                &service_roster(&config).into(),
                 &config.services[0],
                 &ChildProcessGroups::new(),
             )
