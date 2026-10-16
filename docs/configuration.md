@@ -2762,7 +2762,8 @@ daemon {
   `password` and says so, but only restarting afkd binds the new address.
 
 The client reads `top.afkd` from the config directory of the machine it runs on; it holds
-settings only, it is not a file of `main`, and the daemon never reads it:
+settings only, it is not a file of `main`, and neither the daemon nor `afkd validate`
+reads it:
 
 <!-- validate: top -->
 ```conf
@@ -2784,7 +2785,10 @@ the same from the command line and wins over a configured `endpoint`. A client a
 a DNS name, and its port defaults too: `afkd @orion top` dials `orion:8788`. A local
 `afkd top` attaches over the per-home socket and needs neither key. `keys` may appear once.
 Leave `password` out to be prompted for it: `password nil`, `password none` and an empty
-password are errors here.
+password are errors. `afkd top` prints each fault in `top.afkd` as one
+`…/top.afkd:<line>:<col>: error: …` line on stderr, prefixed `afkd top: `, before the
+dashboard starts; a fault anywhere but `color` drops the file, and `afkd top` runs on its
+defaults.
 
 ### The dashboard's colour depth
 
@@ -2816,11 +2820,12 @@ stderr, before the dashboard takes the screen, and runs on at `ansi`.
 ## Validation
 
 `afkd validate`, the daemon at startup and every reload check everything below before
-anything runs; a reload that fails leaves the running config in place. `afkd doctor` adds the
-host probes on top: every executable a definition needs (the agent runtime, a skill's tools)
-must resolve on `PATH` and run, and every sandbox must be enforceable by the platform backend.
-Neither checks that a `work_dir` exists or that a prompt file is there — that surfaces at run
-time.
+anything runs; a reload that fails leaves the running config in place. The `top.afkd` entry
+in the daemon and plugins row is the exception: `afkd top` checks it, `afkd validate` never
+does. `afkd doctor` adds the host probes on top: every executable a definition needs (the
+agent runtime, a skill's tools) must resolve on `PATH` and run, and every sandbox must be
+enforceable by the platform backend. Neither checks that a `work_dir` exists or that a
+prompt file is there — that surfaces at run time.
 
 Each diagnostic is `file:line:col: error|warning: message`, the source line, a caret span,
 then optional `hint:` and `note:` lines. All of them are reported in one pass, errors in one
@@ -2849,7 +2854,7 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
 | agents | a key invalid for the kind, `session per_claim` under a trigger that claims nothing, a reply field the kind lacks |
 | calls | unknown functions and named arguments, missing or repeated arguments, a named-only parameter passed positionally, `sh` with `detached=true` and a `timeout`, `daemon.start(self)`, `wait=true` on the running service, a `timeout` with nothing to wait on, a handle of the wrong type, a proc taking a `core.Run` called from `on_start()` or `on_stop()` |
 | scopes | a non-scope after `with`, a scope value anywhere else, assigning an outer local in a `parallel` branch, `return` or `break` in a branch, every slot of a service wrapped in the same sandbox or `env.vars` |
-| daemon and plugins | `daemon` outside `main` or repeated, `listen` without `password`, `password none`, an empty password, a password that is `nil` at load or falls back to `nil`, a `nil`, `none` or empty password in `top.afkd`, a missing required plugin config key, an uninstalled or unimported plugin |
+| daemon and plugins | `daemon` outside `main` or repeated, `listen` without `password`, `password none`, an empty password, a password that is `nil` at load or falls back to `nil`, a `nil`, `none` or empty password in `top.afkd` (`afkd top`'s check, not `afkd validate`'s), a missing required plugin config key, an uninstalled or unimported plugin |
 
 Warnings never change the exit code: a paused lane, a short webhook `secret`,
 `instances auto` behind a trigger that claims nothing or on a lane of capacity 1, a `monthly` day

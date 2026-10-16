@@ -757,6 +757,38 @@ fn a_gated_bind_validates_silently() {
 }
 
 #[test]
+fn validate_never_reads_top_afkd() {
+    // lang-v2 §17.2, §18.2: only `afkd top` reads and checks the client file, so a root
+    // `top.afkd` full of faults — `password none`, an unknown setting, a bad `color` —
+    // leaves `afkd validate` passing and silent about it. The control moves the same
+    // `password none` into the `daemon` block, where validate does check it.
+    let notes = service("notes", "manual", "", "    $ echo \"夜間メモ — notes ✓\"\n");
+    let dir = dir_with_config(&main(&notes));
+    write_sibling(
+        dir.path(),
+        "top.afkd",
+        "// 夜間 — the laptop's client ✓\nendpoint \"orion:8788\"\npassword none\n\
+         colour   truecolor\ncolor    rainbow\n",
+    );
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(stdout.contains(": valid"), "{stdout}");
+    assert!(
+        !stdout.contains("top.afkd") && !stderr.contains("top.afkd"),
+        "validate never reads top.afkd:\n{stdout}{stderr}"
+    );
+
+    let gated = format!("daemon {{\n  listen   \"0.0.0.0:8788\"\n  password none\n}}\n\n{notes}");
+    let dir = dir_with_config(&main(&gated));
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    assert!(
+        stderr.contains("error: password takes a string or nil, not none"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn doctor_emits_the_unknown_model_warning_without_failing_on_it() {
     // The same warning surfaces on `doctor` — emitted to stderr before the
     // readiness pass — and never turns the exit into an error (a warning alone is not

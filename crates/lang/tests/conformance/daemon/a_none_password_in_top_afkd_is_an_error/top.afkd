@@ -1,3 +1,0 @@
-endpoint "orion:8788"
-password none // error: password takes a string, not none // hint: leave password out to be prompted for it
-color    truecolor

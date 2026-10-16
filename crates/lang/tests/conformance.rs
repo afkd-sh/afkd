@@ -149,12 +149,6 @@ const EXEMPT: &[(&str, Need, &str)] = &[
         "`afkd install`'s rules, applied before any config loads, are not the language's",
     ),
     (
-        "17.2",
-        Need::Pass,
-        "validate never reads top.afkd, which only `afkd top` checks (tests/top_file.rs); \
-         the mismatch with 18.2 is a skipped case",
-    ),
-    (
         "18.1",
         Need::Pass,
         "a diagnostic's shape: a check case has none, and tests/diag.rs renders 18.1's example",

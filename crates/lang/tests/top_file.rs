@@ -1,8 +1,8 @@
 //! The client file `top.afkd` (lang-v2 §17.2): `afkd top` checks and reads it, and `afkd
-//! validate` never does, so it is no conformance case but the skipped
-//! `daemon/a_none_password_in_top_afkd_is_an_error`, which marks where §18.2 says
-//! otherwise. Each check is the full §18.1 text a user reads, and each read the values
-//! `afkd top` gets back; its `password` reads as the `daemon` block's does.
+//! validate` never does (§17.2, §18.2), as the `daemon/validate_never_reads_top_afkd` check
+//! case pins, so its checks are tested here rather than as conformance cases. Each check
+//! pins the full §18.1 diagnostic, whose headline is the line `afkd top` prints, and each
+//! read the values `afkd top` gets back; its `password` reads as the `daemon` block's does.
 //!
 //! A settings file's syntax, which `top.afkd` shares with a plugin's config file, is the
 //! conformance cases in `tests/conformance/config_files/`, and the `daemon` block's
