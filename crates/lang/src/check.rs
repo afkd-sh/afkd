@@ -122,6 +122,7 @@ use crate::ast::{
 use crate::collection::{self, StdType};
 use crate::consts::{self, Value};
 use crate::diag::{Diagnostic, Severity, Span};
+use crate::frames::{Frames, Named};
 use crate::ir;
 use crate::lexer::{self, is_identifier, Keyword, TokenKind};
 use crate::package::{FileDiagnostic, FileId, InstalledPlugin, PluginShape, Program};
@@ -399,6 +400,12 @@ struct Local<'a> {
     loop_var: bool,
 }
 
+impl<'a> Named<'a> for Local<'a> {
+    fn name(&self) -> &'a str {
+        self.name
+    }
+}
+
 /// A `T?` local known not to be `nil` (§5.7), by a condition the walk is under or an
 /// `if x == nil { return }` before it.
 #[derive(Clone)]
@@ -413,7 +420,7 @@ struct Narrowed<'a> {
 /// Where the walk is: the file, the scope stack, and the context.
 struct Scope<'a> {
     file: FileId,
-    frames: Vec<Vec<Local<'a>>>,
+    frames: Frames<'a, Local<'a>>,
     site: Site,
     code: Code<'a>,
     /// How many `parallel` branches the walk is inside.
@@ -432,7 +439,7 @@ impl<'a> Scope<'a> {
     fn new(file: FileId, site: Site) -> Self {
         Self {
             file,
-            frames: Vec::new(),
+            frames: Frames::default(),
             site,
             code: Code::None,
             branch: 0,
@@ -455,11 +462,7 @@ impl<'a> Scope<'a> {
     }
 
     fn local(&self, name: &str) -> Option<&Local<'a>> {
-        self.frames
-            .iter()
-            .rev()
-            .flat_map(|frame| frame.iter().rev())
-            .find(|local| local.name == name)
+        self.frames.get(name)
     }
 
     /// The type a read of `local` has here: its `T` where it is narrowed, else the type
@@ -815,8 +818,6 @@ impl<'a> Checker<'a> {
         let mut candidates: Vec<(&str, Origin)> = sc
             .frames
             .iter()
-            .rev()
-            .flat_map(|frame| frame.iter().rev())
             .map(|local| (local.name, Origin::At(self.at(sc.file, local.span))))
             .collect();
         let resolved = self.resolved;
@@ -2088,10 +2089,7 @@ impl<'a> Checker<'a> {
             span: name.span,
             loop_var: false,
         };
-        sc.frames
-            .last_mut()
-            .expect("a declaration is inside a frame")
-            .push(local);
+        sc.frames.bind(local);
     }
 
     /// §7.9: an expression statement is a call or a send, and a value it never uses is a

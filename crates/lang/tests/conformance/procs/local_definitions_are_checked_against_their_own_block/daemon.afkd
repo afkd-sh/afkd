@@ -1,0 +1,9 @@
+// case: fail
+// spec: 4.4
+// A local definition is checked against its own block: a later one differing only in
+// case from several earlier ones is reported against the first, and an enclosing
+// block's is not the block's; a nested block reads a definition of every block it is
+// in, past a sibling's; and each local definition walked inside another hides the
+// locals of every level around it.
+
+import "apps"

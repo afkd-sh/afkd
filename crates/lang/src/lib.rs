@@ -79,6 +79,7 @@ pub mod consts;
 pub mod diag;
 pub mod fence;
 pub mod float;
+mod frames;
 pub mod highlight;
 pub mod ir;
 pub mod lexer;

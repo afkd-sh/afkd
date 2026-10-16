@@ -52,7 +52,7 @@
 //! - **A fault the checker should have caught** is an error too, never a panic: the
 //!   builder then returns every error it met, and no program.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::ptr;
 
@@ -110,6 +110,7 @@ pub fn build<'p>(
         diags: Vec::new(),
         out: Program::default(),
         taken,
+        hoisted: Hoisted::default(),
     };
     for (pkg, package) in &program.packages {
         for file in &package.files {
@@ -139,29 +140,97 @@ struct Builder<'a> {
     out: Program,
     /// Every identity given out: the top level's, and each hoisted one's (§4.4).
     taken: HashSet<String>,
+    /// The local definitions hoisted where the builder is.
+    hoisted: Hoisted,
 }
 
-/// Where the builder is: the file and its package, the locals, parameters and loop
-/// variables in scope, and the local definitions hoisted so far. §7.2 forbids shadowing,
-/// so a name is a local or not wherever it is looked up.
+/// The hidden identity of each local agent, sandbox and proc in scope (§4.4), by file
+/// and where its name starts, innermost last. A block hoists its own as it is entered
+/// and drops them as it is left, so the code of a definition hoisted out of it sees
+/// those of every block it is in.
+#[derive(Default)]
+struct Hoisted(HashMap<(FileId, usize), Vec<String>>);
+
+impl Hoisted {
+    fn push(&mut self, file: FileId, at: usize, identity: String) {
+        self.0.entry((file, at)).or_default().push(identity);
+    }
+
+    fn pop(&mut self, file: FileId, at: usize) {
+        if let Some(identities) = self.0.get_mut(&(file, at)) {
+            identities.pop();
+            if identities.is_empty() {
+                self.0.remove(&(file, at));
+            }
+        }
+    }
+
+    /// The hidden identity of the local definition whose name starts at `at` of
+    /// `file`, when it is hoisted.
+    fn get(&self, file: FileId, at: usize) -> Option<&str> {
+        self.0.get(&(file, at))?.last().map(String::as_str)
+    }
+}
+
+/// The locals, parameters and loop variables in scope, in the order bound, with how
+/// many times each name is bound among them.
+#[derive(Default)]
+struct Locals {
+    order: Vec<String>,
+    bound: HashMap<String, usize>,
+}
+
+impl Locals {
+    fn len(&self) -> usize {
+        self.order.len()
+    }
+
+    fn push(&mut self, name: String) {
+        *self.bound.entry(name.clone()).or_default() += 1;
+        self.order.push(name);
+    }
+
+    fn extend(&mut self, names: impl IntoIterator<Item = String>) {
+        for name in names {
+            self.push(name);
+        }
+    }
+
+    fn contains(&self, name: &str) -> bool {
+        self.bound.contains_key(name)
+    }
+
+    /// Drops the names bound after the first `mark`.
+    fn truncate(&mut self, mark: usize) {
+        for name in self.order.drain(mark..) {
+            if let Some(count) = self.bound.get_mut(&name) {
+                *count -= 1;
+                if *count == 0 {
+                    self.bound.remove(&name);
+                }
+            }
+        }
+    }
+}
+
+/// Where the builder is: the file and its package, and the locals, parameters and loop
+/// variables in scope. §7.2 forbids shadowing, so a name is a local or not wherever it
+/// is looked up.
 struct Cx<'b> {
     file: FileId,
     /// The file's path, as the loader read it.
     path: &'b Path,
     pkg: &'b str,
-    locals: Vec<String>,
+    locals: Locals,
     /// What a local definition's hidden identity starts with: the owner's, or a hoisted
     /// local proc's.
     parent: String,
-    /// The hidden identity of each local agent, sandbox and proc in scope, by where its
-    /// name starts (§4.4).
-    hoisted: Vec<(usize, String)>,
 }
 
 impl Cx<'_> {
     /// Whether `name` is a local, a parameter or a loop variable here.
     fn is_local(&self, name: &str) -> bool {
-        self.locals.iter().any(|local| local == name)
+        self.locals.contains(name)
     }
 
     /// Whether `name` is looked up in the package, its imports and std: not `_` or a
@@ -172,29 +241,18 @@ impl Cx<'_> {
 
     /// Ends the scope that began when `mark` locals were in scope.
     fn leave(&mut self, mark: usize) {
-        self.locals.drain(mark..);
+        self.locals.truncate(mark);
     }
 
-    /// The hidden identity of local definition `decl`, when it is hoisted.
-    fn hoisted(&self, decl: &ast::Decl) -> Option<&str> {
-        let at = decl.name.span.start;
-        self.hoisted
-            .iter()
-            .rev()
-            .find(|(start, _)| *start == at)
-            .map(|(_, identity)| identity.as_str())
-    }
-
-    /// A context for a local definition hoisted out of this one's code: no locals, the
-    /// same hoisted definitions, and `parent` for its own.
+    /// A context for a local definition hoisted out of this one's code: no locals, and
+    /// `parent` for its own.
     fn hoist(&self, parent: String) -> Cx<'_> {
         Cx {
             file: self.file,
             path: self.path,
             pkg: self.pkg,
-            locals: Vec::new(),
+            locals: Locals::default(),
             parent,
-            hoisted: self.hoisted.clone(),
         }
     }
 }
@@ -227,34 +285,33 @@ fn enum_member(decl: &ast::Decl, member: &Member) -> Option<Expr> {
 }
 
 /// `value`, a local constant's (§4.4), with each local proc it holds by place named by
-/// its hidden identity; `None` when one is not hoisted in `cx`, which the checker
-/// should have kept from happening.
-fn name_local_procs(cx: &Cx<'_>, value: Value) -> Option<Value> {
+/// its hidden identity; `None` when one is not in `hoisted` for `file`, which the
+/// checker should have kept from happening.
+fn name_local_procs(hoisted: &Hoisted, file: FileId, value: Value) -> Option<Value> {
     Some(match value {
         Value::Proc(ProcRef::Local(_, at)) => {
-            let (_, identity) = cx.hoisted.iter().rev().find(|(start, _)| *start == at)?;
-            Value::Proc(ProcRef::Named(identity.clone()))
+            Value::Proc(ProcRef::Named(hoisted.get(file, at)?.to_string()))
         }
         Value::List(items) => Value::List(
             items
                 .into_iter()
-                .map(|item| name_local_procs(cx, item))
+                .map(|item| name_local_procs(hoisted, file, item))
                 .collect::<Option<_>>()?,
         ),
-        Value::Map(entries) => Value::Map(name_entries(cx, entries)?),
+        Value::Map(entries) => Value::Map(name_entries(hoisted, file, entries)?),
         Value::Struct { name, fields } => Value::Struct {
             name,
-            fields: name_entries(cx, fields)?,
+            fields: name_entries(hoisted, file, fields)?,
         },
         value => value,
     })
 }
 
 /// [`name_local_procs`] over a map's or a struct's entries.
-fn name_entries(cx: &Cx<'_>, entries: Entries) -> Option<Entries> {
+fn name_entries(hoisted: &Hoisted, file: FileId, entries: Entries) -> Option<Entries> {
     entries
         .into_iter()
-        .map(|(key, value)| Some((key, name_local_procs(cx, value)?)))
+        .map(|(key, value)| Some((key, name_local_procs(hoisted, file, value)?)))
         .collect()
 }
 
@@ -305,9 +362,8 @@ impl<'a> Builder<'a> {
                     file: file.id,
                     path: &file.path,
                     pkg,
-                    locals: Vec::new(),
+                    locals: Locals::default(),
                     parent: String::new(),
-                    hoisted: Vec::new(),
                 };
                 let settings = self.settings(&mut cx, Some(&daemon.body), &schema::daemon());
                 self.out.daemon = Some(Daemon {
@@ -364,9 +420,8 @@ impl<'a> Builder<'a> {
             file: file.id,
             path: &file.path,
             pkg,
-            locals: Vec::new(),
+            locals: Locals::default(),
             parent: declared.identity.clone(),
-            hoisted: Vec::new(),
         };
         let origin = Origin {
             identity: declared.identity.clone(),
@@ -961,21 +1016,24 @@ impl<'a> Builder<'a> {
     // --- Code (§7) ----------------------------------------------------------------------
 
     fn block(&mut self, cx: &mut Cx<'_>, block: &ast::Block) -> Block {
-        let (mark, hoisted) = (cx.locals.len(), cx.hoisted.len());
-        self.hoist(cx, block);
+        let mark = cx.locals.len();
+        let hoisted = self.hoist(cx, block);
         let stmts = block
             .stmts
             .iter()
             .filter_map(|stmt| self.stmt(cx, stmt))
             .collect();
         cx.leave(mark);
-        cx.hoisted.drain(hoisted..);
+        for at in hoisted {
+            self.hoisted.pop(cx.file, at);
+        }
         Block { stmts }
     }
 
     /// Hoists `block`'s local agents, sandboxes and procs (§4.4): each is named first,
-    /// so any of them may name another, then built as a top-level one is.
-    fn hoist(&mut self, cx: &mut Cx<'_>, block: &ast::Block) {
+    /// so any of them may name another, then built as a top-level one is. Returns where
+    /// each one's name starts, for the block to drop them as it is left.
+    fn hoist(&mut self, cx: &Cx<'_>, block: &ast::Block) -> Vec<usize> {
         let resolved = self.resolved;
         let decls: Vec<&ast::Decl> = block
             .stmts
@@ -996,10 +1054,10 @@ impl<'a> Builder<'a> {
                 identity = format!("{base}#{n}");
             }
             self.taken.insert(identity.clone());
-            cx.hoisted.push((decl.name.span.start, identity));
+            self.hoisted.push(cx.file, decl.name.span.start, identity);
         }
-        for decl in decls {
-            let identity = cx.hoisted(decl).unwrap_or_default().to_string();
+        for &decl in &decls {
+            let identity = self.hoisted(cx, decl).unwrap_or_default().to_string();
             let origin = Origin {
                 identity: identity.clone(),
                 package: cx.pkg.to_string(),
@@ -1021,6 +1079,12 @@ impl<'a> Builder<'a> {
                 | DeclValue::Instance(_) => {}
             }
         }
+        decls.iter().map(|decl| decl.name.span.start).collect()
+    }
+
+    /// The hidden identity of local definition `decl`, when it is hoisted where `cx` is.
+    fn hoisted(&self, cx: &Cx<'_>, decl: &ast::Decl) -> Option<&str> {
+        self.hoisted.get(cx.file, decl.name.span.start)
     }
 
     /// A statement; `None` for a local definition, which builds none.
@@ -1275,7 +1339,7 @@ impl<'a> Builder<'a> {
         let decl = local.decl;
         match &decl.value {
             DeclValue::Const(_) => match local.value.clone() {
-                Some(value) => match name_local_procs(cx, value) {
+                Some(value) => match name_local_procs(&self.hoisted, cx.file, value) {
                     Some(value) => Expr::Value(value),
                     None => {
                         self.not_known(cx.file, span);
@@ -1287,14 +1351,14 @@ impl<'a> Builder<'a> {
                     Expr::Value(poisoned())
                 }
             },
-            DeclValue::Def(def) => match cx.hoisted(decl) {
+            DeclValue::Def(def) => match self.hoisted(cx, decl) {
                 Some(identity) => Expr::Def(DefRef {
                     kind: def.kind,
                     identity: identity.to_string(),
                 }),
                 None => self.not_a_value(cx.file, span),
             },
-            DeclValue::Proc(_) => match cx.hoisted(decl) {
+            DeclValue::Proc(_) => match self.hoisted(cx, decl) {
                 Some(identity) => Expr::Value(Value::Proc(ProcRef::Named(identity.to_string()))),
                 None => self.not_a_value(cx.file, span),
             },
@@ -1516,7 +1580,7 @@ impl<'a> Builder<'a> {
         match (self.lookup(file, name, span)?, members) {
             (Target::Decl { decl, .. }, []) if resolved.local(file, decl).is_some() => {
                 match decl.value {
-                    DeclValue::Proc(_) => Some(Callee::Proc(cx.hoisted(decl)?.to_string())),
+                    DeclValue::Proc(_) => Some(Callee::Proc(self.hoisted(cx, decl)?.to_string())),
                     _ => None,
                 }
             }

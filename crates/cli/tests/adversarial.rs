@@ -802,7 +802,8 @@ fn file_of(bytes: usize) -> String {
     text
 }
 
-/// Files at and past the size limit, long lines, many declarations and long names.
+/// Files at and past the size limit, long lines, many declarations, a block of many
+/// locals and long names.
 fn size() -> Vec<Adversary> {
     let too_large = "file larger than 4 MiB";
     let five_mb = file_of(5_000_000);
@@ -813,6 +814,7 @@ fn size() -> Vec<Adversary> {
         Part::Hint,
         format!("rename it to \"{}\"", ada.to_ascii_uppercase()),
     ));
+    let many = |line: fn(usize) -> String| (0..100_000).map(line).collect::<String>();
     vec![
         Adversary::new(
             "size/a_file_of_exactly_4_mib",
@@ -860,6 +862,25 @@ fn size() -> Vec<Adversary> {
                     .map(|i| format!("A{i} :: {i}\n"))
                     .collect::<String>(),
             ),
+            Expect::Clean,
+        ),
+        // A block's locals and local definitions are looked up by name, so each costs a
+        // probe and not a scan of those before it.
+        Adversary::new(
+            "size/100000_locals_in_one_block",
+            entry(on_run(&many(|i| {
+                format!("    x{i} := {i}\n    _ = x{i}\n")
+            }))),
+            Expect::Clean,
+        ),
+        Adversary::new(
+            "size/100000_local_procs_in_one_block",
+            entry(on_run(&many(|i| format!("    f{i} :: proc() {{ }}\n")))),
+            Expect::Clean,
+        ),
+        Adversary::new(
+            "size/100000_locals_each_reading_the_first",
+            entry(on_run(&many(|i| format!("    x{i} := {i}\n    _ = x0\n")))),
             Expect::Clean,
         ),
         // Every service's trigger build reads the daemon's roster of services.

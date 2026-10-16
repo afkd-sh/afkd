@@ -82,6 +82,7 @@ use crate::ast::{
 use crate::collection::{self, StdBindings, StdFix, StdFixKey, StdPackage, StdType};
 use crate::consts::{Memo, ReadBudget, Size, Value};
 use crate::diag::{Diagnostic, Severity, Span};
+use crate::frames::{Folded, Frames, Named};
 use crate::naming;
 use crate::package::{
     FileDiagnostic, FileId, InstalledPlugin, LoadedFile, PackageOrigin, PluginShape, Program,
@@ -420,6 +421,12 @@ struct Local<'p> {
     role: Role,
 }
 
+impl<'p> Named<'p> for Local<'p> {
+    fn name(&self) -> &'p str {
+        self.name
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role {
     Param,
@@ -447,11 +454,14 @@ pub(crate) struct LocalSite<'p> {
 }
 
 /// A block that declares local definitions.
-struct LocalScope {
+struct LocalScope<'p> {
     /// The scope of the nearest enclosing block that declares any.
     parent: Option<usize>,
-    /// Its definitions, indexes into [`Resolver::locals`], in source order.
-    defs: Vec<usize>,
+    /// Its definitions, indexes into [`Resolver::locals`], by name.
+    names: HashMap<&'p str, usize>,
+    /// Its first definition of each name up to ASCII case: the one a later one differing
+    /// only in case is reported against.
+    folded: HashMap<Folded<'p>, usize>,
 }
 
 /// The code's locals, parameters and loop variables set aside while local definition
@@ -459,7 +469,7 @@ struct LocalScope {
 struct Hidden<'p> {
     def: &'p str,
     proc: bool,
-    frames: Vec<Vec<Local<'p>>>,
+    frames: Frames<'p, Local<'p>>,
 }
 
 /// What the code walk is in, for `self` and an unbound `run`.
@@ -479,25 +489,19 @@ enum In {
 struct Walk<'p> {
     file: FileId,
     pkg: &'p str,
-    frames: Vec<Vec<Local<'p>>>,
+    frames: Frames<'p, Local<'p>>,
     at: In,
 }
 
 impl<'p> Walk<'p> {
     fn local(&self, name: &str) -> Option<&Local<'p>> {
-        self.frames
-            .iter()
-            .rev()
-            .flat_map(|frame| frame.iter().rev())
-            .find(|local| local.name == name)
+        self.frames.get(name)
     }
 
     /// The visible locals' names and spans, innermost first.
     fn visible(&self) -> Vec<(&'p str, Span)> {
         self.frames
             .iter()
-            .rev()
-            .flat_map(|frame| frame.iter().rev())
             .map(|local| (local.name, local.span))
             .collect()
     }
@@ -550,7 +554,7 @@ pub(crate) struct Resolver<'p, 'o> {
     pub(crate) locals: Vec<LocalSite<'p>>,
     /// Each by file and the start of its name.
     pub(crate) local_ids: HashMap<(FileId, usize), usize>,
-    scopes: Vec<LocalScope>,
+    scopes: Vec<LocalScope<'p>>,
     /// The innermost scope of local definitions where names are looked up now.
     pub(crate) scope: Option<usize>,
     /// Each name that binds to a local definition, by file and the name's start.
@@ -1090,11 +1094,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
         let mut at = self.scope;
         while let Some(scope) = at {
             let scope = &self.scopes[scope];
-            let found = scope
-                .defs
-                .iter()
-                .find(|&&id| self.locals[id].decl.name.name == name);
-            if let Some(&id) = found {
+            if let Some(&id) = scope.names.get(name) {
                 return Some(id);
             }
             at = scope.parent;
@@ -1388,7 +1388,7 @@ impl<'p> Resolver<'p, '_> {
                 let mut walk = Walk {
                     file: file.id,
                     pkg,
-                    frames: Vec::new(),
+                    frames: Frames::default(),
                     at: In::Load,
                 };
                 for item in &file.ast.items {
@@ -1879,7 +1879,8 @@ impl<'p> Resolver<'p, '_> {
         if !decls.is_empty() {
             self.scopes.push(LocalScope {
                 parent: outer,
-                defs: Vec::new(),
+                names: HashMap::new(),
+                folded: HashMap::new(),
             });
             let scope = self.scopes.len() - 1;
             self.scope = Some(scope);
@@ -1945,12 +1946,9 @@ impl<'p> Resolver<'p, '_> {
             self.reserved(file, ident.span, name);
             return;
         }
-        let defs = &self.scopes[scope].defs;
-        let first = defs
-            .iter()
-            .map(|&id| &self.locals[id].decl.name)
-            .find(|first| first.name == name);
-        if let Some(first) = first {
+        let LocalScope { names, folded, .. } = &self.scopes[scope];
+        if let Some(&first) = names.get(name) {
+            let first = &self.locals[first].decl.name;
             let note = format!("the first is here {}", self.at(file, first.span));
             self.push(
                 file,
@@ -1963,10 +1961,9 @@ impl<'p> Resolver<'p, '_> {
             );
             return;
         }
-        let other = defs
-            .iter()
-            .map(|&id| &self.locals[id].decl.name)
-            .find(|other| other.name.eq_ignore_ascii_case(name));
+        let other = folded
+            .get(&Folded(name))
+            .map(|&id| &self.locals[id].decl.name);
         if let Some(note) = self.shadowed(w, name) {
             self.push(
                 file,
@@ -1989,7 +1986,9 @@ impl<'p> Resolver<'p, '_> {
             scope,
         });
         let id = self.locals.len() - 1;
-        self.scopes[scope].defs.push(id);
+        let scope = &mut self.scopes[scope];
+        scope.names.insert(name, id);
+        scope.folded.entry(Folded(name)).or_insert(id);
         self.local_ids.insert((file, ident.span.start), id);
     }
 
@@ -2017,7 +2016,11 @@ impl<'p> Resolver<'p, '_> {
         }
         w.at = at;
         let hidden = self.hidden.pop().expect("pushed above");
-        w.frames.extend(hidden.frames);
+        debug_assert!(
+            w.frames.is_empty(),
+            "a local definition's walk closes its frames"
+        );
+        w.frames = hidden.frames;
     }
 
     fn walk_stmt(&mut self, w: &mut Walk<'p>, stmt: &'p Stmt) {
@@ -2282,9 +2285,7 @@ impl<'p> Resolver<'p, '_> {
         self.hidden
             .iter()
             .rev()
-            .flat_map(|hidden| hidden.frames.iter().rev())
-            .flat_map(|frame| frame.iter().rev())
-            .find(|local| local.name == name)
+            .find_map(|hidden| hidden.frames.get(name))
     }
 
     /// Whether `name` is a local that a local definition being walked cannot read.
@@ -2473,14 +2474,11 @@ impl<'p> Resolver<'p, '_> {
             Diagnostic::error(span, format!("\"{name}\" is not declared"))
                 .hint(format!("declare it with `:=`: write `{lhs} := {value}`")),
         );
-        w.frames
-            .last_mut()
-            .expect("an assignment is inside a frame")
-            .push(Local {
-                name,
-                span,
-                role: Role::Local,
-            });
+        w.frames.bind(Local {
+            name,
+            span,
+            role: Role::Local,
+        });
     }
 
     /// Declares `ident` in the innermost frame as a `role`, after the §2.4, §2.5 and
@@ -2507,14 +2505,10 @@ impl<'p> Resolver<'p, '_> {
         if is_reserved_word(name) {
             // Bound all the same, so its uses do not report again.
             self.reserved(file, ident.span, name);
-            w.frames
-                .last_mut()
-                .expect("a declaration is inside a frame")
-                .push(local);
+            w.frames.bind(local);
             return;
         }
-        let frame = w.frames.last().expect("a declaration is inside a frame");
-        if let Some(first) = frame.iter().find(|l| l.name == name) {
+        if let Some(first) = w.frames.in_innermost(name) {
             let at = self.at(file, first.span);
             let diag = match role {
                 Role::Param => Diagnostic::error(
@@ -2545,7 +2539,7 @@ impl<'p> Resolver<'p, '_> {
                     .note(note)
                     .hint(SHADOW_HINT),
             );
-        } else if let Some(other) = frame.iter().find(|l| l.name.eq_ignore_ascii_case(name)) {
+        } else if let Some(other) = w.frames.first_folded(name) {
             let note = format!(
                 "\"{}\" is declared here {}",
                 other.name,
@@ -2553,10 +2547,7 @@ impl<'p> Resolver<'p, '_> {
             );
             self.push(file, case_only(ident.span, name, other.name, note));
         }
-        w.frames
-            .last_mut()
-            .expect("a declaration is inside a frame")
-            .push(local);
+        w.frames.bind(local);
     }
 
     /// The note naming what `name` would shadow (§7.2, §4.4), if anything: a visible
