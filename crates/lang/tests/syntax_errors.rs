@@ -284,3 +284,38 @@ fn a_settings_list_ending_in_a_comma_keeps_its_item_and_the_settings_after_it() 
         "w :: service(fswatch)\n  paths [\"docs\"]\n  env {FOO: \"ß 日本\"}\n  events [create, modify]\n"
     );
 }
+
+#[test]
+fn a_field_or_return_type_that_does_not_read_keeps_its_place() {
+    // An `Error` stands in for the part after the name, so a literal, an instance or a
+    // `return` is not also missing the item; a struct field's default is only reported.
+    for (src, tree) in [
+        (
+            "W :: struct { a: in t, b: int }\n",
+            "W :: struct { a: <error>, b: int }\n",
+        ),
+        (
+            "W :: struct { a int, b: int }\n",
+            "W :: struct { a: <error>, b: int }\n",
+        ),
+        (
+            "W :: struct { a: int = 1 + , b: int }\n",
+            "W :: struct { a: int, b: int }\n",
+        ),
+        (
+            "X :: W{a: \"日本\" + , b: 2}\n",
+            "X :: W{a: <error>, b: 2}\n",
+        ),
+        ("X :: W{a: 1, b 2}\n", "X :: W{a: 1, b: <error>}\n"),
+        (
+            "S :: schema { host: in t, port: int = 1 + , run: proc(x: int) -> in t, n: int }\n",
+            "S :: schema { host: <error>, port: int = <error>, run: <error>, n: int }\n",
+        ),
+        (
+            "f :: proc() -> (1 + , int) { return 1, 2 }\n",
+            "f :: proc() -> (<error>, int)\n  return 1, 2\n",
+        ),
+    ] {
+        assert_eq!(support::tree(src), tree, "{src}");
+    }
+}

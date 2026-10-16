@@ -1,0 +1,24 @@
+// case: fail
+// spec: 18.1
+// A schema field whose type or default does not read keeps its place, an `Error`
+// standing in, so an instance that sets it is not also setting an unknown one, and the
+// field after it still reads. A required setting an instance really leaves out is
+// still reported.
+import "core"
+
+Target :: schema { host: in t } // error: expected a type, found `in`
+
+t :: Target {
+  host "x"
+}
+
+Mirror :: schema { host: string = 1 + , port: int } // error: expected an expression, found `,`
+
+primary :: Mirror {
+  host "git.example.com — 日本"
+  port 22
+}
+
+backup :: Mirror { // error: missing required setting "port" for instance of Mirror
+  host "x"
+}

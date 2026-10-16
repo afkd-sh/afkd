@@ -87,8 +87,12 @@
 //!   argument whose value does not read keeps its place, an `Error` standing in, and a
 //!   parameter whose type or default does not read keeps its name, untyped (a slot's
 //!   parameter typed `Error`), so a call is not also missing it and the body still
-//!   knows it. Where the skip runs past the list's own closer, as when a `$` command
-//!   takes the `)`, the item is dropped and the list ends there.
+//!   knows it. A struct literal's field, a struct's or schema's field and a return type
+//!   in parentheses whose part after the name does not read keep their place the same
+//!   way, an `Error` standing in, so a literal, an instance or a `return` is not also
+//!   missing them or naming an unknown one. Where the skip runs past the list's own
+//!   closer, as when a `$` command takes the `)`, the item is dropped and the list ends
+//!   there.
 //! - **A queue's `slots N`** is an error whose hint writes `capacity N`, the key it was
 //!   renamed to (§11.1). It still reads as `capacity N`, so nothing past the parser
 //!   sees the old key or reports it again, and `afkd fmt` refuses the file.
@@ -748,6 +752,39 @@ impl<'s> Parser<'s> {
         }
     }
 
+    /// Reads a part of a comma-list item, in a list closed by `close`, through `read`.
+    /// One that fails to parse is skipped to the item's end and what `error` builds over
+    /// the skipped span stands in, so the item keeps its place; bails where the skip ran
+    /// past the list's end, as [`recover_item`](Self::recover_item) does.
+    fn item_part<T>(
+        &mut self,
+        close: &TokenKind,
+        read: impl FnOnce(&mut Self) -> PResult<T>,
+        error: impl FnOnce(Span) -> T,
+    ) -> PResult<T> {
+        let start = self.peek().span.start;
+        match read(self) {
+            Ok(part) => Ok(part),
+            Err(Bail) => {
+                self.recover_item(close)?;
+                Ok(error(self.since(start)))
+            }
+        }
+    }
+
+    /// An expression as a part of a comma-list item, an `Error` standing in for one that
+    /// fails to parse, as [`item_part`](Self::item_part) reads it.
+    fn item_expr(&mut self, close: &TokenKind) -> PResult<Expr> {
+        self.item_part(close, Self::expr, |span| Expr::new(ExprKind::Error, span))
+    }
+
+    /// A type, of the one named `owner`, as a part of a comma-list item, an `Error`
+    /// standing in for one that fails to parse, as [`item_part`](Self::item_part) reads
+    /// it.
+    fn item_ty(&mut self, owner: Option<&str>, close: &TokenKind) -> PResult<Type> {
+        self.item_part(close, |p| p.ty(owner), error_type)
+    }
+
     fn unclosed(&mut self, open: Span, opener: &str, closer: &str) {
         self.diags.push(
             Diagnostic::error(open, format!("unclosed `{opener}`"))
@@ -1116,7 +1153,9 @@ impl<'s> Parser<'s> {
     /// The return types after the parameters of a proc, a proc type or a slot type, of
     /// the one named `owner`, at `at`: `-> T`, `-> (A, B)`, or none. One type in
     /// parentheses is that type, so `-> (T)?` returns a `T?`; a `?` after several is
-    /// reported, every mark eaten, except in a slot field, whose own rule reports it.
+    /// reported, every mark eaten, except in a slot field, whose own rule reports it. A
+    /// type in parentheses that fails to parse is skipped and an `Error` type stands in,
+    /// so the proc still returns as many values.
     fn rets(&mut self, owner: Option<&str>, at: RetsAt) -> PResult<Vec<Type>> {
         if self.eat(&TokenKind::Arrow).is_none() {
             return Ok(Vec::new());
@@ -1129,7 +1168,9 @@ impl<'s> Parser<'s> {
             let hint = "name the types it returns, or drop `-> ()` to return nothing";
             return Err(self.expected_hint("a return type", hint.to_string()));
         }
-        let rets = self.comma_list(open, Noun::Returns, |p| p.ty(owner));
+        let rets = self.comma_list(open, Noun::Returns, |p| {
+            p.item_ty(owner, &TokenKind::RParen)
+        });
         Ok(match <[Type; 1]>::try_from(rets) {
             Ok([one]) => vec![self.optional_suffix(start, one)],
             Err(rets) => {
@@ -1264,31 +1305,43 @@ impl<'s> Parser<'s> {
     }
 
     /// `name: type`. A default, `name: type = value` or `name := value`, is reported
-    /// and read past, so the fields after it still parse.
+    /// and read past, so the fields after it still parse. A `:`, type or default that
+    /// fails to parse is skipped, an `Error` type standing in for the first two, so the
+    /// field keeps its place and a literal does not also name an unknown field; a
+    /// default that fails is reported as that alone.
     fn field_decl(&mut self) -> PResult<Option<FieldDecl>> {
         let name = self.ident("a field name")?;
         let ty = if self.at(&TokenKind::ColonEq) {
             None
         } else {
-            self.expect(&TokenKind::Colon, "`:` and the field's type")?;
-            Some(self.ty(Some(&name.name))?)
+            Some(self.item_part(
+                &TokenKind::RBrace,
+                |p| {
+                    p.expect(&TokenKind::Colon, "`:` and the field's type")?;
+                    p.ty(Some(&name.name))
+                },
+                error_type,
+            )?)
         };
         let span = self.since(name.span.start);
         if let Some(sign) = self
             .eat(&TokenKind::Eq)
             .or_else(|| self.eat(&TokenKind::ColonEq))
         {
-            let default = self.expr()?;
-            self.diags.push(
-                Diagnostic::error(
-                    Span::new(sign.start, default.span.end),
-                    "struct fields have no defaults",
-                )
-                .hint(
-                    "every field is required: set it in each literal, and share a value \
-                     through a constant, as in branch: MASTER",
+            match self.expr() {
+                Ok(default) => self.diags.push(
+                    Diagnostic::error(
+                        Span::new(sign.start, default.span.end),
+                        "struct fields have no defaults",
+                    )
+                    .hint(
+                        "every field is required: set it in each literal, and share a value \
+                         through a constant, as in branch: MASTER",
+                    ),
                 ),
-            );
+                // A default that does not read is its own error alone.
+                Err(Bail) => self.recover_item(&TokenKind::RBrace)?,
+            }
         }
         Ok(Some(FieldDecl {
             name,
@@ -1323,11 +1376,13 @@ impl<'s> Parser<'s> {
 
     /// `name: type`, `name: type = default` or a slot `name: proc(params) -> T`. A
     /// default without a type, a slot's default and an optional slot are reported and
-    /// read past, so the fields after them still parse.
+    /// read past, so the fields after them still parse. A `:`, type or default that
+    /// fails to parse is skipped and an `Error` stands in for it, so the field keeps its
+    /// place and an instance setting it is not also an unknown setting.
     fn schema_field(&mut self) -> PResult<SchemaField> {
         let name = self.ident("a field name")?;
         if let Some(sign) = self.eat(&TokenKind::ColonEq) {
-            let default = self.expr()?;
+            let default = self.item_expr(&TokenKind::RBrace)?;
             self.diags.push(
                 Diagnostic::error(
                     Span::new(sign.start, default.span.end),
@@ -1343,25 +1398,13 @@ impl<'s> Parser<'s> {
                 trivia: Trivia::NONE,
             });
         }
-        self.expect(&TokenKind::Colon, "`:` and the field's type")?;
-        let ty = if self.at_kw(Keyword::Proc) {
-            let ty = self.proc_type(Some(&name.name), ProcTypeAt::Slot)?;
-            if let Some(mark) = self.eat(&TokenKind::Question) {
-                self.optional_slot(mark);
-            }
-            ty
-        } else {
-            let ty = self.ty(Some(&name.name))?;
-            // `(proc() -> T)?`: a proc value field would be a slot filled by name.
-            if let TypeKind::Optional(inner) = &ty.kind {
-                if matches!(inner.kind, TypeKind::Proc(_)) {
-                    self.optional_slot(Span::new(ty.span.end - 1, ty.span.end));
-                }
-            }
-            ty
-        };
+        let ty = self.item_part(
+            &TokenKind::RBrace,
+            |p| p.schema_field_type(&name),
+            error_type,
+        )?;
         let mut default = match self.eat(&TokenKind::Eq) {
-            Some(_) => Some(self.expr()?),
+            Some(_) => Some(self.item_expr(&TokenKind::RBrace)?),
             None => None,
         };
         if let (TypeKind::Proc(slot), Some(value)) = (&ty.kind, &default) {
@@ -1385,6 +1428,28 @@ impl<'s> Parser<'s> {
             ty: Some(ty),
             default,
             trivia: Trivia::NONE,
+        })
+    }
+
+    /// `: type` or `: proc(params) -> T` after a schema field's `name`, reporting an
+    /// optional slot.
+    fn schema_field_type(&mut self, name: &Ident) -> PResult<Type> {
+        self.expect(&TokenKind::Colon, "`:` and the field's type")?;
+        Ok(if self.at_kw(Keyword::Proc) {
+            let ty = self.proc_type(Some(&name.name), ProcTypeAt::Slot)?;
+            if let Some(mark) = self.eat(&TokenKind::Question) {
+                self.optional_slot(mark);
+            }
+            ty
+        } else {
+            let ty = self.ty(Some(&name.name))?;
+            // `(proc() -> T)?`: a proc value field would be a slot filled by name.
+            if let TypeKind::Optional(inner) = &ty.kind {
+                if matches!(inner.kind, TypeKind::Proc(_)) {
+                    self.optional_slot(Span::new(ty.span.end - 1, ty.span.end));
+                }
+            }
+            ty
         })
     }
 
@@ -1899,19 +1964,7 @@ impl<'s> Parser<'s> {
     fn slot_param(&mut self, close: &TokenKind) -> PResult<SlotParam> {
         let name = self.ident("a parameter name")?;
         let ty = match self.eat(&TokenKind::Colon) {
-            Some(_) => {
-                let start = self.peek().span.start;
-                Some(match self.ty(Some(&name.name)) {
-                    Ok(ty) => ty,
-                    Err(Bail) => {
-                        self.recover_item(close)?;
-                        Type {
-                            kind: TypeKind::Error,
-                            span: self.since(start),
-                        }
-                    }
-                })
-            }
+            Some(_) => Some(self.item_ty(Some(&name.name), close)?),
             None => None,
         };
         Ok(SlotParam {
@@ -2700,11 +2753,19 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// `field: value` in a struct literal.
+    /// `field: value` in a struct literal. A `:` or value that fails to parse is skipped
+    /// and an `Error` value stands in, so the field keeps its place and the literal is
+    /// not also missing it.
     fn field_init(&mut self) -> PResult<FieldInit> {
         let name = self.ident("a field name")?;
-        self.expect(&TokenKind::Colon, "`:` after the field name")?;
-        let value = self.expr()?;
+        let value = self.item_part(
+            &TokenKind::RBrace,
+            |p| {
+                p.expect(&TokenKind::Colon, "`:` after the field name")?;
+                p.expr()
+            },
+            |span| Expr::new(ExprKind::Error, span),
+        )?;
         Ok(FieldInit {
             span: self.since(name.span.start),
             name,
@@ -2858,7 +2919,8 @@ impl<'s> Parser<'s> {
     /// `open`) is consumed, through its closer, enforcing the §2.6 comma rules, and
     /// whether the list is whole. An item that fails to parse is skipped to its `,` and
     /// the list reads on; the list is whole only when it reaches its closer with every
-    /// item read.
+    /// item read. A list one of whose items ran into a `$` line is not held to the
+    /// trailing-comma rule, as that line took its `,`.
     fn comma_items<T>(
         &mut self,
         open: Span,
@@ -2872,6 +2934,9 @@ impl<'s> Parser<'s> {
         // lines.
         let mut pieces = Pieces::new(open);
         let mut trailing = None;
+        // An item ran into a `$` line, already reported where no value goes, which took
+        // the rest of its line and the `,` that would end it.
+        let mut shell = false;
         loop {
             match self.peek_kind() {
                 kind if *kind == close => {
@@ -2898,6 +2963,10 @@ impl<'s> Parser<'s> {
                         items.reserve_exact(1);
                     }
                     items.push(value);
+                    shell |= self.tokens[..self.pos]
+                        .iter()
+                        .rfind(|token| token.kind != TokenKind::Newline)
+                        .is_some_and(|token| matches!(token.kind, TokenKind::Shell(_)));
                     pieces.push(
                         self.src,
                         Piece {
@@ -2946,7 +3015,7 @@ impl<'s> Parser<'s> {
                 return (items, false);
             }
         }
-        if whole && !items.is_empty() {
+        if whole && !shell && !items.is_empty() {
             self.check_trailing_comma(noun, &pieces, trailing);
         }
         (items, whole)
@@ -2990,14 +3059,7 @@ impl<'s> Parser<'s> {
             }
             _ => None,
         };
-        let value_start = self.peek().span.start;
-        let value = match self.expr() {
-            Ok(value) => value,
-            Err(Bail) => {
-                self.recover_item(&TokenKind::RParen)?;
-                Expr::new(ExprKind::Error, self.since(value_start))
-            }
-        };
+        let value = self.item_expr(&TokenKind::RParen)?;
         Ok(Arg {
             name,
             value,
@@ -3138,6 +3200,14 @@ fn binary_op(kind: &TokenKind) -> Option<(BinaryOp, u8)> {
         TokenKind::Slash => (BinaryOp::Div, 6),
         _ => return None,
     })
+}
+
+/// The `Error` type standing in over `span` for a type that failed to parse.
+fn error_type(span: Span) -> Type {
+    Type {
+        kind: TypeKind::Error,
+        span,
+    }
 }
 
 fn fold(lhs: Expr, op: BinaryOp, op_span: Span, rhs: Expr) -> Expr {

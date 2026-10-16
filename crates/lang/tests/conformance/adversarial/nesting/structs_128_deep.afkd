@@ -1,0 +1,5 @@
+// case: fail
+// Struct literals 128 deep are one error at the level that crosses the bound, and
+// the literals around it are not also missing their field. The parser's bound is 256.
+W :: struct { a: W? }
+X :: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: nil}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}} // error: nesting deeper than 256

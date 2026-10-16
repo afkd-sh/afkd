@@ -8,6 +8,24 @@ Repo :: struct {
   a: string = $ ls 日本
 }
 
+// A schema field's default and a call's argument are the same: the `$` line takes the
+// `,` that would end its line, so the list is not also missing its trailing one.
+Mirror :: schema {
+  path: string,
+  // error-next: expected an expression, found a `$` line
+  host: string = $ hostname
+}
+
+add :: proc(a: int, b: int) -> int { return a + b }
+
+sum :: proc() -> int {
+  return add(
+    1,
+    // error-next: expected an expression, found a `$` line
+    $ wc -l 日本.txt
+  )
+}
+
 X :: 1
 
 // A second `=` on a statement's line is the next statement, which the `;` rule

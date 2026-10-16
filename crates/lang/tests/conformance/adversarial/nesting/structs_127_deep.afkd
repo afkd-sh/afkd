@@ -1,0 +1,5 @@
+// case: check
+// Struct literals 127 deep load: each takes two levels, its braces and its field's
+// value. The parser's bound is 256.
+W :: struct { a: W? }
+X :: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: W{a: nil}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}

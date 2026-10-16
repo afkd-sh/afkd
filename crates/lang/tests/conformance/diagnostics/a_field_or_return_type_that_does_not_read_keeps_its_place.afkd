@@ -1,0 +1,36 @@
+// case: fail
+// spec: 18.1
+// A struct literal's field, a struct's field and a return type whose part after the
+// name does not read keep their place, an `Error` standing in: a literal is not also
+// missing the field or naming an unknown one, and a proc still returns as many values.
+// A field a literal really leaves out is still reported.
+W :: struct { a: int }
+W2 :: struct { a: int, b: int }
+
+X :: W{a: 1 + } // error: expected an expression, found `}`
+X2 :: W2{a: 1 + , b: 2} // error: expected an expression, found `,`
+X3 :: W2{a: 1, b 2} // error: expected `:` after the field name, found `2`
+
+Repo :: struct { path: string, branch: string }
+R :: Repo{
+  path: "/srv/日本" + , // error: expected an expression, found `,`
+  branch: "main",
+}
+
+V :: struct { a: in t, b: int } // error: expected a type, found `in`
+Y :: V{a: 1, b: 2}
+U :: struct { a int, b: int } // error: expected `:` and the field's type, found `int`
+Y2 :: U{a: 1, b: 2}
+T :: struct { a: int = 1 + , b: int } // error: expected an expression, found `,`
+Y3 :: T{a: 1, b: 2}
+
+f :: proc() -> (int, 1 + ) { return 1, 2 } // error: expected a type, found `1`
+g :: proc() -> (1 + , string) { return 1, "a" } // error: expected a type, found `1`
+h :: proc() -> int {
+  a, b := f()
+  _ = b
+  return a
+}
+
+Z :: W2{a: 1 + } // error: expected an expression, found `}` // error: W2 is missing field "b"
+Q :: W2{a: 1} // error: W2 is missing field "b"

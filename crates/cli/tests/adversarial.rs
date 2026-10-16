@@ -258,13 +258,22 @@ fn nesting() -> Vec<Adversary> {
     let parens = |n: usize| format!("X :: {}1{}\n", "(".repeat(n), ")".repeat(n));
     let lists = |n: usize| format!("X :: {}1{}\n", "[".repeat(n), "]".repeat(n));
     let maps = |n: usize| format!("X :: {}1{}\n", "{\"k\": ".repeat(n), "}".repeat(n));
+    let structs = |n: usize| {
+        let lit = format!("{}nil{}", "W{a: ".repeat(n), "}".repeat(n));
+        format!("W :: struct {{ a: W? }}; X :: {lit}\n")
+    };
     let ifs = |n: usize| nested_statements("if true {", n);
     let blocks = |n: usize| nested_statements("{", n);
     let too_deep = format!("nesting deeper than {NESTING}");
     let depth = 10_000;
     let mut out = Vec::new();
     // A literal that crosses the bound is one error on its line.
-    let one_line: [(&str, Nest); 3] = [("parens", &parens), ("lists", &lists), ("maps", &maps)];
+    let one_line: [(&str, Nest); 4] = [
+        ("parens", &parens),
+        ("lists", &lists),
+        ("maps", &maps),
+        ("structs", &structs),
+    ];
     for (form, write) in one_line {
         out.push(Adversary::new(
             &format!("nesting/{form}_{depth}_deep"),
