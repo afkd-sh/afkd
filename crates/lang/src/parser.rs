@@ -363,9 +363,45 @@ impl Piece {
     }
 }
 
+/// A bracketed list's pieces as they come, folded for the §2.6 line test rather than
+/// kept.
+struct Pieces {
+    last: Piece,
+    /// Where the piece before `last` ends.
+    before: usize,
+    /// A line break sits between two of the pieces so far.
+    spans_lines: bool,
+}
+
+impl Pieces {
+    fn new(open: Span) -> Self {
+        Self {
+            last: Piece::token(open),
+            before: open.start,
+            spans_lines: false,
+        }
+    }
+
+    fn push(&mut self, src: &str, piece: Piece) {
+        let gap = &src[self.last.span.end..piece.span.start];
+        // A closing fence ends its line, so that line break is the string's own.
+        let gap = match self.last.fenced {
+            true => gap.split_once('\n').map_or("", |(_, rest)| rest),
+            false => gap,
+        };
+        self.spans_lines |= gap.contains('\n');
+        self.before = self.last.span.end;
+        self.last = piece;
+    }
+}
+
 struct Parser<'s> {
     src: &'s str,
     tokens: Vec<Token>,
+    /// For each token that opens a bracket, the index of the first closer, of any kind,
+    /// that brings the nesting back to where it was; `usize::MAX` for every other token
+    /// and for an opener no closer matches.
+    closers: Vec<usize>,
     pos: usize,
     /// The end of the last token consumed, where a node being built ends.
     last_end: usize,
@@ -396,6 +432,7 @@ impl<'s> Parser<'s> {
         ));
         Self {
             src,
+            closers: closers(&tokens),
             tokens,
             pos: 0,
             last_end: 0,
@@ -459,14 +496,22 @@ impl<'s> Parser<'s> {
         )
     }
 
-    /// Consumes the next token; at `Eof`, stays there.
-    fn bump(&mut self) -> Token {
+    /// Consumes the next token, returning its span; at `Eof`, stays there.
+    fn bump(&mut self) -> Span {
         let i = self.index(0);
-        let token = self.tokens[i].clone();
+        let token = &self.tokens[i];
+        let span = token.span;
         if token.kind != TokenKind::Eof {
             self.pos = i + 1;
-            self.last_end = token.span.end;
+            self.last_end = span.end;
         }
+        span
+    }
+
+    /// [`bump`](Self::bump), returning a copy of the token.
+    fn bump_token(&mut self) -> Token {
+        let token = self.peek().clone();
+        self.bump();
         token
     }
 
@@ -479,7 +524,7 @@ impl<'s> Parser<'s> {
     }
 
     fn eat(&mut self, kind: &TokenKind) -> Option<Span> {
-        self.at(kind).then(|| self.bump().span)
+        self.at(kind).then(|| self.bump())
     }
 
     fn expect(&mut self, kind: &TokenKind, what: &str) -> PResult<Span> {
@@ -493,7 +538,7 @@ impl<'s> Parser<'s> {
         match self.peek_kind() {
             TokenKind::Ident(name) => {
                 let name = name.clone();
-                let span = self.bump().span;
+                let span = self.bump();
                 Ok(Ident { name, span })
             }
             &TokenKind::Kw(kw) => Err(self.reserved(what, kw)),
@@ -710,7 +755,7 @@ impl<'s> Parser<'s> {
                     self.bump();
                 }
                 TokenKind::RBrace => {
-                    let token = self.bump();
+                    let token = self.bump_token();
                     self.unmatched(&token);
                 }
                 TokenKind::Kw(Keyword::Import) => {
@@ -751,7 +796,7 @@ impl<'s> Parser<'s> {
                     self.bump();
                 }
                 TokenKind::RBrace => {
-                    let token = self.bump();
+                    let token = self.bump_token();
                     self.unmatched(&token);
                 }
                 TokenKind::Kw(Keyword::Import) => {
@@ -793,7 +838,7 @@ impl<'s> Parser<'s> {
     /// Consumes `package` and the name after it, if any, and reports them with a hint
     /// quoting what the file goes on with once the line is gone; the caller resyncs.
     fn package_line(&mut self) -> Bail {
-        let start = self.bump().span.start;
+        let start = self.bump().start;
         if matches!(self.tokens[self.pos].kind, TokenKind::Ident(_)) {
             self.advance();
         }
@@ -823,7 +868,7 @@ impl<'s> Parser<'s> {
 
     /// `import "path" [as alias]`: a package, `core:fs` or `@scope/name` (§3.4).
     fn import(&mut self) -> PResult<Import> {
-        let start = self.bump().span.start;
+        let start = self.bump().start;
         if !matches!(self.peek_kind(), TokenKind::Str(_)) {
             return Err(self.expected("the import path, a string"));
         }
@@ -873,7 +918,7 @@ impl<'s> Parser<'s> {
         match self.peek_kind() {
             TokenKind::Kw(Keyword::For) => Err(self.top_level_for()),
             TokenKind::Ident(word) if word == "daemon" && self.nth(1) == &TokenKind::LBrace => {
-                let start = self.bump().span.start;
+                let start = self.bump().start;
                 let body = self.body()?;
                 Ok(Item::Daemon(Daemon {
                     body,
@@ -958,7 +1003,7 @@ impl<'s> Parser<'s> {
     /// `queue`, `sandbox`, `agent(kind)` or `service(kind)`, at the kind word, then an
     /// optional body.
     fn definition(&mut self, kind: DefKind) -> PResult<Definition> {
-        let kind_span = self.bump().span;
+        let kind_span = self.bump();
         let arg = if matches!(kind, DefKind::Agent | DefKind::Service) {
             if !self.at(&TokenKind::LParen) {
                 let example = match kind {
@@ -1012,7 +1057,7 @@ impl<'s> Parser<'s> {
 
     /// `proc(params) -> T { body }` or `-> (A, B)` (§8, §7.6), declared as `name`.
     fn proc(&mut self, name: &str) -> PResult<Proc> {
-        let start = self.bump().span.start;
+        let start = self.bump().start;
         let Some(open) = self.eat(&TokenKind::LParen) else {
             return Err(self.expected("`(` and the parameters"));
         };
@@ -1067,7 +1112,7 @@ impl<'s> Parser<'s> {
     /// `at`: several values are not one optional type. Every mark is eaten, so the
     /// type that holds the list reads no `?` either.
     fn optional_return_list(&mut self, at: RetsAt, rets: &[Type]) {
-        let mark = self.bump().span;
+        let mark = self.bump();
         while self.at_optional_mark() {
             self.bump();
         }
@@ -1144,7 +1189,7 @@ impl<'s> Parser<'s> {
     /// `struct { field: type, … }` (§5.8), at `struct`. Newlines inside the braces are
     /// insignificant, as in a map literal.
     fn struct_decl(&mut self) -> PResult<StructDecl> {
-        let start = self.bump().span.start;
+        let start = self.bump().start;
         let open = self.expect(&TokenKind::LBrace, "`{` and the struct's fields")?;
         self.map_depth += 1;
         let empty = self.at(&TokenKind::RBrace);
@@ -1202,7 +1247,7 @@ impl<'s> Parser<'s> {
     /// `schema { field: type, … }` (§5.11), at `schema`. Newlines inside the braces are
     /// insignificant, as in a struct's.
     fn schema_decl(&mut self) -> PResult<SchemaDecl> {
-        let start = self.bump().span.start;
+        let start = self.bump().start;
         let open = self.expect(&TokenKind::LBrace, "`{` and the schema's fields")?;
         self.map_depth += 1;
         let empty = self.at(&TokenKind::RBrace);
@@ -1302,7 +1347,7 @@ impl<'s> Parser<'s> {
     /// field's whole type (§5.11). A parameter without a type is reported, and read as
     /// untyped.
     fn proc_type(&mut self, owner: Option<&str>, at: ProcTypeAt) -> PResult<Type> {
-        let start = self.bump().span.start;
+        let start = self.bump().start;
         let (noun, expected) = match at {
             ProcTypeAt::Type => ("proc type", "`(` and the proc type's parameters"),
             ProcTypeAt::Slot => ("slot type", "`(` and the slot's parameters"),
@@ -1365,7 +1410,7 @@ impl<'s> Parser<'s> {
     /// `enum { member, … }` (§5.2), at `enum`. Newlines inside the braces are
     /// insignificant, as in a struct's.
     fn enum_decl(&mut self) -> PResult<EnumDecl> {
-        let start = self.bump().span.start;
+        let start = self.bump().start;
         let open = self.expect(&TokenKind::LBrace, "`{` and the enum's members")?;
         self.map_depth += 1;
         let empty = self.at(&TokenKind::RBrace);
@@ -1433,7 +1478,7 @@ impl<'s> Parser<'s> {
             }
             TokenKind::Ident(word) => {
                 let word = word.clone();
-                let span = self.bump().span;
+                let span = self.bump();
                 match word.as_str() {
                     "int" => TypeKind::Int,
                     "float" => TypeKind::Float,
@@ -1490,7 +1535,7 @@ impl<'s> Parser<'s> {
         // every mark is eaten and the type read as `T?`, so nothing cascades.
         let mut reported = false;
         while self.at_optional_mark() {
-            let mark = self.bump().span;
+            let mark = self.bump();
             let inner = match ty.kind {
                 TypeKind::Optional(inner) => *inner,
                 _ => ty,
@@ -1514,7 +1559,7 @@ impl<'s> Parser<'s> {
 
     /// `for binds in expr` or `for binds in lo..<hi`.
     fn for_head(&mut self) -> PResult<ForHead> {
-        let start = self.bump().span.start;
+        let start = self.bump().start;
         let mut binds = vec![self.ident("a name to bind")?];
         while self.eat(&TokenKind::Comma).is_some() {
             binds.push(self.ident("a name to bind")?);
@@ -1584,7 +1629,7 @@ impl<'s> Parser<'s> {
     /// A settings body `{ key value … }`, at its `{`.
     fn body(&mut self) -> PResult<Body> {
         self.enter()?;
-        let open = self.bump().span;
+        let open = self.bump();
         let settings = self.braced(open, "settings", Self::setting);
         self.leave();
         Ok(Body {
@@ -1770,7 +1815,7 @@ impl<'s> Parser<'s> {
     /// `(params) { … }`, at its `(`. A parameter list missing its `)` ends at the `{`.
     fn slot(&mut self) -> PResult<Slot> {
         let closed = self.after_brackets(self.index(0)) == Some(&TokenKind::LBrace);
-        let open = self.bump().span;
+        let open = self.bump();
         let params = if closed {
             self.comma_list(open, Noun::Params, Self::slot_param)
         } else {
@@ -1837,7 +1882,7 @@ impl<'s> Parser<'s> {
             return Err(self.expected("`{`"));
         }
         self.enter()?;
-        let open = self.bump().span;
+        let open = self.bump();
         let stmts = self.braced(open, "statements", Self::stmt);
         self.leave();
         Ok(Block {
@@ -1900,7 +1945,7 @@ impl<'s> Parser<'s> {
                 return Err(Bail);
             }
             TokenKind::Ident(word) if word == "daemon" && self.nth(1) == &TokenKind::LBrace => {
-                let span = self.bump().span;
+                let span = self.bump();
                 self.diags.push(
                     Diagnostic::error(
                         span,
@@ -1942,7 +1987,7 @@ impl<'s> Parser<'s> {
     /// still reads as that call, so nothing cascades: a statement of a name followed by a
     /// string or nothing is otherwise never valid, so this takes nothing a call could mean.
     fn fail_keyword(&mut self) -> StmtKind {
-        let word = self.bump().span;
+        let word = self.bump();
         let (args, hint) = match self.peek_kind() {
             TokenKind::Str(_) | TokenKind::Fenced(_) => {
                 let lit = self.str_lit();
@@ -2036,29 +2081,29 @@ impl<'s> Parser<'s> {
         if self.tokens.get(i + 1).map(|t| &t.kind) != Some(&TokenKind::Colon) {
             return false;
         }
-        let mut depth = 0usize;
-        for token in &self.tokens[i + 2..] {
-            match &token.kind {
-                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
-                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace if depth > 0 => {
-                    depth -= 1;
+        // Each bracketed group is stepped over whole, so a literal nested N deep is not
+        // walked once per level.
+        let mut at = i + 2;
+        loop {
+            match &self.tokens[at].kind {
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => {
+                    match self.closers[at] {
+                        usize::MAX => return false,
+                        closer => at = closer,
+                    }
                 }
-                TokenKind::Eq if depth == 0 => return true,
-                TokenKind::Eof => return false,
-                TokenKind::RParen
+                TokenKind::Eq => return true,
+                TokenKind::Eof
+                | TokenKind::RParen
                 | TokenKind::RBracket
                 | TokenKind::RBrace
                 | TokenKind::Comma
                 | TokenKind::Semi
-                | TokenKind::Newline
-                    if depth == 0 =>
-                {
-                    return false;
-                }
+                | TokenKind::Newline => return false,
                 _ => {}
             }
+            at += 1;
         }
-        false
     }
 
     /// `a, b := value` or `a, b = value` (§7.2, §7.3), at the `,` after the first
@@ -2144,7 +2189,7 @@ impl<'s> Parser<'s> {
 
     /// `if cond { } [else if … | else { }]`.
     fn if_stmt(&mut self) -> PResult<IfStmt> {
-        let start = self.bump().span.start;
+        let start = self.bump().start;
         let cond = self.expr()?;
         let then = self.block()?;
         let else_ = match self.at_else() {
@@ -2291,7 +2336,7 @@ impl<'s> Parser<'s> {
     /// only when `=` or `:=` follows the name, and quotes the value only when it parsed
     /// cleanly to the end of its line.
     fn foreign_local(&mut self) -> PResult<StmtKind> {
-        let keyword = self.bump().span;
+        let keyword = self.bump();
         let local = match (self.peek_kind(), self.nth(1)) {
             (TokenKind::Ident(name), TokenKind::Eq | TokenKind::ColonEq) => {
                 Some(Case::Lower.fix(name).unwrap_or_else(|| name.clone()))
@@ -2340,8 +2385,8 @@ impl<'s> Parser<'s> {
     /// quote it back, when it parses cleanly to the end of its line; then the parser
     /// steps back to the `=`.
     fn foreign_constant(&mut self) -> Bail {
-        let keyword = self.bump().span;
-        let TokenKind::Ident(name) = self.bump().kind else {
+        let keyword = self.bump();
+        let TokenKind::Ident(name) = self.bump_token().kind else {
             unreachable!("the caller saw a name after the keyword");
         };
         let constant = Case::Upper.fix(&name).unwrap_or(name);
@@ -2436,7 +2481,7 @@ impl<'s> Parser<'s> {
                 break Err(bail);
             }
             folds += 1;
-            let op_span = self.bump().span;
+            let op_span = self.bump();
             let rhs = match self.binary(prec + 1) {
                 Ok(rhs) => rhs,
                 Err(bail) => break Err(bail),
@@ -2452,7 +2497,7 @@ impl<'s> Parser<'s> {
                     return Err(bail);
                 }
                 folds += 1;
-                let op_span = self.bump().span;
+                let op_span = self.bump();
                 let rhs = match self.binary(COMPARISON + 1) {
                     Ok(rhs) => rhs,
                     Err(bail) => {
@@ -2478,7 +2523,7 @@ impl<'s> Parser<'s> {
             TokenKind::Bang => UnaryOp::Not,
             _ => return self.postfix(),
         };
-        let start = self.bump().span.start;
+        let start = self.bump().start;
         self.enter()?;
         let operand = self.unary();
         self.leave();
@@ -2512,7 +2557,7 @@ impl<'s> Parser<'s> {
             }
             folds += 1;
             let start = expr.span.start;
-            let token = self.bump();
+            let token = self.bump_token();
             let kind = match token.kind {
                 TokenKind::Dot => {
                     let member = match self.peek_kind() {
@@ -2520,12 +2565,12 @@ impl<'s> Parser<'s> {
                             let name = name.clone();
                             Member::Name(Ident {
                                 name,
-                                span: self.bump().span,
+                                span: self.bump(),
                             })
                         }
                         &TokenKind::Int(index) => Member::Copy {
                             index,
-                            span: self.bump().span,
+                            span: self.bump(),
                         },
                         _ => break Err(self.expected("a field name after `.`")),
                     };
@@ -2539,7 +2584,7 @@ impl<'s> Parser<'s> {
                     index: Box::new(self.bracketed(token.span, &TokenKind::RBracket, "[", "]")),
                 },
                 TokenKind::LBrace => {
-                    let name = Box::new(qname_of(&expr).expect("a struct literal follows a name"));
+                    let name = Box::new(into_qname(expr).expect("a struct literal follows a name"));
                     self.map_depth += 1;
                     let fields = self.comma_list(token.span, Noun::Fields, Self::field_init);
                     self.map_depth -= 1;
@@ -2558,7 +2603,7 @@ impl<'s> Parser<'s> {
 
     /// Whether the `{` here, after `expr`, opens a struct literal (see the module docs).
     fn at_struct_lit(&self, expr: &Expr) -> bool {
-        if qname_of(expr).is_none() {
+        if qname_len(expr).is_none() {
             return false;
         }
         let at = self.index(0);
@@ -2617,13 +2662,13 @@ impl<'s> Parser<'s> {
             TokenKind::Ident(name) => ExprKind::Name(name.clone()),
             // `.member`, the name touching the dot; `. 5` is no operand.
             TokenKind::Dot if self.tokens[self.index(1)].span.start == span.end => {
-                let dot = self.bump().span;
+                let dot = self.bump();
                 let TokenKind::Ident(name) = self.peek_kind() else {
                     return Err(self.expected("a member name after `.`"));
                 };
                 let ident = Ident {
                     name: name.clone(),
-                    span: self.bump().span,
+                    span: self.bump(),
                 };
                 return Ok(Expr::new(ExprKind::EnumValue(ident), self.since(dot.start)));
             }
@@ -2632,19 +2677,19 @@ impl<'s> Parser<'s> {
                 return Ok(Expr::new(ExprKind::Str(self.str_lit()), span));
             }
             TokenKind::LBracket => {
-                let open = self.bump().span;
+                let open = self.bump();
                 let items = self.comma_list(open, Noun::List, Self::expr);
                 return Ok(Expr::new(ExprKind::List(items), self.since(open.start)));
             }
             TokenKind::LBrace => {
-                let open = self.bump().span;
+                let open = self.bump();
                 self.map_depth += 1;
                 let entries = self.comma_list(open, Noun::Map, Self::map_entry);
                 self.map_depth -= 1;
                 return Ok(Expr::new(ExprKind::Map(entries), self.since(open.start)));
             }
             TokenKind::LParen => {
-                let open = self.bump().span;
+                let open = self.bump();
                 let inner = self.bracketed(open, &TokenKind::RParen, "(", ")");
                 return Ok(Expr::new(
                     ExprKind::Paren(Box::new(inner)),
@@ -2734,12 +2779,13 @@ impl<'s> Parser<'s> {
         let mut items = Vec::new();
         // The opener, items, commas and closer, for telling whether the list spans
         // lines.
-        let mut pieces = vec![Piece::token(open)];
+        let mut pieces = Pieces::new(open);
         let mut trailing = None;
         loop {
             match self.peek_kind() {
                 kind if *kind == close => {
-                    pieces.push(Piece::token(self.bump().span));
+                    let closer = self.bump();
+                    pieces.push(self.src, Piece::token(closer));
                     break;
                 }
                 TokenKind::RBrace | TokenKind::Eof | TokenKind::Newline => {
@@ -2747,7 +2793,7 @@ impl<'s> Parser<'s> {
                     return items;
                 }
                 TokenKind::RParen | TokenKind::RBracket => {
-                    let token = self.bump();
+                    let token = self.bump_token();
                     self.unmatched(&token);
                     continue;
                 }
@@ -2756,11 +2802,18 @@ impl<'s> Parser<'s> {
             let start = self.peek().span.start;
             match item(self) {
                 Ok(value) => {
+                    // Room for one first, which most literals hold.
+                    if items.capacity() == 0 {
+                        items.reserve_exact(1);
+                    }
                     items.push(value);
-                    pieces.push(Piece {
-                        span: self.since(start),
-                        fenced: matches!(self.tokens[self.pos - 1].kind, TokenKind::Fenced(_)),
-                    });
+                    pieces.push(
+                        self.src,
+                        Piece {
+                            span: self.since(start),
+                            fenced: matches!(self.tokens[self.pos - 1].kind, TokenKind::Fenced(_)),
+                        },
+                    );
                 }
                 Err(Bail) => {
                     self.skip_to_closer(&close);
@@ -2770,8 +2823,8 @@ impl<'s> Parser<'s> {
             trailing = None;
             let next = self.peek();
             if next.kind == TokenKind::Comma {
-                let comma = self.bump().span;
-                pieces.push(Piece::token(comma));
+                let comma = self.bump();
+                pieces.push(self.src, Piece::token(comma));
                 trailing = Some(comma);
             } else if next.kind == close
                 || matches!(
@@ -2804,21 +2857,12 @@ impl<'s> Parser<'s> {
     }
 
     /// The §2.6 trailing-comma rule over a closed, non-empty list's pieces.
-    fn check_trailing_comma(&mut self, noun: Noun, pieces: &[Piece], trailing: Option<Span>) {
-        let spans_lines = pieces.windows(2).any(|pair| {
-            let gap = &self.src[pair[0].span.end..pair[1].span.start];
-            // A closing fence ends its line, so that line break is the string's own.
-            let gap = match pair[0].fenced {
-                true => gap.split_once('\n').map_or("", |(_, rest)| rest),
-                false => gap,
-            };
-            gap.contains('\n')
-        });
+    fn check_trailing_comma(&mut self, noun: Noun, pieces: &Pieces, trailing: Option<Span>) {
         let (whole, a_whole) = (noun.whole(), noun.a_whole());
-        match (spans_lines, trailing) {
+        match (pieces.spans_lines, trailing) {
             (true, None) => {
                 // The piece before the closer is the last item.
-                let end = pieces[pieces.len() - 2].span.end;
+                let end = pieces.before;
                 self.diags.push(
                     Diagnostic::error(
                         Span::new(end, end),
@@ -2866,7 +2910,7 @@ impl<'s> Parser<'s> {
                 MapKey {
                     name,
                     quoted: false,
-                    span: self.bump().span,
+                    span: self.bump(),
                 }
             }
             TokenKind::Str(_) => {
@@ -2904,7 +2948,7 @@ impl<'s> Parser<'s> {
 
     /// The string-like token here, its interpolations parsed.
     fn str_lit(&mut self) -> StrLit {
-        let token = self.bump();
+        let token = self.bump_token();
         let (kind, segments) = match token.kind {
             TokenKind::Str(segments) => (StrKind::Quoted, segments),
             TokenKind::Fenced(segments) => (StrKind::Fenced, segments),
@@ -3117,14 +3161,52 @@ fn after_package_line(src: &str, end: usize) -> Option<(Span, &str)> {
     None
 }
 
-/// `expr` as a struct's name, when it is a name or a dotted name: `Repo`, `shared.Repo`.
-fn qname_of(expr: &Expr) -> Option<QName> {
-    let (mut segments, mut at) = (Vec::new(), expr);
+/// [`Parser::closers`] for `tokens`.
+fn closers(tokens: &[Token]) -> Vec<usize> {
+    let mut closers = vec![usize::MAX; tokens.len()];
+    let mut open = Vec::new();
+    for (i, token) in tokens.iter().enumerate() {
+        match token.kind {
+            TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => open.push(i),
+            TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                if let Some(opener) = open.pop() {
+                    closers[opener] = i;
+                }
+            }
+            _ => {}
+        }
+    }
+    closers
+}
+
+/// How many segments `expr` has as a struct's name, when it is a name or a dotted name,
+/// which a struct literal may follow.
+fn qname_len(expr: &Expr) -> Option<usize> {
+    let (mut len, mut at) = (1, expr);
     loop {
         match &at.kind {
+            ExprKind::Name(_) => return Some(len),
+            ExprKind::Field {
+                base,
+                member: Member::Name(_),
+            } => {
+                len += 1;
+                at = base;
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// `expr` as a struct's name, when it is a name or a dotted name: `Repo`, `shared.Repo`.
+fn into_qname(expr: Expr) -> Option<QName> {
+    let span = expr.span;
+    let (mut segments, mut at) = (Vec::with_capacity(qname_len(&expr)?), expr);
+    loop {
+        match at.kind {
             ExprKind::Name(name) => {
                 segments.push(Ident {
-                    name: name.clone(),
+                    name,
                     span: at.span,
                 });
                 break;
@@ -3133,17 +3215,14 @@ fn qname_of(expr: &Expr) -> Option<QName> {
                 base,
                 member: Member::Name(name),
             } => {
-                segments.push(name.clone());
-                at = base;
+                segments.push(name);
+                at = *base;
             }
             _ => return None,
         }
     }
     segments.reverse();
-    Some(QName {
-        segments,
-        span: expr.span,
-    })
+    Some(QName { segments, span })
 }
 
 /// Whether `expr` can be assigned to: a name, then any fields and indexes (§7.3).

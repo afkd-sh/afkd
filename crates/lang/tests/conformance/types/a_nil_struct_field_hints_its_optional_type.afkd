@@ -1,0 +1,11 @@
+// case: fail
+// spec: 5.7
+// A `nil` set on a field that takes no nil, in a struct literal nested in another,
+// hints the field's optional type by the field and its struct.
+Repo :: struct { path: string, branch: string? }
+Job :: struct { repo: Repo, name: string }
+
+make :: proc(s: string) {
+  j := Job{ repo: Repo{ path: nil, branch: s }, name: s } // error: expected string, found nil // note: field path of Repo is declared here (daemon.afkd:5) // hint: make field path of Repo a string? to hold nil
+  $ echo #{j.name}
+}

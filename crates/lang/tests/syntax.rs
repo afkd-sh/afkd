@@ -927,3 +927,65 @@ fn a_mark_after_several_return_types_is_eaten() {
         "ship :: proc(pick: proc(repo: string) -> (int, string?))\nf :: proc() -> (int, list[string])\n  return 1, [\"日本\"]\nTarget :: schema { on_done: proc() -> (int, string) }\n"
     );
 }
+
+#[test]
+fn struct_literals_and_the_blocks_beside_them_parse_as_before() {
+    // `Name{` and `pkg.Name{` open a struct literal, with or without spaces, nested too.
+    assert_tree(
+        "W :: struct { a: W? }\nX :: W{a:W{a:nil}}\n",
+        "W :: struct { a: W? }\nX :: W{a: W{a: nil}}\n",
+    );
+    assert_expr(r#"shared.Repo{ path: "." }"#, r#"shared.Repo{path: "."}"#);
+    // A broken source: its tree, then its diagnostics.
+    #[track_caller]
+    fn assert_broken(src: &str, tree: &str, diags: &str) {
+        assert_eq!(support::tree(src), tree, "for {src:?}");
+        assert_eq!(support::parse_diagnostics(src), diags, "for {src:?}");
+    }
+    // A name, then a block on the next line: the `{` is no literal's.
+    assert_broken(
+        "p :: proc(ok: bool) {\n  if ok\n  {\n    $ echo hi\n  }\n}\n",
+        "p :: proc(ok: bool)\n  {block}\n    $ echo hi\n",
+        "kanban/kanban.afkd:2:8: error: expected `{`, found a line break\n  if ok\n       ^\n",
+    );
+    assert_broken(
+        "p :: proc(ok: bool) {\n  x := ok\n  { a: 1 }\n}\n",
+        "p :: proc(ok: bool)\n  x := ok\n  {block}\n",
+        "kanban/kanban.afkd:3:8: error: expected a type, found `1`\n  { a: 1 }\n       ^\n",
+    );
+    // A typed local reaches its `=` past whole bracketed groups on its line, and no
+    // further: not past a line break, an unmatched closer or an unclosed opener.
+    assert_body("if ok { a: int = 1 }", "if ok\n  a: int = 1");
+    assert_broken(
+        "p :: proc(ok: bool) {\n  if ok { a: W{b: 1} = 2 }\n}\n",
+        "p :: proc(ok: bool)\n  if ok\n",
+        "kanban/kanban.afkd:2:15: error: expected `=` and the local's value, found `{`\n  if ok { a: W{b: 1} = 2 }\n              ^\n  hint: a local needs a value: write `name: T = value`\n",
+    );
+    assert_broken(
+        "p :: proc(ok: bool) {\n  if ok { a: f(x = 1) }\n}\n",
+        "p :: proc(ok: bool)\n",
+        "kanban/kanban.afkd:2:24: error: expected `{`, found a line break\n  if ok { a: f(x = 1) }\n                       ^\n",
+    );
+    assert_broken(
+        "p :: proc(ok: bool) {\n  if ok { a: (b = 1\n) }\n}\n",
+        "p :: proc(ok: bool)\n",
+        "kanban/kanban.afkd:2:17: error: expected `)`, found `=`\n  if ok { a: (b = 1\n                ^\nkanban/kanban.afkd:3:4: error: expected `{`, found a line break\n) }\n   ^\n",
+    );
+    assert_broken(
+        "p :: proc(ok: bool) {\n  if ok { a: [ ) = 1 }\n}\n",
+        "p :: proc(ok: bool)\n  if ok\n",
+        "kanban/kanban.afkd:2:14: error: expected a type, found `[`\n  if ok { a: [ ) = 1 }\n             ^\n",
+    );
+    assert_broken(
+        "p :: proc(ok: bool) {\n  if ok { a: { = 1 }\n}\n",
+        "p :: proc(ok: bool)\n",
+        "kanban/kanban.afkd:1:21: error: unclosed `{`\np :: proc(ok: bool) {\n                    ^\n  hint: close it with `}`\nkanban/kanban.afkd:2:16: error: expected a map key, found `=`\n  if ok { a: { = 1 }\n               ^\nkanban/kanban.afkd:2:21: error: missing trailing `,` in a multi-line field list\n  if ok { a: { = 1 }\n                    ^\n  hint: a field list spanning lines ends every item with `,`, the last one included\nkanban/kanban.afkd:3:2: error: expected `{`, found a line break\n}\n ^\n",
+    );
+    // §2.6 reads a list's line breaks as the list goes, a closing fence's own excepted.
+    assert_tree("Z :: f(`\n  a\n  `\n)\n", "Z :: f(`a`)\n");
+    assert_broken(
+        "X :: [\n  1,\n  2 ]\nY :: [ 1, ]\nZ :: f(`\n  a\n  `)\n",
+        "X :: [1, 2]\nY :: [1]\nZ :: f(<error>)\n",
+        "kanban/kanban.afkd:3:4: error: missing trailing `,` in a multi-line list\n  2 ]\n   ^\n  hint: a list spanning lines ends every item with `,`, the last one included\nkanban/kanban.afkd:4:9: error: trailing `,` in a one-line list\nY :: [ 1, ]\n        ^\n  hint: drop it; only a list spanning lines ends in `,`\nkanban/kanban.afkd:5:7: error: unclosed `(`\nZ :: f(`\n      ^\n  hint: close it with `)`\nkanban/kanban.afkd:5:8: error: unterminated backtick string\nZ :: f(`\n       ^\n  hint: close it with a line holding exactly 1 backtick\n",
+    );
+}

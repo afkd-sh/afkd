@@ -75,7 +75,7 @@ use crate::package::FileId;
 use crate::parser::MAX_DEPTH;
 use crate::resolve::{
     flatten, identity, member_key, member_span, reads, self_outside, slot_identity, type_not_value,
-    unknown_run, Resolver, Target, TypeUse,
+    unknown_run, Resolver, Target,
 };
 use crate::stdlib;
 use crate::suggest::nearest;
@@ -878,22 +878,28 @@ impl<'p> Resolver<'p, '_> {
     /// A struct literal `name{ fields }` (§5.8). A constant's value is walked only here,
     /// so its name is checked here too, deduplicated with the code walk's.
     fn eval_struct(&mut self, cx: Cx, name: &QName, fields: &'p [FieldInit]) -> Option<Value> {
-        self.check_type_name(cx.file, name, TypeUse::Literal);
-        let values: Vec<Option<Value>> = fields.iter().map(|f| self.eval(cx, &f.value)).collect();
-        let (pkg, decl) = self.struct_named(cx.file, name)?;
+        let found = self.literal_struct(cx.file, name);
+        // Every field is evaluated, so every name in them resolves.
+        let mut written = Vec::with_capacity(fields.len());
+        let mut whole = true;
+        for field in fields {
+            match self.eval(cx, &field.value) {
+                Some(value) => written.push((field.name.name.clone(), value)),
+                None => whole = false,
+            }
+        }
+        let (pkg, decl) = found?;
         let DeclValue::Struct(declared) = &decl.value else {
             return None;
         };
-        let mut written = Vec::with_capacity(fields.len());
-        for (field, value) in fields.iter().zip(values) {
-            let known = declared
+        let known = |field: &FieldInit| {
+            declared
                 .fields
                 .iter()
-                .any(|d| d.name.name == field.name.name);
-            if !known {
-                return None;
-            }
-            written.push((field.name.name.clone(), value?));
+                .any(|d| d.name.name == field.name.name)
+        };
+        if !whole || !fields.iter().all(known) {
+            return None;
         }
         // A field set twice is one entry fewer than were written.
         let count = written.len();

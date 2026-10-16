@@ -539,10 +539,11 @@ fn expansion() -> Vec<Adversary> {
         text.extend((0..n).map(|i| format!("X{i} :: {line}")));
         text
     };
-    // The same maps written without spaces, as many constants as fit the file.
-    let tight_maps = {
-        let line = format!("{}1{}\n", "{a:".repeat(100), "}".repeat(100));
-        let mut text = String::new();
+    // `head`, then as many constants as fit the file that each hold `leaf` inside `open`
+    // and `close` nested 100 deep.
+    let filled = |head: &str, open: &str, leaf: &str, close: &str| {
+        let line = format!("{}{leaf}{}\n", open.repeat(100), close.repeat(100));
+        let mut text = head.to_string();
         for i in 0.. {
             let next = format!("X{i} :: {line}");
             if text.len() + next.len() > FILE_LIMIT {
@@ -552,6 +553,9 @@ fn expansion() -> Vec<Adversary> {
         }
         text
     };
+    // The maps and structs written without spaces.
+    let tight_maps = filled("", "{a:", "1", "}");
+    let tight_structs = filled("W :: struct { a: W? }\n", "W{a:", "nil", "}");
     vec![
         Adversary::new(
             "expansion/a_constant_chain_of_600",
@@ -668,6 +672,13 @@ fn expansion() -> Vec<Adversary> {
         Adversary::new(
             "expansion/a_4_mib_file_of_tight_map_literals_100_deep",
             entry(tight_maps),
+            Expect::Clean,
+        ),
+        // The most struct literals a file can hold, each `W{a:` opening a literal the parser
+        // tells from a block by what follows the `{`.
+        Adversary::new(
+            "expansion/a_4_mib_file_of_tight_struct_literals_100_deep",
+            entry(tight_structs),
             Expect::Clean,
         ),
     ]

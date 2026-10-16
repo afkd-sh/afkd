@@ -109,6 +109,7 @@
 //!   block whose every path ends, by the §7.6 rule) is a warning, once per block, its note
 //!   at what ended the path.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -334,8 +335,14 @@ struct Checker<'a> {
     binds: HashMap<DeclKey, Option<HashSet<String>>>,
     /// Whether `binds` were loaded past the load's read bound.
     binds_past: bool,
+    /// Each struct's fields, once typed: [`Checker::struct_fields`].
+    struct_fields: RefCell<HashMap<DeclKey, Rc<[StructField<'a>]>>>,
     diags: Vec<FileDiagnostic>,
 }
+
+/// A struct's field: its name, its type in the declaration's file, that file, and where
+/// the type is written.
+type StructField<'a> = (&'a str, Type, FileId, Span);
 
 /// What an expression is evaluated for, which decides what may appear in it.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -542,6 +549,13 @@ enum Why<'s> {
         what: String,
         at: (FileId, Span),
     },
+    /// Field `name` of struct type `of`, declared with its type at `at`: a
+    /// [`Declared`](Why::Declared) whose `what` is written only for a mismatch.
+    Field {
+        name: &'s str,
+        of: &'s Type,
+        at: (FileId, Span),
+    },
     /// A setting's schema: `key` takes a `takes`.
     Setting {
         key: &'s str,
@@ -641,6 +655,7 @@ impl<'a> Checker<'a> {
             instance_fields: false,
             binds: HashMap::new(),
             binds_past: false,
+            struct_fields: RefCell::default(),
             diags: Vec::new(),
         };
         for (pkg, package) in &program.packages {
@@ -735,6 +750,14 @@ impl<'a> Checker<'a> {
                 what,
                 at: (file, at),
             } => Some(format!("{what} is declared here {}", self.at(*file, *at))),
+            Why::Field {
+                name,
+                of,
+                at: (file, at),
+            } => Some(format!(
+                "field {name} of {of} is declared here {}",
+                self.at(*file, *at)
+            )),
             Why::Setting { key, takes } => Some(format!("setting \"{key}\" takes {}", a(takes))),
         }
     }
@@ -1644,7 +1667,8 @@ impl<'a> Checker<'a> {
 
     /// The fields of struct type `ty`, in declaration order, each typed in the
     /// declaration's file, with where it is declared; `None` when `ty` is not a struct.
-    fn struct_fields(&self, ty: &Type) -> Option<Vec<(&'a str, Type, FileId, Span)>> {
+    /// Typed once a struct, as every literal of it asks.
+    fn struct_fields(&self, ty: &Type) -> Option<Rc<[StructField<'a>]>> {
         let Type::Struct { pkg, name, local } = ty else {
             return None;
         };
@@ -1659,10 +1683,14 @@ impl<'a> Checker<'a> {
                 (declared.decl, declared.file)
             }
         };
+        let key: DeclKey = decl;
+        if let Some(fields) = self.struct_fields.borrow().get(&key) {
+            return Some(Rc::clone(fields));
+        }
         let DeclValue::Struct(decl) = &decl.value else {
             return None;
         };
-        let fields = decl
+        let fields: Rc<[StructField<'a>]> = decl
             .fields
             .iter()
             .map(|field| {
@@ -1675,6 +1703,9 @@ impl<'a> Checker<'a> {
                 (field.name.name.as_str(), ty, file, at)
             })
             .collect();
+        self.struct_fields
+            .borrow_mut()
+            .insert(key, Rc::clone(&fields));
         Some(fields)
     }
 
@@ -2890,22 +2921,22 @@ impl<'a> Checker<'a> {
             }
             return Type::Unknown;
         };
-        let names: Vec<&str> = declared.iter().map(|(name, ..)| *name).collect();
-        let mut set: HashMap<&str, Span> = HashMap::new();
+        // Where each declared field is set, by its index.
+        let mut set: Vec<Option<Span>> = vec![None; declared.len()];
         // The fields a misspelt one is nearest to, which it stands for.
         let mut misspelt: HashSet<&str> = HashSet::new();
         for field in fields {
             let field_name = field.name.name.as_str();
-            let Some((_, field_ty, file, at)) =
-                declared.iter().find(|(name, ..)| *name == field_name)
-            else {
+            let Some(index) = declared.iter().position(|(name, ..)| *name == field_name) else {
+                let names: Vec<&str> = declared.iter().map(|(name, ..)| *name).collect();
                 misspelt.extend(nearest(field_name, &names));
                 let diag = no_field(field.name.span, &ty, field_name, &names);
                 self.push(sc.file, diag);
                 self.expr(sc, &field.value, None, VALUE);
                 continue;
             };
-            if let Some(&first) = set.get(field_name) {
+            let (_, field_ty, file, at) = &declared[index];
+            if let Some(first) = set[index] {
                 let note = format!("the first is here {}", self.at(sc.file, first));
                 self.push(
                     sc.file,
@@ -2919,17 +2950,19 @@ impl<'a> Checker<'a> {
                 self.expr(sc, &field.value, None, VALUE);
                 continue;
             }
-            set.insert(field_name, field.name.span);
-            let why = Why::Declared {
-                what: format!("field {field_name} of {ty}"),
+            set[index] = Some(field.name.span);
+            let why = Why::Field {
+                name: field_name,
+                of: &ty,
                 at: (*file, *at),
             };
             self.expect(sc, &field.value, field_ty, VALUE, why);
         }
-        let missing: Vec<&str> = names
+        let missing: Vec<&str> = declared
             .iter()
-            .copied()
-            .filter(|name| !set.contains_key(name) && !misspelt.contains(name))
+            .zip(&set)
+            .filter(|((name, ..), at)| at.is_none() && !misspelt.contains(name))
+            .map(|((name, ..), _)| *name)
             .collect();
         if !missing.is_empty() {
             let noun = if missing.len() == 1 {
@@ -3739,6 +3772,9 @@ impl<'a> Checker<'a> {
                 a(expected)
             ),
             Why::Declared { what, .. } => format!("make {what} {} to hold nil", a(&optional)),
+            Why::Field { name, of, .. } => {
+                format!("make field {name} of {of} {} to hold nil", a(&optional))
+            }
             _ => format!("only a {optional} holds nil; {} never does", a(expected)),
         };
         self.push(sc.file, diag.hint(hint));

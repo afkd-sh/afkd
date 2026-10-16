@@ -1619,6 +1619,21 @@ impl<'p> Resolver<'p, '_> {
             .collect()
     }
 
+    /// [`check_type_name`](Self::check_type_name) of a struct literal's name, with the
+    /// struct it names, when it names one: looked up once, as every literal asks.
+    pub(crate) fn literal_struct(
+        &mut self,
+        file: FileId,
+        name: &QName,
+    ) -> Option<(&'p str, &'p ast::Decl)> {
+        let found = self.struct_named(file, name);
+        match (found, name.segments.as_slice()) {
+            (Some(_), [ty, ..]) => self.record_use(file, &ty.name, ty.span),
+            _ => self.check_type_name(file, name, TypeUse::Literal),
+        }
+        found
+    }
+
     /// Checks a named type (§5.1, §5.2, §5.4, §5.8), written for `used`: a struct or enum
     /// of the file's package or of a package it imports; a handle type of a plugin the
     /// file imports, whose names the plugin's manifest gives, its `<leaf>.Error`, or a worker
@@ -1631,20 +1646,17 @@ impl<'p> Resolver<'p, '_> {
         if let [ty, ..] = name.segments.as_slice() {
             self.record_use(file, &ty.name, ty.span);
         }
-        let segments: Vec<&str> = name.segments.iter().map(|s| s.name.as_str()).collect();
-        if self.schema_named(file, name).is_some() {
-            return;
-        }
-        let user = self
-            .struct_named(file, name)
-            .or_else(|| self.enum_named(file, name));
-        match user {
-            Some((_, decl)) if used == TypeUse::Instance => {
-                return self.not_a_schema(file, name, Some(&decl.value));
+        match self.decl_named(file, name).map(|(_, decl)| &decl.value) {
+            Some(DeclValue::Schema(_)) => return,
+            Some(value @ (DeclValue::Struct(_) | DeclValue::Enum(_))) => {
+                if used == TypeUse::Instance {
+                    self.not_a_schema(file, name, Some(value));
+                }
+                return;
             }
-            Some(_) => return,
-            None => {}
+            _ => {}
         }
+        let segments: Vec<&str> = name.segments.iter().map(|s| s.name.as_str()).collect();
         let package = match segments.as_slice() {
             [pkg, _] => match self.lookup(file, pkg) {
                 Some(Target::Package(pkg)) => Some(pkg),
