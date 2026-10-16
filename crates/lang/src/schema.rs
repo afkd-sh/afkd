@@ -199,6 +199,10 @@ pub enum ValueType {
         /// Whether `nil` is a value.
         open: bool,
     },
+    /// A user schema's field whose written type did not read (§18.1), which is already
+    /// reported: it takes whatever it is set to, walked for its own consistency only,
+    /// and is never missing.
+    Unread,
 }
 
 impl ValueType {
@@ -233,6 +237,7 @@ impl ValueType {
             ValueType::Sandbox => Type::Sandbox,
             ValueType::Queue => Type::Queue,
             ValueType::Typed(ty) => ty.clone(),
+            ValueType::Unread => Type::Unknown,
             // What a password is written as; the daemon's `nil` is checked apart.
             ValueType::Password { .. } => Type::String,
             ValueType::Enum(_) | ValueType::Tree(_) | ValueType::Slot(_) => return None,
@@ -879,6 +884,8 @@ fn unknown_key<'a, C: SettingsCx<'a>>(
 fn check_setting<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, setting: &'a Setting) {
     let name = key.name.as_str();
     match (&key.ty, &setting.value) {
+        // Its type's own error explains whatever it is set to.
+        (ValueType::Unread, value) => cx.untyped(value),
         (ValueType::Slot(sig), SettingValue::Slot(slot)) => {
             cx.code(key, sig, Some(slot), &slot.body);
         }
@@ -1565,6 +1572,7 @@ fn example(ty: &ValueType) -> String {
             Type::List(_) => "[ … ]".into(),
             _ => "…".into(),
         },
+        ValueType::Unread => "…".into(),
     }
 }
 

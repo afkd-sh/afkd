@@ -296,7 +296,8 @@ fn expr_of<'a>(set: &HashMap<&'a str, &'a Setting>, key: &str) -> Option<&'a Exp
 
 /// The settings schema an instance of a schema with `fields` is checked against
 /// (§5.11): a value field required when it has no default and is not a `T?`, a slot
-/// required when it returns a value. Defaults are the evaluator's, not the check's.
+/// required when it returns a value, and a field whose type did not read neither
+/// required nor typed (§18.1). Defaults are the evaluator's, not the check's.
 fn user_schema(fields: &[SchemaFieldOf<'_>]) -> Schema {
     let keys = fields
         .iter()
@@ -315,6 +316,7 @@ fn user_schema(fields: &[SchemaFieldOf<'_>]) -> Schema {
                     let sig = SlotSig::new(Timing::Called, params).returning(sig.rets.clone());
                     (ValueType::Slot(sig), required)
                 }
+                FieldKind::Value(_) if unread(f.field) => (ValueType::Unread, false),
                 FieldKind::Value(ty) => (
                     field_value_type(ty),
                     f.field.default.is_none() && !ty.is_optional(),
@@ -330,6 +332,18 @@ fn user_schema(fields: &[SchemaFieldOf<'_>]) -> Schema {
         })
         .collect();
     Schema::new(keys)
+}
+
+/// Whether schema field `field`'s written type, or its `T?`'s `T`, did not read
+/// (§18.1): what an instance sets it to, or leaves out, is already explained.
+fn unread(field: &ast::SchemaField) -> bool {
+    let Some(ty) = &field.ty else {
+        return false;
+    };
+    match &ty.kind {
+        ast::TypeKind::Optional(inner) => inner.kind == ast::TypeKind::Error,
+        kind => *kind == ast::TypeKind::Error,
+    }
 }
 
 /// What a schema field of type `ty` takes in an instance's body: a list's items as
