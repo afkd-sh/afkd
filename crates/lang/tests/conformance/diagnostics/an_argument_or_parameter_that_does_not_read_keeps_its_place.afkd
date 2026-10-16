@@ -1,0 +1,34 @@
+// case: fail
+// spec: 18.1
+// An argument whose value does not read keeps its place, so the call is not also
+// missing it; a parameter whose type or default does not read keeps its name, so the
+// body still knows it, and a slot's parameter is not also reported as untyped.
+import "core"; import "core:manual"
+
+inc :: proc(a: int) -> int { return a + 1 }
+add :: proc(a: int, b: int) -> int { return a + b }
+scale :: proc(a: int, ~by: int) -> int { return a * by }
+
+calls :: proc() -> int {
+  _ = inc(1 + ) // error: expected an expression, found `)`
+  _ = add(1 + , 2) // error: expected an expression, found `,`
+  _ = add(1, [2 + ]) // error: expected an expression, found `]`
+  _ = scale(1, by = ) // error: expected an expression, found `)`
+  return inc("日本" + ) // error: expected an expression, found `)`
+}
+
+fails :: proc() -> int {
+  fail("a" + ) // error: expected an expression, found `)`
+}
+
+last :: proc(a: int, b: ) -> int { return a + b } // error: expected a type, found `)`
+first :: proc(a: , b: int) -> int { return b } // error: expected a type, found `,`
+nested :: proc(a: [int], b: int) -> int { return b } // error: expected a type, found `[`
+default :: proc(a := 1 + , b: int) -> int { return b } // error: expected an expression, found `,`
+unnamed :: proc(1, b: int) -> int { return b } // error: expected a parameter name, found `1`
+
+site :: service(manual) {
+  on_run(run: 1) { // error: expected a type, found `1`
+    $ echo hi
+  }
+}

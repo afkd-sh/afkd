@@ -81,6 +81,14 @@
 //!   parser's recursion nor the tree's recursive `Drop` can run a thread's stack out.
 //!   The lexer stops a `#{…}` at the same bound, and the two report one error per file
 //!   between them.
+//! - **Broken lists.** An item of a bracketed list that does not read is skipped to its
+//!   `,` and the list reads on. A list or map literal that broke is an `Error`, as a
+//!   broken `( )` is, so the checker never takes it for an empty or partial literal. An
+//!   argument whose value does not read keeps its place, an `Error` standing in, and a
+//!   parameter whose type or default does not read keeps its name, untyped (a slot's
+//!   parameter typed `Error`), so a call is not also missing it and the body still
+//!   knows it. Where the skip runs past the list's own closer, as when a `$` command
+//!   takes the `)`, the item is dropped and the list ends there.
 //! - **A queue's `slots N`** is an error whose hint writes `capacity N`, the key it was
 //!   renamed to (§11.1). It still reads as `capacity N`, so nothing past the parser
 //!   sees the old key or reports it again, and `afkd fmt` refuses the file.
@@ -707,6 +715,39 @@ impl<'s> Parser<'s> {
         }
     }
 
+    /// Skips to the end of the comma-list item being read, in a list closed by
+    /// `close`: before the next `,` or `close` outside nested groups, or a `}` that
+    /// closes an enclosing block.
+    fn skip_to_item_end(&mut self, close: &TokenKind) {
+        let mut depth = 0usize;
+        loop {
+            let kind = &self.tokens[self.pos].kind;
+            match kind {
+                TokenKind::Eof => return,
+                kind if depth == 0 && (kind == close || *kind == TokenKind::Comma) => return,
+                TokenKind::RBrace if depth == 0 => return,
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                    depth = depth.saturating_sub(1);
+                }
+                _ => {}
+            }
+            self.advance();
+        }
+    }
+
+    /// Skips a comma-list item that failed to parse to its end, as
+    /// [`skip_to_item_end`](Self::skip_to_item_end) does, so the item can keep its place.
+    /// Bails where the skip ran past the list's own end, to an enclosing `}` or the end
+    /// of the file, so the list ends there as a broken one.
+    fn recover_item(&mut self, close: &TokenKind) -> PResult<()> {
+        self.skip_to_item_end(close);
+        match self.peek_kind() {
+            kind if kind == close || *kind == TokenKind::Comma => Ok(()),
+            _ => Err(Bail),
+        }
+    }
+
     fn unclosed(&mut self, open: Span, opener: &str, closer: &str) {
         self.diags.push(
             Diagnostic::error(open, format!("unclosed `{opener}`"))
@@ -1143,12 +1184,33 @@ impl<'s> Parser<'s> {
         );
     }
 
-    /// `[~] name: T`, `[~] name := default` or `[~] name: T = default` (§8.1).
+    /// `[~] name: T`, `[~] name := default` or `[~] name: T = default` (§8.1). A type
+    /// or default that fails to parse is skipped and the parameter keeps its name,
+    /// untyped, so the body still knows it.
     fn param(&mut self) -> PResult<Param> {
         let start = self.peek().span.start;
         let named_only = self.eat(&TokenKind::Tilde);
         let name = self.ident("a parameter name")?;
-        let (ty, default) = if self.eat(&TokenKind::Colon).is_some() {
+        let (ty, default) = match self.param_tail(&name) {
+            Ok(tail) => tail,
+            Err(Bail) => {
+                self.recover_item(&TokenKind::RParen)?;
+                (None, None)
+            }
+        };
+        Ok(Param {
+            named_only,
+            name,
+            ty,
+            default,
+            span: self.since(start),
+            trivia: Trivia::NONE,
+        })
+    }
+
+    /// The type and default after a parameter's `name`.
+    fn param_tail(&mut self, name: &Ident) -> PResult<(Option<Type>, Option<Expr>)> {
+        Ok(if self.eat(&TokenKind::Colon).is_some() {
             let ty = self.ty(Some(&name.name))?;
             let default = match self.eat(&TokenKind::Eq) {
                 Some(_) => Some(self.expr()?),
@@ -1175,14 +1237,6 @@ impl<'s> Parser<'s> {
                 name.name
             );
             return Err(self.expected(&what));
-        };
-        Ok(Param {
-            named_only,
-            name,
-            ty,
-            default,
-            span: self.since(start),
-            trivia: Trivia::NONE,
         })
     }
 
@@ -1353,7 +1407,7 @@ impl<'s> Parser<'s> {
             ProcTypeAt::Slot => ("slot type", "`(` and the slot's parameters"),
         };
         let open = self.expect(&TokenKind::LParen, expected)?;
-        let params = self.comma_list(open, Noun::Params, Self::slot_param);
+        let params = self.comma_list(open, Noun::Params, |p| p.slot_param(&TokenKind::RParen));
         for param in params.iter().filter(|p| p.ty.is_none()) {
             let name = &param.name.name;
             self.diags.push(
@@ -1817,12 +1871,12 @@ impl<'s> Parser<'s> {
         let closed = self.after_brackets(self.index(0)) == Some(&TokenKind::LBrace);
         let open = self.bump();
         let params = if closed {
-            self.comma_list(open, Noun::Params, Self::slot_param)
+            self.comma_list(open, Noun::Params, |p| p.slot_param(&TokenKind::RParen))
         } else {
             self.unclosed(open, "(", ")");
             let mut params = Vec::new();
             while matches!(self.peek_kind(), TokenKind::Ident(_)) {
-                params.push(self.slot_param()?);
+                params.push(self.slot_param(&TokenKind::LBrace)?);
                 if self.eat(&TokenKind::Comma).is_none() {
                     break;
                 }
@@ -1839,11 +1893,25 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// `name` or `name: T`.
-    fn slot_param(&mut self) -> PResult<SlotParam> {
+    /// `name` or `name: T`, in a parameter list closed by `close`. A type that fails to
+    /// parse is skipped and an `Error` type stands in, so the parameter keeps its name
+    /// and is not also reported as untyped.
+    fn slot_param(&mut self, close: &TokenKind) -> PResult<SlotParam> {
         let name = self.ident("a parameter name")?;
         let ty = match self.eat(&TokenKind::Colon) {
-            Some(_) => Some(self.ty(Some(&name.name))?),
+            Some(_) => {
+                let start = self.peek().span.start;
+                Some(match self.ty(Some(&name.name)) {
+                    Ok(ty) => ty,
+                    Err(Bail) => {
+                        self.recover_item(close)?;
+                        Type {
+                            kind: TypeKind::Error,
+                            span: self.since(start),
+                        }
+                    }
+                })
+            }
             None => None,
         };
         Ok(SlotParam {
@@ -2678,15 +2746,22 @@ impl<'s> Parser<'s> {
             }
             TokenKind::LBracket => {
                 let open = self.bump();
-                let items = self.comma_list(open, Noun::List, Self::expr);
-                return Ok(Expr::new(ExprKind::List(items), self.since(open.start)));
+                let kind = match self.literal_items(open, Noun::List, Self::expr) {
+                    Some(items) => ExprKind::List(items),
+                    None => ExprKind::Error,
+                };
+                return Ok(Expr::new(kind, self.since(open.start)));
             }
             TokenKind::LBrace => {
                 let open = self.bump();
                 self.map_depth += 1;
-                let entries = self.comma_list(open, Noun::Map, Self::map_entry);
+                let entries = self.literal_items(open, Noun::Map, Self::map_entry);
                 self.map_depth -= 1;
-                return Ok(Expr::new(ExprKind::Map(entries), self.since(open.start)));
+                let kind = match entries {
+                    Some(entries) => ExprKind::Map(entries),
+                    None => ExprKind::Error,
+                };
+                return Ok(Expr::new(kind, self.since(open.start)));
             }
             TokenKind::LParen => {
                 let open = self.bump();
@@ -2760,23 +2835,39 @@ impl<'s> Parser<'s> {
         noun: Noun,
         item: impl FnMut(&mut Self) -> PResult<T>,
     ) -> Vec<T> {
-        let mut items = self.comma_items(open, noun, item);
+        let (mut items, _) = self.comma_items(open, noun, item);
         items.shrink_to_fit();
         items
     }
 
+    /// The items of a list or map literal, as [`comma_list`](Self::comma_list) reads
+    /// them, or `None` where the literal broke: its error is already reported, and the
+    /// checker must not judge what is left as a well-formed literal.
+    fn literal_items<T>(
+        &mut self,
+        open: Span,
+        noun: Noun,
+        item: impl FnMut(&mut Self) -> PResult<T>,
+    ) -> Option<Vec<T>> {
+        let (mut items, whole) = self.comma_items(open, noun, item);
+        items.shrink_to_fit();
+        whole.then_some(items)
+    }
+
     /// The items of a list, map, argument list or parameter list whose opener (at
-    /// `open`) is consumed, through its closer, enforcing the §2.6 comma rules. An
-    /// item that fails to parse skips the rest of the list; the items before it are
-    /// kept.
+    /// `open`) is consumed, through its closer, enforcing the §2.6 comma rules, and
+    /// whether the list is whole. An item that fails to parse is skipped to its `,` and
+    /// the list reads on; the list is whole only when it reaches its closer with every
+    /// item read.
     fn comma_items<T>(
         &mut self,
         open: Span,
         noun: Noun,
         mut item: impl FnMut(&mut Self) -> PResult<T>,
-    ) -> Vec<T> {
+    ) -> (Vec<T>, bool) {
         let close = noun.close();
         let mut items = Vec::new();
+        let mut whole = true;
         // The opener, items, commas and closer, for telling whether the list spans
         // lines.
         let mut pieces = Pieces::new(open);
@@ -2790,7 +2881,7 @@ impl<'s> Parser<'s> {
                 }
                 TokenKind::RBrace | TokenKind::Eof | TokenKind::Newline => {
                     self.unclosed(open, noun.open(), noun.close_str());
-                    return items;
+                    return (items, false);
                 }
                 TokenKind::RParen | TokenKind::RBracket => {
                     let token = self.bump_token();
@@ -2816,8 +2907,13 @@ impl<'s> Parser<'s> {
                     );
                 }
                 Err(Bail) => {
-                    self.skip_to_closer(&close);
-                    return items;
+                    whole = false;
+                    self.skip_to_item_end(&close);
+                    if self.eat(&TokenKind::Comma).is_some() {
+                        continue;
+                    }
+                    self.eat(&close);
+                    return (items, false);
                 }
             }
             trailing = None;
@@ -2847,13 +2943,13 @@ impl<'s> Parser<'s> {
                 let what = format!("`,` or `{}`", noun.close_str());
                 self.expected(&what);
                 self.skip_to_closer(&close);
-                return items;
+                return (items, false);
             }
         }
-        if !items.is_empty() {
+        if whole && !items.is_empty() {
             self.check_trailing_comma(noun, &pieces, trailing);
         }
-        items
+        (items, whole)
     }
 
     /// The §2.6 trailing-comma rule over a closed, non-empty list's pieces.
@@ -2882,7 +2978,8 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// `value` or `name=value`.
+    /// `value` or `name=value`. A value that fails to parse is skipped and an `Error`
+    /// stands in, so the argument keeps its place and the call is not also missing it.
     fn arg(&mut self) -> PResult<Arg> {
         let start = self.peek().span.start;
         let name = match (self.peek_kind(), self.nth(1)) {
@@ -2893,7 +2990,14 @@ impl<'s> Parser<'s> {
             }
             _ => None,
         };
-        let value = self.expr()?;
+        let value_start = self.peek().span.start;
+        let value = match self.expr() {
+            Ok(value) => value,
+            Err(Bail) => {
+                self.recover_item(&TokenKind::RParen)?;
+                Expr::new(ExprKind::Error, self.since(value_start))
+            }
+        };
         Ok(Arg {
             name,
             value,

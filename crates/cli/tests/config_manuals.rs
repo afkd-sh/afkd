@@ -213,6 +213,10 @@ const SWEEP_EXEMPT: &[&str] = &[
     ".git/",
     ".afkd/",
     "target/",
+    // `tools/bcx` checks these two workspaces in place, and their dep-info files name the
+    // checkout's absolute path, a worktree's under `.afkd/worktrees/` too.
+    "web/frames/target/",
+    "web/check/target/",
     "web/node_modules/",
     "web/dist/",
     "web/src/content/",

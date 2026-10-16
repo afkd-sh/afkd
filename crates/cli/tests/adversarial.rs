@@ -260,23 +260,16 @@ fn nesting() -> Vec<Adversary> {
     let maps = |n: usize| format!("X :: {}1{}\n", "{\"k\": ".repeat(n), "}".repeat(n));
     let ifs = |n: usize| nested_statements("if true {", n);
     let blocks = |n: usize| nested_statements("{", n);
-    let list_cascade = "cannot infer the item type of an empty list";
-    let map_cascade = "cannot infer the value type of an empty map";
     let too_deep = format!("nesting deeper than {NESTING}");
     let depth = 10_000;
     let mut out = Vec::new();
-    let one_line: [(&str, Nest, Option<&str>); 3] = [
-        ("parens", &parens, None),
-        ("lists", &lists, Some(list_cascade)),
-        ("maps", &maps, Some(map_cascade)),
-    ];
-    for (form, write, cascade) in one_line {
-        let mut expected = vec![(ENTRY, 1, too_deep.as_str())];
-        expected.extend(cascade.map(|cascade| (ENTRY, 1, cascade)));
+    // A literal that crosses the bound is one error on its line.
+    let one_line: [(&str, Nest); 3] = [("parens", &parens), ("lists", &lists), ("maps", &maps)];
+    for (form, write) in one_line {
         out.push(Adversary::new(
             &format!("nesting/{form}_{depth}_deep"),
             entry(write(depth)),
-            errors(&expected),
+            errors(&[(ENTRY, 1, &too_deep)]),
         ));
     }
     // The service and its `on_run` take two levels, so the statements cross the bound

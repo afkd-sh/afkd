@@ -1,0 +1,23 @@
+// case: fail
+// spec: 18.1
+// A list or map literal whose item does not read is the syntax error alone: what is
+// left of it is not also an empty literal whose type cannot be inferred. The list reads
+// on past the broken item, so a later item's own error is reported too. A literal that
+// is really empty still is one.
+X :: [1 + ] // error: expected an expression, found `]`
+Y :: {"k": 1 + } // error: expected an expression, found `}`
+KEY :: {1: 2} // error: expected a map key, found `1`
+SEMI :: [ ; 2] // error: expected an expression, found `;`
+TWO :: ["一", "x" + , "z" + , "ok"] // error: expected an expression, found `,` // error: expected an expression, found `,`
+INNER :: [[1 + ], [2]] // error: expected an expression, found `]`
+EMPTY :: [ ] // error: cannot infer the item type of an empty list // hint: write it where its type is known
+NONE :: { } // error: cannot infer the value type of an empty map // hint: write it where its type is known
+
+go :: proc() {
+  xs := [1 + ] // error: expected an expression, found `]`
+  m := {"k": 1 + } // error: expected an expression, found `}`
+  _ = xs
+  _ = m
+}
+
+UNCLOSED :: [ // error: unclosed `[`

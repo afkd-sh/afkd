@@ -989,3 +989,19 @@ fn struct_literals_and_the_blocks_beside_them_parse_as_before() {
         "kanban/kanban.afkd:3:4: error: missing trailing `,` in a multi-line list\n  2 ]\n   ^\n  hint: a list spanning lines ends every item with `,`, the last one included\nkanban/kanban.afkd:4:9: error: trailing `,` in a one-line list\nY :: [ 1, ]\n        ^\n  hint: drop it; only a list spanning lines ends in `,`\nkanban/kanban.afkd:5:7: error: unclosed `(`\nZ :: f(`\n      ^\n  hint: close it with `)`\nkanban/kanban.afkd:5:8: error: unterminated backtick string\nZ :: f(`\n       ^\n  hint: close it with a line holding exactly 1 backtick\n",
     );
 }
+
+#[test]
+fn a_list_item_that_does_not_read_breaks_a_literal_but_not_a_call_or_a_proc() {
+    // A list or map literal whose item does not read is an error, not what is left of
+    // it; an argument or parameter whose value or type does not read keeps its place.
+    let src = "X :: [\"日本\", 1 + ]\nY :: {\"k\": [2 + ]}\nZ :: f(1 + , 2)\np :: proc(a: , b: int) -> int { return b }\n";
+    assert_eq!(
+        support::tree(src),
+        "X :: <error>\nY :: {\"k\": <error>}\nZ :: f(<error>, 2)\np :: proc(a, b: int) -> int\n  return b\n"
+    );
+    // Each line is its syntax error alone.
+    assert_eq!(
+        support::parse_diagnostics(src),
+        "kanban/kanban.afkd:1:17: error: expected an expression, found `]`\nX :: [\"日本\", 1 + ]\n                  ^\nkanban/kanban.afkd:2:17: error: expected an expression, found `]`\nY :: {\"k\": [2 + ]}\n                ^\nkanban/kanban.afkd:3:12: error: expected an expression, found `,`\nZ :: f(1 + , 2)\n           ^\nkanban/kanban.afkd:4:14: error: expected a type, found `,`\np :: proc(a: , b: int) -> int { return b }\n             ^\n"
+    );
+}
