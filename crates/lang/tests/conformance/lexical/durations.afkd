@@ -1,5 +1,5 @@
 // case: fail
-// spec: 2.6
+// spec: 2.6, 6.2
 A :: 30m1h // error: invalid duration `30m1h` // hint: a duration's units go from largest to smallest, each once: write `1h30m`
 B :: 1h2h // error: invalid duration `1h2h` // hint: write `3h`
 C :: 1h 30m // error: invalid duration `1h 30m` // hint: a duration has no spaces inside: write `1h30m`
@@ -9,11 +9,12 @@ F :: 5min // error: invalid duration `5min` // hint: unknown unit `min`; a durat
 G :: 1h30 // error: invalid duration `1h30` // hint: each part of a duration is a number and a unit, as in `1h30m`
 H :: 1h30_m // error: invalid duration `1h30_m` // hint: `_` goes between two digits, as in `1_000`
 I :: 99999999999999999999s // error: invalid duration `99999999999999999999s` // hint: the duration is too large
-// Each part fits; their sum is the first that does not.
-J :: 213503982334d15h // error: invalid duration `213503982334d15h` // hint: the duration is too large
-// The lexer's bound is wider than a duration's: past the largest, a literal it takes
-// does not fit at load.
-OVER :: 106751991167d7h12m55s808ms // error: duration overflow
+// Each part fits; their sum does not.
+J :: 106751991167d8h // error: invalid duration `106751991167d8h` // hint: the duration is too large
+// A millisecond past the longest duration (`durations_clean.afkd`) is the lexer's.
+OVER :: 106751991167d7h12m55s808ms // error: invalid duration `106751991167d7h12m55s808ms` // hint: the duration is too large
+// Arithmetic past it is the load's.
+SUM :: 2562047788015h + 2562047788015h // error: duration overflow
 // The parts and the blanks between them are one invalid literal, one operand.
 K :: 1h 30m + 1s // error: invalid duration `1h 30m`
 L :: 1h	30m // error: invalid duration `1h	30m`

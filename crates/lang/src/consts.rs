@@ -817,13 +817,7 @@ impl<'p> Resolver<'p, '_> {
             ExprKind::Int(value) => Some(Value::Int(*value)),
             ExprKind::Float(value) => Some(Value::Float(*value)),
             ExprKind::Duration { value, unit } => {
-                let ms = value
-                    .checked_mul(unit.millis())
-                    .and_then(|ms| i64::try_from(ms).ok());
-                if ms.is_none() {
-                    self.push(cx.file, Diagnostic::error(span, "duration overflow"));
-                }
-                ms.map(Value::Duration)
+                Some(Value::Duration(unit.literal_millis(*value)))
             }
             ExprKind::Str(lit) => self.interpolate(cx, lit),
             ExprKind::Bool(value) => Some(Value::Bool(*value)),

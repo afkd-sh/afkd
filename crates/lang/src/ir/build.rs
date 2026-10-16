@@ -68,7 +68,6 @@ use crate::ast::{
 use crate::check::{find_kind, CheckOptions, Checked, FoundKind};
 use crate::consts::{self, apply_binary, apply_unary, Entries, OpFault, ProcRef, Value};
 use crate::diag::{Diagnostic, Severity, Span};
-use crate::lexer::DurationUnit;
 use crate::package::{self, FileDiagnostic, FileId, LoadedFile, PluginShape};
 use crate::resolve::{
     flatten, identity, member_key, slot_identity, Declared, LocalDef, Resolved, Target,
@@ -778,7 +777,7 @@ impl<'a> Builder<'a> {
         let value = match &expr.kind {
             ExprKind::Int(value) => Value::Int(*value),
             ExprKind::Float(value) => Value::Float(*value),
-            ExprKind::Duration { value, unit } => self.duration(file, expr.span, *value, *unit)?,
+            ExprKind::Duration { value, unit } => Value::Duration(unit.literal_millis(*value)),
             ExprKind::Bool(value) => Value::Bool(*value),
             ExprKind::Nil => Value::Nil,
             ExprKind::EnumValue(member) => Value::Str(member.name.clone()),
@@ -894,22 +893,6 @@ impl<'a> Builder<'a> {
                 None
             }
         }
-    }
-
-    fn duration(
-        &mut self,
-        file: FileId,
-        span: Span,
-        value: u64,
-        unit: DurationUnit,
-    ) -> Option<Value> {
-        let ms = value
-            .checked_mul(unit.millis())
-            .and_then(|ms| i64::try_from(ms).ok());
-        if ms.is_none() {
-            self.fault(file, span, "duration overflow");
-        }
-        ms.map(Value::Duration)
     }
 
     /// A string's value: its interpolations folded into its text (§2.6).
@@ -1198,8 +1181,7 @@ impl<'a> Builder<'a> {
             ExprKind::Int(value) => Expr::Value(Value::Int(*value)),
             ExprKind::Float(value) => Expr::Value(Value::Float(*value)),
             ExprKind::Duration { value, unit } => {
-                let value = self.duration(cx.file, expr.span, *value, *unit);
-                Expr::Value(value.unwrap_or_else(poisoned))
+                Expr::Value(Value::Duration(unit.literal_millis(*value)))
             }
             ExprKind::Str(lit) => self.string(cx, lit),
             ExprKind::Bool(value) => Expr::Value(Value::Bool(*value)),

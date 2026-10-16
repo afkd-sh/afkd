@@ -2,7 +2,9 @@
 
 mod support;
 
-use afkd_lang::{lex, DurationUnit, Float, Keyword, Segment, SourceFile, Span, Token, TokenKind};
+use afkd_lang::{
+    lex, DurationUnit, Float, Keyword, LabelKind, Segment, SourceFile, Span, Token, TokenKind,
+};
 use proptest::prelude::*;
 
 /// A file that holds every token kind the lexer produces for well-formed input: each
@@ -744,11 +746,27 @@ fn a_split_duration_stands_in_as_one_operand() {
 }
 
 #[test]
-fn the_lexers_duration_bound_is_the_sum_of_its_parts() {
-    // Each part fits, and so does their sum: the lexer takes it, though at load it is
-    // past the largest duration (`conformance/lexical/durations.afkd`).
-    assert!(lex("213503982334d14h").diagnostics.is_empty());
-    assert_eq!(lex("213503982334d15h").diagnostics.len(), 1);
+fn the_lexers_duration_bound_is_the_longest_duration() {
+    // A duration is `i64` milliseconds, and the lexer takes no longer literal, so the
+    // load never meets one (`conformance/lexical/durations.afkd`).
+    assert!(lex("106751991167d7h12m55s807ms").diagnostics.is_empty());
+    let lexed = lex("106751991167d7h12m55s808ms");
+    let [error] = lexed.diagnostics.as_slice() else {
+        panic!("{:?}", lexed.diagnostics);
+    };
+    assert_eq!(
+        error.message,
+        "invalid duration `106751991167d7h12m55s808ms`"
+    );
+    let [label] = error.labels.as_slice() else {
+        panic!("{:?}", error.labels);
+    };
+    assert_eq!(
+        (label.kind, label.message.as_str()),
+        (LabelKind::Hint, "the duration is too large")
+    );
+    // Inside a `u64` of milliseconds, but past an `i64`.
+    assert_eq!(lex("213503982334d14h").diagnostics.len(), 1);
 }
 
 #[test]

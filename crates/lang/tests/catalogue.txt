@@ -112,6 +112,11 @@ daemon.afkd:1:6: error: invalid duration `1h 30m`
 X :: 1h 30m
      ^^^^^^
   hint: a duration has no spaces inside: write `1h30m`
+== lexer/duration_too_large ==
+daemon.afkd:1:9: error: invalid duration `2562047788016h`
+LONG :: 2562047788016h
+        ^^^^^^^^^^^^^^
+  hint: the duration is too large
 == lexer/invalid_identifier ==
 daemon.afkd:1:1: error: invalid identifier `café`
 café :: 1
@@ -992,10 +997,6 @@ LONG :: 2562047788015h + 2562047788015h
 daemon.afkd:2:9: error: float overflow
 HUGE :: E50 * E50 * E50 * E50 * E50 * E50 * E50
         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-== consts/duration_literal_overflow ==
-daemon.afkd:1:9: error: duration overflow
-LONG :: 2562047788016h
-        ^^^^^^^^^^^^^^
 == consts/division_by_zero ==
 daemon.afkd:1:10: error: division by zero
 SHARE :: 100 / 0

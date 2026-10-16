@@ -312,6 +312,11 @@ fn cases() -> Vec<Case> {
         main_case("lexer/invalid_duration", "invalid duration", "X :: 30m1h\n"),
         main_case("lexer/spaced_duration", "invalid duration", "X :: 1h 30m\n"),
         main_case(
+            "lexer/duration_too_large",
+            "invalid duration",
+            "LONG :: 2562047788016h\n",
+        ),
+        main_case(
             "lexer/invalid_identifier",
             "invalid identifier",
             "café :: 1\n",
@@ -1209,12 +1214,6 @@ fn cases() -> Vec<Case> {
             "E50 :: 100_000_000_000_000_000_000_000_000_000_000_000_000_000_000_000_000.0\nHUGE :: E50 * E50 * E50 * E50 * E50 * E50 * E50\n",
         )
         .bare("the message names the fault; the fix is a smaller value"),
-        main_case(
-            "consts/duration_literal_overflow",
-            "duration overflow",
-            "LONG :: 2562047788016h\n",
-        )
-        .bare("the message names the fault; the fix is a shorter duration"),
         main_case(
             "consts/division_by_zero",
             "division by zero",
@@ -2371,7 +2370,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 324;
+const SITES: usize = 323;
 
 #[test]
 fn the_catalogue_covers_every_site() {

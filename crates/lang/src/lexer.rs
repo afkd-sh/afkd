@@ -43,8 +43,8 @@
 //!   closing fence's, so a tab where the fence has spaces is under-indented; a
 //!   whitespace-only line is an empty line. Blanks may trail an opening fence and
 //!   surround a closing one.
-//! - **Numbers.** Integers are `i64` and floats a finite [`Float`]: digits, `.`,
-//!   digits. `_` sits between two digits, on either side of a float's `.`. `1.`, `1e5`,
+//! - **Numbers.** Integers are `i64`, as are a duration's milliseconds, and floats a
+//!   finite [`Float`]: digits, `.`, digits. `_` sits between two digits, on either side of a float's `.`. `1.`, `1e5`,
 //!   `1.5s`, `0x1f` and a duration with a unit other than `d`, `h`, `m`, `s`, `ms` are
 //!   errors. A duration joins one or more number-and-unit parts with nothing between
 //!   them, units largest first and each once (`1h30m`); out of order, repeated or with
@@ -82,7 +82,8 @@ pub enum TokenKind {
     Float(Float),
     /// One or more number-and-unit parts: `500ms`, `1h30m`.
     Duration {
-        /// The literal's length in `unit`: `1h30m` is 90.
+        /// The literal's length in `unit`: `1h30m` is 90. At most `i64::MAX`
+        /// milliseconds; a longer literal is an error.
         value: u64,
         /// The smallest unit written.
         unit: DurationUnit,
@@ -321,6 +322,15 @@ impl DurationUnit {
             DurationUnit::H => 3_600_000,
             DurationUnit::D => 86_400_000,
         }
+    }
+
+    /// The milliseconds in `value` of this unit, a [`TokenKind::Duration`]'s length.
+    /// The lexer bounds a duration literal by `i64::MAX` milliseconds, so it fits.
+    pub fn literal_millis(self, value: u64) -> i64 {
+        value
+            .checked_mul(self.millis())
+            .and_then(|ms| i64::try_from(ms).ok())
+            .expect("the lexer bounds a duration literal by `i64::MAX` milliseconds")
     }
 
     /// The unit spelled `word`, if it is one.
@@ -1299,7 +1309,7 @@ fn misplaced_underscore(digits: &str) -> bool {
     digits.starts_with('_') || digits.ends_with('_') || digits.contains("__")
 }
 
-/// The hint for a duration whose milliseconds do not fit a `u64`.
+/// The hint for a duration whose milliseconds do not fit an `i64`, a duration's value.
 const TOO_LARGE_HINT: &str = "the duration is too large";
 
 /// Reads a duration whose first part's digits are well-formed and which has a unit, or
@@ -1352,12 +1362,15 @@ fn parts(literal: &str) -> Result<Vec<(&str, DurationUnit)>, String> {
     Ok(parts)
 }
 
-/// The milliseconds `parts` add up to, if every part and the sum fit a `u64`.
+/// The milliseconds `parts` add up to, if they fit an `i64`, a duration's value.
 fn total_millis(parts: &[(&str, DurationUnit)]) -> Option<u64> {
-    parts.iter().try_fold(0u64, |total, &(digits, unit)| {
-        let value: u64 = digits.replace('_', "").parse().ok()?;
-        total.checked_add(value.checked_mul(unit.millis())?)
-    })
+    parts
+        .iter()
+        .try_fold(0u64, |total, &(digits, unit)| {
+            let value: u64 = digits.replace('_', "").parse().ok()?;
+            total.checked_add(value.checked_mul(unit.millis())?)
+        })
+        .filter(|&total| i64::try_from(total).is_ok())
 }
 
 /// `parts` spelled the one way a duration may be: each unit written once, its numbers
