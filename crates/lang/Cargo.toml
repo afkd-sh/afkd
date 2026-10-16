@@ -18,5 +18,7 @@ toml.workspace = true
 unicode-width = "0.2"
 
 [dev-dependencies]
+# The fuzzer's thread CPU clock (tests/fuzz.rs).
+libc = "0.2"
 proptest = "1"
 tempfile = "3"

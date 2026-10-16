@@ -499,8 +499,11 @@ pub struct SlotParam {
 pub struct Block {
     /// The statements, in order.
     pub stmts: Vec<Stmt>,
-    /// From `{` to `}`.
+    /// From `{` to `}`, or to its last token when it is [`Block::closed`] by none.
     pub span: Span,
+    /// Whether a `}` closes it. The parser reports one that runs to the end of the file
+    /// unclosed, and the checker says nothing of its end.
+    pub closed: bool,
     /// The comments and blank lines before its closing `}`.
     pub end: Trivia,
 }

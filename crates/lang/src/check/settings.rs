@@ -267,7 +267,9 @@ impl<'a> CheckerCx<'_, 'a> {
         });
         // An unknown return type is the resolver's.
         let rets = &sig.rets;
-        if !rets.is_empty() && !rets.contains(&Type::Unknown) && !terminates(block) {
+        // An unclosed slot has no end to point at, and is the parser's error.
+        let reaches_end = block.closed && !terminates(block);
+        if !rets.is_empty() && !rets.contains(&Type::Unknown) && reaches_end {
             let end = block.span.end;
             self.checker.push(
                 self.sc.file,

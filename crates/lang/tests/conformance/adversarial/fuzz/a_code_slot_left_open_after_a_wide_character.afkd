@@ -1,0 +1,11 @@
+// case: fail
+// A code slot left open at the end of the file, its last token ending in a wide
+// character, is the parser's error: the checker does not also say it can reach its
+// end, at a span that splits the character.
+Target :: schema {
+  pick: proc(xs: list[string]) -> string,
+}
+
+staging :: Target { // error: unclosed `{`
+  pick(xs: list[string]) { // error: unclosed `{`
+    $ echo 日本

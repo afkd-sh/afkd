@@ -1521,7 +1521,9 @@ impl<'a> Checker<'a> {
         });
         // An unknown return type is the resolver's.
         let rets = &sig.rets;
-        if !rets.is_empty() && !rets.contains(&Type::Unknown) && !terminates(&proc.body) {
+        // An unclosed body has no end to point at, and is the parser's error.
+        let reaches_end = proc.body.closed && !terminates(&proc.body);
+        if !rets.is_empty() && !rets.contains(&Type::Unknown) && reaches_end {
             let end = proc.body.span.end;
             self.push(
                 sc.file,

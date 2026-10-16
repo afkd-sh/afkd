@@ -11,7 +11,7 @@
 //! `diagnostics/` (one mistake, one error, and other languages' habits, §18), `run/`
 //! (the cases that run), and `adversarial/` (hostile inputs, which
 //! `crates/cli/tests/adversarial.rs` runs as child processes under a time and memory
-//! bound).
+//! bound; its `fuzz/` folder holds the inputs `tests/fuzz.rs` found).
 //!
 //! Every case sees the same installed plugins: the docs' stand-ins and
 //! [`TEST_PLUGINS`]. A directory case may install its own beside them, each as

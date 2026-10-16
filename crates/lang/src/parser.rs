@@ -1712,13 +1712,13 @@ impl<'s> Parser<'s> {
 
     /// The lines of a `{ … }` whose `{` (at `open`) is consumed: each one read by
     /// `line` and terminated, recovering to the next line after an error, up to the
-    /// closing `}`.
+    /// closing `}`; and whether that `}` came before the end of the file.
     fn braced<T>(
         &mut self,
         open: Span,
         what: &str,
         mut line: impl FnMut(&mut Self) -> PResult<T>,
-    ) -> Vec<T> {
+    ) -> (Vec<T>, bool) {
         let mut out = Vec::new();
         loop {
             match self.peek_kind() {
@@ -1727,11 +1727,11 @@ impl<'s> Parser<'s> {
                 }
                 TokenKind::RBrace => {
                     self.bump();
-                    break;
+                    return (out, true);
                 }
                 TokenKind::Eof => {
                     self.unclosed(open, "{", "}");
-                    break;
+                    return (out, false);
                 }
                 _ => match line(self) {
                     Ok(value) => {
@@ -1742,14 +1742,13 @@ impl<'s> Parser<'s> {
                 },
             }
         }
-        out
     }
 
     /// A settings body `{ key value … }`, at its `{`.
     fn body(&mut self) -> PResult<Body> {
         self.enter()?;
         let open = self.bump();
-        let settings = self.braced(open, "settings", Self::setting);
+        let (settings, _) = self.braced(open, "settings", Self::setting);
         self.leave();
         Ok(Body {
             settings,
@@ -2004,11 +2003,12 @@ impl<'s> Parser<'s> {
         }
         self.enter()?;
         let open = self.bump();
-        let stmts = self.braced(open, "statements", Self::stmt);
+        let (stmts, closed) = self.braced(open, "statements", Self::stmt);
         self.leave();
         Ok(Block {
             stmts,
             span: self.since(open.start),
+            closed,
             end: Trivia::NONE,
         })
     }

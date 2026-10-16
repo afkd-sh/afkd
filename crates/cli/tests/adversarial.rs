@@ -2,10 +2,11 @@
 //! `afkd validate` as a child process held to CPU time, a looser wall-clock backstop and
 //! an address space, so a panic, a hang or a blow-up fails its case and not this test.
 //!
-//! A case is committed or generated. The lang crate's runners leave that folder out.
-//! Every input a committed file should not hold — bytes that are not UTF-8 text,
-//! invisible characters, a file of megabytes, a tree of thousands of files, a symlink —
-//! is generated here instead, by [`generated`], and named `<topic>/<name>` the same way.
+//! A case is committed or generated. The lang crate's runners leave that folder out; its `fuzz/`
+//! topic holds the inputs the lang crate's fuzzer (`crates/lang/tests/fuzz.rs`) found. Every input
+//! a committed file should not hold — bytes that are not UTF-8 text, invisible characters, a file
+//! of megabytes, a tree of thousands of files, a symlink — is generated here instead, by
+//! [`generated`], and named `<topic>/<name>` the same way.
 //!
 //! Each case is written fresh into an empty directory, then checked twice, by
 //! `afkd validate --log-format=json` and by `afkd validate`, with nothing in the
