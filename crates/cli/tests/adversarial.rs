@@ -381,8 +381,9 @@ fn numbers() -> Vec<Adversary> {
 }
 
 /// Constants that refer to one another in a long line, or a ring, wrap one another, each
-/// read the next one twice, or each read one large constant; and code and settings that
-/// read one large constant many times.
+/// read the next one twice, or each read one large constant; code and settings that read
+/// one large constant many times; and files of literal constants nested deep that read
+/// nothing.
 fn expansion() -> Vec<Adversary> {
     let chain = |n: usize| -> String {
         let mut text: String = (0..n - 1)
@@ -530,6 +531,27 @@ fn expansion() -> Vec<Adversary> {
     // The same three reads in code, which the IR builder copies into the program.
     let maps_in_code =
         format!("{maps}go :: proc() {{\n  x := L\n  x = L\n  x = L\n  if x == [ ] {{\n    $ echo hi\n  }}\n}}\n");
+    // `head`, then `n` constants that each read nothing: `leaf` inside `open` and `close`
+    // nested 100 deep, 101 values.
+    let nested = |head: &str, n: usize, open: &str, leaf: &str, close: &str| {
+        let line = format!("{}{leaf}{}\n", open.repeat(100), close.repeat(100));
+        let mut text = head.to_string();
+        text.extend((0..n).map(|i| format!("X{i} :: {line}")));
+        text
+    };
+    // The same maps written without spaces, as many constants as fit the file.
+    let tight_maps = {
+        let line = format!("{}1{}\n", "{a:".repeat(100), "}".repeat(100));
+        let mut text = String::new();
+        for i in 0.. {
+            let next = format!("X{i} :: {line}");
+            if text.len() + next.len() > FILE_LIMIT {
+                break;
+            }
+            text.push_str(&next);
+        }
+        text
+    };
     vec![
         Adversary::new(
             "expansion/a_constant_chain_of_600",
@@ -621,6 +643,31 @@ fn expansion() -> Vec<Adversary> {
         Adversary::new(
             "expansion/code_reading_maps_at_the_read_bound",
             entry(maps_in_code),
+            Expect::Clean,
+        ),
+        // 505,000 values in 3.6 MB of source.
+        Adversary::new(
+            "expansion/5000_map_literals_100_deep",
+            entry(nested("", 5_000, "{ a: ", "1", " }")),
+            Expect::Clean,
+        ),
+        Adversary::new(
+            "expansion/5000_struct_literals_100_deep",
+            entry(nested(
+                "W :: struct { a: W? }\n",
+                5_000,
+                "W{ a: ",
+                "nil",
+                " }",
+            )),
+            Expect::Clean,
+        ),
+        // Written without spaces, it holds the most values a file can. It ran the load out
+        // of the address space before maps were held as sorted lists and the parser cut
+        // each literal's spare room.
+        Adversary::new(
+            "expansion/a_4_mib_file_of_tight_map_literals_100_deep",
+            entry(tight_maps),
             Expect::Clean,
         ),
     ]

@@ -2706,11 +2706,25 @@ impl<'s> Parser<'s> {
         }
     }
 
+    /// [`comma_items`](Self::comma_items), its items' room cut to their count: a
+    /// literal's first push reserves room for four, so a one-entry map nested 100 deep
+    /// would hold four entries' room at each level.
+    fn comma_list<T>(
+        &mut self,
+        open: Span,
+        noun: Noun,
+        item: impl FnMut(&mut Self) -> PResult<T>,
+    ) -> Vec<T> {
+        let mut items = self.comma_items(open, noun, item);
+        items.shrink_to_fit();
+        items
+    }
+
     /// The items of a list, map, argument list or parameter list whose opener (at
     /// `open`) is consumed, through its closer, enforcing the §2.6 comma rules. An
     /// item that fails to parse skips the rest of the list; the items before it are
     /// kept.
-    fn comma_list<T>(
+    fn comma_items<T>(
         &mut self,
         open: Span,
         noun: Noun,

@@ -362,6 +362,7 @@ mod tests {
     use afkd_engine::log::CapturedOutput;
     use afkd_engine::sandbox::{SandboxPolicy, SandboxStack};
     use afkd_engine::testutil::RecordingSink;
+    use afkd_lang::Entries;
 
     use crate::factories::ProviderRegistry;
     use crate::plugins::Plugins;
@@ -429,7 +430,7 @@ mod tests {
 
     /// `kanban:42` as code passes it to an action: a map of its fields.
     fn card() -> Value {
-        Value::Map(BTreeMap::from([
+        Value::Map(Entries::from([
             ("id".to_string(), text("42")),
             ("key".to_string(), text("kanban:42")),
             ("title".to_string(), text("Fix the \"login\" page — 看板")),

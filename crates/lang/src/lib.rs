@@ -100,7 +100,7 @@ pub use ast::{
 };
 pub use check::{check, is_code_that_never_runs, CheckOptions, Checked};
 pub use collection::{needs_std_import, std_names, StdBindings};
-pub use consts::Value;
+pub use consts::{Entries, Value};
 pub use diag::{Diagnostic, Label, LabelKind, Position, Severity, SourceFile, Span};
 pub use float::Float;
 pub use ir::build;

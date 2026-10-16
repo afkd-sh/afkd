@@ -93,7 +93,7 @@ mod tests {
         SlotSig, Timing,
     };
     use afkd_lang::types::Type;
-    use afkd_lang::{Float, Schema, Value};
+    use afkd_lang::{Entries, Float, Schema, Value};
 
     use super::*;
 
@@ -445,7 +445,7 @@ name = "lock"
                 )
                 .default(Value::List(vec![Value::Str("bug".into())])),
                 Key::new("limits", ValueType::Map(Box::new(int()), MapKeys::Any)).default(
-                    Value::Map(BTreeMap::from([
+                    Value::Map(Entries::from([
                         ("in review".into(), Value::Int(1)),
                         ("open".into(), Value::Int(3)),
                     ])),

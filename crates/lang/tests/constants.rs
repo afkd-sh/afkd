@@ -1507,3 +1507,94 @@ fn a_code_read_past_the_text_read_bound_is_the_bound() {
         &too_much_read(23, "  x = S0", "S0", "16 MiB of text"),
     );
 }
+
+#[test]
+fn a_nested_map_constant_is_exact_read_whole_and_by_key() {
+    // A map's entries are a sorted list (§4.1): in byte-wise key order whatever order
+    // they are written in, the first of a key written twice kept, each read by key, and a
+    // map nested 100 deep whole at every level, read whole and read down to its leaf.
+    let deep = format!("{}1{}", "{ a: ".repeat(100), " }".repeat(100));
+    let main = format!(
+        r#"W :: struct {{ a: W?, n: int }}
+M     :: {{
+  "日本 ✓": {{ b: 2, a: 1, "": 0 }},
+  z:       {{ b: 3, b: 4 }},
+  a:       {{ }},
+}}
+WHOLE :: M
+ROW   :: M["日本 ✓"]
+CELL  :: M["日本 ✓"]["b"]
+FIRST :: M["z"]["b"]
+DEEP  :: {deep}
+COPY  :: DEEP
+LEAF  :: DEEP{}
+S     :: W{{ n: 1, a: W{{ a: nil, n: 2 }} }}
+SA    :: S.a
+"#,
+        r#"["a"]"#.repeat(100)
+    );
+    let dir = config_dir(&[("daemon.afkd", &main)]);
+    assert_check(dir.path(), &[], &[], "");
+    let program = load_dir(dir.path(), &[]);
+    let env = env_of(&[]);
+    let resolved = resolve(&program, &with_env(&[], &env));
+    let values = values(&resolved, "main");
+    let m = r#"{ a: { }, z: { b: 3 }, "日本 ✓": { "": 0, a: 1, b: 2 } }"#;
+    assert_eq!(value_of(&values, "M"), m);
+    assert_eq!(value_of(&values, "WHOLE"), m);
+    assert_eq!(value_of(&values, "ROW"), r#"{ "": 0, a: 1, b: 2 }"#);
+    assert_eq!(value_of(&values, "CELL"), "2");
+    assert_eq!(value_of(&values, "FIRST"), "3");
+    assert_eq!(value_of(&values, "LEAF"), "1");
+    assert_eq!(value_of(&values, "DEEP"), deep);
+    assert_eq!(value_of(&values, "COPY"), deep);
+    assert_eq!(value_of(&values, "S"), "W{ a: W{ a: nil, n: 2 }, n: 1 }");
+    assert_eq!(value_of(&values, "SA"), "W{ a: nil, n: 2 }");
+
+    // The same, through the value itself.
+    let names = &resolved.packages["main"].names;
+    let value = |name: &str| names[name].value.as_ref().expect(name);
+    let map = |entries: &[(&str, Value)]| {
+        Value::Map(
+            entries
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.clone()))
+                .collect(),
+        )
+    };
+    let Value::Map(m) = value("M") else {
+        panic!("M is a map: {:?}", value("M"));
+    };
+    assert_eq!(
+        Value::Map(m.clone()),
+        map(&[
+            ("a", map(&[])),
+            ("z", map(&[("b", Value::Int(3))])),
+            (
+                "日本 ✓",
+                map(&[
+                    ("", Value::Int(0)),
+                    ("a", Value::Int(1)),
+                    ("b", Value::Int(2)),
+                ]),
+            ),
+        ])
+    );
+    assert_eq!(m.keys().collect::<Vec<_>>(), ["a", "z", "日本 ✓"]);
+    let Some(Value::Map(row)) = m.get("日本 ✓") else {
+        panic!("a row is a map: {m:?}");
+    };
+    assert_eq!(row.get("b"), Some(&Value::Int(2)));
+    assert_eq!(m.get("missing"), None);
+    assert_eq!(value("WHOLE"), value("M"));
+    assert_eq!(value("COPY"), value("DEEP"));
+    let mut level = value("DEEP");
+    for _ in 0..100 {
+        let Value::Map(entries) = level else {
+            panic!("every level is a map: {level:?}");
+        };
+        assert_eq!(entries.len(), 1);
+        level = entries.get("a").expect("each level holds `a`");
+    }
+    assert_eq!(level, &Value::Int(1));
+}

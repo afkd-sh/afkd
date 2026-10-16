@@ -22,12 +22,10 @@
 //! Every fault names the action as `<install>.<name>`, the way the failure text
 //! of the `<leaf>.Error` it would have been names it.
 
-use std::collections::BTreeMap;
-
 use serde::Deserialize;
 
 use afkd_lang::schema::{CallSchema, ParamSchema, ParamType};
-use afkd_lang::{Float, PluginSchema, Value, ValueType};
+use afkd_lang::{Entries, Float, PluginSchema, Value, ValueType};
 
 /// The `args` object of a `call` request for action `action` of plugin `plugin`, installed
 /// as `install`: `args` bound against the action `schema` declares.
@@ -210,7 +208,7 @@ pub(crate) fn from_json(json: &serde_json::Value, ty: &ValueType) -> Option<Valu
             entries
                 .iter()
                 .map(|(key, json)| Some((key.clone(), from_json(json, item)?)))
-                .collect::<Option<BTreeMap<_, _>>>()?,
+                .collect::<Option<Entries>>()?,
         ),
         _ => return None,
     })
@@ -482,7 +480,7 @@ mod tests {
             ),
             (
                 ValueType::Map(Box::new(int.clone()), MapKeys::Any),
-                Value::Map(BTreeMap::from([
+                Value::Map(Entries::from([
                     ("in review".into(), Value::Int(1)),
                     ("open".into(), Value::Int(3)),
                 ])),

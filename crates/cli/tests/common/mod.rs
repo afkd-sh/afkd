@@ -982,6 +982,48 @@ pub(crate) fn spawn_headless_with_env(
     Daemon::new(cmd.spawn().expect("spawn afkd (headless)"))
 }
 
+/// Like [`spawn_headless`], but the daemon gets at most `address_space` bytes of address
+/// space (`RLIMIT_AS`, soft and hard) and leaves no core file if it aborts past it — what
+/// an e2e needs to tell a load that fits from one that takes the daemon down. glibc
+/// reserves 64 MiB of address space for each thread's malloc arena, which would count
+/// against the cap, so the daemon runs with one arena (`MALLOC_ARENA_MAX=1`).
+pub(crate) fn spawn_headless_capped(
+    dir: &Path,
+    args: &[&str],
+    address_space: libc::rlim_t,
+) -> Daemon {
+    use std::os::unix::process::CommandExt;
+    let mut cmd = Command::new(bin_path());
+    clear_layout_env(&mut cmd)
+        .current_dir(dir)
+        .env("HOME", dir)
+        .env("MALLOC_ARENA_MAX", "1")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // SAFETY: the closure runs in the forked child before `execve`, so it must be
+    // async-signal-safe — `setrlimit` is. It never touches the parent's memory.
+    unsafe {
+        cmd.pre_exec(move || {
+            let limit = |resource, value| {
+                let bound = libc::rlimit {
+                    rlim_cur: value,
+                    rlim_max: value,
+                };
+                match libc::setrlimit(resource, &bound) {
+                    0 => Ok(()),
+                    _ => Err(std::io::Error::last_os_error()),
+                }
+            };
+            limit(libc::RLIMIT_AS, address_space)?;
+            limit(libc::RLIMIT_CORE, 0)
+        });
+    }
+    arm_pdeathsig(&mut cmd);
+    Daemon::new(cmd.spawn().expect("spawn afkd (headless, capped)"))
+}
+
 /// A headless daemon whose **stderr is streamed** line-by-line into a shared buffer while
 /// it runs, so a test can block on an emitted **line** as an ordering barrier instead of a
 /// fixed sleep. Two orderings need this — neither leaves an on-disk sentinel to

@@ -72,7 +72,7 @@ use afkd_config::{SettingsTree, SettingsValue};
 use afkd_engine::log::LogStream;
 use afkd_engine::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
 use afkd_lang::schema::ValueType;
-use afkd_lang::{Float, Value};
+use afkd_lang::{Entries, Float, Value};
 use afkd_system::{drain_capturing, source_prefix, ChildProcessGroups, SpawnSpec, SpawnStdio};
 
 use crate::pluginaction;
@@ -185,7 +185,7 @@ fn blank(ty: &ValueType) -> Value {
         ValueType::Bool => Value::Bool(false),
         ValueType::Duration => Value::Duration(0),
         ValueType::List(_) => Value::List(Vec::new()),
-        ValueType::Map(..) => Value::Map(BTreeMap::new()),
+        ValueType::Map(..) => Value::Map(Entries::new()),
         ValueType::Or(base, _) => blank(base),
         _ => Value::Str(String::new()),
     }
@@ -1524,7 +1524,7 @@ main = true
             ("blocking".to_string(), Value::Bool(false)),
             ("spent".to_string(), Value::Duration(0)),
             ("tags".to_string(), Value::List(Vec::new())),
-            ("lines".to_string(), Value::Map(BTreeMap::new())),
+            ("lines".to_string(), Value::Map(Entries::new())),
         ]);
         for (name, value) in fields {
             all.insert(name.to_string(), value.clone());
@@ -1569,7 +1569,7 @@ main = true
                     ),
                     (
                         "lines",
-                        Value::Map(BTreeMap::from([(
+                        Value::Map(Entries::from([(
                             "src/デプロイ.rs".to_string(),
                             Value::Int(12),
                         )])),

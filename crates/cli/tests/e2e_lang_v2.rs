@@ -979,6 +979,75 @@ fn a_reload_refuses_a_proc_reading_one_large_value_1000_times_and_keeps_serving(
     );
 }
 
+/// The address space the capped daemon below gets: 640 MiB. Measured with one malloc
+/// arena, it takes 62 MB before the reload and peaks at 333 MB through it; holding maps as
+/// `BTreeMap`s and every literal's spare room, the same reload peaked at 854 MB and
+/// aborted.
+const DAEMON_SPACE: libc::rlim_t = 640 << 20;
+
+#[test]
+fn a_reload_of_5000_nested_map_constants_applies_in_a_capped_daemon_and_keeps_serving() {
+    // A reload loads on the daemon's main thread, so a load that runs out of memory takes
+    // the daemon down. 5,000 map literals nested 100 deep, 505,000 values that read
+    // nothing, load inside the cap, and the service the reload adds reads a leaf of one.
+    let home = home_with_tree();
+    let daemon = spawn_headless_capped(home.path(), &[], DAEMON_SPACE);
+    assert!(
+        wait_for(&home.path().join(DONE), BUDGET),
+        "the v2 service never finished a run"
+    );
+    edit(home.path(), "daemon.afkd", |s| {
+        let line = format!("{}1{}\n", "{ a: ".repeat(100), " }".repeat(100));
+        let mut s = s.to_string();
+        for i in 0..5_000 {
+            s += &format!("X{i} :: {line}");
+        }
+        s += &format!("DEEP :: X4999{}\n", r#"["a"]"#.repeat(100));
+        s += "\nmapped :: service(manual) {\n  on_run(run: core.Run) {\n    $ echo #{DEEP} ✓ 日本 > mapped.txt\n  }\n}\n";
+        s
+    });
+    let out = run_subcommand(home.path(), "reload");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert!(
+        said.contains("1 added"),
+        "the reload added `mapped`:\n{said}"
+    );
+
+    // A service a reload adds starts stopped.
+    for verb in ["start", "run"] {
+        let out = run_subcommand_args(home.path(), &[verb, "mapped"]);
+        assert_eq!(out.status.code(), Some(0), "afkd {verb}: {out:?}");
+    }
+    let mapped = home.path().join("mapped.txt");
+    assert!(wait_for(&mapped, BUDGET), "mapped never ran");
+    let read = || std::fs::read_to_string(&mapped).unwrap_or_default();
+    let deadline = std::time::Instant::now() + BUDGET;
+    while read().is_empty() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(read(), "1 ✓ 日本\n");
+
+    // The daemon serves on: `beat` runs again.
+    std::fs::remove_file(home.path().join(DONE)).expect("clear the marker");
+    assert!(
+        wait_for(&home.path().join(DONE), BUDGET),
+        "the daemon stopped working after the reload"
+    );
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// A proto 2 provider as its author ships it, unscoped: a handle type, a claiming main
 /// trigger with typed settings and slots either side of the run, a second trigger, a
 /// worker, an action taking the handle, a value and a withable (docs/plugins.md, "Manifest

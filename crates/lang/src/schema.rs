@@ -50,7 +50,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::ast::{self, Block, Body, Expr, ExprKind, Member, Setting, SettingValue, StrPart};
 use crate::check::{env_field, is_nil, mismatch_hint, strip_parens, NEVER_NIL_HINT};
-use crate::consts::Value;
+use crate::consts::{Entries, Value};
 use crate::diag::{Diagnostic, Severity, Span};
 use crate::float::Float;
 use crate::ir;
@@ -566,7 +566,7 @@ pub fn service_reserved() -> Schema {
             "env",
             ValueType::Map(Box::new(ValueType::string()), MapKeys::EnvNames),
         )
-        .default(Value::Map(BTreeMap::new())),
+        .default(Value::Map(Entries::new())),
         Key::new("autostart", ValueType::Bool).default(Value::Bool(true)),
         Key::new("keep_runs", ValueType::words(&["always", "on_fail"]))
             .default(str_value("always")),

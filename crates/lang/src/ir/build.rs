@@ -52,7 +52,7 @@
 //! - **A fault the checker should have caught** is an error too, never a panic: the
 //!   builder then returns every error it met, and no program.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::path::Path;
 use std::ptr;
 
@@ -66,7 +66,7 @@ use crate::ast::{
     StrPart,
 };
 use crate::check::{find_kind, CheckOptions, Checked, FoundKind};
-use crate::consts::{self, apply_binary, apply_unary, OpFault, ProcRef, Value};
+use crate::consts::{self, apply_binary, apply_unary, Entries, OpFault, ProcRef, Value};
 use crate::diag::{Diagnostic, Severity, Span};
 use crate::lexer::DurationUnit;
 use crate::package::{self, FileDiagnostic, FileId, LoadedFile, PluginShape};
@@ -251,7 +251,7 @@ fn name_local_procs(cx: &Cx<'_>, value: Value) -> Option<Value> {
 }
 
 /// [`name_local_procs`] over a map's or a struct's entries.
-fn name_entries(cx: &Cx<'_>, entries: BTreeMap<String, Value>) -> Option<BTreeMap<String, Value>> {
+fn name_entries(cx: &Cx<'_>, entries: Entries) -> Option<Entries> {
     entries
         .into_iter()
         .map(|(key, value)| Some((key, name_local_procs(cx, value)?)))
@@ -632,7 +632,7 @@ impl<'a> Builder<'a> {
                 SettingValue::Tree(Settings::default())
             }
             (ValueType::Map(..), ast::SettingValue::Block(block)) if block.stmts.is_empty() => {
-                SettingValue::Value(Value::Map(BTreeMap::new()))
+                SettingValue::Value(Value::Map(Entries::new()))
             }
             (_, ast::SettingValue::Jitter { lo, hi, .. }) => {
                 SettingValue::Jitter(self.fold(cx, lo), self.fold(cx, hi))
@@ -734,17 +734,15 @@ impl<'a> Builder<'a> {
                 Value::List(items.into_iter().collect::<Option<_>>()?)
             }
             ExprKind::Map(entries) => {
-                let mut map = BTreeMap::new();
+                let mut map = Vec::with_capacity(entries.len());
                 let mut ok = true;
                 for entry in entries {
                     match self.fold_value(cx, &entry.value) {
-                        Some(value) => {
-                            map.entry(entry.key.name.clone()).or_insert(value);
-                        }
+                        Some(value) => map.push((entry.key.name.clone(), value)),
                         None => ok = false,
                     }
                 }
-                ok.then_some(Value::Map(map))?
+                ok.then(|| Value::Map(Entries::first_wins(map)))?
             }
             ExprKind::StructLit { name, fields } => {
                 self.fold_struct(cx, expr.span, name, fields)?
@@ -808,19 +806,17 @@ impl<'a> Builder<'a> {
             self.not_known(cx.file, span);
             return None;
         };
-        let mut values = BTreeMap::new();
+        let mut values = Vec::with_capacity(fields.len());
         let mut ok = true;
         for field in fields {
             match self.fold_value(cx, &field.value) {
-                Some(value) => {
-                    values.insert(field.name.name.clone(), value);
-                }
+                Some(value) => values.push((field.name.name.clone(), value)),
                 None => ok = false,
             }
         }
         ok.then(|| Value::Struct {
             name: identity(pkg, &decl.name.name),
-            fields: values,
+            fields: values.into_iter().collect(),
         })
     }
 

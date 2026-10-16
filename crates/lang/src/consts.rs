@@ -57,6 +57,8 @@
 //!   constant forces it; a top-level constant never sees a local definition. An unknown
 //!   name in one is the code walk's to report, which says what it cannot read.
 
+mod entries;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
@@ -78,6 +80,8 @@ use crate::resolve::{
 use crate::stdlib;
 use crate::suggest::nearest;
 
+pub use entries::Entries;
+
 /// A value known at load.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
@@ -94,13 +98,13 @@ pub enum Value {
     /// A `list`.
     List(Vec<Value>),
     /// A `map`, in byte-wise key order.
-    Map(BTreeMap<String, Value>),
+    Map(Entries),
     /// A struct (§5.8): every field of its type, in byte-wise name order.
     Struct {
         /// The struct type's qualified identity (§3.6): `Repo`, `shared.Repo`.
         name: String,
         /// The fields.
-        fields: BTreeMap<String, Value>,
+        fields: Entries,
     },
     /// An instance of a schema (§5.11), known whole at load.
     Instance(Box<Instance>),
@@ -131,7 +135,7 @@ pub struct Instance {
     pub identity: String,
     /// Each value field, written or defaulted, a `T?` left out as `nil`, in byte-wise
     /// name order.
-    pub fields: BTreeMap<String, Value>,
+    pub fields: Entries,
     /// Each written slot, by name, to the identity of the proc it is:
     /// `staging::on_done`. A slot left out is not here: calling it does nothing.
     pub slots: BTreeMap<String, String>,
@@ -262,7 +266,7 @@ impl fmt::Display for Value {
 }
 
 /// A non-empty map's or a struct's entries in braces: `{ blog: 1, "web-ui": 2 }`.
-fn entries_text(entries: &BTreeMap<String, Value>, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+fn entries_text(entries: &Entries, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     f.write_str("{ ")?;
     for (i, (key, value)) in entries.iter().enumerate() {
         if i > 0 {
@@ -839,17 +843,15 @@ impl<'p> Resolver<'p, '_> {
                     .map(Value::List)
             }
             ExprKind::Map(entries) => {
-                let mut map = BTreeMap::new();
+                let mut map = Vec::with_capacity(entries.len());
                 let mut ok = true;
                 for entry in entries {
                     match self.eval(cx, &entry.value) {
-                        Some(value) => {
-                            map.entry(entry.key.name.clone()).or_insert(value);
-                        }
+                        Some(value) => map.push((entry.key.name.clone(), value)),
                         None => ok = false,
                     }
                 }
-                ok.then_some(Value::Map(map))
+                ok.then(|| Value::Map(Entries::first_wins(map)))
             }
             ExprKind::StructLit { name, fields } => self.eval_struct(cx, name, fields),
             ExprKind::Unary { op, operand } => {
@@ -882,17 +884,21 @@ impl<'p> Resolver<'p, '_> {
         let DeclValue::Struct(declared) = &decl.value else {
             return None;
         };
-        let mut out = BTreeMap::new();
+        let mut written = Vec::with_capacity(fields.len());
         for (field, value) in fields.iter().zip(values) {
             let known = declared
                 .fields
                 .iter()
                 .any(|d| d.name.name == field.name.name);
-            if !known || out.insert(field.name.name.clone(), value?).is_some() {
+            if !known {
                 return None;
             }
+            written.push((field.name.name.clone(), value?));
         }
-        (out.len() == declared.fields.len()).then(|| Value::Struct {
+        // A field set twice is one entry fewer than were written.
+        let count = written.len();
+        let out = Entries::first_wins(written);
+        (out.len() == count && out.len() == declared.fields.len()).then(|| Value::Struct {
             name: identity(pkg, &decl.name.name),
             fields: out,
         })
@@ -944,7 +950,7 @@ impl<'p> Resolver<'p, '_> {
                 (SettingValue::Block(block), None, Some(ty))
                     if block.stmts.is_empty() && takes_map(ty) =>
                 {
-                    fields.insert(key.to_string(), Value::Map(BTreeMap::new()));
+                    fields.insert(key.to_string(), Value::Map(Entries::new()));
                 }
                 _ => ok = false,
             }
@@ -973,7 +979,7 @@ impl<'p> Resolver<'p, '_> {
             Value::Instance(Box::new(Instance {
                 schema: crate::resolve::identity(pkg, name),
                 identity,
-                fields,
+                fields: fields.into_iter().collect(),
                 slots,
             }))
         })
@@ -1012,17 +1018,15 @@ impl<'p> Resolver<'p, '_> {
                 one => Some(Value::List(vec![one])),
             },
             (TypeKind::Map(item), ExprKind::Map(entries)) => {
-                let mut map = BTreeMap::new();
+                let mut map = Vec::with_capacity(entries.len());
                 let mut ok = true;
                 for entry in entries {
                     match self.eval_field(cx, &entry.value, item, schema_file) {
-                        Some(value) => {
-                            map.entry(entry.key.name.clone()).or_insert(value);
-                        }
+                        Some(value) => map.push((entry.key.name.clone(), value)),
                         None => ok = false,
                     }
                 }
-                ok.then_some(Value::Map(map))
+                ok.then(|| Value::Map(Entries::first_wins(map)))
             }
             (TypeKind::Named(name), ExprKind::Name(word))
                 if self.enum_named(schema_file, name).is_some() =>
@@ -1735,10 +1739,10 @@ mod tests {
 
     #[test]
     fn values_print_as_source() {
-        let map = Value::Map(BTreeMap::from([
+        let map = Value::Map(Entries::from([
             ("blog".into(), Value::Int(1)),
             ("web-ui".into(), Value::List(vec![])),
-            ("x".into(), Value::Map(BTreeMap::new())),
+            ("x".into(), Value::Map(Entries::new())),
         ]));
         assert_eq!(map.to_string(), r#"{ blog: 1, "web-ui": [ ], x: { } }"#);
         assert_eq!(
@@ -1753,7 +1757,7 @@ mod tests {
     fn structs_print_as_literals() {
         let repo = Value::Struct {
             name: "shared.Repo".into(),
-            fields: BTreeMap::from([
+            fields: Entries::from([
                 ("path".into(), text("/srv/日本/afkd")),
                 ("checks".into(), Value::List(vec![text("cargo test")])),
             ]),
@@ -1784,16 +1788,16 @@ mod tests {
     #[test]
     fn value_depth_counts_each_container_and_the_innermost_value() {
         let list = |item| Value::List(vec![item]);
-        let map = |item| Value::Map(BTreeMap::from([("k".into(), item)]));
+        let map = |item| Value::Map(Entries::from([("k".into(), item)]));
         let repo = |item| Value::Struct {
             name: "Repo".into(),
-            fields: BTreeMap::from([("next".into(), item), ("日本".into(), Value::Nil)]),
+            fields: Entries::from([("next".into(), item), ("日本".into(), Value::Nil)]),
         };
         let target = |item| {
             Value::Instance(Box::new(Instance {
                 schema: "Target".into(),
                 identity: "staging".into(),
-                fields: BTreeMap::from([("data".into(), item)]),
+                fields: Entries::from([("data".into(), item)]),
                 slots: BTreeMap::from([("on_done".into(), "staging::on_done".into())]),
             }))
         };
@@ -1804,7 +1808,7 @@ mod tests {
             (1, Value::Nil),
             (1, Value::Proc(ProcRef::Named("lint".into()))),
             (1, Value::List(vec![])),
-            (1, Value::Map(BTreeMap::new())),
+            (1, Value::Map(Entries::new())),
             (2, list(Value::Int(1))),
             (3, list(list(Value::Int(1)))),
             // The deepest item counts, wherever it is.
@@ -1835,7 +1839,7 @@ mod tests {
         let target = Value::Instance(Box::new(Instance {
             schema: "deploy.Target".into(),
             identity: "staging".into(),
-            fields: BTreeMap::from([("hosts".into(), Value::List(vec![text("日本")]))]),
+            fields: Entries::from([("hosts".into(), Value::List(vec![text("日本")]))]),
             slots: BTreeMap::from([("on_done".into(), "staging::on_done".into())]),
         }));
         // The size of each value, and the value.
@@ -1848,13 +1852,13 @@ mod tests {
             (size(3, 0), Value::List(vec![Value::Int(1), Value::Int(2)])),
             (
                 size(2, 10),
-                Value::Map(BTreeMap::from([("日本 ✓".into(), Value::Int(1))])),
+                Value::Map(Entries::from([("日本 ✓".into(), Value::Int(1))])),
             ),
             (
                 size(3, 14),
                 Value::Struct {
                     name: "Repo".into(),
-                    fields: BTreeMap::from([
+                    fields: Entries::from([
                         ("next".into(), Value::Nil),
                         ("日本".into(), Value::Nil),
                     ]),

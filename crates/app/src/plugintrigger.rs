@@ -2188,6 +2188,7 @@ mod tests {
     use afkd_engine::context::RunContext;
     use afkd_engine::queue::{Lane, QueueSlot};
     use afkd_engine::testutil::{FakeClock, RecordingReporter, RecordingSink, ScriptRunner, Tick};
+    use afkd_lang::Entries;
 
     use crate::plugins::{Builtins, Plugins};
 
@@ -5499,7 +5500,7 @@ durations = ["poll_interval", "follow_comments"]
     /// The `kanban.Card` a slot is passed for the unit keyed `key`, as code hands it to an
     /// action: a map of its `id` and `key`.
     fn card_of(key: &str) -> Value {
-        Value::Map(BTreeMap::from([
+        Value::Map(Entries::from([
             ("id".to_string(), text(key.trim_start_matches("kanban:"))),
             ("key".to_string(), text(key)),
         ]))

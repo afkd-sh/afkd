@@ -2205,7 +2205,7 @@ mod tests {
     /// the shapes the JSON table maps.
     #[test]
     fn companion_specs_runs_every_v2_companion_with_typed_settings() {
-        use afkd_lang::Value;
+        use afkd_lang::{Entries, Value};
         let tmp = tempfile::tempdir().expect("tempdir");
         let root = tmp.path();
         let plant = |dir: &str, body: &str| {
@@ -2247,7 +2247,7 @@ mod tests {
                     ),
                     (
                         "limits",
-                        SettingValue::Value(Value::Map(BTreeMap::from([
+                        SettingValue::Value(Value::Map(Entries::from([
                             ("burst".into(), Value::Int(20)),
                             ("rate".into(), Value::Int(5)),
                         ]))),
@@ -2727,7 +2727,7 @@ mod tests {
         // one with none left out. The manifest's own `timeout` and `session` are shadowed by
         // afkd's common agent keys, so neither crosses — not even the `session` the agent
         // wrote, which is afkd's.
-        use afkd_lang::Value;
+        use afkd_lang::{Entries, Value};
         let tmp = tempfile::tempdir().expect("tempdir");
         let dir = tmp.path().join("@acme/echoer");
         std::fs::create_dir_all(&dir).expect("plugin dir");
@@ -2784,7 +2784,7 @@ mod tests {
                 ),
                 (
                     "limits".into(),
-                    SettingValue::Value(Value::Map(BTreeMap::from([
+                    SettingValue::Value(Value::Map(Entries::from([
                         ("files".into(), Value::Int(12)),
                         ("lines".into(), Value::Int(4000)),
                     ]))),

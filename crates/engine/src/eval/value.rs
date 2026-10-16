@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use afkd_lang::ast::{BinaryOp, UnaryOp};
 use afkd_lang::consts::{apply_binary, apply_unary, Instance, OpFault, ProcRef};
 use afkd_lang::ir::DefRef;
-use afkd_lang::{Float, Value};
+use afkd_lang::{Entries, Float, Value};
 
 /// A value at run time. `Clone` is the deep copy §5.6 asks for: reading a local
 /// yields its own copy, so nothing is shared between names.
@@ -180,7 +180,7 @@ impl Val {
                     .collect::<Option<_>>()?,
             ),
             Val::Handle(handle) => {
-                let mut entries = BTreeMap::from([
+                let mut entries = Entries::from([
                     ("id".to_string(), Value::Str(handle.id.clone())),
                     ("key".to_string(), Value::Str(handle.key.clone())),
                 ]);
