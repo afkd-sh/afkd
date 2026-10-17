@@ -6,9 +6,9 @@
 //! machine-checked here, each over the page set its claim is about: the snippet gate (1)
 //! over [`SNIPPET_PAGES`] — every published page whose `conf` or `afkd` fences are real
 //! config, so `README.md`, `docs/concepts.md`, `docs/cli.md`, `docs/getting-started.md`,
-//! `docs/glossary.md`, `docs/plugins.md` and `docs/language/overview.md` join the two
-//! manuals — the key-inventory pair (2, 3) over [`MANUALS`], and property 4
-//! `llms.txt`-only for the reason given:
+//! `docs/glossary.md`, `docs/plugins.md`, `docs/language/overview.md` and
+//! `docs/language/reference.md` join the two manuals — the key-inventory pair (2, 3) over
+//! [`MANUALS`], and property 4 `llms.txt`-only for the reason given:
 //!
 //! 1. **Every ```` ```conf ```` and ```` ```afkd ```` block in [`SNIPPET_PAGES`] is config
 //!    language v2 that `afkd validate` accepts**, and each block declares its own shape
@@ -148,6 +148,13 @@ const PLUGINS_MD: &str = include_str!(concat!(
 const OVERVIEW_MD: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../docs/language/overview.md"
+));
+
+/// The language reference, which specifies the language construct by construct; its
+/// examples are complete files and `decl` and `steps` fences.
+const REFERENCE_MD: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../docs/language/reference.md"
 ));
 
 /// The published pages that put words in an operator's shell. Every command word and
@@ -291,6 +298,9 @@ const SNIPPET_PAGES: &[(&str, &str, usize)] = &[
     // One `afkd` fence per section of the tour, the package tree's two files among them;
     // the handle-types, sessions and tracker-plugin fences import the made-up `@acme/kanban`.
     ("docs/language/overview.md", OVERVIEW_MD, 66),
+    // The reference's examples, every one a fence that loads: a construct that does not
+    // load is shown as a `text` diagnostic instead.
+    ("docs/language/reference.md", REFERENCE_MD, 38),
 ];
 
 /// The manifest of the companion the manuals' `companion` fences configure, the repo's own
