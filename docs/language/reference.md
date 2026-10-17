@@ -3454,13 +3454,14 @@ release :: service(manual) {
 
 A plugin that provides trigger kinds makes them kinds in the files that import it, named as worker kinds are (§7.1): `service(kanban)` for the kind its manifest marks main, `service(kanban.pr)` for any other. A tracker is such a plugin: each run works on one item it claims, such as a card. How a manifest declares its kinds, settings, slots and handle types is chapter 13.
 
-**Settings.** A plugin kind takes the settings its manifest declares. A kind that claims work also takes three that afkd reads itself, which shadow any manifest key of the same name:
+**Settings.** A plugin kind takes the settings its manifest declares. A kind that claims work also takes two that afkd reads itself, which shadow any manifest key of the same name:
 
 | Key | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `poll_interval` | `duration`, or a jitter range | `30s` | the gap between two checks for work |
 | `max_attempts` | `int`, at least 1 | `1` | the attempts one item gets |
-| `follow_comments` | `duration`, or a jitter range | off | how often a claimed item's new comments are read back into its run |
+
+A claimed item's new comments are always read back into its run when the plugin can read them: every 25-35 s while the run lasts, a fresh draw in that range for each read, and once more after its last agent stops. There is no setting for it.
 
 **Slots.** The kind's manifest declares its run slots and hooks and what each is passed. A tracker's are typically:
 
@@ -3484,13 +3485,12 @@ import "core"
 import "@acme/kanban"
 
 develop :: service(kanban) {
-  board           "Engineering — エンジニアリング"
-  api_key         "REPLACE_ME"
-  token           "REPLACE_ME"
-  pick_from       "Up for Grabs"
-  poll_interval   1m~3m
-  max_attempts    2
-  follow_comments 5m
+  board         "Engineering — エンジニアリング"
+  api_key       "REPLACE_ME"
+  token         "REPLACE_ME"
+  pick_from     "Up for Grabs"
+  poll_interval 1m~3m
+  max_attempts  2
 
   on_claim(card: kanban.Card) {
     added := kanban.add_member(card)
@@ -3867,7 +3867,7 @@ The manifest's tables, whose full rules are the plugin guide's [Manifest v2](../
 ### 13.4 Kinds
 
 - A plugin's **main kind** is written as the bare leaf, `service(kanban)` or `agent(echoer)`, and never spelt out. Every other kind, and every kind of a plugin that marks none main, is `<leaf>.<kind>`: `service(kanban.pr)`, `agent(kanban.fast)`.
-- A **trigger kind** is a service's kind (§11.9). Its manifest declares its settings and its run slots, and whether it claims work. A claiming kind also takes `poll_interval`, `max_attempts` and `follow_comments`, which afkd reads itself.
+- A **trigger kind** is a service's kind (§11.9). Its manifest declares its settings and its run slots, and whether it claims work. A claiming kind also takes `poll_interval` and `max_attempts`, which afkd reads itself.
 - A **worker kind** is an agent's kind (§7.1). Its manifest declares its settings, beside `timeout`, `skills` and `session`, which every kind has (§7.2), and its reply's extra fields (§7.4). A plugin worker kind has no sessions (§7.5).
 - A plugin the file imports under a kind's name wins over that compiled-in kind where the file does not import the kind's std package (§11.1).
 

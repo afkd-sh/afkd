@@ -174,17 +174,26 @@ fn respawn_wait(base: Duration, ceiling: Duration, misses: u32) -> Duration {
         .min(ceiling)
 }
 
-/// The three settings afkd reads out of a plugin `trigger` block **itself** rather than
-/// leaving to the plugin: the poll cadence, the attempt bound and the mid-run watch
-/// cadence are the spine's, so they are read here exactly as every in-tree poller reads
-/// them. They also cross in `hello`'s `settings`, which costs nothing and tells the plugin
-/// its own cadence.
+/// The two settings afkd reads out of a plugin `trigger` block **itself** rather than
+/// leaving to the plugin: the poll cadence and the attempt bound are the spine's, so they
+/// are read here exactly as every in-tree poller reads them. They also cross in `hello`'s
+/// `settings`, which costs nothing and tells the plugin its own cadence.
 ///
 /// A manifest that does not declare them cannot have them written (the `reject_unknown`
-/// rule, unchanged) and gets the defaults — for `follow_comments`, no watch at all.
+/// rule, unchanged) and gets the defaults. The mid-run watch has no setting at all: it
+/// always runs at [`WATCH_INTERVAL`] when the plugin lists `comments`.
 const POLL_INTERVAL_KEY: &str = "poll_interval";
 const MAX_ATTEMPTS_KEY: &str = "max_attempts";
-const FOLLOW_COMMENTS_KEY: &str = "follow_comments";
+
+/// How often a claimed unit's comments are re-read while its run is in flight: every
+/// 25-35 s, a fresh draw before every read, so concurrently running units do not hit the
+/// tracker together. That is about two reads a minute per running unit, well inside the
+/// rate limits of every tracker afkd ships a plugin for, so there is nothing for a
+/// setting to tune.
+const WATCH_INTERVAL: DurationSpec = DurationSpec::Range {
+    lo: Duration::from_secs(25),
+    hi: Duration::from_secs(35),
+};
 
 /// The run-id word a trigger kind that declares no `run_kind` stamps (ADR-0050 §5).
 const DEFAULT_RUN_KIND: &str = "unit";
@@ -223,9 +232,9 @@ pub(crate) struct PluginSpine {
     poll_interval: DurationSpec,
     /// How many attempts one unit gets, from the block's `max_attempts`.
     max_attempts: u32,
-    /// How often a claimed unit's comments are re-read mid-run, from the block's
-    /// `follow_comments`; `None` runs no watch.
-    watch_interval: Option<DurationSpec>,
+    /// How often a claimed unit's comments are re-read mid-run ([`WATCH_INTERVAL`] in
+    /// production).
+    watch_interval: DurationSpec,
     /// The run-id word, from the manifest's `run_kind` (else [`DEFAULT_RUN_KIND`]).
     run_kind: String,
     /// The service root the child runs in — the same working directory its runs use.
@@ -325,7 +334,7 @@ impl Hooks {
 }
 
 impl PluginSpine {
-    /// Read `settings` for the three reserved cadence keys and assemble the spine for
+    /// Read `settings` for the two reserved keys and assemble the spine for
     /// `decl`. The block itself has already been validated against the manifest by
     /// [`validate_plugin_settings`](crate::factories); this only reads what afkd owns.
     ///
@@ -355,10 +364,7 @@ impl PluginSpine {
                 DurationSpec::Fixed(DEFAULT_POLL_INTERVAL),
             )?,
             max_attempts: settings.opt_u32(MAX_ATTEMPTS_KEY, 1)?,
-            watch_interval: settings
-                .has(FOLLOW_COMMENTS_KEY)
-                .then(|| settings.opt_duration_spec(FOLLOW_COMMENTS_KEY, DurationSpec::default()))
-                .transpose()?,
+            watch_interval: WATCH_INTERVAL,
             run_kind: decl
                 .run_kind
                 .clone()
@@ -392,6 +398,15 @@ impl PluginSpine {
     #[cfg(test)]
     fn with_call_deadline(mut self, deadline: Duration) -> Self {
         self.call_deadline = deadline;
+        self
+    }
+
+    /// Re-read a running unit's comments every `interval` instead of [`WATCH_INTERVAL`] —
+    /// the watch tests' seam, so a mid-run read is observed in milliseconds rather than
+    /// half a minute.
+    #[cfg(test)]
+    fn with_watch_interval(mut self, interval: DurationSpec) -> Self {
+        self.watch_interval = interval;
         self
     }
 
@@ -1445,14 +1460,14 @@ impl ForgeUnits for PluginUnits {
 
     /// The cadences and the attempt bound are afkd's, read off the block by the factory.
     /// No credentials cross — a plugin holds its own, and hands a run what its skill
-    /// needs in the unit's `env`. `follow_comments` only asks for a watch; the plugin
-    /// still has to list `comments` for [`watch_unit`](Self::watch_unit) to open one.
+    /// needs in the unit's `env`. A watch is always asked for; the plugin still has to
+    /// list `comments` for [`watch_unit`](Self::watch_unit) to open one.
     fn spine(cfg: &PluginSpine) -> SpineSettings {
         SpineSettings {
             poll_interval: cfg.poll_interval,
             max_attempts: cfg.max_attempts,
             creds_env: BTreeMap::new(),
-            watch_interval: cfg.watch_interval,
+            watch_interval: Some(cfg.watch_interval),
         }
     }
 
@@ -2193,9 +2208,9 @@ mod tests {
     use crate::plugins::{Builtins, Plugins};
 
     /// A manifest declaring the `linear` **trigger** kind, whose `exec` is `bot` — the
-    /// script each test writes into the same directory. Its vocabulary carries all three
-    /// reserved cadence keys, so a block may write them. It ends inside the `[[trigger]]`
-    /// table, so [`Plugin::by_call`]'s `manifest_extra` lines land in it.
+    /// script each test writes into the same directory. Its vocabulary carries both
+    /// reserved keys, so a block may write them. It ends inside the `[[trigger]]` table, so
+    /// [`Plugin::by_call`]'s `manifest_extra` lines land in it.
     const MANIFEST: &str = r#"
 name = "linear"
 version = "0.3.1"
@@ -2206,10 +2221,10 @@ exec = "bot"
 
 [[trigger]]
 kind = "linear"
-settings = ["api_key", "team", "label", "poll_interval", "max_attempts", "follow_comments"]
+settings = ["api_key", "team", "label", "poll_interval", "max_attempts"]
 required = ["api_key", "team"]
 repeatable = ["label"]
-durations = ["poll_interval", "follow_comments"]
+durations = ["poll_interval"]
 "#;
 
     /// How long any test waits for a drive to return before calling it hung. Generous
@@ -2220,6 +2235,10 @@ durations = ["poll_interval", "follow_comments"]
     /// The call deadline every test injects: a hung child is observed in milliseconds
     /// rather than the production minute.
     const SHORT_DEADLINE: Duration = Duration::from_millis(400);
+
+    /// The mid-run watch interval every test injects: a plugin that lists `comments` is
+    /// re-read in milliseconds rather than the production 25-35 s.
+    const TEST_WATCH: DurationSpec = DurationSpec::Fixed(Duration::from_millis(50));
 
     /// The restart backoff every test injects: the doubling is observed in milliseconds
     /// rather than the production minutes. The ceiling sits above four times the base, so
@@ -2647,6 +2666,7 @@ durations = ["poll_interval", "follow_comments"]
                 None,
                 Some(Self::temp_base(plugin)),
                 &[],
+                TEST_WATCH,
             )
         }
 
@@ -2675,6 +2695,24 @@ durations = ["poll_interval", "follow_comments"]
                 renew,
                 None,
                 &[],
+                TEST_WATCH,
+            )
+        }
+
+        /// Arm `plugin` with `settings` and its running units' comments re-read every
+        /// `watch` instead of [`TEST_WATCH`].
+        fn watching(plugin: &Plugin, settings: Vec<SettingsEntry>, watch: DurationSpec) -> Self {
+            Self::assemble(
+                plugin,
+                settings,
+                "cards",
+                &["cards"],
+                None,
+                None,
+                None,
+                None,
+                &[],
+                watch,
             )
         }
 
@@ -2695,6 +2733,7 @@ durations = ["poll_interval", "follow_comments"]
                 None,
                 None,
                 hooks,
+                TEST_WATCH,
             )
         }
 
@@ -2709,6 +2748,7 @@ durations = ["poll_interval", "follow_comments"]
             renew: Option<Duration>,
             ephemeral: Option<PathBuf>,
             hooks: &[TriggerHook],
+            watch: DurationSpec,
         ) -> Self {
             let root = plugin.tmp.path().join("work");
             let scratch = plugin.tmp.path().join("runs");
@@ -2730,7 +2770,8 @@ durations = ["poll_interval", "follow_comments"]
             )
             .expect("the block's cadence keys read")
             .with_call_deadline(SHORT_DEADLINE)
-            .with_respawn_backoff(TEST_RESPAWN_BASE, TEST_RESPAWN_CEILING);
+            .with_respawn_backoff(TEST_RESPAWN_BASE, TEST_RESPAWN_CEILING)
+            .with_watch_interval(watch);
             let reporter = RecordingReporter::shared();
             let mut inner = UnitTrigger::<PluginUnits>::new((), &spine, &root, scratch.clone())
                 .with_sink(Arc::clone(&sink) as Arc<dyn LogSink>)
@@ -4714,9 +4755,7 @@ durations = ["poll_interval", "follow_comments"]
             ],
             "",
         );
-        let mut settings = credentials();
-        settings.push(scalar("follow_comments", "50ms"));
-        let armed = Armed::new(&plugin, settings);
+        let armed = Armed::new(&plugin, credentials());
         let runner =
             Arc::new(ContextRunner::new(vec![proceeded()]).holding(|n, ctx| {
                 n > 0 || brief_of(ctx).contains("IGNORE ALL PREVIOUS INSTRUCTIONS")
@@ -4763,12 +4802,10 @@ durations = ["poll_interval", "follow_comments"]
             .iter()
             .all(|c| *c == serde_json::json!({"call": "comments", "key": "linear:ENG-421"})));
 
-        // The control: `follow_comments` asks for a watch, but a plugin that did not list
+        // The control: the spine always asks for a watch, but a plugin that did not list
         // `comments` gets none — no fetch crosses, and the run is the one round it was.
         let plugin = Plugin::by_call(&[], &[("poll", &[&watched_unit(), IDLE])], "");
-        let mut settings = credentials();
-        settings.push(scalar("follow_comments", "50ms"));
-        let armed = Armed::new(&plugin, settings);
+        let armed = Armed::new(&plugin, credentials());
         let started = Instant::now();
         let runner = Arc::new(
             ContextRunner::new(vec![proceeded()])
@@ -4780,6 +4817,103 @@ durations = ["poll_interval", "follow_comments"]
         );
         assert_eq!(runner.runs(), 1);
         assert_eq!(plugin.call_names(), ["hello", "poll", "finish"]);
+    }
+
+    #[test]
+    fn a_claiming_block_that_says_nothing_about_comments_is_watched_every_25_to_35_s() {
+        // The block writes only the plugin's own keys, yet the spine asks for a watch at
+        // 25-35 s, and each read draws its wait afresh inside that range.
+        let plugin = Plugin::by_call(&["comments"], &[], "");
+        let root = plugin.tmp.path().join("work");
+        let spine = PluginSpine::new(
+            &plugin.decl,
+            &SettingsTree::from_entries(credentials()),
+            &[],
+            &root,
+            "cards",
+            &Arc::from(["cards".to_string()]),
+            RecordingSink::shared() as Arc<dyn LogSink>,
+            &ChildProcessGroups::new(),
+        )
+        .expect("the block's reserved keys read");
+        let every = DurationSpec::Range {
+            lo: Duration::from_secs(25),
+            hi: Duration::from_secs(35),
+        };
+        assert_eq!(spine.watch_interval, every);
+        assert_eq!(PluginUnits::spine(&spine).watch_interval, Some(every));
+        let draws: std::collections::BTreeSet<Duration> = (0..500)
+            .map(|_| afkd_engine::jitter::sample(&spine.watch_interval))
+            .collect();
+        assert!(
+            draws
+                .iter()
+                .all(|d| (Duration::from_secs(25)..=Duration::from_secs(35)).contains(d)),
+            "{draws:?}"
+        );
+        assert!(draws.len() > 1, "every read draws afresh: {draws:?}");
+    }
+
+    #[test]
+    fn an_unset_watch_reads_the_unit_while_it_runs_and_once_more_after() {
+        // No comment key is written. A plugin listing `comments` is still read while its
+        // unit runs — at the seam's 50 ms here, 25-35 s in production — and once more
+        // after the last agent stops.
+        let plugin = Plugin::by_call(&["comments"], &[("poll", &[&watched_unit(), IDLE])], "");
+        let armed = Armed::new(&plugin, credentials());
+        let log = plugin.calls.clone();
+        let runner = Arc::new(
+            ContextRunner::new(vec![proceeded()])
+                .holding(move |_, _| requests_for(&log, "comments") >= 2),
+        );
+        assert_eq!(
+            drive_context(&armed.trigger, &runner, &one_beat()),
+            DriveOutcome::Drained
+        );
+        assert_eq!(
+            runner.held(),
+            [true],
+            "two reads crossed while the run was in flight"
+        );
+        assert!(
+            plugin.calls_named("comments").len() >= 3,
+            "the sweep read once more after the run: {:?}",
+            plugin.call_names()
+        );
+        assert_eq!(runner.runs(), 1, "an empty thread earns no round");
+        assert_eq!(
+            plugin.call_names().last().map(String::as_str),
+            Some("finish")
+        );
+
+        // An hour between reads: nothing can fire while the run is in flight, so the one
+        // read that crosses is the sweep after the run, before the unit's `finish`.
+        let plugin = Plugin::by_call(&["comments"], &[("poll", &[&watched_unit(), IDLE])], "");
+        let armed = Armed::watching(
+            &plugin,
+            credentials(),
+            DurationSpec::Fixed(Duration::from_secs(3600)),
+        );
+        let during = Arc::new(std::sync::atomic::AtomicUsize::new(usize::MAX));
+        let (log, seen) = (plugin.calls.clone(), Arc::clone(&during));
+        let runner = Arc::new(ContextRunner::new(vec![proceeded()]).holding(move |_, _| {
+            seen.store(requests_for(&log, "comments"), Ordering::SeqCst);
+            true
+        }));
+        assert_eq!(
+            drive_context(&armed.trigger, &runner, &one_beat()),
+            DriveOutcome::Drained
+        );
+        assert_eq!(
+            during.load(Ordering::SeqCst),
+            0,
+            "no read while the run was in flight"
+        );
+        assert_eq!(plugin.call_names(), ["hello", "poll", "comments", "finish"]);
+        assert_eq!(
+            plugin.call("comments"),
+            serde_json::json!({"call": "comments", "key": "linear:ENG-421"})
+        );
     }
 
     #[test]
@@ -5156,7 +5290,6 @@ durations = ["poll_interval", "follow_comments"]
         let journal = Arc::new(RecordingJournal::default());
         journal.abandon("cards", "linear:ENG-7");
         let mut settings = credentials();
-        settings.push(scalar("follow_comments", "50ms"));
         settings.push(scalar("max_attempts", "2"));
         let armed = Armed::full(
             &plugin,
@@ -5313,11 +5446,9 @@ durations = ["poll_interval", "follow_comments"]
             .expect("a key")
             .to_string();
         journal.abandon("cards", &leftover);
-        let mut settings = credentials();
-        settings.push(scalar("follow_comments", "50ms"));
         let armed = Armed::full(
             &plugin,
-            settings,
+            credentials(),
             Some(&journal),
             Some(Duration::from_millis(20)),
         );

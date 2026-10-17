@@ -1,7 +1,7 @@
 // case: check
 // spec: 13.8, 16, 16.1, 16.3, 5.9
 // §13.8's tracker service, against the made-up `@test/kanban`: the tracker's own keys
-// and afkd's three, its hooks calling the plugin's actions under its import name, and
+// and afkd's two, its hooks calling the plugin's actions under its import name, and
 // its handle read for its id, its key and a declared field.
 import "core"
 import "@test/kanban"
@@ -11,13 +11,12 @@ KANBAN_API_KEY :: "k"
 KANBAN_TOKEN   :: "t"
 
 develop :: service(kanban) {
-  board           KANBAN_BOARD
-  api_key         KANBAN_API_KEY
-  token           KANBAN_TOKEN
-  pick_from       "Up for Grabs"
-  poll_interval   1m~3m
-  max_attempts    3
-  follow_comments 2m
+  board         KANBAN_BOARD
+  api_key       KANBAN_API_KEY
+  token         KANBAN_TOKEN
+  pick_from     "Up for Grabs"
+  poll_interval 1m~3m
+  max_attempts  3
 
   on_claim(card: kanban.Card) {
     added := kanban.add_member(card)

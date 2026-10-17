@@ -1512,8 +1512,8 @@ when a run ends, and the **first run is after one full period** — to act at st
 `on_start()`. A run asked for by hand (`t`, `afkd run`, `daemon.run(…)`) starts a fresh
 period from that run.
 
-**Jitter.** `every`, and a tracker's `poll_interval` and `follow_comments`, take a range
-`lo~hi` that is resampled on every cycle, so copies do not run in lockstep. An
+**Jitter.** `every` and a tracker's `poll_interval` take a range `lo~hi` that is
+resampled on every cycle, so copies do not run in lockstep. An
 inverted or zero-width range is an error, and so is a range anywhere else. A tracker's
 `poll_interval` is the gap *between* checks: it checks the moment it starts, then falls
 into its cadence.
@@ -1673,11 +1673,12 @@ example: `https://github.com/afkd-sh/afkd-plugins/tree/main/@afkd/<name>#readme`
 `<name>` one of trello, gitea, gitlab or github. Each also ships its tracker's write-back
 skill under its install name, such as `@afkd/trello/trello`.
 
-A tracker claims one item per run. afkd itself reads three settings from any claim-bearing
-kind — `poll_interval` (default `30s`, a range jitters), `max_attempts` (default `1`) and
-`follow_comments` (how often a claimed item's new comments are read back into its run;
-unset reads none) — and the plugin's manifest declares the rest, with its hooks and what
-each is passed. Hooks are code slots. Each action a hook calls (`trello.move_to(…)`) is
+A tracker claims one item per run. afkd itself reads two settings from any claim-bearing
+kind — `poll_interval` (default `30s`, a range jitters) and `max_attempts` (default `1`) —
+and the plugin's manifest declares the rest, with its hooks and what each is passed. A
+claimed item's new comments are always read back into its run when the plugin can read
+them: every 25-35 s while the run lasts, and once more after its last agent stops, with no
+setting for it. Hooks are code slots. Each action a hook calls (`trello.move_to(…)`) is
 one request to the plugin, run with the plugin's credentials; afkd never retries one, and
 the claim itself stays the plugin's. A failing `on_claim` releases the claim and fails the
 run, so `on_run` never starts; a failing `on_done`, `on_park` or `on_fail` is logged and
@@ -1711,13 +1712,12 @@ task :: proc(run: core.Run, card: trello.Card) {
 }
 
 develop :: service(trello) {
-  board           TRELLO_BOARD
-  api_key         "REPLACE_ME"
-  token           "REPLACE_ME"
-  pick_from       "Up for Grabs"
-  poll_interval   1m~3m
-  follow_comments 5s~15s
-  max_attempts    2
+  board         TRELLO_BOARD
+  api_key       "REPLACE_ME"
+  token         "REPLACE_ME"
+  pick_from     "Up for Grabs"
+  poll_interval 1m~3m
+  max_attempts  2
 
   work_dir "/srv/widgets"
 

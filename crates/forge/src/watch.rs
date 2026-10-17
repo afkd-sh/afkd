@@ -140,7 +140,7 @@ impl Watch {
     /// behind the run in flight. Routing it here as well means the same doorbell also
     /// re-reads the unit the run is working on, so a comment posted through a
     /// webhook-backed forge reaches the agent in the time the HTTP request takes
-    /// rather than at the end of the `follow_comments` interval.
+    /// rather than at the end of the watch interval.
     ///
     /// No payload is read and no new trust surface opens: the delivery says only
     /// "something changed, look again", which is exactly what the doorbell already

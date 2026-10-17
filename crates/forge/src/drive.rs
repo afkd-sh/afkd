@@ -156,13 +156,13 @@ pub struct SpineSettings {
     pub creds_env: BTreeMap<String, String>,
     /// How often a claimed unit is re-read **while its run is in flight**, so a human
     /// who speaks after the brief was written is heard by the agent already working
-    /// rather than only by the unit's next run (`crate::watch`). `None` — the default
-    /// — runs no watcher at all: no extra polling, no live launch, byte-identical to
-    /// the pre-watch behaviour.
+    /// rather than only by the unit's next run (`crate::watch`). `None` runs no watcher
+    /// at all, which a vendor may choose: no extra polling, no live launch, no run-end
+    /// sweep. The plugin trigger always asks for one.
     ///
     /// A [`DurationSpec`] like [`poll_interval`](Self::poll_interval), so a range
-    /// (`30s..90s`) de-correlates the watches of concurrently-running units instead of
-    /// letting them hit the forge together.
+    /// de-correlates the watches of concurrently-running units instead of letting them
+    /// hit the forge together.
     ///
     /// A vendor whose [`ForgeUnits::watch_unit`] yields nothing ignores this.
     pub watch_interval: Option<DurationSpec>,
@@ -1609,8 +1609,8 @@ mod tests {
     struct ScriptCfg {
         poll_interval: DurationSpec,
         max_attempts: u32,
-        /// `follow_comments`, as the spine sees it. `None` — the default — is a service
-        /// that never watches, and must behave exactly as it did before the run-end
+        /// The watch interval, as the spine sees it. `None` — the default — is a spine
+        /// that asks for no watch, and must behave exactly as it did before the run-end
         /// sweep existed.
         watch_interval: Option<DurationSpec>,
     }
@@ -2373,10 +2373,10 @@ mod tests {
         assert_eq!(h.script.sweeps(), 1, "one extra comment read per run");
     }
 
-    /// A service that does not set `follow_comments` is left exactly as it was: no
-    /// watch, so no board read and no round, however loudly the unit is spoken to.
+    /// A spine that asks for no watch is left exactly as it was: no board read and no
+    /// round, however loudly the unit is spoken to.
     #[test]
-    fn without_follow_comments_nothing_sweeps_and_nothing_repeats() {
+    fn without_a_watch_interval_nothing_sweeps_and_nothing_repeats() {
         let h = Harness::with(Script::shared(), ScriptCfg::default());
         let runner = CommentingRunner::new(
             &h.script,

@@ -705,7 +705,6 @@ pub fn claim_common() -> Schema {
             },
         )
         .default(Value::Int(1)),
-        Key::new("follow_comments", ValueType::Duration).jitter(),
     ])
 }
 
@@ -2331,7 +2330,7 @@ mod tests {
         assert!(trigger.claims);
         assert_eq!(
             trigger.settings.names(),
-            ["poll_interval", "max_attempts", "follow_comments", "board"]
+            ["poll_interval", "max_attempts", "board"]
         );
         assert!(trigger.settings.key("poll_interval").unwrap().jitter);
         let worker = plugin_kind(&manifest, true);

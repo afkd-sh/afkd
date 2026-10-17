@@ -465,8 +465,8 @@ brownout :: service(interval) {
 ";
     assert_format_keeps_values(before, after);
     assert_settings_format(
-        "poll_interval   1m ~ 3m\nfollow_comments 5s~15s\n",
-        "poll_interval   1m~3m\nfollow_comments 5s~15s\n",
+        "poll_interval 1m ~ 3m\nmax_attempts  3\n",
+        "poll_interval 1m~3m\nmax_attempts  3\n",
     );
 }
 

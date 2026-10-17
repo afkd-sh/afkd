@@ -1,0 +1,37 @@
+// case: fail
+// spec: 13.8
+// `follow_comments` is not one of afkd's claim keys: a claimed item's comments are always
+// followed, so a tracker block that still writes the key, fixed or as a range, gets the
+// ordinary unknown-setting error any other undeclared key gets.
+import "core"
+import "@test/kanban"
+
+KANBAN_BOARD   :: "b0ard1d"
+KANBAN_API_KEY :: "k"
+KANBAN_TOKEN   :: "t"
+
+develop :: service(kanban) {
+  board           KANBAN_BOARD
+  api_key         KANBAN_API_KEY
+  token           KANBAN_TOKEN
+  pick_from       "Up for Grabs"
+  poll_interval   1m~3m
+  follow_comments 2m // error: unknown setting "follow_comments" for service(kanban) // hint: its settings are on_run, on_start, on_stop, work_dir, sandbox, queue, priority, env, autostart, keep_runs, stop_on_fail, instances, …
+
+  on_run(run: core.Run, card: kanban.Card) {
+    $ echo working on #{card.title}
+  }
+}
+
+discuss :: service(kanban) {
+  board           KANBAN_BOARD
+  api_key         KANBAN_API_KEY
+  token           KANBAN_TOKEN
+  pick_from       "Up for Grabs"
+  max_attempts    2
+  follow_comments 5s~15s // error: unknown setting "follow_comments" for service(kanban) // hint: its settings are on_run, on_start, on_stop, work_dir, sandbox, queue, priority, env, autostart, keep_runs, stop_on_fail, instances, …
+
+  on_run(run: core.Run, card: kanban.Card) {
+    $ echo talking about #{card.title}
+  }
+}
