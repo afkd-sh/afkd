@@ -444,3 +444,128 @@ fn a_home_with_no_run_corpus_answers_a_reason() {
     );
     assert!(err.contains(&endpoint), "it names the daemon: {err:?}");
 }
+
+// --- a run ended by `fail(…)` is on its record ----------------------------
+
+/// The card's two services, verbatim: `plain` steps, then `fail`s; `nested` `fail`s inside an
+/// `if` before its first step.
+const FAILING: &str = r#"import "core"
+import "core:manual"
+
+plain :: service(manual) {
+  on_run(run: core.Run) {
+    $ echo before
+    fail("boom")
+  }
+}
+
+nested :: service(manual) {
+  on_run(run: core.Run) {
+    x := "a"
+    if x != "" {
+      fail("boom in if")
+    }
+    $ echo not reached
+  }
+}
+"#;
+
+/// Poll `afkd runs <service>` until its last row has settled to `failed`, up to [`BUDGET`]:
+/// the listing, and the last row.
+fn wait_for_failed_run(dir: &std::path::Path, service: &str) -> (String, String) {
+    let deadline = std::time::Instant::now() + BUDGET;
+    loop {
+        let (code, out, err) = afkd(dir, &["runs", service]);
+        let last = out.lines().next_back().unwrap_or_default().to_string();
+        if code == Some(0) && last.ends_with("failed") {
+            return (out, last);
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{service}'s run never listed failed; listing=\n{out}\nstderr=\n{err}\nlog=\n{}",
+            log(dir)
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The one line of `text` that names `service`'s `[fail]` and ends in `: <reason>`. The
+/// service prefix is padded to the widest name, so the two tags are matched apart.
+fn fail_line<'t>(text: &'t str, service: &str, reason: &str) -> Option<&'t str> {
+    text.lines().find(|line| {
+        line.contains(&format!("[{service}] "))
+            && line.contains(" [fail] ")
+            && line.contains("daemon.afkd:")
+            && line.trim_end().ends_with(&format!(": {reason}"))
+    })
+}
+
+#[test]
+fn a_run_ended_by_fail_lists_failed_traces_and_names_its_reason() {
+    let (dir, daemon) = daemon_with(FAILING, &[]);
+    for service in ["plain", "nested"] {
+        assert!(
+            wait_for_log(dir.path(), &format!("service {service}: armed")),
+            "{service} never armed; log=\n{}",
+            log(dir.path())
+        );
+        let (code, out, err) = afkd(dir.path(), &["run", service]);
+        assert_eq!(code, Some(0), "the run was declined; stdout={out}\n{err}");
+    }
+
+    // A run whose one step went well and that then failed lists failed, not ok.
+    let (_, plain) = wait_for_failed_run(dir.path(), "plain");
+    assert!(plain.starts_with("plain "), "{plain}");
+
+    // A run that failed before any step is a run: listed failed, and traced.
+    let (listing, nested) = wait_for_failed_run(dir.path(), "nested");
+    assert_eq!(
+        listing.lines().count(),
+        2,
+        "one header + one run:\n{listing}"
+    );
+    let mut cells = nested.split_whitespace();
+    let (service, run) = (cells.next().unwrap(), cells.next().unwrap());
+    assert_eq!(service, "nested", "{nested}");
+    let (code, tree, err) = afkd(dir.path(), &["trace", &format!("{service}/{run}")]);
+    assert_eq!(
+        code,
+        Some(0),
+        "`afkd trace {service}/{run}`; stderr=\n{err}"
+    );
+    assert!(
+        tree.contains("boom in if"),
+        "the tree names the fault:\n{tree}"
+    );
+    assert!(!tree.contains("not reached"), "{tree}");
+
+    for (service, reason) in [("plain", "boom"), ("nested", "boom in if")] {
+        let root = runs_root(dir.path()).join(service);
+        let logs: Vec<String> = std::fs::read_dir(&root)
+            .unwrap_or_else(|e| panic!("{}: {e}", root.display()))
+            .filter_map(|entry| std::fs::read_to_string(entry.ok()?.path().join("run.log")).ok())
+            .collect();
+        assert!(
+            logs.iter()
+                .any(|log| fail_line(log, service, reason).is_some()),
+            "no {service} run.log names `{reason}`: {logs:?}"
+        );
+    }
+
+    // In text mode a service's narration is the daemon's stderr. The runs
+    // have settled, so their lines are written before the drain.
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon drains cleanly; stderr=\n{stderr}"
+    );
+    for (service, reason) in [("plain", "boom"), ("nested", "boom in if")] {
+        assert!(
+            fail_line(&stderr, service, reason).is_some(),
+            "the console never named {service}'s `{reason}`; stderr=\n{stderr}"
+        );
+    }
+}

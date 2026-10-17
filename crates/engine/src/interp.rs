@@ -904,7 +904,7 @@ impl<'a> Interpreter<'a> {
     /// case). All afkd narration rides `LogStream::Stderr` (the convention shared with
     /// the command runner and the supervisor fault path) and wears **no** indentation
     /// — nesting is conveyed by tags alone.
-    fn narrate(&self, ctx: &RunContext, tag_label: &str, text: &str) {
+    pub(crate) fn narrate(&self, ctx: &RunContext, tag_label: &str, text: &str) {
         if let Some(narration) = &ctx.narration {
             narration.emit(
                 LogStream::Stderr,

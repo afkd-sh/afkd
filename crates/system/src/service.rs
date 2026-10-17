@@ -2888,6 +2888,102 @@ mod tests {
         assert_eq!(names_in(&work), ["a", "a b", "b", "c"]);
     }
 
+    /// What one run of a v2 `site` running `body` left behind: how it ended, its run
+    /// dir's `trace.jsonl` (`None` when it wrote none) and `run.log`, and the lines the
+    /// console saw. Wired as the daemon wires a service: one tee to the console and the
+    /// run's `run.log`, the run's trace through the per-run `trace.jsonl` sink.
+    fn v2_recorded(body: &str) -> (Signal, Option<String>, String, Vec<String>) {
+        use afkd_engine::log::{LogSink, RunFileTee};
+
+        let work = TempDir::new().unwrap();
+        let console = afkd_engine::testutil::RecordingSink::shared();
+        let tee = Arc::new(RunFileTee::new(
+            fixed_clock(),
+            Arc::clone(&console) as Arc<dyn LogSink>,
+        ));
+        let sink = Arc::clone(&tee) as Arc<dyn LogSink>;
+        let trace_sink = Arc::new(JsonlTraceSink::new());
+        let runner = v2_runner(&work, &v2_site(body))
+            .with_naming_clock(fixed_clock())
+            .with_sink(Arc::clone(&sink))
+            .with_narration(Some(afkd_engine::log::CapturedOutput {
+                sink: Arc::clone(&sink),
+                prefix: Arc::from(&b"[site] "[..]),
+                node: None,
+            }))
+            .with_run_log(Some(Arc::clone(&tee)))
+            .with_trace_sink(Some(Arc::clone(&trace_sink)));
+        let handle = afkd_engine::trace::TraceHandle::new(
+            Arc::clone(&trace_sink) as Arc<dyn afkd_engine::trace::TraceSink>,
+            "site",
+            fixed_clock(),
+        );
+        let signal = runner.run_once(&base_in(&work).with_trace(handle));
+        let run_dir = work.path().join(format!("scratch/{FIXED_NAME}"));
+        let trace = std::fs::read_to_string(run_dir.join(TRACE_FILE)).ok();
+        let log = std::fs::read_to_string(run_dir.join(RUN_LOG_FILE)).unwrap();
+        (signal, trace, log, console.trimmed())
+    }
+
+    /// The `trace.jsonl` lines that open a root `lifecycle` node and close one failed.
+    fn failed_lifecycle_roots(trace: &str) -> (Vec<&str>, Vec<&str>) {
+        let opened = trace
+            .lines()
+            .filter(|l| l.contains("\"kind\":\"lifecycle\"") && l.contains("\"parent\":null"))
+            .collect();
+        let failed = trace
+            .lines()
+            .filter(|l| l.contains("\"status\":\"failed\""))
+            .collect();
+        (opened, failed)
+    }
+
+    /// The card's `plain`: a run that steps, then `fail`s, records the fault on disk
+    /// beside the step that went well, and says why on the console and in `run.log`.
+    #[test]
+    fn a_v2_fail_after_a_step_is_on_the_runs_disk_record() {
+        let (signal, trace, log, console) = v2_recorded("$ echo before\nfail(\"boom — 失敗 ✗\")");
+        let Signal::Fault(reason) = &signal else {
+            panic!("the run did not fault: {signal:?}");
+        };
+        assert!(reason.ends_with("daemon.afkd:6: boom — 失敗 ✗"), "{reason}");
+        let trace = trace.expect("the run wrote its trace");
+        let (opened, failed) = failed_lifecycle_roots(&trace);
+        assert_eq!(opened.len(), 1, "{trace}");
+        assert!(opened[0].contains("boom — 失敗 ✗"), "{trace}");
+        assert_eq!(failed.len(), 1, "only the fault closed failed: {trace}");
+        assert!(trace.contains("\"label\":\"echo before\""), "{trace}");
+        let line = format!("[site] [fail] {reason}");
+        assert!(
+            log.lines().any(|l| l.trim_end().ends_with(&line)),
+            "`run.log` names the reason: {log}"
+        );
+        assert!(console.contains(&line), "the console names it: {console:?}");
+    }
+
+    /// The card's `nested`: a run that faults before its first step still leaves the
+    /// trace that makes it a run, and names its reason.
+    #[test]
+    fn a_v2_fail_before_any_step_leaves_a_trace() {
+        let (signal, trace, log, console) = v2_recorded(
+            "x := \"a\"\nif x != \"\" {\n  fail(\"boom in if\")\n}\n$ echo not reached",
+        );
+        let Signal::Fault(reason) = &signal else {
+            panic!("the run did not fault: {signal:?}");
+        };
+        assert!(reason.ends_with(": boom in if"), "{reason}");
+        let trace = trace.expect("a run that faulted before any step leaves a trace");
+        let (opened, failed) = failed_lifecycle_roots(&trace);
+        assert_eq!((opened.len(), failed.len()), (1, 1), "{trace}");
+        assert!(!trace.contains("not reached"), "{trace}");
+        let line = format!("[site] [fail] {reason}");
+        assert!(
+            log.lines().any(|l| l.trim_end().ends_with(&line)),
+            "`run.log` names the reason: {log}"
+        );
+        assert!(console.contains(&line), "the console names it: {console:?}");
+    }
+
     /// Strings a shell would split, expand or run, for the `$` command forms to pass
     /// through whole.
     const ADVERSARIAL: [&str; 13] = [

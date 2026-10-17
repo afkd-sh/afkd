@@ -222,7 +222,10 @@ impl Frame {
 /// `<file>:<line>: <message>`, the shape every evaluator fault takes, as v1's `fail`
 /// does.
 pub(crate) fn located(file: &std::path::Path, line: usize, message: impl fmt::Display) -> Fault {
-    Fault(format!("{}:{line}: {message}", file.display()))
+    Fault {
+        reason: format!("{}:{line}: {message}", file.display()),
+        recorded: false,
+    }
 }
 
 /// A list index out of range, worded as the constant evaluator words it.
@@ -256,7 +259,9 @@ mod tests {
             Some(&Val::Map(BTreeMap::from([("web-ui".into(), Val::Int(1))])))
         );
         let deep = vec![PathStep::Field("a".into()), PathStep::Field("b".into())];
-        let Fault(message) = frame
+        let Fault {
+            reason: message, ..
+        } = frame
             .assign("m", &deep, AssignOp::Set, Val::Int(1))
             .unwrap_err();
         assert_eq!(message, "daemon.afkd:4: no key \"a\"");
@@ -266,7 +271,9 @@ mod tests {
     fn a_negative_or_past_the_end_index_faults() {
         let mut frame = frame_with("xs", Val::List(vec![Val::Int(1)]));
         for at in [-1, 1] {
-            let Fault(message) = frame
+            let Fault {
+                reason: message, ..
+            } = frame
                 .assign("xs", &[PathStep::Index(at)], AssignOp::Set, Val::Int(0))
                 .unwrap_err();
             assert_eq!(
@@ -279,7 +286,9 @@ mod tests {
     #[test]
     fn add_to_a_missing_key_faults_rather_than_inserting() {
         let mut frame = frame_with("m", Val::Map(BTreeMap::new()));
-        let Fault(message) = frame
+        let Fault {
+            reason: message, ..
+        } = frame
             .assign(
                 "m",
                 &[PathStep::Field("n".into())],

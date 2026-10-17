@@ -155,6 +155,11 @@
 //!   failure, and `nil` or its `git.Error` (§14.5); a strconv parse's number, `0` on failure,
 //!   and `nil` or its `strconv.Error` (§14.9). The checker lets it stand only where several
 //!   values do.
+//! - **A fault the run's record does not already name is recorded when the slot's code
+//!   ends**: every fault but a failed `$` line's, whose `Cmd` node and `[ERR]` line name
+//!   it. It is recorded as v1's `fail` is, a `Lifecycle` node labelled with the located
+//!   reason, closed failed, and a `[fail] <reason>` line, so `afkd runs` reads the run
+//!   failed and a run that faults before its first step still leaves a trace.
 //! - **What a later change builds fails the run** with a located message naming the
 //!   construct and its section: plugin withables.
 
@@ -242,7 +247,22 @@ struct SelfAction {
 
 /// Why the code failed, already located.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Fault(pub(crate) String);
+pub(crate) struct Fault {
+    pub(crate) reason: String,
+    /// The run's record already names this fault: a failed `$` line's `Cmd` node
+    /// closed failed and the command seam narrated its `[ERR]`.
+    pub(crate) recorded: bool,
+}
+
+impl Fault {
+    /// This fault, marked as one the run's record already names.
+    fn recorded(self) -> Self {
+        Self {
+            recorded: true,
+            ..self
+        }
+    }
+}
 
 /// How a statement ended, a fault aside.
 enum Ctl {
@@ -273,24 +293,29 @@ pub(crate) fn run(seams: &Seams<'_>, code: &ir::Code, ctx: &RunContext) -> Ran {
         deferred: Mutex::default(),
         sessions: Mutex::default(),
     };
-    let signal = if code.params.is_empty() {
+    let ended = if code.params.is_empty() {
         let mut frame = Frame::slot(
             code.file.clone(),
             code.line,
             &code.slot_params,
             slot::slot_args(ctx, code.passed_run),
         );
-        match evaluator.block(&mut frame, &code.body, ctx) {
-            Ok(_) => Signal::Proceed,
-            Err(Fault(reason)) => Signal::Fault(reason),
-        }
+        evaluator.block(&mut frame, &code.body, ctx).map(drop)
     } else {
-        let Fault(reason) = located(
+        Err(located(
             &code.file,
             code.line,
             "a proc takes parameters: call it from code",
-        );
-        Signal::Fault(reason)
+        ))
+    };
+    let signal = match ended {
+        Ok(()) => Signal::Proceed,
+        Err(fault) => {
+            if !fault.recorded {
+                record_fault(seams, ctx, &fault.reason);
+            }
+            Signal::Fault(fault.reason)
+        }
     };
     for action in std::mem::take(&mut *lock(&evaluator.deferred)) {
         if action.family {
@@ -306,6 +331,22 @@ pub(crate) fn run(seams: &Seams<'_>, code: &ir::Code, ctx: &RunContext) -> Ran {
         turns: usage.turns,
         tokens: usage.tokens,
     }
+}
+
+/// Records a fault the run's record does not yet name as v1's `fail` records one: a
+/// `Lifecycle` node labelled with the located `reason`, closed failed, and a `[fail]`
+/// line, so the run reads failed and a run that faults before any step leaves a trace.
+/// Not [`Interpreter::call`] with a `Step::Fail`, which would locate `reason` again.
+fn record_fault(seams: &Seams<'_>, ctx: &RunContext, reason: &str) {
+    let id = ctx.trace.opened(
+        ctx.trace_node,
+        NodeKind::Lifecycle,
+        reason.to_string(),
+        String::new(),
+    );
+    seams.interp.narrate(&ctx.with_node(id), "fail", reason);
+    ctx.trace
+        .closed(id, NodeStatus::Failed, 0, None, None, None, None);
 }
 
 /// Runs statements and evaluates expressions over the borrowed seams. `Sync`, so the
@@ -535,7 +576,9 @@ impl Evaluator<'_, '_> {
             }
             None => "killed by a signal".to_string(),
         };
-        Err(frame.fault(format!("command failed: {line} ({error})")))
+        Err(frame
+            .fault(format!("command failed: {line} ({error})"))
+            .recorded())
     }
 
     /// A `$` command as a value (§7.11): its [command line](Self::command_line) run as

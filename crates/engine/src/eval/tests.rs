@@ -752,7 +752,10 @@ fn a_call_through_a_value_faults_on_what_is_not_a_proc() {
     };
     assert_eq!(
         evaluator.eval(&mut frame, &call, &h.ctx()),
-        Err(Fault("daemon.afkd:3: an int is not callable".into()))
+        Err(Fault {
+            reason: "daemon.afkd:3: an int is not callable".into(),
+            recorded: false,
+        })
     );
 }
 
@@ -1232,7 +1235,10 @@ fn the_withable_hooks_fault_where_the_checker_cannot_reach() {
         },
         args: Vec::new(),
     };
-    let Err(Fault(message)) = evaluator.withable(&mut frame, &plugin, &h.ctx()) else {
+    let Err(Fault {
+        reason: message, ..
+    }) = evaluator.withable(&mut frame, &plugin, &h.ctx())
+    else {
         panic!("a plugin withable ran");
     };
     assert_eq!(
@@ -1248,9 +1254,11 @@ fn the_withable_hooks_fault_where_the_checker_cannot_reach() {
     };
     assert_eq!(
         evaluator.eval(&mut frame, &worktree, &h.ctx()),
-        Err(Fault(
-            "daemon.afkd:3: a core.Scope is only valid directly after with (lang-v2 §15.1)".into()
-        ))
+        Err(Fault {
+            reason: "daemon.afkd:3: a core.Scope is only valid directly after with (lang-v2 §15.1)"
+                .into(),
+            recorded: false,
+        })
     );
 }
 
@@ -1573,6 +1581,15 @@ fn a_fail_in_an_expression_cancels_the_other_branches() {
         .iter()
         .all(|(_, _, _, label)| label != "branch 3"));
     assert_eq!(h.closed("parallel(max=2)").0, NodeStatus::Failed);
+    // The statement's fault is recorded once, when the run ends.
+    let recorded: Vec<_> = h
+        .opened()
+        .into_iter()
+        .filter(|(_, _, kind, _)| *kind == NodeKind::Lifecycle)
+        .map(|(_, parent, _, label)| (parent, label))
+        .collect();
+    let fault = h.fault("boom", "boom — 決して");
+    assert_eq!(recorded, [(None, reason(&fault).to_string())]);
 }
 
 #[test]
@@ -1733,6 +1750,274 @@ fn a_failing_proc_closes_its_node_failed() {
     let h = Harness::case(run_case!("a_failing_procs_fault_reaches_the_caller"));
     assert_eq!(h.run(), h.fault("fail(\"boom\")", "boom"));
     assert_eq!(h.closed("boom").0, NodeStatus::Failed);
+}
+
+// --- §7.10 a fault on the run's record ---------------------------------------------------
+
+/// A node of a run's record: its id, parent, kind, label and the status it closed with.
+type RecordedNode = (u64, Option<u64>, NodeKind, String, Option<NodeStatus>);
+
+/// What a run left on its record: every node it opened, in order, the ids in the order
+/// they closed, and every line it narrated.
+struct Record {
+    nodes: Vec<RecordedNode>,
+    closed: Vec<u64>,
+    lines: Vec<String>,
+}
+
+impl Record {
+    /// The nodes a fault was recorded as: the `Lifecycle` ones, as `(parent, label,
+    /// status)`, their ids aside so two runs' records compare.
+    fn faults(&self) -> Vec<(Option<u64>, String, Option<NodeStatus>)> {
+        self.nodes
+            .iter()
+            .filter(|(_, _, kind, ..)| *kind == NodeKind::Lifecycle)
+            .map(|(_, parent, _, label, status)| (*parent, label.clone(), *status))
+            .collect()
+    }
+
+    /// The narrated lines holding a `[fail]` tag.
+    fn fail_lines(&self) -> Vec<&str> {
+        self.lines
+            .iter()
+            .filter(|line| line.contains("[fail]"))
+            .map(String::as_str)
+            .collect()
+    }
+}
+
+impl Harness {
+    /// Runs `steps` in a context traced and narrated afresh: how they ended, and the
+    /// record they left.
+    fn recorded(&self, steps: &[Step]) -> (Signal, Record) {
+        let trace = Arc::new(RecordingTrace::default());
+        let sink = crate::testutil::RecordingSink::shared();
+        let ctx = self
+            .ctx()
+            .with_trace(TraceHandle::new(
+                Arc::clone(&trace) as Arc<dyn TraceSink>,
+                "svc",
+                Arc::new(EpochLogClock),
+            ))
+            .with_narration(Some(crate::log::CapturedOutput {
+                sink: Arc::clone(&sink) as Arc<dyn crate::log::LogSink>,
+                prefix: Arc::from(&b"[site] "[..]),
+                node: None,
+            }));
+        let signal = self.run_steps(&self.commands, steps, &ctx);
+        let events = trace.0.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let status = |id: u64| {
+            events.iter().find_map(|ev| match ev {
+                TraceEvent::Closed {
+                    id: closed, status, ..
+                } if *closed == id => Some(*status),
+                _ => None,
+            })
+        };
+        let nodes = events
+            .iter()
+            .filter_map(|ev| match ev {
+                TraceEvent::Opened { node, .. } => Some((
+                    node.id,
+                    node.parent,
+                    node.kind,
+                    node.label.clone(),
+                    status(node.id),
+                )),
+                _ => None,
+            })
+            .collect();
+        let closed = events
+            .iter()
+            .filter_map(|ev| match ev {
+                TraceEvent::Closed { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        let record = Record {
+            nodes,
+            closed,
+            lines: sink.trimmed(),
+        };
+        (signal, record)
+    }
+
+    /// [`Self::recorded`] over `site`'s `on_run`.
+    fn recorded_run(&self) -> (Signal, Record) {
+        self.recorded(&self.service("site").on_trigger)
+    }
+}
+
+/// The located reason `signal` faulted with.
+#[track_caller]
+fn reason(signal: &Signal) -> &str {
+    match signal {
+        Signal::Fault(reason) => reason,
+        other => panic!("the run did not fault: {other:?}"),
+    }
+}
+
+#[test]
+fn fail_after_a_step_records_a_failed_lifecycle_root() {
+    // The step's node closed ok, so without a node of its own the run would read ok.
+    let h = Harness::new("$ echo before\nfail(\"boom — 失敗\")", "");
+    let (signal, record) = h.recorded_run();
+    assert_eq!(signal, h.fault("fail(", "boom — 失敗"));
+    let located = reason(&signal).to_string();
+    let roots: Vec<_> = record
+        .nodes
+        .iter()
+        .map(|(_, parent, kind, label, status)| (*parent, *kind, label.as_str(), *status))
+        .collect();
+    assert_eq!(
+        roots,
+        [
+            (None, NodeKind::Cmd, "echo before", Some(NodeStatus::Ok)),
+            (
+                None,
+                NodeKind::Lifecycle,
+                located.as_str(),
+                Some(NodeStatus::Failed)
+            ),
+        ]
+    );
+    assert_eq!(record.fail_lines(), [format!("[site] [fail] {located}")]);
+}
+
+#[test]
+fn fail_before_any_step_still_records_the_run() {
+    // The card's `nested`: the fault is the run's first node, so its trace exists.
+    let h = Harness::new(
+        "x := \"a\"\nif x != \"\" {\n  fail(\"boom in if\")\n}\n$ echo not reached",
+        "",
+    );
+    let (signal, record) = h.recorded_run();
+    assert_eq!(signal, h.fault("fail(", "boom in if"));
+    assert!(h.commands.seen().is_empty());
+    assert_eq!(
+        record.faults(),
+        [(None, reason(&signal).to_string(), Some(NodeStatus::Failed))]
+    );
+    assert_eq!(record.nodes.len(), 1, "{:?}", record.nodes);
+    assert_eq!(
+        record.fail_lines(),
+        [format!("[site] [fail] {}", reason(&signal))]
+    );
+}
+
+#[test]
+fn a_fault_in_a_proc_or_a_fallback_is_recorded_once() {
+    struct Row {
+        body: &'static str,
+        rest: &'static str,
+        at: &'static str,
+        message: &'static str,
+    }
+    let rows = [
+        // Two procs deep: the procs' nodes close failed, then the run records the fault.
+        Row {
+            body: "outer()\n$ echo never",
+            rest: "outer :: proc() {\n  inner()\n}\n\ninner :: proc() {\n  $ echo inside\n  fail(\"deep — 深い\")\n}\n",
+            at: "fail(",
+            message: "deep — 深い",
+        },
+        Row {
+            body: "m := { \"web-ui\": \"日本\" }\nbranch := m[\"api-v2\"] ?? fail(\"no key — キー\")\n$ echo #{branch}",
+            rest: "",
+            at: "branch :=",
+            message: "no key — キー",
+        },
+        // A reason over two lines is one node, narrated a line at a time.
+        Row {
+            body: "fail(\"first line\\nsecond line\")",
+            rest: "",
+            at: "fail(",
+            message: "first line\nsecond line",
+        },
+        // A fault the evaluator raises of itself, not `fail`.
+        Row {
+            body: "m := { \"web-ui\": 1 }\nm[\"api\"] += 1\n$ echo never",
+            rest: "",
+            at: "+=",
+            message: "no key \"api\"",
+        },
+    ];
+    for row in rows {
+        let h = Harness::new(row.body, row.rest);
+        let (signal, record) = h.recorded_run();
+        assert_eq!(signal, h.fault(row.at, row.message), "{}", row.body);
+        let located = reason(&signal).to_string();
+        assert_eq!(
+            record.faults(),
+            [(None, located.clone(), Some(NodeStatus::Failed))],
+            "{}",
+            row.body
+        );
+        // Opened and closed last, after every node it unwound through.
+        let (last, ..) = record.nodes.last().unwrap();
+        assert_eq!(record.closed.last(), Some(last), "{}", row.body);
+        for (_, _, kind, label, status) in &record.nodes {
+            if *kind == NodeKind::Workflow {
+                assert_eq!(*status, Some(NodeStatus::Failed), "{label}");
+            }
+        }
+        let mut lines = located.lines();
+        let mut expected = vec![format!("[site] [fail] {}", lines.next().unwrap())];
+        expected.extend(lines.map(|line| format!("[site] {line}")));
+        let narrated: Vec<&str> = record
+            .lines
+            .iter()
+            .map(String::as_str)
+            .filter(|line| line.contains("[fail]") || line.ends_with("second line"))
+            .collect();
+        assert_eq!(narrated, expected, "{}", row.body);
+    }
+}
+
+#[test]
+fn a_failed_dollar_line_is_not_recorded_twice() {
+    // Its `Cmd` node closed failed is its record, as the command seam's `[ERR]` is.
+    let h = Harness::new("$ false\n$ echo never", "");
+    h.commands.push(CommandStatus::code(1));
+    let (signal, record) = h.recorded_run();
+    assert_eq!(
+        signal,
+        h.fault("$ false", "command failed: false (exit status 1)")
+    );
+    assert_eq!(record.faults(), []);
+    assert!(record.fail_lines().is_empty(), "{:?}", record.lines);
+    assert_eq!(
+        record
+            .nodes
+            .iter()
+            .map(|(_, _, kind, label, status)| (*kind, label.as_str(), *status))
+            .collect::<Vec<_>>(),
+        [(NodeKind::Cmd, "false", Some(NodeStatus::Failed))]
+    );
+    // Nor when it fails inside a proc, whose node closes failed around it.
+    let h = Harness::new("tidy()", "tidy :: proc() {\n  $ false\n}\n");
+    h.commands.push(CommandStatus::code(1));
+    let (_, record) = h.recorded_run();
+    assert_eq!(record.faults(), []);
+    assert!(record.fail_lines().is_empty(), "{:?}", record.lines);
+}
+
+#[test]
+fn v1_fail_and_v2_fail_leave_the_same_record() {
+    // v2's `fail` is recorded as v1's `fail` step is: one node, one line, read alike.
+    let h = Harness::new("$ echo before\nfail(\"boom — 失敗\")", "");
+    let (v2_signal, v2) = h.recorded_run();
+    let at = h.at("fail(");
+    let line = at.rsplit(':').next().unwrap().parse().unwrap();
+    let (v1_signal, v1) = h.recorded(&[Step::Fail {
+        reason: Some("boom — 失敗".into()),
+        line,
+        file: Some(h.dir.path().join("daemon.afkd")),
+    }]);
+    assert_eq!(v1_signal, v2_signal);
+    assert_eq!(v1.faults(), v2.faults());
+    assert_eq!(v1.fail_lines(), v2.fail_lines());
+    assert_eq!(v2.faults().len(), 1);
 }
 
 #[test]

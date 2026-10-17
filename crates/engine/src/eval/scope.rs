@@ -39,7 +39,7 @@ impl Evaluator<'_, '_> {
             let result = self.block(frame, body, inner);
             let signal = match &result {
                 Ok(_) => Signal::Proceed,
-                Err(Fault(reason)) => Signal::Fault(reason.clone()),
+                Err(fault) => Signal::Fault(fault.reason.clone()),
             };
             ran = Some(result);
             signal
