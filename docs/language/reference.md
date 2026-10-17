@@ -40,15 +40,15 @@ daemon.afkd:2:6: error: a condition is a bool, found int
 3. [Expressions](#3-expressions): [precedence](#31-precedence), [arithmetic and joining](#32-arithmetic-and-joining), [comparison](#33-comparison), [conditions and logical operators](#34-conditions-and-logical-operators), [fallback](#35-fallback), [field access and indexing](#36-field-access-and-indexing), [calls](#37-calls)
 4. [Statements](#4-statements): [blocks](#41-blocks), [expression statements](#42-expression-statements), [locals](#43-locals), [assignment](#44-assignment), [`if`](#45-if), [`for`](#46-for), [`break`](#47-break), [`return`](#48-return), [`fail`](#49-fail), [shell lines](#410-shell-lines), [`parallel`](#411-parallel), [`with`](#412-with), [failure rules](#413-failure-rules)
 
-**Part 2: declarations and definitions** (not yet written; until then, the design record holds the rules)
+**Part 2: declarations and definitions**
 
-5. Declarations and constants: [design record §4](../lang-v2.md#4-declarations)
-6. Procs: [design record §8](../lang-v2.md#8-procs)
-7. Agents and replies: [design record §9](../lang-v2.md#9-agents)
-8. Sandboxes: [design record §10](../lang-v2.md#10-sandboxes)
-9. Queues: [design record §11](../lang-v2.md#11-queues)
-10. Services: [design record §12](../lang-v2.md#12-services)
-11. Triggers: [design record §13](../lang-v2.md#13-triggers)
+5. [Declarations and constants](#5-declarations-and-constants): [declarations](#51-declarations), [constants](#52-constants), [settings bodies](#53-settings-bodies), [schemas](#54-schemas), [schema instances](#55-schema-instances), [local definitions](#56-local-definitions)
+6. [Procs](#6-procs): [declaring a proc](#61-declaring-a-proc), [parameters](#62-parameters), [calling a proc](#63-calling-a-proc), [procs as values](#64-procs-as-values), [context and tracing](#65-context-and-tracing)
+7. [Agents and replies](#7-agents-and-replies): [declaring an agent](#71-declaring-an-agent), [agent settings](#72-agent-settings), [sending](#73-sending), [replies](#74-replies), [sessions](#75-sessions)
+8. [Sandboxes](#8-sandboxes): [declaring a sandbox](#81-declaring-a-sandbox), [applying a sandbox](#82-applying-a-sandbox)
+9. [Queues](#9-queues): [declaring a queue](#91-declaring-a-queue), [joining a queue](#92-joining-a-queue), [capacity at run time](#93-capacity-at-run-time)
+10. [Services](#10-services): [declaring a service](#101-declaring-a-service), [service settings](#102-service-settings), [slots](#103-slots), [lifecycle](#104-lifecycle), [kept runs](#105-kept-runs), [instances](#106-instances), [`self` and service values](#107-self-and-service-values)
+11. [Triggers](#11-triggers): [trigger kinds](#111-trigger-kinds), [`interval`](#112-interval), [`daily`](#113-daily), [`hourly`](#114-hourly), [`monthly`](#115-monthly), [`fswatch`](#116-fswatch), [`webhook`](#117-webhook), [`manual`](#118-manual), [plugin trigger kinds](#119-plugin-trigger-kinds)
 
 **Part 3: programs and the runtime** (not yet written; until then, the design record holds the rules)
 
@@ -66,7 +66,7 @@ A config is a tree of `.afkd` files rooted at one entry file, `daemon.afkd`. How
 
 - A file is UTF-8 text with the extension `.afkd`.
 - A file is at most 4 MiB.
-- Brackets, blocks, bodies, operator chains and `#{…}` interpolations nest at most 256 deep. A constant's value nests at most 256 deep too, and its other limits are chapter 5's.
+- Brackets, blocks, bodies, operator chains and `#{…}` interpolations nest at most 256 deep. A constant's value nests at most 256 deep too, and its other limits are §5.2's.
 - No file names its package: the directory it sits in does. A `package` line is an error wherever it stands, and the rest of the file is read as if the line were gone.
 - A `#!` line is allowed as the very first line of a file, and is ignored, so `#!/usr/bin/env afkd` works.
 - A plugin's config file and the client file `top.afkd` are written in the same language, but hold settings only: no imports and no declarations (design record [§16.4](../lang-v2.md#164-plugin-config-files) and [§17.2](../lang-v2.md#172-client-file-topafkd)).
@@ -309,7 +309,7 @@ entry         = ( identifier | string_lit ) ':' expr
 - A duration is a whole number of milliseconds in 64 bits, so the longest literal is `106751991167d7h12m55s807ms`.
 - A duration's numbers are whole: `1.5s` is an error, written `1500ms` or `1s500ms`.
 
-**Jitter ranges** are two durations joined by `~`, low first: `1m~3m`. A range is only ever the value of a setting whose schema takes one, such as an `interval` service's `every` (chapter 11), and each read of the setting picks a duration uniformly in the range. Spaces around the `~` are allowed, and `afkd fmt` drops them.
+**Jitter ranges** are two durations joined by `~`, low first: `1m~3m`. A range is only ever the value of a setting whose schema takes one, such as an `interval` service's `every` (§11.2), and each read of the setting picks a duration uniformly in the range. Spaces around the `~` are allowed, and `afkd fmt` drops them.
 
 **Booleans** are `true` and `false`.
 
@@ -317,7 +317,7 @@ entry         = ( identifier | string_lit ) ':' expr
 
 **Enum values** are a `.` directly followed by a member's name, `.staging`, where an expression starts. The value belongs to the enum its context expects (§2.4).
 
-**Lists** are `[ a, b, c ]`, items separated by commas. A list on one line has no trailing comma; a list over several lines ends every item, the last one included, with a comma. `[ ]` is the empty list. A setting writes a list without its brackets, `paths "docs/", "README.md"` (chapter 5); code and constants always write them.
+**Lists** are `[ a, b, c ]`, items separated by commas. A list on one line has no trailing comma; a list over several lines ends every item, the last one included, with a comma. `[ ]` is the empty list. A setting writes a list without its brackets, `paths "docs/", "README.md"` (§5.3); code and constants always write them.
 
 **Maps** are `{ key: value, … }`, with the comma rules of lists. A key is literal: a bare identifier key is the string of its spelling and is never looked up, and a key that is not an identifier is quoted, `{ "web-ui": 8788 }`. `afkd fmt` writes an identifier key bare. `{ }` is the empty map. Lists and maps are typed in §2.3.
 
@@ -462,7 +462,7 @@ The language is statically typed: every expression's type is known at load, befo
 | agent types | an agent of one kind, and its reply | `claude.Agent`, `claude.Reply` | §2.8 |
 | error types | why a call failed | `fs.Error`, `kanban.Error` | §2.9 |
 | handle types | items a plugin hands over | `kanban.Card` | §2.10 |
-| schema types | settings types a config declares | `Target`, and its instances | chapter 5 |
+| schema types | settings types a config declares | `Target`, and its instances | §5.4 |
 
 ```text
 type           = base [ '?' ]
@@ -553,14 +553,14 @@ enum_decl = identifier '::' 'enum' '{' identifier { ',' identifier } [ ',' ] '}'
 enum_val  = '.' identifier | qualified_name '.' identifier     (Target.staging, shared.Target.staging)
 ```
 
-An enum is a closed set of names, declared at the top level of a package or in a block (chapter 5).
+An enum is a closed set of names, declared at the top level of a package or in a block (§5.1, §5.6).
 
 - The enum's name is `Ada_Case` and its members are `lower_snake` (§1.5). It has at least one member, no member twice, and no two members that differ only in case.
 - **`.member`** is a value wherever the expected enum is known: an argument, a return value, a parameter's default, an assignment to a local or field that holds the enum, a struct literal's field, either side of `==` or `!=` whose other side is the enum, the second argument of `contains` over a list of it, and an item of a list whose item type is known. Elsewhere the value is written in full, `Target.staging`, or `shared.Target.staging` for another package's enum.
 - Enum values compare with `==` and `!=`, only against values of the same enum, and are not ordered. They interpolate as the member's name, and they are list items and map keys.
 - An enum and a `string` never convert into each other: `"#{t}"` is the member's name as a string.
 - `Target` alone is a type, not a value, and no literal builds one.
-- **afkd's and plugins' enums** are the sets afkd or a plugin defines for a setting or an argument. Code writes their values the same way, `at=.bottom`. A setting writes the bare word, `effort high`, because a setting's value is never a variable; a member of a config's own enum is a bare word in a schema instance's settings too (chapter 5).
+- **afkd's and plugins' enums** are the sets afkd or a plugin defines for a setting or an argument. Code writes their values the same way, `at=.bottom`. A setting writes the bare word, `effort high`, because a setting's value is never a variable; a member of a config's own enum is a bare word in a schema instance's settings too (§5.5).
 - A set of strings is not a type: `target: "staging" | "production"` is an error whose hint is the enum to declare.
 
 ```afkd
@@ -631,7 +631,7 @@ init        = identifier ':' expr
 - `repo.path` reads a field. On a local or a parameter, `repo.branch = "main"` changes that copy only (§2.12). A constant of a struct type is immutable.
 - `==` and `!=` compare every field. A struct compares only when all its fields do, so one holding a proc value, a `core.Process_Result` or a `core.Run` does not compare.
 - A struct does not interpolate; interpolate a field. There are no methods, embedding or generics.
-- A named settings object with defaults, optional fields or code of its own is a schema instance instead (chapter 5).
+- A named settings object with defaults, optional fields or code of its own is a schema instance instead (§5.4).
 
 <!-- validate: decl -->
 ```afkd
@@ -737,7 +737,7 @@ param     = identifier ':' type
 returns   = type | '(' type { ',' type } ')'
 ```
 
-A proc type is the type of a proc value: a named proc used as a value, of the signature it declares. Declaring procs, and which procs are values, is chapter 6.
+A proc type is the type of a proc value: a named proc used as a value, of the signature it declares. Declaring procs, and which procs are values, is §6.4.
 
 - A proc type goes wherever a type does: a parameter, a return value, an annotated local, a struct field, a list or map item, a `T?`.
 - Its parameters are written `name: T`, but only their types count: `proc(dir: string) -> bool` and `proc(d: string) -> bool` are one type. It has no defaults and no `~` parameters. Two proc types are the same when their parameter types, in order, and their return types are.
@@ -789,8 +789,8 @@ The runtime's own values have types in `import "core"`, a webhook's request in `
 
 | Type | Fields | Comes from |
 | --- | --- | --- |
-| `core.Run` | `id`, `scratch_dir` | a run's slots (chapter 10) |
-| `core.Outcome` | `ok`, `duration`, `error` | a tracker's `on_done`, `on_park` and `on_fail` hooks (chapter 11) |
+| `core.Run` | `id`, `scratch_dir` | a run's slots (§10.3) |
+| `core.Outcome` | `ok`, `duration`, `error` | a tracker's `on_done`, `on_park` and `on_fail` hooks (§11.9) |
 | `core.Process_Result` | `ok`, `code`, `stdout`, `stderr`, `error`, `duration` | `sh`, `git.fetch`, and a `$` command used as a value (§4.10) |
 | `core.Service` | `name` | `self` and a reference to a service |
 | `core.Sandbox` | none | a reference to a sandbox |
@@ -798,7 +798,7 @@ The runtime's own values have types in `import "core"`, a webhook's request in `
 | `core.Scope` | none | a withable, valid only directly after `with` (§4.12) |
 | `webhook.Request` | `method`, `path`, `body`, `headers` | a webhook service's `on_run` |
 | `claude.Agent`, `codex.Agent` | none | a reference to an agent of the kind |
-| `claude.Reply` | `ok`, `text`, `duration`, `error`, `cost`, `turns`, `session` | a send to a claude agent (chapter 7) |
+| `claude.Reply` | `ok`, `text`, `duration`, `error`, `cost`, `turns`, `session` | a send to a claude agent (§7.4) |
 | `codex.Reply` | `ok`, `text`, `duration`, `error`, `turns`, `session` | a send to a codex agent |
 | `claude.Session`, `codex.Session` | none | `claude.session_open`, `codex.session_open` |
 | `<leaf>.Agent`, `<leaf>.Reply` | the reply: `ok`, `text`, `duration`, `error`, and the fields the plugin declares | an agent of a plugin's main worker kind; `<leaf>.<Kind>_Agent` and `<leaf>.<Kind>_Reply` for its other kinds |
@@ -943,7 +943,7 @@ note :: proc(card: kanban.Card, text: string) {
 - A constant takes the type of its value and is never annotated.
 - A local takes the type of its value, `name := value`, or carries an annotation, `name: T = value`, which its value must fit (§4.3). An annotation is how a local holds a type its value does not show: `hint: string? = nil`, `items: list[string] = [ ]`.
 - A parameter has a type, a default, or both: `tries: int`, `tries := 3`, `tries: int = 3`. An enum parameter's default and an optional parameter need the annotation: `target: Target = .staging`, `hint: string? = nil`.
-- A proc that returns a value declares `-> T`, or `-> (A, B)` for several (chapter 6).
+- A proc that returns a value declares `-> T`, or `-> (A, B)` for several (§6.1).
 - An empty list or map literal takes its item type from where it stands (§2.3).
 - `afkd fmt` keeps a local's annotation as written.
 
@@ -1009,7 +1009,7 @@ From tightest to loosest:
 | 6 | `==` `!=` `<` `<=` `>` `>=` | §3.3; never chained |
 | 7 | `&&` | `bool`s, short-circuit |
 | 8 | `\|\|` | `bool`s, short-circuit |
-| 9 | `<-` | a send: an agent on the left, the prompt on the right (chapter 7) |
+| 9 | `<-` | a send: an agent on the left, the prompt on the right (§7.3) |
 
 ```text
 expr       = or_expr [ '<-' expr ]
@@ -1160,8 +1160,8 @@ field = postfix '.' identifier
 index = postfix '[' expr ']'
 ```
 
-- `a.b` reads a field of a struct, a schema instance, a handle or a built-in value (§2.5, §2.8, §2.10). On a package, a std package or a plugin it selects a member: `shared.REPO`, `fs.read_file`, `kanban.Card`. On a service, `.1` selects an instance copy (chapter 10).
-- `m[key]` reads a map's key, whatever the key: `m["blog"]`, `m[name]`, `m["web-ui"]`, `m["#{repo}-dir"]`. In code, `m.b` on a map is an error: a dot never reads a key. A setting's value may read `m.b` (chapter 5).
+- `a.b` reads a field of a struct, a schema instance, a handle or a built-in value (§2.5, §2.8, §2.10). On a package, a std package or a plugin it selects a member: `shared.REPO`, `fs.read_file`, `kanban.Card`. On a service, `.1` selects an instance copy (§10.6).
+- `m[key]` reads a map's key, whatever the key: `m["blog"]`, `m[name]`, `m["web-ui"]`, `m["#{repo}-dir"]`. In code, `m.b` on a map is an error: a dot never reads a key. A setting's value may read `m.b` (§5.3).
 - A key read is a `T?` (§2.6), except a path of literal keys off a constant, `SITES["blog"]["dir"]`, which is a plain `T` whose keys are checked at load.
 - `xs[i]` indexes a list from `0`. A negative or out-of-range index fails the run, and in a constant it is a load error.
 
@@ -1207,7 +1207,7 @@ args = arg { ',' arg } [ ',' ]
 arg  = expr | identifier '=' expr
 ```
 
-- Procs, values of a proc type, the prelude's functions, the std packages' functions and plugins' actions are callable. Agents are sent to with `<-` (chapter 7), never called.
+- Procs, values of a proc type, the prelude's functions, the std packages' functions and plugins' actions are callable. Agents are sent to with `<-` (§7.3), never called.
 - Arguments bind positionally, in order. A parameter declared with `~` is named-only, and is always passed as `name=value`: `sh("make", timeout=5m)`. A named argument follows every positional one.
 - An argument list over several lines follows the comma rules of lists (§1.7).
 - A value of a proc type is called as a proc is, `step(dir)` or `c.run(dir)`, its arguments positional only, since a proc type's parameter names do not count (§2.7).
@@ -1264,7 +1264,7 @@ Statements stand in proc bodies and in code slots, and run in order. The top lev
 ```text
 statement = local | assignment | expr_stmt | if_stmt | for_stmt | 'break'
           | return_stmt | shell_line | parallel_stmt | with_stmt | block
-          | local_declaration                              (chapter 5)
+          | local_declaration                              (§5.6)
 ```
 
 ### 4.1 Blocks
@@ -1275,7 +1275,7 @@ block = '{' { statement } '}'
 
 - `{ … }` groups statements and opens a scope. A local declared in a block is visible from its declaration to the block's end, and nowhere else.
 - A bare block is a statement of its own. Its main use is grouping several statements into one `parallel` branch (§4.11).
-- A block may also hold `::` declarations, which are visible in the whole block (chapter 5).
+- A block may also hold `::` declarations, which are visible in the whole block (§5.6).
 
 <!-- validate: steps -->
 ```afkd
@@ -1718,7 +1718,7 @@ with_stmt = 'with' expr block
 - Teardown runs when the block ends for any reason: success, `return`, `break`, `fail(…)`, a failure of the run, a timeout or a stop.
 - Scopes nest, and an inner scope sees the outer ones: sandboxes meet, env overlays stack with the inner value winning, and the current directory moves into a worktree.
 - Everything called inside the block runs in the scope, procs and agent sends included.
-- When every slot of a service is wrapped whole in the same `with sandbox(…)` or `with env.vars(…)`, it is an error: the service's own `sandbox` or `env` setting does that (chapter 10). Wrapping only some slots stays legal.
+- When every slot of a service is wrapped whole in the same `with sandbox(…)` or `with env.vars(…)`, it is an error: the service's own `sandbox` or `env` setting does that (§10.2). Wrapping only some slots stays legal.
 
 ```afkd
 import "core"
@@ -1796,3 +1796,1735 @@ if !merged { fail("the push did not land") }
 - `== nil cannot read the error git.is_merged returns`, and `!= nil`. Hint: `destructure it and test the error, nil when the call worked: _, err := git.is_merged(…), then if err != nil { … }`.
 - `<callee> returns 2 values, where one value is expected` (§3.7).
 - Fails the run: `index 5 is out of range for a list of 2 items`, `no key "gone"`, `division by zero`, `integer overflow`, `float overflow`, `duration overflow`, `int: <x> is outside the 64-bit integer range`, `sh's command list is empty`, and `max must be at least 1, not 0`.
+
+## 5. Declarations and constants
+
+### 5.1 Declarations
+
+```text
+decl       = identifier '::' definition
+definition = expr                                         (a constant, §5.2)
+           | proc_decl                                    (§6.1)
+           | struct_decl | enum_decl                      (§2.5, §2.4)
+           | schema_decl | instance                       (§5.4, §5.5)
+           | 'queue' [ body ]                             (§9.1)
+           | 'sandbox' [ body ]                           (§8.1)
+           | 'agent' '(' qualified_name ')' [ body ]      (§7.1)
+           | 'service' '(' qualified_name ')' [ body ]    (§10.1)
+```
+
+The top level of a file holds its imports (chapter 12), then declarations and the `daemon { … }` block, in any order. Every declaration has the shape `name :: value`:
+
+| Form | Declares | Section |
+| --- | --- | --- |
+| `NAME :: value` | a constant | §5.2 |
+| `name :: proc(params) -> T { … }` | a proc | §6.1 |
+| `Name :: struct { … }`, `Name :: enum { … }` | a struct or an enum type | §2.5, §2.4 |
+| `Name :: schema { … }` | a schema: a settings type of the config's own | §5.4 |
+| `name :: Schema { … }` | an instance of a schema | §5.5 |
+| `name :: agent(kind) { … }` | an agent of a worker kind | §7.1 |
+| `name :: sandbox { … }` | a sandbox policy | §8.1 |
+| `name :: queue` or `name :: queue { … }` | a queue lane | §9.1 |
+| `name :: service(kind) { … }` | a service and its trigger kind | §10.1 |
+
+- **Immutable.** A top-level name is never assigned (§4.4).
+- **Order-independent.** A declaration may use a name declared later in the file, or in another file of the package.
+- **Unique per package.** A name is declared once across all the files of its package, and two names that differ only in case are an error (§1.4). The same name in two packages is two declarations, `shared.develop` and `apps.develop`.
+- **The kind is fixed.** The kind in parentheses after `agent` and `service` is a name written in the source, never computed: a compiled-in kind, under the name its import binds, or a plugin's.
+- **Named in its case** (§1.5): `UPPER_SNAKE` constants, `Ada_Case` types and schemas, `lower_snake` for the rest.
+- **The `daemon { … }` block** is the daemon's own settings, not a declaration: one per config, in package main (design record [§17.1](../lang-v2.md#171-daemon-block)).
+- **No top-level code.** Statements stand only in procs and slots (§4). A `for` at the top level is an error: there is no templated declaration, so each definition is written out, and the code they share goes in a proc they call.
+- A constant, struct, enum, agent, sandbox or proc may also be declared inside a block of code (§5.6).
+
+```afkd
+import "core"
+import "core:daily"
+import "vendor:claude"
+
+REPO :: "/srv/afkd"
+
+Verdict :: enum { approved, rejected }
+
+reviewer :: agent(claude) {
+  model "opus"
+}
+
+nightly :: service(daily) {
+  at       "02:30"
+  work_dir REPO
+
+  on_run(run: core.Run) {
+    if review(run) == .rejected { fail("the nightly diff was rejected — 却下") }
+  }
+}
+
+review :: proc(run: core.Run) -> Verdict {
+  reply := reviewer <- "Review the diff in #{run.scratch_dir}. Answer approved or rejected."
+  if reply.ok && reply.text == "approved" { return .approved }
+  return .rejected
+}
+```
+
+`nightly` uses `review`, which is declared after it.
+
+**Errors**
+
+- `"<name>" is declared twice in package <package>`, with the note `first declared here (<file>:<line>)`. Hint: `rename one of them, or delete one`.
+- `"<name>" and "<name>" differ only in case` (§1.4).
+- ``a `for` runs only inside a proc or a slot``. Hint: `write each definition out, and put the part they repeat in a proc they call`.
+- `` expected `::` after `<name>`, found `:=` `` (§1.6).
+- `` expected `(` and the agent kind, as in `agent(claude)`, found `{` ``, and `` expected `(` and the service kind, as in `service(interval)`, found `{` ``, for a definition with no kind.
+- `"<name>" is both a top-level name of package <package> and a name imported in this file` (chapter 12).
+
+### 5.2 Constants
+
+```text
+constant = identifier '::' expr
+```
+
+A constant names a value that is known at load.
+
+- **Load-time values only.** The value is an expression of literals, other constants of any package, `env.get(…)`, operators, interpolation, and list, map and struct literals. A named proc and a schema instance are values too (§6.4, §5.5). Nothing else is called: `env.get` is the one call, and it reads the variable as the constant is evaluated.
+- **Typed by its value.** A constant is never annotated (§2.11). `GH_TOKEN :: env.get("GH_TOKEN")` is a `string?`, and `HOOK :: env.get("HOOK_API") ?? "dev-hook"` a `string`.
+- **No run data.** No run exists at load, so a constant never reads `run`. Code gets the run from its slot's parameter (§10.3).
+- **No cycles.** A constant that depends on itself, directly or through other constants, is an error that names the chain.
+- **Immutable, all of it.** `REPO = …`, `SITES["blog"] = …` and `CHECKS += [ … ]` are errors (§4.4). Copy a constant into a local to change the copy.
+- **Faults are load errors.** A division by zero, an overflow, an index out of range and a missing key of a literal key path (§3.6) fail the load where code would fail the run.
+
+The limits on a constant's value:
+
+| Limit | Bound | What counts |
+| --- | --- | --- |
+| Nesting | 256 deep | lists, maps, structs and instances inside one another, the innermost value a level, so `[ [ 1 ] ]` is 3 deep; the type the value is inferred counts too |
+| Values | 100,000 per constant | each scalar, `nil` and proc counts one, and each list, map, struct and instance one beside what it holds, so `[ 1, 2 ]` is 3 |
+| Text | 4 MiB per constant | the UTF-8 bytes of every string the value owns, its map keys and its struct and field names included |
+| Reads | 400,000 values and 16 MiB of text per load | every read of a constant counts the constant whole, before it is copied: a constant's value reading another, and each read in code or in a setting |
+
+Each constant a value reads counts whole, however little of it the value keeps: `[ BIG[0], BIG[0] ]` counts `BIG` twice. A constant past a bound has no value, so a chain of constants that each read the next is one error where it crosses the bound, and every read after the load's bound fails without another message.
+
+<!-- validate: decl -->
+```afkd
+REPO      :: "/srv/afkd"
+TRIES     :: 3
+PARK_AT   :: 0.92
+POLL      :: 1h30m
+GH_TOKEN  :: env.get("GH_TOKEN")
+HOOK      :: env.get("HOOK_API") ?? "dev-hook"
+DOCS      :: "#{REPO}/docs"
+CHECKS    :: [ "cargo fmt --check", "cargo clippy -- -D warnings" ]
+ALL_TRIES :: TRIES * 2
+SITES :: {
+  blog: { dir: "/srv/blog", host: "blog.example.com" },
+  "web-ui": { dir: "/srv/web ui", host: "ウェブ.example.com" },
+}
+BLOG_DIR :: SITES["blog"]["dir"]
+```
+
+**Errors**
+
+- `a constant must be known at load: <what> is not`, at the part of the value that is not: `a call is not`, `prelude function "sh" is not`, `fs.read_file is not`, `agent "builder" is not` and `an agent send is not`. Hint: `a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals`.
+- `constant cycle: ROOT -> HOME -> ROOT`, at the first constant of the chain. Hint: `a constant cannot depend on itself`.
+- `unknown name "run"`, for run data in a constant or a setting. Hint: `settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR`.
+- `cannot assign to constant "<name>"` (§4.4).
+- `nesting deeper than 256`, at the constant's name. Hint: `lists, maps, structs and instances nest at most 256 deep in a constant's value and in its type`.
+- `value larger than 100000 values` and `value larger than 4 MiB of text`. Hint: `a constant's value holds at most 100000 values and 4 MiB of text, and each constant it reads counts whole`.
+- `constants read more than 400000 values in all` and `constants read more than 16 MiB of text in all`. Hint: `the constants of a load read at most 400000 values and 16 MiB of text in all, and each read counts the constant it reads whole`.
+- `division by zero`, `integer overflow`, `float overflow` and `duration overflow` (§3.2), `index 5 is out of range for a list of 3 items` and `constant map ROOTS has no key "blgo"` (§3.6), each at the value.
+
+### 5.3 Settings bodies
+
+```text
+body       = '{' { setting } '}'
+setting    = identifier ( expr [ '~' expr ]               (a value, or a jitter range, §1.7)
+                        | expr ',' expr { ',' expr }      (a list without brackets)
+                        | slot )                          (§10.3)
+slot       = '(' [ slot_param { ',' slot_param } [ ',' ] ] ')' block
+slot_param = name ':' type
+```
+
+The bodies of a queue, a sandbox, an agent, a service and a schema instance are settings bodies: each line is a key and its value. A body is declarative, never code; its slots hold code (§10.3).
+
+- **One per line.** A setting is `key value`, one per line, or separated by `;` (§1.3).
+- **Typed keys.** Every key has a type its body's schema gives it: §7.2's for an agent, §8.1's for a sandbox, §9.1's for a queue, §10.2's and the trigger kind's for a service, and the schema's fields for an instance.
+- **Values.** A value is read at load, as a constant is: a literal, a constant, `env.get(…)` with a `??` fallback where the key takes a `string`, an interpolated string, a list or map literal, or the name of a definition where the key takes one, such as `sandbox repo_jail`.
+- **Bare words.** A key that takes one of afkd's or a plugin's words takes it bare: `effort high`, `network none`, `keep_runs on_fail`. A key or field of a config's own enum takes its member bare too: `stage canary`. A quoted word and a `.word` are errors.
+- **Lists without brackets.** A key typed as a `list` takes its items with commas between them: `tools "Bash", "Edit", "Read"`, `days mon, wed, fri`.
+  - One item is a list of one: `match "**/*.md"`.
+  - A value that is already a list is that list, not a list of lists: `paths DOC_PATHS`, with `DOC_PATHS :: [ "docs", "README.md" ]`.
+  - A line that ends in `,` carries the list onto the next line (§1.3), so a long list is one item per line.
+  - The empty list keeps its brackets: `ignore [ ]`.
+  - Brackets stay legal, and `afkd fmt` drops them, writing one item per line under the first when the list does not fit on one.
+  - Only a setting drops them. In code and in a constant, a list literal keeps its brackets.
+- **Maps.** A key whose value is a map takes a map literal, `env { GH_TOKEN: TOKEN }`, whose braces are the map's and whose entries need commas. An entry's value is any value the map's item type takes, a bare word included.
+- **Dotted map reads.** A setting's value may read a constant map's key with a dot as well as with brackets, `work_dir SITES.blog.dir`, in an interpolation too. Code reads a key with brackets only (§3.6).
+- **Slots.** A key that the schema makes a code slot takes a parameter list and a block: `on_start() { … }`, `on_run(run: core.Run) { … }` (§10.3).
+- **Each key once.** An unknown key, and a key written twice, are errors. A required key left out is an error at the definition's name.
+- `afkd fmt` lines up the values of consecutive one-line settings, and sets each slot apart with a blank line.
+
+```afkd
+import "core"
+import "core:env"
+import "core:fswatch"
+
+TOKEN     :: env.get("GH_TOKEN") ?? ""
+DOC_PATHS :: [ "docs", "README.md" ]
+SITES     :: { blog: { dir: "/srv/blog" }, "web-ui": { dir: "/srv/web ui" } }
+
+docs :: service(fswatch) {
+  paths    DOC_PATHS
+  events   create, modify
+  match    "**/*.md"
+  ignore   "**/node_modules/**", "**/下書き/**", "*.tmp"
+  debounce 2s
+
+  work_dir    SITES.blog.dir
+  autostart   false
+  description "Rebuilds #{SITES["web-ui"]["dir"]} when the docs change — ドキュメント"
+  env         { GH_TOKEN: TOKEN, LOG_LEVEL: "info" }
+
+  on_run(run: core.Run, changes: list[string]) {
+    $ ./build-docs.sh #{len(changes)}
+  }
+}
+```
+
+**Errors**
+
+- `unknown setting "<key>" for <body>`, where `<body>` names the body as `service(daily)`, `agent(codex)`, `queue`, `sandbox` or `instance of Target`. Hint: `did you mean "days"?`, or `its settings are capacity` when nothing is near. A key of the other agent kind gets the note `tools is a setting of claude`, hint `remove it, or declare agent(claude)`.
+- `setting "<key>" is set twice`, with the note `the first is here (<file>:<line>)`. Hint: `remove one of them`.
+- `missing required setting "<key>" for <body>`, at the definition's name. Hint: `add at "…"`, `add every 5m`, or for a slot `add on_run(run: core.Run) { … }`.
+- `expected <type>, found <type>`, with the note `setting "capacity" takes an int`. Hint: `write 4 without quotes`, or the fix for the value written. A constant of the wrong type gets a second note at the constant: `"PORT" is an int, declared here (daemon.afkd:2)`.
+- `<key> has no value "<word>"`, with the note `priority takes low, normal or high`. Hint: `did you mean "high"?`, or `write one of its words, such as priority low`.
+- `<key> takes a bare word`, for a value that is not one. Hint: `write one of low, normal or high`.
+- `<word> is a bare word here`, for a quoted word. Hint: `write high, without quotes`.
+- `.<word> is written bare in a setting`. Hint: `write priority high`.
+- `unknown name "<word>"`, for a bare word that names nothing. Hint: `a string is quoted: "opus"` where the key takes a string, `did you mean "true"?` for a bool, `did you mean "heavy" (daemon.afkd:2)?` for a name near one in scope, and `declare it: lane :: queue { … }` or `declare it: jail :: sandbox { … }` where the key takes a definition.
+- `<key> must be <min> to <max>, not <n>`, as in `capacity must be 0 to 32, not 33`, or `<key> must be at least 1, not 0` for a key with no upper bound.
+- `<key> takes an absolute path, not "<path>"`. Hint: `start it with /; a relative path, "." included, is an error here`.
+- `"<name>" is not an environment variable name`, for a map key of `env`, with the note `a name is letters, digits and _, not starting with a digit`. Hint: `write GH_TOKEN`.
+- `<key> takes no jitter range`. Hint: `write one duration`. The range's own errors are §1.7's.
+- `<key> takes a value, not a { … } block`. Hint: `write autostart true`.
+- `"<key>" is not a code slot: only a slot takes parameters`. Hint: `drop the parameters: env …`.
+- `` the list after `<key>` ends in `,`, but no item follows `` (§1.3).
+- `` setting `<key>` has no value ``. Hint: ``write `<key> value` or `<key> { ... }` ``.
+- `a jitter range is written lo~hi, not lo to hi` (§1.7).
+- The slot errors are §10.3's.
+
+### 5.4 Schemas
+
+```text
+schema_decl  = identifier '::' 'schema' '{' schema_field { ',' schema_field } [ ',' ] '}'
+schema_field = identifier ':' type [ '=' expr ]
+             | identifier ':' proc_type                   (a slot)
+```
+
+A schema is a settings type of the config's own: an agent or a service is a body afkd's schemas check, and an instance is a body a config's schema checks.
+
+- `Name :: schema { field: type, … }`, at the top level only. The schema's name is `Ada_Case`, its fields are `lower_snake` (§1.5), and its fields follow the comma rules of lists (§1.7). A schema declares at least one field.
+- **Defaults.** A field may carry a default, `retries: int = 3`: a load-time value of the field's type, as a constant's value is (§5.2).
+- **Optional fields.** A field typed `T?` may be left out of an instance, and is then `nil` (§2.6).
+- **Slots.** A field whose whole type is a proc type, `on_done: proc()` or `pick: proc(xs: list[string]) -> string`, is a code slot, with each parameter written `name: T`. A slot field has no default and is never optional.
+- **Proc values.** A value field may hold proc values inside a list or a map, `checks: list[proc(dir: string) -> bool]`, which an instance fills by name (§6.4).
+- A field may be of any type a struct field may: a primitive, a list or map, an enum, a struct, another schema, and a `T?` of any of them.
+
+<!-- validate: decl -->
+```afkd
+Stage :: enum { canary, stable }
+
+Target :: schema {
+  host: string,
+  retries: int = 3,
+  stage: Stage = .canary,
+  notify: string?,
+  checks: list[proc(dir: string) -> bool],
+  on_done: proc(),
+  pick: proc(hosts: list[string]) -> string,
+}
+```
+
+**Errors**
+
+- `a schema declares at least one field`. Hint: ``write its fields: `Name :: schema { field: type, … }` ``.
+- `field "<field>" is declared twice`, with a note at the first. Hint: `delete one`.
+- ``schema field `<field>` needs a type``, for `retries := 3`. Hint: ``write `retries: T = default` ``.
+- `a slot field has no default`. Hint: ``leave it out of an instance to do nothing, or write it there: `on_done(note: string) { … }` ``, with the slot's parameters.
+- `a slot field is never optional`. Hint: `a slot that returns nothing may be left out of an instance already`.
+- ``parameter `<name>` of a slot type needs a type``. Hint: ``write `xs: T` ``.
+- `a schema is declared at the top level, not inside a proc or slot`. Hint: `move "Target" to the top level of the file`.
+- `a constant must be known at load: a call is not`, for a default that is not a load-time value (§5.2).
+- `schema "<name>" is not Ada_Case` (§1.5).
+
+### 5.5 Schema instances
+
+```text
+instance = identifier '::' qualified_name body
+```
+
+An instance fills in a schema with a settings body, as an agent or a service fills in afkd's.
+
+**Filling one in.**
+
+- `name :: Schema { … }`, at the top level only. An instance's name is `lower_snake`. The schema is one of the file's package, `Target`, or of a package it imports, `deploy.Target`.
+- The body follows every rule of §5.3. A field of a config's enum takes its member bare, `stage stable`, and so does an item of a list of it or an entry of a map of it. A field of a schema's type takes an instance by name, and a list field takes a lone item as a list of one.
+- A field with no default that is not a `T?` must be written. A defaulted field left out takes its default, and a `T?` left out is `nil`, which may also be written.
+- A slot is written as a service's slot is (§10.3), with the schema's whole signature: `on_done() { … }`, `pick(hosts: list[string]) { … }`. Every parameter is written in order with the schema's type, the names are free, and `_` skips one. The return type is the schema's and is not written again.
+- A slot that returns nothing may be left out, and calling it then does nothing. A slot that returns a value must be written, and returns one on every path.
+
+**Using one.**
+
+- An instance is a value of its schema's type: a parameter `t: Target` takes one, `staging.host` reads a field, and `staging.on_done()` calls a slot. A slot runs in its caller's context, as a proc does (§6.5).
+- A constant list may hold instances by name: `TARGETS :: [ staging, production ]` is a `list[Target]`.
+- Instances are fixed at load. Assigning a field, through the instance or through a parameter or local that holds it, is an error.
+- A schema's value is never compared with `==` or `!=`, looked for with `contains` or interpolated: interpolate a field. A slot is called, never read as a value.
+- Schemas and instances are exported across packages: `deploy.Target`, `deploy.staging`, `deploy.staging.on_done()`.
+- A written slot runs as a proc named `<instance>::<slot>`, such as `staging::on_done`, which is the node a run's tree shows. It is a node of the call graph, so recursion through it is an error (§6.3). A call through a value of the schema's type, `t.on_done()`, reaches the slot of that name in every instance.
+- An instance runs nothing by itself: it has no trigger and no lifecycle, and only code calls its slots.
+
+```afkd
+import "core"
+import "core:manual"
+
+Stage :: enum { canary, stable }
+
+Target :: schema {
+  host: string,
+  retries: int = 3,
+  stage: Stage = .canary,
+  notify: string?,
+  on_done: proc(),
+  pick: proc(hosts: list[string]) -> string,
+}
+
+staging :: Target {
+  host  "staging.example.com"
+  stage canary
+
+  on_done() {
+    $ ./notify.sh "staging is live — ステージング"
+  }
+
+  pick(hosts: list[string]) {
+    if len(hosts) == 0 { fail("no staging host") }
+    return hosts[0]
+  }
+}
+
+production :: Target {
+  host    "example.com"
+  retries 5
+  stage   stable
+  notify  "#ops"
+
+  pick(_: list[string]) {
+    return "example.com"
+  }
+}
+
+TARGETS :: [ staging, production ]
+
+deploy :: service(manual) {
+  on_run(run: core.Run) {
+    for t in TARGETS {
+      host := t.pick([ t.host ])
+      r := sh([ "./deploy.sh", host, "#{t.retries}", "#{t.stage}" ], timeout=30m)
+      if !r.ok { fail("#{t.host}: #{r.error}") }
+      t.on_done()
+      $ echo #{t.notify ?? "no channel"}
+    }
+  }
+}
+```
+
+`production` leaves `on_done` out, so `t.on_done()` does nothing for it.
+
+**Errors**
+
+- `missing required setting "<field>" for instance of <Schema>`, at the instance's name. Hint: `add host "…"`, or for a slot that returns a value `add pick(xs: list[string]) { … }`.
+- `unknown setting "<key>" for instance of <Schema>`. Hint: `did you mean "retries"?`.
+- `pick is missing parameter "xs"`, `parameter "xs" of pick is list[string], not map[string]` and `too many parameters: on_done takes none`, for a slot written with another signature. Hint: `write pick(xs: list[string])`, or `write on_done()`.
+- `slot "<slot>" needs parentheses`. Hint: `write pick(xs: list[string]) { … }`.
+- `<slot> is a code slot`, for a value where a slot goes. Hint: `write on_done() { statements }`.
+- `slot "<slot>" of "<instance>" can reach its end without returning <type>`. Hint: `end every path with return or fail(…)`.
+- `slot "<slot>" declares no return type, so return takes no value`. Hint: `declare it in the schema's slot type, as in name: proc() -> T`.
+- `"Repo" is a struct, not a schema`. Hint: `a struct's value is a literal: NAME :: Repo{ … }`. For an enum it is `"Stage" is an enum, not a schema`, hint `an enum's value is a member: NAME :: Stage.canary`, and for another type `"core.Run" is not a schema`, hint `an instance fills in a schema, declared with Name :: schema { field: type, … }`.
+- `a schema's instance is a settings body, not a literal`, for `Target{ host: "x" }`. Hint: `declare it at the top level: name :: Target { host "staging.example.com"; retries 5 }`, with the fields written.
+- `an instance is declared at the top level, not inside a proc or slot`. Hint: `move "staging" to the top level of the file`.
+- `cannot assign to instance "<name>"`, and `cannot assign to a field of t, an instance of Target`. Hint: `an instance is fixed at load; copy the field into a local with :=`.
+- `"on_done" is a slot of Target, called rather than read`. Hint: `call it: t.on_done(…)`.
+- `Target values cannot be compared`. Hint: `compare their fields one by one`.
+- `cannot interpolate a Target`. Hint: `#{…} takes a string, int, duration or bool`.
+- `instance "staging" is not callable`, with the note `only procs, prelude functions, std functions and plugin actions are called`. Hint: `call one of its slots: staging.<slot>(…)`. A schema called is `schema "Target" is not callable`, hint `fill it in at the top level: name :: Target { … }`.
+- `recursive call: deploy -> staging::on_done -> deploy` (§6.3).
+
+### 5.6 Local definitions
+
+A constant, struct, enum, agent, sandbox or proc may be declared inside any block of a proc or a slot, with the same `name :: value` it takes at the top level. It belongs to that block.
+
+- **What stays top level.** A service, a queue, a schema, a schema instance and the `daemon` block are declared at the top level only: the daemon finds services, queues and its block there, and an instance is a top-level settings body.
+- **Checked as top-level ones are.** A local definition is checked at load. Its value, settings, field types and parameter defaults read load-time values only: literals, constants, `env.get(…)` and the definitions in scope. A local, parameter or loop variable of the code around it is never one, since no run exists at load. Its name is in its case (§1.5).
+- **Scope.** A local definition is visible in its whole block, before its declaration too, as top-level names are in a package, and in nested blocks and local procs. It is visible nowhere else: not to callers, other procs or slots, other files or packages, the CLI or the dashboard.
+- **No shadowing.** A local definition whose name is already in scope is an error, as for a local (§4.3): a local, parameter, loop variable, enclosing local definition, top-level name of the package or name the file imports. So is a local declared later in the block with its name, and so are two of one name in a block.
+- **Local procs capture nothing.** A local proc sees the constants and definitions in scope, never the locals or parameters of the code around it. It is a plain proc, and a value of it carries no state (§6.4).
+- **Identity.** A local agent, sandbox or proc is loaded under the hidden identity `<owner>::<name>`, where the owner is the top-level proc or service whose code holds it: `review::critic`, `selfdev.develop::scout`, and `review::helper::critic` for one inside a local proc. The identity shows where an agent's or a proc's name does, in a run's tree and in a worker's task, and it keys a local agent's conversations (§7.5). A same-named local in a sibling block, or in another slot of the same service, gets `#2`, `#3`, … in source order, so reordering those blocks renumbers them.
+
+```afkd
+import "core"
+import "core:manual"
+import "vendor:claude"
+
+ship :: service(manual) {
+  on_run(run: core.Run) {
+    diff := $ git diff origin/master
+    if !review(run, diff.stdout) { fail("the diff was not approved") }
+  }
+}
+
+review :: proc(run: core.Run, diff: string) -> bool {
+  critic :: agent(claude) {
+    model  "opus"
+    effort high
+  }
+  MAX_TRIES :: 3
+  Verdict :: enum { yes, no }
+
+  ask :: proc(question: string) -> Verdict {
+    reply := critic <- question
+    if reply.ok && reply.text == "yes" { return .yes }
+    return .no
+  }
+
+  for _ in 0..<MAX_TRIES {
+    if ask("Is this diff safe to ship? Answer yes or no.\n#{diff}") == .yes { return true }
+  }
+  $ echo "not approved after #{MAX_TRIES} tries — #{run.id}"
+  return false
+}
+```
+
+**Errors**
+
+- `a service is declared at the top level, not inside a proc or slot`, and `a queue is declared …`. Hint: `move "nightly" to the top level of the file: the daemon finds services, queues and the daemon block only there`.
+- `a schema is declared at the top level, not inside a proc or slot` (§5.4), and `an instance is declared at the top level, not inside a proc or slot` (§5.5).
+- `the daemon block is declared at the top level, not inside a proc or slot`. Hint: `move it to the top level of a file of package main: the daemon finds its block only there`.
+- `parameter "<name>" cannot be read in a local definition`, and `local "<name>"` or `loop variable "<name>"`, with the note `"GREETING" is evaluated at load, before any run, as a top-level definition is`. Hint: `use a literal, a constant or env.get(…)`.
+- `local proc "helper" cannot capture parameter "diff"`, and `local "<name>"`. Hint: `add a parameter to "helper" and pass diff in`.
+- `"<name>" is already declared`, with a note at what holds the name, such as `the parameter path is here (daemon.afkd:1)` or `the local definition early is here (…)`. Hint: `a local cannot reuse a name from an enclosing block or the package; pick another name`.
+- `"<name>" is declared twice in this block`, with a note at the first. Hint: `rename one of them, or delete one`.
+- `unknown name "<name>"`, for a local definition used outside its block (§1.4).
+
+## 6. Procs
+
+### 6.1 Declaring a proc
+
+```text
+proc_decl = identifier '::' 'proc' '(' [ params ] ')' [ '->' returns ] block
+params    = param { ',' param } [ ',' ]
+param     = [ '~' ] identifier ( ':' type [ '=' expr ] | ':=' expr )
+returns   = type | '(' type { ',' type } ')'
+```
+
+A proc is a named, typed sequence of statements that code calls: the language's function.
+
+- `name :: proc(params) -> T { body }` returns one value, and `-> (A, B)` several (§4.8). A proc that returns nothing leaves `-> T` out. `-> (T)` is `-> T`, and `afkd fmt` writes it so.
+- A proc that declares `-> T` ends every path in a `return` or a `fail(…)` statement (§4.8).
+- A proc's name is `lower_snake` (§1.5). It is declared at the top level of a package, or in a block of code as a local definition (§5.6).
+- A parameter list over several lines follows the comma rules of lists (§1.7). `afkd fmt` breaks one that does not fit on a line into one parameter per line.
+
+<!-- validate: decl -->
+```afkd
+Verdict :: enum { blocked, approved, rejected }
+
+prompt :: proc(name: string) -> string {
+  text, err := fs.read_file("prompts/#{name}")
+  if err != nil { fail("cannot read #{err.path}: #{err.message}") }
+  return text
+}
+
+gate :: proc(run: core.Run, phase: string) -> Verdict {
+  for _ in 0..<3 {
+    built := builder <- prompt("#{phase}-build.md")
+    if !built.ok { fail("builder: #{built.error}") }
+    if fs.is_file("#{run.scratch_dir}/#{phase}.blocked") { return .blocked }
+    if fs.is_file("#{run.scratch_dir}/#{phase}.ok") { return .approved }
+  }
+  return .rejected
+}
+
+split :: proc(line: string) -> (string, string) {
+  return line, "日本 ✓"
+}
+
+log :: proc(text: string) {
+  $ echo #{text}
+}
+```
+
+**Errors**
+
+- `` expected `(` and the parameters, found `<token>` ``, for `proc` with no parameter list.
+- `` expected a return type, found `)` ``, for `-> ()`. Hint: ``name the types it returns, or drop `-> ()` to return nothing``.
+- `several return values are not optional together` (§2.7).
+- `proc "<name>" can reach its end without returning <type>`, and the other `return` errors (§4.8).
+- `` `fn` is not a keyword `` (§1.6).
+
+### 6.2 Parameters
+
+- **Three spellings.** A parameter is `name: T`, `name := default`, whose type is the default's, or `name: T = default`.
+- **Positional.** Parameters are passed by position, and a call may pass a defaulted one by position too.
+- **Defaults last.** Among the positional parameters, those with a default come after those without.
+- **Named-only.** A `~` before the name, `~pause := 5s`, makes a parameter named-only: a call passes it as `pause=1s`, never by position. The `~` is written in the declaration only. Named-only parameters come after every positional one, and may be required, with no default: `~into: string`.
+- **Load-time defaults.** A default is a load-time value, as a constant's is (§5.2): a literal, a constant or `env.get(…)`, never a call or a local. It is evaluated at load.
+- **Annotate what the default does not show.** An enum default, an empty list or map, a `nil` and an int where a float goes are written with their type: `target: Target = .staging`, `hint: string? = nil`.
+- **Locals.** A parameter is a local of the proc's body: the proc may assign it, and only its own copy changes (§2.12).
+- **No variadics.** A proc takes as many arguments as it declares parameters, and a list parameter takes many items.
+- **`afkd fmt`** writes `name := default` where the default's own type is exactly the parameter's, and keeps `name: T = default` where the type says more than the value.
+
+<!-- validate: decl -->
+```afkd
+Target :: enum { staging, production }
+
+retry :: proc(cmd: string, tries := 3, ~pause := 5s) -> bool {
+  for _ in 0..<tries {
+    if sh(cmd, timeout=20m).ok { return true }
+    time.sleep(pause)
+  }
+  return false
+}
+
+ship :: proc(name: string, target: Target = .staging, ~into: string, ~notes: list[string] = [ ]) {
+  r := sh([ "./ship.sh", name, "#{target}", into ] + notes, timeout=30m)
+  if !r.ok { fail("ship #{name}: #{r.error}") }
+}
+
+nightly :: proc() {
+  if !retry("cargo test --workspace", 5, pause=1m) { fail("the tests never passed") }
+  ship("café — カフェ", into="/srv/releases")
+  ship("web-ui", .production, into="/srv/releases", notes=[ "--tag", "nightly" ])
+}
+```
+
+`retry("cargo test")` makes 3 tries with 5 seconds between them, `retry("cargo test", 5)` makes 5, and `pause` is passed by name only.
+
+**Errors**
+
+- `` parameter `<name>` needs a type or a default `` (§2.11).
+- `required parameter cmd follows a defaulted one`. Hint: `move cmd before the defaulted parameters, or give it a default`.
+- `positional parameter target follows a named-only one`. Hint: `move target before the ~ parameters`.
+- `a default is a load-time value: literals and constants`. Hint: `use a literal or a constant; compute anything else in the body`.
+- `expected float, found int`, for `ratio: float = 1`, with a note at the parameter. Hint: `write 1.0`.
+- `parameter "<name>" is declared twice`, with a note at the first. Hint: `rename one`.
+- `parameter "<name>" is not lower_snake` (§1.5), and `"<word>" is a reserved word and cannot be a name` (§1.6).
+- The errors of passing arguments are §3.7's.
+
+### 6.3 Calling a proc
+
+- `name(args)` calls a proc of the same package, `pkg.name(args)` one of another package. Arguments bind as §3.7 says.
+- A call is an expression wherever its value fits: `if !retry("cargo test") { … }`. A proc that returns nothing is called as a statement only, and a proc that returns several values only on the right of a destructuring (§3.7).
+- **No recursion.** A proc never calls itself, directly or through other procs: the call graph is acyclic, which keeps every run bounded. The graph has an edge for each named call, for each call through a schema instance's slot (§5.5), and for each call through a proc value to every proc of its type used as a value (§6.4).
+- **Failure.** A proc whose body fails fails its caller, and the run: the caller cannot catch it (§4.13). A failed value it returns, such as a `core.Process_Result`, is the caller's to read.
+
+<!-- validate: decl -->
+```afkd
+ROOTS :: [ "/srv/blog", "/srv/web ui", "/srv/日本語" ]
+
+build :: proc(root: string) -> core.Process_Result {
+  return sh([ "make", "-C", root ], timeout=30m)
+}
+
+build_all :: proc() -> int {
+  failed := 0
+  for root in ROOTS {
+    r := build(root)
+    if !r.ok {
+      failed += 1
+      $ echo "#{root}: #{r.error}"
+    }
+  }
+  return failed
+}
+```
+
+**Errors**
+
+- `recursive call: plan -> review -> plan`, at the call that closes the cycle. Hint: `a proc cannot call itself, directly or through other procs`. A cycle through a slot or a value names it in the chain: `recursive call: deploy -> staging::on_done -> deploy`.
+- `<callee> returns nothing, so it is a statement only`, and `<callee> returns 2 values, where one value is expected` (§3.7).
+- `package shared has no name "<name>"` (§3.6).
+
+### 6.4 Procs as values
+
+A named proc is a value of its signature's proc type (§2.7) wherever a value of that type is expected: an argument, a return value, an assignment, a list or map item, a struct field, a constant, a parameter's default, and a schema instance's value field, which names it bare.
+
+- A top-level proc, an imported one (`deploy.ship`) and a local proc in scope are values. A value is known at load, as the definition it names is.
+- `x := run_tests` gives `x` the proc's type.
+- **Positional defaults count.** A proc with defaulted positional parameters is a value of its full signature: `retry` of §6.2, without its `~pause`, would be a `proc(cmd: string, tries: int) -> bool`. A call through the value passes every argument, by position.
+- **Named-only parameters do not.** A proc with a `~` parameter is a value of no proc type, and using it as one is an error.
+- **Only procs.** Prelude and std functions, plugin actions, withables, agents and a schema's slots are not proc values: naming one where a proc value is expected is an error, and the hint calls it.
+- **No closures.** A local proc captures nothing (§5.6), so a proc value carries no state of the code around it.
+- **Calls through a value.** `step(dir)` or `c.run(dir)` calls the proc the value holds, in the caller's context (§6.5), with positional arguments only (§3.7). For the call graph, it reaches every proc of the value's type that the program uses as a value anywhere, in any package, so a cycle closed through a value is the recursion error.
+- A proc value never compares and never interpolates; a `proc(…)?` compares only with `nil` (§2.7).
+
+<!-- validate: decl -->
+```afkd
+Check :: struct {
+  name: string,
+  run: proc(dir: string) -> bool,
+}
+
+CHECKS :: [ Check{ name: "lint", run: lint }, Check{ name: "test", run: run_tests } ]
+
+lint :: proc(dir: string) -> bool {
+  return sh([ "make", "-C", dir, "lint" ]).ok
+}
+
+run_tests :: proc(dir: string) -> bool {
+  return sh([ "cargo", "test", "--manifest-path", "#{dir}/Cargo.toml" ], timeout=30m).ok
+}
+
+retry_with :: proc(step: proc(dir: string) -> bool, dir: string, tries := 3) -> bool {
+  for _ in 0..<tries {
+    if step(dir) { return true }
+  }
+  return false
+}
+
+run_all :: proc(dir: string, on_fail: proc(name: string)? = nil) {
+  for c in CHECKS {
+    if !retry_with(c.run, dir) {
+      if on_fail != nil { on_fail(c.name) }
+      fail("#{c.name} failed in #{dir} — 失敗")
+    }
+  }
+}
+```
+
+**Errors**
+
+- `proc "notify" is not a value: its parameter ~via is named-only`. Hint: `a proc value takes its arguments in order: drop the ~ from via, or call it: notify(…)`.
+- `expected proc(dir: string) -> bool, found proc(dir: string, tries: int) -> bool`, for a proc whose defaulted parameters make it another type.
+- `a call through a proc value takes no named arguments`. Hint: `drop "tries=" and pass it in its place`.
+- `prelude function "sh" is not a value`, and `fs.read_file is a function`. Hint: `call it: sh(…)`.
+- `kanban.comment is an action of plugin kanban, not a value`. Hint: `call it: kanban.comment(…)`.
+- `expected proc(x: string) -> claude.Reply, found claude.Agent`, for an agent where a proc value goes.
+- `"on_done" is a slot of Target, called rather than read` (§5.5).
+- `cannot call on_fail, a proc(name: string)?, which may be nil`. Hint: `on_fail may be nil: check it first with if on_fail != nil { … }, or give a fallback: on_fail ?? …`.
+- `proc(dir: string) -> bool values cannot be compared` (§2.7).
+- `recursive call: a -> a`, for `a :: proc() { for h in HOOKS { h() } }` with `HOOKS :: [ a ]` (§6.3).
+
+### 6.5 Context and tracing
+
+A proc has no context of its own: it runs in the one its caller set up.
+
+- **Its caller's scopes.** A proc runs in the service's `work_dir`, `env` and `sandbox` (§10.2), inside every `with` scope its call stands in (§4.12), and in the current directory a `with git.worktree(…)` moved to. So a service's sandbox confines every proc it calls, and every agent those procs send to.
+- **No `self`.** `self` is lexical to a service's own slots (§10.7). A proc that needs the service takes it as a parameter, `s: core.Service`, and a proc that needs run data takes `run: core.Run`.
+- **No run by itself.** A proc that takes a `core.Run` is called from a slot that has one (§10.3).
+- **Tracing.** Each call is a node of the run's tree, named `pkg.proc`, or the plain name in package main, with its duration and outcome. A local proc's node carries its hidden identity (§5.6), a schema slot's `<instance>::<slot>` (§5.5), and a call through a proc value the name of the proc it holds.
+
+<!-- validate: decl -->
+```afkd
+report :: proc(s: core.Service, run: core.Run, outcome: core.Outcome) {
+  if outcome.ok { return }
+  $ ./notify.sh "#{s.name} failed in #{outcome.duration}: #{outcome.error}" #{run.scratch_dir}
+}
+
+publish :: proc(dir: string) {
+  with sandbox(repo_jail) {
+    r := sh([ "./publish.sh", dir ], timeout=15m)
+    if !r.ok { fail("publish #{dir}: #{r.error}") }
+  }
+}
+```
+
+**Errors**
+
+- `self is valid only in a service's own slots`, in a proc. Hint: `a proc takes the service as a parameter, such as s: core.Service, and the slot passes self` (§10.7).
+- `proc "<name>" takes a core.Run, and on_start has no run` (§10.3).
+- `unknown name "run"`, for run data a proc did not take as a parameter. Hint: `there is no run namespace: run data is a run slot's first parameter, as in on_run(run: core.Run) { … }, and a proc takes it as run: core.Run`.
+
+## 7. Agents and replies
+
+### 7.1 Declaring an agent
+
+```text
+agent_decl = identifier '::' 'agent' '(' qualified_name ')' [ body ]
+```
+
+An agent is a named, pre-tuned AI worker with a deadline. Code sends it a prompt and reads its reply (§7.3).
+
+- `name :: agent(kind) { settings }`. The kind is the worker kind, fixed in the header; every setting sits flat in the body (§7.2). A body that sets nothing may be left out: `reviewer :: agent(claude)`.
+- **Compiled-in kinds.** `claude` comes from `import "vendor:claude"` and `codex` from `import "vendor:codex"`. A file writes the kind under the name its import binds, so one that imports `"vendor:claude" as claude_agent` writes `agent(claude_agent)`. Neither name is reserved.
+- **Plugin kinds.** A plugin that provides worker kinds makes them kinds in the files that import it: `agent(echoer)` for the kind its manifest marks main, and `agent(echoer.deep)` for any other. How a manifest declares a kind is chapter 13.
+- An agent's name is `lower_snake`. It may be declared in a block of code as a local definition (§5.6).
+- An agent is a value of its kind's agent type: `claude.Agent`, `codex.Agent`, `echoer.Agent` for a plugin's main kind and `echoer.Deep_Agent` for its kind `deep` (§2.8). There is no kind-neutral agent type, so a parameter that takes an agent names its kind.
+
+```afkd
+import "vendor:claude"
+import "vendor:codex"
+import "@local/echoer"
+
+builder :: agent(claude) {
+  timeout         4h
+  model           "opus"
+  effort          high
+  permission_mode bypass_permissions
+  tools           "Bash", "Edit", "Read", "Write"
+}
+
+reviewer :: agent(codex) {
+  timeout 20m
+  model   "gpt-5.1-codex"
+  effort  high
+}
+
+counter :: agent(echoer) {
+  model "small"
+}
+
+quick :: agent(claude)
+```
+
+**Errors**
+
+- `agent kind claude is not imported in this file`, with the note `a name from a std collection needs its import in each file that uses it`. Hint: `add import "vendor:claude" at the top of the file`.
+- `unknown agent kind "<kind>"`. Hint: `did you mean "claude"?`. For a kind imported under another name it is `this file imports "vendor:claude" as claude_agent: write agent(claude_agent)`, and for a plugin that is not imported `no plugin named kanban is imported in this file: add import "@acme/kanban"`.
+- `plugin kanban marks no main agent kind`, for `agent(kanban)`. Hint: `name one of its kinds: agent(kanban.fast)`.
+- `` expected `(` and the agent kind, as in `agent(claude)`, found `{` `` (§5.1).
+- `agent "<name>" is not lower_snake` (§1.5).
+
+### 7.2 Agent settings
+
+| Key | Kinds | Type | Default | Notes |
+| --- | --- | --- | --- | --- |
+| `timeout` | every kind | `duration` | `1h` | the deadline of one send; above `0s` |
+| `skills` | every kind | `list[string]` | `[ ]` | skill names, resolved as below |
+| `session` | every kind | `none`, `per_claim` or `shared` | `none` | which conversation a plain send continues (§7.5) |
+| `model` | `claude`, `codex` | `string` | the vendor's | passed to the vendor as written |
+| `effort` | `claude` | `low`, `medium`, `high`, `xhigh` or `max` | the vendor's | |
+| `effort` | `codex` | `minimal`, `low`, `medium`, `high` or `xhigh` | the vendor's | |
+| `permission_mode` | `claude` | `accept_edits`, `auto`, `bypass_permissions`, `dont_ask`, `manual` or `plan` | none passed | |
+| `tools` | `claude` | `list[string]` | none passed | the tools the agent has |
+| `allow` | `claude` | `list[string]` | none passed | permission rules, passed as written |
+| `deny` | `claude` | `list[string]` | none passed | permission rules; a deny wins over an allow |
+
+- **A key is the kind's.** A key not valid for the agent's kind is an error. A plugin kind takes the keys its manifest declares, beside the three every kind has; `timeout`, `skills` and `session` are always afkd's, even where a manifest declares a key of the same name.
+- **Skills** are relative paths, each resolved first hit wins through four tiers: the service's `<work_dir>/.afkd/skills/`, the config directory's `skills/`, an installed plugin's skills under its install name (`@local/inbox/triage`), and the skills bundled into afkd. `afkd validate` warns on a name that afkd does not bundle and no installed plugin provides, and `afkd doctor` looks in the first two tiers as well.
+- **Permissions are not the boundary.** `tools`, `allow` and `deny` shape what the agent intends; the sandbox it runs in bounds what it can reach (§8.2). `bypass_permissions` widens nothing about a sandbox.
+
+```afkd
+import "vendor:claude"
+
+GIT_WRITES :: [ "Bash(git push *)", "Bash(git reset *)" ]
+
+critic :: agent(claude) {
+  timeout         30m
+  model           "sonnet"
+  effort          medium
+  permission_mode plan
+  skills          "@local/inbox/triage"
+  tools           "Bash", "Read", "Grep"
+  allow           "Bash(cargo test *)", "Bash(git diff *)"
+  deny            GIT_WRITES
+}
+```
+
+**Errors**
+
+- `unknown setting "<key>" for agent(<kind>)`. Hint: `did you mean "model"?`. A key of the other compiled-in kind gets the note `tools is a setting of claude`, hint `remove it, or declare agent(claude)`. For a plugin kind the hint lists its keys, as in `its settings are timeout, skills, session or tier`.
+- `effort has no value "<word>"`, with the note `effort takes minimal, low, medium, high or xhigh` for codex. Hint: `did you mean "high"?`, or `write one of its words, such as effort minimal`.
+- `timeout must be longer than 0s`. Hint: `write a duration above 0s, such as 30m`.
+- `unknown name "opus"`, for an unquoted model. Hint: `a string is quoted: "opus"`.
+- Warning: `skill "<name>" is not bundled or provided by an installed plugin`, with the note `afkd doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/`.
+- The errors of a key's value are §5.3's.
+
+### 7.3 Sending
+
+```text
+send = or_expr '<-' expr                                  (§3.1)
+```
+
+`agent <- prompt` runs the agent once on `prompt`, a `string`, and gives its reply.
+
+- `<-` binds loosest of all operators (§3.1): its right side is a whole expression, so `critic <- "Review " + diff` sends the joined string.
+- The left side is an agent, as a definition or as a parameter, local or field of its agent type, or a session (§7.5).
+- **A send never fails the run by itself** (§4.13). A failed or timed-out agent is a reply whose `ok` is `false`: check it, `if !reply.ok { fail(reply.error) }`, or drop it on purpose with `_ =`. A send alone as a statement is a warning (§4.2).
+- **No call-site options.** A send takes only the prompt. A different timeout, model or effort for one send is a second agent.
+- A prompt read from a file is `fs.read_file(path)`'s text, destructured with its error (§2.9).
+- A send runs in its caller's context: the current directory, the `env` overlays and the sandbox around it (§6.5). The agent starts in that directory.
+
+<!-- validate: steps -->
+```afkd
+built := builder <- "Implement task.md, try 1 of 3 — 実装して"
+if !built.ok { fail("builder: #{built.error}") }
+plan, err := fs.read_file("#{run.scratch_dir}/plan.md")
+if err != nil { fail(err.message) }
+reply := critic <- ``
+  Is this plan safe to ship? Answer yes or no, then one line why.
+
+  #{plan}
+  ``
+if reply.ok && reply.text == "yes" {
+  $ echo approved in #{reply.duration}
+}
+_ = builder <- "Summarise what changed for the changelog"
+```
+
+**Errors**
+
+- `only an agent or a session can be sent to, found <type>`. Hint: `send to an agent definition: <agent> <- prompt`. For a `T?` the hint is the check-or-fallback one of §2.6.
+- `expected string, found int`, for a prompt of another type. Hint: `write "3"`.
+- `agent "<name>" is sent to, not called` (§3.7).
+- Warning: `the claude.Reply that critic <- … returns is never used` (§4.2).
+- `a constant must be known at load: an agent send is not` (§5.2).
+
+### 7.4 Replies
+
+A send gives its agent kind's reply type: `claude.Reply` for a claude agent, `codex.Reply` for codex, `echoer.Reply` for a plugin's main kind and `echoer.Deep_Reply` for its kind `deep`. The type is known at load from the agent's header, so a send through a parameter, a local or a loop variable has it too.
+
+| Field | Kinds | Type | Holds |
+| --- | --- | --- | --- |
+| `ok` | every kind | `bool` | the agent finished without an error or a timeout |
+| `text` | every kind | `string` | the agent's final message |
+| `duration` | every kind | `duration` | the send's wall time |
+| `error` | every kind | `string` | why the send failed; empty when `ok` |
+| `cost` | `claude` | `float` | the US dollars claude reported for the send; `0.0` when it reported none |
+| `turns` | `claude`, `codex` | `int` | the agent's turns |
+| `session` | `claude`, `codex` | `string` | the conversation's id; empty on a cold start |
+| the manifest's fields | a plugin kind | as declared | what the plugin's `[[kind.reply]]` tables add |
+
+- A reply is an ordinary value (§2.8): stored, passed, returned, and copied like every value. Its fields are read-only, and it never compares.
+- Reading a compiled-in kind's field another kind has is an error that names the kind it belongs to. On a plugin kind's reply, a field beyond the four every kind has is not checked at load.
+- Cost and turns belong to each send's reply; a run's outcome carries neither (§11.9).
+
+<!-- validate: decl -->
+```afkd
+review :: proc(a: claude.Agent, diff: string) -> float {
+  reply: claude.Reply = a <- "Review this diff — 差分を確認して:\n#{diff}"
+  if !reply.ok { fail("#{reply.error} after #{reply.turns} turns") }
+  $ echo #{reply.text} #{reply.session}
+  return reply.cost
+}
+
+second_opinion :: proc(a: codex.Agent, diff: string) -> bool {
+  reply := a <- "Is this diff correct? Answer yes or no.\n#{diff}"
+  return reply.ok && reply.text == "yes"
+}
+```
+
+**Errors**
+
+- `codex.Reply has no field "cost"`, with the note `cost is a field of claude.Reply`. Hint: `read it from a claude.Reply`.
+- `claude.Reply has no field "<field>"`. Hint: `did you mean "text"?`, or `its fields are ok, text, duration, error, cost, turns and session`.
+- `expected claude.Agent, found codex.Agent`, for an agent of another kind (§2.8).
+- `fields of claude.Reply are read-only` (§2.8).
+
+### 7.5 Sessions
+
+The `session` setting says which conversation a plain send continues:
+
+| `session` | A plain send |
+| --- | --- |
+| `none` | starts cold, every time |
+| `per_claim` | continues the conversation of the claimed item the run works on, resumed whenever that item comes back |
+| `shared` | continues one conversation of this agent in this service |
+
+- Conversations are always scoped by the service and the agent, so two services, or two agents of one service, never share one.
+- `per_claim` is valid only where every service that sends to the agent, directly or through procs, has a trigger that claims work (§11.9).
+
+**Session values.** Code that picks which sends share a conversation opens one, with its kind's package's `session_open`:
+
+- `claude.session_open(agent: claude.Agent, key: string? = nil) -> claude.Session`, and `codex.session_open(agent: codex.Agent, key: string? = nil) -> codex.Session`.
+- **No key** opens a new conversation that lasts as long as the run. Nothing else can name it.
+- **A key** resumes the conversation stored under it for this service and agent, or starts it when there is none, and it carries across runs. The key is the `session` setting's key space: `session_open(coder, card.key)` is what `per_claim` does, with the key written. An empty key fails the run.
+- **Sending.** `chat <- prompt` is a send to the session's agent, with its reply type, timeout and failure rules, that continues the session's conversation whatever the agent's `session` setting. A plain send to the agent stays governed by the setting.
+- **A handle.** A session is passed, returned, and stored in locals, lists, maps and struct fields; a copy names the same conversation (§2.12). It has no fields and does not interpolate. `==` is true when two name the same conversation, so two `session_open(coder)` are never equal.
+- **Turns.** Within a run, sends on one conversation run one at a time, whichever handle each goes through, in the order they start. A `parallel` branch cancelled while it waits its turn ends without sending.
+- **Plugin kinds** have no sessions: `<leaf>.session_open(…)` on a plugin with worker kinds is an error.
+
+```afkd
+import "core"
+import "vendor:claude"
+import "@acme/kanban"
+
+coder :: agent(claude) {
+  model   "opus"
+  session per_claim
+}
+
+develop :: service(kanban) {
+  board   "Engineering — エンジニアリング"
+  api_key "REPLACE_ME"
+  token   "REPLACE_ME"
+
+  on_run(run: core.Run, card: kanban.Card) {
+    plan := coder <- "Plan #{card.title}"
+    if !plan.ok { fail(plan.error) }
+
+    chat := claude.session_open(coder)
+    _ = chat <- "Read task.md and list the risks"
+    review(chat)
+
+    memory := claude.session_open(coder, "#{card.key}/review")
+    _ = memory <- "The reviewer asked for changes: apply them"
+  }
+}
+
+review :: proc(chat: claude.Session) {
+  r := chat <- "Now write the tests for those risks"
+  if !r.ok { fail(r.error) }
+}
+```
+
+`plan` continues the card's own conversation, `chat` one that ends with the run, and `memory` one that the card's next run resumes.
+
+**Errors**
+
+- `session per_claim needs a trigger that claims work`, at the setting, with the note `agent "groomer" is used by service "nightly" (daemon.afkd:6), and service(daily) claims nothing`. Hint: `drop session per_claim, or use the agent only under a claiming trigger`.
+- `session has no value "<word>"`, with the note `session takes none, per_claim or shared` (§5.3).
+- `expected claude.Agent, found codex.Agent`, with the note `parameter agent of claude.session_open takes a claude.Agent`.
+- `expected string?, found int`, with the note `parameter key of claude.session_open takes a string?`.
+- `plugin echoer has no sessions`, with the note `its worker kind echoer declares no session support`. Hint: `send to the agent itself: <agent> <- prompt, which its session setting governs`.
+- `claude.session_open is a function`. Hint: `call it: claude.session_open(…)`.
+- `cannot interpolate a claude.Session`. Hint: `#{…} takes a string, int, duration or bool`.
+- Warning: `the claude.Session that claude.session_open returns is never used`. Hint: `use it, as in a condition or an assignment, or drop it with _ = claude.session_open(…)`.
+- Fails the run: `claude.session_open: the key is empty`.
+
+## 8. Sandboxes
+
+### 8.1 Declaring a sandbox
+
+```text
+sandbox_decl = identifier '::' 'sandbox' [ body ]
+```
+
+A sandbox is a named confinement policy for the commands and agents that run inside it, enforced by the operating system (Bubblewrap on Linux).
+
+| Key | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `network` | `none`, `loopback` or `host` | `none` | `none` has no network at all, `loopback` a loopback of its own, isolated from the host's, and `host` the host's network |
+| `read_only` | `list[string]` of absolute paths | `[ ]` | bound read-only |
+| `read_write` | `list[string]` of absolute paths | `[ ]` | bound read-write |
+
+- A sandbox sets at least one of its three keys.
+- Every path is absolute.
+- The run's scratch directory is bound read-write in every sandbox, so it is never listed.
+- A `read_write` path at or under `/dev` is bound as a device, and a `read_only` one as a plain file.
+- A sandbox is a value of type `core.Sandbox` (§2.8). Its name is `lower_snake`, and it may be declared in a block of code as a local definition (§5.6).
+
+```afkd
+REPO :: "/srv/afkd"
+
+repo_jail :: sandbox {
+  network    loopback
+  read_write REPO, "/srv/キャッシュ"
+  read_only  "/usr/", "/etc/ssl/", "/etc/resolv.conf"
+}
+
+offline :: sandbox {
+  network none
+}
+
+gpu :: sandbox {
+  read_write "/dev/dri/renderD128"
+}
+```
+
+**Errors**
+
+- `sandbox "<name>" sets none of network, read_only and read_write`. Hint: `set at least one of them`.
+- `read_only takes an absolute path, not "./相対"`, and the same for `read_write`. Hint: `start it with /; a relative path, "." included, is an error here`.
+- `network has no value "loopbak"`, with the note `network takes none, loopback or host`. Hint: `did you mean "loopback"?`.
+- Warning: `the run's scratch dir is bound automatically`, for a listed `run.scratch_dir`. Hint: `remove it: every sandbox binds the run's scratch dir read-write`.
+
+### 8.2 Applying a sandbox
+
+- **To a service.** The setting `sandbox repo_jail` confines every slot of the service (§10.2): `on_start`, `on_stop`, `on_run`, and a tracker's hooks. A plugin action a slot calls still runs in the plugin's own process: the sandbox confines the slot's commands and agents, not the plugin.
+- **To a block.** `with sandbox(repo_jail) { … }` confines one block (§4.12).
+- **Nesting tightens.** Nested sandboxes compose by meet: the network is the narrower of the two, and the paths are those both bind, each with the lesser access. An inner scope never widens the outer one.
+- **Into calls.** The confinement reaches every proc called inside it and every agent sent to, sends on a session included (§6.5).
+- **A process tree per step.** Each confined command runs in its own pid namespace, so its process tree ends with it, and its pids are its own.
+- A service whose `work_dir` is not at or under a path its sandbox binds is a warning: its commands would start in a directory they cannot see.
+
+```afkd
+import "core"
+import "core:manual"
+
+repo_jail :: sandbox {
+  network    loopback
+  read_write "/srv/app"
+  read_only  "/usr/", "/etc/ssl/"
+}
+
+no_network :: sandbox {
+  network none
+}
+
+ship :: service(manual) {
+  work_dir "/srv/app"
+  sandbox  repo_jail
+
+  on_run(run: core.Run) {
+    $ cargo build --release
+    with sandbox(no_network) {
+      $ cargo test --offline
+    }
+  }
+}
+```
+
+Inside the `with`, the tests run with no network and only the paths `repo_jail` binds.
+
+**Errors**
+
+- `unknown name "<name>"`, for a sandbox that is not declared. Hint: `did you mean "jail" (daemon.afkd:4)?`, or `declare it: jail :: sandbox { … }`.
+- `expected core.Sandbox, found core.Queue`, with the note `setting "sandbox" takes a core.Sandbox`, and the like for `with sandbox(…)`'s argument.
+- Warning: `work_dir "/srv/api" is not under a path the sandbox binds`, with the note `sandbox "jail" is declared here (daemon.afkd:2)`. Hint: `bind work_dir in read_write or read_only, or move it under a bound path`.
+- `every slot of service "<name>" runs inside the same sandbox(<sandbox>)` (§4.12).
+
+## 9. Queues
+
+### 9.1 Declaring a queue
+
+```text
+queue_decl = identifier '::' 'queue' [ body ]
+```
+
+A queue is a named lane that services take turns on: at most its capacity of their runs run at once.
+
+| Key | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `capacity` | `int`, `0` to `32` | `1` | how many runs of the lane's services run at once |
+
+- `name :: queue` declares a lane of capacity 1, and `name :: queue { capacity 3 }` one of capacity 3.
+- `capacity 0` declares the lane paused: no run on it starts until code or the CLI gives it capacity (§9.3). It is a warning.
+- A queue is a value of type `core.Queue` (§2.8). Its name is `lower_snake`, and it is declared at the top level only.
+
+<!-- validate: decl -->
+```afkd
+heavy :: queue { capacity 2 }
+light :: queue
+gpu :: queue { capacity 1 }
+frozen :: queue { capacity 0 }
+```
+
+`frozen` loads with the warning below.
+
+**Errors**
+
+- `capacity must be 0 to 32, not 33`.
+- `unknown setting "<key>" for queue`. Hint: `its settings are capacity`.
+- `slots is now capacity`. Hint: `write capacity`.
+- Warning: `queue "<name>" is paused at capacity 0`, with the note `every run on it waits until the lane gets capacity`. Hint: `give it capacity, or open it at run time with daemon.set_capacity`.
+- `a queue is declared at the top level, not inside a proc or slot` (§5.6).
+
+### 9.2 Joining a queue
+
+- A service joins at most one lane with its `queue` setting, `queue heavy`, or `queue shared.heavy` for a lane of another package (§10.2).
+- `priority` orders the runs waiting on the lane: `low`, `normal` or `high`, `normal` by default. A `priority` without a `queue` is an error.
+- **What counts.** Every run of a service on the lane holds one of its places while it runs. `on_start` and `on_stop` never do.
+- **Who goes next.** When a run leaves the lane, the waiting run with the highest priority starts, and of equal priorities the one that arrived first. Nothing is preempted, so a `low` service may wait as long as higher ones keep arriving.
+- **One pending run.** A service has at most one run waiting, so a paused lane holds one run per service, not one per missed trigger.
+- A service's instance copies share its lane and priority (§10.6).
+
+```afkd
+import "core"
+import "core:fswatch"
+import "core:interval"
+
+heavy :: queue { capacity 2 }
+
+builder :: service(fswatch) {
+  paths    "src"
+  queue    heavy
+  priority high
+
+  on_run(run: core.Run, changes: list[string]) {
+    $ ./build.sh #{len(changes)}
+  }
+}
+
+indexer :: service(interval) {
+  every    15m
+  queue    heavy
+  priority low
+
+  on_run(run: core.Run) {
+    $ ./reindex.sh --lang ja
+  }
+}
+```
+
+**Errors**
+
+- `priority needs a queue`, at `priority`. Hint: `add queue <lane>: priority orders the runs waiting on a lane`.
+- `unknown name "<name>"`, for a lane that is not declared. Hint: `did you mean "lane" (daemon.afkd:3)?`, or `declare it: lane :: queue { … }`.
+- `expected core.Queue, found core.Sandbox`, with the note `setting "queue" takes a core.Queue`.
+- `priority has no value "urgent"`, with the note `priority takes low, normal or high` (§5.3).
+
+### 9.3 Capacity at run time
+
+`daemon.set_capacity(lane, n)` sets a lane's capacity from code, and `daemon.reset_capacity(lane)` restores the declared one; their signatures are chapter 14's. The CLI and the dashboard change it too.
+
+- A capacity set at run time lives in memory only: a restart or a reload restores the declared capacity.
+- Raising a lane's capacity starts a waiting run at once. Lowering it never interrupts a run in progress.
+
+<!-- validate: steps -->
+```afkd
+err := daemon.set_capacity(heavy, 1)
+if err != nil { fail("cannot narrow the lane: #{err.message}") }
+$ ./migrate-database.sh --region 東京
+_ = daemon.reset_capacity(heavy)
+```
+
+**Errors**
+
+- `capacity must be 0 to 32, not 33`, at the argument, for a capacity known at load.
+
+## 10. Services
+
+### 10.1 Declaring a service
+
+```text
+service_decl = identifier '::' 'service' '(' qualified_name ')' body
+```
+
+A service is a supervised unit of work: one trigger kind, named in its header, decides when it runs, and its slots hold the code that runs.
+
+- `name :: service(kind) { … }`. The kind is a trigger kind: a compiled-in one under the name its import binds, or a plugin's (§11.1).
+- The body holds the trigger kind's settings, the service settings every service has (§10.2) and its slots (§10.3), all flat in one block. `on_run` is required.
+- By convention, not enforced, the body lists the trigger's settings first, then a blank line and the service settings, then the slots. `afkd fmt` sets each slot apart with one blank line.
+- A service is declared at the top level only, and its name is `lower_snake`. Its identity is `pkg.name`, or the plain name in package main: the name the CLI, the dashboard, its run directories and its worktree branches use (chapter 12).
+- A service is a value of type `core.Service` (§10.7).
+
+```afkd
+import "core"
+import "core:daily"
+import "core:fs"
+
+REPO :: "/srv/afkd"
+
+repo_jail :: sandbox {
+  network    loopback
+  read_write REPO
+}
+
+heavy :: queue { capacity 2 }
+
+nightly :: service(daily) {
+  at       "02:30"
+  days     mon, tue, wed, thu, fri
+  timezone "Europe/Oslo"
+
+  work_dir    REPO
+  sandbox     repo_jail
+  queue       heavy
+  autostart   false
+  description "Builds and tests the workspace every weeknight — 毎晩"
+  env         { LOG_LEVEL: "info", RUST_BACKTRACE: "1" }
+
+  on_start() {
+    err := fs.make_dir("cache/tmp", parents=true)
+    if err != nil { fail(err.message) }
+  }
+
+  on_run(run: core.Run) {
+    $ cargo test --workspace
+  }
+
+  on_stop() {
+    _ = fs.remove_dir("cache/tmp", recursive=true, force=true)
+  }
+}
+```
+
+**Errors**
+
+- `` expected `(` and the service kind, as in `service(interval)`, found `{` `` (§5.1).
+- `unknown service kind "<kind>"`. Hint: `did you mean "manual"?`, or `compiled-in service kinds are interval, daily, hourly, monthly, fswatch, webhook and manual; a plugin adds its kinds where it is imported`. A kind's import missing is §11.1's error.
+- `missing required setting "on_run" for service(<kind>)`. Hint: `add on_run(run: core.Run) { … }`, with the kind's parameters.
+- `a service is declared at the top level, not inside a proc or slot`. Hint: `move "nightly" to the top level of the file: the daemon finds services, queues and the daemon block only there`.
+- `unknown setting "<key>" for service(<kind>)`. Hint: `did you mean "days"?`, or a list of the service's and the kind's keys.
+- `service "<name>" is not lower_snake` (§1.5).
+
+### 10.2 Service settings
+
+Every service has these keys, whatever its trigger kind. No trigger kind declares one of them.
+
+| Key | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `on_run` | slot | required | once per run, passed what its kind passes (§10.3) |
+| `on_start` | slot | empty | once when the service starts; passed nothing |
+| `on_stop` | slot | empty | once when it stops; passed nothing |
+| `work_dir` | `string`, an absolute path | afkd's working directory | where each run starts; a relative path is an error, `"."` included |
+| `sandbox` | a sandbox | unconfined | confines every slot (§8.2) |
+| `queue` | a queue | no lane | the lane the service's runs take turns on (§9.2) |
+| `priority` | `low`, `normal` or `high` | `normal` | its place among the lane's waiting runs; needs a `queue` |
+| `env` | `map[string]` | `{ }` | environment variables for the commands and agents of every slot; each key a name of letters, digits and `_`, not starting with a digit |
+| `autostart` | `bool` | `true` | `false` boots the service stopped, waiting to be started |
+| `keep_runs` | `always` or `on_fail` | `always` | which run directories are kept (§10.5) |
+| `stop_on_fail` | `bool` | `false` | `true` stops the service after its first faulted run |
+| `instances` | `int` from 1 to 10, or `auto` | `1` | copies of the service (§10.6) |
+| `icon` | `string` | `🔹` | the service's icon in `afkd top`, at most 8 display cells |
+| `description` | `string` | none | what the service is for: 1 to 200 characters, no control characters |
+
+- Every other key of the body belongs to the trigger kind (§11.1). An unknown key is an error whose did-you-mean looks at both sets.
+- `env` is the service's layer of the environment its commands and agents get, over the daemon's own and under any `env.vars(…)` (§4.12). `env.get(…)` in code reads the daemon's environment only.
+- `autostart false` applies at boot only: a service a reload adds is stopped regardless.
+- `stop_on_fail true` lets the faulted run finish and `on_stop` run, then stops the service as `daemon.stop(self)` would. A faulted `on_start` stops the service in any case.
+- `icon` and `description` are cosmetic: changing them and reloading repaints the dashboard without a restart.
+
+**Errors**
+
+- `work_dir takes an absolute path, not "."`. Hint: `start it with /; a relative path, "." included, is an error here`.
+- `priority needs a queue` (§9.2).
+- `"GH-TOKEN" is not an environment variable name` (§5.3).
+- `instances must be 1 to 10 or auto, not 11`, and `auto is a bare word here`, hint `write auto, without quotes`.
+- `keep_runs has no value "never"`, with the note `keep_runs takes always or on_fail`. Hint: `write one of its words, such as keep_runs always`.
+- `icon is empty`. Hint: `write an emoji or a short word, or drop the setting`.
+- `icon is 10 cells wide, over the 8 allowed`, and `icon holds the control character \t`.
+- `description is empty`. Hint: `describe the service, or drop the setting`.
+- `description is 202 characters long, over the 200 allowed`.
+- `description holds the control character \t`. Hint: `remove it: a description is one line of text`.
+- `autostart takes a value, not a { … } block` (§5.3).
+- The sandbox and queue errors are §8.2's and §9.2's.
+
+### 10.3 Slots
+
+A slot is a setting whose value is code: a parameter list and a block. A service's slots have two owners:
+
+- **The base service** owns `on_start()` and `on_stop()`, the same in every service. They are passed nothing, since they are not part of any run.
+- **The trigger kind** owns everything about runs: which run slots it has, `on_run` always and a plugin's hooks, and what each is passed (§11.1, §11.9).
+
+The rules:
+
+- **Parentheses always.** Every slot is written with its parameter list, `on_start() { … }`. A slot without one is an error.
+- **The whole signature.** A slot names every parameter its kind passes, in the kind's order, each with exactly the kind's type. The names are free, `_` skips one, and a parameter the slot does not read is simply unused. A missing type, a missing or extra parameter, or another type is an error whose hint writes the whole signature.
+- **The run first.** `on_run`, and each hook that runs after the run, is passed the run first, a `core.Run`: `run.id` is the run directory's name, which `afkd runs` lists, and `run.scratch_dir` the run's scratch directory. There is no ambient run: code that needs run data takes it from this parameter, and a proc takes it as an argument.
+- **No run before the run.** A hook that runs before the run, such as a tracker's `on_claim`, is passed the claimed item and no run, since none exists yet. `on_start`, `on_stop` and such a hook have no run, so calling a proc that takes a `core.Run` from them is an error.
+- **Commands see the run too.** Every command a run slot starts has `$AFKD_SCRATCH_DIR` in its environment, and every sandbox binds that directory (§8.1).
+- **Slots are not procs.** A slot returns no value, and `return` ends it early (§4.8). Nothing calls a slot, and no proc is assigned to one.
+
+<!-- validate: steps -->
+```afkd
+report := "#{run.scratch_dir}/report — 報告.md"
+err := fs.write_file(report, "run #{run.id}\n")
+if err != nil { fail(err.message) }
+$ ./summarise.sh "$AFKD_SCRATCH_DIR"
+```
+
+An `fswatch` service's `on_run` written with the wrong type:
+
+```text
+daemon.afkd:7:34: error: parameter "changes" of on_run is list[string] under service(fswatch), not list[int]
+  on_run(run: core.Run, changes: list[int]) {
+                                 ^^^^^^^^^
+  hint: write on_run(run: core.Run, changes: list[string])
+```
+
+**Errors**
+
+- `slot "<slot>" needs parentheses`. Hint: `write on_run(run: core.Run) { … }`, or `write on_start() { … }`.
+- `<slot> is a code slot`, for a value where a slot goes. Hint: `write on_run(run: core.Run) { statements }`.
+- `parameter "<name>" of <slot> is <type> under service(<kind>), not <type>`. Hint: `write on_run(run: core.Run)`, the whole signature.
+- `parameter "<name>" of <slot> under service(<kind>) has no type`. Hint: the whole signature.
+- `<slot> under service(<kind>) is missing parameter "card"`, or `parameters "card" and "outcome"`. Hint: the whole signature.
+- `too many parameters: on_run under service(manual) gives (run: core.Run)`. Hint: `write on_run(run: core.Run)`. For a base slot it is `too many parameters: on_start gives none`, with the note `on_start and on_stop are not part of a run`, hint `write on_start()`.
+- `on_claim under service(kanban) takes no run: it runs before any run exists`. Hint: `write on_claim(card: kanban.Card)`.
+- `proc "<name>" takes a core.Run, and on_start has no run`, with the note `on_start, on_stop and a hook run before the run, such as on_claim, are not part of any run (lang-v2 §12.6)`. Hint: `call it from a run slot, such as on_run`.
+- `unknown name "run"`, in a slot that has no `run` parameter. Hint: `there is no run namespace: run data is a run slot's first parameter, as in on_run(run: core.Run) { … }, and a proc takes it as run: core.Run`.
+- `a slot returns no value` (§4.8).
+- `unknown setting "on_tick" for service(interval)`, for a slot the kind does not have (§10.1).
+
+### 10.4 Lifecycle
+
+- **`on_start()`** runs once when the service starts: at boot, when it is started, and on a restart. If it faults, no run happens, `on_stop()` still runs, and the service stops.
+- **`on_run(…)`** runs once per run. Runs of one service never overlap: a trigger event that arrives during a run coalesces into one pending run.
+- **`on_stop()`** runs once when the service stops, whatever stops it: a stop, a restart, a quit, `stop_on_fail` after a faulted run, or a faulted `on_start`. It does not run after each run, so it is written to tolerate an `on_start` that never finished.
+- **Ending a slot.** A bare `return` ends a slot early with success, and `fail(…)` ends it with a fault (§4.9).
+- **Commands that never return.** A stop waits for the running step, so a foreground command that never returns holds the stop until its timeout ends it, 10 minutes unless its `sh(…)` sets another. A long-running process starts in `on_start()` with `sh(cmd, detached=true)`, which returns once the process is spawned, and is stopped in `on_stop()`.
+- How a quit, a stop and a restart drain a run in flight is chapter 16.
+
+```afkd
+import "core"
+import "core:fs"
+import "core:interval"
+import "core:time"
+
+preview :: service(interval) {
+  every 5m
+
+  work_dir "/srv/app"
+
+  on_start() {
+    server := sh("echo $$ > .preview.pid; exec ./serve --port 5173", detached=true)
+    if !server.ok { fail("the preview server did not launch: #{server.error}") }
+    time.sleep(2s)
+  }
+
+  on_run(run: core.Run) {
+    if !sh("curl -fsS http://localhost:5173/", timeout=10s).ok {
+      fail("the preview server stopped answering — 応答なし")
+    }
+  }
+
+  on_stop() {
+    $ kill -- -$(cat .preview.pid)
+    _ = fs.remove_file(".preview.pid", force=true)
+  }
+}
+```
+
+### 10.5 Kept runs
+
+Each run has a directory, `runs/<identity>/<run id>/`, holding its log, its trace and its scratch directory. `keep_runs` says which are kept:
+
+|  | `always` (the default) | `on_fail` |
+| --- | --- | --- |
+| while the run runs | `runs/<identity>/<run id>/` | `$TMPDIR/afkd/runs/<identity>/<run id>/` |
+| after a success | kept | deleted |
+| after a fault or a park | kept | moved to `runs/<identity>/<run id>/` |
+
+Under a tracker trigger each attempt is a run of its own, so an item that fails once and then succeeds keeps the failed attempt and drops the clean one.
+
+### 10.6 Instances
+
+- **`instances N`**, N from 2 to 10, runs N independent copies of the service, named `develop.0` to `develop.<N-1>`: `selfdev.develop.0` and so on in another package. Each copy has `AFKD_INSTANCE`, its index, and `AFKD_INSTANCE_COUNT` in its commands' environment. With `instances 1`, the default, the service keeps its plain name.
+- **`instances auto`** runs an elastic pool of up to 10 copies, named `.N` from the start. `develop.0` always runs. Another copy starts, at the lowest free index, when no copy is idle, and a copy idle for 10 minutes while another copy is idle stops, so an index is reused. A pool copy has `AFKD_INSTANCE` only.
+- A pool adds capacity only behind a trigger that claims work, where another copy claims the next item. Behind any other trigger every copy runs its own schedule, which is a warning, and so is a pool on a lane of capacity 1.
+- **Addressing.** The plain name addresses every copy, `daemon.stop(develop)`, a copy is `develop.1`, and a computed copy `develop[i]`. The names `develop.0` to `develop.9` are reserved whenever `instances` is above 1 or `auto`.
+- The copies share the service's lane and priority (§9.2).
+
+<!-- validate: steps -->
+```afkd
+_ = daemon.restart(develop)
+_ = daemon.stop(develop.1)
+for i in 0..<3 {
+  err := daemon.run(develop[i])
+  if err != nil { fail("develop.#{i}: #{err.message}") }
+}
+```
+
+**Errors**
+
+- `instances must be 1 to 10 or auto, not 0`.
+- Warning: `instances auto behind service(manual) adds runs, not capacity`, with the note `an auto pool grows with claimed work, and service(manual) claims nothing`.
+- Warning: `instances auto on a lane of capacity 1 never grows`, with the note `queue "lane" (daemon.afkd:3) admits one run at a time`. Hint: `give the lane more capacity, or drop instances auto`.
+- `.1 selects a service's instance copy`, for `.1` on a value that is not a service (§3.6).
+
+### 10.7 `self` and service values
+
+- **Service values.** A service named in code is a value of type `core.Service`, whose one field, `name`, is its identity as a string. It is passed to procs and to the `daemon.*` calls (chapter 14), stored and compared like any value.
+- **`self`** is the service whose slot is running, a `core.Service`. It is lexical: valid only in a service's own slots, where it always means that service. A proc never sees it, so a proc that needs the service takes it as a parameter, and the slot passes `self`. `self` in a proc, a constant or a setting is an error.
+- `daemon.stop(self)`, `daemon.restart(self)` and `daemon.run(self)` act after the current slot returns, and a service cannot start itself or wait on itself (chapter 14).
+
+```afkd
+import "core"
+import "core:daemon"
+import "@acme/kanban"
+
+develop :: service(kanban) {
+  board   "Engineering — エンジニアリング"
+  api_key "REPLACE_ME"
+  token   "REPLACE_ME"
+
+  on_run(run: core.Run, card: kanban.Card) {
+    $ ./work-on.sh #{card.key}
+  }
+
+  on_fail(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
+    report(self, card, outcome)
+    _ = daemon.stop(self)
+  }
+}
+
+report :: proc(s: core.Service, card: kanban.Card, outcome: core.Outcome) {
+  $ ./notify.sh "#{s.name} failed on #{card.title}: #{outcome.error}"
+}
+```
+
+**Errors**
+
+- `self is valid only in a service's own slots`. Hint: `a proc takes the service as a parameter, such as s: core.Service, and the slot passes self` in a proc, and `name the service instead` in a constant or a setting.
+- `core.Service has no field "<field>"`. Hint: `did you mean "name"?`.
+- `a service cannot start itself: it is already running`. Hint: `restart it with daemon.restart(self)`.
+- `a service cannot wait on itself`. Hint: `drop wait=true: the call happens after this slot returns`.
+
+## 11. Triggers
+
+### 11.1 Trigger kinds
+
+A service's kind is its trigger: what starts its runs. Its settings sit flat in the service's body, beside the service settings (§10.2).
+
+| Kind | Package | Runs | Section |
+| --- | --- | --- | --- |
+| `interval` | `core:interval` | every so often | §11.2 |
+| `daily` | `core:daily` | at times of day | §11.3 |
+| `hourly` | `core:hourly` | at minutes past each hour | §11.4 |
+| `monthly` | `core:monthly` | on days of the month | §11.5 |
+| `fswatch` | `core:fswatch` | when files change | §11.6 |
+| `webhook` | `core:webhook` | when an HTTP request arrives | §11.7 |
+| `manual` | `core:manual` | only when asked | §11.8 |
+| a plugin's | its install name | as the plugin decides, one claimed item per run | §11.9 |
+
+- **Each kind is imported.** A file that writes `service(daily)` imports `"core:daily"`, and one that imports it `as nightly_kind` writes `service(nightly_kind)`. A plugin the file imports under a kind's name wins over that kind.
+- **Lists.** A key that takes several values is a `list`, written as its items with commas between them (§5.3): `at "09:00", "17:30"`, and `at "09:00"` for one.
+- **Formats.** The text of a time, a minute, a window and an address is checked by `afkd validate` when it builds the trigger, and an error there names the file and line, the kind and the key.
+- **Coalescing.** Whatever the kind, a run never overlaps another run of its service, and an event that arrives during a run waits as one pending run (§10.4). A run started by hand, from the dashboard, `afkd run` or `daemon.run(…)`, runs any kind.
+
+The compiled-in kinds' slots:
+
+| Kind | Slot | Parameters |
+| --- | --- | --- |
+| every kind | `on_start`, `on_stop` | none |
+| `interval`, `daily`, `hourly`, `monthly`, `manual` | `on_run` | `run: core.Run` |
+| `fswatch` | `on_run` | `run: core.Run, changes: list[string]` |
+| `webhook` | `on_run` | `run: core.Run, request: webhook.Request` |
+
+A compiled-in kind claims nothing, so none of them takes `session per_claim` agents (§7.5) or grows an `instances auto` pool (§10.6).
+
+**Errors**
+
+- `service kind hourly is not imported in this file`, with the note `a name from a std collection needs its import in each file that uses it`. Hint: `add import "core:hourly" at the top of the file`.
+- `unknown service kind "<kind>"` (§10.1).
+- `"core:schedule" was split so that each schedule kind is its own package`. Hint: `write import "core:daily"; import "core:manual"`, the file's own kinds, with the note `the schedule kinds' packages are core:interval, core:daily, core:hourly, core:monthly, core:manual`.
+- `missing required setting "<key>" for service(<kind>)` (§5.3).
+
+### 11.2 `interval`
+
+| Key | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `every` | `duration`, or a jitter range | required | the gap between one run's end and the next run's start |
+| `catch_up` | `bool` | `false` | keep the countdown across a restart, and make up a run missed while afkd was down |
+
+- The first run starts one `every` after the service starts. Each run, whatever started it, starts the gap again from the moment it ends.
+- A jitter range, `every 4m~6m`, draws a fresh gap in the range for each wait (§1.7).
+- **`catch_up`.** Without it, a restart starts the countdown over. With it, the countdown carries across the restart, and a gap that ended while afkd was down runs once when it is back.
+
+```afkd
+import "core"
+import "core:interval"
+
+heartbeat :: service(interval) {
+  every    30m
+  catch_up true
+
+  on_run(run: core.Run) {
+    $ curl -fsS https://afkd.sh/ -o /dev/null
+  }
+}
+
+inbox_sync :: service(interval) {
+  every 4m~6m
+
+  on_run(run: core.Run) {
+    $ ./sync-inbox.sh --folder 受信箱
+  }
+}
+```
+
+**Errors**
+
+- `missing required setting "every" for service(interval)`. Hint: `add every 5m`.
+- `expected duration, found int`, for `every 5`, with the note `setting "every" takes a duration`. Hint: `a duration has a unit: write 5s or 5m`.
+- `a jitter range runs from low to high` and `a jitter range needs two different durations` (§1.7).
+
+### 11.3 `daily`
+
+| Key | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `at` | `list[string]` of `"HH:MM"` times | required | when each day the service runs |
+| `days` | `list` of `mon`, `tue`, `wed`, `thu`, `fri`, `sat` and `sun` | every day | the days it runs on |
+| `timezone` | `string`, an IANA zone name | the system's | the zone `at` and `days` are read in |
+| `catch_up` | `bool` | `false` | make up one time missed while afkd was down |
+
+- `at` times are 24-hour, `"02:30"`, `"17:05"`.
+- **`catch_up`.** Without it, a time that passes while afkd is down is skipped. With it, one missed time runs once when afkd is back, however many passed.
+- `timezone` names a zone such as `"Europe/Oslo"` or `"Asia/Tokyo"`. A name the system does not know is read as the system's own zone.
+
+```afkd
+import "core"
+import "core:daily"
+
+standup :: service(daily) {
+  at       "09:00", "13:30"
+  days     mon, tue, wed, thu, fri
+  timezone "Asia/Tokyo"
+  catch_up true
+
+  on_run(run: core.Run) {
+    $ ./post-standup.sh --channel 朝会
+  }
+}
+```
+
+**Errors**
+
+- `` Invalid daily setting `at`: `25:00` is not a `HH:MM` time ``, reported by `afkd validate` at the setting's line.
+- `days has no value "mnday"`, with the note `days takes mon, tue, wed, thu, fri, sat or sun`. Hint: `write one of its words, such as days mon`. A quoted day is `tue is a bare word here`, hint `write tue, without quotes`.
+- `unknown name "yes"`, for `catch_up yes`. Hint: `did you mean "true"?`.
+
+### 11.4 `hourly`
+
+| Key | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `at` | `list[string]` of `":MM"` minutes | required | the minutes past each hour the service runs at |
+| `between` | `list[string]` of two `"HH:MM"` times | all day | the window of hours it runs in: from the first time, up to but not including the second |
+| `days` | `list` of weekday words | every day | as for `daily` |
+| `timezone` | `string`, an IANA zone name | the system's | as for `daily` |
+| `catch_up` | `bool` | `false` | as for `daily` |
+
+```afkd
+import "core"
+import "core:hourly"
+
+office_sync :: service(hourly) {
+  at       ":00", ":30"
+  between  "08:00", "18:00"
+  days     mon, tue, wed, thu, fri
+  timezone "Europe/Oslo"
+
+  on_run(run: core.Run) {
+    $ ./sync-calendar.sh --office Østfold
+  }
+}
+```
+
+`office_sync` runs at 08:00, 08:30 and every half hour after, the last at 17:30.
+
+**Errors**
+
+- `` Invalid hourly setting `at`: `09:15` is not a `:MM` minute past the hour ``.
+- ``Invalid hourly setting `between`: `between` expects two `HH:MM` times (start and end)``, for a window of more or fewer times, and ``Invalid hourly setting `between`: `between` start must be before end``.
+- The errors of `days` and `catch_up` are §11.3's.
+
+### 11.5 `monthly`
+
+| Key | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `day` | `list` of day tokens | required | the days of the month the service runs on |
+| `at` | `list[string]` of `"HH:MM"` times | required | when on each of those days |
+| `timezone` | `string`, an IANA zone name | the system's | as for `daily` |
+| `catch_up` | `bool` | `false` | as for `daily` |
+
+A day token is:
+
+- an int from `1` to `31`, the day of the month;
+- `last`, the month's last day;
+- `<ordinal>_<weekday>`, where the ordinal is `first`, `second`, `third`, `fourth`, `fifth` or `last`, and the weekday is `mon`, `tue`, `wed`, `thu`, `fri`, `sat`, `sun` or `weekday`, a day from Monday to Friday: `first_mon`, `last_fri`, `last_weekday`.
+
+A month without the day is skipped, never moved to its last day: day `31` skips the months of 30 days and February, and `fifth_mon` the months with four Mondays. Each is a warning whose hint gives `last` and `last_<weekday>` for the end of every month.
+
+```afkd
+import "core"
+import "core:monthly"
+
+reconcile :: service(monthly) {
+  day      1, 15, last, last_weekday
+  at       "18:00"
+  timezone "UTC"
+
+  on_run(run: core.Run) {
+    $ ./reconcile.sh --ledger 経理
+  }
+}
+```
+
+**Errors**
+
+- `day must be 1 to 31 or <the day words>, not 32`, for an int out of range.
+- `day has no value "first_funday"`, with a note listing the words. Hint: `write one of its words, such as day last`.
+- `` Invalid monthly setting `at`: `6pm` is not a `HH:MM` time ``.
+- Warning: `day 31 never runs in a month shorter than 31 days`, and the same for days 29 and 30, with the note `such a month is skipped, not shifted to its last day`. Hint: `use last or a last_<weekday> token for the end of every month`.
+- Warning: `fifth_fri never runs in a month with only four Fridays`, with the same note and hint.
+
+### 11.6 `fswatch`
+
+| Key | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `paths` | `list[string]` of paths | required | the files and directories watched; relative ones under `work_dir` |
+| `events` | `list` of `create`, `modify` and `delete` | all three | the kinds of change that count |
+| `match` | `list[string]` of globs | everything | only the paths that match one count |
+| `ignore` | `list[string]` of globs | nothing | the paths that match one never count |
+| `debounce` | `duration` | `500ms` | the quiet after the last change before the run starts; no jitter range |
+
+- A relative path in `paths` is read against the service's `work_dir`, and a path that starts with `~` is an error: write the home directory out.
+- The depth a watch reaches is its globs': `match "**/*.md"` counts Markdown files at any depth.
+- **Debounce.** Each change that counts starts the quiet window again, and the service runs once after `debounce` of quiet, so a burst of saves is one run.
+- **`changes`.** `on_run(run: core.Run, changes: list[string])` is passed the path of every change that counted in the window that started the run: relative to `work_dir` when it is under it, else absolute, each once, sorted. A run started by hand is passed an empty list, and a window it interrupted keeps its paths for its own run.
+
+```afkd
+import "core"
+import "core:env"
+import "core:fswatch"
+
+HOME :: env.get("HOME") ?? "/root"
+
+notes :: service(fswatch) {
+  paths    "docs", "#{HOME}/メモ"
+  events   create, modify
+  match    "**/*.md"
+  ignore   "**/node_modules/**", "**/.git/**"
+  debounce 2s
+
+  work_dir "/srv/site"
+
+  on_run(run: core.Run, changes: list[string]) {
+    if len(changes) == 0 { return }
+    for path in changes {
+      $ ./render.sh #{path}
+    }
+  }
+}
+```
+
+**Errors**
+
+- `a path in paths cannot start with ~`. Hint: `write "#{HOME}/…", with HOME :: env.get("HOME") ?? "/root"`.
+- `events has no value "modfy"`, with the note `events takes create, modify or delete`. Hint: `did you mean "modify"?`.
+- `debounce takes no jitter range`. Hint: `write one duration`.
+- `parameter "changes" of on_run is list[string] under service(fswatch), not list[int]` (§10.3).
+
+### 11.7 `webhook`
+
+| Key | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `secret` | `string` | required | the last segment of the hook's URL, `/hook/<secret>` |
+| `listen` | `string`, `host:port` | `"127.0.0.1:8787"` | the address the hook's server listens on |
+
+- **The secret is the credential.** A request to `/hook/<secret>` runs the service whose secret it names, and any other path is answered `404`. A secret under 32 characters is a warning.
+- **Shared servers.** Services with the same `listen` share one server, and each request is routed by its secret.
+- **One pending request.** A request that arrives while a run is in flight replaces any that is still waiting, so the next run gets the latest.
+- **`request`.** `on_run(run: core.Run, request: webhook.Request)` is passed the request that rang. A run started by hand is passed an empty one.
+
+| Field | Type | Holds |
+| --- | --- | --- |
+| `method` | `string` | the method as sent, such as `POST` |
+| `path` | `string` | the path with its secret replaced, `/hook/***`, then `?` and the query string when one was sent; the secret never reaches a run |
+| `headers` | `map[string]` | each header by its lower-cased name, its value trimmed; a header sent twice has its values joined with `", "` |
+| `body` | `string` | the body's `Content-Length` bytes, as text |
+
+- A body over 64 KiB is refused with `413` before anything runs. A chunked body, which declares no length, arrives empty.
+- The body is whatever the sender wrote: treat it as untrusted text, passed to a command as one quoted argument (§4.10), never spliced into one.
+
+```afkd
+import "core"
+import "core:env"
+import "core:webhook"
+
+deploy :: service(webhook) {
+  secret env.get("DEPLOY_HOOK_SECRET") ?? "0123456789abcdef0123456789abcdef"
+  listen "127.0.0.1:8787"
+
+  on_run(run: core.Run, request: webhook.Request) {
+    event := request.headers["x-github-event"] ?? "none"
+    if request.method != "POST" || event != "push" { return }
+    $ ./deploy.sh --event #{event} --payload #{request.body}
+  }
+}
+```
+
+**Errors**
+
+- `missing required setting "secret" for service(webhook)`. Hint: `add secret "…"`.
+- Warning: `webhook secret is shorter than 32 characters`, with the note `the secret is the only credential the trigger has`.
+- `` Invalid webhook setting `listen`: `localhost` is not a valid `host:port` address ``.
+- `webhook.Request has no field "<field>"`. Hint: `its fields are method, path, body and headers`.
+
+### 11.8 `manual`
+
+`manual` has no keys. Its service runs only when asked: from the dashboard, with `afkd run`, or from code with `daemon.run(…)`.
+
+```afkd
+import "core"
+import "core:manual"
+
+release :: service(manual) {
+  work_dir "/srv/app"
+
+  on_run(run: core.Run) {
+    $ ./release.sh --notes "リリースノート — release notes"
+  }
+}
+```
+
+**Errors**
+
+- `unknown setting "every" for service(manual)`, for a key of another kind. Its hint lists the service's keys.
+
+### 11.9 Plugin trigger kinds
+
+A plugin that provides trigger kinds makes them kinds in the files that import it, named as worker kinds are (§7.1): `service(kanban)` for the kind its manifest marks main, `service(kanban.pr)` for any other. A tracker is such a plugin: each run works on one item it claims, such as a card. How a manifest declares its kinds, settings, slots and handle types is chapter 13.
+
+**Settings.** A plugin kind takes the settings its manifest declares. A kind that claims work also takes three that afkd reads itself, which shadow any manifest key of the same name:
+
+| Key | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `poll_interval` | `duration`, or a jitter range | `30s` | the gap between two checks for work |
+| `max_attempts` | `int`, at least 1 | `1` | the attempts one item gets |
+| `follow_comments` | `duration`, or a jitter range | off | how often a claimed item's new comments are read back into its run |
+
+**Slots.** The kind's manifest declares its run slots and hooks and what each is passed. A tracker's are typically:
+
+| Slot | When | Parameters |
+| --- | --- | --- |
+| `on_claim` | after the claim, before the run | `card: kanban.Card` |
+| `on_run` | the run | `run: core.Run, card: kanban.Card` |
+| `on_done` | after a run that ended well | `run: core.Run, card: kanban.Card, outcome: core.Outcome` |
+| `on_park` | after a run that parked, waiting on a person's reply | the same |
+| `on_fail` | after a run that failed | the same |
+
+- **The item.** The claimed item is passed as the plugin's handle (§2.10). It reads `id`, the plugin's own id for the item, `key`, the key afkd holds its claim under, and the fields its handle type declares, as the plugin sent them when it handed the item over. They are not fetched again for the post-run hooks. Reading a declared field the plugin did not send fails the run, as in `@acme/kanban sent no title for this card`.
+- **The outcome.** A post-run hook is passed the deciding attempt's `core.Outcome`: `ok`, `true` in `on_done` and `on_park` and `false` in `on_fail`; `duration`, the attempt's; and `error`, its fault, `failed` when it failed with no reason, and `""` when `ok`. Cost and turns are on each send's reply (§7.4), not on the outcome.
+- **Where hooks run.** A post-run hook runs in the deciding attempt's directory, so its `run` is that attempt's. `on_claim` runs before any run exists, so it is passed no run.
+- **afkd runs the hook, the plugin does each action.** afkd runs a hook's statements in order, as any slot's. Each action call in it, `kanban.move_to(…)`, is one request to the plugin, which runs it with its own credentials. afkd never retries an action: a retry is the plugin's to make. The claim itself is the plugin's, and is not configured: taking it, releasing it, and the attempts `max_attempts` allows.
+- **A failing `on_claim`** gives the claim back and fails the run: `on_run` never starts.
+- **A failing `on_done`, `on_park` or `on_fail`** is logged, and never changes the run's outcome.
+
+```afkd
+import "core"
+import "@acme/kanban"
+
+develop :: service(kanban) {
+  board           "Engineering — エンジニアリング"
+  api_key         "REPLACE_ME"
+  token           "REPLACE_ME"
+  pick_from       "Up for Grabs"
+  poll_interval   1m~3m
+  max_attempts    2
+  follow_comments 5m
+
+  on_claim(card: kanban.Card) {
+    added := kanban.add_member(card)
+    if added != nil { fail("kanban.add_member: #{added.message}") }
+    moved := kanban.move_to(card, "In Progress", at=.top)
+    if moved != nil { fail("kanban.move_to: #{moved.message}") }
+  }
+
+  on_run(run: core.Run, card: kanban.Card) {
+    $ ./work-on.sh #{card.key} #{card.title} #{run.scratch_dir}
+  }
+
+  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
+    err := kanban.comment(card, "Landed in #{outcome.duration} — 完了")
+    if err != nil { fail("kanban.comment: #{err.message}") }
+  }
+
+  on_park(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
+    _ = kanban.add_label(card, "waiting on a reply")
+  }
+
+  on_fail(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
+    err := kanban.comment(card, "Failed in #{run.id}: #{outcome.error}")
+    if err != nil { fail("kanban.comment: #{err.message}") }
+  }
+}
+```
+
+**Errors**
+
+- `kanban.card is the main kind of plugin kanban`, for the main kind spelled out. Hint: `write service(kanban)`.
+- `plugin plain marks no main service kind`, for `service(plain)` of a plugin that marks none. Hint: `name one of its kinds: service(plain.check)`.
+- `kanban.fast is an agent kind, not a service kind`. Hint: `declare an agent of it: agent(kanban.fast)`.
+- `unknown service kind "kanban.prs"`. Hint: `did you mean "kanban.pr"?`. For a plugin the file does not import it is `no plugin named kanban is imported in this file: add import "@acme/kanban"`.
+- `max_attempts must be at least 1, not 0`.
+- `on_claim under service(kanban) takes no run: it runs before any run exists`, and the other slot errors (§10.3).
+- `plugin "@acme/legacy" has no proto 2 manifest`, at the import (chapter 13).
+- Fails the run: `@acme/kanban sent no title for this card`, when code reads a declared field the plugin did not send.
