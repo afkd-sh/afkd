@@ -183,6 +183,8 @@ hook or a pre-commit script.
 
 - **[Concepts](concepts.md)** — what a service, a trigger, a run, an agent and a
   sandbox actually are, and how they fit together. Read this before the grammar.
+- **[Language guide](language/guide.md)** — write your first service, schedule it, run
+  commands and send an agent a prompt, one complete config per chapter.
 - **[Configuration / DSL reference](configuration.md)** — every key, trigger kind,
   statement, sandbox axis and skill, with the defaults afkd assumes.
 - **[CLI reference](cli.md)** — the six commands, their arguments, the options,

@@ -2407,4 +2407,4 @@ Full rules: [`daemon`: reload, quit and queue capacity](../lang-v2.md#144-daemon
 
 ## Where to go next
 
-The [language spec](../lang-v2.md) holds every rule this page skips. The [configuration manual](../configuration.md) lists every setting, the `daemon` block included, and the [plugin guide](../plugins.md) shows how to write a plugin of your own. The [CLI reference](../cli.md) covers `afkd run`, `afkd validate` and the other commands.
+The [language guide](guide.md) teaches the language task by task, each chapter ending in a complete config. The [language spec](../lang-v2.md) holds every rule this page skips. The [configuration manual](../configuration.md) lists every setting, the `daemon` block included, and the [plugin guide](../plugins.md) shows how to write a plugin of your own. The [CLI reference](../cli.md) covers `afkd run`, `afkd validate` and the other commands.

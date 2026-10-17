@@ -6,8 +6,8 @@
 //! machine-checked here, each over the page set its claim is about: the snippet gate (1)
 //! over [`SNIPPET_PAGES`] — every published page whose `conf` or `afkd` fences are real
 //! config, so `README.md`, `docs/concepts.md`, `docs/cli.md`, `docs/getting-started.md`,
-//! `docs/glossary.md`, `docs/plugins.md`, `docs/language/overview.md` and
-//! `docs/language/reference.md` join the two manuals — the key-inventory pair (2, 3) over
+//! `docs/glossary.md`, `docs/plugins.md`, `docs/language/overview.md`,
+//! `docs/language/guide.md` and `docs/language/reference.md` join the two manuals — the key-inventory pair (2, 3) over
 //! [`MANUALS`], and property 4 `llms.txt`-only for the reason given:
 //!
 //! 1. **Every ```` ```conf ```` and ```` ```afkd ```` block in [`SNIPPET_PAGES`] is config
@@ -55,8 +55,8 @@
 //!    LLM is handed wholesale.
 //!
 //! A fifth property covers the **CLI** manuals — `docs/cli.md` and the
-//! `docs/getting-started.md` / `docs/concepts.md` pages that invoke commands in passing
-//! ([`CLI_PAGES`]): every command word and every option they name is one the **real
+//! `docs/getting-started.md` / `docs/concepts.md` / `docs/language/guide.md` pages that
+//! invoke commands in passing ([`CLI_PAGES`]): every command word and every option they name is one the **real
 //! binary** accepts, and the exit codes `docs/cli.md` tabulates are exactly the ones a
 //! probe of that binary produces. Same oracle as property 1 — the binary, not a
 //! re-reading of `args.rs`.
@@ -157,6 +157,13 @@ const REFERENCE_MD: &str = include_str!(concat!(
     "/../../docs/language/reference.md"
 ));
 
+/// The language guide, which teaches the language task by task; each chapter ends in a
+/// complete file, and its other examples are `decl` and `steps` fences.
+const GUIDE_MD: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../docs/language/guide.md"
+));
+
 /// The published pages that put words in an operator's shell. Every command word and
 /// option they name has to be one the binary accepts, and — taken together — they must
 /// name **every** command it has: a CLI page that silently drops `status` or
@@ -165,6 +172,7 @@ const CLI_PAGES: &[(&str, &str)] = &[
     ("docs/cli.md", CLI_MD),
     ("docs/getting-started.md", GETTING_STARTED_MD),
     ("docs/concepts.md", CONCEPTS_MD),
+    ("docs/language/guide.md", GUIDE_MD),
 ];
 
 /// The only `~`-anchored paths the manual may name — one per family it has to reach
@@ -301,6 +309,9 @@ const SNIPPET_PAGES: &[(&str, &str, usize)] = &[
     // The reference's examples, every one a fence that loads: a construct that does not
     // load is shown as a `text` diagnostic instead.
     ("docs/language/reference.md", REFERENCE_MD, 92),
+    // The guide's examples: each chapter's steps as `decl` and `steps` fences, and the
+    // complete config it ends in.
+    ("docs/language/guide.md", GUIDE_MD, 21),
 ];
 
 /// The manifest of the companion the manuals' `companion` fences configure, the repo's own

@@ -2,7 +2,7 @@
 
 afkd is a hybrid scripting language of declarations and procs. This reference specifies it construct by construct: its grammar, meaning and load errors.
 
-The reference is normative: it describes the language exactly as afkd builds and checks it today. The [language overview](overview.md) tours the same language by example. The [design record](../lang-v2.md) is the specification the language was built from, and it keeps the history, alternatives and decisions that this page leaves out.
+The reference is normative: it describes the language exactly as afkd builds and checks it today. The [language overview](overview.md) tours the same language by example, and the [language guide](guide.md) teaches it task by task. The [design record](../lang-v2.md) is the specification the language was built from, and it keeps the history, alternatives and decisions that this page leaves out.
 
 ## Notation
 
