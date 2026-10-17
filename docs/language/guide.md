@@ -1,6 +1,6 @@
 # Language guide
 
-This guide teaches the afkd language task by task. Each chapter builds one config a step at a time and ends with the whole file, which you can save as `~/.config/afkd/daemon.afkd` and run as it stands.
+This guide teaches the afkd language task by task. Each chapter builds one config a step at a time and ends with the whole of it, which you can save as `~/.config/afkd/daemon.afkd` and run as it stands. Chapters 11 and 12 end in a tree of packages instead, saved under `~/.config/afkd/` file by file.
 
 The guide shows how to do things and leaves the full rules out. Each section ends with a `Full rules:` line that links the [language reference](reference.md), the normative description of every construct. The [language overview](overview.md) tours the same language one feature at a time, and the [CLI reference](../cli.md) documents the commands. To install afkd first, see [Getting started](../getting-started.md).
 
@@ -22,11 +22,11 @@ The guide shows how to do things and leaves the full rules out. Each section end
 9. [Parallel](#9-parallel): [`parallel`](#91-branches-parallel), [`parallel for`](#92-one-branch-per-item-parallel-for), [`max`](#93-bounding-it-max), [when a branch fails](#94-when-a-branch-fails), [the whole config](#95-the-whole-config)
 10. [Failures](#10-failures): [what fails the run](#101-what-fails-the-run), [inspecting a result](#102-inspecting-a-result-instead), [calls that return an error](#103-calls-that-return-an-error), [a missing value](#104-when-a-value-is-missing), [the whole config](#105-the-whole-config)
 
-**Part 3: Growing a config** (not yet written; until then, the reference holds the rules)
+**Part 3: Growing a config**
 
-11. Packages: [packages and imports](reference.md#12-packages-and-imports)
-12. Plugins and a tracker pipeline: [plugins](reference.md#13-plugins), [plugin trigger kinds](reference.md#119-plugin-trigger-kinds)
-13. Conventions and style: [naming conventions](reference.md#15-naming-conventions)
+11. [Packages](#11-packages): [more files, one package](#111-more-files-one-package), [a package of your own](#112-a-package-of-your-own), [what a package shares](#113-what-a-package-shares), [sharing between packages](#114-sharing-between-packages), [the whole config](#115-the-whole-config)
+12. [Plugins and a tracker pipeline](#12-plugins-and-a-tracker-pipeline): [installing a plugin](#121-installing-a-plugin), [importing it](#122-importing-it), [a tracker service](#123-a-tracker-service), [hooks and actions](#124-hooks-and-actions), [the pipeline](#125-the-pipeline), [the whole config](#126-the-whole-config)
+13. [Conventions and style](#13-conventions-and-style): [naming rules](#131-naming-rules-enforced), [naming procs and actions](#132-naming-procs-and-actions-style), [naming slots' parameters](#133-naming-slots-parameters), [laying out a package](#134-laying-out-a-package), [a struct, a map or a schema](#135-a-struct-a-map-or-a-schema), [`afkd fmt`](#136-afkd-fmt), [the whole config](#137-the-whole-config)
 
 ## 1. A first service
 
@@ -2087,6 +2087,915 @@ verify :: service(manual) {
 }
 ```
 
+## 11. Packages
+
+Chapter 10's config is one file of about 120 lines, and it will grow. This chapter splits it into files and packages, and moves a lane it shares with other work into a package of its own.
+
+### 11.1 More files, one package
+
+Every `.afkd` file beside `daemon.afkd` belongs to the same package, `main`. So the first split needs no new syntax: move the checks into a second file in the same directory.
+
+```text
+~/.config/afkd/
+  daemon.afkd    the fixer, fix, nightly and verify
+  checks.afkd    REPO, Check, CHECKS, build_jail and run_check
+```
+
+- A file sees every top-level name of its package, whichever file declares it. `daemon.afkd` calls `run_check` and reads `CHECKS` without naming `checks.afkd`.
+- Imports are per file. `checks.afkd` takes a `core.Run` and calls `fs.write_file`, so it imports `core` and `fs` itself, though `daemon.afkd` imports both too.
+- A name is declared once per package, across all of its files. Declaring `REPO` in both files is an error.
+- Top-level names are visible in every order, so which file a name sits in, and where, never changes what loads.
+
+Full rules: [packages](reference.md#121-packages), [the entry file and package main](reference.md#122-the-entry-file-and-package-main).
+
+### 11.2 A package of your own
+
+A directory under the config's directory is a package of its own. Move the build into `build/`, and leave `daemon.afkd` with one line, `import "build"`:
+
+```text
+~/.config/afkd/
+  daemon.afkd            package main: import "build"
+  build/checks.afkd      package build
+  build/services.afkd    package build
+```
+
+- The directory's name is the package's name, so `build/` is package `build`. It is written in `lower_snake`, as a proc's name is.
+- No file says which package it belongs to: the language has no `package` line, and a file's directory decides.
+- An `import` line, `import "build"`, loads the package, and in that file its names are `build.run_check`, `build.CHECKS` and so on. An import path starts at the config's directory, whichever file imports it.
+- Importing a package loads all of it, its services included. `nightly` and `verify` run though `daemon.afkd` names neither.
+
+Full rules: [packages](reference.md#121-packages), [`import`](reference.md#124-import).
+
+### 11.3 What a package shares
+
+- Every top-level name of `build` is visible to its files, and to every file that imports it as `build.name`. There is no private name.
+- A service in a package is known by its package and its name, `build.verify`, everywhere outside the config: on the command line, in the runs directory and in `afkd top`, which groups `build`'s services under `build`. Package main's services keep their bare names.
+
+```sh
+afkd run build.verify
+```
+
+```text
+build.verify: run started
+```
+
+Its runs go under `~/.local/state/afkd/runs/build.verify/`. Inside the config, the name is whatever the importing file calls the package: `build.verify` beside `import "build"`, `ci.verify` beside `import "build" as ci`. The service's own name, outside the config, stays `build.verify`.
+
+Full rules: [name resolution](reference.md#126-name-resolution), [qualified identity](reference.md#127-qualified-identity).
+
+### 11.4 Sharing between packages
+
+The nightly build is heavy, and so is a release build another package runs. A `queue` is a lane that runs at most `capacity` of its services' runs at once, and a service joins one with its `queue` setting. Put the lane in a package both can import:
+
+<!-- validate: decl -->
+```afkd
+heavy :: queue { capacity 2 }
+```
+
+That is the whole of `shared/queues.afkd`. `nightly`, in `build/services.afkd`, imports `"shared"` and joins the lane as `queue shared.heavy`. A misspelt name off a package is caught at load, with the nearest name the package has:
+
+```text
+build/services.afkd:44:19: error: package shared has no name "hevy"
+  queue    shared.hevy
+                  ^^^^
+  hint: did you mean "heavy" (shared/queues.afkd:2)?
+✗ /home/you/.config/afkd/build/services.afkd: invalid — 1 error, 0 warnings
+```
+
+- Package paths are written from the config's directory: `build/services.afkd` writes `import "shared"`, never a path relative to itself.
+- A package cannot import `main`, and two packages cannot import each other. What both need goes in a third package, as `heavy` does here.
+
+Full rules: [`import`](reference.md#124-import), [queues](reference.md#9-queues).
+
+### 11.5 The whole config
+
+The nightly build from chapter 10, as three packages:
+
+```text
+~/.config/afkd/
+  daemon.afkd            package main: imports build
+  shared/queues.afkd     package shared: the heavy lane
+  build/checks.afkd      package build: the checks and how to run one
+  build/services.afkd    package build: the fixer, nightly and verify
+```
+
+<!-- validate: file daemon.afkd -->
+```afkd
+// daemon.afkd: package main
+import "build"
+```
+
+<!-- validate: file shared/queues.afkd -->
+```afkd
+// shared/queues.afkd: package shared
+heavy :: queue { capacity 2 }
+```
+
+<!-- validate: file build/checks.afkd -->
+```afkd
+// build/checks.afkd: the checks and how to run one
+import "core"
+import "core:fs"
+
+REPO :: "/home/you/src/app"
+
+Check :: struct {
+  name: string,
+  cmd: string,
+  timeout: duration,
+  hint: string?,
+}
+
+CHECKS :: [
+  Check{ name: "lint", cmd: "cargo clippy --workspace -- -D warnings", timeout: 20m, hint: nil },
+  Check{
+    name: "tests",
+    cmd: "cargo test --workspace",
+    timeout: 30m,
+    hint: "Fix the code, not the tests — テストは直さない",
+  },
+  Check{ name: "web", cmd: "pnpm --dir web test", timeout: 15m, hint: nil },
+]
+
+build_jail :: sandbox {
+  network    none
+  read_write REPO, "/home/you/.cargo"
+  read_only  "/usr/", "/etc/", "/home/you/.rustup"
+}
+
+run_check :: proc(check: Check, run: core.Run) -> bool {
+  r := sh(check.cmd, timeout=check.timeout)
+  if !r.ok {
+    err := fs.write_file("#{run.scratch_dir}/#{check.name}.log", r.stdout + r.stderr)
+    if err != nil {
+      fail("cannot keep the #{check.name} output: #{err.message}")
+    }
+  }
+  return r.ok
+}
+```
+
+<!-- validate: file build/services.afkd -->
+```afkd
+// build/services.afkd: the fixer, nightly and verify
+import "core"
+import "core:daily"
+import "core:env"
+import "core:fs"
+import "core:git"
+import "core:manual"
+import "vendor:claude"
+import "shared"
+
+fixer :: agent(claude) {
+  timeout         1h
+  model           "sonnet"
+  permission_mode accept_edits
+  tools           "Bash", "Edit", "Read"
+}
+
+fix :: proc(check: Check, run: core.Run) {
+  log_path := "#{run.scratch_dir}/#{check.name}.log"
+  output, err := fs.read_file(log_path)
+  if err != nil {
+    output = "(no output kept: #{err.message})"
+  }
+  if len(output) > 20000 {
+    output = "(too long to quote: read #{log_path})"
+  }
+  reply := fixer <- `
+    The #{check.name} check fails. Its output:
+
+    #{output}
+
+    #{check.hint ?? ""}
+    Commit your fix.
+    `
+  if !reply.ok {
+    fail("fixer: #{reply.error}")
+  }
+}
+
+nightly :: service(daily) {
+  at "02:00"
+
+  work_dir REPO
+  queue    shared.heavy
+
+  on_run(run: core.Run) {
+    $ git pull --ff-only
+    with sandbox(build_jail) {
+      parallel(max=2) for check in CHECKS {
+        with env.vars({ CARGO_TERM_COLOR: "never" }) {
+          if !run_check(check, run) {
+            $ touch #{run.scratch_dir}/#{check.name}.failed
+          }
+        }
+      }
+    }
+    for check in CHECKS {
+      if fs.is_file("#{run.scratch_dir}/#{check.name}.failed") {
+        with git.worktree("HEAD") {
+          fix(check, run)
+          with env.vars({ CARGO_TARGET_DIR: "#{REPO}/target" }) {
+            with sandbox(build_jail) {
+              if !run_check(check, run) {
+                fail("#{check.name} still fails after the fixer")
+              }
+            }
+          }
+          ref := "HEAD:refs/heads/fix/#{check.name}-#{run.id}"
+          $ git push origin #{ref}
+        }
+      }
+    }
+  }
+}
+
+verify :: service(manual) {
+  work_dir REPO
+  sandbox  build_jail
+
+  on_run(run: core.Run) {
+    for check in CHECKS {
+      if !run_check(check, run) {
+        fail("#{check.name} fails")
+      }
+    }
+  }
+}
+```
+
+## 12. Plugins and a tracker pipeline
+
+So far every run started on a clock, a change, a request or a hand. A tracker starts one per card: it claims a card from a board, hands it to the run, and the run's hooks write back. This chapter builds a pipeline in which a builder agent implements each card on a Trello board and a critic agent reviews the work, all inside a sandbox.
+
+### 12.1 Installing a plugin
+
+Trackers are not built into afkd. Each is a plugin: a program installed beside afkd that adds trigger kinds, actions and types to the language. Install the Trello one, and list what is installed:
+
+```sh
+afkd install @afkd/trello
+afkd plugins
+```
+
+`@afkd/gitea`, `@afkd/gitlab` and `@afkd/github` are installed the same way. This one is a provider, a plugin a config imports. A plugin can take two other shapes: a companion runs whenever it is installed and is never imported, and a conf pack is a package of `.afkd` files, imported as a plugin and used as a package.
+
+Full rules: [plugins](reference.md#13-plugins), [writing a plugin](../plugins.md).
+
+### 12.2 Importing it
+
+<!-- validate: decl -->
+```afkd
+import "@afkd/trello"
+
+triage :: service(trello) {
+  board   "https://trello.com/b/BOARDID/app"
+  api_key "REPLACE_ME"
+  token   "REPLACE_ME"
+
+  on_run(run: core.Run, card: trello.Card) {
+    $ echo #{card.title} >> #{run.scratch_dir}/seen.txt
+  }
+}
+```
+
+- `import "@afkd/trello"` imports the plugin by the name it was installed under. The file then uses it under its leaf, the last part of that name: `trello`.
+- `service(trello)` is the plugin's trigger kind, `trello.Card` the type of a card, and `trello.Error` the type of an error one of its actions returns.
+- Imports are per file, as for a package: every file that writes `trello.Card` imports the plugin itself.
+- `as` renames a plugin's import, as it does a package's: beside `import "@afkd/trello" as board`, the same file writes `service(board)` and `board.Card`.
+
+Full rules: [importing a plugin](reference.md#131-importing-a-plugin), [leaves and `as`](reference.md#132-leaves-and-as).
+
+### 12.3 A tracker service
+
+<!-- validate: decl -->
+```afkd
+import "@afkd/trello"
+
+develop :: service(trello) {
+  board         "https://trello.com/b/BOARDID/app"
+  api_key       env.get("TRELLO_API_KEY") ?? "REPLACE_ME"
+  token         env.get("TRELLO_TOKEN") ?? "REPLACE_ME"
+  pick_from     "Up for Grabs"
+  poll_interval 1m~3m
+  max_attempts  2
+
+  work_dir "/home/you/src/app"
+
+  on_run(run: core.Run, card: trello.Card) {
+    $ cat $AFKD_SCRATCH_DIR/task.md
+  }
+}
+```
+
+- `board`, `api_key`, `token` and `pick_from` are the plugin's own settings: which board, the credentials, and the list to take cards from. The credentials come from the daemon's environment, so they stay out of the file.
+- `poll_interval` is how often the plugin looks for work, here a random gap between one and three minutes. `max_attempts` is how many attempts one card gets, each a run of its own. afkd reads these two itself, for every tracker.
+- Each run claims one card, and `on_run` is passed it beside the run: `card: trello.Card`. Its `title`, `url` and `labels` are the card's, and `id` and `key` name it.
+- afkd writes the card's text into the run's directory as `task.md`, under a header that marks it as data rather than instructions. Whoever can write on the board writes into that file, so treat it as untrusted input: what bounds an agent that reads it is the sandbox around it and the permissions it is given.
+
+Full rules: [plugin trigger kinds](reference.md#119-plugin-trigger-kinds).
+
+### 12.4 Hooks and actions
+
+A tracker adds hooks, slots that run around the run, and actions, calls that write back to the tracker:
+
+<!-- validate: decl -->
+```afkd
+import "@afkd/trello"
+
+develop :: service(trello) {
+  board   "https://trello.com/b/BOARDID/app"
+  api_key env.get("TRELLO_API_KEY") ?? "REPLACE_ME"
+  token   env.get("TRELLO_TOKEN") ?? "REPLACE_ME"
+
+  on_claim(card: trello.Card) {
+    moved := trello.move_to(card, "In Progress", at=.top)
+    if moved != nil {
+      fail("trello.move_to: #{moved.message}")
+    }
+  }
+
+  on_run(run: core.Run, card: trello.Card) {
+    $ ./build-card.sh #{card.key}
+  }
+
+  on_done(run: core.Run, card: trello.Card, outcome: core.Outcome) {
+    _ = trello.move_to(card, "Review", at=.top)
+  }
+
+  on_fail(run: core.Run, card: trello.Card, outcome: core.Outcome) {
+    err := trello.comment(card, "Failed in #{run.id}: #{outcome.error}")
+    if err != nil {
+      fail("trello.comment: #{err.message}")
+    }
+  }
+}
+```
+
+- `on_claim` runs once the card is claimed, before the run starts, so it is passed the card and no run. If it fails, the claim is given back and `on_run` never starts.
+- `on_done`, `on_fail` and `on_park` run after the run: when it ended well, when it failed, and when it parked, waiting for a person's reply. Each is passed the run, the card and the run's `outcome`, whose `ok`, `duration` and `error` say how it went. A failing one is logged, and never changes the outcome.
+- An action, such as `trello.move_to(…)` or `trello.comment(…)`, returns a `trello.Error?`: `nil` when it worked. Check it as section 10.3 checks an `fs` call, or drop it with `_ =` when it does not matter. An action never fails the run by itself, and afkd never retries one.
+- `at=.top` is one of the action's own words, written with a leading dot.
+
+Full rules: [plugin trigger kinds](reference.md#119-plugin-trigger-kinds), [actions](reference.md#135-actions).
+
+### 12.5 The pipeline
+
+Each card gets a builder and a critic. The builder implements the card, the critic reviews the work, and the critic signs off by creating a file in the run's directory. If it does not, the builder tries again with the critic's notes, for up to three rounds:
+
+<!-- validate: decl -->
+```afkd
+builder :: agent(claude) {
+  timeout         45m
+  model           "opus"
+  permission_mode bypass_permissions
+  session         per_claim
+}
+
+critic :: agent(claude) {
+  timeout         20m
+  model           "opus"
+  permission_mode bypass_permissions
+  deny            "Edit", "Write", "Bash(git commit *)", "Bash(git push *)"
+}
+
+build_and_review :: proc(run: core.Run) {
+  verdict := "#{run.scratch_dir}/review.ok"
+  for round in 0..<3 {
+    built := builder <- "Implement the card in $AFKD_SCRATCH_DIR/task.md, and address review.md there if it exists."
+    if !built.ok {
+      fail("builder, round #{round + 1}: #{built.error}")
+    }
+    reviewed := critic <- "Review the work. Create $AFKD_SCRATCH_DIR/review.ok if it is sound, or write review.md there."
+    if !reviewed.ok {
+      fail("critic, round #{round + 1}: #{reviewed.error}")
+    }
+    if fs.is_file(verdict) {
+      break
+    }
+  }
+  if !fs.is_file(verdict) {
+    fail("the critic did not sign off in three rounds")
+  }
+}
+```
+
+- `session per_claim` keeps one conversation per card, so the builder's second round remembers its first. It needs a tracker: a clock or a hand claims nothing.
+- The critic may read and run what it likes, but `deny` takes away editing and committing, so it can only judge.
+- `break` leaves the loop as soon as the verdict file exists. The run's directory is new for each attempt, so a verdict from an earlier attempt never counts.
+- The agents run inside a sandbox, through the service's `sandbox` setting. An agent's command-line tool needs the network and its own files, so this sandbox gives it the host's network and binds its configuration, unlike chapter 7's `build_jail`. The plugin's actions run in the plugin's own process, outside it.
+
+Full rules: [agents and replies](reference.md#7-agents-and-replies), [sessions](reference.md#75-sessions), [applying a sandbox](reference.md#82-applying-a-sandbox).
+
+### 12.6 The whole config
+
+One package, `pipeline`, holds the agents in one file and the service in another. The service's identity is `pipeline.develop`, so `afkd stop pipeline.develop` stops it taking cards until `afkd start pipeline.develop`. The plugin also ships a write-back skill, `@afkd/trello/trello`: named in an agent's `skills` setting, it lets the agent comment on its card itself.
+
+```text
+~/.config/afkd/
+  daemon.afkd              package main: imports pipeline
+  pipeline/agents.afkd     the sandbox and the two agents
+  pipeline/develop.afkd    the gate and the tracker service
+  plugins/@afkd/trello/    the installed plugin, which afkd install put there
+```
+
+<!-- validate: file daemon.afkd -->
+```afkd
+// daemon.afkd: package main
+import "pipeline"
+```
+
+<!-- validate: file pipeline/agents.afkd -->
+```afkd
+// pipeline/agents.afkd: the sandbox and the two agents
+import "vendor:claude"
+
+REPO :: "/home/you/src/app"
+
+// Git commands the critic may never run.
+GIT_WRITES :: [ "Bash(git commit *)", "Bash(git push *)", "Bash(git reset *)" ]
+
+agent_jail :: sandbox {
+  network    host
+  read_write REPO, "/home/you/.cargo", "/home/you/.claude/", "/home/you/.claude.json"
+  read_only "/usr/",
+            "/etc/",
+            "/home/you/.gitconfig",
+            "/home/you/.rustup",
+            "/home/you/.local/bin/",
+            "/home/you/.local/share/claude/"
+}
+
+builder :: agent(claude) {
+  timeout         45m
+  model           "opus"
+  permission_mode bypass_permissions
+  session         per_claim
+}
+
+critic :: agent(claude) {
+  timeout         20m
+  model           "opus"
+  permission_mode bypass_permissions
+  deny            [ "Edit", "Write" ] + GIT_WRITES
+}
+```
+
+<!-- validate: file pipeline/develop.afkd -->
+```afkd
+// pipeline/develop.afkd: the gate and the tracker service
+import "core"
+import "core:env"
+import "core:fs"
+import "@afkd/trello"
+
+BOARD :: "https://trello.com/b/BOARDID/app"
+
+// Build, then review, up to three rounds, until the critic signs off.
+build_and_review :: proc(run: core.Run, card: trello.Card) {
+  verdict := "#{run.scratch_dir}/review.ok"
+  for round in 0..<3 {
+    built := builder <- `
+      Implement the card in $AFKD_SCRATCH_DIR/task.md: #{card.title}.
+      If $AFKD_SCRATCH_DIR/review.md exists, address every point in it first.
+      Build and test as you go, and leave the tree green.
+      `
+    if !built.ok {
+      fail("builder, round #{round + 1}: #{built.error}")
+    }
+    reviewed := critic <- `
+      Review the working tree against the card in $AFKD_SCRATCH_DIR/task.md.
+      If it is sound, create $AFKD_SCRATCH_DIR/review.ok.
+      If not, write what to fix to $AFKD_SCRATCH_DIR/review.md.
+      `
+    if !reviewed.ok {
+      fail("critic, round #{round + 1}: #{reviewed.error}")
+    }
+    if fs.is_file(verdict) {
+      break
+    }
+  }
+  if !fs.is_file(verdict) {
+    fail("the critic did not sign off in three rounds")
+  }
+  $ git commit -am #{card.title}
+}
+
+develop :: service(trello) {
+  board         BOARD
+  api_key       env.get("TRELLO_API_KEY") ?? "REPLACE_ME"
+  token         env.get("TRELLO_TOKEN") ?? "REPLACE_ME"
+  pick_from     "Up for Grabs"
+  poll_interval 1m~3m
+  max_attempts  2
+
+  work_dir REPO
+  sandbox  agent_jail
+
+  on_claim(card: trello.Card) {
+    moved := trello.move_to(card, "In Progress", at=.top)
+    if moved != nil {
+      fail("trello.move_to: #{moved.message}")
+    }
+  }
+
+  on_run(run: core.Run, card: trello.Card) {
+    build_and_review(run, card)
+  }
+
+  on_done(run: core.Run, card: trello.Card, outcome: core.Outcome) {
+    _ = trello.move_to(card, "Review", at=.top)
+    _ = trello.comment(card, "Built and reviewed in #{outcome.duration} — レビュー待ち")
+  }
+
+  on_park(run: core.Run, card: trello.Card, outcome: core.Outcome) {
+    _ = trello.add_label(card, "waiting on a reply")
+  }
+
+  on_fail(run: core.Run, card: trello.Card, outcome: core.Outcome) {
+    _ = trello.move_to(card, "Backlog", at=.bottom)
+    err := trello.comment(card, "Failed in #{run.id}: #{outcome.error}")
+    if err != nil {
+      fail("trello.comment: #{err.message}")
+    }
+  }
+}
+```
+
+## 13. Conventions and style
+
+Some of the language's conventions are rules, and a config that breaks one does not load. Others are style: afkd loads the config either way, and following them keeps one config reading like the next. This chapter covers both, and `afkd fmt`, which writes the layout for you.
+
+### 13.1 Naming rules (enforced)
+
+Every name you declare is written in the case of what it names:
+
+| Case | For | Right | Wrong |
+| --- | --- | --- | --- |
+| `Ada_Case` | types: a `struct`, an `enum` or a `schema` | `Deploy_Target`, `Check` | `deployTarget`, `DeployTarget` |
+| `UPPER_SNAKE` | constants | `SITES`, `GIT_WRITES` | `sites`, `GitWrites` |
+| `lower_snake` | everything else: procs, agents, sandboxes, queues, services, schema instances, parameters, locals, fields, enum members and package directories | `fetch_card`, `build_jail` | `fetchCard`, `Build_Jail` |
+
+A name out of case is an error, and its hint writes the name in case:
+
+```text
+daemon.afkd:4:1: error: constant "sites" is not UPPER_SNAKE
+sites :: [ "blog", "docs — ドキュメント" ]
+^^^^^
+  hint: rename it to "SITES"
+daemon.afkd:6:1: error: struct "deployTarget" is not Ada_Case
+deployTarget :: struct {
+^^^^^^^^^^^^
+  hint: rename it to "Deploy_Target"
+daemon.afkd:10:1: error: proc "fetchCard" is not lower_snake
+fetchCard :: proc(target: deployTarget) -> string {
+^^^^^^^^^
+  hint: rename it to "fetch_card"
+✗ /home/you/.config/afkd/daemon.afkd: invalid — 3 errors, 0 warnings
+```
+
+The same declarations in case:
+
+<!-- validate: decl -->
+```afkd
+SITES :: [ "blog", "docs — ドキュメント" ]
+
+Deploy_Target :: struct {
+  host: string,
+}
+
+fetch_card :: proc(target: Deploy_Target) -> string {
+  return target.host
+}
+```
+
+- A name splits into words at each `_` and where its case changes, so `fetchCard` is `fetch` and `Card`, and its hint is `fetch_card`.
+- Map keys are data, and are not checked: `{ "web-ui": 8788 }` is a fine map.
+- Words that afkd or a plugin defines are not checked either: a setting's words such as `bypass_permissions`, and a plugin's actions and fields.
+- The reserved words, such as `proc`, `service` and `len`, cannot be names at all.
+
+Full rules: [naming conventions](reference.md#15-naming-conventions), [reserved words](reference.md#16-reserved-words).
+
+### 13.2 Naming procs and actions (style)
+
+A proc's name says what it does, as `verb_object` or as `type_verb`, as Odin names its procedures. This is style, not a rule: a name of either shape loads.
+
+| Form | When | Right | Wrong |
+| --- | --- | --- | --- |
+| `verb_object` | the proc acts on the package's main thing | `fs.remove_dir`, `fs.read_file`, `daemon.set_capacity`, `trello.add_label(card, "x")` | `fs.dir_remove`, `daemon.capacity_set`, `trello.label_add(card, "x")` |
+| `type_verb` | the package holds several types, and the proc belongs to one that is not its main one | `claude.session_open(coder)`, `gitea.pr_add_label(pr, "x")` | `claude.open_session(coder)`, `gitea.add_pr_label(pr, "x")` |
+
+Odin writes `strings.builder_make` and `sync.mutex_lock` the same way: `strings` is about strings, so a builder's procedures start with `builder`. The std packages read alike: `fs` is about files, so `fs.read_file` and `fs.remove_dir` are `verb_object`, and so is `daemon.set_capacity`, since `daemon` is about the daemon. `claude` holds an agent kind and its sessions, so a session's proc starts with `session`. A forge plugin's main thing is an issue, so an issue's action is `add_label`, and a pull request's, a second type, is `pr_add_label`, which keeps a pull request's actions together when they are sorted. A plugin's actions are named by its author, so not every installed plugin follows this yet.
+
+The same goes for your own procs. In a package about checks that also writes reports, a check's procs are `verb_object`, and a report's start with `report`:
+
+<!-- validate: decl -->
+```afkd
+Check :: struct {
+  name: string,
+  cmd: string,
+}
+
+Report :: struct {
+  title: string,
+  lines: list[string],
+}
+
+run_check :: proc(check: Check) -> bool {
+  return sh(check.cmd, timeout=20m).ok
+}
+
+report_add_line :: proc(report: Report, line: string) -> Report {
+  return Report{ title: report.title, lines: report.lines + [ line ] }
+}
+
+report_write :: proc(report: Report, path: string) -> fs.Error? {
+  text := "# #{report.title}\n"
+  for line in report.lines {
+    text += "- #{line}\n"
+  }
+  return fs.write_file(path, text)
+}
+```
+
+`check_run`, `add_report_line` and `write_report` would load just as well. In a package about reports, `write_report` would be the right name.
+
+Full rules: [declaring a proc](reference.md#61-declaring-a-proc), [actions](reference.md#135-actions).
+
+### 13.3 Naming slots' parameters
+
+A slot writes its kind's whole parameter list, but the names are yours. Name each for what it holds:
+
+<!-- validate: decl -->
+```afkd
+import "@afkd/trello"
+
+notify :: proc(s: core.Service, card: trello.Card, outcome: core.Outcome) {
+  $ ./notify.sh #{s.name} #{card.title} #{outcome.error}
+}
+
+develop :: service(trello) {
+  board   "https://trello.com/b/BOARDID/app"
+  api_key "REPLACE_ME"
+  token   "REPLACE_ME"
+
+  on_run(run: core.Run, card: trello.Card) {
+    $ ./build-card.sh #{card.key} #{run.scratch_dir}
+  }
+
+  on_fail(run: core.Run, card: trello.Card, outcome: core.Outcome) {
+    notify(self, card, outcome)
+  }
+}
+```
+
+- The run is `run`, a tracker's item is named for what it is, `card` or `issue`, a webhook's request is `request` and an `fswatch` service's list is `changes`. A post-run hook's last parameter is `outcome`.
+- A parameter that a slot does not read keeps its name, or takes `_`: `on_fail(_: core.Run, card: trello.Card, outcome: core.Outcome)`.
+- `self` is the service whose slot is running, a `core.Service`. A proc never sees it, so a proc that needs the service takes it as a parameter, and the slot passes `self`. The definition kinds, `agent`, `sandbox`, `queue` and `service`, are reserved words, so that parameter is `s`, not `service`.
+- A schema's slot (section 13.5) is the same: the instance writes the schema's signature, and the names are its own.
+
+Full rules: [slots](reference.md#103-slots), [`self` and service values](reference.md#107-self-and-service-values).
+
+### 13.4 Laying out a package
+
+Top-level names can come in any order, but a reader finds them faster in this one:
+
+1. the imports, which `afkd fmt` sorts;
+2. the constants, each `struct` or `enum` right above the first constant that uses it;
+3. the definitions: sandboxes, queues and agents;
+4. the procs;
+5. the services.
+
+Within a package, give each concern a file of its own, as chapter 12 does with `agents.afkd` and `develop.afkd`, and as chapter 11 does with `checks.afkd` and `services.afkd`. Each file follows the same order.
+
+Full rules: [declarations](reference.md#51-declarations), [packages](reference.md#121-packages).
+
+### 13.5 A struct, a map or a schema
+
+Three types hold several values under names. Pick by what the names are:
+
+- **A struct** when the names are fixed, and known when you write the code. Each field has its own type, and a misspelt field is a load error. `Check` and `Site` are structs. A list of structs, such as `CHECKS`, holds records.
+- **A `map`** when the names are data. Its keys are strings, its values share one type, as in `map[string]`, and reading a key gives a `T?`, since the key may be missing. `has_key` asks whether it holds a key, `delete_key` removes one from a map a local holds, `len` counts its entries, and `for name, value in m` walks it in key order. `contains` asks the same of a `list` of plain values.
+- **A schema** when the config itself should declare records as settings bodies, each a named instance that afkd checks at load, and each with code of its own in slots:
+
+<!-- validate: decl -->
+```afkd
+Target :: schema {
+  host: string,
+  retries: int = 3,
+  on_done: proc(),
+}
+
+staging :: Target {
+  host "staging.example.com"
+
+  on_done() {
+    $ ./notify.sh "staging is live — ステージング"
+  }
+}
+
+production :: Target {
+  host    "example.com"
+  retries 5
+}
+
+deploy_target :: proc(t: Target) {
+  r := sh([ "./deploy.sh", t.host, "#{t.retries}" ], timeout=30m)
+  if !r.ok {
+    fail("#{t.host}: #{r.error}")
+  }
+  t.on_done()
+}
+```
+
+- A schema is a type, `Ada_Case`, and its instances are values, `lower_snake`, written as an agent is: a body of settings. `retries` takes its default where an instance leaves it out, and `production` leaves `on_done` out, so calling it does nothing.
+- A struct's values are built in code, `Check{ name: "lint", … }`. A schema's instances are declared at the top level, once, and never change.
+- The number types are `int` and `float`, and `int(x)` and `float(x)` convert between them. A yes-or-no is a `bool`.
+
+Full rules: [structs](reference.md#25-structs), [lists and maps](reference.md#23-lists-and-maps), [schemas](reference.md#54-schemas), [schema instances](reference.md#55-schema-instances).
+
+### 13.6 `afkd fmt`
+
+`afkd fmt` rewrites `.afkd` files in the language's one layout, so a diff only ever shows a change in meaning. Given this file:
+
+```text
+import "vendor:claude"
+import "core:manual"
+import "core"
+reviewer :: agent(claude) {
+  timeout 20m; model "opus"
+  allow [ "Bash(git log *)", "Bash(git diff *)", "Bash(git show *)", "Bash(cargo test *)" ]
+  deny [ "Edit", "Write" ]
+}
+CHANNELS :: { "ops": "#ops", "web-ui": "#web — ウェブ" }
+publish :: service(manual) {
+  work_dir "/home/you/src/app"
+  on_run(run: core.Run) {
+    status := sh("git status --porcelain")
+    if status.stdout != "" { fail("the tree is dirty") }
+    reply := reviewer <- "Review the last commit and post a summary to #{CHANNELS["ops"]}."
+    if !reply.ok { fail(reply.error) }
+  }
+}
+```
+
+it writes:
+
+```afkd
+import "core"
+import "core:manual"
+import "vendor:claude"
+
+reviewer :: agent(claude) {
+  timeout 20m
+  model   "opus"
+  allow   "Bash(git log *)", "Bash(git diff *)", "Bash(git show *)", "Bash(cargo test *)"
+  deny    "Edit", "Write"
+}
+
+CHANNELS :: { ops: "#ops", "web-ui": "#web — ウェブ" }
+
+publish :: service(manual) {
+  work_dir "/home/you/src/app"
+
+  on_run(run: core.Run) {
+    status := $ git status --porcelain
+    if status.stdout != "" { fail("the tree is dirty") }
+    reply := reviewer <- "Review the last commit and post a summary to #{CHANNELS["ops"]}."
+    if !reply.ok { fail(reply.error) }
+  }
+}
+```
+
+- It sorts the imports, puts a blank line between declarations of different kinds, and sets each slot apart.
+- It puts each of the `;`-separated settings on a line of its own, and aligns the values of consecutive settings.
+- It drops a setting's list brackets, and writes a map key that is a name, `ops`, without quotes. `"web-ui"` is not a name, so it keeps them.
+- It writes `sh("…")` with one plain string after `:=` as the `$` line that runs the same command. A bare `sh("…")` statement stays, since a `$` line would fail the run where `sh` does not.
+- A list or parameter list that does not fit in 100 columns breaks into one item per line, as `agent_jail`'s `read_only` does in chapter 12.
+- A short block written on one line, such as the `if`, stays on one line.
+
+It never loads the config, so it formats a file with a load error, but not one that does not parse.
+
+```sh
+afkd fmt                 # every .afkd file under the current directory
+afkd fmt build           # every .afkd file under build/
+afkd fmt --check .       # change nothing; list what would change, and exit 1 if anything would
+```
+
+A walk skips `plugins/`, which holds what `afkd install` put there. `afkd fmt --check` on the file above prints its path, `./daemon.afkd`, and exits `1`, so a CI step that runs `afkd fmt --check .` fails until the config is formatted.
+
+Full rules: [`afkd fmt`](../cli.md#afkd-fmt-path--format-config-files).
+
+### 13.7 The whole config
+
+An uptime check. Every ten minutes it checks each site that is not muted, checks the ones that failed again 30 seconds later, and pages the team of each critical site still down. It is laid out as section 13.4 says: the imports; the `enum` and the `struct` above the constants that use them; the procs, each named `verb_object`; and the service. It declares no sandbox, queue or agent, so it has no definitions. On the way it uses a `map` and a `list`, and an `if` with `else` inside a `for` … `in` loop.
+
+```afkd
+import "core"
+import "core:fs"
+import "core:interval"
+import "core:time"
+
+Tier :: enum { critical, best_effort }
+
+Site :: struct {
+  name: string,
+  url: string,
+  tier: Tier,
+}
+
+SITES :: [
+  Site{ name: "api", url: "https://api.example.com/health", tier: .critical },
+  Site{ name: "shop", url: "https://shop.example.com/", tier: .critical },
+  Site{ name: "blog", url: "https://blog.example.com/", tier: .best_effort },
+  Site{ name: "docs", url: "https://docs.example.com/ドキュメント/", tier: .best_effort },
+]
+
+TEAMS :: { api: "backend", shop: "payments — 決済" }
+MUTED :: [ "docs" ]
+
+check_site :: proc(site: Site) -> bool {
+  r := sh([ "curl", "-fsS", "--max-time", "10", "-o", "/dev/null", site.url ], timeout=30s)
+  return r.ok
+}
+
+find_down_sites :: proc() -> map[string] {
+  down: map[string] = { }
+  for site in SITES {
+    if contains(MUTED, site.name) {
+      $ echo #{site.name} is muted
+    } else if !check_site(site) {
+      if site.tier == .critical {
+        down[site.name] = TEAMS[site.name] ?? "on-call"
+      } else {
+        $ echo #{site.name} is down, best effort only
+      }
+    }
+  }
+  return down
+}
+
+recheck_down_sites :: proc(down: map[string]) -> map[string] {
+  still := down
+  for site in SITES {
+    if has_key(still, site.name) && check_site(site) {
+      delete_key(still, site.name)
+    }
+  }
+  return still
+}
+
+write_report :: proc(down: map[string], run: core.Run) -> string {
+  report := "#{len(down)} site(s) down:\n"
+  for name, team in down {
+    report += "- #{name}: page #{team}\n"
+  }
+  path := "#{run.scratch_dir}/down.md"
+  err := fs.write_file(path, report)
+  if err != nil {
+    fail("cannot write #{err.path}: #{err.message}")
+  }
+  return path
+}
+
+uptime :: service(interval) {
+  every 10m
+
+  work_dir "/home/you/ops"
+
+  on_run(run: core.Run) {
+    down := find_down_sites()
+    if len(down) > 0 {
+      time.sleep(30s)
+      down = recheck_down_sites(down)
+    }
+    if len(down) == 0 {
+      return
+    }
+    report := write_report(down, run)
+    $ ./page-on-call.sh #{report}
+    fail("#{len(down)} site(s) down")
+  }
+}
+```
+
+With every site unreachable, a run logs `blog is down, best effort only` and `docs is muted`, sleeps, checks `api` and `shop` again, and hands `./page-on-call.sh` the report it wrote:
+
+```text
+2 site(s) down:
+- api: page backend
+- shop: page payments — 決済
+```
+
+Then `fail(…)` ends the run as a failure, with the count as its reason.
+
 ## Where next
 
-Part 3 of this guide, not yet written, will grow a config past one file: packages, plugins and a tracker pipeline, and the language's conventions. Until then, the reference covers them: [packages and imports](reference.md#12-packages-and-imports), [plugins](reference.md#13-plugins) and [naming conventions](reference.md#15-naming-conventions). The [gallery](../../examples/gallery/) holds complete configs to copy, one lesson each.
+The guide is complete. From here:
+
+- The [language reference](reference.md) holds every rule this guide leaves out, and every error message.
+- The [language overview](overview.md) tours the language one feature at a time, for a reader who knows what they want.
+- The [CLI reference](../cli.md) documents every command, and [the configuration reference](../configuration.md) every setting of afkd's features.
+- [Writing an afkd plugin](../plugins.md) covers the other side of chapter 12: a tracker, an agent kind or a companion of your own.
+- The [gallery](../../examples/gallery/) holds complete configs to copy, one lesson each.

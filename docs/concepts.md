@@ -3,8 +3,9 @@
 The seven words the afkd language is built out of — service, trigger, run,
 step, agent, sandbox, daemon — and how they fit together.
 
-The [configuration reference](configuration.md) is the grammar; this page is the
-shape the grammar describes. If you have not run anything yet, start with
+The [language reference](language/reference.md) is the grammar, and the
+[configuration reference](configuration.md) every key; this page is the shape they
+describe. If you have not run anything yet, start with
 [Getting started](getting-started.md). If you only want the one-line definition of
 a word, the [glossary](glossary.md) is the table.
 
@@ -112,7 +113,7 @@ Steps nest, and a run is therefore a tree rather than a list. That is exactly wh
 └─ ⚙︎ touch done.marker                                                               0 ln    0.0s  ✓︎
 ```
 
-→ [Statements](configuration.md#statements)
+→ [Statements](language/reference.md#4-statements)
 
 ---
 
@@ -243,5 +244,6 @@ weekly_bump :: service(daily) {
 }
 ```
 
-Next: the [CLI reference](cli.md) for the commands, or the
-[configuration reference](configuration.md) for the grammar.
+Next: the [CLI reference](cli.md) for the commands, the
+[language guide](language/guide.md) to learn the language, or the
+[language reference](language/reference.md) for the grammar.

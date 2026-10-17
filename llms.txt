@@ -1,16 +1,22 @@
 # afkd — writing a config
 
-This file is a **self-contained** manual for the afkd language, afkd's hybrid
-scripting language: one language for scripts you run now, services the daemon runs
-on a schedule, agents you send prompts to, and the shell lines between them. It
-deliberately departs from the [llms.txt convention](https://llmstxt.org/), which
-asks for a short index of links, because it has three readers and an index would
-fail all three: an agent reading this from a checkout, and one in a sandbox with no
-network, cannot follow a link at all, while an agent that fetched this file from
-`https://afkd.sh/llms.txt` has the network but no repository, so a repo path is a
-dead end for it. Everything needed to write a working config from scratch is below,
-in prose and complete examples. Depth links are at the end, and each one either
-carries a public `https://afkd.sh` address or says that it needs the checkout.
+This file is the manual for running afkd and using its features — agents, sandboxes,
+queues, services, triggers, plugins and the daemon — in the afkd language, afkd's hybrid
+scripting language: one language for scripts you run now, services the daemon runs on a
+schedule, agents you send prompts to, and the shell lines between them. The language
+itself is taught by the language guide, `docs/language/guide.md`
+(`https://afkd.sh/docs/guide`), and specified by the language reference,
+`docs/language/reference.md` (`https://afkd.sh/docs/reference`); §3 says which of their
+chapters covers what. A repo path serves an agent reading this from a checkout, and the
+web address one that fetched this file from `https://afkd.sh/llms.txt`, which has the
+network but no repository.
+
+For afkd's features, this file still departs from the
+[llms.txt convention](https://llmstxt.org/), which asks for a short index of links: it
+carries them in full, in prose and complete examples, so that an agent with no network
+can write a service from it alone, given the language. Depth links are at the end, and
+each one either carries a public `https://afkd.sh` address or says that it needs the
+checkout.
 
 Every fenced `conf` block in this file is config that passes `afkd validate`. A block
 with nothing above it is a whole entry file, `daemon.afkd`: copy it and edit it. A
@@ -145,7 +151,7 @@ have (refused, never created), a draining daemon and an unreachable one each pri
 one-line reason at exit 1.
 
 **Plugins.** `afkd install SOURCE` places a plugin under the config directory's
-`plugins/` (§15), `afkd plugins` lists what is installed there, and `afkd update [NAME]`
+`plugins/` (§9), `afkd plugins` lists what is installed there, and `afkd update [NAME]`
 and `afkd uninstall NAME` advance and remove one. Every command, flag, target form and
 exit code is documented in full in `docs/cli.md`, published at
 `https://afkd.sh/docs/cli`.
@@ -189,7 +195,7 @@ state   $XDG_STATE_HOME/afkd   else ~/.local/state/afkd   lock, sock, status.jso
 ```
 
 The run corpus is actions history, which the XDG spec files under state; the `daemon`
-block's `runs_dir` relocates it alone (§16).
+block's `runs_dir` relocates it alone (§10).
 
 `$AFKD_HOME`, set to an **absolute** path, collapses both into that one directory, used
 verbatim — it names afkd's own directory, not a `$HOME` stand-in — and wins over both
@@ -206,7 +212,7 @@ the daemon's. It never stats a `work_dir`, never opens a prompt file, never look
 the `claude` binary or for Bubblewrap. A green `validate` means *this config is
 well-formed and internally consistent*, **not** *this config will run here*. It reports
 every error at once, each as `file:line:col: error: message` with the source line, a
-caret, and a `hint:` when there is one (§17).
+caret, and a `hint:` when there is one (§11).
 
 `doctor` runs the same load, then probes the host on two axes: every executable a
 definition needs (the agent runtime, a skill's tools) must resolve on `PATH` and run,
@@ -256,715 +262,32 @@ glance, distinct from `o` (the run view: one full-screen pane, the log or the ru
 
 ## 3. The language
 
-**Comments.** `//` to end of line, and `/* … */`, which nests. Neither is recognized
-inside a string or on the raw part of a `$` line. `#` starts no comment.
+This file does not teach the afkd language itself. Three pages do, each named here by its repo
+path, for an agent in a checkout, and by its web address, for one with network:
 
-**Separators.** A statement or setting ends at a newline, at `;`, or at a closing `}`.
-Two statements or two settings on one line **must** be separated by `;`:
-`reviewer :: agent(claude) { model "opus"; effort high }` is legal, and without the `;`
-it is an error. Inside `( )`, `[ ]` and a map's `{ }` newlines do not count, so an
-expression that must span lines is wrapped in parentheses. There is no `\` line
-continuation, except on a `$` line, where it belongs to the shell.
+- **The language guide**, `docs/language/guide.md`, web `https://afkd.sh/docs/guide`, teaches
+  it task by task, each chapter ending in a complete config: a first service, triggers, `$`
+  lines, agents, procs, structs, sandboxes, scopes, parallel work, failures, packages, plugins
+  and a tracker pipeline, and the conventions.
+- **The language reference**, `docs/language/reference.md`, web
+  `https://afkd.sh/docs/reference`, describes every construct and quotes every error message.
+  By topic: names, literals and comments are its chapter 1; types, 2; expressions, 3;
+  statements, `$` lines and the failure rules, 4; declarations, constants and schemas, 5;
+  procs, 6; packages, imports and qualified identity, 12; the standard library and the
+  prelude, 14.
+- **The language overview**, `docs/language/overview.md`, web `https://afkd.sh/docs/overview`,
+  tours the language one feature at a time.
 
-**Names and case.** An identifier is ASCII `[A-Za-z_][A-Za-z0-9_]*` and is
-case-sensitive: a reference matches its declaration exactly, and two names in one scope
-differing only in case are an error. Every declared name is written in its case, and a
-name that is not is an error whose hint spells it right:
-
-| Declared                                | Case          | Examples                              |
-|-----------------------------------------|---------------|---------------------------------------|
-| struct, enum and schema types, handles  | `Ada_Case`    | `Repo`, `Http_Request`                |
-| constants                               | `UPPER_SNAKE` | `REPO`, `GIT_WRITES`                  |
-| everything else                         | `lower_snake` | `ship_task()`, `repo_jail :: sandbox` |
-
-Everything else is procs, definitions, schema instances, parameters, locals, loop
-variables, struct and schema fields, enum members and package names.
-
-The hint converts at word breaks (each `_`, and a change of case): `myRepo` becomes
-`"my_repo"`, and a struct spelled in lower snake becomes `"Repo_Info"`. Map keys, afkd's and
-plugins' enum words and a plugin's own names are data and are not checked. `_` alone is the
-discard name, legal only as a `for` binding.
-
-**Reserved words** may not be declared as any name: the keywords `package` `import`
-`proc` `if` `else` `for` `in` `return` `break` `with` `parallel` `struct` `enum`
-`schema` `true` `false` `nil` `self`; the definition kinds `agent` `sandbox` `queue` `service`;
-and the prelude `sh` `sandbox` `len` `delete_key` `has_key` `contains` `int` `float` `fail`.
-Nothing else is reserved: `core`, `fs`, `git`, `env`, `daemon`, `time`, `strconv` and the service
-kinds are bound by a std import in the file that writes one (§3), and are free names anywhere else.
-
-**Literals.**
-
-- Integers: `3`, `1_000`, negative with unary `-`. No hex.
-- Floats: digits, `.`, digits — `0.92`, `3.0`, `1_250.50`. `.5` and `1.` are errors; no
-  exponent form, and no float durations (`1500ms` or `1s500ms`, not `1.5s`).
-- Durations: one or more integer-and-unit parts with nothing between them, units `d` (24
-  hours) `h` `m` `s` `ms`, largest first and each once — `500ms`, `4h`, `7d`, `1h30m`,
-  `2d12h`. A part may exceed the next unit (`90m`, `1h90m`); `1h30m == 90m`. Out of
-  order (`30m1h`), repeated (`1h2h`) or spaced (`1h 30m`) is an error.
-- Jitter ranges: `lo~hi`, two durations, `lo < hi`, only where a setting allows one
-  (§13): `poll_interval 1m~3m`. Each read picks uniformly in the range.
-- Booleans: `true` and `false`, nothing else.
-- Strings: `"…"` on one line, with the escapes `\"` `\\` `\n` `\t`; any other backslash
-  is an error.
-- Multi-line strings: a run of backticks and a newline opens one; the next line holding
-  only the same run closes it. The newlines next to the fences are dropped, the closing
-  fence's indentation is stripped from every line (a line indented less is an error),
-  and there are no escapes. Text holding single backticks uses a double fence.
-- Lists: `[ a, b, c ]`, commas required, one item type. One line: no trailing comma.
-  Several lines: **every** item ends with a comma, the last included. `[ ]` is empty.
-- Maps: `{ key: value, key: value }`, the same comma rule. A bare identifier key is the
-  string of its spelling and is never looked up; any other key is quoted
-  (`{ "web-ui": 1 }`). `{ }` is empty.
-
-**Interpolation.** `#{expr}` inside a string or a multi-line string inserts the value of
-a `string`, `int`, `duration` or `bool` expression; `##{` is a literal `#{`.
-Interpolating a list, map, struct, result or handle is an error. A string that is one
-`#{x}` and nothing else is `x` as text, the way to turn a number or an enum into a string;
-of a string it is that string. `$NAME` is never touched by afkd: it reaches the shell or
-the agent verbatim. In an ordinary string, the argument of `sh(…)` included,
-interpolation inserts the text as is; only on a `$` line is it shell-quoted (§7).
-
-```conf
-import "core:env"
-
-REPO  :: "/srv/widgets"
-TRIES :: 3
-PAUSE :: 30s
-HOME  :: env.get("HOME") ?? "/root"
-CACHE :: "#{HOME}/.cache/widgets/"
-HOOK  :: env.get("HOOK_SECRET") ?? "REPLACE_ME"
-NOTE  :: "try #{TRIES} times, every #{PAUSE}; ##{x} and $HOME stay text — 世界 ✓"
-TOOLS :: [ "Bash", "Edit", "Read" ]
-SITES :: { blog: "/srv/blog", "web-ui": "/srv/web-ui" }
-PROMPT :: ``
-  Say "looks good" when done, and quote `cargo test`'s last line.
-  ``
-```
+The rest of this file is afkd's own features, written in that language: agents, sandboxes,
+queues, services, triggers, plugins, the daemon and validation, each with complete examples.
 
 ---
 
-## 4. Packages and imports
-
-A config is a tree of **packages** rooted at the entry file, `daemon.afkd`. A package
-is a directory, named after it; no file says which package it is in. There is no
-`package` line: a file that has one fails to load with `a file's package is its
-directory; delete this line`. Every file ends in `.afkd`, and a `#!` line may open one.
-
-- The entry file's directory is the **config root** and `package main`, whatever it is
-  called: every `.afkd` file directly in it but the client file `top.afkd` is part of
-  `main`. Any other package is one directory, its `.afkd` files directly in it, named by
-  the directory's last path segment, which must be a `lower_snake` identifier and not a
-  reserved word. A subdirectory is a package of its own.
-- `import "shared"` and `import "clients/acme"` load the package in that directory, by its
-  `/`-separated path from the config root, whichever file imports it; the package is named
-  by the last segment, so the second reaches `acme.<name>`. An absolute path, a `..` or `.`
-  segment, an empty segment, a trailing `/`, an empty path or a path into `plugins/` is an
-  error, and so is a directory that does not exist or holds no `.afkd` file, which lists
-  the importable directories. `import "@scope/name"` loads an installed plugin (§15).
-- `import "core"` and `import "core:fs"` load a **std package** of afkd's own `core`
-  collection, and `import "vendor:claude"` one of its vendor collection, the compiled-in
-  agent kinds (table below). Nothing outside the keywords and the prelude is ambient: a file
-  imports each std package it uses, as it imports a package or a plugin. A std import binds
-  its name, `fs` for `core:fs`, in that file only, and `as` renames it —
-  `import "core:fs" as std_fs` beside a package of your own named `fs`, and
-  `import "vendor:claude" as claude_agent` beside one named `claude`. Each service kind is
-  its own package, binding the kind: `import "core:daily"` gives `service(daily)`. A value
-  of a `core` type that arrives without the import (a slot's `run`, what `sh` returns) is
-  usable; only naming the type needs `import "core"`. A std name used without its import
-  is an error whose hint is the import to add.
-- Imports come before any other declaration, and each file lists its own. Importing a
-  package loads it, services included. Nothing else is read: a directory nothing imports
-  never affects a load. Within a directory read, names starting with `.` are skipped and
-  symlinks are followed. Two loaded packages may not share a name (`a/util/` and
-  `b/util/`), since identities are `pkg.name`. `main` cannot be imported, and cycles are
-  an error.
-- `as` renames any import, package, plugin or std, clash or not:
-  `import "clients/acme" as acme_client` reaches `acme_client.<name>`, and the path's last
-  segment names nothing in that file. The rename is the file's own; identities stay
-  `acme.<name>`. An `as` equal to the default, `import "shared" as shared`, renames
-  nothing and warns.
-- A package's top-level names are visible to every file of it and, as `pkg.name`, to
-  every file importing it. There is no private visibility.
-
-| Import            | Gives                                                               |
-|-------------------|---------------------------------------------------------------------|
-| `"core"`          | `core.Run`, `core.Outcome`, `core.Process_Result` and the rest (§5) |
-| `"core:fs"`       | `fs.read_file`, `fs.write_file`, … and `fs.Error` (§14)             |
-| `"core:git"`      | `git.fetch`, `git.is_merged`, `git.worktree` and `git.Error`        |
-| `"core:env"`      | `env.get` and `env.vars`                                            |
-| `"core:daemon"`   | `daemon.start`, `daemon.stop`, … and `daemon.Error`                 |
-| `"core:time"`     | `time.sleep`                                                        |
-| `"core:strconv"`  | `strconv.parse_int`, `strconv.parse_float` and `strconv.Error`      |
-| `"core:interval"` | the kind `interval`                                                 |
-| `"core:daily"`    | the kind `daily`                                                    |
-| `"core:hourly"`   | the kind `hourly`                                                   |
-| `"core:monthly"`  | the kind `monthly`                                                  |
-| `"core:manual"`   | the kind `manual`                                                   |
-| `"core:fswatch"`  | the kind `fswatch`                                                  |
-| `"core:webhook"`  | the kind `webhook` and `webhook.Request`                            |
-| `"vendor:claude"` | the agent kind `claude`, its types and `claude.session_open` (§9)   |
-| `"vendor:codex"`  | the agent kind `codex`, its types and `codex.session_open` (§9)     |
-
-Every definition has a **qualified identity**, `pkg.name` — plain `name` in `main` — and
-it is the one spelling everywhere: a reference from another package (`shared.heavy`),
-the CLI and the dashboard (`afkd start reports.nightly`), the dashboard's group (the
-package; `main` renders at the top level), the run directory
-(`runs/reports.nightly/<run id>/`) and the worktree branch
-(`afkd/run/reports.nightly/<token>`). An `instances` copy is `develop.1`.
-
-A two-package tree, one fence per file:
-
-<!-- validate: file daemon.afkd -->
-```conf
-import "reports"
-```
-
-<!-- validate: file shared/queues.afkd -->
-```conf
-heavy :: queue { capacity 2 }
-```
-
-<!-- validate: file reports/nightly.afkd -->
-```conf
-import "core"
-import "core:daily"
-import "shared"
-
-nightly :: service(daily) {
-  at       "02:30"
-  timezone "Europe/Oslo"
-
-  work_dir "/srv/reports"
-  queue    shared.heavy
-
-  on_run(run: core.Run) {
-    $ ./build-report.sh
-  }
-}
-```
-
----
-
-## 5. Declarations
-
-Every top-level declaration is `name :: value`. Top-level names are immutable,
-order-independent within a package, and unique across its files.
-
-| Form                                   | Declares                        | §  |
-|----------------------------------------|---------------------------------|----|
-| `NAME :: expr`                         | a constant                      | 5  |
-| `name :: queue`, `name :: queue { … }` | a lane                          | 11 |
-| `name :: sandbox { … }`                | a confinement policy            | 10 |
-| `name :: agent(kind) { … }`            | an agent of a worker kind       | 9  |
-| `name :: proc(params) -> T { … }`      | a proc                          | 8  |
-| `name :: service(kind) { … }`          | a service with its trigger kind | 12 |
-| `Name :: struct { … }`                 | a struct type                   | 6  |
-| `Name :: schema { … }`                 | a settings type of your own     | 6  |
-| `name :: Schema { … }`                 | an instance of a schema         | 6  |
-
-`daemon { … }` is not a definition but a singleton block of `package main` (§16). The
-kind in parentheses is fixed at declaration and cannot be computed.
-
-**Constants.** The right side is a load-time expression — literals, other constants,
-`env.get(…)`, operators, interpolation, list, map and struct literals — and calls are not
-allowed, but for `env.get(…)`. Nothing a run knows is available: run data reaches code
-only as a slot's `run` parameter (§12). A cycle is an error naming it. Constants are fully
-immutable, items and entries included. There is no splice: a list constant is one value,
-and `list + list` concatenates (`TRUST + [ "/etc/resolv.conf" ]`).
-
-**Settings blocks.** The bodies of `queue`, `sandbox`, `agent`, `service` and a schema's
-instances are
-`key value` settings, one per line or separated by `;`. Each key has a schema type; an
-enum key takes a bare word (`effort high`); an unknown key is an error with a
-did-you-mean, and a repeated one an error naming both lines. The keys a schema names as
-code slots take a parameter list and a block, `on_run(run: core.Run) { … }`, and a map key
-takes a map literal: `env { GH_TOKEN: GH_TOKEN }`.
-
----
-
-## 6. Types and values
-
-The language is statically typed. Constants take their type from their right side and are
-never annotated; a local takes its type from its value, or carries one,
-`reply: claude.Reply = coder <- task`, which its value must fit; parameters and return
-types are written.
-
-| Type          | Values                            | Written                           |
-|---------------|-----------------------------------|-----------------------------------|
-| `int`         | whole numbers, 64-bit             | `3`, `-1`, `1_000`                |
-| `float`       | IEEE doubles, never NaN or ∞      | `0.92`, `-1.5`, `1_250.50`        |
-| `bool`        | truth values                      | `true`, `false`                   |
-| `string`      | text                              | `"…"`, a multi-line string        |
-| `duration`    | lengths of time                   | `500ms`, `4h`                     |
-| `list[T]`     | ordered items of one type         | `[ "a", "b" ]`                    |
-| `map[T]`      | string keys to values of one type | `{ blog: "/srv/blog" }`           |
-| an enum type  | a member of a set you declare     | `Target.staging`, `.staging`      |
-| a struct type | a record you declare              | `Repo{ path: "/srv" }`            |
-| a schema type | a settings type you declare       | `staging :: Target { … }`         |
-| a handle type | an item a plugin declares         | `trello.Card`                     |
-| a `core` type | a value of the runtime's          | `core.Run`, `core.Process_Result` |
-| an error type | why a call failed                 | `fs.Error`, `trello.Error`        |
-
-`int`, `float`, `bool`, `string`, `duration`, `list` and `map` are the primitives, and the
-only global type names: every other type lives in a namespace, the runtime's in `core`. An
-empty literal takes its type from context, and `x := [ ]` with none is an error. An `int`
-and a `float` never mix: write `float(n) + 0.5`, and `int(x)` to drop a fraction (toward
-zero). `#{x}` writes a
-float as its shortest round-trip decimal, always with a `.`: `2.0`, `0.92`.
-
-**Enums** are declared at the top level: `Target :: enum { staging, production }`. A value
-is `.member` where its type is known (an argument, a return, a default, an assignment to a
-local holding the enum, a side of `==`/`!=`, a list item of a known type) and
-`Target.staging` anywhere else; a `.member` with no enum expected, or one the enum lacks,
-is a load error. Enum values compare with `==`/`!=` only, interpolate as the member's
-name, and are list items and map keys, but never strings: `ship("staging")` is an error
-whose hint is `.staging`, and `"#{t}"` gives the name as a string. `"a" | "b"` is not a
-type. **afkd's and plugins' enums** are written `.word` in code — `at=.top` — and as bare
-words in a setting: `effort high`, `network none`.
-
-**Results and errors.** A call that runs a program returns a `core.Process_Result` (`ok`,
-`code`, `stdout`, `stderr`, `error`, `duration`; from `sh`, `git.fetch` and a `$` value),
-a type of `import "core"`. `code` is `-1` when there is no exit status, as
-after a timeout; `error` says why the call failed and is empty when it did not. Every
-other failure is an error value: a call that can fail returns its package's error last,
-`nil` when it worked, after its value if it has one: `fs.Error?` (`message`, `path`) from
-`fs.make_dir`, `fs.write_file`, `fs.remove_file`, `fs.remove_dir` and as `fs.read_file`'s
-second value; `daemon.Error?` (`message`, `service`) from every `daemon.*` call;
-`git.Error?` (`message`) as `git.is_merged`'s second value;
-`strconv.Error?` (`message`) as `strconv.parse_int`'s and `strconv.parse_float`'s second
-value; `<leaf>.Error?` (`message`) from a plugin's actions, which afkd provides for every
-provider. `path` is the path as the call was given it; `service` the service the call
-named, empty for `reload`, `quit` and the capacity calls. An error has no `ok`: test it with
-`err != nil`, and read `err.message` there.
-
-```
-err := fs.make_dir("cache", parents=true)      // err: fs.Error?
-if err != nil { fail("cannot make cache: #{err.message}") }
-
-text, read_err := fs.read_file(NOTES)          // read_err: fs.Error?
-n, parse_err := strconv.parse_int(text)        // parse_err: strconv.Error?
-merged, git_err := git.is_merged("HEAD", into="origin/master")   // git_err: git.Error?
-stop_err := daemon.stop(develop, timeout=2h)   // daemon.Error?
-move_err := trello.move_to(card, "Review")     // trello.Error?
-```
-
-Neither a result nor an error is a condition: `if`, `&&`, `||` and `!` take `bool` only —
-`if r.ok`, `if err != nil`, `if name != ""`, `if len(xs) > 0`. There is no truthiness.
-
-**Values are copied** on assignment and on every call, so a proc never changes its
-caller's variables. Collections change through the name holding them: `m["k"] = v`,
-`m[key] = v`, `delete_key(m, "k")`, `xs += [ item ]`, `xs[0] = v`.
-
-**`nil` and `T?`.** Only a type that says so holds `nil`: `T?` is a `T` or `nil`, and a
-plain `T` never is. A `T` fits where a `T?` is wanted, not the reverse, and `nil` is
-written only where a `T?` is expected (`x := nil` is an error). A `T?` is checked before
-it is used as a `T`: inside `if x != nil { … }`, and after `if x == nil { return }`, `x`
-is a `T` (a local or parameter, not reassigned in between). `left ?? right` gives `right`
-when `left` is `nil` (a left side that is never `nil` is an error). A map key read is a
-`V?` (a missing key is `nil`) and so is `env.get(name)`; a constant read with written keys
-(`SITES["blog"]["dir"]`) is checked at load and is a plain `V`. In code a map is read
-with brackets only (`m.b` on a map is an error); a settings line may write
-`dir SITES.blog.dir`. `env.get("NAME") ?? "x"` covers an unset variable, and an empty
-variable is `""`. `env.get("NAME") ?? fail("NAME is unset")` refuses one:
-`fail(reason: string = "failed") -> never` never returns, so it stands wherever a value
-of any type is expected, the result is a plain `string`, and the `fail` runs only on
-`nil`. Only `x := fail()`, `a, b := fail()` and `_ = fail()` are
-errors, since there is nothing to bind. A `T?` means absence, never a
-failure: `??` and `== nil` on a call that hands its failure back as a value
-(`strconv.parse_int(s) ?? 0`, `fs.read_file(p) == nil`) are errors whose hint destructures
-the call.
-
-```conf
-import "core:fs"
-
-Problem :: struct { reason: string }
-
-check :: proc(path: string) -> (int, Problem?) {
-  if !fs.is_file(path) {
-    return 0, Problem{ reason: "missing" }
-  }
-  return 1, nil
-}
-```
-
-**Structs**: `Name :: struct { field: type, … }` declares one, and a literal
-`Name{ field: value, … }` names every field — no defaults, and a missing or unknown field
-is an error. Fields are read with `.`, `==` compares them all, and interpolating a struct
-is an error.
-
-**Schemas**: `Name :: schema { field: type, … }` declares a settings type of your own, and
-`name :: Name { … }` fills one in at the top level with a settings body, under every rule
-of one: `key value` lines, a did-you-mean for an unknown key, an error for one written
-twice. A field may carry a load-time default, `retries: int = 3`; a `T?` field left out
-is `nil`; a field whose whole type is `proc(…)` is a code slot, written with the schema's
-whole signature, and one that returns nothing may be left out (calling it then does
-nothing); a value field may hold procs inside a list, `checks: list[proc() -> bool]`.
-Every other field must be written. An instance is a value of its schema's type: a proc
-takes it as a parameter, `staging.host` reads a field, `staging.on_done()` calls a slot
-in the caller's context, and a constant list holds instances by name. Instances are fixed
-at load and neither compare nor interpolate; one inside a proc, or written as a struct
-literal, is an error. Other packages name them `deploy.Target`, `deploy.staging`.
-
-```conf
-Target :: schema {
-  host: string,
-  retries: int = 3,
-  notify: string?,
-  on_done: proc(),
-}
-
-staging :: Target {
-  host "staging.example.com"
-
-  on_done() {
-    $ ./notify.sh staging
-  }
-}
-
-production :: Target {
-  host    "example.com"
-  retries 5
-}
-
-deploy :: proc(t: Target) {
-  $ ./deploy.sh #{t.host} --retries #{t.retries}
-  t.on_done()
-}
-```
-
-**Handles** are items a plugin declares and afkd delivers to a slot — `trello.Card`,
-`gitea.Pull_Request`. Their fields are read-only (`card.title`), and every handle has
-`id`, the plugin's id for the item, and `key`, afkd's claim key. A handle is never built
-from a literal, and an action that acts on an item takes its handle first:
-`trello.move_to(card, "Review", at=.top)`.
-
-**The runtime's types** live in `import "core"`, a webhook's request in
-`import "core:webhook"`, and each agent kind's types in `import "vendor:claude"` and
-`import "vendor:codex"`:
-
-| Type              | Fields                                                | From           |
-|-------------------|-------------------------------------------------------|----------------|
-| `core.Run`        | `id`, `scratch_dir`                                   | every run slot |
-| `core.Outcome`    | `ok`, `duration`, `error`                             | post-run hooks |
-| `codex.Reply`     | `ok`, `text`, `duration`, `error`, `turns`, `session` | a codex send   |
-| `claude.Reply`    | codex's six, and `cost`                               | a claude send  |
-| `webhook.Request` | `method`, `path`, `body`, `headers`                   | a webhook run  |
-| `core.Service`    | `name`                                                | a service name |
-| `claude.Agent`    | none                                                  | a claude agent |
-| `codex.Agent`     | none                                                  | a codex agent  |
-| `claude.Session`  | none                                                  | opening one    |
-| `codex.Session`   | none                                                  | opening one    |
-| `core.Sandbox`    | none                                                  | a sandbox name |
-| `core.Queue`      | none                                                  | a lane's name  |
-| `core.Scope`      | none                                                  | a withable     |
-
-A plugin worker kind brings its own two: `acme.Agent` and `acme.Reply` for the plugin's
-main kind, `acme.Fast_Agent` and `acme.Fast_Reply` for `agent(acme.fast)`.
-
-There is no subtyping, and no type every agent or every reply fits: a parameter that takes
-an agent names its kind. Results and replies are ordinary types: a parameter, a return, a
-field, an item or a local. `core.Scope` is valid only directly after `with`.
-
-```conf
-import "core"
-import "core:daily"
-
-Repo :: struct {
-  path: string,
-  branch: string,
-  checks: list[string],
-}
-
-MASTER :: "master"
-REPOS :: [
-  Repo{ path: "/srv/widgets", branch: MASTER, checks: [ "cargo test" ] },
-  Repo{ path: "/srv/gadgets", branch: "main", checks: [ "make check", "make lint" ] },
-]
-
-check_all :: proc(repos: list[Repo]) -> int {
-  failed := 0
-  for repo in repos {
-    for check in repo.checks {
-      r := sh(check, cwd=repo.path, timeout=30m)
-      if !r.ok {
-        failed += 1
-      }
-    }
-  }
-  return failed
-}
-
-nightly :: service(daily) {
-  at "03:00"
-
-  on_run(run: core.Run) {
-    if check_all(REPOS) > 0 {
-      fail("some checks are red")
-    }
-  }
-}
-```
-
----
-
-## 7. Statements
-
-Statements appear in proc bodies and code slots and run in order. `{ … }` groups them and
-opens a scope; a bare block is a statement too, mostly one `parallel` branch.
-
-| Statement                          | Does                                                 |
-|------------------------------------|------------------------------------------------------|
-| `name := expr`                     | declare a local, to the end of its block             |
-| `name: T = expr`                   | declare a local of type `T`; its value must fit      |
-| `name = expr`, `+=`, `-=`          | assign a local; `+=` also appends a list             |
-| `if c { … } else { … }`            | branch; braces required, `else if` chains            |
-| `for …`                            | loop, always bounded (below)                         |
-| `break`                            | leave the innermost `for`                            |
-| `return`, `return expr`            | end a proc (with its value), or a slot early         |
-| `fail()`, `fail("reason")`         | end the run with a fault (`"failed"` when no reason) |
-| `parallel { … }`, `parallel for …` | run branches at once, joining fail-fast              |
-| `with scope { … }`                 | run a block inside a scope, torn down after          |
-| `$ command`                        | run the rest of the line as a shell command          |
-| a call or a send                   | `sh("make")`, `builder <- prompt`                    |
-
-A local may not reuse any visible name — an enclosing block's local, a parameter or a
-top-level name — so nothing is ever shadowed. Assigning a constant, a definition, a loop
-variable or another package's name is an error. An expression statement must be a call or
-a send: `len(xs)` alone is an error.
-
-`for v in list`, `for i, v in list` (index from 0), `for v in map` (values),
-`for k, v in map`, `for k, _ in map`, `for i in a..<b` (from `a` up to `b - 1`, both ints) and
-`for _ in 0..<3` (three times). `..<` is the only range. Maps iterate in byte-wise key
-order, the collection is evaluated once before the first iteration, and a loop variable
-cannot be assigned. There is no `while`: poll with `for _ in 0..<n { … time.sleep(…) }`.
-
-**Failure.** **No call fails the run by itself.** A call that can fail returns a result,
-an error or a reply, wherever it stands: `sh`, the `fs` actions, `git.fetch`, `daemon.*`,
-plugin actions, `<-` and a `$` command used as a value. The run continues, and the caller
-decides: check it with `if` and call `fail` to stop, or drop it with `_ =` on purpose:
-
-| Use                                           | On failure                                      |
-|-----------------------------------------------|-------------------------------------------------|
-| read: `if sh("cargo test").ok { … }`          | `.ok` is `false` and the run continues          |
-| read: `if fs.make_dir(p) != nil { … }`        | it is not `nil`, the run continues              |
-| assigned: `r := sh(…)`, `e := fs.make_dir(p)` | inspect `r.ok`, `r.error`, `e.message`          |
-| discarded: `_ = sh(…)`, `_ = $ make lint`     | the value and its failure are dropped           |
-| passed, returned or stored: `check(sh(…))`    | the receiver decides                            |
-| alone as a statement: `sh(…)`, `bot <- task`  | dropped, and the load warns                     |
-
-A call or send whose value is never used, alone as a statement, is a **load warning**
-whatever it returns, its hint naming the check and `_ =`: `the core.Process_Result that
-git.fetch returns is never used`. A call that returns nothing never warns. An expression
-statement that is not a call or a send (`x + 1`) is an error.
-
-`fs.read_file`, `git.is_merged` and the `strconv` parses hand their failure back as a
-second value instead, the package's error: `text, err := fs.read_file(p)` uses it, so the
-run carries on with the reason in `err.message`; `n, _ := strconv.parse_int(s)` ignores
-it. None has a one-value form: `fs.read_file` always returns two values, so destructure
-it, or drop the error with `_`. Where one value is expected, as in
-`builder <- fs.read_file(p)`, `if !git.is_merged(c, into=b)` or
-`x := strconv.parse_int(s)`, it is a load error whose hint writes the destructuring
-(`merged, err := git.is_merged(…)`).
-
-What fails the run: a `$` line on its own whose command fails or times out, `fail(…)`, a
-proc whose body failed (a proc's failure reaches its caller and cannot be caught), an index
-out of range, adding to a missing map key (`m[k] += v`), a division by zero, an overflow (a
-float that would be infinite too). A timed-out call is a failed result like any other.
-
-**`$` lines.** A line starting with `$` runs the rest of the line with `/bin/sh -c`, and a
-non-zero exit fails the run. A `$` command can also be the whole right side of `:=`, `=`
-(`_ =` included) or `return`: `status := $ git status --porcelain`. Its value is the
-`core.Process_Result` that `sh` returns, stdout and stderr captured and still in the run
-log, and its failure does not fail the run, as no call's does. Anywhere else
-(`if $ test -f x {`, `f($ ls)`, `x += $ ls`) a `$` is a load error. Either way the rest of
-the line goes to the shell raw: `//`, `;` and `}` there are the shell's, so a `$` command
-always ends its line and takes no options (`on_run(run: core.Run) { $ make }` on one line
-is an error). `#{x}` on a `$` line inserts the value **shell-quoted**, as exactly one
-argument, so `touch #{path}` is safe for any `path`; globs, pipes and `$VAR` go in the
-literal text. A `$` line ending in `\` continues on the next line, still one command in one
-shell, and it stops at 10m, which fails the run as `command failed: <cmd> (timed out after
-10m)`. For a longer timeout, a background process, a condition, or a per-call `cwd` or
-`env`, use `sh(…)`; for a command built from data, give `sh` a list:
-`sh([ "touch", path ], timeout=1h)` passes each item as exactly one argument, nothing in it
-shell syntax. `sh` does **not** quote a string: `sh("touch #{path}")` inserts `path` as
-shell syntax.
-
-**`parallel`.** `parallel { … }` runs each direct statement as a branch (a bare block is
-one branch), `parallel for …` each iteration, and `parallel(max=N)` at most `N` at once.
-It completes when every branch has. A branch fails only when something in it fails the run
-(a `$` line, `fail(…)`, a failed proc), not on a call's failed result it drops; the first
-failing branch cancels the rest (SIGTERM, then SIGKILL after 10s; an agent is stopped) and
-fails the run. A branch reads the outer
-locals as they were when it started and may not assign them; `return` and `break` in a
-branch are errors.
-
-**`with`.** `with scope { … }` runs its block inside a scope, torn down after however the
-block ends — normally, by `return`, `break`, `fail`, a failure, a timeout or a stop. The
-withables are `sandbox(s)` (confine every step inside), `git.worktree(rev)` (cut a
-throwaway worktree from `rev`, move the current directory in, remove it and its branch
-after), `env.vars(map)` (overlay variables for child processes) and a plugin's own. Scopes
-nest: sandboxes meet, env overlays stack with the inner winning, and every proc called and
-agent sent to inside runs in them. A service whose every slot is wrapped whole in one
-`with sandbox(…)` or `with env.vars(…)` is an error — that is what the service's own
-`sandbox` and `env` settings are for.
-
-```conf
-import "core"
-import "core:env"
-import "core:manual"
-import "core:time"
-
-repo_only :: sandbox {
-  network    loopback
-  read_write "/srv/widgets"
-  read_only  "/usr/", "/etc/ssl/", "/etc/resolv.conf"
-}
-
-CHECKS :: [ "cargo test -p widgets", "cargo test -p gadgets", "cargo clippy" ]
-
-release :: service(manual) {
-  work_dir "/srv/widgets"
-
-  on_run(run: core.Run) {
-    r := $ git diff --quiet
-    if !r.ok {
-      fail("the working tree is dirty (git exited #{r.code})")
-    }
-    parallel(max=2) for check in CHECKS {
-      checked := sh(check, timeout=20m)
-      if !checked.ok { fail("#{check}: #{checked.error}") }
-    }
-    parallel {
-      $ ./scripts/build-docs.sh
-      {
-        $ pnpm install --frozen-lockfile
-        $ pnpm build
-      }
-    }
-    with sandbox(repo_only) {
-      with env.vars({ RELEASE_NOTES: "#{run.scratch_dir}/notes.md" }) {
-        $ ./scripts/release.sh --notes "$RELEASE_NOTES"
-      }
-    }
-    for _ in 0..<3 {
-      if sh("./scripts/smoke.sh", timeout=5m).ok {
-        return
-      }
-      time.sleep(30s)
-    }
-    fail("the smoke test never passed — 煙テスト")
-  }
-}
-```
-
----
-
-## 8. Procs
-
-A **proc** is a named, typed, reusable sequence of statements, called like a function. Its
-parameters are `name: T`, `name := default` or `name: T = default`: positional ones first,
-those with defaults after those without, and a `~` before a name makes it **named-only**,
-passed as `name=value` (the `~` appears only in the declaration). A proc returning a value
-declares `-> T` and ends every path in `return` or `fail`; one without `-> T` returns
-nothing and is called only as a statement.
-
-- Arguments bind positionally, and a named-only parameter always by name:
-  `sh("x", timeout=5m)` is the one spelling. A positional argument after a named one, an
-  unknown name, a missing required parameter and a type mismatch are errors.
-- `pkg.proc(…)` calls another package's proc.
-- A proc is a value of its signature's type, `proc(dir: string) -> bool`, written wherever
-  a type goes (a parameter, return, local, struct field, list or map item, `T?`): pass a
-  proc by name to a `step: proc(dir: string) -> bool` and call `step(dir)`. Only the
-  parameter types count; arguments through a value are positional. A proc with a `~`
-  parameter, `sh`, std functions, plugin actions and slots are not values. Proc values
-  never compare or interpolate; check a `proc(…)?` against `nil` before calling it. An
-  optional proc that returns something is written `(proc() -> bool)?`.
-- Recursion, direct or indirect, is an error: the call graph is acyclic.
-- A proc runs in its caller's context — the service's `work_dir`, `env` and `sandbox`,
-  and every enclosing `with`. It sees no run unless it is passed one: a proc reading run
-  data takes a `core.Run`, and calling one from `on_start()` or `on_stop()` is an error.
-- `self` — the service whose slot is running, a `core.Service` — is valid only inside a
-  service's own slots; a proc that needs it takes it as a parameter.
-- Every proc call is a node in the run tree, named `pkg.proc`.
-
-```conf
-import "core"
-import "core:fs"
-import "core:interval"
-import "core:time"
-import "vendor:claude"
-
-PROMPTS :: "docs/agents"
-
-builder :: agent(claude) {
-  timeout 45m
-  model   "opus"
-}
-
-critic :: agent(claude) {
-  timeout 20m
-  model   "opus"
-  deny    "Edit", "Write"
-}
-
-Verdict :: enum { blocked, approved, rejected }
-
-// A prompt file's text; a missing or unreadable one fails the run.
-prompt :: proc(name: string) -> string {
-  text, err := fs.read_file("#{PROMPTS}/#{name}")
-  if err != nil { fail("cannot read #{err.path}: #{err.message}") }
-  return text
-}
-
-gate :: proc(run: core.Run, phase: string) -> Verdict {
-  for _ in 0..<3 {
-    built := builder <- prompt("#{phase}-build.md")
-    if !built.ok { fail("builder: #{built.error}") }
-    if fs.is_file("#{run.scratch_dir}/#{phase}.blocked") { return .blocked }
-    critiqued := critic <- prompt("#{phase}-critique.md")
-    if !critiqued.ok { fail("critic: #{critiqued.error}") }
-    if fs.is_file("#{run.scratch_dir}/#{phase}.ok") { return .approved }
-  }
-  return .rejected
-}
-
-retry :: proc(cmd: string, tries := 3, ~pause := 5s) -> bool {
-  for _ in 0..<tries {
-    if sh(cmd).ok { return true }
-    time.sleep(pause)
-  }
-  return false
-}
-
-report :: proc(who: core.Service, outcome: Verdict) {
-  $ notify #{who.name} #{outcome}
-}
-
-pipeline :: service(interval) {
-  every 30m
-
-  work_dir "/srv/widgets"
-
-  on_run(run: core.Run) {
-    verdict := gate(run, "plan")
-    if verdict != .approved {
-      report(self, verdict)
-      fail("the plan was #{verdict}")
-    }
-    if !retry("cargo test", 5, pause=1s) {
-      fail("tests stayed red")
-    }
-  }
-}
-```
-
----
-
-## 9. Agents
+## 4. Agents
 
 An **agent** is a named, pre-tuned worker with a deadline. Its kind is fixed in the header
 — `claude` and `codex` are compiled in, each imported from its vendor package,
-`import "vendor:claude"`, and a plugin can add more (§15) — and every setting sits flat in
+`import "vendor:claude"`, and a plugin can add more (§9) — and every setting sits flat in
 its block.
 
 | Key               | Kinds         | Value                                       | Default      |
@@ -989,9 +312,9 @@ works before afkd learns its name, and codex models are never warned about.
 
 **Sends.** `agent <- prompt` runs the agent once with a `string` prompt; it binds loosest,
 so the right side is a whole expression, and `fs.read_file("p.md")` reads a prompt file,
-with its error, at run time. A send never fails the run by itself (§7): check its reply's
-`.ok`, or drop it with `_ =`. There are no call-site
-overrides: a different timeout or model for one send is a second agent. Its value is the
+with its error, at run time. A send never fails the run by itself (reference §4.13): check
+its reply's `.ok`, or drop it with `_ =`. There are no call-site overrides: a different
+timeout or model for one send is a second agent. Its value is the
 kind's reply: `ok`, `text` (the final message), `duration` and `error` for every kind, plus
 `turns` and `session` (the conversation id) for claude and codex and `cost` (a `float` of
 US dollars, `0.0` when unreported) for claude — `claude.Reply` or `codex.Reply`, through a
@@ -1022,7 +345,7 @@ has sessions yet, so `acme.session_open(…)` is a load error.
 
 **Permissions are not the boundary.** `tools`, `allow` and `deny` carry Claude permission
 rules such as `"Bash(git *)"`; afkd forwards them verbatim and never parses the grammar.
-They shape what the agent *intends*; the sandbox (§10) bounds what it can *reach*, and
+They shape what the agent *intends*; the sandbox (§5) bounds what it can *reach*, and
 `permission_mode bypass_permissions` widens nothing about a sandbox. Unset, afkd emits no
 permission flag at all and the vendor CLI's own default stands — afkd sets no floor of
 its own. A codex agent has no permission keys (codex has no per-tool rule grammar), and
@@ -1110,7 +433,7 @@ warned about by `validate` and passed by `doctor`: that pair is intended.
 
 ---
 
-## 10. Sandboxes
+## 5. Sandboxes
 
 A **sandbox** is a named OS confinement policy, enforced by the platform backend
 (Bubblewrap, `bwrap`, on Linux).
@@ -1185,7 +508,7 @@ fix_flaky :: service(interval) {
 
 ---
 
-## 11. Queues
+## 6. Queues
 
 A **queue** is a named lane services take turns on — the way to say "these share one
 expensive thing". `name :: queue` declares a lane of **capacity** 1;
@@ -1306,7 +629,7 @@ docs :: service(daily) {
 
 ---
 
-## 12. Services
+## 7. Services
 
 A **service** is a supervised unit: one trigger, named in its header, and up to three code
 slots. The trigger's settings and the service's own share one flat block — by convention
@@ -1330,7 +653,7 @@ the trigger's first, a blank line, the service's, then the slots.
 | `description`  | `string`, 1 to 200 characters     | none                     |
 
 No trigger kind may declare one of these keys; every other key in the block is the
-kind's (§13), and an unknown key is an error with a did-you-mean over both sets.
+kind's (§8), and an unknown key is an error with a did-you-mean over both sets.
 
 - **`work_dir` must be absolute if you write it at all** — even `"."` is an error.
   Omitted, it is afkd's own working directory.
@@ -1353,7 +676,7 @@ never finished. A bare `return` ends a slot early with success; `fail` ends it w
 fault. **A foreground command that never returns holds the graceful drain until its
 timeout** (10m unless its `sh` call writes another): start a long-running process in
 `on_start()` with `sh(cmd, detached=true)`, which returns once it is spawned, and kill it
-in `on_stop()` (§18).
+in `on_stop()` (§12).
 
 **`keep_runs`.** Every run gets a directory — its `run.log`, `trace.jsonl` and scratch —
 under `runs/<identity>/<run id>/`. `keep_runs on_fail` runs it under
@@ -1468,7 +791,7 @@ nightly :: service(daily) {
 
 ---
 
-## 13. Triggers
+## 8. Triggers
 
 The trigger kind is the argument of `service(…)`; its settings sit flat in the service
 block. Seven kinds are compiled in, each imported from its own std package — `interval`
@@ -1745,134 +1068,7 @@ develop :: service(trello) {
 
 ---
 
-## 14. Standard library
-
-The prelude is unqualified and needs no import; the rest lives in the std packages `fs`,
-`daemon`, `git`, `env`, `time` and `strconv`, each imported where it is used —
-`import "core:fs"` (§3). Paths are relative to the current directory: the service's
-`work_dir`, or the worktree inside `with git.worktree(…)`. `~` marks a named-only parameter.
-
-```text
-sh(cmd, ~timeout: duration = 10m, ~detached: bool = false, ~capture: bool = true,
-   ~cwd: string = ".", ~env: map[string] = { }) -> core.Process_Result
-sandbox(s: core.Sandbox) -> core.Scope             the withable that confines a block
-len(x) -> int                                      items of a list, entries of a map,
-                                                   characters of a string
-delete_key(m, key: string)                         remove a local map's key; a statement
-has_key(m, key: string) -> bool                    whether a map holds the key
-contains(xs: list[T], x: T) -> bool                whether an item of xs == x; there is
-                                                   no in operator
-float(x: int) -> float                             the nearest double to x
-int(x: float) -> int                               drop the fraction, toward zero; outside
-                                                   the 64-bit range fails the run
-
-fs.read_file(path: string) -> (string, fs.Error?)  read a text file at run time; the second
-                                                   value is nil, or an fs.Error saying why it
-                                                   could not be read, with the text ""
-fs.write_file(path: string, text: string) -> fs.Error?
-                                                   write a text file whole, through a temp
-                                                   file renamed over it; never makes a
-                                                   missing parent
-fs.is_file(path: string) -> bool
-fs.is_dir(path: string) -> bool
-fs.exists(path: string) -> bool
-fs.make_dir(path: string, ~parents: bool = false) -> fs.Error?
-fs.remove_file(path: string, ~force: bool = false) -> fs.Error?
-fs.remove_dir(path: string, ~recursive: bool = false, ~force: bool = false) -> fs.Error?
-
-daemon.start(s: core.Service, ~wait: bool? = nil, ~timeout: duration = 10m) -> daemon.Error?
-daemon.stop(s: core.Service, ~wait: bool? = nil, ~timeout: duration = 10m) -> daemon.Error?
-daemon.restart(s: core.Service, ~wait: bool? = nil, ~timeout: duration = 10m) -> daemon.Error?
-daemon.run(s: core.Service, ~wait: bool? = nil, ~timeout: duration = 10m) -> daemon.Error?
-daemon.reload() -> daemon.Error?
-daemon.quit() -> daemon.Error?
-daemon.set_capacity(q: core.Queue, capacity: int) -> daemon.Error?
-daemon.reset_capacity(q: core.Queue) -> daemon.Error?
-
-git.fetch(remote: string, ref: string) -> core.Process_Result
-git.is_merged(commit: string, ~into: string) -> (bool, git.Error?)
-                                                   whether commit is reachable from into
-                                                   beside nil, or false and a git.Error
-                                                   saying why git could not answer
-git.worktree(rev: string) -> core.Scope
-
-env.get(name: string) -> string?                   read when evaluated (nil when unset)
-env.vars(vars: map[string]) -> core.Scope          overlay variables for a block
-
-time.sleep(d: duration)                            a statement; a stop wakes it, not a fault
-
-strconv.parse_int(s: string) -> (int, strconv.Error?)       s as an int and nil, or 0 and why not
-strconv.parse_float(s: string) -> (float, strconv.Error?)   s as a float and nil, or 0.0 and why not
-```
-
-- **`sh`** runs `cmd` with `/bin/sh` in its own process group. `cmd` is a `string`, run
-  by `/bin/sh -c` as written, or a `list[string]`, a program and its arguments, each item
-  passed as exactly one argument (`"$@"`) and shown in the run tree and log shell-quoted
-  (`docker stop 'my box'`); `sh([ ])` is an error. A string's interpolations are not
-  quoted, so a command built from data is a list. A missing program gives `code=127` and
-  the shell's `not found` in `stderr`. `timeout` defaults to 10m, with no "no limit"; on
-  expiry the group gets SIGTERM, then SIGKILL after 10s, and the result is `ok=false` with
-  `code=-1`, `error` `timed out after 10m`. A `$` line and `git.*` stop at the same 10m.
-  `detached=true` returns once the process is spawned, has no timeout, and with a
-  `timeout` is an error. `capture=false` streams output to the run log only. Validate
-  warns when a plain `sh` string (no `$`, `*`, `|`, `;` or other shell feature), or a list
-  of literal leading items, starts with a command a std function covers, like
-  `sh("git fetch origin main")` or `sh([ "git", "fetch", "origin", "main" ])`.
-- **`fs`** predicates return `bool` and cannot fail, so one alone as a statement is the
-  unused-value warning.
-  `fs.make_dir` with `parents=true` is `mkdir -p`; `fs.remove_file` of a missing file
-  fails unless `force=true`; `fs.remove_dir` is `rmdir` unless `recursive=true`.
-  `fs.write_file` creates or replaces a whole file, so a reader never sees half of it and
-  a failed write keeps the old content; a missing parent is `no such directory`.
-- **`daemon.start/stop/restart/run`** take a service's name or `self`; a name addresses
-  the service and every live copy, `self` never fans out.
-  `wait` is `nil` unless written, and `nil` waits on another service but not on `self`,
-  the running service named explicitly or its family's base, where `wait=true` is an
-  error. `timeout` bounds only the wait, 10m unless written: on expiry the call returns a
-  `daemon.Error` with `service` `s` and `message` `timed out after 10m`, and the action
-  still goes ahead. There is no wait without a limit, so a stop that waits on a long
-  agent run writes its bound, `daemon.stop(develop, timeout=2h)`. A written `timeout` with
-  nothing to wait on is an error. An action on `self` is **deferred**
-  until the current slot returns, so `daemon.stop(self)` finishes the run, `on_stop()`
-  included, then stops the service; `daemon.start(self)` is an error. A start completes
-  when the service is started, not when its `on_start()` finished; a run completes when
-  the run is *delivered*, not finished.
-- **`daemon.reload()`** re-reads and reconciles the config in place, between runs — the
-  process and every other service's run stay alive, and the run in flight finishes
-  against the config it started with. **`daemon.quit()`** drains the whole daemon and
-  exits 0 for the process manager to relaunch it: reach for it only when the binary
-  changed. **`daemon.set_capacity`** sets a lane's capacity (0 to 32) in memory, exactly
-  as the dashboard's `+`/`-`; `daemon.reset_capacity` restores the declared capacity, as a
-  reload does.
-- **`git.fetch`** is `git fetch <remote> <ref>`; **`git.is_merged`** asks
-  `git merge-base --is-ancestor`, answering `true` or `false` beside `nil`, or `false`
-  beside a `git.Error` whose `message` is the exit status and git's stderr when git
-  cannot answer (not a repo, an unknown ref, git missing);
-  **`git.worktree`** cuts a throwaway worktree from `rev` on the branch
-  `afkd/run/<identity>/<token>` and removes both afterwards. Everything else is
-  `sh("git …")`.
-- **`env.get(name)`** reads the daemon's own environment when it is evaluated: in a
-  constant, a setting or a parameter default at load, in code when the line runs. It is
-  a `string?`: `nil` when unset, `""` when empty, so a config that needs a variable gives
-  it a default with `??` or checks it. It never sees a service's `env` or an `env.vars`
-  overlay, which are for child processes. A `$VAR` in a string is the shell's:
-  `work_dir "$HOME/repo"` keeps the dollar sign, `work_dir "#{HOME}/repo"`, with
-  `HOME :: env.get("HOME") ?? "/root"`, is the path you meant. `env[…]` and `env.NAME`
-  are errors whose hint writes `env.get(…)`.
-- **`time.sleep`** waits, from `import "core:time"`. There is no prelude `sleep(…)`: a
-  bare `sleep(30s)` is an error whose hint writes `time.sleep(30s)`.
-- **`strconv.parse_int`** and **`strconv.parse_float`** turn text into a number, from
-  `import "core:strconv"`: whitespace is trimmed, then the whole string must be one decimal
-  number (a sign, `_` between digits). They return the number and a `strconv.Error?`: on
-  failure `0` or `0.0` and an error whose `message` is `not a number`, or `out of range` for
-  an int outside 64 bits or a float too large for a double. `strconv.parse_float` also reads
-  `.5`, `1.` and `1e3`, never `"nan"` or `"inf"`. Destructure the call,
-  `ratio, err := strconv.parse_float(text)` then `if err != nil { ratio = 0.5 }`: there is
-  no one-value form and no `??` fallback.
-
----
-
-## 15. Plugins
+## 9. Plugins
 
 A plugin is installed under the config directory's `plugins/` by its scoped name —
 `@afkd/trello`, `@examples/web_ui`, and `@local/inbox` for an unscoped install — and
@@ -1945,7 +1141,7 @@ stops there.
 
 ---
 
-## 16. Daemon and client
+## 10. Daemon and client
 
 The daemon's settings are the `daemon` block of `package main`; the dashboard client's are
 the file `top.afkd`.
@@ -2113,7 +1309,7 @@ keys {
 
 ---
 
-## 17. Validation
+## 11. Validation
 
 `afkd validate`, the daemon at startup and every reload check the whole tree before
 anything runs; a reload that fails leaves the running config in place. Every diagnostic
@@ -2175,7 +1371,7 @@ send whose value is never used, and an `as` that renames nothing.
 
 ---
 
-## 18. Worked examples
+## 12. Worked examples
 
 ### The smallest service
 
@@ -2351,7 +1547,7 @@ roadmap :: service(interval) {
 ```
 
 The service's identity is `selfdev.roadmap`: `afkd start selfdev.roadmap`, and its runs
-under `runs/selfdev.roadmap/`. A tracker trigger (§13) in place of the `interval` turns
+under `runs/selfdev.roadmap/`. A tracker trigger (§8) in place of the `interval` turns
 each claimed card into one run, with the card's text in `$AFKD_SCRATCH_DIR/task.md`. Note
 the two spellings: inside a **prompt** or a command, `$AFKD_SCRATCH_DIR` is fine — the
 agent reads it, or the shell expands it; in **code**, the scratch directory is
@@ -2359,50 +1555,35 @@ agent reads it, or the shell expands it; in **code**, the scratch directory is
 
 ---
 
-## 19. Common mistakes
+## 13. Common mistakes
 
-1. **`yes` for `true`.** Booleans are `true` and `false` only; `yes`, `on` and `1` are
-   errors with a did-you-mean.
-2. **A missing `;` or comma.** Two settings or statements on one line need a `;`
-   (`model "opus"; effort high`), and list, map and argument items need commas — with a
-   comma after **every** item of a multi-line list, the last included.
-3. **A `$` command sharing its line.** The rest of a `$` command is the shell's, so
-   `on_run(run: core.Run) { $ make }` or `if ok { r := $ make }` would hand `make }` to
-   the shell and leave the block unclosed; both are errors. Give every `$` command its own
-   line.
-4. **A slot without `()`.** `on_run { … }` is an error: write the kind's whole signature,
+1. **A slot without `()`.** `on_run { … }` is an error: write the kind's whole signature,
    `on_run(run: core.Run) { … }`.
-5. **A plugin or std package used but not imported in that file.** Imports are per file:
+2. **A plugin or std package used but not imported in that file.** Imports are per file:
    `service(trello)` in a file with no `import "@afkd/trello"` is an unknown kind, even
-   when a sibling file imports it, and `fs.read_file` or `core.Run` wants `import "core:fs"` or
-   `import "core"` in each file that writes it.
-6. **A relative `work_dir`.** If you write the key, the value must be absolute — even
+   when a sibling file imports it, and `fs.read_file` or `core.Run` wants `import "core:fs"`
+   or `import "core"` in each file that writes it.
+3. **A relative `work_dir`.** If you write the key, the value must be absolute — even
    `"."` is an error — and under a sandbox it must also be bound, or the commands start
    somewhere that does not exist in the box (a validate warning).
-7. **A name in the wrong case.** Constants are `UPPER_SNAKE`, struct types `Ada_Case`,
-   everything else `lower_snake`, and a reference matches its declaration exactly:
-   `Reviewer <- "…"` does not reach `reviewer :: agent(…)`.
-8. **`session per_claim` under a trigger that claims nothing.** It needs a tracker; on a
+4. **`session per_claim` under a trigger that claims nothing.** It needs a tracker; on a
    clock, watch or webhook service it is an error. Use `session shared` for one
    conversation per service.
-9. **Blocking in `on_run`.** A foreground command that never returns holds its run, and
+5. **Blocking in `on_run`.** A foreground command that never returns holds its run, and
    the graceful drain, until its 10m timeout. Long-running processes start in
-   `on_start()` with `sh(…, detached=true)` and are killed in `on_stop()` (§18).
-10. **Confusing `$VAR` with `env.get`.** `$HOME` in a string is literal to afkd and
-    expanded only by the shell; config-side, read the environment with
-    `env.get("HOME")`, a `string?` that `??` gives a value when it is unset:
-    `HOME :: env.get("HOME") ?? "/root"`, then `"#{HOME}/repo"`.
-11. **Reading a green `validate` as "it will run".** `validate` never touches the
-    filesystem. Run `doctor` to learn whether the agent runtime and the sandbox backend
-    are actually available; a missing `work_dir` neither command catches.
-12. **Expecting a failed call to stop the run.** No call does by itself: `sh("x")`,
-    `builder <- task` and `fs.make_dir(p)` return their failure wherever they stand. Check
-    `r.ok` or `err != nil` and call `fail`, or use a `$` line, when a failure should end
-    the run; validate warns on a call whose value is never used.
+   `on_start()` with `sh(…, detached=true)` and are killed in `on_stop()` (§12).
+6. **Reading a green `validate` as "it will run".** `validate` never touches the
+   filesystem. Run `doctor` to learn whether the agent runtime and the sandbox backend
+   are actually available; a missing `work_dir` neither command catches.
+
+The language's own pitfalls are the reference's: booleans in its §1.7, `;` and commas in
+§1.3, a `$` command sharing its line in §4.10, a name in the wrong case in §1.5, `$VAR`
+against `env.get` in §14.5, and a failed call against a failed run in §4.13 and the
+guide's chapter 10.
 
 ---
 
-## 20. Further reading
+## 14. Further reading
 
 afkd's official site, `https://afkd.sh`, is built from this checkout, so the checkout is
 the source of truth and its published copy is the address to use when a link has to be
@@ -2414,7 +1595,13 @@ needs the checkout — there is no public copy of it to fetch.
   afkd, watch the service it seeds, and find its files. Web: `https://afkd.sh/docs`.
 - `docs/concepts.md` — the words the afkd language is built out of and how they fit
   together. Web: `https://afkd.sh/docs/concepts`.
-- `docs/configuration.md` — the same language with more rationale and prose.
+- `docs/language/guide.md` — the afkd language taught task by task, each chapter ending in
+  a complete config. Web: `https://afkd.sh/docs/guide`.
+- `docs/language/reference.md` — the afkd language's every construct and error message.
+  Web: `https://afkd.sh/docs/reference`.
+- `docs/language/overview.md` — a tour of the afkd language, one feature at a time.
+  Web: `https://afkd.sh/docs/overview`.
+- `docs/configuration.md` — the same features with more rationale and prose.
   Web: `https://afkd.sh/docs/configuration`.
 - `docs/cli.md` — every command, flag, target form and exit code in full; §2 is its
   summary. Web: `https://afkd.sh/docs/cli`.

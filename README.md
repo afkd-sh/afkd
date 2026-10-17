@@ -29,13 +29,15 @@ agent says who does the thinking. A running daemon holds every service the confi
 declares, schedules them, and fires each one on its own trigger; a **run** is one
 firing, from the first step to the last.
 
-The language names no vendor. `service`, `trigger`, `run_cmd`, `run_agent`,
-`in_sandbox`, `in_worktree` are the vocabulary — a model, a forge and a secret are
-all settings, not keywords, so the same workflow reads the same whichever worker
-executes it. [`docs/concepts.md`](docs/concepts.md) explains the pieces;
-[`docs/configuration.md`](docs/configuration.md) is the grammar, construct by
-construct, and [`llms.txt`](llms.txt) is that whole surface as one self-contained
-file an LLM can author from.
+The language names no vendor. `service`, `agent`, `sandbox`, `queue` and the `$`
+line are the vocabulary — a model, a forge and a secret are all settings, not
+keywords, so the same workflow reads the same whichever worker executes it.
+[`docs/concepts.md`](docs/concepts.md) explains the pieces; the
+[language guide](docs/language/guide.md) teaches the language and the
+[language reference](docs/language/reference.md) specifies it;
+[`docs/configuration.md`](docs/configuration.md) documents afkd's own features, every
+key and kind; and [`llms.txt`](llms.txt) is that feature manual as one file an LLM can
+author from.
 
 Every command an agent runs crosses **one** confinement seam:
 [`Confiner::confine`](crates/sandbox/src/lib.rs#L269)

@@ -1,14 +1,16 @@
 //! The config-manual contract: afkd's **two** full-length config manuals —
-//! `llms.txt` at the repo root and `docs/configuration.md` — stay true to the language
-//! they document, and therefore to each other.
+//! `llms.txt` at the repo root and `docs/configuration.md` — stay true to afkd's features
+//! they document, and therefore to each other, and leave the language itself to the
+//! reference and the guide, which name every word of it.
 //!
 //! Both are prose, so nothing but a test keeps them honest. Four properties are
 //! machine-checked here, each over the page set its claim is about: the snippet gate (1)
 //! over [`SNIPPET_PAGES`] — every published page whose `conf` or `afkd` fences are real
 //! config, so `README.md`, `docs/concepts.md`, `docs/cli.md`, `docs/getting-started.md`,
 //! `docs/glossary.md`, `docs/plugins.md`, `docs/language/overview.md`,
-//! `docs/language/guide.md` and `docs/language/reference.md` join the two manuals — the key-inventory pair (2, 3) over
-//! [`MANUALS`], and property 4 `llms.txt`-only for the reason given:
+//! `docs/language/guide.md` and `docs/language/reference.md` join the two manuals — the
+//! key-inventory pair (2, 3) over [`MANUALS`], with 2's language half over
+//! [`LANGUAGE_PAGES`], and property 4 `llms.txt`-only for the reason given:
 //!
 //! 1. **Every ```` ```conf ```` and ```` ```afkd ```` block in [`SNIPPET_PAGES`] is config
 //!    language v2 that `afkd validate` accepts**, and each block declares its own shape
@@ -45,10 +47,13 @@
 //!    is named in [`UNFORMATTED_FRAGMENTS`]. `AFKD_BLESS=1` writes `afkd fmt`'s text back
 //!    over each fence that differs. The gallery and the tour under `examples/` are held to
 //!    the real `afkd fmt --check` in the same run.
-//! 2. **Every key the language accepts is documented** ([`inventory_rows`] → each
-//!    manual). A key documented in one manual and missing from the other is red.
+//! 2. **Every word is documented where it belongs.** Every key and kind of afkd's features
+//!    in each manual ([`feature_rows`] → each manual), so a key documented in one manual and
+//!    missing from the other is red; and every word of the language itself — its keywords,
+//!    prelude, std names and primitive types — in the reference and the guide
+//!    ([`language_rows`] → each of [`LANGUAGE_PAGES`]), where the manuals send a reader.
 //! 3. **Every key a manual names exists in the language** (each manual →
-//!    [`inventory_rows`] ∪ [`language_words`] ∪ [`NON_KEY_TOKENS`]). This closes the
+//!    [`inventory`] ∪ [`language_words`] ∪ [`NON_KEY_TOKENS`]). This closes the
 //!    universe: an invented key cannot reach a *table* — where no snippet would catch it
 //!    — without someone deliberately allowlisting it here.
 //! 4. **No secrets, and no stray `~`-paths.** `llms.txt` only — it is the file an
@@ -70,9 +75,9 @@
 //!
 //! The inventory is read **live** off the v2 schemas in `afkd_lang::schema`, so a key a
 //! schema gains reddens here until both manuals name it. What the schemas do not hold is
-//! listed by hand, each row naming its source: the §2.5 reserved words, each held to
-//! `afkd_lang::is_reserved_word` so a stale row reddens; the primitive type words; and the
-//! keymap's scopes and actions, which `keymap.rs` keeps private.
+//! listed by hand, each row naming its source: the language pages' §2.5 reserved words, each
+//! held to `afkd_lang::is_reserved_word` so a stale row reddens, and primitive type words;
+//! and the manuals' keymap scopes and actions, which `keymap.rs` keeps private.
 
 mod common;
 
@@ -105,6 +110,13 @@ const CONFIGURATION_MD: &str = include_str!(concat!(
 const MANUALS: &[(&str, &str)] = &[
     ("llms.txt", LLMS_TXT),
     ("docs/configuration.md", CONFIGURATION_MD),
+];
+
+/// The pages that teach and specify the language itself, which must name every word of it
+/// ([`language_rows`]): the manuals send a reader here for the language.
+const LANGUAGE_PAGES: &[(&str, &str)] = &[
+    ("docs/language/reference.md", REFERENCE_MD),
+    ("docs/language/guide.md", GUIDE_MD),
 ];
 
 /// `README.md`, which must point a human at the manual.
@@ -276,16 +288,16 @@ const RETIRED_LEAF_DENIERS: &[&str] = &[
     "crates/cli/tests/e2e_top.rs",
 ];
 
-/// The `conf` blocks `llms.txt` carries — the per-construct ones and the four worked
+/// The `conf` blocks `llms.txt` carries — the per-feature ones and the four worked
 /// examples — so the snippet test cannot pass vacuously against a file that lost some.
-const MIN_CONF_SNIPPETS: usize = 23;
+const MIN_CONF_SNIPPETS: usize = 15;
 
 /// Every published page whose ```` ```conf ```` or ```` ```afkd ```` fences are real config,
 /// with the floor each must keep so a page that loses its examples reds instead of passing
 /// on an empty set. Every fence is checked with [`seed_v2_plugins`]' plugins installed.
 const SNIPPET_PAGES: &[(&str, &str, usize)] = &[
     ("llms.txt", LLMS_TXT, MIN_CONF_SNIPPETS),
-    ("docs/configuration.md", CONFIGURATION_MD, 45),
+    ("docs/configuration.md", CONFIGURATION_MD, 30),
     // The front door keeps exactly two: the config example a stranger reads first, and the
     // `welcome` service the first run seeds. The worked examples belong to
     // `docs/configuration.md` and `examples/gallery/`, which is where the README sends a
@@ -310,8 +322,8 @@ const SNIPPET_PAGES: &[(&str, &str, usize)] = &[
     // load is shown as a `text` diagnostic instead.
     ("docs/language/reference.md", REFERENCE_MD, 92),
     // The guide's examples: each chapter's steps as `decl` and `steps` fences, and the
-    // complete config it ends in.
-    ("docs/language/guide.md", GUIDE_MD, 50),
+    // complete config it ends in, two of them package trees of `file` fences.
+    ("docs/language/guide.md", GUIDE_MD, 68),
 ];
 
 /// The manifest of the companion the manuals' `companion` fences configure, the repo's own
@@ -346,21 +358,21 @@ fn seed_v2_plugins(home: &Path) {
     }
 }
 
-/// Every word the language recognizes as a key, a keyword or a kind, grouped by where it
-/// is read from. **Every** manual in [`MANUALS`] must name every one of them in a backtick
-/// span.
+/// A hand row's words, as a set.
+fn words(words: &[&str]) -> BTreeSet<String> {
+    words.iter().map(|word| word.to_string()).collect()
+}
+
+/// Every key and kind of afkd's own features, grouped by where it is read from: the
+/// settings of its definitions, its trigger and agent kinds, and the client's keymap.
+/// **Every** manual in [`MANUALS`] must name every one of them in a backtick span.
 ///
 /// Most rows are read live off the v2 schemas, so the inventory moves with them. Rows are a
 /// **union**, so a word that is a key in two places (`timeout`, `sandbox`, `at`) is one
 /// requirement, and a word that is both a key and a value (`host`, `none`) is harmless.
-/// The hand rows name their source; the §2.5 ones are held to `is_reserved_word` here, so a
-/// word the language stops reserving reddens its row rather than lingering in it.
-fn inventory_rows() -> Vec<(String, BTreeSet<String>)> {
+fn feature_rows() -> Vec<(String, BTreeSet<String>)> {
     let names = |schema: &schema::Schema| -> BTreeSet<String> {
         schema.names().into_iter().map(str::to_string).collect()
-    };
-    let words = |words: &[&str]| -> BTreeSet<String> {
-        words.iter().map(|word| word.to_string()).collect()
     };
     let mut rows = vec![
         ("schema::queue()".to_string(), names(&schema::queue())),
@@ -395,56 +407,6 @@ fn inventory_rows() -> Vec<(String, BTreeSet<String>)> {
         (
             "schema::AGENT_KINDS".to_string(),
             words(&schema::AGENT_KINDS),
-        ),
-        (
-            "lexer::Keyword::ALL".to_string(),
-            afkd_lang::Keyword::ALL
-                .iter()
-                .map(|keyword| keyword.as_str().to_string())
-                .collect(),
-        ),
-    ]);
-
-    // lang-v2 §2.5's reserved words the keyword table does not hold.
-    for (source, reserved) in [
-        (
-            "lang-v2 §2.5: definition kinds",
-            &["agent", "sandbox", "queue", "service"][..],
-        ),
-        (
-            "lang-v2 §2.5: prelude",
-            &[
-                "sh",
-                "sandbox",
-                "len",
-                "delete_key",
-                "has_key",
-                "contains",
-                "int",
-                "float",
-                "fail",
-            ],
-        ),
-    ] {
-        for word in reserved {
-            assert!(
-                afkd_lang::is_reserved_word(word),
-                "`{word}` ({source}) is no longer a reserved word — drop it from the row"
-            );
-        }
-        rows.push((source.to_string(), words(reserved)));
-    }
-    rows.extend([
-        // lang-v2 §3.4: the names the std imports bind (`core`, `fs`, `daemon`, …), which are
-        // not reserved but are the language's own words.
-        (
-            "lang-v2 §3.4: std package names".to_string(),
-            words(&afkd_lang::std_names()),
-        ),
-        // lang-v2 §5.1: the primitive type words, which a type position reads bare.
-        (
-            "lang-v2 §5.1: primitive types".to_string(),
-            words(&["int", "float", "bool", "string", "duration", "list", "map"]),
         ),
         // `crates/config/src/keymap.rs` — the scope block names a `keys { … }` body resolves
         // (`scope_from_dsl`) plus the two `output` sub-blocks (`sub_scope_from_dsl`). An
@@ -508,6 +470,66 @@ fn inventory_rows() -> Vec<(String, BTreeSet<String>)> {
                 "accept",
                 "cancel",
             ]),
+        ),
+    ]);
+    rows
+}
+
+/// Every word of the language itself: its keywords, the §2.5 reserved words the keyword
+/// table does not hold, the names the std imports bind and the primitive types. The pages
+/// that teach and specify the language, [`LANGUAGE_PAGES`], must name every one of them in
+/// a backtick span; the manuals document afkd's features and send a reader there for these.
+///
+/// The §2.5 rows are held to `is_reserved_word` here, so a word the language stops
+/// reserving reddens its row rather than lingering in it.
+fn language_rows() -> Vec<(String, BTreeSet<String>)> {
+    let mut rows = vec![(
+        "lexer::Keyword::ALL".to_string(),
+        afkd_lang::Keyword::ALL
+            .iter()
+            .map(|keyword| keyword.as_str().to_string())
+            .collect(),
+    )];
+    // lang-v2 §2.5's reserved words the keyword table does not hold.
+    for (source, reserved) in [
+        (
+            "lang-v2 §2.5: definition kinds",
+            &["agent", "sandbox", "queue", "service"][..],
+        ),
+        (
+            "lang-v2 §2.5: prelude",
+            &[
+                "sh",
+                "sandbox",
+                "len",
+                "delete_key",
+                "has_key",
+                "contains",
+                "int",
+                "float",
+                "fail",
+            ],
+        ),
+    ] {
+        for word in reserved {
+            assert!(
+                afkd_lang::is_reserved_word(word),
+                "`{word}` ({source}) is no longer a reserved word — drop it from the row"
+            );
+        }
+        rows.push((source.to_string(), words(reserved)));
+    }
+    rows.extend([
+        // lang-v2 §3.4: the names the std imports bind (`core`, `fs`, `daemon`, …), which are
+        // not reserved but are the language's own words.
+        (
+            "lang-v2 §3.4: std package names".to_string(),
+            words(&afkd_lang::std_names()),
+        ),
+        // lang-v2 §5.1: the primitive type words, which a type position reads bare.
+        (
+            "lang-v2 §5.1: primitive types".to_string(),
+            words(&["int", "float", "bool", "string", "duration", "list", "map"]),
         ),
     ]);
     rows
@@ -580,17 +602,11 @@ fn language_words() -> BTreeSet<String> {
 /// against the union.
 const NON_KEY_TOKENS: &[&str] = &[
     // The fields of the built-in types (lang-v2 §5.4, §5.10; `crates/lang/src/types.rs`
-    // `PROCESS_RESULT_FIELDS`, the error types' fields, `RUN_FIELDS`, `WEBHOOK_FIELDS` and
-    // the reply fields), which the lang crate keeps private. `id`, `duration`, `session`
-    // and `service` need no row: they are a handle's field, a primitive type, an agent key
-    // and a definition kind.
+    // `PROCESS_RESULT_FIELDS`, `RUN_FIELDS`, `WEBHOOK_FIELDS` and the reply fields), which
+    // the lang crate keeps private. `id`, `duration`, `session` and `service` need no row:
+    // they are a handle's field, a primitive type, an agent key and a definition kind.
     "ok",
-    "message",
-    "code",
-    "stdout",
-    "stderr",
     "error",
-    "scratch_dir",
     "method",
     "path",
     "body",
@@ -598,18 +614,8 @@ const NON_KEY_TOKENS: &[&str] = &[
     "text",
     "cost",
     "turns",
-    "name",
-    // Parameter names of the std signatures the manuals tabulate (lang-v2 §14, private to
-    // `crates/lang/src/stdlib.rs`), named alone where the prose explains one.
-    "cmd",
-    "cwd",
-    "detached",
-    "wait",
-    "force",
-    "recursive", // also the `fswatch` key that does not exist — depth is the glob's job
-    "commit",
-    "into",
-    "rev",
+    // The `fswatch` key that does not exist — depth is the glob's job.
+    "recursive",
     // A tracker plugin's hooks, declared by its manifest rather than by afkd's schemas.
     // `on_fail` needs no row: it is also a `keep_runs` value.
     "on_claim",
@@ -630,20 +636,8 @@ const NON_KEY_TOKENS: &[&str] = &[
     "fourth",
     "fifth",
     "weekday",
-    // Deliberately-named **non**-constructs, written in code voice to say they do not
-    // exist: there is no `null` and no `while`, and v1's `yes`/`on` booleans are errors.
-    "null",
-    "while",
-    "yes",
-    "on",
-    // Metasyntax: the range bound in `for i in a..<b`.
-    "a",
-    // Duration units (`crates/lang/src/lexer.rs` `DurationUnit`); `h` and `s` are stock
-    // chord letters too.
-    "d",
-    "ms",
+    // Stock chord letters that are also duration units.
     "s",
-    "m",
     "h",
     // Named keys a `keys` chord may use (`crates/config/src/keymap.rs`
     // `NamedKey::from_token`); `up`/`down` are also action names, so the inventory carries
@@ -657,7 +651,7 @@ const NON_KEY_TOKENS: &[&str] = &[
     "backspace",
     "left",
     "right",
-    // Stock chord letters the prose names; `s`/`h` are above as duration units.
+    // Stock chord letters the prose names; `s`/`h` are above.
     "t",
     "r",
     "x",
@@ -681,12 +675,11 @@ const NON_KEY_TOKENS: &[&str] = &[
     // The one bundled skill (`skills/telegram`), named where the manuals explain skills.
     "telegram",
     // External vocabulary the prose quotes: the sandbox backend, and what a pid namespace
-    // closes (`setsid`, `ps`), what `exec` keeps, and what `fs.remove_dir` is by default.
+    // closes (`setsid`, `ps`) and what `exec` keeps.
     "bwrap",
     "setsid",
     "ps",
     "exec",
-    "rmdir",
 ];
 
 /// Strip fenced code blocks, returning the surviving prose lines as
@@ -1459,10 +1452,12 @@ fn is_lower_ident(s: &str) -> bool {
     chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
-/// The union of every [`inventory_rows`] row: what both manuals must name.
+/// The union of every [`feature_rows`] and [`language_rows`] row: every word the language
+/// and afkd's features recognize as a key, a keyword or a kind.
 fn inventory() -> BTreeSet<String> {
-    inventory_rows()
+    feature_rows()
         .into_iter()
+        .chain(language_rows())
         .flat_map(|(_, keys)| keys)
         .collect()
 }
@@ -3212,27 +3207,19 @@ fn a_failing_snippet_names_its_page_line_and_the_wrapped_text() {
     assert!(failure.contains("yes"), "{failure}");
 }
 
-#[test]
-fn every_parser_key_is_documented() {
-    // A backtick span, not a bare substring: weak names (`env`, `at`, `day`) would
-    // otherwise be satisfied by prose accident, and the point is to force the author
-    // to actually list the key. Both manuals accumulate into one `missing`, so a
-    // single run reports every gap in both.
-    let rows = inventory_rows();
-    let all: BTreeSet<&String> = rows.iter().flat_map(|(_, keys)| keys).collect();
-    for live in ["capacity", "keep_runs", "secret", "on_run", "poll_interval"] {
-        assert!(
-            all.contains(&live.to_string()),
-            "the inventory lost `{live}` — it is no longer reading the v2 schemas"
-        );
-    }
+/// Every word of `rows` that a page of `pages` names in no prose backtick span, as
+/// `page: `word` (row)`. A backtick span, not a bare substring: weak names (`env`, `at`,
+/// `day`) would otherwise be satisfied by prose accident, and the point is to force the
+/// author to actually list the word. Every page accumulates into one list, so a single run
+/// reports every gap.
+fn unnamed_words(pages: &[(&str, &str)], rows: &[(String, BTreeSet<String>)]) -> Vec<String> {
     let mut missing: Vec<String> = Vec::new();
-    for (name, text) in MANUALS {
+    for (name, text) in pages {
         let documented: BTreeSet<String> = prose_lines(text)
             .into_iter()
             .flat_map(|(_, line)| inline_code_tokens(line))
             .collect();
-        for (source, keys) in &rows {
+        for (source, keys) in rows {
             for key in keys {
                 if !documented.contains(key) {
                     missing.push(format!("{name}: `{key}` ({source})"));
@@ -3240,12 +3227,72 @@ fn every_parser_key_is_documented() {
             }
         }
     }
+    missing
+}
+
+#[test]
+fn every_parser_key_is_documented() {
+    let rows = feature_rows();
+    let all: BTreeSet<&String> = rows.iter().flat_map(|(_, keys)| keys).collect();
+    for live in ["capacity", "keep_runs", "secret", "on_run", "poll_interval"] {
+        assert!(
+            all.contains(&live.to_string()),
+            "the inventory lost `{live}` — it is no longer reading the v2 schemas"
+        );
+    }
+    let missing = unnamed_words(MANUALS, &rows);
     assert!(
         missing.is_empty(),
         "a manual documents no such key — add each as a `backticked` span in prose \
          or a table, in the file named:\n  {}",
         missing.join("\n  ")
     );
+}
+
+#[test]
+fn every_language_word_is_named_by_the_reference_and_the_guide() {
+    // The language → the pages that teach and specify it. The manuals send a reader to
+    // these two for the language, so a keyword, a prelude word, a std name or a primitive
+    // type that neither the reference nor the guide names is one no page names.
+    let rows = language_rows();
+    let all: BTreeSet<&String> = rows.iter().flat_map(|(_, words)| words).collect();
+    for live in ["proc", "has_key", "fs", "duration"] {
+        assert!(
+            all.contains(&live.to_string()),
+            "the language rows lost `{live}` — a keyword, prelude, std or type row is gone"
+        );
+    }
+    let missing = unnamed_words(LANGUAGE_PAGES, &rows);
+    assert!(
+        missing.is_empty(),
+        "a language page never names a word of the language — add each as a `backticked` \
+         span in prose or a table, in the file named:\n  {}",
+        missing.join("\n  ")
+    );
+}
+
+#[test]
+fn the_manuals_send_the_reader_to_the_language_reference_and_guide() {
+    // The manuals document afkd's features and leave the language to the reference and
+    // the guide, so each must point there: llms.txt by repo path, for an agent in a
+    // checkout, and by public address, for one that fetched the file alone.
+    for needle in [
+        "docs/language/reference.md",
+        "docs/language/guide.md",
+        "https://afkd.sh/docs/reference",
+        "https://afkd.sh/docs/guide",
+    ] {
+        assert!(
+            LLMS_TXT.contains(needle),
+            "llms.txt never names {needle}, where the language now lives"
+        );
+    }
+    for needle in ["(language/reference.md", "(language/guide.md"] {
+        assert!(
+            CONFIGURATION_MD.contains(needle),
+            "docs/configuration.md never links {needle}), where the language now lives"
+        );
+    }
 }
 
 #[test]
