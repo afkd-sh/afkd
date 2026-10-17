@@ -300,7 +300,7 @@ const SNIPPET_PAGES: &[(&str, &str, usize)] = &[
     ("docs/language/overview.md", OVERVIEW_MD, 66),
     // The reference's examples, every one a fence that loads: a construct that does not
     // load is shown as a `text` diagnostic instead.
-    ("docs/language/reference.md", REFERENCE_MD, 72),
+    ("docs/language/reference.md", REFERENCE_MD, 92),
 ];
 
 /// The manifest of the companion the manuals' `companion` fences configure, the repo's own

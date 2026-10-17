@@ -29,7 +29,7 @@ daemon.afkd:2:6: error: a condition is a bool, found int
   hint: compare it: retries > 0
 ```
 
-**Section numbers** such as §2.6 refer to this page. A chapter of the parts not yet written is named by its number.
+**Section numbers** such as §2.6 refer to this page.
 
 ## Contents
 
@@ -50,13 +50,14 @@ daemon.afkd:2:6: error: a condition is a bool, found int
 10. [Services](#10-services): [declaring a service](#101-declaring-a-service), [service settings](#102-service-settings), [slots](#103-slots), [lifecycle](#104-lifecycle), [kept runs](#105-kept-runs), [instances](#106-instances), [`self` and service values](#107-self-and-service-values)
 11. [Triggers](#11-triggers): [trigger kinds](#111-trigger-kinds), [`interval`](#112-interval), [`daily`](#113-daily), [`hourly`](#114-hourly), [`monthly`](#115-monthly), [`fswatch`](#116-fswatch), [`webhook`](#117-webhook), [`manual`](#118-manual), [plugin trigger kinds](#119-plugin-trigger-kinds)
 
-**Part 3: programs and the runtime** (not yet written; until then, the design record holds the rules)
+**Part 3: programs and the runtime**
 
-12. Packages and imports: [design record §3](../lang-v2.md#3-program-structure)
-13. Plugins: [design record §16](../lang-v2.md#16-plugins)
-14. Standard library: [design record §14](../lang-v2.md#14-standard-library)
-15. Load-time validation: [design record §18](../lang-v2.md#18-load-time-validation)
-16. Runtime: [design record §19](../lang-v2.md#19-runtime-semantics)
+12. [Packages and imports](#12-packages-and-imports): [packages](#121-packages), [the entry file and package main](#122-the-entry-file-and-package-main), [what loads](#123-what-loads), [`import`](#124-import), [std imports](#125-std-imports), [name resolution](#126-name-resolution), [qualified identity](#127-qualified-identity)
+13. [Plugins](#13-plugins): [importing a plugin](#131-importing-a-plugin), [leaves and `as`](#132-leaves-and-as), [what a plugin provides](#133-what-a-plugin-provides), [kinds](#134-kinds), [actions](#135-actions), [values](#136-values), [handle types](#137-handle-types), [withables](#138-withables), [plugin config files](#139-plugin-config-files), [conf packs](#1310-conf-packs)
+14. [Standard library](#14-standard-library): [the std packages](#141-the-std-packages), [prelude](#142-prelude), [`fs`](#143-fs), [`git`](#144-git), [`env`](#145-env), [`daemon`: services](#146-daemon-services), [`daemon`: reload, quit and capacity](#147-daemon-reload-quit-and-capacity), [`time`](#148-time), [`strconv`](#149-strconv), [trigger packages](#1410-trigger-packages), [vendor packages](#1411-vendor-packages)
+15. [Daemon and client configuration](#15-daemon-and-client-configuration): [the `daemon` block](#151-the-daemon-block), [the client file `top.afkd`](#152-the-client-file-topafkd)
+16. [Load-time validation](#16-load-time-validation): [when it runs](#161-when-it-runs), [the diagnostic shape](#162-the-diagnostic-shape), [errors by area](#163-errors-by-area), [warnings](#164-warnings), [the catalogue](#165-the-catalogue)
+17. [Runtime](#17-runtime): [when things are evaluated](#171-when-things-are-evaluated), [run data](#172-run-data), [the current directory](#173-the-current-directory), [the child environment](#174-the-child-environment), [locals and state](#175-locals-and-state), [stops, timeouts and teardown](#176-stops-timeouts-and-teardown), [the run tree](#177-the-run-tree)
 
 ## 1. Lexical structure
 
@@ -69,7 +70,7 @@ A config is a tree of `.afkd` files rooted at one entry file, `daemon.afkd`. How
 - Brackets, blocks, bodies, operator chains and `#{…}` interpolations nest at most 256 deep. A constant's value nests at most 256 deep too, and its other limits are §5.2's.
 - No file names its package: the directory it sits in does. A `package` line is an error wherever it stands, and the rest of the file is read as if the line were gone.
 - A `#!` line is allowed as the very first line of a file, and is ignored, so `#!/usr/bin/env afkd` works.
-- A plugin's config file and the client file `top.afkd` are written in the same language, but hold settings only: no imports and no declarations (design record [§16.4](../lang-v2.md#164-plugin-config-files) and [§17.2](../lang-v2.md#172-client-file-topafkd)).
+- A plugin's config file and the client file `top.afkd` are written in the same language, but hold settings only: no imports and no declarations (§13.9, §15.2).
 
 ```afkd
 #!/usr/bin/env afkd
@@ -494,7 +495,7 @@ qualified_name = identifier [ '.' identifier ]
 | `string` | UTF-8 text | `+` joins, comparison, byte-wise ordering |
 | `duration` | whole milliseconds, 64-bit, negative too | `+` and `-` with a duration, unary `-`, comparison and ordering |
 
-- Nothing converts implicitly. `float(n)` and `int(x)` convert between the number types; `int` drops the fraction, rounding toward zero, and fails the run when the result is outside the 64-bit range. Text becomes a number through `strconv.parse_int` and `strconv.parse_float` (chapter 14), and anything that interpolates becomes text through `"#{x}"` (§1.8).
+- Nothing converts implicitly. `float(n)` and `int(x)` convert between the number types; `int` drops the fraction, rounding toward zero, and fails the run when the result is outside the 64-bit range. Text becomes a number through `strconv.parse_int` and `strconv.parse_float` (§14.9), and anything that interpolates becomes text through `"#{x}"` (§1.8).
 - `len(s)` counts a string's characters, its Unicode scalar values, not its bytes.
 - The operators are §3.
 
@@ -1625,7 +1626,7 @@ A line that starts with `$` runs the rest of the line as a shell command. It is 
 - **The raw rest of the line.** Everything after `$ ` to the end of the line goes to `/bin/sh -c` as written, with no quotes and no escapes. `//`, `/*`, `;`, `#` and `}` there are the shell's, so a `$` command always ends its line, and no code can follow it on that line.
 - **Quoted interpolation.** `#{x}` on a `$` line inserts its value shell-quoted, as exactly one argument, whatever it holds: spaces, a `;`, quotes, line breaks, nothing at all. Shell syntax the command needs, such as globs, pipes and `$VAR`, goes in the line's own text.
 - **Continuation.** A `$` line that ends in `\` continues on the next line, and the `\` and the line break reach the shell as they are. It is still one command in one shell, so a `cd` holds for its continued lines but not for the next `$` line.
-- **`sh` for the rest.** A timeout, `detached`, a per-call `cwd` or `env`, `capture`, and a script over several lines are `sh(…)`'s (chapter 14). A command built from data takes its arguments as a list, `sh([ "rm", path ])`, in which each item is exactly one argument. `sh` does not quote: `sh("rm #{path}")` inserts `path` as shell text.
+- **`sh` for the rest.** A timeout, `detached`, a per-call `cwd` or `env`, `capture`, and a script over several lines are `sh(…)`'s (§14.2). A command built from data takes its arguments as a list, `sh([ "rm", path ])`, in which each item is exactly one argument. `sh` does not quote: `sh("rm #{path}")` inserts `path` as shell text.
 - **`afkd fmt`** writes an `sh("…")` call as a `$` value wherever the two run the same command: the call is the whole right side of `:=`, `=` or a one-value `return`, and its one argument is a plain, one-line string with no `#{…}`. `r := sh("cargo test --workspace")` becomes `r := $ cargo test --workspace`. A bare `sh("…")` statement stays as written, since a `$` line would fail the run where the call does not.
 
 ```afkd
@@ -1714,7 +1715,7 @@ with_stmt = 'with' expr block
 `with` runs a block inside a scope: its setup runs before the block, and its teardown after it, always.
 
 - `with` takes exactly one expression of type `core.Scope`, then a block. A `core.Scope` comes only from a withable, and is valid only directly after `with`: a withable as a statement, assigned or passed is an error.
-- The withables are the prelude's `sandbox(s)`, which confines the block to a sandbox; `git.worktree(rev)`, which cuts a throwaway worktree from `rev`, moves the current directory into it, and removes it and its branch at teardown; `env.vars(vars)`, which overlays environment variables for child processes; and the withables a plugin declares. Their parameters are chapter 14's.
+- The withables are the prelude's `sandbox(s)`, which confines the block to a sandbox; `git.worktree(rev)`, which cuts a throwaway worktree from `rev`, moves the current directory into it, and removes it and its branch at teardown; `env.vars(vars)`, which overlays environment variables for child processes; and the withables a plugin declares (§13.8). Their parameters are §14.2's, §14.4's and §14.5's.
 - Teardown runs when the block ends for any reason: success, `return`, `break`, `fail(…)`, a failure of the run, a timeout or a stop.
 - Scopes nest, and an inner scope sees the outer ones: sandboxes meet, env overlays stack with the inner value winning, and the current directory moves into a worktree.
 - Everything called inside the block runs in the scope, procs and agent sends included.
@@ -1813,7 +1814,7 @@ definition = expr                                         (a constant, §5.2)
            | 'service' '(' qualified_name ')' [ body ]    (§10.1)
 ```
 
-The top level of a file holds its imports (chapter 12), then declarations and the `daemon { … }` block, in any order. Every declaration has the shape `name :: value`:
+The top level of a file holds its imports (§12.4), then declarations and the `daemon { … }` block, in any order. Every declaration has the shape `name :: value`:
 
 | Form | Declares | Section |
 | --- | --- | --- |
@@ -1832,7 +1833,7 @@ The top level of a file holds its imports (chapter 12), then declarations and th
 - **Unique per package.** A name is declared once across all the files of its package, and two names that differ only in case are an error (§1.4). The same name in two packages is two declarations, `shared.develop` and `apps.develop`.
 - **The kind is fixed.** The kind in parentheses after `agent` and `service` is a name written in the source, never computed: a compiled-in kind, under the name its import binds, or a plugin's.
 - **Named in its case** (§1.5): `UPPER_SNAKE` constants, `Ada_Case` types and schemas, `lower_snake` for the rest.
-- **The `daemon { … }` block** is the daemon's own settings, not a declaration: one per config, in package main (design record [§17.1](../lang-v2.md#171-daemon-block)).
+- **The `daemon { … }` block** is the daemon's own settings, not a declaration: one per config, in package main (§15.1).
 - **No top-level code.** Statements stand only in procs and slots (§4). A `for` at the top level is an error: there is no templated declaration, so each definition is written out, and the code they share goes in a proc they call.
 - A constant, struct, enum, agent, sandbox or proc may also be declared inside a block of code (§5.6).
 
@@ -1874,7 +1875,7 @@ review :: proc(run: core.Run) -> Verdict {
 - ``a `for` runs only inside a proc or a slot``. Hint: `write each definition out, and put the part they repeat in a proc they call`.
 - `` expected `::` after `<name>`, found `:=` `` (§1.6).
 - `` expected `(` and the agent kind, as in `agent(claude)`, found `{` ``, and `` expected `(` and the service kind, as in `service(interval)`, found `{` ``, for a definition with no kind.
-- `"<name>" is both a top-level name of package <package> and a name imported in this file` (chapter 12).
+- `"<name>" is both a top-level name of package <package> and a name imported in this file` (§12.6).
 
 ### 5.2 Constants
 
@@ -2452,7 +2453,7 @@ An agent is a named, pre-tuned AI worker with a deadline. Code sends it a prompt
 
 - `name :: agent(kind) { settings }`. The kind is the worker kind, fixed in the header; every setting sits flat in the body (§7.2). A body that sets nothing may be left out: `reviewer :: agent(claude)`.
 - **Compiled-in kinds.** `claude` comes from `import "vendor:claude"` and `codex` from `import "vendor:codex"`. A file writes the kind under the name its import binds, so one that imports `"vendor:claude" as claude_agent` writes `agent(claude_agent)`. Neither name is reserved.
-- **Plugin kinds.** A plugin that provides worker kinds makes them kinds in the files that import it: `agent(echoer)` for the kind its manifest marks main, and `agent(echoer.deep)` for any other. How a manifest declares a kind is chapter 13.
+- **Plugin kinds.** A plugin that provides worker kinds makes them kinds in the files that import it: `agent(echoer)` for the kind its manifest marks main, and `agent(echoer.deep)` for any other. How a manifest declares a kind is §13.4's.
 - An agent's name is `lower_snake`. It may be declared in a block of code as a local definition (§5.6).
 - An agent is a value of its kind's agent type: `claude.Agent`, `codex.Agent`, `echoer.Agent` for a plugin's main kind and `echoer.Deep_Agent` for its kind `deep` (§2.8). There is no kind-neutral agent type, so a parameter that takes an agent names its kind.
 
@@ -2861,7 +2862,7 @@ indexer :: service(interval) {
 
 ### 9.3 Capacity at run time
 
-`daemon.set_capacity(lane, n)` sets a lane's capacity from code, and `daemon.reset_capacity(lane)` restores the declared one; their signatures are chapter 14's. The CLI and the dashboard change it too.
+`daemon.set_capacity(lane, n)` sets a lane's capacity from code, and `daemon.reset_capacity(lane)` restores the declared one; their signatures are §14.7's. The CLI and the dashboard change it too.
 
 - A capacity set at run time lives in memory only: a restart or a reload restores the declared capacity.
 - Raising a lane's capacity starts a waiting run at once. Lowering it never interrupts a run in progress.
@@ -2891,7 +2892,7 @@ A service is a supervised unit of work: one trigger kind, named in its header, d
 - `name :: service(kind) { … }`. The kind is a trigger kind: a compiled-in one under the name its import binds, or a plugin's (§11.1).
 - The body holds the trigger kind's settings, the service settings every service has (§10.2) and its slots (§10.3), all flat in one block. `on_run` is required.
 - By convention, not enforced, the body lists the trigger's settings first, then a blank line and the service settings, then the slots. `afkd fmt` sets each slot apart with one blank line.
-- A service is declared at the top level only, and its name is `lower_snake`. Its identity is `pkg.name`, or the plain name in package main: the name the CLI, the dashboard, its run directories and its worktree branches use (chapter 12).
+- A service is declared at the top level only, and its name is `lower_snake`. Its identity is `pkg.name`, or the plain name in package main: the name the CLI, the dashboard, its run directories and its worktree branches use (§12.7).
 - A service is a value of type `core.Service` (§10.7).
 
 ```afkd
@@ -3040,7 +3041,7 @@ daemon.afkd:7:34: error: parameter "changes" of on_run is list[string] under ser
 - **`on_stop()`** runs once when the service stops, whatever stops it: a stop, a restart, a quit, `stop_on_fail` after a faulted run, or a faulted `on_start`. It does not run after each run, so it is written to tolerate an `on_start` that never finished.
 - **Ending a slot.** A bare `return` ends a slot early with success, and `fail(…)` ends it with a fault (§4.9).
 - **Commands that never return.** A stop waits for the running step, so a foreground command that never returns holds the stop until its timeout ends it, 10 minutes unless its `sh(…)` sets another. A long-running process starts in `on_start()` with `sh(cmd, detached=true)`, which returns once the process is spawned, and is stopped in `on_stop()`.
-- How a quit, a stop and a restart drain a run in flight is chapter 16.
+- How a quit, a stop and a restart drain a run in flight is §17.6's.
 
 ```afkd
 import "core"
@@ -3111,9 +3112,9 @@ for i in 0..<3 {
 
 ### 10.7 `self` and service values
 
-- **Service values.** A service named in code is a value of type `core.Service`, whose one field, `name`, is its identity as a string. It is passed to procs and to the `daemon.*` calls (chapter 14), stored and compared like any value.
+- **Service values.** A service named in code is a value of type `core.Service`, whose one field, `name`, is its identity as a string. It is passed to procs and to the `daemon.*` calls (§14.6), stored and compared like any value.
 - **`self`** is the service whose slot is running, a `core.Service`. It is lexical: valid only in a service's own slots, where it always means that service. A proc never sees it, so a proc that needs the service takes it as a parameter, and the slot passes `self`. `self` in a proc, a constant or a setting is an error.
-- `daemon.stop(self)`, `daemon.restart(self)` and `daemon.run(self)` act after the current slot returns, and a service cannot start itself or wait on itself (chapter 14).
+- `daemon.stop(self)`, `daemon.restart(self)` and `daemon.run(self)` act after the current slot returns, and a service cannot start itself or wait on itself (§14.6).
 
 ```afkd
 import "core"
@@ -3526,5 +3527,1246 @@ develop :: service(kanban) {
 - `unknown service kind "kanban.prs"`. Hint: `did you mean "kanban.pr"?`. For a plugin the file does not import it is `no plugin named kanban is imported in this file: add import "@acme/kanban"`.
 - `max_attempts must be at least 1, not 0`.
 - `on_claim under service(kanban) takes no run: it runs before any run exists`, and the other slot errors (§10.3).
-- `plugin "@acme/legacy" has no proto 2 manifest`, at the import (chapter 13).
+- `plugin "@acme/legacy" has no proto 2 manifest`, at the import (§13.1).
 - Fails the run: `@acme/kanban sent no title for this card`, when code reads a declared field the plugin did not send.
+
+## 12. Packages and imports
+
+A config is a tree of packages rooted at one entry file. Every name in it resolves at load, and nothing beyond the keywords and the prelude is there without an import.
+
+```text
+~/.config/afkd/
+  daemon.afkd                package main: the entry file and its directory
+  top.afkd                   the client file, not a file of main (§15.2)
+  shared/lanes.afkd          package shared
+  clients/acme/deploy.afkd   package acme
+  plugins/@acme/kanban/      an installed plugin, never a package directory (chapter 13)
+```
+
+### 12.1 Packages
+
+- A package is one directory. Its files are the `.afkd` files directly in it, and each subdirectory is a package of its own.
+- Its name is the directory's name, the last segment of its path: `clients/acme/` is package `acme`. The name is `lower_snake` (§1.5) and not a reserved word (§1.6). A directory whose name is not is an error at the import that names it.
+- No file names its package: a `package` line is an error (§1.1). So a file cannot drift from its folder, and a copy of it in another directory loads only through an import of that directory.
+- Every top-level name of a package is visible to every file of the package and, as `pkg.name`, to every file that imports it. There is no private name.
+- A name is declared once per package, across all of its files (§5.1). The same name in two packages is two declarations, `shared.deploy` and `acme.deploy`.
+
+The directory-name errors are §1.5's and §1.6's.
+
+### 12.2 The entry file and package main
+
+- `afkd`, `afkd validate` and `afkd doctor` load the entry file the command line names. Without one they load `daemon.afkd` in afkd's config directory: `$AFKD_HOME`, else `$XDG_CONFIG_HOME/afkd`, else `~/.config/afkd`.
+- The entry file's directory is the **config root**. It is package `main`, whatever the directory is called, and every other `.afkd` file directly in it is a file of main too, except `top.afkd`, the client file (§15.2).
+- `main` cannot be imported, and no other directory is package main.
+- Only package main holds the `daemon { … }` block (§15.1). Anything else it declares, any package may declare.
+- A first run that finds no config at the default path seeds a commented `daemon.afkd` there. It never overwrites one.
+
+A tree of three packages, each file a fence of its own:
+
+<!-- validate: file daemon.afkd -->
+```afkd
+// daemon.afkd: package main
+import "core"
+import "core:daily"
+import "clients/acme" as acme_client
+import "shared"
+
+nightly :: service(daily) {
+  at "02:30"
+
+  work_dir shared.REPO
+  queue    shared.heavy
+  env      { REGION: acme_client.REGION }
+
+  on_run(run: core.Run) {
+    $ cargo test --workspace
+  }
+}
+
+daemon {
+  runs_dir "/srv/afkd/runs"
+}
+```
+
+<!-- validate: file shared/lanes.afkd -->
+```afkd
+// shared/lanes.afkd: package shared
+REPO :: "/srv/afkd"
+
+heavy :: queue { capacity 2 }
+```
+
+<!-- validate: file clients/acme/deploy.afkd -->
+```afkd
+// clients/acme/deploy.afkd: package acme, which imports shared too
+import "core"
+import "core:manual"
+import "shared"
+
+REGION :: "東京 — Tokyo"
+
+deploy :: service(manual) {
+  queue shared.heavy
+
+  on_run(run: core.Run) {
+    $ ./deploy.sh --region #{REGION}
+  }
+}
+```
+
+The services are `nightly` and `acme.deploy`, whatever name `daemon.afkd` imports their package under.
+
+### 12.3 What loads
+
+- **Only what is imported.** afkd reads the config root's own files and the directories that imports reach, and nothing else. It never walks the tree, so a directory nothing imports, broken files and all, never affects a load.
+- **Package files.** In a directory it reads, only the files ending in `.afkd` are package files, and anything whose name starts with `.` is skipped. Symlinks are followed, to a file or to a directory. A file is at most 4 MiB, and one past that is refused before more of it is read (§1.1).
+- **Not packages.** `plugins/` holds installed plugins and is never a package directory (chapter 13). In the config root, `top.afkd` is the client's (§15.2). A leftover `top.conf`, the client file's old name, is not read, and is a warning.
+- **One name, one package.** Identities are `pkg.name` (§12.7), so no two loaded packages share a name: importing `a/tools` and `b/tools` is an error at the later import, naming both directories. A conf pack's package joins the same rule (§13.10).
+- **Depth first.** Imports are followed depth first, each package's files in name order and each file's imports in source order. The package loaded first keeps its name, so the same import takes the blame on every load.
+- **Nothing is fatal.** A file or directory that cannot be read is an error at its start, and the load goes on, so one `afkd validate` reports every problem in the tree.
+
+**Errors**
+
+- `two packages named "<name>": <dir>/ and <dir>/`, as in `two packages named "tools": a/tools/ and b/tools/`, with the note `a/tools/ is loaded first (daemon.afkd:1)`. Hint: `identities are package.name, so no two loaded packages may share a name: rename one directory`.
+- `cannot read the file: <reason>` and `cannot read the directory: <reason>`, with the host's reason.
+- `the file is not UTF-8 text` and `file larger than 4 MiB` (§1.1).
+- Warning: `the client file is top.afkd, so this file is ignored`, at a `top.conf`. Hint: `rename it to top.afkd`.
+
+### 12.4 `import`
+
+```text
+file        = { import_decl } { decl | daemon_block }
+import_decl = 'import' string_lit [ 'as' identifier ]
+```
+
+An import names a package directory, an installed plugin or a std package:
+
+| Import | Loads | Binds |
+| --- | --- | --- |
+| `import "shared"` | the package in `shared/` | `shared` |
+| `import "clients/acme"` | the package in `clients/acme/` | `acme` |
+| `import "@acme/kanban"` | an installed plugin (chapter 13) | its leaf, `kanban` |
+| `import "core"`, `import "core:fs"` | a std package of afkd's `core` collection (§12.5) | `core`, `fs` |
+| `import "vendor:claude"` | a std package of its `vendor` collection | `claude` |
+
+- **Paths start at the config root.** A package's path is its directory's `/`-separated path from the root, whichever file imports it, so moving a file never changes its imports.
+- **A path is plain.** It is a string with no `#{…}`, it is not empty, and it is relative: no leading `/`, no `..`, no empty or `.` segment, and no trailing `/`. It does not start with `plugins`. A directory that does not exist, or holds no `.afkd` file, is an error whose note lists the importable directories directly under the root.
+- **`@` is a plugin, `:` is std.** A path that starts with `@` is always a plugin, and a package's never does. A path that is `core` or holds a `:` is always a std import, so a directory named `core` directly under the root cannot be imported, while a nested `lib/core`, which binds `core`, can.
+- **Imports come first.** Every import stands before the file's first declaration and its `daemon` block.
+- **Per file.** Each file lists its own imports. An import in one file makes nothing visible in its siblings.
+- **Importing loads.** Importing a package loads it, its services included, even when the file uses none of its names.
+- **`as` renames any import**, package, plugin or std, whether or not anything clashes: `import "clients/acme" as acme_client` gives `acme_client.deploy`. In that file the import binds only its `as` name, never its default, the path's last segment. The rename is per file, so a sibling that imports the same package without `as` reaches it under its default, and the package's identity stays its directory's name (§12.7). The `as` name is `lower_snake` and not a reserved word. An `as` equal to the default renames nothing, which is a warning.
+- **One name per file.** No two imports of a file bind one name, and no import is repeated in one file. A top-level name of the package equal to a name one of its files imports is an error too (§12.6).
+- **No cycles.** A cycle of imports is an error that names the chain, and so is a package that imports itself.
+- **Bounded depth.** A package loads at most 64 imports away from main. An import past that is an error naming the chain, the depth being that of the first path the loader follows to the package (§12.3).
+
+**Errors**
+
+- `imports come before any declaration`. Hint: `move it up, before the first declaration`.
+- `an import path is empty`. Hint: `name a directory under the config root, as in import "shared"`.
+- `an import path is a plain string`, for one that interpolates. Hint: `an import names a package or plugin; it cannot interpolate`.
+- `an import path is relative to the config root`. Hint: `write import "srv/shared"`, the path without its `/`.
+- `an import path cannot go up with ".."`. Hint: `import paths start at the config root, whichever file imports them`.
+- `an import path has no empty or "." segments`, and `an import path has no trailing "/"`. Hint: `write import "shared"`, the path cleaned.
+- `plugins/ holds installed plugins, not packages`. Hint: `import a plugin by its name: import "@acme/kanban"`.
+- `no package directory "<path>" under the config root`, with the note `importable directories: shared`, or `the config root has no package directories`. Hint: `did you mean import "shared"?`, or `create the directory, or import one the note lists`.
+- `"<path>/" holds no .afkd file, so it is not a package`, with the same note. Hint: `add a .afkd file to it, or import a directory the note lists`.
+- `` `main` cannot be imported ``. Hint: `package main is the entry file's directory; move what others need into a package of its own`.
+- `import cycle: apps -> shared -> apps`. Hint: `move what the packages share into one that each of them imports`. For a package that imports itself it is `import cycle: apps -> apps`, hint `a package sees its own names without importing itself`.
+- `import chain deeper than 64: main -> p1 -> … -> p65`. Hint: `import the package from one nearer daemon.afkd`.
+- `package "<path>" is imported twice in this file`, and `"@acme/kanban" is imported twice in this file` for a plugin or `"core:fs" …` for a std package, with the note `the first is here (daemon.afkd:1)`. Hint: `delete this import`.
+- `two packages imported in this file are both named <name>`, with the note `the first is here (daemon.afkd:1)`. Hint: `import one of them under another name: import "tools" as tools_pkg or import "shared" as shared_pkg`.
+- `<what> "<name>" is not lower_snake`, for an `as` name, where `<what>` is `package name`, `plugin name` or `std package name`: `std package name "Rt" is not lower_snake`. Hint: `rename it to "rt"`.
+- `"<word>" is a reserved word and cannot be a name`, for `as queue` (§1.6).
+- Warning: `"as shared" renames nothing: the import binds shared without it`. Hint: ``drop `as shared` ``.
+
+### 12.5 Std imports
+
+Everything the language provides beyond its keywords and the prelude comes from afkd's two collections, `core` and `vendor`, imported per file as a package is:
+
+| Import | Binds | Provides | Section |
+| --- | --- | --- | --- |
+| `import "core"` | `core` | the runtime's types: `core.Run`, `core.Outcome`, `core.Scope`, `core.Service`, `core.Sandbox`, `core.Queue`, `core.Process_Result` | §2.8 |
+| `import "core:fs"` | `fs` | `fs.read_file`, `fs.write_file`, `fs.is_file`, `fs.is_dir`, `fs.exists`, `fs.make_dir`, `fs.remove_file`, `fs.remove_dir`, `fs.Error` | §14.3 |
+| `import "core:git"` | `git` | `git.fetch`, `git.is_merged`, `git.worktree`, `git.Error` | §14.4 |
+| `import "core:env"` | `env` | `env.get`, `env.vars` | §14.5 |
+| `import "core:daemon"` | `daemon` | `daemon.start`, `daemon.stop`, `daemon.restart`, `daemon.run`, `daemon.reload`, `daemon.quit`, `daemon.set_capacity`, `daemon.reset_capacity`, `daemon.Error` | §14.6, §14.7 |
+| `import "core:time"` | `time` | `time.sleep` | §14.8 |
+| `import "core:strconv"` | `strconv` | `strconv.parse_int`, `strconv.parse_float`, `strconv.Error` | §14.9 |
+| `import "core:interval"` | `interval` | the service kind `interval` | §11.2 |
+| `import "core:daily"` | `daily` | the service kind `daily` | §11.3 |
+| `import "core:hourly"` | `hourly` | the service kind `hourly` | §11.4 |
+| `import "core:monthly"` | `monthly` | the service kind `monthly` | §11.5 |
+| `import "core:manual"` | `manual` | the service kind `manual` | §11.8 |
+| `import "core:fswatch"` | `fswatch` | the service kind `fswatch` | §11.6 |
+| `import "core:webhook"` | `webhook` | the service kind `webhook`, `webhook.Request` | §11.7 |
+| `import "vendor:claude"` | `claude` | the agent kind `claude`, `claude.Agent`, `claude.Reply`, `claude.Session`, `claude.session_open` | §7, §14.11 |
+| `import "vendor:codex"` | `codex` | the agent kind `codex`, `codex.Agent`, `codex.Reply`, `codex.Session`, `codex.session_open` | §7, §14.11 |
+
+- **Under one name, in one file.** A std import binds its name in that file only: the table's, or its `as` name. `import "core:fs" as std_fs` gives `std_fs.read_file` and `std_fs.Error`, `import "core:interval" as periodic` gives `service(periodic)`, `import "core:webhook" as hook` gives `service(hook)` and `hook.Request`, and `import "vendor:claude" as claude_agent` gives `agent(claude_agent)` and `claude_agent.Reply`.
+- **No std name is reserved.** In a file that does not bind it, a std package's name is free: a package of the config named `claude`, or a proc named `fs` beside `import "core:fs" as std_fs`. Within a file, a std import's name equal to a package's, a plugin's or another std import's is an error at the std import, whose hint renames one of the two.
+- **Built in.** The keywords and the prelude (§14.2) need no import. A value of a `core` type that arrives without the import, such as a slot's `run` or `sh`'s result, is usable: only writing the type's name, `core.Run`, needs `import "core"`.
+- **Settings files.** `top.afkd` and a plugin's config file take no imports, and read `env.get(…)` without one (§13.9, §15.2).
+- **A missing import is one error.** A std name a file uses without its import is an error once per file and missing import, at the first use, whose hint writes the import: `fs.read_file(…)` without `import "core:fs"`, and `agent(claude)` without `import "vendor:claude"`. The name still resolves to what it names, so nothing more is reported about it. A file that imports the package under another name has no such fallback: beside `import "core:fs" as std_fs`, `fs` is an unknown name, whose hint names `std_fs`.
+- **Retired spellings** are errors of the same kind, each naming the spelling to write and the import it needs: `afkd.Run` and its siblings are `core.Run`, the bare `Process_Result` is `core.Process_Result`, `afkd.Webhook_Request` is `webhook.Request`, and `core.Claude_Reply` and `core.Codex_Reply` are `claude.Reply` and `codex.Reply`. The kind-neutral `core.Agent` and `core.Reply` are gone (§2.8).
+- **`core:schedule`** is not a package: each schedule kind is a package of its own. Its import is an error whose hint writes the imports to put in its place, those of the schedule kinds the file's services name, and those kinds then resolve as if imported (§11.1).
+
+```afkd
+import "core" as rt
+import "core:fs" as std_fs
+import "core:strconv"
+import "core:webhook" as hook
+import "vendor:claude" as claude_agent
+
+reviewer :: agent(claude_agent) {
+  model "opus"
+}
+
+// `fs` is a free name here: this file binds core:fs as std_fs.
+fs :: proc(path: string) -> bool {
+  return std_fs.is_file(path)
+}
+
+triage :: service(hook) {
+  secret "0123456789abcdef0123456789abcdef"
+
+  on_run(run: rt.Run, request: hook.Request) {
+    if !fs("#{run.scratch_dir}/ready — 準備") { return }
+    count, err := strconv.parse_int(request.headers["x-retry-count"] ?? "0")
+    if err != nil || count > 3 { return }
+    reply: claude_agent.Reply = reviewer <- request.body
+    if !reply.ok { fail(reply.error) }
+  }
+}
+```
+
+**Errors**
+
+- `unknown collection "<name>"`, as in `unknown collection "acme"`. Hint: `std packages come from core, as in import "core:fs", and agent kinds from vendor, as in import "vendor:claude"`.
+- `unknown std package "<path>"`, and `unknown vendor package "<path>"`, with the note `the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:interval, core:daily, core:hourly, core:monthly, core:manual, core:fswatch, core:webhook`, or `the vendor packages are vendor:claude, vendor:codex`. Hint: `did you mean import "core:fs"?`, or `import one of the packages the note lists`.
+- `"<name>" is also a <what> imported in this file`, where `<what>` is `package`, `plugin` or `std package`, with the note `the package import is here (daemon.afkd:3)`. Hint: `import one of them under another name: import "core:daily" as std_daily or import "shared" as shared_pkg`, with `claude_agent` for a vendor package.
+- `<name> is not imported in this file`, as in `fs is not imported in this file`, `service kind hourly is not imported in this file` and `agent kind claude is not imported in this file`, with the note `a name from a std collection needs its import in each file that uses it`. Hint: `add import "core:fs" at the top of the file`.
+- `afkd.Run is now core.Run`, and the same for each retired spelling, with that note. Hint: `write core.Run, and add import "core" at the top of the file`, or `write core.Run` in a file that imports it.
+- `unknown name "fs"`, beside `import "core:fs" as std_fs`. Hint: `this file imports "core:fs" as std_fs: write std_fs.exists`. For a kind it is `unknown agent kind "claude"`, hint `this file imports "vendor:claude" as claude_agent: write agent(claude_agent)`.
+- `"core:schedule" was split so that each schedule kind is its own package` (§11.1).
+
+### 12.6 Name resolution
+
+A name that is not dotted resolves to the first of these that has it:
+
+1. a local or a parameter of the enclosing proc or slot (§4.3, §6.2);
+2. a local definition of an enclosing block, innermost first (§5.6);
+3. a top-level name of the file's package;
+4. a package, plugin or std package the file imports, under its default or `as` name;
+5. the prelude (§14.2).
+
+- **No shadowing.** A local or a local definition never reuses a name of levels 1 to 4 that is visible where it is declared (§4.3, §5.6).
+- **No two meanings.** A top-level name of a package equal to a name one of its files imports is an error, and so are two imports of one file that bind one name (§12.4). So the order decides nothing for a name that resolves at all.
+- **Dotted names** resolve by their first segment, `a` in `a.b`, through the same levels: a local's field, a local definition's member, a top-level name's field or member, `shared.REPO` off a package, `kanban.move_to` off a plugin, `fs.read_file` off a std package.
+- **Std names without their import.** Where nothing else binds it, a std package's default name still resolves, before the prelude, as §12.5's missing-import error: a function of `fs`, `git`, `env`, `daemon`, `time` or `strconv`, a type such as `core.Run` or `webhook.Request`, and a kind such as `service(daily)` or `agent(claude)`. A file that imports the package under another name gets no such fallback.
+- A name that resolves nowhere is `unknown name "<name>"` (§1.4), whose hint names the nearest visible name, the plugin or package import that would bind it, or the std function it may mean.
+
+**Errors**
+
+- `"<name>" is both a top-level name of package <package> and a name imported in this file`, at the import, with the note `the declaration is here (daemon.afkd:3)`. Hint: `rename the declaration, or import the package under another name: import "shared" as shared_pkg`, and the same for a plugin or a std package.
+- `unknown name "<name>"`, with a hint naming the import it lacks: `package shared is not imported in this file: add import "shared"`, or `no plugin named kanban is imported in this file: add import "@acme/kanban"`. For a package naming itself it is `apps is this file's own package: use its names without the package`.
+- `unknown name "<name>"`, for a namespace that does not exist, with the std function it may mean as its hint: `did you mean "daemon.stop()"?`.
+- `package shared has no name "<name>"` (§3.6).
+- `"<name>" is already declared` (§4.3).
+
+### 12.7 Qualified identity
+
+Every definition has a qualified identity: `<package>.<name>`, where `<package>` is the package's directory name, or a conf pack's leaf (§13.10), or the plain `<name>` in package main. A local definition's identity is hidden, `<owner>::<name>` (§5.6), and an instance copy adds its index, `develop.0` (§10.6).
+
+| Use | Form | Example |
+| --- | --- | --- |
+| A reference from another package | `pkg.name`, under the importing file's name for the package | `shared.develop` |
+| The CLI and `afkd top` | the identity | `afkd start selfdev.develop` |
+| The dashboard's group | the package's name; main's services stand at the top level | group `selfdev` |
+| A run's directory | `runs/<identity>/<run id>/` | `runs/selfdev.develop/261017-055220-m/` |
+| A worktree's branch | `afkd/run/<identity>/<token>` | `afkd/run/selfdev.develop/<token>` |
+
+- One spelling everywhere: the identity is the run directory's name and the branch's segment exactly as written.
+- An identity never depends on an `as` name: a service of `clients/acme/` is `acme.deploy` whatever a file imports its package as.
+- Names that differ only in case are an error (§1.4), so identities stay distinct on a file system that ignores case.
+
+## 13. Plugins
+
+A plugin is a program installed beside afkd that adds to the language: trigger and worker kinds, actions, withables and handle types. A file imports it by its install name and uses it under its leaf. How to write one, and every rule of its manifest, is [Writing an afkd plugin](../plugins.md).
+
+| Shape | Imported | What it adds |
+| --- | --- | --- |
+| provider | yes | kinds, actions, withables and handle types, under its leaf |
+| companion | never | nothing to code: it runs whenever it is installed, with the settings of its config file (§13.9) |
+| conf pack | yes | a package of `.afkd` files (§13.10) |
+
+### 13.1 Importing a plugin
+
+- `import "@scope/name"` imports the installed plugin of that install name (§12.4). An unscoped install gets the scope `@local`: a plugin installed as `inbox` is `@local/inbox`.
+- **Per file.** The import makes the plugin's kinds, actions, withables and handle types usable in that file only, under its leaf or its `as` name (§13.2).
+- **Installed, and proto 2.** A plugin that is not installed is an error at the import, whose hint offers the nearest one that is. A config reads a plugin from its `proto = 2` manifest, so importing one whose manifest is older is an error too.
+- **Using a plugin the file does not import** is an unknown name, whose hint writes the import.
+- **Companions are never imported.** Installing one is how it is switched on: every installed companion runs at startup and on a reload, with its config file's settings (§13.9), and uninstalling it stops it.
+- A file that imports a plugin parses the same on every host. Whether the plugin is installed, and what it declares, is checked at load.
+
+**Errors**
+
+- `plugin "<install>" is not installed`. Hint: `did you mean import "@acme/kanban"?`, and always `` `afkd plugins` lists what is installed; `afkd install <source>` adds a plugin ``.
+- `plugin "<install>" has no proto 2 manifest`, with the note `a v2 config reads a plugin's kinds and actions from its proto 2 manifest`. Hint: `` `afkd update @acme/legacy` once its author ships one ``.
+- `companion plugin "<install>" cannot be imported`. Hint: `a companion runs whenever it is installed; its settings live in plugins/@examples/web_ui.afkd`.
+- `unknown name "kanban"`, for a plugin the file does not import. Hint: `no plugin named kanban is imported in this file: add import "@acme/kanban"`, or `did you mean "kanban"? add import "@acme/kanban"` for a near miss. A kind gets the same hint (§7.1, §11.9).
+
+### 13.2 Leaves and `as`
+
+- A plugin's **leaf** is the last segment of its install name: `kanban` for `@acme/kanban`, `web_ui` for `@examples/web_ui`. A file uses the plugin under its leaf, or under its `as` name: beside `import "@acme/kanban" as board`, the file writes `service(board)`, `board.Card` and `board.move_to(…)`, and `kanban` names nothing there.
+- A leaf is an identifier and not a reserved word; `afkd install` refuses a plugin whose leaf is not. A leaf may be a std package's name, such as `git`.
+- Several installed plugins may share a leaf, `@acme/kanban` and `@corp/kanban`. A file that imports two of them renames all but one with `as`.
+- Within a file, a plugin's name, its leaf or its `as` name, is never also a package's or a std import's (§12.5). Renaming either import fixes it: `import "core:git" as std_git` or `import "@acme/git" as acme_git`.
+- A plugin's identity is its install name, whatever a file imports it as.
+
+**Errors**
+
+- `two plugins imported in this file are both named <name>`, with the note `the first is here (daemon.afkd:1)`. Hint: `rename all but one with as, as in import "@acme/kanban" as acme_kanban`.
+- `plugin name "<name>" is also a package imported in this file`, with the note `the package import is here (daemon.afkd:1)`. Hint: `import one of them under another name: import "@acme/tools" as acme_tools or import "tools" as tools_pkg`.
+- `"<name>" is also a plugin imported in this file`, at a std import of that name (§12.5).
+- `"<word>" is a reserved word and cannot be a name`, at an import whose leaf or `as` name is one (§1.6).
+
+### 13.3 What a plugin provides
+
+A provider's manifest declares, with types, everything a config can name of it:
+
+| Provides | Referenced as | Example | Section |
+| --- | --- | --- | --- |
+| its main kind, if it marks one | `service(<leaf>)` or `agent(<leaf>)` | `service(kanban)` | §11.9, §7.1 |
+| every other kind | `service(<leaf>.<kind>)` or `agent(<leaf>.<kind>)` | `service(kanban.pr)`, `agent(kanban.fast)` | §13.4 |
+| a worker kind's agent and reply types | `<leaf>.Agent` and `<leaf>.Reply` for the main kind, `<leaf>.<Kind>_Agent` and `<leaf>.<Kind>_Reply` for another | `echoer.Reply`, `kanban.Fast_Reply` | §7.4 |
+| actions | `<leaf>.<action>(args)`, returning `<leaf>.Error?` | `kanban.move_to(card, "Review", at=.top)` | §13.5 |
+| withables | `with <leaf>.<name>(args) { … }` | `with kanban.lock(card) { … }` | §13.8 |
+| handle types | `<leaf>.<Type>` | `kanban.Card` | §13.7 |
+| its error type | `<leaf>.Error` | `kanban.Error` | §2.9 |
+| skills | a skill name under the install name | `@local/inbox/triage` | §7.2 |
+| hooks | slots of a service of its trigger kind | `on_claim(card: kanban.Card) { … }` | §11.9 |
+
+The manifest's tables, whose full rules are the plugin guide's [Manifest v2](../plugins.md#manifest-v2):
+
+| Table | Declares |
+| --- | --- |
+| `[[kind]]` | a kind: its `name`, its `role`, `trigger` or `worker`, `main = true` on at most one kind, and `claims = true` on a trigger that claims one item per run |
+| `[[kind.setting]]` | a setting of the kind's services or agents, with its type, and its words, jitter, default or `required` |
+| `[[kind.slot]]` | a trigger kind's run slot, when it runs and what it is passed |
+| `[[kind.reply]]` | a worker kind's reply field beyond the four every reply has |
+| `[[action]]` | an action and its parameters |
+| `[[withable]]` | a withable and its parameters |
+| `[[handle]]` | a handle type and its fields |
+| `[config]` | a companion's config file schema |
+
+- **One namespace.** A plugin's kinds, actions, withables and handle types share its leaf's namespace, and install refuses a manifest where two of them share a name.
+- **afkd provides the rest.** `<leaf>.Error` exists for every provider, and each worker kind's agent and reply types, though no manifest declares them. `id` and `key` are fields of every handle.
+- A member the manifest does not declare is a load error that names what it does declare.
+
+### 13.4 Kinds
+
+- A plugin's **main kind** is written as the bare leaf, `service(kanban)` or `agent(echoer)`, and never spelt out. Every other kind, and every kind of a plugin that marks none main, is `<leaf>.<kind>`: `service(kanban.pr)`, `agent(kanban.fast)`.
+- A **trigger kind** is a service's kind (§11.9). Its manifest declares its settings and its run slots, and whether it claims work. A claiming kind also takes `poll_interval`, `max_attempts` and `follow_comments`, which afkd reads itself.
+- A **worker kind** is an agent's kind (§7.1). Its manifest declares its settings, beside `timeout`, `skills` and `session`, which every kind has (§7.2), and its reply's extra fields (§7.4). A plugin worker kind has no sessions (§7.5).
+- A plugin the file imports under a kind's name wins over that compiled-in kind where the file does not import the kind's std package (§11.1).
+
+```afkd
+import "@local/echoer"
+
+counter :: agent(echoer) {
+  timeout 5m
+  model   "small — 小"
+}
+
+count_words :: proc(text: string) -> int {
+  reply: echoer.Reply = counter <- text
+  if !reply.ok { fail("echoer: #{reply.error}") }
+  return reply.words
+}
+```
+
+**Errors**
+
+- `kanban.card is the main kind of plugin kanban`. Hint: `write service(kanban)`.
+- `plugin kanban marks no main agent kind`, and `marks no main service kind`. Hint: `name one of its kinds: agent(kanban.fast)`.
+- `kanban.fast is an agent kind, not a service kind`. Hint: `declare an agent of it: agent(kanban.fast)`.
+- `unknown service kind "kanban.prs"`, and `unknown agent kind …`. Hint: `did you mean "kanban.pr"?`.
+- `plugin echoer has no sessions` (§7.5).
+
+### 13.5 Actions
+
+```text
+action_call = identifier '.' identifier '(' [ args ] ')'      (§3.7)
+```
+
+An action is a verb a plugin performs for code: `kanban.move_to(card, "In Progress", at=.top)`.
+
+- **Typed at load.** An action binds against its manifest's parameters as a std call binds against its signature (§3.7): positionally in order, `~` parameters by name, defaults filled in. An enum parameter takes `.word` (§2.4), and an action that acts on an item takes its handle first (§13.7).
+- **It returns `<leaf>.Error?`:** `nil` when the plugin did it, and otherwise an error whose `message` is the plugin's reason, or `the plugin refused the action` when it gives none. It never fails the run by itself (§4.13), and one standing alone is §4.2's warning.
+- **Which child runs it.** In a service of the plugin's own trigger kind, from any of its slots and the procs they call, the call goes to the plugin child the service is running, which runs it unconfined. Anywhere else, afkd starts the plugin for that one call, under the calling code's `work_dir`, `env` and sandbox, as a command would run, and ends it after the reply.
+- **Bounded.** afkd waits 60 seconds for a reply; a missed one is the call's error, and a trigger child that misses one is restarted.
+- **Never retried by afkd.** A retry is the plugin's to make.
+- An action is called, never read as a value (§6.4).
+
+```afkd
+import "core"
+import "core:env"
+import "core:interval"
+import "@local/inbox"
+
+QUEUE :: "#{env.get("HOME") ?? "/root"}/inbox/queue"
+
+digest :: service(interval) {
+  every 1h
+
+  work_dir QUEUE
+
+  on_run(run: core.Run) {
+    err := inbox.note("digest ran in #{run.id} — 要約", labels=[ "digest", "日次" ])
+    if err != nil { fail("inbox.note: #{err.message}") }
+  }
+}
+```
+
+`digest` is not a service of the `inbox` kind, so each run's `note` starts the plugin for that one call, in `QUEUE`.
+
+**Errors**
+
+- `plugin kanban has no action "<name>"`. Hint: `did you mean "comment"?`, or `its actions are add_label, add_member, comment or move_to`.
+- `kanban.comment is an action of plugin kanban, not a value`. Hint: `call it: kanban.comment(…)`.
+- The errors of binding the arguments are §3.7's, as in `expected string, found int`, with the note `parameter name of locker.release takes a string`.
+- `unknown name "<word>"`, for a bare word as an enum argument (§2.4).
+- Warning: `the kanban.Error? that kanban.comment returns is never used` (§4.2).
+- Fails the run when the plugin's answer does not fit the call: an action the running plugin does not declare, or an argument it cannot take.
+
+### 13.6 Values
+
+A plugin exposes no values: `<leaf>.<name>` read as a value is a load error, whatever the manifest holds. What a config needs from the plugin's side is an action parameter's default, `kanban.add_member(card)`, whose `member` defaults to `"me"`, or an action that takes no argument. Anything else is the config's own: a constant, or `env.get(…)`.
+
+A manifest that still declares `[[value]]` tables is refused by `afkd install` and `afkd update`. One installed before that rule loads, its values unread, and every load warns about it.
+
+**Errors**
+
+- `plugin kanban has no value "<name>": plugins expose no values`. Hint: `pass it in yourself: a constant of your own, or env.get("KANBAN_ME")`. Where the read fills a parameter that has a default, the hint is `leave the argument out: member defaults to "me"`.
+- `plugin kanban is not a value`, for the plugin's name alone (§3.6).
+- Warning: ``plugins expose no values, so `[[value]]` `me` is ignored``, at the manifest. Hint: `update @acme/tracker to a release without [[value]]; afkd install and afkd update refuse one`.
+
+### 13.7 Handle types
+
+A handle is an item a plugin hands over, such as a tracker's card, typed `<leaf>.<Type>` (§2.10). The manifest declares each handle type and its fields; every handle also has `id` and `key`.
+
+- A handle reaches code as a slot's parameter, when a claiming trigger passes the claimed item (§11.9), or from code that passes one along. No literal builds one.
+- An action or withable that acts on an item takes its handle as its first parameter, positional and required: `kanban.move_to(card, "Review")` acts on `card`, never on an implied current item.
+- Passing a handle of another type, or of another plugin, is a load error.
+
+**Errors**
+
+- `plugin kanban has no handle type "<name>"`. Hint: `did you mean "kanban.Card"?`.
+- The other errors are §2.10's.
+
+### 13.8 Withables
+
+```text
+with_stmt = 'with' identifier '.' identifier '(' [ args ] ')' block     (§4.12)
+```
+
+A plugin may declare withables, `[[withable]]` tables, which a file that imports it enters with `with`, as it enters the std ones (§4.12). For a plugin `@acme/kanban` that declares a withable `lock`:
+
+```text
+with kanban.lock(card) {
+  $ ./deploy.sh #{card.key}
+}
+```
+
+- A withable is named under the plugin's leaf, as an action is, and its name is no action's.
+- At load, a plugin withable's call is not typed: its arguments are not bound against the manifest's parameters, and a call of it outside `with` is not reported, as a std withable's is (§4.12).
+- **Fails the run.** Entering one fails the run at the `with`, before its block runs: no plugin withable runs yet.
+
+**Errors**
+
+- `plugin kanban has no action "<name>"`, for a name the manifest declares as neither (§13.5).
+- `with takes a core.Scope, found kanban.Error?`, for an action after `with` (§4.12).
+- Fails the run: ``plugin withable `lock` cannot run yet (lang-v2 §16.3)``.
+
+### 13.9 Plugin config files
+
+A companion reads its settings from a config file of its own:
+
+<!-- validate: companion -->
+```afkd
+// ~/.config/afkd/plugins/@examples/web_ui.afkd
+port      8770
+log_lines 500
+```
+
+- **Where.** The file is named by the plugin's install name and sits beside its install directory: `plugins/@examples/web_ui.afkd` next to `plugins/@examples/web_ui/`, never inside it, since `afkd update` replaces that directory. Two plugins that share a leaf never share a file.
+- **Settings only.** It holds `key value` settings and nothing else: no imports, no declarations, no code. A value is a literal, or `env.get("NAME")` with a `??` fallback where the key takes a `string`, read without an import (§12.5).
+- **Checked.** afkd checks it against the `[config]` schema of the plugin's manifest, with the errors of §5.3, and hands the plugin the result at start and on every reload.
+- **No file** means the manifest's defaults, and the companion still runs. A required key missing, in the file or with no file at all, is an error.
+- **Ignored files.** A file for a plugin that is not installed, for a provider, for a conf pack, or for a companion with no config schema, is a warning, and nothing reads it. So is a leftover `plugins/@scope/name.conf`, the old name of the file.
+- A reload picks up an install, an uninstall or a changed file.
+
+**Errors**
+
+- `a settings file has no imports`. Hint: `` `top.afkd` and plugin config files hold settings only ``.
+- `a settings file declares nothing`. Hint: `` write `key value` ``.
+- `a settings file holds no code`. Hint: `` code lives in the config tree's services; this file takes `key value` settings ``.
+- `a settings file value is a literal or env.get(…)`. Hint: `write the value itself, or env.get("NAME") ?? … to read it from the environment`.
+- `unknown setting "<key>" for plugin @examples/web_ui`. Hint: `did you mean "port"?`.
+- `expected int, found string`, with the note `setting "port" takes an int`. Hint: `write 8080 without quotes`.
+- `missing required setting "<key>" for plugin @examples/web_ui`, in the file, and `missing required setting "<key>" for plugin @examples/web_ui, which has no config file`, at the entry file, when there is none. Hint: `create plugins/@examples/web_ui.afkd and set token there`.
+- Warning: `no plugin @acme/notes is installed, so this file is ignored`. Hint: `install the plugin, or delete the file`.
+- Warning: `@acme/kanban is a provider plugin, which reads no config file, so this file is ignored`. Hint: `its settings go in the services and agents of its kinds`.
+- Warning: `@local/notes is a conf pack, which reads no config file, so this file is ignored`. Hint: `its settings are its own config files`.
+- Warning: `plugin @local/quiet has no config schema, so this file is ignored`. Hint: `delete the file, or check the plugin's docs for where its settings go`.
+- Warning: `a plugin's settings file is plugins/@acme/kanban.afkd, so this file is ignored`, at a `.conf` one. Hint: `rename it to plugins/@acme/kanban.afkd`.
+
+### 13.10 Conf packs
+
+A conf pack is a plugin with `shape = "conf-pack"`: no executable, only `.afkd` files, and optionally skills. Imported like any plugin, it makes a package available, the pack's definitions:
+
+```text
+~/.config/afkd/plugins/@local/notes/
+  afkd-plugin.toml    shape = "conf-pack": read, never run
+  agents.afkd         a file of package notes
+  services.afkd       another
+
+import "@local/notes"   in a file of the config: notes.triage is the pack's agent triage
+```
+
+- **A package.** A pack's package is the `.afkd` files directly in its install directory, and its name is the pack's leaf, as a tree package's is its directory's (§12.1). Its subdirectories are not read.
+- **Only through the plugin import.** A package path never names `plugins/` (§12.4). Importing a pack loads it, its services included, and its definitions are reached under the leaf or `as` name: `notes.triage`.
+- **Its identity is its leaf's.** A pack's definitions are `notes.triage` whatever name a file imports the pack under (§12.7).
+- **One name, one package.** A pack's package joins §12.3's rule across the tree's packages and every imported pack: a pack whose leaf another loaded package already has is an error at the later import. A pack whose leaf is `main` cannot be imported.
+- **No config file.** A pack runs nothing, and a `plugins/@scope/name.afkd` for it is a warning (§13.9).
+
+**Errors**
+
+- `two packages named "<name>": tools/ and plugins/@local/tools/`, with the notes `tools/ is loaded first (daemon.afkd:1)` and `"@local/tools" is a conf pack, and its package is its leaf`. Hint: `identities are package.name, so no two loaded packages may share a name: rename the directory`, or `two conf packs sharing a leaf cannot both be imported`.
+- `two packages named "main": ./ and plugins/@local/main/`, with the note `./ is package main, the entry file's directory`. Hint: `a conf pack whose leaf is main cannot be imported`.
+
+## 14. Standard library
+
+The prelude is built in. Everything else is a std package of the `core` or `vendor` collection, imported in each file that uses it under its default or `as` name (§12.5). In every signature here, `~` marks a named-only parameter (§6.2), and a default is written as a parameter's is.
+
+### 14.1 The std packages
+
+| Package | Binds | Provides | Section |
+| --- | --- | --- | --- |
+| the prelude | nothing: built in | `sh`, `sandbox`, `len`, `delete_key`, `has_key`, `contains`, `int`, `float`, `fail` | §14.2 |
+| `core` | `core` | the runtime's types | §2.8 |
+| `core:fs` | `fs` | files and directories | §14.3 |
+| `core:git` | `git` | fetching, ancestry and worktrees | §14.4 |
+| `core:env` | `env` | the daemon's environment, and overlays for child processes | §14.5 |
+| `core:daemon` | `daemon` | the running daemon: its services, itself and its lanes | §14.6, §14.7 |
+| `core:time` | `time` | waiting | §14.8 |
+| `core:strconv` | `strconv` | text to numbers | §14.9 |
+| `core:interval`, `core:daily`, `core:hourly`, `core:monthly`, `core:manual`, `core:fswatch`, `core:webhook` | the kind's name | a service kind each | §14.10 |
+| `vendor:claude`, `vendor:codex` | `claude`, `codex` | an agent kind each, its types and `session_open` | §14.11 |
+
+- **Paths are relative to the current directory**: the service's `work_dir`, or the worktree inside `with git.worktree(…)` (§17.3). An `fs.Error`'s `path` is the path as the call was given it.
+- **No call fails the run by itself** (§4.13). A function that can fail returns a `core.Process_Result` or its package's error, `nil` when it worked. The few faults that do fail the run are listed with their functions.
+- The functions are called, never read as values (§6.4).
+
+### 14.2 Prelude
+
+| Signature | Does |
+| --- | --- |
+| `sh(cmd, ~timeout := 10m, ~detached := false, ~capture := true, ~cwd := ".", ~env: map[string] = { }) -> core.Process_Result` | runs a command, `cmd` a `string` or a `list[string]` |
+| `sandbox(s: core.Sandbox) -> core.Scope` | a withable: confines its block to `s` (§8.2) |
+| `len(x) -> int` | the items of a list, the entries of a map, the characters of a string (§2.2) |
+| `delete_key(m, key)` | removes `key`, a `string` or an enum value, from a map that a local holds (§4.4); a statement only |
+| `has_key(m, key) -> bool` | whether map `m` holds `key` (§3.3) |
+| `contains(xs, x) -> bool` | whether an item of list `xs` equals `x` (§3.3) |
+| `int(x: float) -> int` | drops the fraction, rounding toward zero (§2.2) |
+| `float(x: int) -> float` | the nearest double, which is `x` exactly up to 2⁵³ |
+| `fail(reason := "failed")` | ends the run with a fault (§4.9); its type is `never` |
+
+**`sh`** runs `cmd` with `/bin/sh` in a process group of its own, in the current directory, and gives a `core.Process_Result` (§2.8):
+
+- **A string** goes to `/bin/sh -c` as written, so pipes, `&&`, redirects, globs and `$VARS` work. `#{…}` in it is ordinary interpolation and is not quoted; quoting is what a `$` line does (§4.10).
+- **A list** is a program and its arguments: `/bin/sh -c '"$@"' /bin/sh <item> …`. The first item is looked up as the string form looks a program up, on the `PATH`, as a builtin or a function, and each item reaches the program as exactly one argument, byte for byte: a `$`, a `*`, a `;`, a space or `FOO=bar` in one is literal. Items are strings, so a number is written `"#{n}"`. The run's log and tree show a list as its items joined by spaces, each shell-quoted where it needs it.
+- **A missing program** gives `ok` `false`, `code` `127`, `error` `exit status 127`, and the shell's `not found` line in `stderr`, in either form.
+- **`timeout`** bounds the call, 10 minutes unless written. When it runs out, the process group gets SIGTERM, then SIGKILL 10 seconds later, and the result is `ok` `false`, `code` `-1` and `error` `timed out after 10m`, in the timeout's own spelling. There is no unbounded call: a long command writes its bound, `timeout=4h`.
+- **`detached=true`** returns as soon as the command is spawned, `ok` with `code` `0`, and the command is never awaited, so it takes no `timeout`.
+- **`capture=false`** streams the output to the run's log only and leaves `stdout` and `stderr` empty. Otherwise all of the output is captured, with no cap, and it reaches the log too.
+- **`cwd`** resolves against the current directory, and **`env`** overlays variables on those already in effect (§17.4), for this call only.
+- A literal empty list, `sh([ ])`, is a load error, and a list that is empty when the call runs fails the run.
+- A `$` line is `sh` with its defaults, as a statement or as a value (§4.10).
+- **Duplicates.** `sh(…)` whose command a std function covers is a warning: a string with none of `$`, `*`, `?`, `|`, `&&`, `;`, `<`, `>` and a backtick, or a list whose leading items are plain strings, that starts with `git fetch` (`git.fetch`), `git merge-base --is-ancestor` (`git.is_merged`), `mkdir` (`fs.make_dir`), `rmdir` or `rm` with a recursive flag (`fs.remove_dir`), or `rm` (`fs.remove_file`). `sh("rm -f $AFKD_SCRATCH_DIR/*.ok")` does not warn.
+
+<!-- validate: steps -->
+```afkd
+name := "café menu; v2 — メニュー"
+copied := sh([ "cp", "-r", "drafts/#{name}", "#{run.scratch_dir}/#{name}" ], timeout=2m)
+if !copied.ok { fail("cp: #{copied.error}\n#{copied.stderr}") }
+count := sh("ls drafts | wc -l", capture=true, cwd="site")
+served := sh("./serve --port 5173", detached=true, env={ PORT: "5173", LANG: "ja_JP.UTF-8" })
+if !served.ok { fail("the server did not launch: #{served.error}") }
+$ echo #{count.stdout} #{len(name)} #{contains([ "a", "b" ], "b")}
+```
+
+`cp` gets `drafts/café menu; v2 — メニュー` as one argument, and `len(name)` is 20.
+
+**Errors**
+
+- `expected a string or a list[string], found int`, for `sh(3)`.
+- `the command list is empty`, for `sh([ ])`. Hint: `name the program as its first item, as in sh([ "make", "test" ])`.
+- `detached=true cannot take a timeout`. Hint: `drop the timeout, or set detached=false`.
+- `timeout is named-only` (§3.7), and the other errors of binding an argument.
+- `expected a list, map or string, found int`, for `len(3)`.
+- `prelude function "sh" is not a value` (§3.7).
+- Warning: `this sh command duplicates fs.make_dir`, and the same for each std function. Hint: `call fs.make_dir(…), which needs no shell`.
+- Fails the run: `sh's command list is empty`, `sh's timeout cannot be negative`, and `int: <x> is outside the 64-bit integer range` (§2.2).
+
+### 14.3 `fs`
+
+| Signature | Does |
+| --- | --- |
+| `fs.read_file(path: string) -> (string, fs.Error?)` | the file's text and `nil`; or `""` and why it could not be read |
+| `fs.write_file(path: string, text: string) -> fs.Error?` | writes `text` as the file's whole content |
+| `fs.is_file(path: string) -> bool` | whether a regular file is there |
+| `fs.is_dir(path: string) -> bool` | whether a directory is there |
+| `fs.exists(path: string) -> bool` | whether anything is there |
+| `fs.make_dir(path: string, ~parents := false) -> fs.Error?` | creates a directory; `parents=true` creates its missing parents and accepts one that exists |
+| `fs.remove_file(path: string, ~force := false) -> fs.Error?` | deletes a file; `force=true` accepts one that is missing |
+| `fs.remove_dir(path: string, ~recursive := false, ~force := false) -> fs.Error?` | deletes an empty directory; `recursive=true` deletes a tree, `force=true` accepts one that is missing |
+
+- **`fs.read_file`** always returns two values: destructure it, or drop the error with `_` (§4.13). Its error's `message` is the bare reason: `no such file`, `permission denied`, `is a directory`, `not UTF-8 text`, or the host's own text.
+- **`fs.write_file`** creates the file or replaces its whole content, as UTF-8. It writes a temporary file beside it and renames it over, so a reader never sees half a file and a failed write leaves the old content. It never creates a missing parent: call `fs.make_dir(dir, parents=true)` first. Its error's `message` is `no such directory`, `permission denied`, `is a directory`, or the host's text.
+- **The predicates** answer and cannot fail, so they return a `bool`. One alone as a statement is §4.2's warning.
+- **The others** return `nil`, or an error whose `message` says what stopped them: `file not found: <path>`, `not a file: <path>`, `directory not found: <path>`, `not a directory: <path>`, or `could not create <path>: <reason>` and `could not delete <path>: <reason>`. Without `parents`, `fs.make_dir` fails when the directory exists already or a parent is missing. `force` accepts only a missing target: a removal that fails on one that is there is still an error.
+
+<!-- validate: steps -->
+```afkd
+dir := "#{run.scratch_dir}/notes — メモ"
+made := fs.make_dir(dir, parents=true)
+if made != nil { fail("cannot make #{made.path}: #{made.message}") }
+plan, err := fs.read_file("plans/今週の計画.md")
+if err != nil { plan = "no plan yet: #{err.message}" }
+written := fs.write_file("#{dir}/plan.md", plan)
+if written != nil { fail(written.message) }
+if fs.exists("cache") && !fs.is_file("cache") {
+  _ = fs.remove_dir("cache", recursive=true, force=true)
+}
+_ = fs.remove_file("#{dir}/stale.lock", force=true)
+```
+
+**Errors**
+
+- `fs.read_file returns 2 values, where one value is expected` (§3.7), and `?? cannot read the error fs.read_file returns` (§3.5).
+- `fs.read is now fs.read_file`. Hint: `write fs.read_file`.
+- `std namespace fs has no member "<name>"`. Hint: `its members are read_file, write_file, is_file, is_dir, exists, make_dir, remove_file and remove_dir`, or the nearest.
+- `fs.read_file is a function`. Hint: `call it: fs.read_file(…)`.
+- `std namespace fs is not a value`. Hint: `name one of its members, as in fs.<name>`.
+- `unknown name "yes"`, for `parents=yes`, with the note `std functions take no bare enum words`. Hint: `did you mean "true"?`.
+- Warning: `the fs.Error? that fs.make_dir returns is never used` (§4.2).
+
+### 14.4 `git`
+
+| Signature | Does |
+| --- | --- |
+| `git.fetch(remote: string, ref: string) -> core.Process_Result` | `git fetch <remote> <ref>` |
+| `git.is_merged(commit: string, ~into: string) -> (bool, git.Error?)` | whether `commit` is an ancestor of `into` |
+| `git.worktree(rev: string) -> core.Scope` | a withable: a throwaway worktree cut from `rev` |
+
+- **`git.fetch` and `git.is_merged`** run git through `/bin/sh` in the current directory, as `sh` does with its defaults: captured, and bounded at 10 minutes. Each argument reaches git as one word. Anything else git does is `sh("git …")`.
+- **`git.is_merged`** runs `git merge-base --is-ancestor`, and gives `true, nil` when `commit` is reachable from `into` and `false, nil` when it is not. When git cannot answer, as outside a repository, for an unknown revision, or with git missing, it gives `false` and a `git.Error` whose `message` is the exit status and git's stderr: `exit status 128: fatal: Not a valid object name nope`. `into` is named-only and required. It always returns two values (§4.13).
+- **`with git.worktree(rev)`** checks `rev` out into a throwaway worktree of the current directory's repository, under its `.afkd/worktrees/`, on the branch `afkd/run/<identity>/<token>` (§12.7), and moves the current directory into it for the block. A branch of that name left over from a crashed run is reset rather than refused. At teardown the worktree is force-removed and its branch deleted, however the block ended (§4.12).
+- A `with git.worktree` inside another, with no `parallel` branch between the two, cannot cut its worktree, and fails the run at the inner `with`. Each `parallel` branch can cut one of its own.
+
+```afkd
+import "core"
+import "core:fs"
+import "core:git"
+import "core:manual"
+
+release_notes :: service(manual) {
+  work_dir "/srv/afkd"
+
+  on_run(run: core.Run) {
+    fetched := git.fetch("origin", "release/2.0")
+    if !fetched.ok { fail("git fetch: #{fetched.error}") }
+    merged, err := git.is_merged("feat/日本語", into="origin/release/2.0")
+    if err != nil { fail("cannot tell: #{err.message}") }
+    if !merged { return }
+    with git.worktree("origin/release/2.0") {
+      notes, read_err := fs.read_file("CHANGELOG.md")
+      if read_err != nil { fail(read_err.message) }
+      $ ./publish-notes.sh #{notes}
+    }
+  }
+}
+```
+
+**Errors**
+
+- `git.is_merged returns 2 values, where one value is expected`. Hint: `destructure them first, one name per value: merged, err := git.is_merged(…)`.
+- `== nil cannot read the error git.is_merged returns` (§4.13).
+- `missing argument into of git.is_merged`, and `into is named-only` (§3.7).
+- `a core.Scope is valid only directly after with`. Hint: `enter it: with git.worktree("origin/master") { … }` (§4.12).
+- Warning: `the core.Process_Result that git.fetch returns is never used` (§4.2).
+- Warning: `this sh command duplicates git.fetch` (§14.2).
+
+### 14.5 `env`
+
+| Signature | Does |
+| --- | --- |
+| `env.get(name: string) -> string?` | the daemon's variable `name`; `nil` when it is unset, `""` when it is empty |
+| `env.vars(vars: map[string]) -> core.Scope` | a withable: overlays `vars` on the child processes' environment for its block |
+
+- **`env.get` reads when it is evaluated.** In a constant, a setting or a parameter default, that is at load (§17.1); in code, when the line runs. A variable is never required at load: a config that needs one gives it a fallback with `??`, or checks it against `nil`.
+- **It reads the daemon's own environment only.** It never sees a service's `env` setting or an `env.vars` overlay: those are for child processes, which read them as `$NAME` (§17.4).
+- A value that is not Unicode text fails the run when code reads it. At load it reads as unset.
+- **`with env.vars(vars)`** overlays `vars` for the commands and agents of its block, an inner overlay winning over an outer one. Leaving the block removes it.
+- `top.afkd` and a plugin's config file read `env.get(…)` without an import (§12.5).
+
+```afkd
+import "core"
+import "core:env"
+import "core:interval"
+
+HOME  :: env.get("HOME") ?? "/root"
+TOKEN :: env.get("GH_TOKEN")
+
+sync :: service(interval) {
+  every 30m
+
+  work_dir "#{HOME}/sites"
+
+  on_run(run: core.Run) {
+    token := TOKEN ?? fail("GH_TOKEN is unset")
+    hook := env.get("HOOK_BLOG") ?? ""
+    with env.vars({ GH_TOKEN: token, LANG: "ja_JP.UTF-8" }) {
+      $ ./sync.sh --hook #{hook}
+    }
+  }
+}
+```
+
+**Errors**
+
+- `env[…] is now env.get(…)`. Hint: `write env.get("HOOK_#{repo}")`, the key written as the call's argument.
+- `env.HOME is now env.get("HOME")`, with the note `env.get(name) reads a variable when it is evaluated, and is nil when it is unset`. Hint: `write env.get("HOME")`.
+- `expected string, found string?`, for `env.get(…)` where a `string` goes (§2.6).
+- `every slot of service "<name>" runs inside the same env.vars(…)` (§4.12).
+- Fails the run: `the environment variable <name> is not valid unicode`.
+
+### 14.6 `daemon`: services
+
+| Signature | Completes when |
+| --- | --- |
+| `daemon.start(s: core.Service, ~wait: bool? = nil, ~timeout := 10m) -> daemon.Error?` | the service is started |
+| `daemon.stop(s: core.Service, ~wait: bool? = nil, ~timeout := 10m) -> daemon.Error?` | the service is stopped: drained, and its `on_stop` done |
+| `daemon.restart(s: core.Service, ~wait: bool? = nil, ~timeout := 10m) -> daemon.Error?` | the service is started again |
+| `daemon.run(s: core.Service, ~wait: bool? = nil, ~timeout := 10m) -> daemon.Error?` | the run is delivered, not finished |
+
+- **`s`** is a service, named or held in a value, or `self` (§10.7). A service's plain name reaches it and every live copy of it, `develop.1` one copy, and `develop[i]` a computed one (§10.6).
+- **`wait`** is the automatic choice when it is `nil`, written or left out: wait on another service, and never on the running service, named as `self`, by its identity or by its family's base name. `wait=true` and `wait=false` say so outright, and `wait=true` on the running service is an error.
+- **`timeout`** bounds a wait and nothing else, 10 minutes unless written. The action is sent first, and only the waiting is bounded: when the bound runs out, the call returns a `daemon.Error` whose `message` is `timed out after 10m`, in the timeout's own spelling, and the action still goes ahead. A call that does not wait takes no `timeout`. There is no unbounded wait: a long drain writes its bound, `daemon.stop(develop, timeout=2h)`.
+- **Actions on the running service are deferred.** `daemon.stop(self)`, `daemon.restart(self)` and `daemon.run(self)`, and the same through the service's identity, return `nil` at once, and act when the slot's code ends, whether it ended well or not (§17.6). `daemon.start(self)` is an error: the service is running.
+- **Each returns** `nil` when it completed or was deferred, and a `daemon.Error` whose `service` names `s` when a wait timed out, or when a daemon that is quitting refused to start work: `the daemon is shutting down`.
+- A wait returns early when the calling service is stopped or the daemon drains (§17.6).
+
+<!-- validate: steps -->
+```afkd
+stopped := daemon.stop(develop, timeout=2h)
+if stopped != nil { fail("#{stopped.service} did not drain: #{stopped.message}") }
+$ ./migrate-database.sh --region 東京
+_ = daemon.start(develop, wait=false)
+for i in 0..<2 {
+  ran := daemon.run(develop[i])
+  if ran != nil { fail("develop.#{i}: #{ran.message}") }
+}
+```
+
+**Errors**
+
+- `a service cannot start itself: it is already running`. Hint: `restart it with daemon.restart(self)`.
+- `a service cannot wait on itself`. Hint: `drop wait=true: the call happens after this slot returns`.
+- `timeout bounds a wait, and this call does not wait`. Hint: `drop the timeout, or wait=true`, or, on the running service, `a call on the running service never waits: drop the timeout`.
+- `expected core.Service, found string`, with the note `parameter s of daemon.stop takes a core.Service`.
+- `self is valid only in a service's own slots` (§10.7).
+- Warning: `the daemon.Error? that daemon.stop returns is never used` (§4.2).
+- Fails the run: ``daemon.<verb> cannot wait on the running service``, for `wait=true` on it through a value the checker could not see, and ``daemon.<verb>'s timeout cannot be negative``.
+
+### 14.7 `daemon`: reload, quit and capacity
+
+| Signature | Does |
+| --- | --- |
+| `daemon.reload() -> daemon.Error?` | re-reads the config and applies it between runs |
+| `daemon.quit() -> daemon.Error?` | quits afkd, which exits 0 for its process manager to start it again |
+| `daemon.set_capacity(q: core.Queue, capacity: int) -> daemon.Error?` | sets lane `q`'s capacity, 0 to 32, in memory (§9.3) |
+| `daemon.reset_capacity(q: core.Queue) -> daemon.Error?` | restores lane `q`'s declared capacity |
+
+- **`daemon.reload`** asks for a reload and returns. The run that asked finishes on the config it started with, and the reload applies between runs, as `afkd reload` does (§16.1). While the daemon quits, nothing is queued and the call returns an error.
+- **`daemon.quit`** asks afkd to drain and exit, and returns at once. The run that asked goes on to its end, as every run in flight does (§17.6).
+- **`daemon.set_capacity`** with a capacity known at load outside 0 to 32 is a load error. One computed at run time is the call's error, `capacity must be 0 to 32, not 40`. A capacity set this way lasts until a restart or a reload.
+
+<!-- validate: steps -->
+```afkd
+err := daemon.set_capacity(heavy, 1)
+if err != nil { fail("cannot narrow the lane: #{err.message}") }
+$ ./reindex.sh --lang ja
+_ = daemon.reset_capacity(heavy)
+reloaded := daemon.reload()
+if reloaded != nil {
+  $ echo "no reload: #{reloaded.message}"
+}
+```
+
+**Errors**
+
+- `capacity must be 0 to 32, not 33`, at the argument.
+- `expected core.Queue, found core.Sandbox` (§9.2).
+- `daemon.set_slots is now daemon.set_capacity`, and `daemon.reset_slots is now daemon.reset_capacity`. Hint: `write daemon.set_capacity`.
+- `std namespace daemon has no member "<name>"`, with the nearest or every member as its hint.
+
+### 14.8 `time`
+
+| Signature | Does |
+| --- | --- |
+| `time.sleep(d: duration)` | waits `d`; a statement only |
+
+- A stop of the service, or a drain of the daemon, wakes it at once, and that is not a fault: the code goes on with its next statement (§17.6).
+- `sleep` is not a prelude function. A bare `sleep(…)` is an error whose hint writes the call as `time.sleep(…)`, with its import when the file lacks one.
+
+<!-- validate: decl -->
+```afkd
+wait_for :: proc(path: string, tries := 10, ~pause := 30s) -> bool {
+  for _ in 0..<tries {
+    if fs.is_file(path) { return true }
+    time.sleep(pause)
+  }
+  return false
+}
+```
+
+**Errors**
+
+- `sleep is time.sleep`. Hint: `write time.sleep(30s), and add import "core:time" at the top of the file`, or `write time.sleep(30s)` where the file imports it.
+- `time.sleep returns nothing, so it is a statement only` (§3.7).
+- Fails the run: `time.sleep's duration cannot be negative`.
+
+### 14.9 `strconv`
+
+| Signature | Does |
+| --- | --- |
+| `strconv.parse_int(s: string) -> (int, strconv.Error?)` | `s` as an `int`, and `nil`; or `0` and why it is not one |
+| `strconv.parse_float(s: string) -> (float, strconv.Error?)` | `s` as a `float`, and `nil`; or `0.0` and why it is not one |
+
+- **Trimmed, then whole.** Leading and trailing whitespace is trimmed first, so a `$` command's output parses with its trailing newline. After that, the whole string is the number: `"42abc"`, `"4 2"` and `""` are not numbers.
+- **Decimal ASCII digits**, with an optional `+` or `-` glued to them, and `_` between two digits as in a literal (§1.7): `1_000` parses, and `_1`, `1_` and `1__0` do not.
+- **`parse_int`** reads digits only, and takes `-9223372036854775808`, which no literal spells.
+- **`parse_float`** reads digits with an optional `.` and fraction, and an optional exponent, `e` or `E` with its own sign: `1.5`, `.5`, `1.`, `42`, `1e3`, `-2.5e-3`. A digit stands on at least one side of the `.`. `nan`, `inf`, `infinity` and hex are not numbers, and a value too small to hold is `0.0`, with no error.
+- **The error's `message`** is the bare reason: `not a number`, or `out of range` for an int outside the 64-bit range or a float too large for a double, such as `1e309`.
+- Each returns two values, so it stands only where several may: destructured, or under `_ =`. Neither has a one-value form, and `??` or `== nil` on one is an error whose hint destructures it (§4.13).
+
+| Text | `parse_int` | `parse_float` |
+| --- | --- | --- |
+| `" 42\n"` | `42` | `42.0` |
+| `"1_000"` | `1000` | `1000.0` |
+| `"-2.5e-3"` | `not a number` | `-0.0025` |
+| `".5"` | `not a number` | `0.5` |
+| `"9223372036854775808"` | `out of range` | `9223372036854775808.0` |
+| `"1e309"` | `not a number` | `out of range` |
+| `"４２"`, full-width digits | `not a number` | `not a number` |
+
+<!-- validate: steps -->
+```afkd
+count := $ ./count-open-issues.sh --label 日本語
+n, err := strconv.parse_int(count.stdout)
+if err != nil { fail("not a count: #{count.stdout} (#{err.message})") }
+ratio, ratio_err := strconv.parse_float(env.get("PARK_AT") ?? "0.92")
+if ratio_err != nil { ratio = 0.92 }
+$ echo #{n} #{ratio}
+```
+
+**Errors**
+
+- `strconv.parse_int returns 2 values, where one value is expected`. Hint: `destructure them first, one name per value: n, err := strconv.parse_int(…)`.
+- `?? cannot read the error strconv.parse_float returns`. Hint: `destructure it and check the error: n, err := strconv.parse_float(…), then if err != nil { n = 0.5 }`.
+- `== nil cannot read the error strconv.parse_int returns`. Hint: `destructure it and test the error, nil when the call worked: _, err := strconv.parse_int(…), then if err != nil { … }`.
+- `strconv is not imported in this file` (§12.5).
+
+### 14.10 Trigger packages
+
+Each compiled-in service kind is a package of its own, which binds the kind's name. Chapter 11 has each kind's settings and slots.
+
+| Package | Kind | Types | Section |
+| --- | --- | --- | --- |
+| `core:interval` | `interval` | none | §11.2 |
+| `core:daily` | `daily` | none | §11.3 |
+| `core:hourly` | `hourly` | none | §11.4 |
+| `core:monthly` | `monthly` | none | §11.5 |
+| `core:manual` | `manual` | none | §11.8 |
+| `core:fswatch` | `fswatch` | none | §11.6 |
+| `core:webhook` | `webhook` | `webhook.Request` | §11.7 |
+
+- A kind is written under the name the file binds its package as: `service(periodic)` beside `import "core:interval" as periodic`.
+- These packages hold no functions and no values, so reading a member of one as a value is an error that says what it declares.
+
+**Errors**
+
+- `std package webhook has no value "<name>"`. Hint: `webhook declares only service kind webhook and type webhook.Request`.
+- `webhook.Request is a type, not a value`. Hint: `write it where a type goes, as in p: webhook.Request`.
+- `std package core is not a value`. Hint: `core declares only types, such as core.Run`.
+- `service kind hourly is not imported in this file` (§11.1).
+
+### 14.11 Vendor packages
+
+`vendor:claude` and `vendor:codex` are afkd's compiled-in agent kinds, a package each.
+
+| Package | Kind | Types | Function |
+| --- | --- | --- | --- |
+| `vendor:claude` | `claude` | `claude.Agent`, `claude.Reply`, `claude.Session` | `claude.session_open(agent: claude.Agent, key: string? = nil) -> claude.Session` |
+| `vendor:codex` | `codex` | `codex.Agent`, `codex.Reply`, `codex.Session` | `codex.session_open(agent: codex.Agent, key: string? = nil) -> codex.Session` |
+
+- An agent of the kind is declared `agent(claude)`, under the name the file binds the package as (§7.1). Its settings are §7.2's, its replies §7.4's.
+- `session_open` opens or resumes a conversation with an agent of the package's kind (§7.5). With no key, or a `nil` one, it opens a conversation that lasts the run, and an empty key fails the run.
+
+**Errors**
+
+- `agent kind claude is not imported in this file` (§7.1).
+- `expected claude.Agent, found codex.Agent`, with the note `parameter agent of claude.session_open takes a claude.Agent` (§7.5).
+- `std package claude has no value "<name>"`, with a hint naming what it declares, or `did you mean "claude.session_open"?`.
+- Fails the run: `claude.session_open: the key is empty`.
+
+## 15. Daemon and client configuration
+
+Settings are split by who reads them: the daemon's own in the `daemon` block of package main, and the dashboard client's in `top.afkd`.
+
+### 15.1 The `daemon` block
+
+```text
+daemon_block = 'daemon' body                                 (§5.3)
+```
+
+| Key | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `runs_dir` | `string`, an absolute path | the state directory's `runs/` | the root every service's runs live under, `<runs_dir>/<identity>/<run id>/` |
+| `listen` | `string`, a numeric `host[:port]` | no TCP endpoint | the address `afkd top` and the CLI reach the daemon at over TCP |
+| `password` | a non-empty `string`, or `nil` | required with `listen` | what a TCP client logs in with |
+
+- **One, in main.** A config has at most one `daemon` block, at the top level of a file of package main. It is a settings body, not a declaration, and it stands after the file's imports like a declaration (§12.4).
+- **`listen`** binds one numeric address: a port left out is `8788`, and an IPv6 address takes brackets for an explicit port, `[::1]:9000`. A host name is not resolved: the daemon starts without its TCP endpoint and prints why. The endpoint is bound once, at startup; a reload notices a changed `listen` or `password` and says so, and only a restart of afkd binds the new one.
+- **`listen` needs a `password`.** The one way to bind without one is `password nil`, the literal `nil` written as the value, which opens the endpoint unauthenticated and warns on every load.
+- **Nothing computed opens the endpoint.** A `password` that is `nil` at load, a `string?` constant or an `env.get` of an unset variable, is an error naming the variable, and so is a `nil` written into the value, as in `env.get("AFKD_PASSWORD") ?? nil`, whatever the environment holds.
+- **An empty password** is an error, written, held by a constant, or read from a variable that is set but empty. `password none` is an error whose hint writes `nil`, and `password "none"` is an ordinary password of four letters.
+- **`runs_dir`** moves every service's runs. After a reload that changes it, a stopped service writes its next run under the new root, and a running one adopts it when it is restarted.
+
+```afkd
+import "core:env"
+
+daemon {
+  runs_dir "/srv/afkd/runs"
+  listen   "0.0.0.0:8788"
+  password env.get("AFKD_PASSWORD") ?? "REPLACE_ME"
+}
+```
+
+**Errors**
+
+- `` a `daemon` block belongs in package main ``, outside it. Hint: `move it into a file of the entry file's directory`.
+- `` only one `daemon` block ``, with the note `the first is here (daemon.afkd:1)`. Hint: `merge their settings into one block`.
+- `the daemon block is declared at the top level, not inside a proc or slot` (§5.6).
+- `listen needs a password`. Hint: `set password, or password nil to bind unauthenticated`.
+- `password takes a string or nil, not none`, with the note `password nil binds the TCP endpoint unauthenticated, and a quoted "none" is a literal password`. Hint: `write nil`.
+- `a computed password cannot be nil`, with the note `only password nil, written as the value, binds unauthenticated, so no environment variable can open the endpoint`. Hint: `fall back to a non-empty password, or write password nil to bind unauthenticated`.
+- `password is nil: AFKD_PASSWORD is unset`, with the same note. Hint: `set AFKD_PASSWORD, or write password nil to bind unauthenticated`.
+- `password is empty`. Hint: `set a non-empty password, or password nil to bind unauthenticated`.
+- `runs_dir takes an absolute path, not "runs"`. Hint: `start it with /; a relative path, "." included, is an error here`.
+- `unknown setting "<key>" for daemon`. Hint: `did you mean "listen"?`, or `its settings are runs_dir, listen or password`.
+- Warning: `password nil binds the TCP endpoint unauthenticated`, with the note `anyone who reaches the listen address controls afkd`. Hint: `restrict listen to a trusted address, or set a password`.
+
+### 15.2 The client file `top.afkd`
+
+`top.afkd` sits in the config directory of the machine `afkd top` runs on. It holds settings only, and it is not a file of package main (§12.2).
+
+| Key | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `endpoint` | `string`, `host[:port]` | the local socket | the daemon `afkd top` attaches to; a host name is resolved, and the port defaults to `8788` |
+| `password` | a non-empty `string` | asked for | what `afkd top` logs in with |
+| `color` | `ansi`, `truecolor` or `auto` | `ansi` | the dashboard's colour depth |
+| `keys` | the keymap patch | the stock keymap | the dashboard's keys, as [Keybindings](../configuration.md#keybindings-the-keys-block) gives them |
+
+- **Only `afkd top` reads it.** Neither the daemon nor `afkd validate` reads `top.afkd`, so a fault in it never stops a daemon or fails a validate. `afkd top` checks it as it reads it, and prints each fault on stderr before the dashboard starts, as one line: `afkd top: /home/you/.config/afkd/top.afkd:1:7: error: color has no value "blue"`.
+- **A fault drops the file.** A fault anywhere but in `color` drops the whole file, and `afkd top` runs on its defaults. A bad `color` alone is set aside, and the rest of the file is read.
+- **Settings only.** As a plugin's config file (§13.9), it takes no imports, no declarations and no code, and a value is a literal or `env.get(…)`, read without an import.
+- **`endpoint`** points `afkd top` at a remote daemon. `afkd @host top` on the command line wins over it.
+- **`password`** is a non-empty string. Left out, `afkd top` asks for it when the daemon wants one; `nil`, `none` and an empty password are errors.
+- **`keys`** is a patch on the stock keymap, written once: each scope a body of its own, each action a list of chords, and `[ ]` unbinding one. Its scopes, actions and chord spellings are the keymap's, which `afkd top` checks.
+
+<!-- validate: top -->
+```afkd
+// ~/.config/afkd/top.afkd
+endpoint "orion:8788"
+password env.get("AFKD_PASSWORD") ?? "REPLACE_ME"
+color    truecolor
+
+keys {
+  global { quit "ctrl-q" }
+  overview {
+    filter        "s"
+    service_start "ctrl-s"
+    show_info     [ ]
+  }
+}
+```
+
+**Errors**
+
+- `password takes a string, not nil`, and `password takes a string, not none`. Hint: `leave password out to be prompted for it`.
+- `password is empty`, with the note `the daemon refuses an empty password, so it could never log in`. Hint: `leave password out to be prompted for it`.
+- `keys takes a settings body`. Hint: `write keys { key value … }`.
+- `quit takes a list of chords`, for a key of `keys` given another value. Hint: `write quit "ctrl-x"`.
+- `a settings file value is a literal or env.get(…)` and the other settings-file errors (§13.9).
+- `color has no value "<word>"` (§5.3).
+
+## 16. Load-time validation
+
+Everything this reference lists as an error is checked before anything runs. A config with one error does not load.
+
+### 16.1 When it runs
+
+- **`afkd validate [PATH]`** checks the config, reports every finding, and exits non-zero when it found an error. A warning never changes its exit code.
+- **The daemon** checks the config when it starts, and refuses to start on an error.
+- **A reload**, from `afkd reload`, `daemon.reload()` or a `SIGHUP`, checks the new config first. One that fails leaves the running config in place, and the reload says so: `Reload failed · <why> · previous config still active`. One that passes applies between runs: a service it adds starts stopped, and a service whose definition changed keeps running the old one until it is restarted.
+- **`afkd doctor [PATH]`** runs the same checks, then probes the host: the programs the config needs, the sandbox backend, and every skill name in each place it may be found.
+- **`afkd top`** checks `top.afkd` as it reads it, and nothing else does (§15.2).
+- **`afkd fmt`** formats any file that parses, whether or not it loads, and reports a syntax error in the shape below.
+
+### 16.2 The diagnostic shape
+
+Each finding of the language's checks is printed as:
+
+```text
+selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
+    buidler <- prompt(build)
+    ^^^^^^^
+  hint: did you mean "builder" (selfdev/selfdev.afkd:41)?
+```
+
+- **The headline** is `file:line:col: error: message`, or `warning:`, the file shown by its path from the config root. The source line follows, then a caret under the code at fault, then any `hint:` and `note:` lines. A label that points at another place says where, `(file:line)`.
+- **Every finding, in one pass.** A load reports all its errors, not only the first, and errors in one package do not hide those in another.
+- **One mistake, one error.** A value that already failed is not reported again; a constant or a local of the wrong type is reported at its first use, once per type it is used as; a misspelt field, setting or argument is not also reported missing; and a schema field whose type did not read takes whatever an instance sets it to.
+- **In order.** The findings print sorted by file, then by position.
+- **Capped per file.** Past 200 errors in one file, the rest are one line, `... and <n> more in <file>`, in `afkd validate` and `afkd fmt` alike.
+- **The verdict** follows the findings: `✓ <path>: valid`, or `✗ <path>: invalid — <n> errors, <m> warnings`.
+- **`--log-format json`** writes one JSON object per finding instead, uncapped, with the fields `file`, `line`, `col`, `end_line`, `end_col`, `severity`, `message`, `hints`, `notes` and `source`.
+
+A few checks are not the language's own but `afkd validate`'s, made as it builds the services the checked config describes: the text of a trigger's times, windows and addresses (§11.3 to §11.7) among them. Each is one line, naming the file and line:
+
+```text
+  ✗ /home/you/.config/afkd/daemon.afkd:5  Invalid daily setting `at`: `25:00` is not a `HH:MM` time
+```
+
+Those checks are listed with their constructs.
+
+### 16.3 Errors by area
+
+The checks, by what they are about, and the sections whose **Errors** lists quote their messages:
+
+| Area | Checks | Sections |
+| --- | --- | --- |
+| Lexical | UTF-8 and the 4 MiB cap; nesting deeper than 256; comments; separators and continuations; identifiers; numbers, durations and jitter ranges; strings, escapes, backtick strings and interpolation; commas in lists, maps and argument lists | §1 |
+| Packages | a `package` line; import paths; directories that are no package; directory names; two packages of one name; cycles; depth past 64; `main`; unknown collections and std packages; plugins not installed, companions imported, manifests older than proto 2; conf packs | §12.1 to §12.5, §13.1, §13.10 |
+| Names | unknown names and types; names declared twice; case-only twins; names out of case; reserved words; `_`; shadowing; definitions out of their place; imports that clash or repeat; std names without their import and retired spellings; `as` names; `sleep` | §1.4 to §1.6, §5.1, §5.6, §12.4 to §12.6 |
+| Types | every expression, argument, return value and setting value; enums and `.member`; conditions; `T?` and `nil`; `??`; interpolation; struct and schema literals; handles; proc values; comparison and ordering | §2, §3, §5.4, §5.5 |
+| Constants | values not known at load; cycles; faults while evaluating; size and nesting bounds | §5.2 |
+| Procs | a path without `return`; return counts; multi-value calls and destructuring; parameters and defaults; recursion; expression statements | §4.2, §4.3, §4.8, §6 |
+| Statements | assignment; `if`, `for`, `break` and `return`; `fail`; `$` lines; `parallel`; `with` and `core.Scope` | §4 |
+| Settings | unknown, repeated and missing keys; values of the wrong type or word; bare words; lists; absolute paths; ranges; run data in a setting; slots in a settings body | §5.3, §5.5, §10.2, §10.3 |
+| Agents | keys of another kind; `timeout`; `session per_claim` under a trigger that claims nothing; reply fields of another kind; sessions | §7 |
+| Sandboxes and queues | a sandbox that sets nothing; relative paths; capacity; `priority` without a lane | §8, §9 |
+| Services | kinds and their imports; `on_run`; slot signatures; `instances`, `icon` and `description`; `self` | §10, §11 |
+| Calls | unknown functions, actions and parameters; arguments by position and name; `sh`; `daemon.*` on the running service, `wait` and `timeout`; capacities; plugin values and members | §3.7, §13.5 to §13.7, §14 |
+| Habits | words and spellings of other languages | §1.6, §3.3 |
+| Daemon and plugins | the `daemon` block and its password; plugin config files; `top.afkd`, which only `afkd top` checks | §13.9, §15 |
+
+### 16.4 Warnings
+
+A warning reports something that loads but is likely a mistake. It never stops a load and never changes `afkd validate`'s exit code.
+
+| Warning | Section |
+| --- | --- |
+| `the <type> that <callee> returns is never used`, and `the 2 values that <callee> returns are never used` | §4.2 |
+| `code after fail(…) never runs`, and the same after `return`, `break` and `if/else` | §4.7 to §4.9, §4.5 |
+| `"as <name>" renames nothing: the import binds <name> without it` | §12.4 |
+| `this sh command duplicates <function>` | §14.2 |
+| `skill "<name>" is not bundled or provided by an installed plugin` | §7.2 |
+| `the run's scratch dir is bound automatically` | §8.1 |
+| `work_dir "<path>" is not under a path the sandbox binds` | §8.2 |
+| `queue "<name>" is paused at capacity 0` | §9.1 |
+| `instances auto behind service(<kind>) adds runs, not capacity` | §10.6 |
+| `instances auto on a lane of capacity 1 never grows` | §10.6 |
+| `day 31 never runs in a month shorter than 31 days`, and `fifth_fri never runs in a month with only four Fridays` | §11.5 |
+| `webhook secret is shorter than 32 characters` | §11.7 |
+| ``plugins expose no values, so `[[value]]` <names> is ignored`` | §13.6 |
+| `<plugin> is a provider plugin, which reads no config file, so this file is ignored`, and the same for a conf pack, a plugin that is not installed, a companion with no config schema and a `.conf` file | §13.9 |
+| `the client file is top.afkd, so this file is ignored` | §12.3 |
+| `password nil binds the TCP endpoint unauthenticated` | §15.1 |
+
+### 16.5 The catalogue
+
+Every diagnostic the language's checks raise is in one file, the diagnostics catalogue [`crates/lang/tests/catalogue.txt`](../../crates/lang/tests/catalogue.txt): each raised once, by the smallest config tree that shows it, exactly as `afkd validate` prints it. A test keeps the file in step with the checks, so a changed message shows up there as a diff, and every error in it carries a hint unless its message alone is the fix.
+
+## 17. Runtime
+
+### 17.1 When things are evaluated
+
+| Evaluated | What |
+| --- | --- |
+| at load, and again at each reload | constants, settings, parameter defaults, the values of local definitions, the `daemon` block, plugin config files, and every `env.get(…)` among them |
+| when a slot runs | the slot's code and the procs it calls, and every `env.get(…)`, `sh`, `fs`, `git` and `daemon` call in them |
+| never at run time | names, types, imports and signatures: all fixed at load |
+
+- Nothing a constant or a setting holds depends on a run. Run data exists only as a run slot's parameters and what code passes on from them (§17.2).
+- A reload applies between runs: a run in flight finishes on the config it started with (§16.1).
+
+### 17.2 Run data
+
+There is no ambient run. A run's data arrives as its slots' parameters (§10.3), and code passes it on as ordinary values:
+
+| Datum | Reaches | Holds |
+| --- | --- | --- |
+| `run: core.Run` | `on_run`, and each hook that runs after the run (§11.9) | `run.id`, the run directory's name that `afkd runs` lists, and `run.scratch_dir`, the run's scratch directory |
+| `outcome: core.Outcome` | each hook that runs after the run | the deciding attempt's `ok`, `duration` and `error` (§11.9) |
+| the trigger's payload | as its kind passes it | `changes`, `request`, or a plugin's claimed item (§11.6, §11.7, §11.9) |
+| `$AFKD_SCRATCH_DIR` | every command and agent a run slot starts | the run's scratch directory, as `run.scratch_dir` holds it |
+| `$AFKD_INSTANCE` | every command of an instance copy (§10.6) | the copy's index |
+| `$AFKD_INSTANCE_COUNT` | every command of a copy of `instances N` | `N` |
+
+- **The scratch directory** is the run's own directory (§10.5), and every sandbox binds it read-write (§8.1). Its path stays the same for the whole run, whatever directory the code is in.
+- `on_start`, `on_stop` and a hook that runs before the run, such as `on_claim`, have no run (§10.3).
+- A constant or a setting never reads run data: `run` there is an unknown name (§5.2).
+
+<!-- validate: steps -->
+```afkd
+report := "#{run.scratch_dir}/report — 報告.md"
+written := fs.write_file(report, "run #{run.id}\n")
+if written != nil { fail(written.message) }
+$ ./summarise.sh "$AFKD_SCRATCH_DIR" "copy ${AFKD_INSTANCE:-0} of ${AFKD_INSTANCE_COUNT:-1}"
+```
+
+### 17.3 The current directory
+
+- Each run starts in its service's `work_dir`, or in afkd's own working directory when the service sets none (§10.2).
+- `with git.worktree(rev)` moves the current directory into the worktree for its block, and back at its teardown (§14.4).
+- Relative paths resolve against the current directory: `sh`'s and `$` lines' commands and `cwd`, every `fs` path, and `git`'s repository. An agent starts in it.
+- A `cd` on a `$` line holds for that line and its continuations only (§4.10). Only `git.worktree` moves the current directory for the code after it.
+
+### 17.4 The child environment
+
+A command or an agent gets the daemon's environment with layers on top, a later layer winning:
+
+1. the daemon's own environment;
+2. the service's `env` setting (§10.2);
+3. afkd's variables for the run: `AFKD_SCRATCH_DIR`, which a service's `env` cannot change, and an instance copy's `AFKD_INSTANCE` and `AFKD_INSTANCE_COUNT`;
+4. each enclosing `env.vars(…)` overlay, outermost first (§14.5);
+5. an `sh` call's own `env` argument (§14.2).
+
+`env.get(name)` reads layer 1 only, whatever the layers above it set.
+
+```afkd
+import "core"
+import "core:env"
+import "core:git"
+import "core:manual"
+
+deploy :: service(manual) {
+  work_dir "/srv/app"
+  env      { DEPLOY_ENV: "staging", REGION: "大阪" }
+
+  on_run(run: core.Run) {
+    with git.worktree("origin/master") {
+      with env.vars({ REGION: "東京" }) {
+        $ ./deploy.sh --env "$DEPLOY_ENV" --region "$REGION" --notes "$AFKD_SCRATCH_DIR/notes.md"
+        r := sh("./smoke-test.sh", timeout=5m, env={ REGION: "東京-1" })
+        if !r.ok { fail("smoke test: #{r.error}") }
+      }
+    }
+  }
+}
+```
+
+`deploy.sh` runs in the worktree, with `DEPLOY_ENV` `staging` and `REGION` `東京`; the smoke test sees `REGION` as `東京-1`.
+
+### 17.5 Locals and state
+
+- A local lives for one call of the slot or proc that declares it. Nothing in the language persists from one run to the next: state that must survive goes to files, to an agent's conversation (§7.5) or to the tracker.
+- A constant is fixed for the load that evaluated it.
+- A `parallel` branch reads the outer locals as they were when it started, and never assigns one (§4.11).
+
+### 17.6 Stops, timeouts and teardown
+
+- **Faults.** A run that fails ends with its fault, which names where it happened: `<file>:<line>: <reason>`, the line of the statement that was running, in that statement's file. A fault inside a proc names the proc's line, and reaches every caller unchanged.
+- **Teardown.** Every open `with` scope tears down when its block ends, for any reason: success, `return`, `break`, `fail(…)`, a fault, a timeout or a stop. Nested scopes tear down innermost first (§4.12).
+- **Deferred actions.** `daemon.stop(self)`, `daemon.restart(self)` and `daemon.run(self)` are queued, and sent when the slot's code ends, whether it ended well or not (§14.6). A proc has no service of its own, so a call in a proc on the service that runs it is sent when the slot that called the proc ends.
+- **Stops drain.** A stop or a restart of a service during a run, from `afkd stop`, the dashboard or `daemon.stop`, and a quit of the daemon, let the run finish. The step that is running is not signalled and runs to its end, and so does every statement after it. A `time.sleep`, and a `daemon.*` call's wait, return at once. No further attempt, poll or claim starts. The run decides its own outcome, and a tracker's hooks run as they would have. Then `on_stop` runs to its end, and the service stops, or starts again after a restart.
+- **Cutting a run.** Only `afkd stop --abandon`, on a service that is already stopping, and a second interrupt during a quit cut a run short. An abandon kills the run's process groups, and the run fails with `stopped` at its next statement.
+- **Timeouts.** A command's timeout signals that command only: SIGTERM to its process group, then SIGKILL 10 seconds later. Whether that fails the run is §4.13's rule: a `$` line on its own does, and a call's result only says so. A send that runs past its agent's `timeout` is a reply whose `ok` is `false` (§7.3).
+- **Parallel branches.** The first branch to fail cancels the others: no further branch starts, each running one fails with `stopped` at its next statement, and their commands and agents get SIGTERM, then SIGKILL 10 seconds later (§4.11).
+
+```afkd
+import "core"
+import "core:daemon"
+import "core:interval"
+import "core:time"
+
+watcher :: service(interval) {
+  every 1m
+
+  on_run(run: core.Run) {
+    for _ in 0..<10 {
+      if sh("curl -fsS http://localhost:5173/", timeout=10s).ok { return }
+      time.sleep(30s)
+    }
+    $ ./page-oncall.sh "the preview server is down — プレビュー停止"
+    _ = daemon.stop(self)
+  }
+
+  on_stop() {
+    $ ./notify.sh "watcher stopped"
+  }
+}
+```
+
+A stop during the loop wakes the `time.sleep`, so the loop runs its remaining tries without waiting between them, the run ends, and then `on_stop` runs. `daemon.stop(self)` acts once `on_run` has returned.
+
+### 17.7 The run tree
+
+Each run records a tree of what it did, one node per:
+
+| Node | Labelled |
+| --- | --- |
+| proc call, schema slot or call through a proc value | the proc's identity: `add`, `lib.tidy`, `staging::on_done` (§6.5) |
+| `$` line, `sh(…)`, `git.fetch` and `git.is_merged` | the command, a list's items shell-quoted where they need it |
+| send | the agent |
+| `fs.write_file`, `fs.make_dir`, `fs.remove_file` and `fs.remove_dir` | the operation and its path: `write_file notes — メモ.md`, `create_dir a/b`, `delete_file missing.txt` |
+| `time.sleep` | `sleep` and its duration |
+| `daemon.start`, `stop`, `restart` and `run` | `daemon.<verb> <service>`, a deferred one closed at once |
+| `with sandbox(…)` and `with git.worktree(…)` | the sandbox, or the worktree |
+| `parallel`, and each branch it started | `parallel` or `parallel(max=N)`, and `branch <i>`, counted from 1 |
+
+- A node holds its children, its wall time and its outcome: ok, failed, killed or skipped. A command's node holds its output's size in lines.
+- `with env.vars(…)` opens no node, since the values it overlays may be secrets. Expressions, `fs.read_file`, the `fs` predicates, `env.get` and the `strconv` calls open none either.
+- The tree is the run's `trace.jsonl`, in its run directory. `afkd trace <run dir>` renders it offline, and the dashboard's run view renders it live.
+
+```text
+⚙︎ echo "inner scratch=$AFKD_SCRATCH_DIR greeting=$GREETING"       1 ln    0.0s  ✓︎
+✎︎ write_file notes — メモ.md                                               0.0s  ✓︎
+✎︎ delete_file missing.txt                                                  0.0s  ✗︎
+⏱︎ sleep 10ms                                                               0.0s  ✓︎
+⊟ ∥︎ parallel                                                               0.0s  ✓︎
+├─ ⊟ ∥︎ branch 1                                                            0.0s  ✓︎
+│  └─ ⚙︎ echo one                                                   1 ln    0.0s  ✓︎
+└─ ⊟ ∥︎ branch 2                                                            0.0s  ✓︎
+   └─ ⚙︎ echo two                                                   1 ln    0.0s  ✓︎
+⚙︎ sleep 5                                                          0 ln    1.1s  ✗︎
+⊟ 🚀 add                                                                   0.0s  ✓︎
+└─ ⚙︎ echo '3'                                                      1 ln    0.0s  ✓︎
+```
+
+The `delete_file` node failed, and the run went on: `fs.remove_file`'s error is a value (§4.13). The `sleep 5` node is an `sh` call that timed out.
