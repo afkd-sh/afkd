@@ -311,7 +311,7 @@ const SNIPPET_PAGES: &[(&str, &str, usize)] = &[
     ("docs/language/reference.md", REFERENCE_MD, 92),
     // The guide's examples: each chapter's steps as `decl` and `steps` fences, and the
     // complete config it ends in.
-    ("docs/language/guide.md", GUIDE_MD, 21),
+    ("docs/language/guide.md", GUIDE_MD, 50),
 ];
 
 /// The manifest of the companion the manuals' `companion` fences configure, the repo's own
