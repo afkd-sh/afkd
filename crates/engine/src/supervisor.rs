@@ -2318,7 +2318,7 @@ mod tests {
         CountingRunner, FakeClock, FakeFsWatch, MockProcessGroups, ParkSwitch, RecordingDueJournal,
         RecordingRunner, RecordingSink, ScriptedSignals, Tick, WatchScript,
     };
-    use crate::trigger::{IntervalTrigger, NoneTrigger};
+    use crate::trigger::{IntervalTrigger, ManualTrigger};
 
     fn base() -> RunContext {
         RunContext::new("/work", "/scratch/run1", RunToken::new("run1"))
@@ -2414,18 +2414,18 @@ mod tests {
         handle.join().unwrap()
     }
 
-    /// A `none`-triggered service over `runner`: it never runs on its own, so every run it
+    /// A `manual`-triggered service over `runner`: it never runs on its own, so every run it
     /// records came from an operator [`Run`](ServiceControl::Run) routed through the real
-    /// [`NoneTrigger`]'s gate. The `[t]`-path sibling of [`service`]/[`parking_service`].
-    fn none_service(name: &str, runner: &Arc<CountingRunner>) -> SupervisedService {
+    /// [`ManualTrigger`]'s gate. The `[t]`-path sibling of [`service`]/[`parking_service`].
+    fn manual_service(name: &str, runner: &Arc<CountingRunner>) -> SupervisedService {
         SupervisedService {
             name: name.to_string(),
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
-            trigger: Arc::new(NoneTrigger::new(base())),
+            trigger: Arc::new(ManualTrigger::new(base())),
             runner: Arc::clone(runner) as Arc<dyn StepsRunner + Send + Sync>,
-            // `none` parks on the gate's idle cap; an empty script defaults to UntilStop,
+            // `manual` parks on the gate's idle cap; an empty script defaults to UntilStop,
             // which the run (or the shutdown) wakes at once.
             clock: Arc::new(FakeClock::new(Vec::new())),
             init: Vec::new(),
@@ -4282,16 +4282,16 @@ mod tests {
     }
 
     #[test]
-    fn run_runs_a_running_none_service_once_and_ignores_a_stopped_one() {
-        // ServiceControl::Run routes an operator signal to a Running `none` service's
+    fn run_runs_a_running_manual_service_once_and_ignores_a_stopped_one() {
+        // ServiceControl::Run routes an operator signal to a Running `manual` service's
         // trigger, running exactly one run per signal; a Run to a Stopped service runs
-        // nothing (it has no live drive to wake). The trigger is a real NoneTrigger over a
+        // nothing (it has no live drive to wake). The trigger is a real ManualTrigger over a
         // real RunGate, so this exercises the whole gate → drive path.
         let runner = Arc::new(CountingRunner::new());
         let reporter = Arc::new(RecordingReporter::new());
         let events = reporter.events();
         let (sender, inbox) = control_channel();
-        let supervisor = Supervisor::new(vec![none_service("svc", &runner), probe_service()])
+        let supervisor = Supervisor::new(vec![manual_service("svc", &runner), probe_service()])
             .with_reporter(reporter)
             .with_control(Some(inbox));
 
@@ -4303,12 +4303,12 @@ mod tests {
         let run =
             thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
-        // Armed but idle: a `none` service runs nothing on its own.
+        // Armed but idle: a `manual` service runs nothing on its own.
         wait_for(&events, "armed:svc");
         assert_eq!(
             runner.runs(),
             0,
-            "a `none` service performs no automatic run"
+            "a `manual` service performs no automatic run"
         );
 
         // Run it: exactly one run lands (the gate wakes the blocked drive immediately).
@@ -4872,14 +4872,14 @@ mod tests {
         let staged_runner = Arc::new(CountingRunner::new());
         let plain_runner = Arc::new(CountingRunner::new());
         let replacement_runner = Arc::new(CountingRunner::new());
-        let replacement = none_service("afkd::discuss", &replacement_runner);
+        let replacement = manual_service("afkd::discuss", &replacement_runner);
 
         let reporter = Arc::new(RecordingReporter::new());
         let events = reporter.events();
         let (sender, inbox) = control_channel();
         let supervisor = Supervisor::new(vec![
-            none_service("afkd::discuss", &staged_runner),
-            none_service("afkd::triage", &plain_runner),
+            manual_service("afkd::discuss", &staged_runner),
+            manual_service("afkd::triage", &plain_runner),
             probe_service(),
         ])
         .with_reporter(reporter)
@@ -7748,7 +7748,7 @@ mod tests {
         assert_eq!(count_of(&events, "armed:svc"), 1);
     }
 
-    /// An idle `none`-triggered service whose drive returns **at once** (the first tick is
+    /// An idle `manual`-triggered service whose drive returns **at once** (the first tick is
     /// `Interrupted` with no run pending, which `wait_or_run_now` reads as a drain), so a
     /// state-level test can arm a real thread and have it finish on its own — no token to
     /// flip, nothing left blocked.
@@ -7758,7 +7758,7 @@ mod tests {
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
-            trigger: Arc::new(NoneTrigger::new(base())),
+            trigger: Arc::new(ManualTrigger::new(base())),
             runner: Arc::new(RecordingRunner::new()),
             clock: Arc::new(FakeClock::new(vec![Tick::Interrupted])),
             init: Vec::new(),
@@ -9569,7 +9569,7 @@ mod tests {
         );
         wait_for(&events, "armed:svc");
         // The first three, not the whole list: the re-armed thread may report on past
-        // `armed` (this fixture's `NoneTrigger` does not, but the order is what is pinned).
+        // `armed` (this fixture's `ManualTrigger` does not, but the order is what is pinned).
         assert_eq!(
             events.lock().unwrap()[..3],
             [

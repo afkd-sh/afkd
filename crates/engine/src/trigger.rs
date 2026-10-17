@@ -880,29 +880,29 @@ pub fn drive_poll_loop(
     }
 }
 
-/// Runs a service **only on operator demand** (the `none` kind, ADR-0028): a service
+/// Runs a service **only on operator demand** (the `manual` kind, ADR-0028): a service
 /// with **no native trigger source** — no schedule, no clock, no poll. It performs
 /// **zero** automatic runs; its sole run path is the `[t]` key routed in as a
 /// [`ServiceControl::Run`](crate::control::ServiceControl::Run).
 ///
-/// It rides the same [`RunGate`] as every other trigger, so a `none` service is just
+/// It rides the same [`RunGate`] as every other trigger, so a `manual` service is just
 /// "the trigger whose native wait never elapses": the drive loop parks on the gate over a
-/// long [`IDLE_CAP`](NoneTrigger::IDLE_CAP) window (a run or a stop wakes it at once, the
+/// long [`IDLE_CAP`](ManualTrigger::IDLE_CAP) window (a run or a stop wakes it at once, the
 /// cap only bounds a spurious re-arm), runs once per run, and never overlaps by
 /// construction (the run is synchronous, so the next park cannot start until it returns).
-pub struct NoneTrigger {
+pub struct ManualTrigger {
     base: RunContext,
     /// The operator run-now gate (`[t]`): the trigger's **only** run path.
     gate: RunGate,
 }
 
-impl NoneTrigger {
+impl ManualTrigger {
     /// The idle cap the drive loop parks over between runs. A run (or a stop) wakes it
     /// immediately via the gate's child token, so this only bounds a spurious re-arm — it
-    /// is not a schedule (a `none` service never runs on the clock).
+    /// is not a schedule (a `manual` service never runs on the clock).
     pub(crate) const IDLE_CAP: Duration = Duration::from_secs(3600);
 
-    /// A `none` trigger building each run from `base`, running only on the operator's `[t]`.
+    /// A `manual` trigger building each run from `base`, running only on the operator's `[t]`.
     pub fn new(base: RunContext) -> Self {
         Self {
             base,
@@ -911,7 +911,7 @@ impl NoneTrigger {
     }
 }
 
-impl Trigger for NoneTrigger {
+impl Trigger for ManualTrigger {
     fn drive(
         &self,
         runner: &(dyn StepsRunner + Sync),
@@ -919,7 +919,7 @@ impl Trigger for NoneTrigger {
         stop: &StopToken,
     ) -> DriveOutcome {
         // Park on the gate over the idle cap: a run executes once, a stop drains, an elapsed
-        // cap simply re-arms (a `none` service never runs on the clock).
+        // cap simply re-arms (a `manual` service never runs on the clock).
         loop {
             match wait_or_run_now(&self.gate, clock, Self::IDLE_CAP, stop) {
                 // Stop arrived: end the loop, no further run.
@@ -1576,13 +1576,13 @@ mod tests {
         );
     }
 
-    // --- `none` trigger (run only on operator demand) ---------------------
+    // --- `manual` trigger (run only on operator demand) -------------------
 
     #[test]
-    fn none_never_runs_without_a_signal() {
-        // AC "zero automatic runs": a `none` service never runs on the clock. Even a
+    fn manual_never_runs_without_a_signal() {
+        // AC "zero automatic runs": a `manual` service never runs on the clock. Even a
         // clock full of `Elapsed` idle-cap ticks yields no run; the stop drains the loop.
-        let trigger = NoneTrigger::new(base());
+        let trigger = ManualTrigger::new(base());
         let runner = CountingRunner::new();
         let clock = FakeClock::new([
             Tick::Elapsed,
@@ -1598,10 +1598,10 @@ mod tests {
     }
 
     #[test]
-    fn none_runs_once_per_operator_signal() {
+    fn manual_runs_once_per_operator_signal() {
         // AC "runs only via `t`": a pre-`run_now()` forces exactly one run — the parked
         // idle wait wakes on the gate's flipped child — then the stop drains the loop.
-        let trigger = NoneTrigger::new(base());
+        let trigger = ManualTrigger::new(base());
         trigger.run_now(); // operator pressed `t`
         let runner = CountingRunner::new();
         let clock = FakeClock::new([Tick::UntilStop, Tick::Interrupted]);
@@ -1613,9 +1613,9 @@ mod tests {
     }
 
     #[test]
-    fn none_prompt_stop_runs_nothing() {
+    fn manual_prompt_stop_runs_nothing() {
         // A pre-flipped stop drains at once with no run — the prompt-stop path.
-        let trigger = NoneTrigger::new(base());
+        let trigger = ManualTrigger::new(base());
         let runner = CountingRunner::new();
         let stop = StopToken::new();
         stop.stop();
@@ -2905,7 +2905,7 @@ mod tests {
                 "interval".into(),
                 Box::new(IntervalTrigger::with_default_interval(base())),
             ),
-            ("none".into(), Box::new(NoneTrigger::new(base()))),
+            ("manual".into(), Box::new(ManualTrigger::new(base()))),
         ];
         kinds.extend(
             wall_clock_triggers(&ReportHandle::noop(), None)

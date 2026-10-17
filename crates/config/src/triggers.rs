@@ -75,15 +75,15 @@ pub(crate) const FSWATCH_KEYS: &[&str] = &["paths", "events", "glob", "ignore", 
 /// sequences. `debounce` is a single window, so a repeat is a fault.
 pub(crate) const FSWATCH_REPEATABLE_KEYS: &[&str] = &["paths", "events", "glob", "ignore"];
 
-/// The settings keys a `none` trigger recognizes: **none**. A `none` service has no
+/// The settings keys a `manual` trigger recognizes: **none**. A `manual` service has no
 /// native trigger source — it runs only on the operator's `t` key, so it carries no
 /// schedule and no settings; an empty block is valid and any key inside is rejected.
-pub(crate) const NONE_KEYS: &[&str] = &[];
+pub(crate) const MANUAL_KEYS: &[&str] = &[];
 
-/// The `none` keys that may be written more than once: vacuously **none**, since it
+/// The `manual` keys that may be written more than once: vacuously **none**, since it
 /// recognizes no key at all. Declared rather than inlined so every kind states its
 /// cardinality beside its vocabulary.
-pub(crate) const NONE_REPEATABLE_KEYS: &[&str] = &[];
+pub(crate) const MANUAL_REPEATABLE_KEYS: &[&str] = &[];
 
 /// The settings keys a `webhook` trigger recognizes (ADR-0055): the secret `id` (the
 /// capability-URL path segment that both routes and authenticates the request) and the
@@ -395,14 +395,14 @@ pub fn fswatch_config(settings: &SettingsTree) -> Result<WatchConfig, SettingsEr
     })
 }
 
-/// Validate a `none` trigger's settings: it takes **no** settings (a `none` service has
+/// Validate a `manual` trigger's settings: it takes **no** settings (a `manual` service has
 /// no native trigger source and runs only on the operator's `t` key, carrying no
 /// schedule), so an empty block is valid and any key is rejected with an "unknown
 /// setting" error. There is no typed output — this is purely the reject-unknown seam that
 /// keeps the strictness uniform with the other kinds. With zero valid keys there is no
 /// candidate to suggest, so the rejection carries no "did you mean?" hint.
-pub fn none_config(settings: &SettingsTree) -> Result<(), SettingsError> {
-    settings.reject_unknown(NONE_KEYS, NONE_REPEATABLE_KEYS)
+pub fn manual_config(settings: &SettingsTree) -> Result<(), SettingsError> {
+    settings.reject_unknown(MANUAL_KEYS, MANUAL_REPEATABLE_KEYS)
 }
 
 /// Validate an `interval` trigger's settings: the reject-unknown seam plus the presence of
@@ -1026,7 +1026,7 @@ mod tests {
         for keys in [INTERVAL_KEYS, DAILY_KEYS, HOURLY_KEYS, MONTHLY_KEYS] {
             assert!(keys.contains(&"catch_up"), "a time kind declares catch_up");
         }
-        for keys in [FSWATCH_KEYS, WEBHOOK_KEYS, NONE_KEYS] {
+        for keys in [FSWATCH_KEYS, WEBHOOK_KEYS, MANUAL_KEYS] {
             assert!(
                 !keys.contains(&"catch_up"),
                 "only a time kind may declare catch_up",
@@ -2103,19 +2103,19 @@ mod tests {
         assert!(err.problem.contains("unknown setting"), "{}", err.problem);
     }
 
-    // --- none --------------------------------------------------------------
+    // --- manual ------------------------------------------------------------
 
     #[test]
-    fn none_accepts_an_empty_block() {
-        // A `none` trigger takes no settings: an empty tree validates.
-        assert!(none_config(&tree(vec![])).is_ok());
+    fn manual_accepts_an_empty_block() {
+        // A `manual` trigger takes no settings: an empty tree validates.
+        assert!(manual_config(&tree(vec![])).is_ok());
     }
 
     #[test]
-    fn none_rejects_any_key() {
+    fn manual_rejects_any_key() {
         // Any key is unknown (there are none valid); with no candidate to suggest, the
         // rejection carries no "did you mean?" hint.
-        let err = none_config(&tree(vec![scalar("nope", "x")])).unwrap_err();
+        let err = manual_config(&tree(vec![scalar("nope", "x")])).unwrap_err();
         assert_eq!(err.key, "nope");
         assert!(err.problem.contains("unknown setting"), "{}", err.problem);
         assert!(

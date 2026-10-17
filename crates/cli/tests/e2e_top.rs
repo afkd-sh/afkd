@@ -6486,7 +6486,7 @@ fn detach_and_drain(tui: CapturedTui, daemon: Daemon) {
 /// `on_trigger` once, the log appears, and over a bounded window it never grows past one line
 /// (a `manual` service does not rerun).
 #[test]
-fn top_trigger_key_runs_a_none_service_once() {
+fn top_trigger_key_runs_a_manual_service_once() {
     let dir = dir_with_tree(
         "",
         &[(
@@ -6511,7 +6511,7 @@ svc :: service(manual) {
     let log = dir.path().join("runs.log");
     // The board boots flat with the cursor on the one service (ADR-0066 amendment), so the per-service `t run now` footer hint is up with no navigation step.
 
-    // The `none` service arms `Idle` and advertises `t run now` (the selected member), but
+    // The `manual` service arms `Idle` and advertises `t run now` (the selected member), but
     // runs nothing on its own: the log must not exist yet.
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("Idle") && s.contains("t run now")),
@@ -6520,7 +6520,7 @@ svc :: service(manual) {
     );
     assert!(
         !log.exists(),
-        "a `none` service ran without `t` (runs.log exists); last screen:\n{}",
+        "a `manual` service ran without `t` (runs.log exists); last screen:\n{}",
         tui.screen()
     );
 
@@ -6528,7 +6528,7 @@ svc :: service(manual) {
     tui.send(b"t");
     assert!(
         wait_for(&log, BUDGET),
-        "`t` never ran the `none` service over the wire (runs.log absent); last screen:\n{}",
+        "`t` never ran the `manual` service over the wire (runs.log absent); last screen:\n{}",
         tui.screen()
     );
 
@@ -6543,7 +6543,7 @@ svc :: service(manual) {
     while std::time::Instant::now() < deadline {
         assert!(
             lines() <= 1,
-            "a `none` service reran without `t`: {} lines",
+            "a `manual` service reran without `t`: {} lines",
             lines()
         );
         std::thread::sleep(Duration::from_millis(20));
@@ -6606,7 +6606,7 @@ svc_two :: service(manual) {
     );
     assert!(
         !one.exists() && !two.exists(),
-        "a `none` service ran on its own; last screen:\n{}",
+        "a `manual` service ran on its own; last screen:\n{}",
         tui.screen()
     );
 

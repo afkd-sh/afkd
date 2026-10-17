@@ -8208,17 +8208,17 @@ mod tests {
             m.started,
         );
 
-        // Row 0 (`none`, Idle) selected → the footer lives `[t] trigger`.
+        // Row 0 (`manual`, Idle) selected → the footer lives `[t] trigger`.
         let v = view(&m, m.started);
         assert_eq!(
             v.footer_cell("t run now"),
             Some(true),
-            "idle none footer: {:?}",
+            "idle manual footer: {:?}",
             v.footer_cells()
         );
 
         // Select row 1 (a scheduled interval service) → it is idle too, so the hint is STILL
-        // live: `t` forces a run of any idle service, not just a `none` one.
+        // live: `t` forces a run of any idle service, not just a `manual` one.
         m.apply_intent(crate::model::UiIntent::SelectDown);
         let v = view(&m, m.started);
         assert_eq!(

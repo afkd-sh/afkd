@@ -111,7 +111,7 @@
 //!   [`fswatch::FsWatch`] source (ADR-0016 §3/§6).
 //! - [`trigger`] — the [`trigger::Trigger`] seam and the [`trigger::IntervalTrigger`],
 //!   [`trigger::DailyTrigger`], [`trigger::HourlyTrigger`], [`trigger::MonthlyTrigger`]
-//!   (ADR-0048), and [`trigger::NoneTrigger`] (ADR-0028) implementations.
+//!   (ADR-0048), and [`trigger::ManualTrigger`] (ADR-0028) implementations.
 //! - [`quit`] — the order a graceful quit stops services in: the [`quit::RunTimes`]
 //!   lookup, the run-time bands slowest first, and the detached keepers last
 //!   (ADR-0026's 2026-10-07 amendment).

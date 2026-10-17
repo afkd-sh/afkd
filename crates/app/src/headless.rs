@@ -62,8 +62,8 @@ use crate::{
     build_first, build_reload, outcome_of, sandbox_registry, status_file_path, uses_in_sandbox,
     DaemonLog, FirstBuild, InstanceLock, LogFormat, Outcome, ReloadBuild, DAILY_DISPLAY_NAME,
     DAILY_KIND, FSWATCH_DISPLAY_NAME, FSWATCH_KIND, HOURLY_DISPLAY_NAME, HOURLY_KIND,
-    INTERVAL_DISPLAY_NAME, INTERVAL_KIND, MONTHLY_DISPLAY_NAME, MONTHLY_KIND, NONE_DISPLAY_NAME,
-    NONE_KIND, WEBHOOK_DISPLAY_NAME, WEBHOOK_KIND,
+    INTERVAL_DISPLAY_NAME, INTERVAL_KIND, MANUAL_DISPLAY_NAME, MANUAL_KIND, MONTHLY_DISPLAY_NAME,
+    MONTHLY_KIND, WEBHOOK_DISPLAY_NAME, WEBHOOK_KIND,
 };
 
 /// What woke the headless main loop: a config reload (SIGHUP) or the supervisor
@@ -1390,8 +1390,8 @@ fn trigger_display_name<'a>(kind: &str, providers: &'a ProviderRegistry) -> Opti
         Some(FSWATCH_DISPLAY_NAME)
     } else if kind == WEBHOOK_KIND {
         Some(WEBHOOK_DISPLAY_NAME)
-    } else if kind == NONE_KIND {
-        Some(NONE_DISPLAY_NAME)
+    } else if kind == MANUAL_KIND {
+        Some(MANUAL_DISPLAY_NAME)
     } else {
         None
     }
@@ -1461,7 +1461,7 @@ fn trigger_label(service: &Service, providers: &ProviderRegistry) -> String {
 /// The per-kind ordered `(key, is_list)` settings table both trigger projections read —
 /// the flat [`trigger_detail`] line and the structured [`trigger_fields`] list — so the two
 /// can never name a different key set. In display order per kind; an empty table ⇒ the
-/// bare-kind fallback (a plugin kind with no `info_keys`, `none`, unknown): no expandable
+/// bare-kind fallback (a plugin kind with no `info_keys`, `manual`, unknown): no expandable
 /// settings, so `trigger_detail` degrades to the bare kind and `trigger_fields` yields
 /// nothing (the client's flat-line fallback). A plugin kind's table is its manifest's `info_keys`, a `repeatable` key
 /// reading as a list.
@@ -2488,12 +2488,11 @@ mod tests {
     }
 
     #[test]
-    fn none_trigger_reads_manual_in_the_list_and_bare_in_the_detail() {
-        // A `manual` service lowers to the `none` trigger, which has no settings, so the
-        // expanded info-view detail renders as the bare word `"none"` (no settings row)
-        // while the list's described cadence names what the operator actually does with it —
-        // `Manual`, the `t` key (`none` is outside the expansion set).
-        assert_eq!(detail_of("manual", ""), "none");
+    fn manual_trigger_reads_manual_in_the_list_and_in_the_detail() {
+        // A `manual` service has no settings, so the expanded info-view detail (the `Kind`
+        // row) renders as the bare kind `"manual"`, the language's own word, with no settings
+        // row; the list's described cadence names it `Manual`, the `t` key.
+        assert_eq!(detail_of("manual", ""), "manual");
         assert_eq!(label_of("manual", ""), "Manual");
     }
 
@@ -2646,7 +2645,7 @@ mod tests {
             HOURLY_KIND,
             MONTHLY_KIND,
             FSWATCH_KIND,
-            crate::NONE_KIND,
+            crate::MANUAL_KIND,
             crate::WEBHOOK_KIND,
         ] {
             assert!(!is_poller(kind, &providers), "{kind} is not a poller");
@@ -3346,7 +3345,7 @@ mod tests {
             (MONTHLY_KIND, "Monthly"),
             (FSWATCH_KIND, "Filesystem"),
             (WEBHOOK_KIND, "Webhook"),
-            (NONE_KIND, "Manual"),
+            (MANUAL_KIND, "Manual"),
         ];
 
         // Registry ⊆ table, table ⊆ registry — the same both-directions shape

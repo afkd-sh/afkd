@@ -2644,6 +2644,52 @@ fn daemon_log_records_start_and_exit() {
 }
 
 #[test]
+fn a_manual_service_names_its_trigger_manual_in_the_plan_line() {
+    // The startup plan line names each service's trigger the way the language spells it: a
+    // `service(manual)` reads `manual trigger`, never the old internal kind `none`, beside an
+    // interval service whose line names its own kind. A manual service never runs on its own,
+    // so its arming record is the barrier before the drain.
+    let hello = r#"hello :: service(manual) {
+  work_dir "/tmp"
+
+  on_run(run: core.Run) {
+    $ echo hello
+  }
+}
+"#;
+    let dir = dir_with_config(&main_package(
+        &[],
+        &format!("{hello}\n{}", guarded_service("a")),
+    ));
+    let child = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for_daemon_log(dir.path(), "service hello: armed", 1),
+        "service `hello` must arm before we drain"
+    );
+    signal_child(&child, libc::SIGTERM);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    assert_eq!(out.status.code(), Some(0), "SIGTERM drains → exit 0");
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout
+            .lines()
+            .any(|l| l == "hello - manual trigger, in /tmp"),
+        "the plan line names the manual trigger `manual`: {stdout}"
+    );
+    assert!(
+        stdout
+            .lines()
+            .any(|l| l.starts_with("a - interval trigger, in ")),
+        "the interval service's plan line names its own kind: {stdout}"
+    );
+    assert!(
+        !stdout.contains("none trigger"),
+        "no plan line names the engine's old internal kind: {stdout}"
+    );
+}
+
+#[test]
 fn daemon_records_and_operator_diagnostics_stay_on_disjoint_streams() {
     // ADR-0065 (amended): daemon *records* tee to stdout (→ journal), operator *diagnostics*
     // stay `eprintln!` on stderr. Neither stream carries the other's text, so no diagnostic

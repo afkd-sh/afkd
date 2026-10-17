@@ -149,7 +149,7 @@ pub enum ConfigWarning {
     /// (ADR-0047's `auto` amendment). Only a claim-bearing trigger — the forge/board
     /// pollers, which take the next unclaimed unit off a shared queue — gains throughput
     /// from a second copy; on an `interval`, `daily`, `hourly`, `monthly`, `fswatch`,
-    /// `webhook` or `none` trigger, a minted copy runs its **own** schedule, so the pool
+    /// `webhook` or `manual` trigger, a minted copy runs its **own** schedule, so the pool
     /// adds runs rather than capacity.
     ///
     /// **Non-fatal**: the mechanism is well-defined either way — the pool still grows

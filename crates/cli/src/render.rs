@@ -206,7 +206,7 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     row(
         out,
         "run SERVICE",
-        "Run an armed service now, once per live copy (the only way to run a none trigger).",
+        "Run an armed service now, once per live copy (the only way to run a manual trigger).",
         ITEM_WIDTH,
     )?;
     // The sixth verb (ADR-0079 §2a amendment), and the only one with no `SERVICE`: the

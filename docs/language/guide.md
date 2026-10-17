@@ -95,7 +95,7 @@ afkd
 ```
 
 ```text
-hello - none trigger, in .
+hello - manual trigger, in .
 261017 08:10:27.429 socket bound: path=/home/you/.local/state/afkd/sock
 afkd: supervising 1 service(s) - Ctrl-C to stop
 261017 08:10:27.429 started: version=0.2.339 pid=242 config=/home/you/.config/afkd/daemon.afkd
@@ -103,7 +103,7 @@ afkd: supervising 1 service(s) - Ctrl-C to stop
 261017 08:10:27.430 service hello: armed
 ```
 
-The first line is the plan: the service, its trigger and the directory its runs start in. For now, the plan line names the `manual` trigger `none`. The `.` is afkd's own working directory, since `hello` sets none.
+The first line is the plan: the service, its trigger and the directory its runs start in. The `.` is afkd's own working directory, since `hello` sets none.
 
 From a second terminal, ask for a run:
 

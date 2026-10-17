@@ -590,8 +590,6 @@ impl Lowering {
         let origin = &service.origin;
         let errors = self.errors.len();
         let kind = match &service.kind {
-            // v1 spells the trigger that never fires on its own `none` (§20.2).
-            Kind::Builtin(kind) if kind == "manual" => "none".to_string(),
             Kind::Builtin(kind) => kind.clone(),
             Kind::Plugin { install, kind } => format!("{install}.{kind}"),
         };

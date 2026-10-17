@@ -173,7 +173,7 @@ pub trait Reporter: Send + Sync {
     /// [`Duration`] the front-end counts down (ADR-0070 §1/§2). A scheduler
     /// (`interval`/`daily`/`hourly`/`monthly`) reports the remaining to its next run;
     /// a poller reports the remaining to its next *check*. `None` clears it — the
-    /// service is stopped, crashed, in-flight, or event-driven (`watch`/`webhook`/`none`
+    /// service is stopped, crashed, in-flight, or event-driven (`watch`/`webhook`/`manual`
     /// never call this, so their cell stays blank by construction). Emitted from the
     /// drive loop each beat, so a late attach reads a live countdown rather than a
     /// boot-time freeze; the value is a **remaining duration**, not an absolute instant,

@@ -62,7 +62,7 @@ service, and the kind is part of the config:
 - **inbound** — `webhook`, an HTTP request that rings a doorbell;
 - **work trackers** — Trello, Gitea, GitHub and GitLab, through their plugins
   (`afkd install @afkd/trello`, …), which poll a board and turn each item into work;
-- **`none`** — nothing fires it automatically; you press `t` in `afkd top`.
+- **`manual`** — nothing fires it automatically; you press `t` in `afkd top`.
 
 One activation of a trigger is a **fire**. The trigger is the standing condition;
 the fire is the event. Fires of one service are serial — afkd never overlaps two

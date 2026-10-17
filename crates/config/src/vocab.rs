@@ -23,7 +23,7 @@ use crate::grammar::{
 };
 use crate::triggers::{
     DAILY_KEYS, FSWATCH_DURATION_KEYS, FSWATCH_KEYS, HOURLY_KEYS, INTERVAL_DURATION_KEYS,
-    INTERVAL_KEYS, MONTHLY_KEYS, NONE_KEYS, WEBHOOK_KEYS,
+    INTERVAL_KEYS, MANUAL_KEYS, MONTHLY_KEYS, WEBHOOK_KEYS,
 };
 
 /// The top-level directive spellings dispatched by `parse_top_level_item` that are
@@ -65,7 +65,7 @@ pub fn dsl_keywords() -> Vec<&'static str> {
         MONTHLY_KEYS,
         FSWATCH_KEYS,
         WEBHOOK_KEYS,
-        NONE_KEYS,
+        MANUAL_KEYS,
         INTERVAL_KEYS,
         INTERVAL_DURATION_KEYS,
         FSWATCH_DURATION_KEYS,
@@ -130,10 +130,10 @@ mod tests {
             );
         }
 
-        // The two remaining tables are deliberately **empty** (a `none` trigger and
+        // The two remaining tables are deliberately **empty** (a `manual` trigger and
         // the filesystem predicates declare no keys), so they contribute no word to
         // witness. Should either gain one, it needs a row above.
         assert!(PREDICATE_KEYS.is_empty(), "PREDICATE_KEYS needs a witness");
-        assert!(NONE_KEYS.is_empty(), "NONE_KEYS needs a witness");
+        assert!(MANUAL_KEYS.is_empty(), "MANUAL_KEYS needs a witness");
     }
 }

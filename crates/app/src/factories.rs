@@ -19,8 +19,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use afkd_config::{
-    daily_config, fswatch_config, hourly_config, instance_base, interval_config, monthly_config,
-    none_config, webhook_config, Agent, Config, ConfigError, ConfigWarning, DayTargetToken,
+    daily_config, fswatch_config, hourly_config, instance_base, interval_config, manual_config,
+    monthly_config, webhook_config, Agent, Config, ConfigError, ConfigWarning, DayTargetToken,
     EventKindToken, Finding, Guard, OrdinalDayToken, OrdinalToken, SettingsError, SettingsSchema,
     SettingsTree, Step, TriggerHook,
 };
@@ -32,7 +32,7 @@ use afkd_engine::schedule::{
 };
 use afkd_engine::sync::StopToken;
 use afkd_engine::trigger::{
-    DailyTrigger, HourlyTrigger, IntervalTrigger, MonthlyTrigger, NoneTrigger, Trigger,
+    DailyTrigger, HourlyTrigger, IntervalTrigger, ManualTrigger, MonthlyTrigger, Trigger,
 };
 use afkd_engine::wallclock::Weekday;
 use afkd_engine::watch::{WatchFilter, WatchTrigger};
@@ -48,7 +48,7 @@ use crate::plugins::{self, ActionProvider, Builtins, InstalledPlugin, PluginKind
 use crate::plugintrigger::{PluginSpine, PluginTrigger, PluginUnits};
 use crate::pluginworker::{self, PluginWorker};
 use crate::{
-    DAILY_KIND, FSWATCH_KIND, HOURLY_KIND, INTERVAL_KIND, MONTHLY_KIND, NONE_KIND, WEBHOOK_KIND,
+    DAILY_KIND, FSWATCH_KIND, HOURLY_KIND, INTERVAL_KIND, MANUAL_KIND, MONTHLY_KIND, WEBHOOK_KIND,
 };
 
 /// Builds a worker provider for the agents of one `worker_kind`: validates each
@@ -92,16 +92,16 @@ pub(crate) struct BuiltTrigger {
     // (ADR-0026): the trigger is shared across re-arms.
     pub(crate) trigger: Arc<dyn Trigger + Send + Sync>,
     pub(crate) prepares_scratch: bool,
-    /// Whether this is the `none` (operator-`t`-only) trigger (ADR-0050 §6a): the pure
+    /// Whether this is the `manual` (operator-`t`-only) trigger (ADR-0050 §6a): the pure
     /// naming-layer signal the wiring hands the keyless [`ScratchPolicy::PerRunSubdir`] so
     /// an on-demand run's run id carries `-m` in the attempt slot. Only
-    /// [`none_trigger_factory`] sets `true`; every scheduled/vendor trigger leaves it
+    /// [`manual_trigger_factory`] sets `true`; every scheduled/vendor trigger leaves it
     /// `false`. The claim/dedup path is untouched.
     pub(crate) manual: bool,
     /// Whether this trigger **claims a unit** and so exports a `@{run:thread}` onto the
     /// per-run context (ADR-0067): `true` for a plugin trigger, which claims a unit through
     /// the spine, `false` for the seven compiled-in keyless ones
-    /// (interval/daily/hourly/monthly/fswatch/webhook/none). Set explicitly at each site
+    /// (interval/daily/hourly/monthly/fswatch/webhook/manual). Set explicitly at each site
     /// — semantically distinct from `prepares_scratch`, not aliased to it. Consumed by the
     /// load-time keyless-gate check in `collect_wiring_errors`: a `@{run:thread}` in an
     /// agent reachable from a `provides_claim == false` service is a hard config fault.
@@ -272,7 +272,7 @@ impl ProviderRegistry {
         triggers.insert(MONTHLY_KIND, monthly_trigger_factory);
         triggers.insert(FSWATCH_KIND, fswatch_trigger_factory);
         triggers.insert(WEBHOOK_KIND, webhook_trigger_factory);
-        triggers.insert(NONE_KIND, none_trigger_factory);
+        triggers.insert(MANUAL_KIND, manual_trigger_factory);
 
         Self {
             workers,
@@ -535,8 +535,8 @@ const TRIGGER_DURATION_KEYS: &[(&str, &[&str])] = &[
     (HOURLY_KIND, &[]),
     (MONTHLY_KIND, &[]),
     (WEBHOOK_KIND, &[]),
-    // A `none` trigger has no settings at all.
-    (NONE_KIND, &[]),
+    // A `manual` trigger has no settings at all.
+    (MANUAL_KIND, &[]),
 ];
 
 /// The worker half of [`TRIGGER_DURATION_KEYS`]. Neither registered worker declares one:
@@ -1309,21 +1309,21 @@ fn fswatch_trigger_factory(
     })
 }
 
-/// The built-in `none` trigger's factory: a service with **no native trigger source** —
+/// The built-in `manual` trigger's factory: a service with **no native trigger source** —
 /// it runs **only** on the operator's `t` key (no schedule, no poll). It takes no
-/// settings, so validation is the trivial reject-unknown seam ([`none_config`], an unknown
-/// key ⇒ `InvalidSetting`); the [`NoneTrigger`] rides its own [`RunGate`] the supervisor's
+/// settings, so validation is the trivial reject-unknown seam ([`manual_config`], an unknown
+/// key ⇒ `InvalidSetting`); the [`ManualTrigger`] rides its own [`RunGate`] the supervisor's
 /// `Run` routes into. Like the interval trigger it prepares no scratch and raises no
 /// warnings.
-fn none_trigger_factory(
+fn manual_trigger_factory(
     settings: &SettingsTree,
     ctx: &ServiceCtx,
     _process_groups: &Arc<ChildProcessGroups>,
 ) -> Result<BuiltTrigger, ConfigError> {
-    none_config(settings).map_err(|e| invalid_setting(NONE_KIND, e))?;
+    manual_config(settings).map_err(|e| invalid_setting(MANUAL_KIND, e))?;
     let base = RunContext::new(&ctx.root, ctx.scratch_root.clone(), RunToken::new("base"));
     Ok(BuiltTrigger {
-        trigger: Arc::new(NoneTrigger::new(base)),
+        trigger: Arc::new(ManualTrigger::new(base)),
         prepares_scratch: false,
         // The one `true`: the on-demand `t` naming signal (ADR-0050 §6a).
         manual: true,
@@ -1646,7 +1646,7 @@ mod tests {
         let providers = ProviderRegistry::builtin();
         assert_eq!(
             providers.trigger_kinds(),
-            ["daily", "fswatch", "hourly", "interval", "monthly", "none", "webhook"]
+            ["daily", "fswatch", "hourly", "interval", "manual", "monthly", "webhook"]
         );
         assert_eq!(providers.worker_kinds(), ["claude", "codex"]);
     }
@@ -1681,7 +1681,7 @@ mod tests {
             BuiltinSchema.trigger_duration_keys(FSWATCH_KIND),
             ["debounce"]
         );
-        assert!(BuiltinSchema.trigger_duration_keys(NONE_KIND).is_empty());
+        assert!(BuiltinSchema.trigger_duration_keys(MANUAL_KIND).is_empty());
         assert!(BuiltinSchema
             .trigger_duration_keys("no-such-kind")
             .is_empty());
@@ -3033,25 +3033,25 @@ mod tests {
     }
 
     #[test]
-    fn none_trigger_factory_builds_on_empty_and_rejects_a_key() {
-        // A `none` trigger takes no settings: an empty tree builds (no scratch, no
-        // warnings); an unknown key is an `InvalidSetting` tagged with the `none` kind.
+    fn manual_trigger_factory_builds_on_empty_and_rejects_a_key() {
+        // A `manual` trigger takes no settings: an empty tree builds (no scratch, no
+        // warnings); an unknown key is an `InvalidSetting` tagged with the `manual` kind.
         let groups = ChildProcessGroups::new();
-        let built = none_trigger_factory(&settings(&[]), &ctx("deploy"), &groups)
-            .expect("empty none settings build");
+        let built = manual_trigger_factory(&settings(&[]), &ctx("deploy"), &groups)
+            .expect("empty manual settings build");
         assert!(!built.prepares_scratch);
         assert!(built.warnings.is_empty());
         // The one `true`: the on-demand `t` naming signal (ADR-0050 §6a).
         assert!(built.manual);
 
-        match none_trigger_factory(&settings(&[("nope", "true")]), &ctx("deploy"), &groups) {
+        match manual_trigger_factory(&settings(&[("nope", "true")]), &ctx("deploy"), &groups) {
             Err(ConfigError::InvalidSetting { kind, key, .. }) => {
-                assert_eq!(kind, "none");
+                assert_eq!(kind, "manual");
                 assert_eq!(key, "nope");
             }
             Err(other) => panic!("expected InvalidSetting, got {other:?}"),
             // The Ok arm carries a `BuiltTrigger` (trait objects, not Debug), so name it.
-            Ok(_) => panic!("an unknown none key must be refused"),
+            Ok(_) => panic!("an unknown manual key must be refused"),
         }
     }
 

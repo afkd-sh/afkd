@@ -27,11 +27,11 @@ const FAMILIES: [&str; 3] = ["clock", "structural", "watch"];
 
 /// The registered trigger kinds the positive corpus must cover as a union: every
 /// kind `ProviderRegistry::builtin` (`crates/app/src/factories.rs`) inserts but
-/// `monthly`, which the shipped gallery's `19-monthly-report` exercises instead. A v2
-/// `service(manual)` lowers to the `none` kind. If a kind is added or removed there, this
-/// set — and a case exercising it — moves with it.
-const REGISTERED_TRIGGER_KINDS: [&str; 6] =
-    ["interval", "daily", "hourly", "fswatch", "webhook", "none"];
+/// `monthly`, which the shipped gallery's `19-monthly-report` exercises instead. If a kind
+/// is added or removed there, this set — and a case exercising it — moves with it.
+const REGISTERED_TRIGGER_KINDS: [&str; 6] = [
+    "interval", "daily", "hourly", "fswatch", "webhook", "manual",
+];
 
 /// The bind the lowering adds to every sandbox's `read_write` after what was written
 /// (lang-v2 §10.1), which a case never lists.

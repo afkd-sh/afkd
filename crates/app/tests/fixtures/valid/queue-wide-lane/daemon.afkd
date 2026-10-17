@@ -5,7 +5,7 @@
 //@ family: structural
 //@ expect: ok
 //@ services: 3
-//@ triggers: fswatch interval none
+//@ triggers: fswatch interval manual
 
 import "core"
 import "core:fswatch"

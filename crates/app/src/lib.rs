@@ -363,15 +363,14 @@ const WEBHOOK_KIND: &str = "webhook";
 /// [`WEBHOOK_KIND`]'s display noun.
 const WEBHOOK_DISPLAY_NAME: &str = "Webhook";
 
-/// The built-in `none` trigger's kind: a service with **no native trigger source** that
+/// The built-in `manual` trigger's kind: a service with **no native trigger source** that
 /// runs **only** on the operator's `t` key (no schedule, no poll). Core, not a vendor —
 /// registered next to [`INTERVAL_KIND`]. Its factory sets `built.manual`, which the
 /// run-naming layer reads to stamp the on-demand `-m` signal (ADR-0050 §6a).
-const NONE_KIND: &str = "none";
+const MANUAL_KIND: &str = "manual";
 
-/// [`NONE_KIND`]'s display noun. `none` spells the *absence* of a trigger source as a kind
-/// name; what the operator does with such a service is press `t`, so the cell says so.
-const NONE_DISPLAY_NAME: &str = "Manual";
+/// [`MANUAL_KIND`]'s display noun: the operator runs such a service by hand, with `t`.
+const MANUAL_DISPLAY_NAME: &str = "Manual";
 
 /// Load and validate the configuration rooted at `path` from the filesystem.
 ///
@@ -2204,8 +2203,8 @@ fn build_service(
             prefix,
         )
     } else {
-        // The keyless path (interval/daily/hourly/watch/monthly and the `none` `t`): the
-        // on-demand signal (ADR-0050 §6a) rides `built.manual` set by the `none` factory,
+        // The keyless path (interval/daily/hourly/watch/monthly and the `manual` `t`): the
+        // on-demand signal (ADR-0050 §6a) rides `built.manual` set by the `manual` factory,
         // so the naming layer emits `-m` for an on-demand run and nothing for the others.
         ServiceRunner::with_scratch_policy(
             Arc::clone(router),
@@ -3016,8 +3015,7 @@ mod tests {
     /// trigger kind of each service it loads. Keep in lockstep with the tree —
     /// `every_shipped_example_config_is_a_tested_contract` asserts the `daemon.afkd`
     /// files on disk and this table name the same set, so a newly shipped example that
-    /// is not listed here fails the build. The kinds are the lowered model's, so a
-    /// `manual` service reads `"none"`.
+    /// is not listed here fails the build. The kinds are the lowered model's.
     struct ExpectedConfig {
         /// The entry file, relative to the `examples/` root (e.g.
         /// `"gallery/02-interval-job/daemon.afkd"`).
@@ -3109,13 +3107,13 @@ mod tests {
         },
         ExpectedConfig {
             entry: "gallery/22-on-demand/daemon.afkd",
-            kinds: &["none"],
+            kinds: &["manual"],
         },
         ExpectedConfig {
             // The two managed services come before the `manual` controller that
             // drives them by name, so the lesson defines every name above its use.
             entry: "gallery/23-service-control/daemon.afkd",
-            kinds: &["interval", "interval", "none"],
+            kinds: &["interval", "interval", "manual"],
         },
         ExpectedConfig {
             entry: "gallery/24-constants/daemon.afkd",
@@ -3143,7 +3141,7 @@ mod tests {
         },
         ExpectedConfig {
             entry: "gallery/29-queue-priority/daemon.afkd",
-            kinds: &["interval", "fswatch", "none"],
+            kinds: &["interval", "fswatch", "manual"],
         },
     ];
 
@@ -3756,12 +3754,12 @@ mod tests {
             groups: &Arc<ChildProcessGroups>,
         ) -> Result<factories::BuiltTrigger, ConfigError> {
             HANDED.with(|handed| handed.borrow_mut().push(Arc::clone(&ctx.service_roster)));
-            let Some(TriggerProvision::Builtin(none)) =
-                ProviderRegistry::builtin().trigger(NONE_KIND)
+            let Some(TriggerProvision::Builtin(manual)) =
+                ProviderRegistry::builtin().trigger(MANUAL_KIND)
             else {
-                unreachable!("`none` is compiled in")
+                unreachable!("`manual` is compiled in")
             };
-            none(settings, ctx, groups)
+            manual(settings, ctx, groups)
         }
         let config = load_tree(&[
             ("daemon.afkd", "\n\nimport \"selfdev\"\n"),
@@ -3784,7 +3782,7 @@ mod tests {
                 "#,
             ),
         ]);
-        let providers = ProviderRegistry::builtin().with_trigger(NONE_KIND, recording);
+        let providers = ProviderRegistry::builtin().with_trigger(MANUAL_KIND, recording);
         let built = |pass: &str| {
             let handed = HANDED.with(|handed| handed.take());
             assert_eq!(
@@ -3956,7 +3954,7 @@ mod tests {
         let plan: Vec<_> = service_plan(&cfg).collect();
         assert_eq!(plan.len(), 2);
         assert_eq!(plan[0].name, "work");
-        assert_eq!(plan[0].trigger_kind, "none");
+        assert_eq!(plan[0].trigger_kind, "manual");
         assert_eq!(plan[0].working_location, PathBuf::from("/repo"));
         assert_eq!(plan[1].trigger_kind, "interval");
     }
@@ -4205,7 +4203,7 @@ mod tests {
         ("monthly", r#"{ day "first-mon"; at "09:15" }"#),
         ("fswatch", r#"{ paths "/repo" }"#),
         ("webhook", r#"{ id "a-long-enough-webhook-id-000000000" }"#),
-        ("none", "{ }"),
+        ("manual", "{ }"),
     ];
 
     /// The `AutoInstancesWithoutClaims` warnings a wiring pass over `config` raises,
@@ -4362,9 +4360,8 @@ mod tests {
         // language it describes: no missing kind (a born-incomplete reference) and no
         // stale or renamed one. Slice the `## Triggers` section and compare its
         // `### \`<kind>\`` headings against config language v2's
-        // `afkd_lang::schema::TRIGGER_KINDS` — `manual`, where the v1 registry still says
-        // `none` (the same manifest-relative path reaches the doc as `bootstrap`'s
-        // skill-parity test reaches `../../skills`).
+        // `afkd_lang::schema::TRIGGER_KINDS` (the same manifest-relative path reaches the
+        // doc as `bootstrap`'s skill-parity test reaches `../../skills`).
         let doc = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../docs/configuration.md"

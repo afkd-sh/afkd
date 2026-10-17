@@ -960,7 +960,7 @@ pub struct ServiceState {
     /// flat [`trigger_detail`](Self::trigger_detail) folds, but kept as ordered
     /// `(key, value)` sub-fields so the detail page can lay each key on its own row instead
     /// of a ` · `-joined line. Empty for a kind outside the expansion set (a plugin kind
-    /// with no `info_keys`, `none`, unknown), in which case the client falls back to the
+    /// with no `info_keys`, `manual`, unknown), in which case the client falls back to the
     /// flat `trigger_detail` line.
     /// `#[serde(default)]` so an older daemon's snapshot (no field) still decodes to an empty
     /// vec — the client then renders the flat line, no fault (§3 forward-compat); additive, so
@@ -1054,7 +1054,7 @@ pub struct ServiceState {
     /// The **remaining milliseconds** to this service's next run (a scheduler) or next
     /// check (a poller), recomputed fresh at snapshot time so a late attach reads a live
     /// countdown, not a boot-time freeze (ADR-0070 §1/§2). `None` — omitted from the wire
-    /// — for a service with no schedule (`watch`/`webhook`/`none`) or one that is stopped,
+    /// — for a service with no schedule (`watch`/`webhook`/`manual`) or one that is stopped,
     /// crashed, or in-flight; **never** a fabricated `0`. Carried as a remaining duration,
     /// not an absolute instant, so `afkd @<ip:port> top` never imports the daemon's clock
     /// skew; the client counts down locally and re-anchors on each snapshot. `#[serde(default,

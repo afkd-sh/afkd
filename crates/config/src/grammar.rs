@@ -1799,7 +1799,8 @@ impl<'t> Productions<'t> {
 
     /// Parse a `trigger <kind> { <generic settings> }` into a vendor-blind
     /// [`Trigger`] shell. Any `<kind>` word is accepted; whether a provider
-    /// serves it is decided by the wiring layer, not the grammar (ADR-0006 §6).
+    /// serves it is decided by the wiring layer, not the grammar (ADR-0006 §6). The
+    /// one translation is v1's `none`, which loads as the registry's `manual` kind.
     fn parse_trigger(&mut self) -> Result<Trigger, ConfigError> {
         let (kind, line) = match self.cur.peek().cloned() {
             Some(Token {
@@ -1807,7 +1808,10 @@ impl<'t> Productions<'t> {
                 line,
             }) => {
                 self.cur.bump();
-                (w, line)
+                // v1 spells the trigger that never fires on its own `none` (lang-v2
+                // §20.2); the registry calls it `manual`.
+                let kind = if w == "none" { "manual".to_string() } else { w };
+                (kind, line)
             }
             Some(t) => return Err(ConfigError::UnexpectedBrace { line: t.line }),
             None => {
@@ -1822,11 +1826,12 @@ impl<'t> Productions<'t> {
         // well-formed; whether a given provider *requires* a key (e.g. `interval`'s
         // `every`) is that provider's later validation, not a parse concern.
         //
-        // The `{ }` block is **optional** (the `none` kind takes no settings, so a bare
-        // `trigger none` is legal): if the next token opens a block, parse it; otherwise
-        // the trigger has an empty settings tree and the statement terminates by the
-        // normal separator/`}`/newline rule. Mirrors `parse_worker_block`'s optional-block
-        // idiom. Vendor-blind: a bare `trigger interval` etc. also becomes legal, falling
+        // The `{ }` block is **optional** (v1's `trigger none`, the `manual` kind, takes no
+        // settings, so a bare `trigger none` is legal): if the next token opens a block,
+        // parse it; otherwise the trigger has an empty settings tree and the statement
+        // terminates by the normal separator/`}`/newline rule. Mirrors
+        // `parse_worker_block`'s optional-block idiom. Vendor-blind: a bare
+        // `trigger interval` etc. also becomes legal, falling
         // back to that provider's defaults / its own required-setting validation — the
         // same "an empty block is valid" stance the braced form already takes.
         let settings = if matches!(self.cur.peek().map(|t| &t.kind), Some(TokKind::LBrace)) {
@@ -7365,31 +7370,31 @@ workflow w { run_agent a { prompt "hi" } }"#,
         assert!(cfg.services[0].trigger.settings.is_empty());
     }
 
-    /// The `none` trigger's brace-optional grammar: both the braced `trigger none
+    /// v1's `none` trigger's brace-optional grammar: both the braced `trigger none
     /// { }` and the **braceless** `trigger none` parse to an empty settings tree, and
     /// the braceless form composes with the next service key on the same line with no
     /// separator (the load-bearing inline case — a naive optional-block change would fault
-    /// this with `MissingSeparator`).
+    /// this with `MissingSeparator`). v1's `none` loads as the registry's `manual` kind.
     #[test]
-    fn none_trigger_brace_optional_both_forms_parse() {
+    fn v1_none_trigger_brace_optional_both_forms_parse() {
         // Inline braceless: `trigger none` immediately before `on_trigger`, no separator.
         let cfg = load(r#"service s { trigger none run { run_cmd "true" } }"#).unwrap();
-        assert_eq!(cfg.services[0].trigger.kind, "none");
+        assert_eq!(cfg.services[0].trigger.kind, "manual");
         assert!(cfg.services[0].trigger.settings.is_empty());
         assert!(!cfg.services[0].on_trigger.is_empty());
 
         // Braced empty block, then a following key.
         let cfg = load(r#"service s { trigger none { } run { run_cmd "true" } }"#).unwrap();
-        assert_eq!(cfg.services[0].trigger.kind, "none");
+        assert_eq!(cfg.services[0].trigger.kind, "manual");
         assert!(cfg.services[0].trigger.settings.is_empty());
 
         // Braceless, newline-separated (the ordinary multi-line form).
         let cfg = load("service s {\ntrigger none\nrun { run_cmd \"true\" }\n}").unwrap();
-        assert_eq!(cfg.services[0].trigger.kind, "none");
+        assert_eq!(cfg.services[0].trigger.kind, "manual");
 
         // Braceless trigger as the last statement (followed only by the service `}`).
         let cfg = load("service s { run { break }\ntrigger none }").unwrap();
-        assert_eq!(cfg.services[0].trigger.kind, "none");
+        assert_eq!(cfg.services[0].trigger.kind, "manual");
     }
 
     /// The braceless-trigger separator reset is scoped to the trigger statement only: a

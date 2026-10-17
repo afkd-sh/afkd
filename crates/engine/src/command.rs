@@ -340,7 +340,7 @@ pub trait PluginCommandRunner {
 /// The seam is only wired in the app, so a service built without it (a unit test, a
 /// headless embedding) must not silently *succeed* a `run_plugin` — an unavailable
 /// seam is a fault, the shape
-/// [`NoneTrigger`](crate::trigger::NoneTrigger)/[`NoopReporter`](crate::report::NoopReporter)
+/// [`ManualTrigger`](crate::trigger::ManualTrigger)/[`NoopReporter`](crate::report::NoopReporter)
 /// take for their own "nothing is wired here" defaults.
 pub struct NoopPluginCommands;
 
