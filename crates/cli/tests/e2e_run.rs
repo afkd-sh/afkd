@@ -407,10 +407,9 @@ worker :: service(interval) {
 /// `bwrap_available`, and the `sandbox_confinement_usable` preflight (which also
 /// skips when `bwrap` is present but user namespaces are denied), so a git-less /
 /// bwrap-less / userns-denied host stays green.
-// Proves, once the gap closes, that a `with sandbox` nested under a worktree and an
+// Proves that a `with sandbox` nested under a worktree and an
 // overlay confines a parallel fan-out that still sees the overlay.
 #[test]
-#[ignore = "select_confiner never walks v2 `with sandbox(…)` scopes (app/src/lib.rs Step::Code arm), so a confined spawn fails closed"]
 fn env_worktree_sandbox_and_parallel_nest_four_levels_deep() {
     if !git_available() {
         eprintln!("skipping: `git` not on PATH (git.worktree needs HEAD)");
@@ -508,10 +507,9 @@ worker :: service(interval) {
 /// `sandbox_confinement_usable` preflight (which also skips when `bwrap` is present
 /// but user namespaces are denied); **no** `git_available` — there is no worktree
 /// here — so a bwrap-less / userns-denied host stays green.
-// Proves, once the gap closes, that a `with sandbox` confines the commands of procs it
+// Proves that a `with sandbox` confines the commands of procs it
 // calls two levels down.
 #[test]
-#[ignore = "select_confiner never walks v2 `with sandbox(…)` scopes (app/src/lib.rs Step::Code arm), so a confined spawn fails closed"]
 fn with_sandbox_confines_commands_two_proc_levels_deep() {
     if !bwrap_available() {
         eprintln!("skipping: `bwrap` not on PATH (with sandbox needs a confiner)");
@@ -778,9 +776,8 @@ worker :: service(interval) {
 /// `bwrap_available` then the `sandbox_confinement_usable` preflight (which also skips
 /// when `bwrap` is present but user namespaces are denied); **no** `git_available` —
 /// there is no worktree here — so a bwrap-less / userns-denied host stays green.
-// Proves, once the gap closes, that each loop pass pushes a fresh, active sandbox.
+// Proves that each loop pass pushes a fresh, active sandbox.
 #[test]
-#[ignore = "select_confiner never walks v2 `with sandbox(…)` scopes (app/src/lib.rs Step::Code arm), so a confined spawn fails closed"]
 fn for_wraps_sandbox_each_iteration() {
     if !bwrap_available() {
         eprintln!("skipping: `bwrap` not on PATH (with sandbox needs a confiner)");
@@ -937,10 +934,9 @@ worker :: service(interval) {
 /// `bwrap_available` then the `sandbox_confinement_usable` preflight (which also skips
 /// when `bwrap` is present but user namespaces are denied); **no** `git_available` —
 /// there is no worktree here — so a bwrap-less / userns-denied host stays green.
-// Proves, once the gap closes, that two concurrent branches each confine to their own
+// Proves that two concurrent branches each confine to their own
 // policy.
 #[test]
-#[ignore = "select_confiner never walks v2 `with sandbox(…)` scopes (app/src/lib.rs Step::Code arm), so a confined spawn fails closed"]
 fn parallel_branches_are_sandboxes_two_distinct_policies() {
     if !bwrap_available() {
         eprintln!("skipping: `bwrap` not on PATH (with sandbox needs a confiner)");

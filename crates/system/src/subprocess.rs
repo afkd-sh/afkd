@@ -201,14 +201,26 @@ impl SpawnSpec {
     /// Built from `cwd`/`granted_dirs` so the chokepoint can hand them to the
     /// [`Confiner`] alongside the (declared) policy — the policy declares only what
     /// isn't derivable from these structural facts.
-    fn spawn_dirs(&self) -> SpawnDirs {
-        SpawnDirs::new(self.cwd.clone(), self.granted_dirs.clone())
-            .with_carveouts(self.read_only_carveouts.clone())
+    ///
+    /// Each path is made absolute against this process's current directory. A service
+    /// that sets no `work_dir` runs in afkd's own working directory, carried as `.`, and
+    /// a worktree copy under it as `./.afkd/…`; a confining backend binds each path
+    /// inside a fresh root, where a relative one names that root and not the directory
+    /// the spawn runs in (`bwrap --bind . .` mounts the host cwd over the sandbox's `/`).
+    /// Fails when the current directory cannot be read, so the spawn fails closed
+    /// (ADR-0011 §5) rather than binding a relative path.
+    fn spawn_dirs(&self) -> std::io::Result<SpawnDirs> {
+        let absolute = |dirs: &[PathBuf]| -> std::io::Result<Vec<PathBuf>> {
+            dirs.iter().map(std::path::absolute).collect()
+        };
+        let working_dir = self.cwd.as_ref().map(std::path::absolute).transpose()?;
+        Ok(SpawnDirs::new(working_dir, absolute(&self.granted_dirs)?)
+            .with_carveouts(absolute(&self.read_only_carveouts)?)
             // The run context so the composer late-binds a deferred `@{run:KEY}` sandbox
             // path (e.g. `read_write "@{run:scratch_dir}"`) to this run's actual value at
             // spawn (ADR-0011 §4.3), not to a frozen load-time literal. Built from the
             // `RunContext`, not the child `env`, so an override cannot move the boundary.
-            .with_context(self.context.clone())
+            .with_context(self.context.clone()))
     }
 
     /// Build the real `Command` for this spec, applying `plan`'s launcher prefix:
@@ -484,26 +496,31 @@ impl ChildProcessGroups {
         // Compose the opaque stack with the spec's structural dirs into the
         // effective policy, then route per ADR-0011 §7. An empty stack composes to
         // `None`: the plan is identity and the Command is exactly what the spec
-        // described — the unconfined path, byte-for-byte unchanged.
-        let plan = match compose(sandbox, &spec.spawn_dirs())
-            .map_err(|err| std::io::Error::other(err.to_string()))?
-        {
-            None => LaunchPlan::identity(),
-            Some(resolved) => match &self.confiner {
-                // A backend is installed: translate the composed policy to a plan.
-                Some(confiner) => confiner
-                    .confine(&resolved)
-                    .map_err(|err| std::io::Error::other(err.to_string()))?,
-                // No backend on this platform, but the policy needs confinement:
-                // FAIL CLOSED (ADR-0011 §5) — never a silent unconfined fallback.
-                None => {
-                    return Err(std::io::Error::other(
-                        "sandbox confinement required but no backend is installed \
-                         on this platform; refusing to spawn unconfined",
-                    ))
-                }
-            },
+        // described — the unconfined path, byte-for-byte unchanged. It binds nothing,
+        // so it never reads the current directory the structural dirs resolve against.
+        let dirs = if sandbox.0.is_empty() {
+            SpawnDirs::default()
+        } else {
+            spec.spawn_dirs()?
         };
+        let plan =
+            match compose(sandbox, &dirs).map_err(|err| std::io::Error::other(err.to_string()))? {
+                None => LaunchPlan::identity(),
+                Some(resolved) => match &self.confiner {
+                    // A backend is installed: translate the composed policy to a plan.
+                    Some(confiner) => confiner
+                        .confine(&resolved)
+                        .map_err(|err| std::io::Error::other(err.to_string()))?,
+                    // No backend on this platform, but the policy needs confinement:
+                    // FAIL CLOSED (ADR-0011 §5) — never a silent unconfined fallback.
+                    None => {
+                        return Err(std::io::Error::other(
+                            "sandbox confinement required but no backend is installed \
+                         on this platform; refusing to spawn unconfined",
+                        ))
+                    }
+                },
+            };
         let mut command = spec.build(&plan);
         command.process_group(0);
         // Spawn under the groups lock so the child is registered atomically with its
@@ -912,6 +929,52 @@ mod tests {
         );
     }
 
+    /// A confined spawn's structural dirs reach the backend **absolute**, resolved
+    /// against the current directory: a service with no `work_dir` runs in `.`, and a
+    /// worktree copy under it is `./.afkd/…`. Handed on as written, `bwrap --bind . .`
+    /// mounts the host cwd over the sandbox's `/`, hiding every read-only grant.
+    #[test]
+    fn a_relative_structural_dir_reaches_the_backend_absolute() {
+        struct Recording(Arc<StdMutex<Vec<ResolvedPolicy>>>);
+        impl Confiner for Recording {
+            fn confine(&self, policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
+                self.0
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(policy.clone());
+                Ok(LaunchPlan::identity())
+            }
+        }
+        let seen = Arc::new(StdMutex::new(Vec::new()));
+        let process_groups =
+            ChildProcessGroups::with_confiner(Box::new(Recording(Arc::clone(&seen))));
+        let spec = SpawnSpec::new("true")
+            .current_dir(".")
+            .granted_dirs(vec![PathBuf::from(
+                "./.afkd/worktrees/wörker/261018-073511",
+            )])
+            .read_only_carveouts(vec![PathBuf::from(
+                "./.afkd/worktrees/wörker/261018-073511/.git/hooks",
+            )])
+            .stdio(SpawnStdio::PipedCapture);
+        process_groups
+            .run_tracked("run-r", &spec, &sandboxed_stack())
+            .expect("ran confined");
+
+        let cwd = std::env::current_dir().expect("the test's current directory");
+        let recorded = seen.lock().unwrap_or_else(|p| p.into_inner());
+        let paths: Vec<PathBuf> = recorded[0].fs.iter().map(|(p, _)| p.clone()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                cwd.clone(),
+                cwd.join(".afkd/worktrees/wörker/261018-073511"),
+                cwd.join(".afkd/worktrees/wörker/261018-073511/.git/hooks"),
+            ],
+            "every structural dir is bound at its absolute path, `.` components dropped"
+        );
+    }
+
     /// An **empty** stack composes to `None` ⇒ unconfined: no launcher is
     /// prepended even with a backend installed, so the program runs exactly as
     /// configured (byte-for-byte the no-sandbox behavior — no regression).
@@ -951,7 +1014,9 @@ mod tests {
                 "/home/u/.local/state/afkd/runs/build/RUN_ID".to_string(),
             )]))
             .envs([("AFKD_SCRATCH_DIR", "/tmp/bogus-override")]);
-        let dirs = spec.spawn_dirs();
+        let dirs = spec
+            .spawn_dirs()
+            .expect("the current directory is readable");
         assert_eq!(
             dirs.context.get("scratch_dir").map(String::as_str),
             Some("/home/u/.local/state/afkd/runs/build/RUN_ID"),

@@ -1372,7 +1372,8 @@ fn collect_retuning(steps: &[Step], out: &mut Vec<(String, AgentOverride)>) {
             | Step::InParallel { body } => {
                 collect_retuning(body, out);
             }
-            // v2 code: unloaded until step 15, which walks the IR's agent references here.
+            // v2 code holds no retuning call: v2 has no call-site overrides (lang-v2 §9.3),
+            // and a different setting is a second agent, which the agent list registers.
             Step::Code { .. } => {}
             _ => {}
         }
@@ -1503,7 +1504,8 @@ fn collect_call_site_skills(steps: &[Step], out: &mut Vec<(String, String)>) {
             | Step::InParallel { body } => {
                 collect_call_site_skills(body, out);
             }
-            // v2 code: unloaded until step 15, which walks the IR's agent references here.
+            // v2 code holds no call-site `skills`: v2 has no call-site overrides (lang-v2
+            // §9.3), and a skill is an agent setting, which the `config.agents` pass reads.
             Step::Code { .. } => {}
             _ => {}
         }
@@ -2042,10 +2044,10 @@ fn build_service(
     // which pushes a named policy onto the run's confinement stack for an
     // `in_sandbox` body's dynamic extent. There is no per-service seed (ADR-0015 §3).
 
-    // A config with no `in_sandbox` step declares no confinement requirement (no
-    // probe); a config that uses one declares a sandbox readiness probe — without
-    // naming any construct by kind. `doctor` walks the built graph reading this
-    // field; the supervisor ignores it.
+    // A config with no sandbox scope declares no confinement requirement (no probe); a
+    // config that uses one declares a sandbox readiness probe — without naming any
+    // construct by kind. `doctor` walks the built graph reading this field; the
+    // supervisor ignores it.
     let mut host_requirements: Vec<HostRequirement> = worker_requirements.to_vec();
     // A **plugin** trigger's own declarations join them (ADR-0082): a built-in trigger
     // needs nothing but the network, but an out-of-tree one names an executable in its
@@ -2556,22 +2558,27 @@ pub(crate) fn sandbox_registry(sandboxes: &[Sandbox]) -> Vec<(String, SandboxPol
 }
 
 /// The distinct confinement [`SandboxStack`]s a `service` **actually applies** via
-/// `in_sandbox` scopes in its reachable bodies (ADR-0015 §2), each as a
-/// single-element stack the platform backend must be able to confine on this host
+/// `in_sandbox` or `with sandbox(…)` scopes in its reachable bodies (ADR-0015 §2), each
+/// as a single-element stack the platform backend must be able to confine on this host
 /// (ADR-0014 §7). This is the doctor-only readiness gathering: it walks the
-/// constructed graph — the service's `init`/`on_trigger`/`cleanup` plus every
-/// `workflow` reachable through `run_workflow` — for `in_sandbox NAME` steps,
-/// resolves each named policy through `registry`, and yields one stack per
-/// distinct policy used.
+/// constructed graph — the service's `init`/`on_trigger`/`cleanup`, v2 slots and hooks
+/// included, plus every `workflow` and proc they reach — with the drift walk
+/// [`collect_reachable_refs`], resolves each named policy through `registry`, and
+/// yields one stack per distinct policy used.
 ///
-/// A service with no `in_sandbox` anywhere yields **nothing** (no probe); one that
-/// uses `in_sandbox` yields a sandbox readiness probe. No construct is named by
-/// kind: the walk dispatches on `Step` shape, exactly as the break-in-parallel and
+/// The walk reads v1 `in_sandbox NAME` steps and **every** sandbox a v2 body or reached
+/// proc names, not only a literal `with sandbox(NAME)`: `sandbox(…)` takes a value, so a
+/// proc that confines with its parameter is handed the sandbox at a call site, and
+/// confinement selection fails *open* on an under-report (ADR-0011 §5).
+///
+/// A service with no sandbox anywhere yields **nothing** (no probe); one that
+/// uses a sandbox yields a sandbox readiness probe. No construct is named by
+/// kind: the walk dispatches on `Step` and IR shape, exactly as the break-in-parallel and
 /// retuning walks do. Each named policy resolves through the *opaque* registry — no
 /// intent key is read here (that is the `afkd-sandbox` algebra's job, ADR-0011
 /// §6); the system-side probe asks the backend for a dry-run.
 ///
-/// Each yielded stack is paired with the `in_sandbox NAME` that selected it, so the
+/// Each yielded stack is paired with the sandbox name that selected it, so the
 /// policy name rides the `Confinable` requirement through to `doctor` (which names
 /// each sandbox check by its policy). Callers that only need a yes/no
 /// ([`uses_in_sandbox`]) just test emptiness.
@@ -2581,6 +2588,7 @@ pub(crate) fn confinable_stacks(
     registry: &[(String, SandboxPolicy)],
 ) -> Vec<(String, SandboxStack)> {
     let mut names: Vec<String> = Vec::new();
+    let mut refs = ReachableRefs::default();
     let mut seen_workflows: Vec<&str> = Vec::new();
     // The whole-service `sandbox NAME` property is sugar over an outermost
     // `in_sandbox NAME` around every body (ADR-0015 §2). A service confined *only*
@@ -2590,7 +2598,12 @@ pub(crate) fn confinable_stacks(
         names.push(name.clone());
     }
     for body in service.bodies() {
-        collect_in_sandbox_names(body, config, &mut names, &mut seen_workflows);
+        collect_reachable_refs(body, config, &mut refs, &mut seen_workflows);
+    }
+    for name in refs.sandboxes {
+        if !names.contains(&name) {
+            names.push(name);
+        }
     }
     names
         .into_iter()
@@ -2604,7 +2617,8 @@ pub(crate) fn confinable_stacks(
 }
 
 /// Whether a `service` **applies** any sandbox — i.e. its reachable bodies use an
-/// `in_sandbox` scope referencing a defined policy (ADR-0015 §2). The run-time
+/// `in_sandbox` or `with sandbox(…)` scope, or name a sandbox in reachable v2 code,
+/// referencing a defined policy (ADR-0015 §2). The run-time
 /// confiner selection (fail-closed) and the doctor gathering share this one
 /// key-blind reachability fact, so a service is "sandboxed" by the same definition
 /// in both. `registry`-resolved names are filtered, so an `in_sandbox` to an
@@ -2621,63 +2635,6 @@ pub(crate) fn uses_in_sandbox(
     registry: &[(String, SandboxPolicy)],
 ) -> bool {
     !confinable_stacks(config, service, registry).is_empty()
-}
-
-/// Walk `steps` (and every nested body, plus `run_workflow` targets) appending the
-/// distinct `in_sandbox` names used. `seen_workflows` guards against a
-/// `run_workflow` reference cycle so the walk terminates.
-fn collect_in_sandbox_names<'a>(
-    steps: &'a [Step],
-    config: &'a Config,
-    names: &mut Vec<String>,
-    seen_workflows: &mut Vec<&'a str>,
-) {
-    for step in steps {
-        match step {
-            Step::InSandbox { name, body } => {
-                if !names.contains(name) {
-                    names.push(name.clone());
-                }
-                collect_in_sandbox_names(body, config, names, seen_workflows);
-            }
-            // `if` has two bodies: an `in_sandbox` inside an `else` branch counts too.
-            Step::If {
-                body, else_body, ..
-            } => {
-                collect_in_sandbox_names(body, config, names, seen_workflows);
-                collect_in_sandbox_names(else_body, config, names, seen_workflows);
-            }
-            Step::Repeat { body, .. }
-            | Step::InWorktree { body, .. }
-            | Step::InParallel { body }
-            // Dead post-expansion (the loop pass leaves no `foreach` in a lowered
-            // `Config`), but recurse the body so a sandbox reachable only through a
-            // loop still counts even if that invariant ever regresses — confinement
-            // selection fails *open* on an under-report (ADR-0011 §5), so this walk
-            // matches the hardening [`collect_reachable_refs`] already carries.
-            | Step::ForEach { body, .. } => {
-                collect_in_sandbox_names(body, config, names, seen_workflows);
-            }
-            // `in_env` is a body-bearing wrapper too: an `in_sandbox` nested inside
-            // an `in_env` must still be reached (ADR-0023).
-            Step::InEnv { body, .. } => {
-                collect_in_sandbox_names(body, config, names, seen_workflows);
-            }
-            // Descend into a `run_workflow` target once (the `seen` guard breaks a
-            // reference cycle so the walk terminates).
-            Step::RunWorkflow { name } if !seen_workflows.contains(&name.as_str()) => {
-                seen_workflows.push(name);
-                if let Some(wf) = config.workflows.iter().find(|w| &w.name == name) {
-                    collect_in_sandbox_names(&wf.steps, config, names, seen_workflows);
-                }
-            }
-            // v2 code: unloaded until step 15, which walks the IR's `with sandbox(…)` scopes
-            // here. This walk fails open on an under-report (ADR-0011 §5), so step 15 must not
-            // leave this arm as it is.
-            Step::Code { .. } => {}
-            _ => {}
-        }
-    }
 }
 
 /// The exit intent of a completed invocation, mapped by the binary to a process
@@ -5257,8 +5214,8 @@ mod tests {
         // A service is "sandboxed" iff its reachable bodies apply an `in_sandbox`
         // scope (ADR-0015 §2/§3) — defining a `sandbox` but never wrapping with it
         // is NOT confinement; wrapping (even via a reachable workflow) is.
-        // On v1: the walk reads `in_sandbox` steps, which a v2 slot is not (its `with
-        // sandbox` is code).
+        // On v1: it pins the walk's `in_sandbox` arm. The v2 `with sandbox(…)` twin is
+        // the test below.
         let cfg = v1::load_src(
             r#"
             sandbox repo-only { network none }
@@ -5277,6 +5234,124 @@ mod tests {
         let registry = sandbox_registry(&cfg.sandboxes);
         assert!(uses_in_sandbox(&cfg, by_name("applies"), &registry));
         assert!(!uses_in_sandbox(&cfg, by_name("defines_only"), &registry));
+    }
+
+    #[test]
+    fn uses_in_sandbox_reads_every_sandbox_v2_code_names() {
+        // A v2 body confines through `with sandbox(…)`, which is code, not an `in_sandbox`
+        // step. Each service reaches its sandbox another way: straight in the slot, two
+        // procs down, through a proc's `core.Sandbox` parameter (the sandbox is written
+        // only at the call site), in an `else`, in `on_stop` alone, and in a `parallel
+        // for` branch. Every one applies a sandbox, so every one must read as confined —
+        // an under-report runs it unconfined (ADR-0011 §5).
+        let cfg = load_src(
+            r#"import "core"; import "core:interval"
+
+            jail :: sandbox { network none; read_write [ "/tmp" ]; read_only [ "/usr" ] }
+            other :: sandbox { network host }
+
+            inner :: proc() {
+              with sandbox(jail) {
+                $ echo "ünïcode — inner" > ok.txt
+              }
+            }
+            outer :: proc() {
+              inner()
+            }
+            boxed :: proc(s: core.Sandbox) {
+              with sandbox(s) {
+                $ true
+              }
+            }
+
+            direct :: service(interval) {
+              every 1s
+              on_run(run: core.Run) {
+                $ echo before
+                with sandbox(jail) {
+                  $ echo OK > ok.txt
+                }
+              }
+            }
+            via_proc :: service(interval) {
+              every 1s
+              on_run(run: core.Run) {
+                outer()
+              }
+            }
+            via_param :: service(interval) {
+              every 1s
+              on_run(run: core.Run) {
+                boxed(other)
+              }
+            }
+            in_else :: service(interval) {
+              every 1s
+              on_run(run: core.Run) {
+                if sh("true").ok {
+                  $ true
+                } else {
+                  with sandbox(jail) {
+                    $ true
+                  }
+                }
+              }
+            }
+            in_on_stop :: service(interval) {
+              every 1s
+              on_run(run: core.Run) {
+                $ true
+              }
+              on_stop() {
+                with sandbox(jail) {
+                  $ echo torn >> cleanup.txt
+                }
+              }
+            }
+            in_parallel_for :: service(interval) {
+              every 1s
+              on_run(run: core.Run) {
+                parallel for x in [ "a", "b" ] {
+                  with sandbox(jail) {
+                    $ true
+                  }
+                }
+              }
+            }
+            unconfined :: service(interval) {
+              every 1s
+              on_run(run: core.Run) {
+                $ echo "no sandbox here"
+              }
+            }
+            "#,
+        );
+        let by_name = |n: &str| cfg.services.iter().find(|s| s.name == n).unwrap();
+        let registry = sandbox_registry(&cfg.sandboxes);
+        for name in [
+            "direct",
+            "via_proc",
+            "via_param",
+            "in_else",
+            "in_on_stop",
+            "in_parallel_for",
+        ] {
+            assert!(
+                uses_in_sandbox(&cfg, by_name(name), &registry),
+                "{name} applies a sandbox but reads as unconfined"
+            );
+        }
+        assert!(!uses_in_sandbox(&cfg, by_name("unconfined"), &registry));
+        // The walk yields the sandbox each service names, not just "something".
+        let names = |n: &str| {
+            confinable_stacks(&cfg, by_name(n), &registry)
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names("direct"), vec!["jail"]);
+        assert_eq!(names("via_proc"), vec!["jail"]);
+        assert_eq!(names("via_param"), vec!["other"]);
     }
 
     #[test]
@@ -5478,6 +5553,43 @@ mod tests {
         assert!(
             matches!(confinables[0], HostRequirement::Confinable { name, .. } if name == "locked"),
             "and it still names the policy: {confinables:?}"
+        );
+    }
+
+    #[test]
+    fn gather_probes_a_sandbox_applied_only_through_with_sandbox() {
+        // No `sandbox` setting: the service confines only through a v2 `with sandbox(…)`
+        // scope, after an unconfined command. `doctor` must probe that policy exactly as
+        // it probes the setting's.
+        let reqs = gather_for(
+            r#"import "core"; import "core:interval"
+
+            locked :: sandbox { network none; read_write [ "/repo" ] }
+
+            boxed :: service(interval) {
+              every    1s
+              work_dir "/repo"
+              on_run(run: core.Run) {
+                $ echo before
+                with sandbox(locked) {
+                  $ echo OK > ok.txt
+                }
+              }
+            }
+            "#,
+        );
+        let confinables: Vec<_> = reqs
+            .iter()
+            .filter(|r| matches!(r, HostRequirement::Confinable { .. }))
+            .collect();
+        assert_eq!(
+            confinables.len(),
+            1,
+            "the `with sandbox` scope declares one probe: {reqs:?}"
+        );
+        assert!(
+            matches!(confinables[0], HostRequirement::Confinable { name, .. } if name == "locked"),
+            "and it names the policy: {confinables:?}"
         );
     }
 

@@ -175,7 +175,7 @@ impl EffectiveDef {
 pub(crate) struct ReachableRefs {
     workflows: Vec<String>,
     pub(crate) agents: Vec<String>,
-    sandboxes: Vec<String>,
+    pub(crate) sandboxes: Vec<String>,
 }
 
 /// Compute a service's [`EffectiveDef`] (ADR-0028): walk its bodies, including v2 code
@@ -225,9 +225,10 @@ fn resolve_sorted<T: Clone>(names: &[String], defs: &[T], name_of: impl Fn(&T) -
 
 /// Walk `steps` (and nested bodies, plus `run_workflow` targets and v2 procs once)
 /// appending the distinct shared-resource names referenced. A v2 [`Step::Code`] body is
-/// walked through its IR by [`collect_code_refs`]. Mirrors the existing reachability walks
-/// ([`crate::collect_in_sandbox_names`]/[`crate::collect_retuning`]); `seen_workflows` breaks a
-/// `run_workflow` or proc reference cycle so the walk terminates.
+/// walked through its IR by [`collect_code_refs`]. Mirrors the existing reachability walk
+/// [`crate::collect_retuning`], and is the walk [`crate::confinable_stacks`] reads its
+/// sandboxes from; `seen_workflows` breaks a `run_workflow` or proc reference cycle so the
+/// walk terminates.
 ///
 /// The `match` below is **deliberately exhaustive**: no `_ =>` arm, no `..` in a
 /// pattern. Reload staleness must have no false negatives, so a new ref-bearing or
@@ -1421,15 +1422,16 @@ mod tests {
         );
     }
 
-    /// The crate's two production step-walks — [`collect_reachable_refs`] (drift) and
-    /// [`crate::collect_in_sandbox_names`] (confinement) — must agree on which sandboxes a
-    /// service reaches. A `foreach` body is the one place they diverged: the loop pass
-    /// expands every `foreach` away before lowering, so a loaded `Config` cannot hold
-    /// one and the arm is unreachable in practice — but the drift walk recurses it
+    /// Drift ([`effective_def`]) and confinement ([`crate::confinable_stacks`]) must agree
+    /// on which sandboxes a service reaches. They share one walk,
+    /// [`collect_reachable_refs`], but differ after it: confinement filters through the
+    /// registry, drift resolves and sorts. A `foreach` body is where the two once diverged:
+    /// the loop pass expands every `foreach` away before lowering, so a loaded `Config`
+    /// cannot hold one and the arm is unreachable in practice — but the walk recurses it
     /// anyway, precisely so the invariant regressing is not silent, and confinement
     /// fails **open** (`select_confiner` ⇒ `Unconfined`, ADR-0011 §5) when it
     /// under-reports. So the node is spliced in by hand, and the assertion is the two
-    /// walks reading the same fixture, not a hand-written expectation of either.
+    /// readings of the same fixture, not a hand-written expectation of either.
     #[test]
     fn a_sandbox_reached_only_through_a_foreach_body_is_seen_by_both_walks() {
         // On v1: the two walks read v1 steps, spliced below by hand.

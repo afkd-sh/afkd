@@ -109,9 +109,8 @@ bosse :: service(interval) {
 /// observation does not depend on the confined statement succeeding. The same host gates
 /// as `env_vars_overlay_crosses_the_sandbox_push`: `bwrap` on `PATH`, and a preflight
 /// that a confined child can actually execute here.
-// Proves, once the gap closes, that a package-local sandbox confines a command that runs.
+// Proves that a package-local sandbox confines a command that runs.
 #[test]
-#[ignore = "select_confiner never walks v2 `with sandbox(…)` scopes (app/src/lib.rs Step::Code arm), so a confined spawn fails closed"]
 fn a_package_local_sandbox_resolves_to_its_packages_sandbox() {
     if !bwrap_available() {
         eprintln!("skipping: `bwrap` not on PATH (with sandbox needs a confiner)");
@@ -263,9 +262,8 @@ worker :: service(interval) {
 /// the `bwrap` boundary. Gated (loud-skip, in this order) on `bwrap_available` then the
 /// `sandbox_confinement_usable` preflight (which also skips when `bwrap` is present but
 /// user namespaces are denied); **no** `git_available` — there is no worktree here.
-// Proves, once the gap closes, that an env overlay reaches a command confined inside it.
+// Proves that an env overlay reaches a command confined inside it.
 #[test]
-#[ignore = "select_confiner never walks v2 `with sandbox(…)` scopes (app/src/lib.rs Step::Code arm), so a confined spawn fails closed"]
 fn env_vars_overlay_crosses_the_sandbox_push() {
     if !bwrap_available() {
         eprintln!("skipping: `bwrap` not on PATH (with sandbox needs a confiner)");

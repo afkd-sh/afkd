@@ -100,7 +100,8 @@ pub enum ConfinerSelection {
 ///
 /// Steps:
 /// 1. Find the services that **apply** a sandbox — i.e. whose reachable bodies use
-///    an `in_sandbox` scope referencing a defined policy (ADR-0015 §2), reusing
+///    an `in_sandbox` or `with sandbox(…)` scope, or name a sandbox in reachable v2
+///    code, referencing a defined policy (ADR-0015 §2), reusing
 ///    the crate's key-blind `uses_in_sandbox` walk — **no key reads**, no
 ///    enforcement (it is gone, §5).
 /// 2. Probe the environment for a backend ([`bwrap_available`]): Linux + `bwrap`
@@ -114,14 +115,14 @@ pub enum ConfinerSelection {
 ///      [`ConfinerSelection::Refused`] (fail closed, unconditional — ADR-0011 §5).
 pub fn select_confiner(config: &Config) -> ConfinerSelection {
     // Build the name→policy registry **once** and reuse it across every service:
-    // `uses_in_sandbox` resolves `in_sandbox` names through it, so threading the
+    // `uses_in_sandbox` resolves sandbox names through it, so threading the
     // prebuilt registry in keeps this an O(services + sandboxes) walk rather than
     // rebuilding the registry per service. Behavior is identical (same resolution).
     let registry = sandbox_registry(&config.sandboxes);
 
-    // The services that apply a sandbox via an `in_sandbox` scope. The walk is
-    // key-blind (it inspects `Step` shape, reads no policy key); a service with no
-    // `in_sandbox` step is unsandboxed (ADR-0015 §3).
+    // The services that apply a sandbox via an `in_sandbox` or `with sandbox(…)` scope.
+    // The walk is key-blind (it inspects `Step` and IR shape, reads no policy key); a
+    // service that names no sandbox is unsandboxed (ADR-0015 §3).
     let sandboxed: Vec<&str> = config
         .services
         .iter()
@@ -275,6 +276,39 @@ s :: service(interval) {
             // No bwrap: a declared sandbox must fail closed, never run unconfined.
             let ConfinerSelection::Refused(r) = selection else {
                 unreachable!("no bwrap + sandbox ⇒ Refused (fail closed)")
+            };
+            assert_eq!(r.service, "s");
+        }
+    }
+
+    #[test]
+    fn a_with_sandbox_scope_alone_selects_a_backend_or_fails_closed() {
+        // The v2 twin of the test above: no `sandbox` setting, only a `with sandbox(…)`
+        // scope after an unconfined command. It must select a backend or fail closed,
+        // and never read as unsandboxed.
+        let cfg = load_src(
+            r#"import "core"; import "core:interval"
+
+repo_only :: sandbox { network none; read_write [ "/repo" ] }
+
+s :: service(interval) {
+  every 1h
+  work_dir "/repo"
+  on_run(run: core.Run) {
+    $ echo before
+    with sandbox(repo_only) {
+      $ true
+    }
+  }
+}
+"#,
+        );
+        let selection = select_confiner(&cfg);
+        if bwrap_available() {
+            assert!(matches!(selection, ConfinerSelection::Confiner(_)));
+        } else {
+            let ConfinerSelection::Refused(r) = selection else {
+                unreachable!("no bwrap + with sandbox ⇒ Refused (fail closed)")
             };
             assert_eq!(r.service, "s");
         }

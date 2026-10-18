@@ -1120,6 +1120,85 @@ fn doctor_reads_a_package_local_sandbox_setting_exactly_as_the_qualified_one() {
     );
 }
 
+#[test]
+fn doctor_probes_a_with_sandbox_scope_exactly_as_the_sandbox_setting() {
+    // The regression: `doctor` and the run-time confiner selection found a service's
+    // sandbox through a walk that read v1 `in_sandbox` steps and skipped v2 code, so a
+    // service confined only by `with sandbox(…)` read as needing no backend (`0 of 0`)
+    // and its confined spawns failed closed at run time.
+    //
+    // A PARITY test, built like the package-local one above: the two configs differ only
+    // in how the service applies `scratch` — the `sandbox` setting, or a `with
+    // sandbox(scratch)` scope after an unconfined command — so every check line `doctor`
+    // prints, and its exit code, must be identical whatever this host's backend answers.
+    let doctor_output = |scoped: bool| -> (Option<i32>, String) {
+        let home = TempDir::new().expect("tempdir");
+        let root = home.path().display();
+        let (setting, body) = if scoped {
+            (
+                "",
+                "$ echo \"before — ünïcode\"\n    with sandbox(scratch) {\n      $ printf 'a\\nb' > out.txt\n    }",
+            )
+        } else {
+            ("  sandbox  scratch\n", "$ printf 'a\\nb' > out.txt")
+        };
+        write_sibling(
+            home.path(),
+            "daemon.afkd",
+            &format!(
+                r#"import "core"; import "core:interval"
+
+scratch :: sandbox {{
+  network    none
+  read_write [ "{root}/out" ]
+  read_only  [ "/usr", "/etc" ]
+}}
+
+writer :: service(interval) {{
+  every 1h
+
+  work_dir "{root}/out"
+{setting}
+  on_run(run: core.Run) {{
+    {body}
+  }}
+}}
+"#
+            ),
+        );
+        std::fs::create_dir_all(home.path().join("out")).expect("mk the work dir");
+        let output = cmd_with_home(&home).arg("doctor").output().expect("doctor");
+        let combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let checks: String = combined
+            .lines()
+            .filter(|l| l.contains("sandbox") || l.contains("ready"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        (output.status.code(), checks)
+    };
+
+    let (scoped_code, scoped_checks) = doctor_output(true);
+    let (setting_code, setting_checks) = doctor_output(false);
+    assert_eq!(
+        scoped_checks, setting_checks,
+        "a `with sandbox` scope and the `sandbox` setting must read alike"
+    );
+    assert_eq!(scoped_code, setting_code);
+    // …and the shared reading is a real check, not a shared `0 of 0` blind spot.
+    assert!(
+        !scoped_checks.contains("0 of 0"),
+        "the `with sandbox` scope must be probed: {scoped_checks}"
+    );
+    assert!(
+        scoped_checks.contains("sandbox") && scoped_checks.contains("scratch"),
+        "the row names the policy: {scoped_checks}"
+    );
+}
+
 /// The three shipped examples that define the `repo_only` sandbox: the tour, and the
 /// sandbox and constants lessons.
 const SANDBOX_EXAMPLES: [&str; 3] = [

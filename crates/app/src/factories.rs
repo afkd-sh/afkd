@@ -812,7 +812,9 @@ fn check_plugin_commands(
             // `Config`), walked anyway so the check never fails open if that
             // invariant regresses.
             | Step::ForEach { body, .. } => check_plugin_commands(providers, body, errors),
-            // v2 code: unloaded until step 15, which walks the IR's plugin actions here.
+            // v2 code holds no `run_plugin`: a plugin action is a call the `afkd_lang`
+            // checker resolves against the plugin's manifest at load, so an unknown action
+            // never reaches this pass.
             Step::Code { .. } => {}
             _ => {}
         }
