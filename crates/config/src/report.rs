@@ -131,6 +131,10 @@ pub struct LoadOutcome {
     /// [`load`](crate::ConfigLoaderBuilder::load) records no edges: it stops at the first
     /// fault, and no caller of it wants the list.
     pub includes: Vec<IncludeEdge>,
+    /// Every `import "@scope/name"` of a plugin in every file a v2 load read — `includes`'
+    /// twin for a language whose files import rather than include. Recorded even when the
+    /// load has errors, since a file that imports a plugin still imports it. Empty for v1.
+    pub imports: Vec<ImportEdge>,
 }
 
 /// One `include` directive the collecting walk followed, located at the file it is
@@ -152,6 +156,18 @@ pub struct IncludeEdge {
     /// disk at load time, while the question "does this directive reach into that tree"
     /// does not — and a glob whose directory cannot even be listed still has to answer it.
     pub resolved: PathBuf,
+}
+
+/// One plugin `import` a v2 load read, located at the file it is **written in** — the seam
+/// a caller asking "does any file of this config still import that plugin?" reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportEdge {
+    /// The file the `import` is written in.
+    pub file: PathBuf,
+    /// The import's line in `file`.
+    pub line: usize,
+    /// The plugin's install name exactly as the import writes it, `@scope/name`.
+    pub plugin: String,
 }
 
 #[cfg(test)]

@@ -482,11 +482,15 @@ pub(crate) fn install_report_lines(report: &InstallReport) -> Vec<String> {
         "Installed {} {} ({}) from {}",
         report.name, report.version, report.shape, report.source
     )];
-    // A companion is the one shape the daemon runs, and installing it deliberately does not:
-    // the config naming it is what does (ADR-0082 §12), so that is what this line points at.
-    // No path — the sentence names no file, so it takes no `→` glyph.
+    // A companion is the one shape the daemon runs, and installing it is the opt-in: every
+    // installed companion runs from the daemon's next start or reload, its settings read
+    // from `plugins/<name>.afkd` (lang-v2 §16.1, §16.4), so that is the file this line points
+    // at. It names a path, so it takes the `→` glyph.
     if report.shape == COMPANION_SHAPE {
-        lines.push("  name it in a `plugin` block and the daemon will run it".to_string());
+        lines.push(format!(
+            "  → the daemon runs it from its next start or reload, configured by plugins/{}.afkd",
+            report.name
+        ));
     }
     lines
 }
@@ -1310,7 +1314,9 @@ mod tests {
             vec![
                 "Installed web 0.3.1 (companion) from https://github.com/example/afkd-linear"
                     .to_string(),
-                "  name it in a `plugin` block and the daemon will run it".to_string(),
+                "  → the daemon runs it from its next start or reload, configured by \
+                 plugins/web.afkd"
+                    .to_string(),
             ]
         );
 

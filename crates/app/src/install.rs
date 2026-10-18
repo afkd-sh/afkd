@@ -57,7 +57,8 @@ use crate::fetch::{fetch_into, FetchFault, PluginSource};
 use crate::paths::{anchor_unset, config_dir, Family, PLUGINS_SUBDIR_LEAF};
 use crate::pluginindex::{index_url, is_name, resolve, IndexFault};
 use crate::plugins::{
-    install_name, manifest_facts, same_plugin, InstalledPlugin, ManifestFacts, MANIFEST_FILENAME,
+    install_name, manifest_facts, same_plugin, InstalledPlugin, ManifestFacts, Shape,
+    MANIFEST_FILENAME,
 };
 use crate::reconcile::{collect_reachable_refs, ReachableRefs};
 
@@ -387,6 +388,22 @@ pub enum PluginVerbError {
         /// One sentence per including directive.
         includes: Vec<String>,
     },
+    /// A file of the config-of-record still `import`s the conf pack — [`Self::IncludedBy`]'s
+    /// counterpart under a v2 config, where a pack's files are loaded by the import that
+    /// names it. Removing the pack under a live import turns the next load into an
+    /// unknown-plugin fault, so the refusal names each importing file and line, which the
+    /// operator has to edit (afkd never edits their config).
+    #[error(
+        "plugin `{plugin}` is a conf pack the config still imports — {}; take the \
+         `import` out first, then try again",
+        imports.join(", ")
+    )]
+    ImportedBy {
+        /// The plugin.
+        plugin: String,
+        /// One sentence per importing file and line.
+        imports: Vec<String>,
+    },
     /// A filesystem effect failed. The offending path is carried.
     #[error("{}: {source}", path.display())]
     Io {
@@ -620,9 +637,10 @@ fn advance(
 /// else (ADR-0082 §10).
 ///
 /// Refuses while the config-of-record names one of its kinds, naming the service that
-/// holds it — a kind must not vanish out from under a config that still spells it — and,
-/// on the same terms, while that config still `include`s files from the plugin's own
-/// directory, naming the including file and line.
+/// holds it (and, for a worker kind, the agent it sits on) — a kind must not vanish out
+/// from under a config that still spells it — and, on the same terms, while that config
+/// still `include`s files from the plugin's own directory or, for a conf pack, while one of
+/// its files still `import`s it, naming the including or importing file and line.
 ///
 /// The directory is `rename(2)`d into staging and cleared from there, so the plugins root
 /// never holds a half-cleared tree.
@@ -658,6 +676,24 @@ pub fn uninstall_plugin(name: &str) -> Result<UninstallReport, PluginVerbError> 
             plugin: entry.name,
             includes,
         });
+    }
+    // …and its v2 spelling, for the shape whose files a v2 config loads by importing it. A
+    // conf pack only: the other shapes' imports are not asked about here.
+    if entry.shape == Shape::ConfPack {
+        let imports = match crate::default_config_path() {
+            Ok(path) => config_imports(
+                &install_name(&entry.name),
+                &path,
+                &ProviderRegistry::installed().0,
+            ),
+            Err(_) => Vec::new(),
+        };
+        if !imports.is_empty() {
+            return Err(PluginVerbError::ImportedBy {
+                plugin: entry.name,
+                imports,
+            });
+        }
     }
 
     let stage = StagingDir::new(&config_dir)?;
@@ -1256,11 +1292,17 @@ impl Holder {
 
 /// Every sentence naming a service that holds one of `plugin`'s kinds, empty when none does.
 ///
-/// The kinds come from the plugin's own declarations rather than from re-parsing the
-/// `"trigger linear"` strings `afkd plugins` displays, so the check reads structure and not
-/// a rendering. A worker kind sits on an *agent*, so the service that holds it is found
-/// through the same reachability walk the reload's staleness model uses — an agent reached
-/// only through a `run_workflow` nested inside an `in_sandbox` still counts.
+/// Each kind the config names is looked up the way the build looks it up —
+/// [`Plugins::trigger`](crate::plugins::Plugins::trigger) and its worker twin, a proto 1
+/// kind by its bare name and a proto 2 one as the lowered `<install>.<kind>` — and held when
+/// the declaration that answers belongs to `plugin`. So the check reads structure and not
+/// the `"trigger linear"` strings `afkd plugins` displays, and a same-named kind under
+/// another install is a different kind. The sentence names the manifest's own kind, which
+/// no file's `as` alias changes.
+///
+/// A worker kind sits on an *agent*, so the service that holds it is found through the same
+/// reachability walk the reload's staleness model uses — an agent reached only through a
+/// `run_workflow` nested inside an `in_sandbox`, or a v2 proc a slot calls, still counts.
 fn config_holders(
     plugin: &str,
     plugins_root: &Path,
@@ -1270,27 +1312,28 @@ fn config_holders(
         return Vec::new();
     };
     let (plugins, _) = ProviderRegistry::load_plugins_from(plugins_root);
-    let triggers: Vec<&str> = plugins
-        .trigger_declarations()
-        .filter(|(_, decl)| decl.plugin == plugin)
-        .map(|(kind, _)| kind)
+    // The config's agents on one of the plugin's worker kinds, each with that kind.
+    let workers: Vec<(&str, &str)> = config
+        .agents
+        .iter()
+        .filter_map(|agent| {
+            let decl = plugins
+                .worker(&agent.worker_kind)
+                .filter(|decl| decl.plugin == plugin)?;
+            Some((agent.name.as_str(), decl.kind.as_str()))
+        })
         .collect();
-    let workers: Vec<&str> = plugins
-        .worker_declarations()
-        .filter(|(_, decl)| decl.plugin == plugin)
-        .map(|(kind, _)| kind)
-        .collect();
-    if triggers.is_empty() && workers.is_empty() {
-        return Vec::new();
-    }
 
     let mut holders: Vec<Holder> = Vec::new();
     for service in &config.services {
-        if triggers.contains(&service.trigger.kind.as_str()) {
+        if let Some(decl) = plugins
+            .trigger(&service.trigger.kind)
+            .filter(|decl| decl.plugin == plugin)
+        {
             holders.push(Holder {
                 service: service.name.clone(),
                 role: "trigger",
-                kind: service.trigger.kind.clone(),
+                kind: decl.kind.clone(),
                 via: None,
             });
         }
@@ -1303,15 +1346,12 @@ fn config_holders(
             collect_reachable_refs(body, config, &mut refs, &mut seen);
         }
         for name in &refs.agents {
-            let Some(agent) = config.agents.iter().find(|a| &a.name == name) else {
-                continue;
-            };
-            if workers.contains(&agent.worker_kind.as_str()) {
+            if let Some((agent, kind)) = workers.iter().find(|(agent, _)| agent == name) {
                 holders.push(Holder {
                     service: service.name.clone(),
                     role: "worker",
-                    kind: agent.worker_kind.clone(),
-                    via: Some(agent.name.clone()),
+                    kind: kind.to_string(),
+                    via: Some(agent.to_string()),
                 });
             }
         }
@@ -1355,6 +1395,34 @@ fn config_includes(plugin_dir: &Path, config_path: &Path) -> Vec<String> {
                 edge.file.display(),
                 edge.line,
                 edge.target
+            )
+        })
+        .collect()
+}
+
+/// Every sentence naming a loaded `.afkd` file that imports the conf pack `pack` (its
+/// install name, `@scope/name`), empty when none does — [`config_includes`]' sibling for a
+/// v2 config, whose files import a pack rather than include its fragments.
+///
+/// Read off [`LoadOutcome::imports`](afkd_config::LoadOutcome), so an import inside a
+/// package file the entry imports — or inside another pack — names that file, not the entry
+/// that led there. **Edges, not validity**, for [`config_includes`]' reason, and an absent
+/// config is no sentences. A v1 config imports nothing, so it names none.
+fn config_imports(pack: &str, config_path: &Path, providers: &ProviderRegistry) -> Vec<String> {
+    if !config_path.is_file() {
+        return Vec::new();
+    }
+    let (outcome, _) = crate::configload::collecting(config_path, providers);
+    outcome
+        .imports
+        .iter()
+        .filter(|edge| edge.plugin == pack)
+        .map(|edge| {
+            format!(
+                "`{}:{}` imports `{}`",
+                edge.file.display(),
+                edge.line,
+                edge.plugin
             )
         })
         .collect()
@@ -1984,6 +2052,213 @@ service quiet {
             config_at(&root.path().join("afkd.conf"), &ProviderRegistry::builtin());
         assert!(config.is_none());
         assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    /// Write every `(relative path, body)` in `files` under a fresh root that doubles as
+    /// the config directory, and the registry discovery builds over its `plugins/` — the
+    /// path `config_of_record` takes on a real host.
+    fn v2_tree(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf, ProviderRegistry) {
+        let root = tempfile::tempdir().expect("tempdir");
+        for (rel, body) in files {
+            let path = root.path().join(rel);
+            fs::create_dir_all(path.parent().expect("has parent")).expect("mk dir");
+            fs::write(&path, body).expect("write a tree file");
+        }
+        let plugins_root = root.path().join(PLUGINS_SUBDIR_LEAF);
+        let (plugins, faults) = ProviderRegistry::load_plugins_from(&plugins_root);
+        assert!(faults.is_empty(), "{faults:?}");
+        let entry = root.path().join("daemon.afkd");
+        (root, entry, ProviderRegistry::with_plugins(plugins))
+    }
+
+    /// A v2 config that holds `@acme/kanban` twice over: `cards` runs on its main trigger
+    /// kind, and reaches an agent on its worker kind only through a proc its slot calls.
+    /// Beside it, `quiet` sends to a `claude` agent and holds nothing — the control.
+    const KANBAN_HOLDING_CONFIG: &str = r#"import "core"; import "core:manual"; import "vendor:claude"
+
+import "@acme/kanban"
+
+fast :: agent(kanban.fast) {
+  timeout 30m
+  tier    large
+}
+
+scribe :: agent(claude) {
+  timeout 5m
+  model   "haiku"
+}
+
+deep :: proc(run: core.Run) {
+  fast <- "groom the board — 看板を整理して"
+}
+
+cards :: service(kanban) {
+  board "https://kanban.example/b/42/看板"
+
+  on_run(run: core.Run, card: kanban.Card) {
+    deep(run)
+  }
+}
+
+quiet :: service(manual) {
+  on_run(run: core.Run) {
+    scribe <- "記録: note it"
+  }
+}
+"#;
+
+    /// [`KANBAN_HOLDING_CONFIG`]'s control alone: nothing on the plugin's kinds.
+    const QUIET_CONFIG: &str = r#"import "core"; import "core:manual"; import "vendor:claude"
+
+scribe :: agent(claude) {
+  timeout 5m
+  model   "haiku"
+}
+
+quiet :: service(manual) {
+  on_run(run: core.Run) {
+    scribe <- "記録: note it"
+  }
+}
+"#;
+
+    #[test]
+    fn holders_under_a_v2_config_name_a_service_on_a_trigger_kind_and_an_agent_reached_through_a_proc(
+    ) {
+        // Two installs share the leaf `kanban` and every kind name; only the imported one is
+        // held, because a v2 kind is keyed by its install (`@acme/kanban.card`).
+        let acme = crate::manifest_v2::kanban_fixture("@acme/kanban");
+        let other = crate::manifest_v2::kanban_fixture("@other/kanban");
+        let (root, entry, providers) = v2_tree(&[
+            ("plugins/@acme/kanban/afkd-plugin.toml", &acme),
+            ("plugins/@other/kanban/afkd-plugin.toml", &other),
+            ("daemon.afkd", KANBAN_HOLDING_CONFIG),
+        ]);
+        let (config, warnings) = config_at(&entry, &providers);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(config.is_some(), "the holding config loads");
+        let plugins_root = root.path().join(PLUGINS_SUBDIR_LEAF);
+        assert_eq!(
+            config_holders("@acme/kanban", &plugins_root, config.as_ref()),
+            [
+                "trigger card is held by service cards",
+                "worker fast is held by service cards (agent fast)",
+            ]
+        );
+        assert!(
+            config_holders("@other/kanban", &plugins_root, config.as_ref()).is_empty(),
+            "a same-named kind under another install is a different kind"
+        );
+
+        // The negative control: the same plugins under a config that only sends to
+        // `claude` hold nothing, so the refusal is not a constant.
+        fs::write(&entry, QUIET_CONFIG).expect("rewrite the config");
+        let (config, warnings) = config_at(&entry, &providers);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(config.is_some(), "the quiet config loads");
+        assert!(config_holders("@acme/kanban", &plugins_root, config.as_ref()).is_empty());
+    }
+
+    /// A realistic proto 2 **conf pack**: a manifest and an agent file, installed as
+    /// `@local/notes`.
+    const V2_CONF_PACK: [(&str, &str); 2] = [
+        (
+            "plugins/@local/notes/afkd-plugin.toml",
+            "# afkd-notes — a working recipe for a note-taking board.\nname = \"notes\"\n\
+             version = \"1.2.0\"\nproto = 2\nshape = \"conf-pack\"\n\
+             source = \"https://github.com/example/afkd-notes\"\n",
+        ),
+        (
+            "plugins/@local/notes/agents.afkd",
+            "import \"vendor:claude\"\n\nscribe :: agent(claude) {\n  timeout 5m\n  \
+             model   \"haiku\"\n}\n",
+        ),
+    ];
+
+    /// A service that sends to the pack's agent — a file that genuinely uses the import.
+    const USES_THE_PACK: &str = "standup :: service(manual) {\n  on_run(run: core.Run) {\n    \
+                                 notes.scribe <- \"write up the standup — 議事録\"\n  }\n}\n";
+
+    /// Plant [`V2_CONF_PACK`] and `files`, and read back the sentences [`config_imports`]
+    /// raises for `@local/notes` against `<root>/daemon.afkd`.
+    fn imports_over(files: &[(&str, &str)]) -> (tempfile::TempDir, Vec<String>) {
+        let mut all = V2_CONF_PACK.to_vec();
+        all.extend_from_slice(files);
+        let (root, entry, providers) = v2_tree(&all);
+        let sentences = config_imports("@local/notes", &entry, &providers);
+        (root, sentences)
+    }
+
+    #[test]
+    fn an_import_of_a_conf_pack_names_the_importing_file_and_line() {
+        let head = "import \"core\"; import \"core:manual\"\n\n";
+        // In the entry itself, at line 3.
+        let entry = format!("{head}import \"@local/notes\"\n\n{USES_THE_PACK}");
+        let (root, sentences) = imports_over(&[("daemon.afkd", &entry)]);
+        assert_eq!(
+            sentences,
+            [format!(
+                "`{}:3` imports `@local/notes`",
+                root.path().join("daemon.afkd").display()
+            )]
+        );
+
+        // One package down: the sentence names the package file at ITS line, not the entry
+        // whose `import "ops"` led there.
+        let ops = format!("{head}\n// 運用 — ops\nimport \"@local/notes\"\n\n{USES_THE_PACK}");
+        let (root, sentences) = imports_over(&[
+            ("daemon.afkd", &format!("{head}import \"ops\"\n")),
+            ("ops/ops.afkd", &ops),
+        ]);
+        assert_eq!(
+            sentences,
+            [format!(
+                "`{}:5` imports `@local/notes`",
+                root.path().join("ops/ops.afkd").display()
+            )]
+        );
+
+        // The negative controls: a config importing only another plugin, or nothing at all,
+        // or no config, names none.
+        let kanban = crate::manifest_v2::kanban_fixture("@acme/kanban");
+        let other = format!(
+            "{head}import \"@acme/kanban\"\n\ncards :: service(kanban) {{\n  board \"b/42\"\n  \
+             on_run(run: core.Run, card: kanban.Card) {{\n    $ echo \"#{{card.title}}\"\n  }}\n}}\n"
+        );
+        let none = format!(
+            "{head}noop :: service(manual) {{\n  on_run(run: core.Run) {{\n    $ true\n  }}\n}}\n"
+        );
+        for files in [
+            &[
+                ("plugins/@acme/kanban/afkd-plugin.toml", kanban.as_str()),
+                ("daemon.afkd", other.as_str()),
+            ][..],
+            &[("daemon.afkd", none.as_str())][..],
+            &[][..],
+        ] {
+            let (_root, sentences) = imports_over(files);
+            assert!(sentences.is_empty(), "{files:?}: {sentences:?}");
+        }
+    }
+
+    #[test]
+    fn an_import_still_reports_through_an_unrelated_config_fault() {
+        // Edges, not validity: a config broken elsewhere still imports what it imports.
+        let entry = "import \"core\"; import \"core:manual\"\n\nimport \"@local/notes\"\n\n\
+                     standup :: service(manual) {\n  on_run(run: core.Run) {\n    \
+                     undefined_proc(run)\n  }\n}\n";
+        let mut all = V2_CONF_PACK.to_vec();
+        all.push(("daemon.afkd", entry));
+        let (root, path, providers) = v2_tree(&all);
+        let (outcome, _) = crate::configload::collecting(&path, &providers);
+        assert!(!outcome.errors.is_empty(), "the config does not load");
+        assert_eq!(
+            config_imports("@local/notes", &path, &providers),
+            [format!(
+                "`{}:3` imports `@local/notes`",
+                root.path().join("daemon.afkd").display()
+            )]
+        );
     }
 
     /// A realistic **conf-pack** manifest: no `exec`, no `build`, no kinds.

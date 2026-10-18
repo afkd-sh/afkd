@@ -18,11 +18,8 @@ uninstalling it is how to stop it.
 ```console
 $ afkd install ./examples/plugins/@examples/web_ui
 Installed @examples/web_ui 0.2.0 (companion) from /home/you/src/afkd/examples/plugins/@examples/web_ui
-  name it in a `plugin` block and the daemon will run it
+  → the daemon runs it from its next start or reload, configured by plugins/@examples/web_ui.afkd
 ```
-
-The hint on the last line is for a v1 `afkd.conf`, which runs a companion only once a
-`plugin @examples/web_ui { … }` block names it.
 
 Its settings live in their own file, named by its install name and sitting beside its
 install directory, so `afkd update` never replaces it:

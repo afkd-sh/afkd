@@ -21,15 +21,15 @@
 use std::path::{Path, PathBuf};
 
 use afkd_lang::{
-    CheckOptions, Diagnostic, FileDiagnostic, FileId, InstalledPlugin, LoadOptions, Program,
-    ResolveOptions, Schemas, Severity, SourceFile, Span,
+    CheckOptions, Diagnostic, FileDiagnostic, FileId, InstalledPlugin, LoadOptions, LoadedFile,
+    Program, ResolveOptions, Schemas, Severity, SourceFile, Span,
 };
 
 use crate::error::ConfigError;
 use crate::keymap::Keymap;
 use crate::lower::{lower, lower_top, LowerError};
 use crate::model::TopSetting;
-use crate::report::{Finding, LoadOutcome};
+use crate::report::{Finding, ImportEdge, LoadOutcome};
 use crate::warning::ConfigWarning;
 
 /// What [`load_v2`] needs besides the entry file.
@@ -45,8 +45,9 @@ pub struct V2Options<'a> {
 /// Loads the v2 tree whose entry file is `entry` into the collecting load's outcome: the
 /// lowered config when nothing is wrong, and every error and warning as a [`Finding`] or
 /// [`ConfigWarning`] rendered in the §18.1 shape. `files` lists the loaded packages' files,
-/// `main`'s first (the entry file leading), then the other packages by name; a v2 tree has
-/// no includes, and the load never stops early.
+/// `main`'s first (the entry file leading), then the other packages by name, and `imports`
+/// every plugin import those files write, errors or not; a v2 tree has no includes, and the
+/// load never stops early.
 pub fn load_v2(entry: &Path, opts: &V2Options) -> LoadOutcome {
     let load = LoadOptions {
         installed: opts.installed,
@@ -81,6 +82,7 @@ pub fn load_v2(entry: &Path, opts: &V2Options) -> LoadOutcome {
     let mut outcome = LoadOutcome {
         warnings: warnings.iter().map(|d| paths.warning(d)).collect(),
         files: paths.files(),
+        imports: paths.imports(),
         ..LoadOutcome::default()
     };
     if !errors.is_empty() {
@@ -221,17 +223,35 @@ impl Paths<'_> {
         }
     }
 
-    /// The loaded packages' files: `main`'s first, the entry file leading, then the other
-    /// packages by name.
-    fn files(&self) -> Vec<PathBuf> {
+    /// The loaded files: `main`'s first, the entry file leading, then the other packages'
+    /// by package name.
+    fn loaded(&self) -> impl Iterator<Item = &LoadedFile> {
         let packages = &self.program.packages;
         let main = packages.get("main").into_iter();
         let others = packages
             .iter()
             .filter(|(name, _)| *name != "main")
             .map(|(_, package)| package);
-        main.chain(others)
-            .flat_map(|package| package.files.iter().map(|file| self.path(file.id)))
+        main.chain(others).flat_map(|package| &package.files)
+    }
+
+    /// The loaded packages' files, in [`Self::loaded`]'s order.
+    fn files(&self) -> Vec<PathBuf> {
+        self.loaded().map(|file| self.path(file.id)).collect()
+    }
+
+    /// Every plugin import the loaded files write, in [`Self::loaded`]'s order and then
+    /// source order, each at the file and line it is written on.
+    fn imports(&self) -> Vec<ImportEdge> {
+        self.loaded()
+            .flat_map(|file| {
+                let source = self.program.source(file.id);
+                file.imports.plugins.iter().map(move |import| ImportEdge {
+                    file: self.path(file.id),
+                    line: source.position(import.span.start).line,
+                    plugin: import.name.clone(),
+                })
+            })
             .collect()
     }
 }

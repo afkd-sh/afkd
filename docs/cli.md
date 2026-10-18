@@ -862,7 +862,8 @@ declares. A local checkout you edited without bumping its version is therefore a
 no-op success — bump the version, or uninstall and install it again.
 
 **A plugin whose kind your config still names is refused**, naming the service that
-holds it, so a kind never changes under a config that spells it. In the sweep that
+holds it — and, for a worker kind, the agent on it that the service reaches — so a kind
+never changes under a config that spells it. In the sweep that
 refusal applies to **that plugin alone**: it is skipped and named, every other plugin
 still advances, and the sweep exits `1`. A plugin that fails — an unreachable source,
 a manifest afkd cannot believe, a build that failed — is likewise left exactly as it
@@ -897,22 +898,21 @@ Uninstalled @local/linear
 ```
 
 Like `update`, it refuses while your config still names one of the plugin's kinds,
-naming the service that holds it, and exits `1`. Stop that service and take it out of
-the config first, or point the config at something else. An unknown name is a `1` too,
-with the nearest installed spelling as a hint.
+naming the service that holds it (and, for a worker kind, the agent it reaches), and
+exits `1`. Stop that service and take it out of the config first, or point the config at
+something else. An unknown name is a `1` too, with the nearest installed spelling as a
+hint.
 
-A file's `import` of the plugin is not checked: a conf pack a file still imports is
-removed like any other, and the next `afkd validate` (or reload) names that import:
+A conf pack is refused the same way while any file of your config still imports it —
+the entry file or a package file it imports — naming each importing file and line, so
+the next load never fails on an import of a pack that is gone:
 
 ```text
-daemon.afkd:3:8: error: plugin "@local/notes" is not installed
-import "@local/notes"
-       ^^^^^^^^^^^^^^
-  hint: `afkd plugins` lists what is installed; `afkd install <source>` adds a plugin
+afkd uninstall: plugin `@local/notes` is a conf pack the config still imports — `/home/you/.config/afkd/ops/ops.afkd:3` imports `@local/notes`; take the `import` out first, then try again
 ```
 
-A reload that fails like that leaves the running config in place, so delete the
-`import` (and whatever used the pack) before the daemon next starts.
+Your config is left exactly as it was; delete the `import` (and whatever used the pack)
+and uninstall again.
 
 The directory is moved aside and cleared from there, so your plugins root never holds
 a half-removed tree.

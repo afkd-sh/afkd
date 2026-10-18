@@ -5046,7 +5046,7 @@ fn the_conf_pack_shape_is_documented_in_the_config_and_cli_manuals() {
     }
 
     // `docs/cli.md` names the shape where it describes the verbs: in the listing, in
-    // `install`, and — for what removing an imported pack does — in `uninstall`.
+    // `install`, and — for the refusal to remove an imported pack — in `uninstall`.
     let section = |heading: &str| -> String {
         let at = CLI_MD
             .find(heading)
@@ -5066,10 +5066,10 @@ fn the_conf_pack_shape_is_documented_in_the_config_and_cli_manuals() {
     }
     let uninstall = section("### `afkd uninstall NAME`");
     assert!(
-        uninstall.contains("import")
-            && uninstall.contains("conf pack")
-            && uninstall.contains("is not installed"),
-        "`afkd uninstall` must say a conf pack a file still imports is removed anyway, and \
-         that the next load names the import: {uninstall}"
+        uninstall.contains("conf pack")
+            && uninstall.contains("still imports")
+            && uninstall.contains("take the `import` out first"),
+        "`afkd uninstall` must say a conf pack a file still imports is refused, and what \
+         to do about it: {uninstall}"
     );
 }

@@ -165,6 +165,7 @@ pub(crate) fn validate_collecting(raw: RawConfig) -> LoadOutcome {
         files: Vec::new(),
         // Likewise the include edges: the semantic pass follows no directive.
         includes: Vec::new(),
+        imports: Vec::new(),
     }
 }
 

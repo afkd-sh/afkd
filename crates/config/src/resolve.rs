@@ -195,6 +195,8 @@ impl ConfigLoaderBuilder {
                 stopped_early: true,
                 files: walk.files,
                 includes: walk.includes,
+                // A v1 file imports nothing.
+                imports: Vec::new(),
             };
         }
 
@@ -226,6 +228,7 @@ impl ConfigLoaderBuilder {
             files: _,
             // And follows no `include`, so it records no edges either.
             includes: _,
+            imports: _,
         } = semantic;
         errors.extend(semantic_errors);
         warnings.extend(semantic_warnings);
@@ -237,6 +240,8 @@ impl ConfigLoaderBuilder {
             stopped_early: false,
             files: walk.files,
             includes: walk.includes,
+            // A v1 file imports nothing.
+            imports: Vec::new(),
         }
     }
 }

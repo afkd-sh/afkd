@@ -14,9 +14,9 @@
 //! thing under test removed still fails — which is the house rule for a claim about an
 //! absence.
 //!
-//! The plugins are proto 2 and the configs v2 (lang-v2 §16): a config imports what it uses.
-//! The in-use refusals are written against that and `#[ignore]`d until `update` and
-//! `uninstall` learn to read what a v2 config uses; the ignore names the card.
+//! The plugins are proto 2 and the configs v2 (lang-v2 §16): a config imports what it uses,
+//! and the in-use refusals read what it uses — a service on a plugin's trigger kind, an
+//! agent on its worker kind a service reaches, and a file that imports a conf pack.
 
 mod common;
 
@@ -575,10 +575,13 @@ fn update_of_a_name_that_is_not_installed_is_a_named_failure() {
 
 // --- in use: `update` and `uninstall` refuse a plugin the config uses ------------------
 //
-// These legs wait on "fix(app): plugin verbs under a v2 config - update/uninstall refuse a
-// plugin the config uses, install stops pointing a companion at a plugin block": today the
-// in-use check reads only proto 1 kind declarations and v1 `include`s, so under a v2 config
-// nothing ever holds a plugin.
+// Each refusal is asserted by its exact sentence, so the wording an operator reads is
+// pinned here and in `docs/cli.md` alike. A trigger kind is held by the service on it, and
+// a worker kind by the service that reaches an agent on it — through a proc, which is how
+// a v2 slot most often reaches one.
+
+/// The sentence a refusal names `cards` with, holding `@local/linear`'s trigger kind.
+const CARDS_HOLDS_LINEAR: &str = "trigger linear is held by service cards";
 
 /// A config that holds `@local/linear`: `cards` runs on its trigger kind, inside a sandbox,
 /// through a proc — a realistic whole rather than a bare `service(linear)` line.
@@ -609,7 +612,6 @@ cards :: service(linear) {
 }
 
 #[test]
-#[ignore = "update and uninstall do not see what a v2 config uses yet"]
 fn update_refuses_while_a_service_names_the_trigger_kind() {
     // Exit 1, the holder named, and the plugin still installed at the
     // version it was.
@@ -638,10 +640,11 @@ fn update_refuses_while_a_service_names_the_trigger_kind() {
     edit_source(&source, &plugin_manifest("linear", "0.5.0"));
     let (out, err, code) = run(dir.path(), &["update", "@local/linear"]);
     assert_eq!(code, Some(1), "{out}{err}");
-    assert!(err.contains("refused"), "{err}");
     assert!(
-        err.contains("cards"),
-        "the refusal names the service that holds it: {err}"
+        err.contains(&format!(
+            "afkd update: @local/linear: refused — {CARDS_HOLDS_LINEAR}"
+        )),
+        "the refusal names the kind and the service that holds it: {err}"
     );
     assert_eq!(
         listed_version(dir.path(), "@local/linear").as_deref(),
@@ -651,7 +654,6 @@ fn update_refuses_while_a_service_names_the_trigger_kind() {
 }
 
 #[test]
-#[ignore = "update and uninstall do not see what a v2 config uses yet"]
 fn the_refusal_lifts_once_the_config_stops_naming_the_kind() {
     // The refusal must not be a constant: the same `uninstall`, over the same plugin,
     // succeeds the moment the config stops using the kind.
@@ -662,7 +664,14 @@ fn the_refusal_lifts_once_the_config_stops_naming_the_kind() {
 
     let (_, err, code) = run(dir.path(), &["uninstall", "@local/linear"]);
     assert_eq!(code, Some(1), "held: {err}");
-    assert!(err.contains("cards"), "held by `cards`: {err}");
+    assert!(
+        err.contains(&format!(
+            "plugin `@local/linear` provides a kind the config still names — \
+             {CARDS_HOLDS_LINEAR}; stop the service and remove the block, or edit the \
+             config, then try again"
+        )),
+        "held by `cards`: {err}"
+    );
 
     std::fs::write(daemon_afkd(dir.path()), NEUTRAL_CONFIG).expect("rewrite the config");
     let (out, err, code) = run(dir.path(), &["uninstall", "@local/linear"]);
@@ -675,7 +684,6 @@ fn the_refusal_lifts_once_the_config_stops_naming_the_kind() {
 }
 
 #[test]
-#[ignore = "update and uninstall do not see what a v2 config uses yet"]
 fn a_bare_update_skips_a_held_plugin_and_advances_the_rest() {
     // The held one is skipped and named, the other two still advance, and the sweep is 1.
     let dir = dir_with_config(NEUTRAL_CONFIG);
@@ -701,8 +709,18 @@ fn a_bare_update_skips_a_held_plugin_and_advances_the_rest() {
         Some(1),
         "a sweep that refused anything is exit 1: {out}{err}"
     );
-    assert!(err.contains("linear: refused"), "{err}");
-    assert!(err.contains("cards"), "…naming the service: {err}");
+    assert!(
+        err.contains(&format!(
+            "afkd update: @local/linear: refused — {CARDS_HOLDS_LINEAR}"
+        )),
+        "…naming the kind and the service: {err}"
+    );
+    for name in ["@local/notify", "@local/pager"] {
+        assert!(
+            !err.contains(&format!("{name}: refused")),
+            "a same-named kind under {name}'s leaf is a different kind: {err}"
+        );
+    }
     assert!(
         out.contains("2 advanced, 1 refused"),
         "the summary says both: {out}"
@@ -721,6 +739,92 @@ fn a_bare_update_skips_a_held_plugin_and_advances_the_rest() {
         );
     }
     assert!(!staging_root(dir.path()).exists());
+}
+
+/// A config that holds `@local/linear` through its **worker** kind alone: `standup` runs on
+/// `manual`, and reaches the `bot` agent only through the proc its slot calls.
+const WORKER_HOLDING_CONFIG: &str = r#"import "core"; import "core:manual"
+
+import "@local/linear"
+
+bot :: agent(linear.bot) {
+  timeout 30m
+  model   "fast"
+}
+
+deep :: proc(run: core.Run) {
+  bot <- "write up the standup — 議事録をまとめて"
+}
+
+standup :: service(manual) {
+  description "朝会 — the morning standup"
+
+  on_run(run: core.Run) {
+    deep(run)
+  }
+}
+"#;
+
+#[test]
+fn uninstall_and_update_refuse_while_a_service_reaches_an_agent_on_its_worker_kind() {
+    // No service runs on the plugin's trigger kind, so this is the worker leg alone: the
+    // holder is the service, named with the agent on the kind, which is the block to edit.
+    let dir = dir_with_config(WORKER_HOLDING_CONFIG);
+    let source = plant_source(dir.path(), "linear", &manifest());
+    let (out, err, code) = run(dir.path(), &["install", "sources/linear"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    assert_eq!(
+        code,
+        Some(0),
+        "the holding config is a valid one: {out}{err}"
+    );
+    let conf = daemon_afkd(dir.path());
+    let before = std::fs::read(&conf).expect("read the config");
+    let held = "worker bot is held by service standup (agent bot)";
+
+    let (out, err, code) = run(dir.path(), &["uninstall", "@local/linear"]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(
+        err.contains(&format!(
+            "afkd uninstall: plugin `@local/linear` provides a kind the config still names — \
+             {held}; stop the service and remove the block, or edit the config, then try again"
+        )),
+        "{err}"
+    );
+    assert_eq!(
+        listed_version(dir.path(), "@local/linear").as_deref(),
+        Some("0.3.1"),
+        "a refused uninstall leaves the plugin listed"
+    );
+
+    edit_source(&source, &plugin_manifest("linear", "0.4.0"));
+    let (out, err, code) = run(dir.path(), &["update", "@local/linear"]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(
+        err.contains(&format!("afkd update: @local/linear: refused — {held}")),
+        "{err}"
+    );
+    assert_eq!(
+        listed_version(dir.path(), "@local/linear").as_deref(),
+        Some("0.3.1"),
+        "a refused update leaves the plugin where it was"
+    );
+
+    // The guarantee in full: the config is byte-identical and still loads.
+    assert_eq!(
+        std::fs::read(&conf).expect("re-read the config"),
+        before,
+        "afkd wrote to the operator's own config"
+    );
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+
+    // The negative control: once nothing reaches the agent, the same verb succeeds.
+    std::fs::write(&conf, NEUTRAL_CONFIG).expect("rewrite the config");
+    let (out, err, code) = run(dir.path(), &["uninstall", "@local/linear"]);
+    assert_eq!(code, Some(0), "released: {out}{err}");
+    assert_eq!(listed_version(dir.path(), "@local/linear"), None);
 }
 
 #[test]
@@ -815,6 +919,16 @@ fn a_companion_is_installed_and_uninstalled_with_nothing_placed_on_path() {
         out.contains("Installed @local/web 1.0.0 (companion)"),
         "{out}"
     );
+    // Installing is what runs it (lang-v2 §16.1), so the hint points at its settings file
+    // (§16.4) rather than at a `plugin` block, which a v2 config has none of.
+    assert!(
+        out.contains(
+            "\n  → the daemon runs it from its next start or reload, configured by \
+             plugins/@local/web.afkd\n"
+        ),
+        "{out}"
+    );
+    assert!(!out.contains("`plugin` block"), "{out}");
     assert!(
         !out.contains("afkd-web") && !err.contains("afkd-web"),
         "no command is named, because none is placed: {out}{err}"
@@ -1235,7 +1349,6 @@ fn a_conf_pack_that_declares_an_executable_or_kinds_is_refused_in_staging() {
 }
 
 #[test]
-#[ignore = "update and uninstall do not see what a v2 config uses yet"]
 fn uninstall_refuses_while_a_file_imports_the_pack() {
     // Each round: the refusal names the importing file and its line; the pack is still
     // installed; and `validate` still exits 0 — the refusal left the config loadable,
@@ -1293,11 +1406,21 @@ fn uninstall_refuses_while_a_file_imports_the_pack() {
 
         let (out, err, code) = run(dir.path(), &["uninstall", "@local/notes"]);
         assert_eq!(code, Some(1), "{label}: {out}{err}");
-        let at = format!("{}:{line}", importer.display());
+        let at = format!("`{}:{line}` imports `@local/notes`", importer.display());
         assert!(
-            err.contains(&at),
+            err.contains(&format!(
+                "afkd uninstall: plugin `@local/notes` is a conf pack the config still \
+                 imports — {at}; take the `import` out first, then try again"
+            )),
             "{label}: the refusal must name {at:?}: {err}"
         );
+        if importer != conf.as_path() {
+            assert!(
+                !err.contains(&format!("{}:", conf.display())),
+                "{label}: the refusal names the importing file, not the entry that led \
+                 there: {err}"
+            );
+        }
         assert!(
             plugins_root(dir.path()).join("@local/notes").is_dir(),
             "{label}: a refused uninstall removed the plugin anyway"

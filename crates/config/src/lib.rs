@@ -89,7 +89,7 @@ pub use model::{
     Sandbox, Service, Step, TopSetting, Trigger, TriggerHook, Workflow, ENV_INSTANCE, HOOK_SLOTS,
 };
 pub use namespace::{fold_name, name_segment};
-pub use report::{Finding, IncludeEdge, LoadOutcome};
+pub use report::{Finding, ImportEdge, IncludeEdge, LoadOutcome};
 pub use resolve::{ConfigLoader, ConfigLoaderBuilder};
 pub use semantic::{semantically_eq, StripSpans};
 pub use settings::{SettingsEntry, SettingsError, SettingsTree, SettingsValue};

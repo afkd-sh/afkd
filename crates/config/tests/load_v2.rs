@@ -1,10 +1,11 @@
 //! `load_v2` (lang-v2 §21.3): a v2 tree loaded into the collecting load's outcome, each
 //! diagnostic carried rendered in the §18.1 shape — the load's and the checker's, and a
-//! lowering error too — and the files it read listed `main` first.
+//! lowering error too — and the files it read listed `main` first, with every plugin import
+//! they write.
 
 use std::fs;
 
-use afkd_config::{load_v2, ConfigError, ConfigWarning, LoadOutcome, V2Options};
+use afkd_config::{load_v2, ConfigError, ConfigWarning, ImportEdge, LoadOutcome, V2Options};
 use afkd_lang::{PluginSchema, Schemas};
 
 /// No plugin is installed; every skill resolves.
@@ -190,6 +191,43 @@ fn every_error_comes_back_in_file_order() {
         rendered.contains("hint: did you mean \"every\"?"),
         "{rendered}"
     );
+}
+
+#[test]
+fn every_plugin_import_is_recorded_at_its_file_and_line_errors_or_not() {
+    // Nothing is installed, so each import is also a load error: the edges are recorded
+    // regardless, since a file that imports a plugin still imports it. `as` names the
+    // plugin no differently, and a std or package import is not a plugin import.
+    let (dir, outcome) = load(&[
+        (
+            "daemon.afkd",
+            "import \"core\"; import \"core:manual\"\n\nimport \"@local/notes\"\nimport \"tools\"\n\n// 日本語のコメント\nhello :: service(manual) {\n  on_run(run: core.Run) {\n    $ echo hi\n  }\n}\n",
+        ),
+        (
+            "tools/tools.afkd",
+            "import \"core\"\n\n\nimport \"@acme/linear-tracker\" as tracker\nimport \"@local/notes\"\n",
+        ),
+    ]);
+    assert!(
+        !outcome.errors.is_empty(),
+        "an uninstalled plugin is a load error"
+    );
+    assert!(outcome.config.is_none());
+    let root = dir.path();
+    let edge = |file: &str, line, plugin: &str| ImportEdge {
+        file: root.join(file),
+        line,
+        plugin: plugin.to_string(),
+    };
+    assert_eq!(
+        outcome.imports,
+        [
+            edge("daemon.afkd", 3, "@local/notes"),
+            edge("tools/tools.afkd", 4, "@acme/linear-tracker"),
+            edge("tools/tools.afkd", 5, "@local/notes"),
+        ]
+    );
+    assert!(outcome.includes.is_empty(), "a v2 tree has no includes");
 }
 
 #[test]
