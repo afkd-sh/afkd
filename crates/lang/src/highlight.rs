@@ -5,8 +5,10 @@
 //!   a `$` line too;
 //! - numbers, durations and `true`/`false`/`nil` are literals;
 //! - a `#{…}` interpolation (a string inside it a string again) and the raw rest of a
-//!   `$` line are deferred, the `$` itself structure;
-//! - keywords, `self`, `::`, `:=`, `<-`, `??`, `?`, `->` and the definition kinds `agent`,
+//!   `$` line are deferred;
+//! - the three marks where a value moves — `:=`, `<-` and the `$` that opens a command
+//!   line — are the operator;
+//! - keywords, `self`, `::`, `??`, `?`, `->`, `~` and the definition kinds `agent`,
 //!   `sandbox`, `queue`, `service`, `daemon` are structure;
 //! - identity is a name being declared (`name ::` at the start of a line), the kind
 //!   argument of `service(…)`/`agent(…)`, the schema an instance fills in
@@ -37,23 +39,26 @@ pub enum Role {
     Literal,
     /// Resolved at run time or handed on: an interpolation, a `$` line.
     Deferred,
+    /// Where a value moves: a binding's `:=`, a send's `<-`, a command line's `$`.
+    Operator,
     /// Painted in the theme's ink: blanks, punctuation, plain names.
     Plain,
 }
 
 impl Role {
     /// Every role.
-    pub const ALL: [Role; 7] = [
+    pub const ALL: [Role; 8] = [
         Role::Aside,
         Role::Structure,
         Role::Identity,
         Role::String,
         Role::Literal,
         Role::Deferred,
+        Role::Operator,
         Role::Plain,
     ];
 
-    /// The role's name: the theme's for the six, `plain` for its ink.
+    /// The role's name: the theme's for the seven, `plain` for its ink.
     pub fn as_str(self) -> &'static str {
         match self {
             Role::Aside => "aside",
@@ -62,6 +67,7 @@ impl Role {
             Role::String => "string",
             Role::Literal => "literal",
             Role::Deferred => "deferred",
+            Role::Operator => "operator",
             Role::Plain => "plain",
         }
     }
@@ -125,9 +131,8 @@ fn token_role(kind: &TokenKind) -> Option<Role> {
         TokenKind::Int(_) | TokenKind::Float(_) | TokenKind::Duration { .. } => Role::Literal,
         TokenKind::Kw(Keyword::True | Keyword::False | Keyword::Nil) => Role::Literal,
         TokenKind::Kw(_) => Role::Structure,
+        TokenKind::ColonEq | TokenKind::LArrow => Role::Operator,
         TokenKind::ColonColon
-        | TokenKind::ColonEq
-        | TokenKind::LArrow
         | TokenKind::QuestionQuestion
         | TokenKind::Question
         | TokenKind::Tilde
@@ -219,11 +224,11 @@ impl<'a> Painter<'a> {
         }
     }
 
-    /// Paints a `$` line spanning `span`: the `$` structure, the rest deferred, a `##{`
+    /// Paints a `$` line spanning `span`: the `$` the operator, the rest deferred, a `##{`
     /// escape in it a string.
     fn shell(&mut self, span: Span, segments: &[Segment]) {
         let body = Span::new(span.start + 1, span.end.max(span.start + 1));
-        self.span(Span::new(span.start, span.start + 1), Role::Structure);
+        self.span(Span::new(span.start, span.start + 1), Role::Operator);
         self.span(body, Role::Deferred);
         let text = &self.src[body.start..body.end];
         let escapes: Vec<usize> = text.match_indices("##{").map(|(at, _)| at).collect();

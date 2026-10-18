@@ -48,7 +48,7 @@
       "comment": "The raw rest of the line is one scope rather than an embedded source.shell: a shell grammar's own comments and quotes would swallow #{...}, which afkd interpolates even inside shell quotes, and it would only resolve where the highlighter happens to have loaded sh. A $ opens a command at the start of a line, or after :=, = or return.",
       "begin": "(?:^\\s*|(?<=:=|[^!<>=+\\-]=|\\breturn)\\s*)(\\$)(?=\\s|$)",
       "end": "(?<!\\\\)(?=\\n)",
-      "beginCaptures": { "1": { "name": "keyword.operator.afkd" } },
+      "beginCaptures": { "1": { "name": "keyword.operator.shell.afkd" } },
       "contentName": "meta.embedded.line.shell.afkd",
       "patterns": [{ "include": "#escape-interp" }, { "include": "#interpolation" }]
     },
@@ -187,8 +187,13 @@
     },
 
     "operator": {
-      "match": "::|:=|<-|\\?\\??|->|~",
-      "name": "keyword.operator.afkd"
+      "comment": "Binding (:=) and sending (<-) take scopes of their own, as the $ that opens a shell line does: a theme can mark the three places a value moves without marking every operator. Each is still a keyword.operator, so a theme that colours that colours them all alike.",
+      "match": "(:=)|(<-)|(::|\\?\\??|->|~)",
+      "captures": {
+        "1": { "name": "keyword.operator.assignment.afkd" },
+        "2": { "name": "keyword.operator.send.afkd" },
+        "3": { "name": "keyword.operator.afkd" }
+      }
     },
 
     "duration": {

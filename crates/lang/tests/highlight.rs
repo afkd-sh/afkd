@@ -120,14 +120,14 @@ fn every_construct_paints_in_the_grammar_s_role() {
         ("on_run", 0, Plain),
         ("core", 0, Identity),
         ("Run", 0, Identity),
-        (":=", 0, Structure),
-        ("<-", 0, Structure),
+        (":=", 0, Operator),
+        ("<-", 0, Operator),
         ("Build ", 0, String),
         ("日本語 ✓", 0, String),
         ("#{run.id}", 0, Deferred),
         ("\"notes.md\"", 0, String),
         ("\"none\"", 0, String),
-        ("$", 0, Structure),
+        ("$", 0, Operator),
         ("cargo build --release", 0, Deferred),
         ("#{run.id}", 1, Deferred),
         ("##{", 0, String),
@@ -200,6 +200,27 @@ fn nil_is_a_literal_and_the_optional_mark_binds_like_coalesce() {
 }
 
 #[test]
+fn only_binding_sending_and_the_shell_mark_are_the_operator() {
+    // The three marks where a value moves take the operator role; every other operator
+    // stays structure, on one line each so a multi-token mark cannot hide in a neighbour.
+    let src = "x :: service(manual) {\n  on_run(run: core.Run) {\n    n := 1 ?? 2 // 日本 ✓\n    a <- `\n      ship it\n    `\n    pick := sel? -> b\n    m ~ \"x\"\n    $ echo \"#{n}\"\n  }\n}\n";
+    for (needle, nth, role) in [
+        ("::", 0, Role::Structure),
+        (":=", 0, Role::Operator),
+        ("??", 0, Role::Structure),
+        ("<-", 0, Role::Operator),
+        (":=", 1, Role::Operator),
+        ("?", 2, Role::Structure),
+        ("->", 0, Role::Structure),
+        ("~", 0, Role::Structure),
+        ("$", 0, Role::Operator),
+    ] {
+        assert_eq!(role_of(src, needle, nth), role, "{needle:?} #{nth}");
+    }
+    assert_tiles(src);
+}
+
+#[test]
 fn proc_paints_as_structure_in_every_type_position() {
     // A proc type goes wherever a type goes (§5.1): `proc` is structure in each, as it
     // is in a declaration, and the arrow binds as it does there.
@@ -240,17 +261,18 @@ fn strconv_is_a_namespace_only_before_a_dot() {
 
 #[test]
 fn a_dollar_value_paints_as_a_dollar_line() {
-    // After `:=`, `=` and `return` the `$` is structure and the rest of the line the
+    // After `:=`, `=` and `return` the `$` is the operator and the rest of the line the
     // shell's, a `//`, `}` and continuation included; the interpolation is deferred.
     let src = "f :: proc() -> core.Process_Result {\n  status := $ git status // 日本 }\n  _ = $ docker stop #{name}\n  return $ cargo test \\\n    --workspace\n}\n";
     for (needle, nth, role) in [
-        ("$", 0, Role::Structure),
+        ("$", 0, Role::Operator),
         (" git status // 日本 }", 0, Role::Deferred),
-        ("$", 1, Role::Structure),
+        (":=", 0, Role::Operator),
+        ("$", 1, Role::Operator),
         ("docker stop ", 0, Role::Deferred),
         ("#{name}", 0, Role::Deferred),
         ("return", 0, Role::Structure),
-        ("$", 2, Role::Structure),
+        ("$", 2, Role::Operator),
         (" cargo test \\\n    --workspace", 0, Role::Deferred),
     ] {
         assert_eq!(role_of(src, needle, nth), role, "{needle:?} #{nth}");
@@ -291,6 +313,7 @@ fn a_piece_is_cut_where_a_token_or_its_role_ends() {
             "string",
             "literal",
             "deferred",
+            "operator",
             "plain"
         ]
     );

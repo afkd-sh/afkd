@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `:=`, `<-` and the `$` that opens a command line take scopes of their own:
+  `keyword.operator.assignment.afkd`, `keyword.operator.send.afkd` and
+  `keyword.operator.shell.afkd`. The other operators stay `keyword.operator.afkd`. A theme
+  that colours `keyword.operator` still colours all of them alike.
+
 ## 0.1.0
 
 - A new grammar for the v2 config language, written from `docs/lang-v2.md` §2: `//` and
