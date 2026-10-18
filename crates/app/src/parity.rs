@@ -132,9 +132,9 @@
 //!     criterion 20: one findings card is printed by two transports, the load this host ran and
 //!     the one the daemon an `@host` target named ran off its own disk (ADR-0079 §2g). Again
 //!     exactly one renderer, so byte-identity reduces to card equality — asserted over one
-//!     adversarial config really loaded from disk ([`validation_fixture`]: an `include`d fault,
-//!     a wide/long path, a warning between two errors, a row with no fix) and driven through
-//!     the daemon's real framing. A row the codec reorders, a trail it drops or a glyph it
+//!     adversarial card ([`validation_fixture`]: a fault below the root, a wide/long path, a
+//!     warning between two errors, a row with no fix, a v2 block) and driven through the
+//!     daemon's real framing. A row the codec reorders, a trail it drops or a glyph it
 //!     mangles reddens here rather than as a mismatched byte in an e2e.
 //!
 //! The fixture ([`parity_events`]) is deliberately realistic/adversarial (multi-line and
@@ -1300,20 +1300,22 @@ fn namespaced_service_writes_and_reads_one_segment() {
     // on-attach **reader** (`backfill_latest_runs`). They must not drift, or a service writes
     // to one dir and attaches to an empty pane from another. Assert it over one shared
     // fixture: compose the writer's dir, write the run *there*, then let the real reader find
-    // it from the qualified `ns::name` alone — no hand-written path on the reader side.
-    // On v1: the n-level unicode identity exists only there, since v2 packages are flat and
-    // its identifiers ASCII (lang-v2 §2.4, §20.3).
+    // it from the qualified name alone — no hand-written path on the reader side.
+    // The identity comes from a package (lang-v2 §3.6): `<package>.<name>`, with a digit and
+    // an underscore that must survive the encoding.
+    const SERVICE: &str = "lunchbox.deploy_2";
 
-    // An n-segment name with the classes a `foo::bar` fixture hides: a dash, a digit, and a
-    // unicode segment — all of which must survive the encoding byte-for-byte.
-    const SERVICE: &str = "lunchbox::eu-1::部署2";
-
-    let config = crate::testconfig::v1::load_src(&format!(
-        "service {SERVICE} {{\n  trigger interval {{ every 1s }}\n  \
-         run {{ run_cmd \"true\" }}\n}}\n"
-    ));
+    let config = crate::testconfig::load_tree(&[
+        ("daemon.afkd", "import \"lunchbox\"\n"),
+        (
+            "lunchbox/lunchbox.afkd",
+            "import \"core\"; import \"core:interval\"\n\n\
+             deploy_2 :: service(interval) {\n  every 1h\n\n  \
+             on_run(run: core.Run) {\n    $ true\n  }\n}\n",
+        ),
+    ]);
     let svc = &config.services[0];
-    assert_eq!(svc.name, SERVICE, "identity keeps its `::` spelling");
+    assert_eq!(svc.name, SERVICE, "identity keeps its spelling");
 
     // Writer side: the exact composition `scratch_root` performs, minus its env read.
     let home = tempfile::tempdir().expect("tempdir");
@@ -1321,8 +1323,8 @@ fn namespaced_service_writes_and_reads_one_segment() {
         .join(afkd_config::name_segment(&svc.name));
     assert_eq!(
         written,
-        home.path().join(RUNS_LEAF).join("lunchbox.eu-1.部署2"),
-        "the writer encodes every `::`, and nothing else, into one path segment",
+        home.path().join(RUNS_LEAF).join("lunchbox.deploy_2"),
+        "the writer encodes the identity into one path segment",
     );
 
     // Plant a real run under the dir the *writer* chose, with the adversarial fixture.
@@ -1331,7 +1333,7 @@ fn namespaced_service_writes_and_reads_one_segment() {
     write_trace_jsonl(&run, &parity_events());
     std::fs::write(
         run.join(RUN_LOG_FILE),
-        "260721 17:14:15.250 [lunchbox::eu-1::部署2] 🚀 deploy ok\n",
+        "260721 17:14:15.250 [lunchbox.deploy_2] 🚀 deploy ok — 部署 ✓\n",
     )
     .expect("write log");
     set_mtime(&run, 2_000);
@@ -1353,7 +1355,7 @@ fn namespaced_service_writes_and_reads_one_segment() {
         .find(|c| c.name == SERVICE)
         .expect("card");
     let log: Vec<&str> = card.log.iter().map(|e| e.text.as_str()).collect();
-    assert_eq!(log, vec!["[lunchbox::eu-1::部署2] 🚀 deploy ok"]);
+    assert_eq!(log, vec!["[lunchbox.deploy_2] 🚀 deploy ok — 部署 ✓"]);
 }
 
 /// The service the two drop surfaces below pull, and the fixture's orphan: namespaced,
@@ -2311,23 +2313,24 @@ pub(crate) fn reload_fixture(outcome: ReloadOutcome) -> (Frame, String) {
 
 /// The config warnings an applied [`reload_fixture`] frame carries, rendered through the
 /// config layer's own `Display` exactly as the daemon puts them on the wire rather than
-/// written out by hand: an empty include glob in a file under a wide-unicode directory, and a
+/// written out by hand: a weak webhook id in a file under a wide-unicode directory, and a
 /// suggestion-less unknown model — the one shape whose line has no `→` fix column.
 pub(crate) fn reload_warnings() -> Vec<String> {
     use afkd_config::ConfigWarning;
     use std::path::PathBuf;
     [
-        ConfigWarning::EmptyIncludeGlob {
-            pattern: "*.none".to_string(),
+        ConfigWarning::WeakWebhookId {
+            service: "deploy·デプロイ".to_string(),
+            id_len: 10,
             line: 7,
-            file: PathBuf::from("/srv/afkd/サービス/afkd.conf"),
+            file: PathBuf::from("/srv/afkd/サービス/daemon.afkd"),
         },
         ConfigWarning::UnknownModel {
             agent: "selfdev_critic".to_string(),
             model: "gpt-5".to_string(),
             line: 42,
             suggestion: None,
-            file: PathBuf::from("/srv/afkd/サービス/afkd.conf"),
+            file: PathBuf::from("/srv/afkd/サービス/daemon.afkd"),
         },
     ]
     .iter()
@@ -2854,72 +2857,96 @@ fn the_report_the_daemon_frames_is_the_report_the_client_renders() {
     );
 }
 
-/// One `validate` findings card as a **real** load produces one — the fixture criterion 21
-/// sends across the wire. Not hand-built: a config is written to a tempdir and run through
-/// [`crate::validate_report`] and [`crate::validate_card`], so every row is worded by the
-/// config core's own accessors rather than by this fixture's idea of them.
+/// One `validate` findings card — the fixture criterion 21 sends across the wire. Its rows
+/// are worded by the config core's own accessors through the real [`crate::validate_card`],
+/// over a report holding the faults each layer raises: a config language v2 error, carried
+/// as its §18.1 block, and the wiring layer's own rows, worded as columns.
 ///
 /// Deliberately adversarial where the document and the renderer actually work:
 ///
-/// - an `include`d fragment that carries its own fault, so the `(included by …)` trail crosses
-///   and `subject`/`k_files` describe **two** files rather than one,
-/// - the fragment's directory named in **wide CJK** and at length, so a row's `loc` has a
+/// - a fault in a package file below the root, so a `(included by …)` trail crosses and
+///   `subject`/`k_files` describe **two** files rather than one,
+/// - that file's directory named in **wide CJK** and at length, so a row's `loc` has a
 ///   terminal width its `char` count does not predict — the class the column-alignment bug
 ///   lives in,
 /// - a warning **between** two errors in source order, so the mixed sort is on the wire,
 /// - a row whose fault has no one-line fix (an empty `fix`, which the renderer's `→` column is
-///   omitted for) beside three that do,
-/// - a fault whose **body** quotes a wide/unicode service name, so the second aligned column is
-///   measured over more than ASCII too.
+///   omitted for) beside rows that do,
+/// - a fault whose **body** quotes a wide/unicode plugin name, so the second aligned column is
+///   measured over more than ASCII too,
+/// - a v2 row whose multi-line §18.1 block and JSON object both cross.
 ///
 /// Shared with [`crate::card`]'s and [`crate::validateclient`]'s tests, so the document's own
 /// field-level assertions and this cross-surface one cannot drift onto two different cards.
-///
-/// On v1: the `(included by …)` trail and the one-line `fix` are v1 row fields, which a v2
-/// row (a §18.1 `block` and `json`) never fills, so only a v1 config carries every class
-/// asserted below. `host.rs`'s `faulty_config` sends a v2 card across the same wire.
 pub(crate) fn validation_fixture() -> crate::ValidateCard {
-    // A long, wide directory name for the include: the row it produces is the one whose `loc`
-    // measures differently in cells than in chars.
-    const FRAGMENT_DIR: &str = "フラグメント-deployed-by-configuration-management";
-    let dir = tempfile::TempDir::new().expect("tempdir for the validation fixture");
-    let fragment_dir = dir.path().join(FRAGMENT_DIR);
-    std::fs::create_dir(&fragment_dir).expect("create the fragment directory");
-    // Two faults in the include, so the trail rides more than one row: an agent nothing
-    // declares (a fault with **no** one-line fix) and a wide/unicode-named service with no
-    // trigger (whose body quotes that name, so the `body` column is measured in cells too).
-    crate::testconfig::v1::write(
-        &fragment_dir,
-        "inner.conf",
-        "service München::部署 {\n  \
-           trigger interval { every 1h }\n  \
-           run { run_agent nonexistent-agent-name }\n\
-         }\n\n\
-         service 東京::デプロイ {\n  \
-           run { run_cmd \"true\" }\n\
-         }\n",
-    );
-    let root = crate::testconfig::v1::write(
-        dir.path(),
-        "afkd.conf",
-        &format!(
-            "bind {{\n  \
-               listen \"127.0.0.1:8799\"\n  \
-               password none\n\
-             }}\n\n\
-             include \"{FRAGMENT_DIR}/inner.conf\"\n\n\
-             agent poster {{\n  \
-               worker claude {{ model opus }}\n\
-             }}\n\n\
-             service lunchbox::develop {{\n  \
-               trigger interval {{ every 1h }}\n  \
-               run {{ run_agnt poster }}\n\
-             }}\n\n\
-             workflow empty-one {{\n\
-             }}\n"
-        ),
-    );
-    let report = crate::validate_report(&root, &crate::ProviderRegistry::builtin());
+    use afkd_config::{ConfigError, ConfigWarning, Finding};
+
+    // A long, wide package directory: the row it produces is the one whose `loc` measures
+    // differently in cells than in chars.
+    const PACKAGE_DIR: &str = "フラグメント-deployed-by-configuration-management";
+    let root = std::path::PathBuf::from("/home/ops/.config/afkd/daemon.afkd");
+    let package = root.with_file_name(PACKAGE_DIR).join("inner.afkd");
+    let finding = |file: &std::path::Path, error| Finding {
+        file: file.to_path_buf(),
+        error,
+    };
+    let report = crate::ValidationReport {
+        errors: vec![
+            // A wiring fault with a fix, quoting a wide/unicode name in its body.
+            finding(
+                &root,
+                ConfigError::UnknownPlugin {
+                    name: "@acme/部署-webui".into(),
+                    line: 3,
+                    suggestion: Some("@acme/部署-webgui".into()),
+                },
+            ),
+            // A provider's refusal: its hint is folded into `problem`, so no `→ fix`.
+            finding(
+                &root,
+                ConfigError::InvalidSetting {
+                    kind: "interval".into(),
+                    key: "every".into(),
+                    line: 14,
+                    problem: "`1 hour` is not a duration; did you mean `1h`?".into(),
+                },
+            ),
+            // A fault below the root, under the wide directory.
+            finding(
+                &package,
+                ConfigError::UnknownKind {
+                    role: "worker".into(),
+                    kind: "claud".into(),
+                    line: 7,
+                    suggestion: Some("claude".into()),
+                },
+            ),
+            // A v2 fault, carried as its §18.1 block.
+            finding(
+                &package,
+                ConfigError::Lang {
+                    line: 9,
+                    message: "unknown name \"sya\"".into(),
+                    rendered: format!(
+                        "{PACKAGE_DIR}/inner.afkd:9:5: error: unknown name \"sya\"\n    \
+                         sya(\"München · 東京\")\n    ^^^\n  hint: did you mean \"say\"?\n"
+                    ),
+                    json: format!(
+                        r#"{{"file":"{PACKAGE_DIR}/inner.afkd","line":9,"col":5,"severity":"error","message":"unknown name \"sya\""}}"#
+                    ),
+                },
+            ),
+        ],
+        // Between the root's two errors in source order.
+        warnings: vec![ConfigWarning::WeakWebhookId {
+            service: "lunchbox.develop".into(),
+            id_len: 10,
+            line: 9,
+            file: root.clone(),
+        }],
+        stopped_early: false,
+        files: vec![root.clone(), package],
+    };
     crate::validate_card(&root.display().to_string(), &report)
 }
 
@@ -2952,11 +2979,11 @@ fn the_card_the_daemon_frames_is_the_card_the_client_renders() {
     assert_eq!(card.k_files, 2, "the errors must span two files: {card:?}");
     assert!(
         card.files.len() >= 2,
-        "the closure must name the include: {card:?}",
+        "the closure must name the package file: {card:?}",
     );
     assert!(
         card.rows.iter().any(|r| !r.trail.is_empty()),
-        "an included fault must carry its `(included by …)` trail: {card:?}",
+        "a fault below the root must carry its `(included by …)` trail: {card:?}",
     );
     assert!(
         card.rows.iter().any(|r| r.fix.is_empty()) && card.rows.iter().any(|r| !r.fix.is_empty()),

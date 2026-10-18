@@ -7,11 +7,9 @@
 //! config directory — `$HOME/.config/afkd/daemon.afkd` (lang-v2 §3.2) — so a no-`[PATH]`
 //! invocation must NOT depend on the developer's real `$HOME`: every such test runs the
 //! binary with `HOME` pointed at a fresh temp home and every other anchor cleared, seeded
-//! (or not) under `<home>/.config/afkd/`. Only `validate_with_only_a_v1_afkd_conf_reads_it_as_v1`
-//! still seeds a v1 `afkd.conf`, through `common::v1`, to pin the v1 fallback while it
-//! lasts. Tests that operate on a *specific* file instead pass the explicit positional
-//! `[PATH]` (ADR-0018), which overrides the default and needs no `$HOME` control; it must
-//! end in `.afkd` to load as v2. No real worker is ever
+//! (or not) under `<home>/.config/afkd/`. Tests that operate on a *specific* file instead
+//! pass the explicit positional `[PATH]` (ADR-0018), which overrides the default and needs
+//! no `$HOME` control; it must end in `.afkd` (lang-v2 §2.1). No real worker is ever
 //! contacted — the run mode only describes services and the fault paths never reach
 //! the worker seam.
 
@@ -554,22 +552,19 @@ fn run_word_needs_a_service() {
 }
 
 #[test]
-fn dot_run_loads_a_config_named_run() {
+fn dot_run_is_a_config_path_not_the_verb() {
     // …and the escape hatch that goes with a reserved word: `./run` names a config file
-    // called `run`, exactly as `./validate` does. The file is malformed on purpose, so the
-    // parse diagnostic proves its contents were what afkd loaded. A name that does not end
-    // in `.afkd` still routes to the v1 loader, so the diagnostic is v1's; what such a path
-    // does once v1 is gone is for "refactor(config): delete the v1 config language".
+    // called `run`, exactly as `./validate` does. The file reaches the load, which refuses
+    // it by its name — a config file ends in `.afkd` (lang-v2 §2.1) — so the one finding
+    // naming `./run` proves the word was taken as a path, never as the verb.
     let home = empty_home();
     std::fs::write(home.path().join("run"), "gibberish } {").unwrap();
     cmd_with_home(&home)
         .arg("./run")
         .assert()
         .code(1)
-        .stderr(predicate::str::contains(
-            "Only a definition or a top-level directive may appear here",
-        ))
-        .stdout(predicate::str::contains(": invalid — 1 error"));
+        .stderr("  ✗ ./run  Not a .afkd config file: ./run  → Rewrite it as daemon.afkd; afkd no longer reads a v1 config\n")
+        .stdout("✗ ./run: invalid — 1 error (stopped early; fix and re-run)\n");
 }
 
 #[test]
@@ -2641,25 +2636,73 @@ fn no_path_validate_resolves_the_home_default_config() {
 }
 
 #[test]
-fn validate_with_only_a_v1_afkd_conf_reads_it_as_v1() {
-    // lang-v2 §21.3: a home still on a v1 `afkd.conf` keeps loading it as v1 while no
-    // `daemon.afkd` sits beside it, and a read-only verb seeds nothing. Once `daemon.afkd`
-    // exists it is the entry, and each leftover `top.conf` / `plugins/@s/n.conf` warns.
-    let home = common::v1::dir_with_config(
-        "# orion — 監視\nservice s {\n  trigger none\n  run { run_cmd \"true\" }\n}\n",
-    );
-    cmd_with_home(&home)
-        .arg("validate")
-        .assert()
-        .code(0)
-        .stdout(predicate::str::contains(format!(
-            "✓ {}: valid",
-            common::v1::main_conf(home.path()).display()
-        )));
+fn a_home_with_only_a_v1_afkd_conf_is_refused_naming_daemon_afkd() {
+    // lang-v2 §2.1, §3.2: afkd never reads a v1 `afkd.conf`. A home holding only one fails
+    // every load with one error naming `daemon.afkd` — `validate` and the daemon run alike,
+    // and the run seeds no starter config in its place — and the file named outright is
+    // refused by its name. Once `daemon.afkd` exists it is the entry, and a leftover
+    // `top.conf` or `plugins/@s/n.conf` is neither read nor named.
+    let home = empty_dir();
     let conf_dir = config_dir_in(home.path());
+    std::fs::create_dir_all(&conf_dir).expect("mk the config dir");
+    let v1 = conf_dir.join("afkd.conf");
+    std::fs::write(
+        &v1,
+        "# orion — 監視\nservice s {\n  trigger none\n  run { run_cmd \"true\" }\n}\n",
+    )
+    .expect("write afkd.conf");
+    let entry = conf_dir.join("daemon.afkd").display().to_string();
+    let rows = |stderr: &str| stderr.lines().filter(|l| l.contains('✗')).count();
+
+    // (a) `validate` on the default path, and (c) the daemon run: one row, naming
+    // `daemon.afkd`, and a stopped-early verdict.
+    for verb in [Some("validate"), None] {
+        let mut cmd = cmd_with_home(&home);
+        if let Some(verb) = verb {
+            cmd.arg(verb);
+        }
+        let out = cmd.timeout(Duration::from_secs(30)).assert().code(1);
+        let out = out.get_output();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(rows(&stderr), 1, "{verb:?}: one row in:\n{stderr}");
+        assert!(
+            stderr.contains(&format!(
+                "Main config not found: {entry}  → Create it, or pass a path"
+            )),
+            "{verb:?}: {stderr}"
+        );
+        assert!(
+            stdout.contains(&format!(
+                "✗ {entry}: invalid — 1 error (stopped early; fix and re-run)"
+            )),
+            "{verb:?}: {stdout}"
+        );
+        assert!(!stderr.contains("afkd.conf"), "{verb:?}: {stderr}");
+    }
+
+    // (b) The v1 file named outright is refused by its name.
+    let out = cmd_with_home(&home)
+        .arg("validate")
+        .arg(&v1)
+        .assert()
+        .code(1);
+    let out = out.get_output();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(rows(&stderr), 1, "one row in:\n{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "Not a .afkd config file: {}  → Rewrite it as daemon.afkd; afkd no longer reads a \
+             v1 config",
+            v1.display()
+        )),
+        "{stderr}"
+    );
+
+    // (d) Nothing was seeded beside the v1 file.
     assert!(
         !conf_dir.join("daemon.afkd").exists(),
-        "validate seeds nothing"
+        "no starter config was seeded beside afkd.conf"
     );
 
     std::fs::write(
@@ -2674,18 +2717,13 @@ fn validate_with_only_a_v1_afkd_conf_reads_it_as_v1() {
         "port 9090\n",
     )
     .expect("web_ui.conf");
-    let main = conf_dir.join("daemon.afkd").display().to_string();
     let out = cmd_with_home(&home).arg("validate").assert().code(0);
     let out = out.get_output();
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stdout.contains(&format!("✓ {main}: valid")), "{stdout}");
-    for warning in [
-        "top.conf:1:1: warning: the client file is top.afkd, so this file is ignored\n",
-        "plugins/@examples/web_ui.conf:1:1: warning: a plugin's settings file is \
-         plugins/@examples/web_ui.afkd, so this file is ignored\n",
-    ] {
-        assert_eq!(stderr.matches(warning).count(), 1, "{warning}in:\n{stderr}");
+    assert!(stdout.contains(&format!("✓ {entry}: valid")), "{stdout}");
+    for leftover in ["top.conf", "web_ui.conf", "afkd.conf"] {
+        assert!(!stderr.contains(leftover), "{leftover} named in:\n{stderr}");
     }
 }
 

@@ -1,5 +1,5 @@
-// The declarative surface lang-v2 §20.2 maps, beside its v1 spelling in wide_v1.conf:
-// `tests/lower_v2.rs` lowers this and loads that, and holds the two to one model.
+// The declarative surface lang-v2 §20.2 maps: `tests/lower_v2.rs` lowers this and checks
+// each construct landed in the model under the names §20.2 gives it.
 
 import "core"
 import "core:fswatch"

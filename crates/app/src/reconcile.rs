@@ -919,10 +919,7 @@ mod reconcile_matrix;
 mod tests {
     use super::*;
 
-    // The confinement walk the parity test below reads from the other side, plus the
-    // sandbox-registry vocabulary it needs to call it: all three stay at the crate root.
-    use crate::testconfig::{load_src, v1};
-    use crate::{confinable_stacks, sandbox_registry, uses_in_sandbox};
+    use crate::testconfig::load_src;
 
     /// A `service(interval)` named `name` whose `on_run` runs `cmd`, with `every 1s` and
     /// `settings` (each line ending in a newline).
@@ -1289,38 +1286,6 @@ mod tests {
     }
 
     #[test]
-    fn reconcile_effective_def_drift_via_a_shared_agent_marks_every_referencing_service_stale() {
-        // Editing a SHARED agent drifts the effective def of every running service that
-        // references it — even though the service blocks themselves are byte-identical.
-        // On v1: the drift closure walks v1 steps, and reads no agent a v2 slot sends to.
-        let old = ConfigOfRecord {
-            config: v1::load_src(
-                r#"
-            agent shared { worker claude { model opus } }
-            service a { trigger interval { } run { run_agent shared } }
-            service b { trigger interval { } run { run_agent shared } }
-            "#,
-            ),
-            ..Default::default()
-        };
-        let new = v1::load_src(
-            r#"
-            agent shared { worker claude { model sonnet } }
-            service a { trigger interval { } run { run_agent shared } }
-            service b { trigger interval { } run { run_agent shared } }
-            "#,
-        );
-        let r = reconcile(&old, &new, &running(&["a", "b"]));
-        let mut stale = r.stale.clone();
-        stale.sort();
-        assert_eq!(
-            stale,
-            vec!["a", "b"],
-            "both referencing services drift via the shared agent"
-        );
-    }
-
-    #[test]
     fn reload_flipping_autostart_on_a_running_service_does_not_stop_it() {
         // ADR-0043: `autostart` is initial-state-only. A reload that flips a
         // RUNNING service's `autostart` to `false` puts it in `replaced` — never
@@ -1361,143 +1326,6 @@ mod tests {
         assert!(
             r.changed.is_empty(),
             "an unchanged replaced service is not counted as changed"
-        );
-    }
-
-    #[test]
-    fn effective_def_walks_every_nested_body_and_breaks_run_workflow_cycles() {
-        // A service that reaches shared resources through every body-bearing step —
-        // `in_sandbox`, both arms of an `if`/`else`, a `times` loop, `in_worktree`,
-        // `in_env`, `in_parallel`, and a `run_workflow` whose target self-references
-        // (a cycle the walk must break) — collects each distinct name exactly once. On v1:
-        // this is the v1 step walk, which a v2 slot's code never reaches.
-        let config = v1::load_src(
-            r#"
-            agent coder { }
-            sandbox restricted { network none }
-            workflow shared { run_agent coder }
-            workflow looper { run_workflow looper }
-            service svc {
-              trigger interval { }
-              init { in_sandbox restricted { run_workflow shared } }
-              run {
-                if run_cmd "true" {
-                  times 3 { run_agent coder }
-                } else {
-                  run_workflow looper
-                }
-              }
-              cleanup {
-                in_worktree origin/main {
-                  in_env { LOG "1" } { in_parallel { run_agent coder } }
-                }
-              }
-            }
-            "#,
-        );
-        let svc = config
-            .services
-            .iter()
-            .find(|s| s.name == "svc")
-            .expect("service svc");
-        let def = effective_def(&config, svc);
-
-        // The sandbox reached inside `init`'s `in_sandbox` body.
-        assert_eq!(
-            def.sandboxes.iter().map(|s| &s.name).collect::<Vec<_>>(),
-            vec!["restricted"]
-        );
-        // `coder` is referenced several times (the `times` body, the `in_parallel`
-        // body, and transitively through `shared`) but appears once, resolved.
-        assert_eq!(
-            def.agents.iter().map(|a| &a.name).collect::<Vec<_>>(),
-            vec!["coder"]
-        );
-        // Both `shared` (from `init`) and `looper` (from the `else` arm) are reached;
-        // `looper`'s self-referential `run_workflow` is cycle-broken, so the walk
-        // terminates and each workflow is listed once (sorted by name).
-        assert_eq!(
-            def.workflows.iter().map(|w| &w.name).collect::<Vec<_>>(),
-            vec!["looper", "shared"]
-        );
-    }
-
-    /// Drift ([`effective_def`]) and confinement ([`crate::confinable_stacks`]) must agree
-    /// on which sandboxes a service reaches. They share one walk,
-    /// [`collect_reachable_refs`], but differ after it: confinement filters through the
-    /// registry, drift resolves and sorts. A `foreach` body is where the two once diverged:
-    /// the loop pass expands every `foreach` away before lowering, so a loaded `Config`
-    /// cannot hold one and the arm is unreachable in practice — but the walk recurses it
-    /// anyway, precisely so the invariant regressing is not silent, and confinement
-    /// fails **open** (`select_confiner` ⇒ `Unconfined`, ADR-0011 §5) when it
-    /// under-reports. So the node is spliced in by hand, and the assertion is the two
-    /// readings of the same fixture, not a hand-written expectation of either.
-    #[test]
-    fn a_sandbox_reached_only_through_a_foreach_body_is_seen_by_both_walks() {
-        // On v1: the two walks read v1 steps, spliced below by hand.
-        let mut config = v1::load_src(
-            r#"
-            map repos { blog x
-                        api y }
-            sandbox repo-only { network none }
-            service svc {
-              trigger interval { every 1h }
-              run { run_cmd "true" }
-            }
-            "#,
-        );
-        // The body is nested — an `in_env` around the `in_sandbox` — so the recursion is
-        // exercised, not just the arm.
-        let looped = Step::ForEach {
-            vars: vec!["repo".into(), "hook".into()],
-            map: "repos".into(),
-            body: vec![Step::InEnv {
-                bindings: vec![afkd_config::EnvBinding {
-                    name: "LOG".into(),
-                    value: "1".into(),
-                    line: 0,
-                }],
-                body: vec![Step::InSandbox {
-                    name: "repo-only".into(),
-                    body: vec![Step::RunCmd {
-                        cmd: "deploy".into(),
-                        timeout: None,
-                        detached: false,
-                    }],
-                }],
-            }],
-            line: 0,
-        };
-        let svc = config
-            .services
-            .iter_mut()
-            .find(|s| s.name == "svc")
-            .expect("service svc");
-        svc.on_trigger = vec![looped];
-
-        let svc = &config.services[0];
-        let registry = sandbox_registry(&config.sandboxes);
-        assert_eq!(
-            effective_def(&config, svc)
-                .sandboxes
-                .iter()
-                .map(|s| s.name.clone())
-                .collect::<Vec<_>>(),
-            confinable_stacks(&config, svc, &registry)
-                .into_iter()
-                .map(|(name, _)| name)
-                .collect::<Vec<_>>(),
-            "the drift walk and the confinement walk disagree on the reached sandboxes"
-        );
-        // And the value both read is the sandbox the loop body asks for — so the parity
-        // above is not two empties agreeing.
-        assert!(uses_in_sandbox(&config, svc, &registry));
-        assert_eq!(
-            confinable_stacks(&config, svc, &registry)
-                .into_iter()
-                .map(|(name, _)| name)
-                .collect::<Vec<_>>(),
-            vec!["repo-only"]
         );
     }
 }

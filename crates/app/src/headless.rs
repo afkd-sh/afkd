@@ -1946,7 +1946,7 @@ mod tests {
     use afkd_engine::sync::StopToken;
     use afkd_engine::testutil::RecordingReporter;
 
-    use crate::testconfig::{load_src, load_tree, load_tree_with, v1, write_tree};
+    use crate::testconfig::{load_src, load_tree, load_tree_with, write_tree};
 
     /// A config as the files of its package tree, each a `(path under the config dir,
     /// text)`; its entry is `daemon.afkd`.
@@ -2477,57 +2477,12 @@ mod tests {
     }
 
     #[test]
-    fn trigger_detail_degrades_to_bare_kind_outside_the_set() {
-        // A kind no provider here expands → bare kind; an unknown kind degrades gracefully.
-        // On v1: v2's checker resolves every kind at load, so a config naming one no
-        // provider serves never loads there.
-        let detail = |trigger_body: &str| {
-            let config = v1::load_src(&format!(
-                r#"service s {{ work_dir "/repo"; trigger {trigger_body} run {{ run_cmd "true" }} }}"#
-            ));
-            trigger_detail(&config.services[0], &ProviderRegistry::builtin())
-        };
-        assert_eq!(detail(r#"kanban { }"#), "kanban");
-        assert_eq!(detail(r#"made_up_kind { foo "bar" }"#), "made_up_kind");
-    }
-
-    #[test]
     fn manual_trigger_reads_manual_in_the_list_and_in_the_detail() {
         // A `manual` service has no settings, so the expanded info-view detail (the `Kind`
         // row) renders as the bare kind `"manual"`, the language's own word, with no settings
         // row; the list's described cadence names it `Manual`, the `t` key.
         assert_eq!(detail_of("manual", ""), "manual");
         assert_eq!(label_of("manual", ""), "Manual");
-    }
-
-    #[test]
-    fn service_state_stamps_the_poller_bit_from_the_trigger_kind() {
-        // The seed path sets `is_poller` from the trigger kind (ADR-0070 §4b): a plugin
-        // poller crosses the wire with `is_poller: true`, an `interval` scheduler with
-        // `false`. The bit lands on the card (render-unused since the `~` sigil was dropped)
-        // without the tui ever learning a kind exists.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let providers = presenting_registry(tmp.path());
-        // On v1: `helpdesk` is a proto-1 plugin kind, which a v2 config cannot import.
-        let config = v1::load_src(
-            r#"
-            service poll { trigger helpdesk { queue "b" } run { run_cmd "true" } }
-            service tick { trigger interval { every "1s" } run { run_cmd "true" } }
-            "#,
-        );
-        let registry = sandbox_registry(&config.sandboxes);
-        let state = |name: &str| {
-            let svc = config.services.iter().find(|s| s.name == name).unwrap();
-            service_state(&config, svc, &registry, &providers)
-        };
-        assert!(
-            state("poll").is_poller,
-            "a plugin poller crosses is_poller=true"
-        );
-        assert!(
-            !state("tick").is_poller,
-            "an interval scheduler crosses is_poller=false"
-        );
     }
 
     /// A registry holding two installed trigger kinds under `root`: `helpdesk`, which
@@ -2561,71 +2516,6 @@ mod tests {
             "fixture manifests are broken: {faults:?}"
         );
         ProviderRegistry::with_plugins(plugins)
-    }
-
-    #[test]
-    fn a_plugin_kind_shows_its_display_name_and_info_keys() {
-        // A plugin trigger kind's card reads its manifest: the list cell is its
-        // `display_name` (wide glyphs and all), the info view's rows are exactly its
-        // `info_keys` in order — a `repeatable` key as a list, and a secret it did not list
-        // never shown — and the flat detail line is the same rows folded onto the kind.
-        // It is a poller, because it runs on `drive_poll_loop`. A kind naming neither
-        // falls back to the capitalized kind and no rows.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let providers = presenting_registry(tmp.path());
-        // On v1: `helpdesk` is a proto-1 plugin kind, which a v2 config cannot import.
-        let config = v1::load_src(
-            r#"
-            service desk {
-              trigger helpdesk {
-                api_key "hd_live_5ecret"
-                queue "Ops — 東京 on-call"
-                label "bug"
-                label "緊急"
-                poll_interval "2m"
-              }
-              run { run_cmd "true" }
-            }
-            service feed { trigger ops_feed { poll_interval "30s" } run { run_cmd "true" } }
-            "#,
-        );
-        let registry = sandbox_registry(&config.sandboxes);
-        let state = |name: &str, providers: &ProviderRegistry| {
-            let svc = config.services.iter().find(|s| s.name == name).unwrap();
-            service_state(&config, svc, &registry, providers)
-        };
-
-        let desk = state("desk", &providers);
-        assert_eq!(desk.trigger_label, "Help Desk (東京)");
-        let rows = vec![
-            ("queue".to_string(), "Ops — 東京 on-call".to_string()),
-            ("label".to_string(), "bug 緊急".to_string()),
-            ("poll_interval".to_string(), "2m".to_string()),
-        ];
-        assert_eq!(desk.trigger_fields, rows);
-        let mut folded = "helpdesk".to_string();
-        for (key, value) in &desk.trigger_fields {
-            folded.push_str(&format!(" · {key} {value}"));
-        }
-        assert_eq!(
-            desk.trigger_detail, folded,
-            "the flat line is the same rows"
-        );
-        assert!(!desk.trigger_detail.contains("hd_live_5ecret"));
-        assert!(desk.is_poller);
-
-        let feed = state("feed", &providers);
-        assert_eq!(feed.trigger_label, "Ops_feed");
-        assert!(feed.trigger_fields.is_empty());
-        assert_eq!(feed.trigger_detail, "ops_feed");
-        assert!(feed.is_poller);
-
-        // The control: the same service against a registry without the plugin knows none
-        // of it — the fallback noun, no rows, and not a poller.
-        let unknown = state("desk", &ProviderRegistry::builtin());
-        assert_eq!(unknown.trigger_label, "Helpdesk");
-        assert!(unknown.trigger_fields.is_empty());
-        assert!(!unknown.is_poller);
     }
 
     #[test]
@@ -3047,45 +2937,6 @@ mod tests {
         assert_eq!(
             back[0].description, "",
             "a service naming no description crosses empty, so the band goes",
-        );
-    }
-
-    #[test]
-    fn a_respelled_cadence_behaves_the_same_but_drifts_the_wire() {
-        // The same bug by the other road: `behaves_the_same` canonicalizes declared
-        // durations (ADR-0028), so `every 60s` for `every 1m` is deliberately not a change —
-        // while `trigger_label` echoes the value **exactly as written**, so the list cell
-        // says something else. The fast path used to keep the old cell until a restart.
-        // On v1: a v2 duration lowers to its largest whole unit, so `60s` loads as `1m`
-        // and there is no respelling to echo.
-        let fixture = |every: &str| {
-            v1::load_src(&format!(
-                r#"
-                service lun::vendor::refine {{
-                  work_dir "/repo"
-                  icon "🚀"
-                  trigger interval {{ every "{every}" }}
-                  run {{ run_cmd "true" }}
-                }}
-                service keeper {{
-                  work_dir "/repo"
-                  trigger interval {{ every "1m..3m" }}
-                  run {{ run_cmd "true" }}
-                }}
-                "#
-            ))
-        };
-        let old = fixture("1m");
-        let new = fixture("60s");
-        assert!(
-            behaves_the_same(&new, &old, &BuiltinSchema),
-            "a respelled duration means the same cadence",
-        );
-        let drift = wire_drift(&old, &new, &[], &ProviderRegistry::builtin());
-        assert_eq!(drifted_names(&drift), ["lun::vendor::refine"]);
-        assert_eq!(
-            drift[0].trigger_label, "Every 60s",
-            "the list cell reads the cadence as written, so it drifted",
         );
     }
 

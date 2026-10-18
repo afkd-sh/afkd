@@ -29,8 +29,7 @@ use crate::args::Route;
 use crate::progress::Progress;
 
 /// Resolve the config path a command operates on: an explicit positional `[PATH]`
-/// (ADR-0018) wins unchanged; otherwise the default `daemon.afkd` (or a v1 `afkd.conf` that
-/// is the only entry there) under the home anchor
+/// (ADR-0018) wins unchanged; otherwise the default `daemon.afkd` under the home anchor
 /// (`$AFKD_HOME` when set, else `$HOME` — `crates/app/src/paths.rs`, ADR-0020 §2). All
 /// afkd-directory knowledge lives in `afkd-app::default_config_path`; the CLI only
 /// chooses override-or-default and propagates its structured "HOME unset"
@@ -493,7 +492,7 @@ fn validate_mode(path: Option<String>, target: Option<String>, json: bool) -> Re
         return remote_validate_mode(host, json);
     }
     // `validate PATH` validates the named file; omitted ⇒ the same default
-    // `~/.config/afkd/afkd.conf` (ADR-0020 §2) `run`/`doctor` use. The validation logic
+    // `~/.config/afkd/daemon.afkd` (ADR-0020 §2) `run`/`doctor` use. The validation logic
     // lives wholly in `afkd-app`; the CLI only routes and renders (no
     // provider/keyword knowledge, and — via `resolve_config_path` — no `$HOME` or
     // afkd-directory knowledge here).
@@ -641,7 +640,7 @@ fn remote_doctor_mode(host: String) -> Result<Outcome> {
 /// A bare `afkd` supervises headlessly on the console — the server/daemon path
 /// (ADR-0060); the live dashboard is the separate `afkd top` client, not a backend
 /// selected here. `afkd [PATH]` runs the named file; omitted ⇒ the same
-/// `~/.config/afkd/afkd.conf` (ADR-0020 §2) that `validate`/`doctor` default to
+/// `~/.config/afkd/daemon.afkd` (ADR-0020 §2) that `validate`/`doctor` default to
 /// (ADR-0018). The path only changes *which* file is loaded; everything
 /// downstream — planning and supervising — is otherwise identical.
 fn run_mode(path: Option<String>, format: afkd_app::LogFormat, managed: bool) -> Result<Outcome> {

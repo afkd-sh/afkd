@@ -1,23 +1,24 @@
-//! Loading a config language v2 tree (ADR-0083, lang-v2 §21.3) into what the v1 loader
-//! produces: the one [`LoadOutcome`] every surface already renders, so the app needs a
-//! language switch at its one load seam and nothing downstream of it.
+//! Loading a config language v2 tree (ADR-0083, lang-v2 §21.3) into the one
+//! [`LoadOutcome`] every surface renders.
 //!
-//! The switch is the entry file's extension, which the app's load seam reads: a `.afkd`
-//! entry file is v2. [`load_v2`] runs `afkd_lang`'s pipeline over it (load,
-//! resolve, check, then build) and [`lower`](crate::lower()) over the result, turning each
-//! diagnostic into a [`Finding`] or [`ConfigWarning`] that carries its §18.1 rendering,
-//! since the source text it is rendered against is gone once the load returns.
-//! [`load_top`] reads the client's `top.afkd` (§17.2).
+//! [`load_v2`] runs `afkd_lang`'s pipeline over the entry file (load, resolve, check,
+//! then build) and [`lower`](crate::lower()) over the result, turning each diagnostic into
+//! a [`Finding`] or [`ConfigWarning`] that carries its §18.1 rendering, since the source
+//! text it is rendered against is gone once the load returns. [`load_top`] reads the
+//! client's `top.afkd` (§17.2).
 //!
 //! Decisions the spec leaves to this seam:
 //! - **Every error, one pass.** Load, resolve and check each report what they find, and
 //!   all of it comes back together, ordered by file and position; `build` and the
 //!   lowering run only over a program that checked clean, so a model that cannot hold a
-//!   construct is reported only once nothing else is wrong. The load never stops early.
-//!   Findings stay complete here; only the printed card caps how many it shows per file.
+//!   construct is reported only once nothing else is wrong. Past the entry pre-checks the
+//!   load never stops early: a missing entry or one not named `.afkd` is the one finding,
+//!   with `stopped_early` set. Findings stay complete here; only the printed card caps how
+//!   many it shows per file.
 //! - **A lowering error renders in §18.1 shape too.** It knows its file and line, not a
 //!   column, so it points at that line's first non-blank character.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use afkd_lang::{
@@ -31,6 +32,9 @@ use crate::lower::{lower, lower_top, LowerError};
 use crate::model::TopSetting;
 use crate::report::{Finding, ImportEdge, LoadOutcome};
 use crate::warning::ConfigWarning;
+
+/// The extension every config file ends in (lang-v2 §2.1).
+const AFKD_EXT: &str = "afkd";
 
 /// What [`load_v2`] needs besides the entry file.
 pub struct V2Options<'a> {
@@ -46,9 +50,34 @@ pub struct V2Options<'a> {
 /// lowered config when nothing is wrong, and every error and warning as a [`Finding`] or
 /// [`ConfigWarning`] rendered in the §18.1 shape. `files` lists the loaded packages' files,
 /// `main`'s first (the entry file leading), then the other packages by name, and `imports`
-/// every plugin import those files write, errors or not; a v2 tree has no includes, and the
-/// load never stops early.
+/// every plugin import those files write, errors or not.
+///
+/// Two pre-checks run before anything is read. An `entry` that is not a file is
+/// [`ConfigError::ReadMainConfig`], and one whose name does not end in `.afkd` (§2.1),
+/// a v1 `afkd.conf` among them, is [`ConfigError::NotAfkdFile`]. Either is the load's one
+/// finding, with `stopped_early` set and no files or imports.
 pub fn load_v2(entry: &Path, opts: &V2Options) -> LoadOutcome {
+    let refusal = if !entry.is_file() {
+        Some(ConfigError::ReadMainConfig {
+            path: entry.to_path_buf(),
+        })
+    } else if entry.extension() != Some(OsStr::new(AFKD_EXT)) {
+        Some(ConfigError::NotAfkdFile {
+            path: entry.to_path_buf(),
+        })
+    } else {
+        None
+    };
+    if let Some(error) = refusal {
+        return LoadOutcome {
+            errors: vec![Finding {
+                file: entry.to_path_buf(),
+                error,
+            }],
+            stopped_early: true,
+            ..LoadOutcome::default()
+        };
+    }
     let load = LoadOptions {
         installed: opts.installed,
     };
@@ -103,11 +132,12 @@ pub fn load_v2(entry: &Path, opts: &V2Options) -> LoadOutcome {
     outcome
 }
 
-/// The client settings `top.afkd` holds (§17.2), lowered as a v1 config's `top`/`keys`.
+/// The client settings `top.afkd` holds (§17.2), lowered onto the model's
+/// [`TopSetting`] and [`Keymap`].
 #[derive(Debug, Default)]
 pub struct TopConf {
-    /// `endpoint`, `password` and `color`, as a v1 `top { … }` block; `None` when the file
-    /// writes none of them.
+    /// `endpoint`, `password` and `color`, as the settings of a [`TopSetting`]; `None` when
+    /// the file writes none of them.
     pub top: Option<TopSetting>,
     /// The default keymap with the file's `keys` merged onto it.
     pub keymap: Keymap,
@@ -119,7 +149,7 @@ pub struct TopConf {
 /// Reads `top.afkd` at `path` (§17.2), reading `env.get(name)` from `env`. No file is the
 /// defaults. A bad `color` alone is set aside ([`TopConf::color_fault`]); any other fault
 /// is `Err` with every finding, so the caller falls back to the defaults for the whole
-/// file, as a v1 config that does not load does.
+/// file.
 pub fn load_top(
     path: &Path,
     env: &dyn Fn(&str) -> Option<String>,

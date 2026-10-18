@@ -545,7 +545,7 @@ pub enum Step {
     /// position): the same static clone-and-substitute as the top-level form, but
     /// emitting N inline steps instead of N definitions.
     ///
-    /// A **parse-time-only** construct: the loop pass ([`crate::loops`]) expands
+    /// A **parse-time-only** construct: the v1 loop pass expanded
     /// every `ForEach` away — splicing each entry's substituted body in place — before
     /// the const pass, `validate`, lowering, and the interpreter ever run. So no
     /// downstream consumer observes one; the executor's arm is `unreachable!`. Unlike
@@ -729,6 +729,12 @@ impl AgentOverride {
         self.timeout.is_some() || self.skills.is_some() || !self.worker.is_empty()
     }
 }
+
+/// The default service icon when none is written — 🔹 (U+1F539), a single codepoint
+/// that is inherently emoji (no VS16) and unambiguously 2 cells. Mirrored as
+/// `DEFAULT_ICON` in the tui layout (no shared low-level crate makes one worth a
+/// dependency; the group 📜/📦 glyphs are likewise duplicated as literals).
+pub(crate) const DEFAULT_ICON: &str = "🔹";
 
 /// A service: a working location, a [`Trigger`], and a lifecycle trio of step
 /// bodies — `init` (once at start), `on_trigger` (each run), `cleanup` (once at
@@ -960,8 +966,13 @@ pub enum PoolSpec {
 ///
 /// Its fixed-count sibling `AFKD_INSTANCE_COUNT` stays private to the expansion: an
 /// `instances auto` pool never injects it (a `hash % COUNT` shard cannot be sound over a
-/// pool whose size changes), so nothing outside `validate` needs the name.
+/// pool whose size changes), so nothing outside the lowering needs the name.
 pub const ENV_INSTANCE: &str = "AFKD_INSTANCE";
+
+/// The inclusive upper bound on a service's `instances` copies (ADR-0047 decision
+/// #6), the ceiling of an `instances auto` pool too. Public because the app's pool
+/// controller must grow against **this** constant rather than a copy of it.
+pub const MAX_INSTANCES: usize = 10;
 
 /// The name of a service's instance copy — the **one** naming rule for `instances`,
 /// shared by the load-time expansion of a fixed count and the runtime mint of an `auto`
@@ -1076,13 +1087,11 @@ pub struct Sandbox {
     /// Source line of the definition header (for diagnostics).
     #[strip_spans(span)]
     pub line: usize,
-    /// The **actual source file** the sandbox was defined in, resolved through
-    /// `include`s (stamped in [`crate::resolve`], like a deprecated-key warning's
-    /// `file`). An empty placeholder at parse time, filled at splice; per-file line
-    /// numbers mean a diagnostic pointing at a sandbox def (e.g. the widening
-    /// warning) needs the file to render a usable `path:line`.
-    // A span too: the same policy spliced through a different `include` is the same
-    // policy. Reset to the empty `PathBuf` (its `Default`).
+    /// The **actual source file** the sandbox was defined in: per-file line numbers
+    /// mean a diagnostic pointing at a sandbox def needs the file to render a usable
+    /// `path:line`.
+    // A span too: the same policy written in a different file is the same policy. Reset
+    // to the empty `PathBuf` (its `Default`).
     #[strip_spans(span)]
     pub file: PathBuf,
     /// The confinement policy, opaque to the core and interpreted by the
@@ -1140,9 +1149,7 @@ pub struct PluginBlock {
     /// Source line of the `plugin` keyword (for diagnostics).
     #[strip_spans(span)]
     pub line: usize,
-    /// The **actual source file** the block was written in, resolved through
-    /// `include`s (stamped in [`crate::resolve`], like a [`Sandbox`]'s). An empty
-    /// placeholder at parse time, filled at splice.
+    /// The **actual source file** the block was written in, like a [`Sandbox`]'s.
     #[strip_spans(span)]
     pub file: PathBuf,
     /// The settings the companion is configured with, opaque to the core.
@@ -1153,6 +1160,11 @@ pub struct PluginBlock {
     #[strip_spans(span)]
     pub order: usize,
 }
+
+/// The inclusive upper bound on a lane's parallelism (`capacity`). Public because the
+/// engine's slot and the daemon's set clamp against **this** constant rather than a copy
+/// of it.
+pub const MAX_QUEUE_PARALLELISM: usize = 32;
 
 /// A named cross-service **mutual-exclusion lane** — the fifth top-level definition
 /// kind, and the only one whose body is **optional**.
@@ -1197,14 +1209,12 @@ pub struct Queue {
     /// Source line of the declaration (for diagnostics).
     #[strip_spans(span)]
     pub line: usize,
-    /// The **actual source file** the queue was declared in, resolved through
-    /// `include`s (stamped in [`crate::resolve`], like a [`Sandbox`]'s). An empty
-    /// placeholder at parse time, filled at splice.
-    // A span too: the same lane spliced through a different `include` is the same lane.
+    /// The **actual source file** the queue was declared in, like a [`Sandbox`]'s.
+    // A span too: the same lane declared in a different file is the same lane.
     #[strip_spans(span)]
     pub file: PathBuf,
-    /// The queue's **merged order** — a load-time span (mirroring `file`), stamped at
-    /// splice and zeroed again by `StripSpans` so it never affects config equality.
+    /// The queue's declaration order — a load-time span (mirroring `file`), zeroed by
+    /// `StripSpans` so it never affects config equality.
     #[strip_spans(span)]
     pub order: usize,
 }

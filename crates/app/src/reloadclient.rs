@@ -274,9 +274,9 @@ mod tests {
             "the fixture is not vacuous: {warnings:?}"
         );
         assert!(
-            warnings[0].starts_with("/srv/afkd/サービス/afkd.conf:7  ")
+            warnings[0].starts_with("/srv/afkd/サービス/daemon.afkd:7  ")
                 && warnings[0].contains("→"),
-            "the include-glob warning keeps its path and its fix: {:?}",
+            "the webhook-id warning keeps its path and its fix: {:?}",
             warnings[0]
         );
         assert!(

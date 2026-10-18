@@ -15,15 +15,14 @@
 //! [list]: SettingsValue::List
 //!
 //! This module is pure: it parses no tokens and performs no I/O. The tree is
-//! built by [`crate::grammar`] alongside the typed model during the parse; the
-//! accessors here are the read side the providers will use.
+//! built by the lowering ([`crate::lower()`]) alongside the typed model; the
+//! accessors here are the read side the providers use.
 
 use std::time::Duration;
 
 use afkd_config_derive::StripSpans;
 
-use crate::cursor::parse_duration;
-use crate::duration::{parse_duration_spec, DurationSpec};
+use crate::duration::{parse_duration, parse_duration_spec, DurationSpec};
 use crate::suggest;
 
 /// An ordered settings block: entries in source order (order can be meaningful,
@@ -126,9 +125,8 @@ impl SettingsTree {
         &self.entries
     }
 
-    /// The block's entries, mutably — used by the const-substitution pass
-    /// ([`crate::consts`]) to rewrite `@`-references in place (ADR-0051), and by the
-    /// span-stripping pass ([`crate::semantic`]).
+    /// The block's entries, mutably — used by the span-stripping pass
+    /// ([`crate::semantic`]) and duration canonicalization ([`crate::canon`]).
     /// Crate-internal: the public read surface stays [`Self::entries`].
     pub(crate) fn entries_mut(&mut self) -> &mut [SettingsEntry] {
         &mut self.entries

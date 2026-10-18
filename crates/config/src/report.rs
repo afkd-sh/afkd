@@ -1,12 +1,10 @@
 //! The accumulating-load data model: a [`Finding`] (an error located in a concrete
 //! source file) and the [`LoadOutcome`] a collecting load returns.
 //!
-//! The ordinary load pipeline ([`crate::resolve::ConfigLoaderBuilder::load`]) reports
-//! the **first** [`ConfigError`] and stops. The `validate` surface instead drives a
-//! *collecting* variant that keeps walking, gathering every trustworthy fault. Those
-//! faults need a `file` to render a `file:line` column (warnings already carry one via
-//! [`crate::resolve`]); `Finding` is that seam — it pairs a `ConfigError` with the
-//! file it was found in, threaded at the collection boundary.
+//! The load ([`crate::load_v2`]) gathers every fault rather than stopping at the first.
+//! Those faults need a `file` to render a `file:line` column (warnings already carry
+//! one); `Finding` is that seam — it pairs a `ConfigError` with the file it was found
+//! in.
 
 use std::path::PathBuf;
 
@@ -15,9 +13,8 @@ use crate::model::Config;
 use crate::warning::ConfigWarning;
 
 /// A [`ConfigError`] located in a concrete source file. `file` is the file the fault
-/// was found in — for a parse-phase fault, the file being parsed (correct across
-/// `include`s); for a semantic-phase fault, the construct's own file when it carries
-/// one, else the root config path.
+/// was found in: the file a diagnostic or a lowered construct is written in, else the
+/// entry file.
 #[derive(Debug)]
 pub struct Finding {
     /// The source file the fault was found in.
@@ -98,64 +95,28 @@ pub(crate) fn assert_card_prose(tag: &str, field: &str, text: &str) {
 
 /// The result of a **collecting** load: the config (present iff the load produced
 /// zero errors and thus lowered cleanly), every accumulated [`Finding`], the non-fatal
-/// [`ConfigWarning`]s the load raised, and whether a fatal bail cut the scan short (so
+/// [`ConfigWarning`]s the load raised, and whether a fatal fault cut the load short (so
 /// the count is not exhaustive — the verdict flags `stopped early`).
 #[derive(Debug, Default)]
 pub struct LoadOutcome {
     /// The lowered config — `Some` **iff** `errors.is_empty()` (a clean lower).
     pub config: Option<Config>,
-    /// Every accumulated fault, in discovery order (parse-phase then semantic-phase).
+    /// Every accumulated fault, ordered by file and position.
     pub errors: Vec<Finding>,
-    /// Non-fatal warnings the load raised (sandbox widening, empty workflows), in
-    /// discovery order.
+    /// Non-fatal warnings the load raised, ordered by file and position.
     pub warnings: Vec<ConfigWarning>,
-    /// Whether a fatal fault cut the scan short before EOF (the count is not
-    /// exhaustive).
+    /// Whether a fatal fault — a missing entry file, or one not named `.afkd` — cut the
+    /// load short before anything was read (the count is not exhaustive).
     pub stopped_early: bool,
-    /// The config files the walk read — the root followed by its `include` closure, in
-    /// discovery order, deduplicated. A file that failed to read is never listed.
+    /// The config files the load read — the entry file's package first, the entry file
+    /// leading, then the imported packages'. A file that failed to read is never listed.
     ///
-    /// **Not exhaustive when `stopped_early`**: the walk never reached EOF and stops
-    /// following includes at the bail, so files beyond it were never read. A presentation
-    /// layer must not render a partial list as full coverage.
+    /// **Empty when `stopped_early`**: nothing was read. A presentation layer must not
+    /// render it as full coverage.
     pub files: Vec<PathBuf>,
-    /// Every `include` directive the walk followed, in discovery order — the *directive*
-    /// closure to `files`'s *read* one. A directive whose target could not be read still
-    /// appears (a config that names a file still names it), and a file reached twice
-    /// appears twice even though it is spliced once.
-    ///
-    /// **Not exhaustive when `stopped_early`**, for the same reason `files` is not: the
-    /// walk stops following includes at a fatal bail.
-    ///
-    /// The **collecting** walk's only. The first-`Err`
-    /// [`load`](crate::ConfigLoaderBuilder::load) records no edges: it stops at the first
-    /// fault, and no caller of it wants the list.
-    pub includes: Vec<IncludeEdge>,
-    /// Every `import "@scope/name"` of a plugin in every file a v2 load read — `includes`'
-    /// twin for a language whose files import rather than include. Recorded even when the
-    /// load has errors, since a file that imports a plugin still imports it. Empty for v1.
+    /// Every `import "@scope/name"` of a plugin in every file the load read. Recorded even
+    /// when the load has errors, since a file that imports a plugin still imports it.
     pub imports: Vec<ImportEdge>,
-}
-
-/// One `include` directive the collecting walk followed, located at the file it is
-/// **written in** — the seam a caller asking "does this config reach into that tree?"
-/// reads, since a read fault is stamped with its *target* and so cannot answer it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IncludeEdge {
-    /// The file the `include` directive is written in.
-    pub file: PathBuf,
-    /// The directive's line in `file`.
-    pub line: usize,
-    /// The target exactly as the directive writes it, quotes stripped — the string an
-    /// operator has to go and find, which a resolved path is not.
-    pub target: String,
-    /// What the target resolved to, lexically normalised: the file itself for a literal
-    /// target, the **directory** that is scanned for a patterned one.
-    ///
-    /// A glob's members are deliberately not expanded here. They depend on what is on
-    /// disk at load time, while the question "does this directive reach into that tree"
-    /// does not — and a glob whose directory cannot even be listed still has to answer it.
-    pub resolved: PathBuf,
 }
 
 /// One plugin `import` a v2 load read, located at the file it is **written in** — the seam
@@ -178,11 +139,11 @@ mod tests {
 
     use super::*;
 
-    /// A realistic include path — nested under a conf.d, with a unicode segment and
-    /// an extension — so a location that stringified the path wrong (or appended a
-    /// separator) is visible, unlike a bare `foo.conf`.
+    /// A realistic package file path — nested, with a unicode segment and an
+    /// extension — so a location that stringified the path wrong (or appended a
+    /// separator) is visible, unlike a bare `foo.afkd`.
     fn fixture_file() -> PathBuf {
-        PathBuf::from("/home/ops/.config/afkd/services/媒体-ingest.conf")
+        PathBuf::from("/home/ops/.config/afkd/services/媒体-ingest.afkd")
     }
 
     /// The locating contract: a line-located fault renders `<file>:<line>` — the same
@@ -202,13 +163,16 @@ mod tests {
         // read from the warning surface rather than hand-written twice.
         let finding = Finding {
             file: file.clone(),
-            error: ConfigError::ServiceWithoutTrigger {
-                name: "媒体-ingest".into(),
+            error: ConfigError::InvalidSetting {
+                kind: "interval".into(),
+                key: "every".into(),
                 line,
+                problem: "`1 hour` is not a duration".into(),
             },
         };
-        let warning = ConfigWarning::EmptyWorkflow {
-            name: "媒体-ingest".into(),
+        let warning = ConfigWarning::WeakWebhookId {
+            service: "媒体-ingest".into(),
+            id_len: 10,
             line,
             file: file.clone(),
         };
@@ -224,13 +188,12 @@ mod tests {
         );
 
         // Path-located: the fault's own message carries the path, so the location is
-        // the bare file — notably *not* the `:5` the variant happens to carry, and
-        // not a `:0` placeholder.
+        // the bare file — not a `:0` placeholder.
         let finding = Finding {
             file: file.clone(),
-            error: ConfigError::ReadInclude {
-                path: "conf.d/services/媒体-ingest.conf".into(),
-                line: 5,
+            error: ConfigError::PluginManifest {
+                path: "/home/ops/.config/afkd/plugins/媒体-linear/afkd-plugin.toml".into(),
+                problem: "missing field `exec`".into(),
             },
         };
         assert_eq!(finding.location(), file.display().to_string());
@@ -274,20 +237,22 @@ mod tests {
         let errors = [
             // Fatal, path-located, and its fix note is non-empty.
             ConfigError::ReadMainConfig {
-                path: "/home/ops/.config/afkd/afkd.conf".into(),
+                path: "/home/ops/.config/afkd/daemon.afkd".into(),
             },
             // Recoverable, no suggestion, and a deliberately **empty** fix note —
             // forwarding must not substitute anything for it.
-            ConfigError::IncludeTooDeep {
-                path: "conf.d/services/媒体-ingest.conf".into(),
-                limit: 8,
+            ConfigError::InvalidSetting {
+                kind: "interval".into(),
+                key: "every".into(),
+                line: 42,
+                problem: "`1 hour` is not a duration; did you mean `1h`?".into(),
             },
             // Recoverable, carries a suggestion that its fix note folds in.
-            ConfigError::UnknownStep {
-                word: "run_agnet".into(),
+            ConfigError::UnknownKind {
+                role: "trigger".into(),
+                kind: "intreval".into(),
                 line: 42,
-                owner: "service `媒体-ingest`".into(),
-                suggestion: Some("run_agent".into()),
+                suggestion: Some("interval".into()),
             },
         ];
         for error in errors {

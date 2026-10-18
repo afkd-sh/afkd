@@ -1,7 +1,8 @@
 //! `load_v2` (lang-v2 §21.3): a v2 tree loaded into the collecting load's outcome, each
 //! diagnostic carried rendered in the §18.1 shape — the load's and the checker's, and a
 //! lowering error too — and the files it read listed `main` first, with every plugin import
-//! they write.
+//! they write. An entry that is missing or not named `.afkd` is refused before anything
+//! is read.
 
 use std::fs;
 
@@ -23,6 +24,11 @@ impl Schemas for NoPlugins {
 
 /// `files` written under a fresh directory, loaded from its `daemon.afkd`.
 fn load(files: &[(&str, &str)]) -> (tempfile::TempDir, LoadOutcome) {
+    load_entry(files, "daemon.afkd")
+}
+
+/// `files` written under a fresh directory, loaded from the entry file `entry`.
+fn load_entry(files: &[(&str, &str)], entry: &str) -> (tempfile::TempDir, LoadOutcome) {
     let dir = tempfile::tempdir().expect("a temp dir");
     for (rel, text) in files {
         let path = dir.path().join(rel);
@@ -31,7 +37,7 @@ fn load(files: &[(&str, &str)]) -> (tempfile::TempDir, LoadOutcome) {
     }
     let env = |_: &str| None;
     let outcome = load_v2(
-        &dir.path().join("daemon.afkd"),
+        &dir.path().join(entry),
         &V2Options {
             installed: &[],
             schemas: &NoPlugins,
@@ -39,6 +45,18 @@ fn load(files: &[(&str, &str)]) -> (tempfile::TempDir, LoadOutcome) {
         },
     );
     (dir, outcome)
+}
+
+/// The one finding a refused entry gives: the error, and that nothing was read.
+#[track_caller]
+fn refused(outcome: LoadOutcome) -> ConfigError {
+    assert!(outcome.stopped_early, "a refused entry stops the load");
+    assert!(outcome.config.is_none());
+    assert!(outcome.files.is_empty() && outcome.imports.is_empty());
+    assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+    let [finding] = <[_; 1]>::try_from(outcome.errors).expect("exactly one finding");
+    assert!(finding.is_fatal());
+    finding.error
 }
 
 const MAIN: &str =
@@ -227,7 +245,6 @@ fn every_plugin_import_is_recorded_at_its_file_and_line_errors_or_not() {
             edge("tools/tools.afkd", 5, "@local/notes"),
         ]
     );
-    assert!(outcome.includes.is_empty(), "a v2 tree has no includes");
 }
 
 #[test]
@@ -251,4 +268,43 @@ fn a_lowering_error_renders_in_the_18_1_shape() {
         rendered,
         "daemon.afkd:4:3: error: description: the text \"keep @{run:name} ✓ literal\" holds @{run:, which the runtime would read as a run reference\n  description \"keep @{run:name} ✓ literal\"\n  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n"
     );
+}
+
+/// An entry whose name does not end in `.afkd` is refused by name before it is read
+/// (§2.1): a v1 `afkd.conf` is, and so is a `.conf` holding valid v2 text, with the
+/// unicode it would have rendered.
+#[test]
+fn an_entry_not_named_afkd_is_refused_before_it_is_read() {
+    const V1: &str = "# 監視 — the old language\nservice hello {\n  trigger interval { every 1m }\n  run { run_cmd \"echo 日本\" }\n}\n";
+    for (name, text) in [("afkd.conf", V1), ("daemon.conf", MAIN), ("daemon", MAIN)] {
+        let (dir, outcome) = load_entry(&[(name, text), ("tools/tools.afkd", TOOLS)], name);
+        match refused(outcome) {
+            ConfigError::NotAfkdFile { path } => assert_eq!(path, dir.path().join(name)),
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+}
+
+/// A missing entry is the one [`ConfigError::ReadMainConfig`], even where a v1
+/// `afkd.conf` sits beside it: nothing else is read in its place.
+#[test]
+fn a_missing_entry_is_read_main_config() {
+    for files in [
+        &[][..],
+        &[("afkd.conf", "service hello { trigger none }\n")][..],
+    ] {
+        let (dir, outcome) = load(files);
+        match refused(outcome) {
+            ConfigError::ReadMainConfig { path } => {
+                assert_eq!(path, dir.path().join("daemon.afkd"));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    // A directory named like the entry is not a file either.
+    let (dir, outcome) = load(&[("daemon.afkd/x.afkd", "\n")]);
+    match refused(outcome) {
+        ConfigError::ReadMainConfig { path } => assert_eq!(path, dir.path().join("daemon.afkd")),
+        other => panic!("{other:?}"),
+    }
 }

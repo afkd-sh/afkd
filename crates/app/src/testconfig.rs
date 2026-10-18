@@ -1,13 +1,9 @@
 //! Loading a config from text in a unit test.
 //!
-//! The v2 loader reads only from disk (lang-v2 §20.3: a package is a directory), so a
-//! test's v2 text goes through a temp dir: [`write_tree`] writes the files, and
-//! [`load_src`] / [`load_tree`] load them through the app's own switch
-//! ([`configload::collecting`]) and hand back the lowered [`Config`] — what the v1
-//! in-memory loader returned, so a test changes its config text and little else.
-//!
-//! [`v1`] is the one way left to load v1 text, for the tests that prove v1-only
-//! behaviour.
+//! The loader reads only from disk (lang-v2 §20.3: a package is a directory), so a
+//! test's text goes through a temp dir: [`write_tree`] writes the files, and
+//! [`load_src`] / [`load_tree`] load them through the app's own seam
+//! ([`configload::collecting`]) and hand back the lowered [`Config`].
 
 use std::path::{Path, PathBuf};
 
@@ -78,7 +74,7 @@ pub(crate) fn reload_src(old: &str, new: &str) -> (Config, Config) {
 /// The config `entry` loads to under `providers`, panicking with every error's headline
 /// when it does not load.
 fn load_entry(entry: &Path, providers: &ProviderRegistry) -> Config {
-    let (outcome, _) = configload::collecting(entry, providers);
+    let outcome = configload::collecting(entry, providers);
     if !outcome.errors.is_empty() {
         let errors: Vec<String> = outcome
             .errors
@@ -89,36 +85,5 @@ fn load_entry(entry: &Path, providers: &ProviderRegistry) -> Config {
     }
     outcome
         .config
-        .expect("a v2 load with no error carries a config")
-}
-
-pub(crate) mod v1 {
-    use super::*;
-
-    use afkd_config::{ConfigLoader, MemoryLoader};
-
-    /// The config of the one-file v1 program `src`.
-    pub(crate) fn load_src(src: &str) -> Config {
-        load_files(&[("afkd.conf", src)])
-    }
-
-    /// The config of the v1 files `files`, held in memory; `files[0]` is the root.
-    pub(crate) fn load_files(files: &[(&str, &str)]) -> Config {
-        let mut loader = MemoryLoader::new();
-        for (name, src) in files {
-            loader = loader.with(name, *src);
-        }
-        ConfigLoader::builder()
-            .loader(loader)
-            .root(files[0].0)
-            .load()
-            .expect("fixture must be a valid config")
-    }
-
-    /// `text` written as the v1 file `name` under `dir`; its path.
-    pub(crate) fn write(dir: &Path, name: &str, text: &str) -> PathBuf {
-        let path = dir.join(name);
-        std::fs::write(&path, text).expect("write a v1 config");
-        path
-    }
+        .expect("a load with no error carries a config")
 }

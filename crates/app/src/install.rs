@@ -370,29 +370,11 @@ pub enum PluginVerbError {
         /// One sentence per holder.
         holders: Vec<String>,
     },
-    /// The config-of-record still `include`s files from the plugin's directory — the
-    /// conf-pack shape's counterpart to [`Self::InUse`], and refused for the same reason.
-    /// A pack's fragments are read *by the config that includes them*, so clearing the
-    /// tree out from under a live `include` turns the next load into a missing-include
-    /// fault at a path that no longer explains itself. The directive is the operator's to
-    /// write and theirs to take out (afkd never edits their config), so the refusal names
-    /// the file, the line, and the target exactly as they wrote it.
-    #[error(
-        "plugin `{plugin}` ships config fragments the config still includes — {}; take \
-         the `include` out first, then try again",
-        includes.join(", ")
-    )]
-    IncludedBy {
-        /// The plugin.
-        plugin: String,
-        /// One sentence per including directive.
-        includes: Vec<String>,
-    },
-    /// A file of the config-of-record still `import`s the conf pack — [`Self::IncludedBy`]'s
-    /// counterpart under a v2 config, where a pack's files are loaded by the import that
-    /// names it. Removing the pack under a live import turns the next load into an
-    /// unknown-plugin fault, so the refusal names each importing file and line, which the
-    /// operator has to edit (afkd never edits their config).
+    /// A file of the config-of-record still `import`s the conf pack, whose files are loaded
+    /// by the import that names it — the conf-pack shape's counterpart to [`Self::InUse`],
+    /// and refused for the same reason. Removing the pack under a live import turns the
+    /// next load into an unknown-plugin fault, so the refusal names each importing file and
+    /// line, which the operator has to edit (afkd never edits their config).
     #[error(
         "plugin `{plugin}` is a conf pack the config still imports — {}; take the \
          `import` out first, then try again",
@@ -660,25 +642,9 @@ pub fn uninstall_plugin(name: &str) -> Result<UninstallReport, PluginVerbError> 
     }
 
     let live = plugins_root.join(&entry.name);
-    // …and the same question for the shape whose payload is config: does anything still
-    // `include` this tree? Asked for **every** shape, not only a conf pack — the guarantee
-    // ("uninstall never leaves the config unloadable in silence") does not depend on what
-    // the manifest calls itself, and a shape branch would buy a weaker promise for more
-    // code. A second load of the config-of-record, because `config_at` lowers through the
-    // first-`Err` walk and has no outcome to read edges off.
-    let includes = match crate::default_config_path() {
-        Ok(path) => config_includes(&live, &path),
-        // No anchor at all — the plugins root above already failed if one was needed.
-        Err(_) => Vec::new(),
-    };
-    if !includes.is_empty() {
-        return Err(PluginVerbError::IncludedBy {
-            plugin: entry.name,
-            includes,
-        });
-    }
-    // …and its v2 spelling, for the shape whose files a v2 config loads by importing it. A
-    // conf pack only: the other shapes' imports are not asked about here.
+    // …and the same question for the shape whose payload is config: does any file of the
+    // config still import this conf pack? The other shapes' imports are not asked about
+    // here.
     if entry.shape == Shape::ConfPack {
         let imports = match crate::default_config_path() {
             Ok(path) => config_imports(
@@ -1359,60 +1325,23 @@ fn config_holders(
     holders.iter().map(Holder::sentence).collect()
 }
 
-/// Every sentence naming an `include` directive that reaches into `plugin_dir`, empty
-/// when none does — [`config_holders`]'s sibling for a shape whose payload is config
-/// rather than kinds.
-///
-/// Read off [`LoadOutcome::includes`](afkd_config::LoadOutcome), the *directive* closure
-/// of one collecting load, because a read fault is stamped with its **target** and so can
-/// never name the file the directive is written in. Asking the config layer the question
-/// in the operator's own words — which file, at which line, includes this tree — is also
-/// what keeps a second `include` parser out of this crate.
-///
-/// **Edges, not validity.** The outcome's errors are ignored: a config broken for an
-/// unrelated reason still names what it names, and letting a stray fault swallow the
-/// refusal would make it silently conditional. An absent config is no sentences, the same
-/// rule [`config_at`] follows — a host that has written no config is not nagged about one.
-///
-/// The reach test is `starts_with` over a lexically-normalised path — the same comparison
-/// [`prepare`]'s `exec`-inside-the-plugin refusal makes, so the two agree. A config that
-/// reaches the fragments through a symlinked path therefore resolves to a different prefix
-/// and is missed; chasing symlinks here would make the two disagree.
-fn config_includes(plugin_dir: &Path, config_path: &Path) -> Vec<String> {
-    if !config_path.is_file() {
-        return Vec::new();
-    }
-    // Through the one load seam, so a v2 config — which has no includes — names none.
-    let (outcome, _) = crate::configload::collecting(config_path, &ProviderRegistry::builtin());
-    let reach = afkd_config::normalize(plugin_dir);
-    outcome
-        .includes
-        .iter()
-        .filter(|edge| afkd_config::normalize(&edge.resolved).starts_with(&reach))
-        .map(|edge| {
-            format!(
-                "`{}:{}` includes `{}`",
-                edge.file.display(),
-                edge.line,
-                edge.target
-            )
-        })
-        .collect()
-}
-
 /// Every sentence naming a loaded `.afkd` file that imports the conf pack `pack` (its
-/// install name, `@scope/name`), empty when none does — [`config_includes`]' sibling for a
-/// v2 config, whose files import a pack rather than include its fragments.
+/// install name, `@scope/name`), empty when none does — [`config_holders`]'s sibling for a
+/// shape whose payload is config rather than kinds.
 ///
 /// Read off [`LoadOutcome::imports`](afkd_config::LoadOutcome), so an import inside a
 /// package file the entry imports — or inside another pack — names that file, not the entry
-/// that led there. **Edges, not validity**, for [`config_includes`]' reason, and an absent
-/// config is no sentences. A v1 config imports nothing, so it names none.
+/// that led there.
+///
+/// **Edges, not validity.** The outcome's errors are ignored: a config broken for an
+/// unrelated reason still names what it imports, and letting a stray fault swallow the
+/// refusal would make it silently conditional. An absent config is no sentences, the same
+/// rule [`config_at`] follows — a host that has written no config is not nagged about one.
 fn config_imports(pack: &str, config_path: &Path, providers: &ProviderRegistry) -> Vec<String> {
     if !config_path.is_file() {
         return Vec::new();
     }
-    let (outcome, _) = crate::configload::collecting(config_path, providers);
+    let outcome = crate::configload::collecting(config_path, providers);
     outcome
         .imports
         .iter()
@@ -1968,92 +1897,6 @@ settings = ["model"]
         );
     }
 
-    /// A config whose plugin-provided worker kind is reached only through a `run_workflow`
-    /// two levels deep inside an `in_sandbox` — the reachability the naive walk misses —
-    /// beside a second service that holds neither kind, as the negative control.
-    fn holder_config() -> &'static str {
-        r#"
-sandbox locked { network none }
-
-agent coder { timeout 30m; worker linear-bot { model "m" } }
-agent scribe { timeout 5m; worker claude { model "haiku" } }
-
-workflow deep { run_agent coder { prompt "do the work" } }
-workflow outer { run_workflow deep }
-
-service cards {
-  trigger linear { api_key "lin_api_abc123"; team "media" }
-  run { in_sandbox locked { run_workflow outer } }
-}
-
-service quiet {
-  trigger none {}
-  run { run_agent scribe { prompt "note it" } }
-}
-"#
-    }
-
-    /// Plant `holder_config` and the `linear` plugin under one temp root and read the
-    /// holders back. On v1: a proto-1 provider cannot be imported from v2, and the worker
-    /// kind is reached through v1's `run_workflow` inside `in_sandbox`.
-    fn holders_over(config_body: &str) -> (Vec<String>, Vec<String>) {
-        let root = tempfile::tempdir().expect("tempdir");
-        let plugins_root = root.path().join("plugins");
-        fs::create_dir_all(plugins_root.join("linear")).expect("mk plugin");
-        fs::write(
-            plugins_root.join("linear").join(MANIFEST_FILENAME),
-            linear_manifest("0.3.1", None, "provider"),
-        )
-        .expect("write manifest");
-
-        let conf = crate::testconfig::v1::write(root.path(), "afkd.conf", config_body);
-        let (config, warnings) = config_at(&conf, &ProviderRegistry::builtin());
-        let holders = config_holders("linear", &plugins_root, config.as_ref());
-        (holders, warnings)
-    }
-
-    #[test]
-    fn holders_names_the_service_for_a_trigger_and_the_service_and_agent_for_a_worker() {
-        let (holders, warnings) = holders_over(holder_config());
-        assert!(warnings.is_empty(), "{warnings:?}");
-        assert_eq!(
-            holders,
-            vec![
-                "trigger linear is held by service cards".to_string(),
-                "worker linear-bot is held by service cards (agent coder)".to_string(),
-            ],
-            "a worker kind reached through a nested run_workflow still names its service"
-        );
-
-        let (holders, warnings) = holders_over(
-            "agent scribe { timeout 5m; worker claude { model \"haiku\" } }\n\
-             service quiet { trigger none {}; run { run_agent scribe { prompt \"note\" } } }\n",
-        );
-        assert!(holders.is_empty(), "{holders:?}");
-        assert!(warnings.is_empty(), "{warnings:?}");
-    }
-
-    #[test]
-    fn a_config_of_record_that_does_not_load_warns_rather_than_refusing() {
-        // A refusal derived from a config nobody can read would be unfalsifiable, so an
-        // unreadable one yields no holders AND a warning naming the file.
-        let (holders, warnings) = holders_over("service cards { trigger linear {\n");
-        assert!(holders.is_empty(), "an unreadable config holds nothing");
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(
-            warnings[0].contains("afkd.conf") && warnings[0].contains("could not be read"),
-            "{warnings:?}"
-        );
-
-        // An ABSENT config is silent: a fresh host installing its first plugin has no file
-        // to complain about.
-        let root = tempfile::tempdir().expect("tempdir");
-        let (config, warnings) =
-            config_at(&root.path().join("afkd.conf"), &ProviderRegistry::builtin());
-        assert!(config.is_none());
-        assert!(warnings.is_empty(), "{warnings:?}");
-    }
-
     /// Write every `(relative path, body)` in `files` under a fresh root that doubles as
     /// the config directory, and the registry discovery builds over its `plugins/` — the
     /// path `config_of_record` takes on a real host.
@@ -2250,7 +2093,7 @@ quiet :: service(manual) {
         let mut all = V2_CONF_PACK.to_vec();
         all.push(("daemon.afkd", entry));
         let (root, path, providers) = v2_tree(&all);
-        let (outcome, _) = crate::configload::collecting(&path, &providers);
+        let outcome = crate::configload::collecting(&path, &providers);
         assert!(!outcome.errors.is_empty(), "the config does not load");
         assert_eq!(
             config_imports("@local/notes", &path, &providers),
@@ -2258,175 +2101,6 @@ quiet :: service(manual) {
                 "`{}:3` imports `@local/notes`",
                 root.path().join("daemon.afkd").display()
             )]
-        );
-    }
-
-    /// A realistic **conf-pack** manifest: no `exec`, no `build`, no kinds.
-    fn conf_pack_manifest() -> &'static str {
-        r#"# afkd-notes — a working recipe for a note-taking board.
-name = "notes"
-version = "1.2.0"
-proto = 1
-shape = "conf-pack"
-source = "https://github.com/example/afkd-notes"
-"#
-    }
-
-    /// Plant a conf pack at `<root>/plugins/notes/` — a manifest and two realistic
-    /// fragments, the second defining a service with a multi-byte name — then write every
-    /// `(relative path, body)` in `files` under the same root and read back the sentences
-    /// [`config_includes`] raises for `<root>/afkd.conf`.
-    ///
-    /// The root doubles as the config directory, exactly as it does on a real host: the
-    /// plugins root and `afkd.conf` both hang off it, which is what makes the documented
-    /// **relative** include resolve. On v1: a conf pack's fragments are spliced by v1's
-    /// `include`, which v2 has no counterpart of.
-    fn includes_over(files: &[(&str, &str)]) -> (tempfile::TempDir, Vec<String>) {
-        use crate::testconfig::v1;
-
-        let root = tempfile::tempdir().expect("tempdir");
-        let pack = root.path().join(PLUGINS_SUBDIR_LEAF).join("notes");
-        fs::create_dir_all(&pack).expect("mk the pack");
-        fs::write(pack.join(MANIFEST_FILENAME), conf_pack_manifest()).expect("manifest");
-        v1::write(
-            &pack,
-            "10-agents.conf",
-            "agent 記録 { timeout 5m; worker claude { model \"haiku\" } }\n",
-        );
-        v1::write(
-            &pack,
-            "20-services.conf",
-            "service 会議ノート {\n  trigger none {}\n  \
-             run { run_agent 記録 { prompt \"note it\" } }\n}\n",
-        );
-        for (rel, body) in files {
-            let path = root.path().join(rel);
-            fs::create_dir_all(path.parent().expect("has parent")).expect("mk dir");
-            v1::write(root.path(), rel, body);
-        }
-        let sentences = config_includes(&pack, &root.path().join("afkd.conf"));
-        (root, sentences)
-    }
-
-    /// The one sentence `includes_over` raised, or a panic naming what it raised instead.
-    fn one_sentence(sentences: &[String]) -> &str {
-        match sentences {
-            [only] => only.as_str(),
-            other => panic!("expected exactly one include sentence, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn an_include_of_a_packs_fragments_names_the_including_file_and_line() {
-        // Both documented shapes — a literal fragment and the `*.conf` glob — located at
-        // the directive rather than at the fragment, and quoting the target **as written**:
-        // that string is what the operator has to find and delete, and for a glob there is
-        // no single fragment to name at all.
-        for (body, target, line) in [
-            (
-                "# my afkd config\nconst MODEL opus\n\n\
-                 include \"plugins/notes/20-services.conf\"\n",
-                "plugins/notes/20-services.conf",
-                4,
-            ),
-            (
-                "# my afkd config\nconst MODEL opus\n\n\
-                 include \"plugins/notes/*.conf\"\n",
-                "plugins/notes/*.conf",
-                4,
-            ),
-        ] {
-            let (root, sentences) = includes_over(&[("afkd.conf", body)]);
-            assert_eq!(
-                one_sentence(&sentences),
-                format!(
-                    "`{}:{line}` includes `{target}`",
-                    root.path().join("afkd.conf").display()
-                )
-            );
-        }
-    }
-
-    #[test]
-    fn an_include_written_one_level_down_names_that_file_not_the_root_config() {
-        // The assertion that separates "names the including file" from "names the
-        // fragment": the directive lives in a `conf.d/` drop-in the root config globs, so
-        // the sentence must name `conf.d/local.conf` at ITS own line 2 — which a mechanism
-        // reading a read fault (stamped with the target) could never say.
-        let (root, sentences) = includes_over(&[
-            ("afkd.conf", "# my afkd config\ninclude \"conf.d/*.conf\"\n"),
-            (
-                "conf.d/local.conf",
-                "const BOARD \"notes\"\ninclude \"../plugins/notes/*.conf\"\n",
-            ),
-        ]);
-        assert_eq!(
-            one_sentence(&sentences),
-            format!(
-                "`{}:2` includes `../plugins/notes/*.conf`",
-                root.path().join("conf.d").join("local.conf").display()
-            ),
-            "the includer is the drop-in, not the root config that globbed it"
-        );
-    }
-
-    #[test]
-    fn a_config_that_includes_nothing_of_the_pack_raises_nothing() {
-        // Three negative controls, so the refusal is not a constant and the reach test is
-        // not merely "mentions plugins": an ordinary `conf.d/` drop-in, a SIBLING pack
-        // under the same plugins root, and a path that only shares the prefix by spelling.
-        let (_root, sentences) = includes_over(&[
-            (
-                "afkd.conf",
-                "include \"conf.d/*.conf\"\n\
-                 include \"plugins/other/*.conf\"\n\
-                 include \"plugins/notes-archive/10-old.conf\"\n",
-            ),
-            ("conf.d/10-local.conf", "const MODEL opus\n"),
-            (
-                "plugins/other/10-agents.conf",
-                "agent scribe { worker claude { model \"haiku\" } }\n",
-            ),
-            ("plugins/notes-archive/10-old.conf", "const ARCHIVED yes\n"),
-        ]);
-        assert!(sentences.is_empty(), "{sentences:?}");
-
-        // And an ABSENT config is silent: a host that has written none is not nagged about
-        // a file it does not have, the same rule `config_at` follows.
-        let (_root, sentences) = includes_over(&[]);
-        assert!(sentences.is_empty(), "{sentences:?}");
-    }
-
-    #[test]
-    fn an_include_still_reports_through_an_unrelated_config_fault() {
-        // The check reads the directive closure, not validity: a config broken somewhere
-        // else still names what it names, and letting a stray fault swallow the refusal
-        // would make the guarantee silently conditional.
-        let (root, sentences) = includes_over(&[(
-            "afkd.conf",
-            "service broken { trigger nonesuch {}; run { run_cmd \"true\" } }\n\
-             include \"plugins/notes/*.conf\"\n",
-        )]);
-        assert_eq!(
-            one_sentence(&sentences),
-            format!(
-                "`{}:2` includes `plugins/notes/*.conf`",
-                root.path().join("afkd.conf").display()
-            )
-        );
-
-        // …and so does an include whose target is already gone — the config still spells
-        // it, which is the thing an uninstall must not quietly make worse.
-        let (root, sentences) = includes_over(&[(
-            "afkd.conf",
-            "include \"plugins/notes/99-never-shipped.conf\"\n",
-        )]);
-        assert_eq!(
-            one_sentence(&sentences),
-            format!(
-                "`{}:1` includes `plugins/notes/99-never-shipped.conf`",
-                root.path().join("afkd.conf").display()
-            )
         );
     }
 

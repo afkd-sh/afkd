@@ -4678,33 +4678,21 @@ mod tests {
         _dir: tempfile::TempDir,
     }
 
-    /// Build a [`StopEdge`]. The stashed defs are the **real**
+    /// Build a [`StopEdge`]. The stashed defs are **real**
     /// [`crate::reconcile::EffectiveDef`]s the reload path stores, computed from a loaded
     /// config by the same `effective_def` — not a stand-in — so the stash under test holds
-    /// what the daemon's really holds. On v1: the stashed names are the shared orphan-group
-    /// snapshot's n-level `::` identities (`gamla::djup::清理`), which v2's flat packages
-    /// cannot spell.
+    /// what the daemon's really holds. Each stashed name carries the one def a loaded
+    /// service has: the stash is keyed by name, and the shared orphan-group snapshot's
+    /// n-level `::` identities (`gamla::djup::清理`) are names no config spells now.
     fn stop_edge(stashed: &[&str]) -> StopEdge {
-        let src: String = stashed
-            .iter()
-            .map(|name| {
-                format!("service {name} {{ trigger interval {{ every 1h }} run {{ run_cmd \"true\" }} }}\n")
-            })
-            .collect();
-        let config = crate::testconfig::v1::load_src(&src);
+        let config = crate::testconfig::load_src(
+            "import \"core\"; import \"core:interval\"\n\nrutin :: service(interval) {\n  \
+             every 1h\n\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n",
+        );
+        let def = crate::reconcile::effective_def(&config, &config.services[0]);
         let defs = stashed
             .iter()
-            .map(|name| {
-                let svc = config
-                    .services
-                    .iter()
-                    .find(|s| s.name == *name)
-                    .expect("the fixture defines every stashed name");
-                (
-                    (*name).to_string(),
-                    crate::reconcile::effective_def(&config, svc),
-                )
-            })
+            .map(|name| ((*name).to_string(), def.clone()))
             .collect();
 
         let dir = tempfile::tempdir().unwrap();

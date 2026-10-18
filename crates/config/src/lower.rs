@@ -45,16 +45,14 @@ use std::time::Duration;
 use afkd_lang::ir::{self, Kind};
 use afkd_lang::Value;
 
-use crate::grammar::RawInstances;
 use crate::keymap::{lower_keymap, Keymap};
 use crate::model::{
-    Agent, BindSetting, Companion, Config, EnvBinding, KeysSetting, Queue, QueuePriority, QueueRef,
-    RunsDirSetting, Sandbox, Service, Step, TopSetting, Trigger, TriggerHook, Workflow, HOOK_SLOTS,
+    instance_name, Agent, BindSetting, Companion, Config, EnvBinding, KeysSetting, PoolSpec, Queue,
+    QueuePriority, QueueRef, RunsDirSetting, Sandbox, Service, Step, TopSetting, Trigger,
+    TriggerHook, Workflow, DEFAULT_ICON, ENV_INSTANCE, HOOK_SLOTS,
 };
-use crate::raw::Located;
 use crate::report::Finding;
 use crate::settings::{SettingsEntry, SettingsTree, SettingsValue};
-use crate::validate::{expand_instances, DEFAULT_ICON};
 
 /// A checked v2 program that today's model cannot hold, and where.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,6 +72,17 @@ impl fmt::Display for LowerError {
 }
 
 impl std::error::Error for LowerError {}
+
+/// A lowered definition paired with the file it is written in, so a fault the lowering
+/// or the keymap finds in it names that file. [`Service`] and [`KeysSetting`] are public
+/// model types built in fixtures across the workspace; `Located` carries the file beside
+/// them rather than as a field of theirs.
+pub(crate) struct Located<T> {
+    /// The file the definition is written in.
+    pub file: PathBuf,
+    /// The lowered definition.
+    pub item: T,
+}
 
 /// The opening of a run reference, which lowered text must not hold literally.
 const RUN_REF: &str = "@{run:";
@@ -124,6 +133,28 @@ const AGENT_TYPED: [&str; 2] = ["timeout", "skills"];
 
 /// An agent's deadline when it names none (§9.1).
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+
+/// A service's `instances` operand as written (ADR-0047): a whole number, or the word
+/// `auto`.
+///
+/// The two spellings share one naming scheme ([`crate::model::instance_name`]) and
+/// differ only in *when* the copies exist: a `Fixed(n)` expands into n whole services at
+/// load, while `Auto` yields copy 0 alone and leaves the growing and retiring to the
+/// app's pool controller.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum RawInstances {
+    /// `instances N`: exactly N copies, materialized at load. The checker holds the count
+    /// to `1..=MAX_INSTANCES`.
+    Fixed(usize),
+    /// `instances auto`: the elastic pool.
+    Auto,
+}
+
+/// The two env vars baked onto each expanded instance copy's `env` baseline
+/// (ADR-0047 decision #5), following the `AFKD_*` naming convention. `AFKD_INSTANCE`
+/// is the 0-based index matching the visible `.<i>` name suffix; `AFKD_INSTANCE_COUNT`
+/// is the total count.
+const ENV_INSTANCE_COUNT: &str = "AFKD_INSTANCE_COUNT";
 
 /// Lowers `program`, which `afkd_lang::build` built, onto the runtime model. `Err`
 /// holds every construct the model cannot hold, not only the first.
@@ -176,6 +207,80 @@ pub fn lower(program: &ir::Program) -> Result<Config, Vec<LowerError>> {
     } else {
         Err(lowering.errors)
     }
+}
+
+/// Materialize each lowered service into its `instances` copies (ADR-0047) — the
+/// final transformation on the clean-config path, after all validation ran over the
+/// single authored block.
+///
+/// `Fixed(1)` (or absent, the default) pushes the service unchanged, under its bare
+/// name; `Fixed(N >= 2)` pushes N byte-identical copies named by [`instance_name`] —
+/// `base.0, base.1 … base.(N-1)` (lang-v2 §12.5) — so an expanded name stays an ordinary
+/// identifier and a legal git ref and path segment once [`crate::name_segment`] folds
+/// it. Going from 1 to 2 renames the service (`base` becomes `base.0`), which reconcile
+/// treats as a drop and an add. Each copy carries two extra `env` bindings baked onto its
+/// baseline: `AFKD_INSTANCE = i` (matching the suffix) and `AFKD_INSTANCE_COUNT = N`
+/// (decision #5).
+///
+/// `Auto` pushes **copy 0 alone**, named `base.0` from the start (§12.5: "names are `.N`
+/// from the start") — the pool's further copies are minted at run time, through the same
+/// [`instance_name`] rule — with `AFKD_INSTANCE = 0` and, deliberately, **no**
+/// `AFKD_INSTANCE_COUNT`: the `hash % COUNT == INSTANCE` sharding that var exists for
+/// cannot be sound over a pool whose size changes, since a shard assigned to a copy that
+/// is not alive would never be worked. It is the one expansion that stamps
+/// [`Service::pool`], the single thing runtime learns about `instances`.
+///
+/// Every other field — `line`, `root`, `trigger`, `autostart`, `persist_runs`,
+/// `stop_on_error`, `sandbox`, `init`, `on_trigger`, `cleanup`, `group` — is cloned
+/// verbatim; the shared authored `line` keeps all copies going stale/reload together
+/// under reconcile (`[[effectivedef-includes-source-line]]`). Sizings come from
+/// `instances` (keyed by the authored name), defaulting to `Fixed(1)` for any service
+/// not present.
+fn expand_instances(
+    services: Vec<Located<Service>>,
+    instances: &HashMap<String, RawInstances>,
+) -> Vec<Service> {
+    let mut out = Vec::with_capacity(services.len());
+    for located in services {
+        let svc = located.item;
+        let sizing = instances
+            .get(&svc.name)
+            .copied()
+            .unwrap_or(RawInstances::Fixed(1));
+        // The instance var every copy carries, copy 0 included; `AFKD_INSTANCE_COUNT` is
+        // fixed-only, so it is pushed per branch rather than here.
+        let instance_var = |index: usize| EnvBinding {
+            name: ENV_INSTANCE.to_string(),
+            value: index.to_string(),
+            line: svc.line,
+        };
+        match sizing {
+            // `instances 1` / absent ⇒ byte-for-byte today's service (decision #3):
+            // no suffix, no injected vars.
+            RawInstances::Fixed(count) if count <= 1 => out.push(svc),
+            RawInstances::Fixed(count) => {
+                for i in 0..count {
+                    let mut copy = svc.clone();
+                    copy.name = instance_name(&svc.name, i);
+                    copy.env.push(instance_var(i));
+                    copy.env.push(EnvBinding {
+                        name: ENV_INSTANCE_COUNT.to_string(),
+                        value: count.to_string(),
+                        line: svc.line,
+                    });
+                    out.push(copy);
+                }
+            }
+            RawInstances::Auto => {
+                let mut copy0 = svc.clone();
+                copy0.name = instance_name(&svc.name, 0);
+                copy0.env.push(instance_var(0));
+                copy0.pool = Some(PoolSpec::Auto);
+                out.push(copy0);
+            }
+        }
+    }
+    out
 }
 
 /// An installed companion, its settings kept typed: they go to the plugin as JSON, not
@@ -235,7 +340,6 @@ pub(crate) fn lower_top(
                     settings: lowering.tree(file, tree, &verbatim, &verbatim),
                     line: setting.line,
                 },
-                order: 0,
             }),
             _ => None,
         })
@@ -760,7 +864,6 @@ impl Lowering {
             let located = Located {
                 file: origin.file.clone(),
                 item: lowered,
-                order: 0,
             };
             (located, sizing)
         })

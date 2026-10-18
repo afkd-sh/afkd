@@ -62,7 +62,7 @@ pub(crate) enum Route {
     /// then supervise services **headlessly** (the server/daemon path). Reached by a
     /// bare `afkd` (optionally with a `[PATH]`) — the only way to run. Takes the same
     /// optional positional `PATH` as `validate`/`doctor` (`None` ⇒ the default
-    /// `afkd.conf`). The live dashboard is a separate client (`afkd top`, ADR-0060),
+    /// `daemon.afkd`). The live dashboard is a separate client (`afkd top`, ADR-0060),
     /// not a flag on the run.
     Run {
         /// The optional positional config path.
@@ -85,7 +85,7 @@ pub(crate) enum Route {
     /// a refusal, not a file that crosses.
     Validate {
         /// The optional positional config path, local arm only. `None` ⇒ the default
-        /// `afkd.conf`.
+        /// `daemon.afkd`.
         path: Option<String>,
         /// The `@host[:port]` target with its sigil stripped; `None` ⇒ the local validation. A
         /// configured `top { endpoint }` deliberately does **not** fill this (see
@@ -105,7 +105,7 @@ pub(crate) enum Route {
     /// config — so a positional beside a target is a refusal, not a file that crosses.
     Doctor {
         /// The optional positional config path, local arm only. `None` ⇒ the default
-        /// `afkd.conf`.
+        /// `daemon.afkd`.
         path: Option<String>,
         /// The `@host[:port]` target with its sigil stripped; `None` ⇒ the local pass. A
         /// configured `top { endpoint }` deliberately does **not** fill this (see

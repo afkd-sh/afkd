@@ -33,8 +33,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 use crate::error::ConfigError;
+use crate::lower::Located;
 use crate::model::KeysSetting;
-use crate::raw::Located;
 use crate::report::Finding;
 use crate::settings::{SettingsTree, SettingsValue};
 use crate::warning::ConfigWarning;
@@ -460,8 +460,8 @@ struct Update {
 /// into updates, checks the within-block collisions (a hard error), then merges each
 /// update with steal detection (a warning). Faults push [`Finding`]s located at the
 /// block's file; steals push [`ConfigWarning::KeySteal`]. The returned keymap is
-/// meaningful only on the clean path — [`crate::validate`] drops it when any error
-/// was raised, like every other lowered field.
+/// meaningful only on the clean path — the load drops it when any error was raised,
+/// like every other lowered field.
 pub(crate) fn lower_keymap(
     blocks: &[Located<KeysSetting>],
     errors: &mut Vec<Finding>,

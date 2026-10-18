@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "afkd configuration: model types, the lexer -> grammar -> resolve -> validate load pipeline, and the lowering of a checked v2 program onto the model."
+description = "afkd configuration: the runtime model types and the lowering of a checked config language v2 program onto them."
 
 [lints]
 workspace = true
@@ -14,7 +14,6 @@ workspace = true
 afkd-config-derive.workspace = true
 afkd-lang.workspace = true
 thiserror.workspace = true
-unicode-width = "0.2"
 
 [dev-dependencies]
 proptest = "1"

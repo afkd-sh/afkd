@@ -42,8 +42,7 @@ run; this page is the reference.
 | `afkd fmt [PATH...]` | files, directories, or `-` | Rewrites `.afkd` files in the one canonical style, in place; with `--check`, only lists the ones that would change. |
 
 Where a command takes an optional `PATH` and none is given, afkd uses the default
-config (`~/.config/afkd/daemon.afkd`, or a v1 `afkd.conf` when that is the only one
-present). At most one positional argument is accepted:
+config (`~/.config/afkd/daemon.afkd`). At most one positional argument is accepted:
 a second one is a usage error, and so is any positional at all after `status`,
 `top`, `unpack-skills`, `plugins` or `reload`, which act on the whole directory or on
 a named daemon rather than on one file. `runs` takes one optional positional too, but a
@@ -1130,7 +1129,7 @@ afkd splits its files across two XDG base directories:
 
 | Family | Directory | Holds |
 |---|---|---|
-| **config** | `$XDG_CONFIG_HOME/afkd`, else `~/.config/afkd` | `daemon.afkd` and its packages (or a v1 `afkd.conf` and the fragments it `include`s), `top.afkd`, your own `skills/`, and any installed `plugins/`, each plugin's settings beside it as `plugins/@scope/name.afkd` |
+| **config** | `$XDG_CONFIG_HOME/afkd`, else `~/.config/afkd` | `daemon.afkd` and its packages, `top.afkd`, your own `skills/`, and any installed `plugins/`, each plugin's settings beside it as `plugins/@scope/name.afkd` |
 | **state** | `$XDG_STATE_HOME/afkd`, else `~/.local/state/afkd` | the run lock, the control socket, `status.json`, `claims.json`, `due.json`, `codex-sessions.json`, `daemon.log`, and the run corpus under `runs/<service>/<run>/` |
 
 The run corpus is transcript history, which is what the XDG spec files under

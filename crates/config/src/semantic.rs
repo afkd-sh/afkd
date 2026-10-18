@@ -341,8 +341,12 @@ mod tests {
     //! moves. Plus a Debug-scan backstop over a kitchen-sink config, which catches the
     //! one mistake the exhaustiveness contract cannot: an arm that binds a new span
     //! field and then forgets to zero it.
+    //!
+    //! The step kinds no v2 text lowers to (a v2 body is one [`Step::Code`]) are built
+    //! in Rust, since their hand-written arms still have to strip.
 
     use std::path::PathBuf;
+    use std::time::Duration;
 
     // The derive macro (macro namespace) alongside the trait `super::*` brings in (type
     // namespace) — the two share the name `StripSpans` but not the namespace. Used by
@@ -350,58 +354,156 @@ mod tests {
     use afkd_config_derive::StripSpans;
 
     use super::*;
-    use crate::loader::MemoryLoader;
-    use crate::model::Config;
-    use crate::resolve::ConfigLoader;
+    use crate::model::{
+        AgentOverride, Config, EnvBinding, Guard, LifecycleAction, LifecycleTarget, Prompt,
+        Workflow,
+    };
+    use crate::settings::{SettingsEntry, SettingsValue};
+    use crate::testload;
 
+    /// A one-file config.
     fn load_src(src: &str) -> Config {
-        ConfigLoader::builder()
-            .loader(MemoryLoader::new().with("afkd.conf", src))
-            .root("afkd.conf")
-            .load()
-            .expect("valid config")
+        testload::v2(&[("daemon.afkd", src)])
     }
 
-    /// Every span-bearing construct the grammar can produce, in one file.
-    const KITCHEN_SINK: &str = r#"
-        runs_dir "/tmp/runs"
-        const MODEL opus
+    /// Every span-bearing construct v2 lowers to, across two packages: the daemon's
+    /// `runs_dir`, a sandbox, a queue with a capacity, an agent with settings and
+    /// skills, a proc, services behind three trigger kinds with `instances`, `env` and
+    /// every code slot, and an imported package's service.
+    const KITCHEN_SINK: &str = r#"import "core"
+import "core:daily"
+import "core:fswatch"
+import "core:interval"
+import "vendor:claude"
+import "workers"
 
-        sandbox strict { network none }
-        queue heavy
-        agent coder { timeout 30s; worker claude { model @MODEL } }
-        workflow helper {
-          run_agent coder { prompt "go"; worker { effort high } }
-          break
-        }
+daemon {
+  runs_dir "/tmp/runs"
+}
 
-        service workers::svc {
-          work_dir "/repo"
-          trigger interval { every 1m }
-          sandbox strict
-          queue heavy
-          env { TOKEN "t" }
-          init {
-            in_sandbox strict { run_workflow helper }
-            create_dir "/tmp/x" { create_parents true }
-          }
-          run {
-            if is_file "/a" && not path_exists "/b" {
-              times 2 { in_parallel { run_cmd "true" } }
-            } else {
-              in_worktree origin/main { in_env { LOG "1" } { fail "nope" } }
-            }
-            sleep 1s
-            afkd_stop self
-          }
-          cleanup {
-            delete_file "/tmp/x" { force true }
-            delete_dir "/tmp/y" { recurse true }
-            is_dir "/tmp"
-            afkd_quit
-          }
+MODEL :: "opus"
+
+strict :: sandbox {
+  network   none
+  read_only "/usr", "/etc/ssl"
+}
+
+heavy :: queue { capacity 2 }
+
+coder :: agent(claude) {
+  timeout 30m
+  model   MODEL
+  effort  high
+  skills  "telegram", "kanban"
+}
+
+helper :: proc() {
+  reply := coder <- "go — 日本語で"
+  if !reply.ok { fail("coder: #{reply.error}") }
+}
+
+svc :: service(interval) {
+  every     1m
+  work_dir  "/repo"
+  sandbox   strict
+  queue     heavy
+  priority  high
+  instances 3
+  env       { TOKEN: "t", LOG: "1" }
+
+  on_start() {
+    $ mkdir -p /tmp/x
+  }
+
+  on_run(run: core.Run) {
+    helper()
+  }
+
+  on_stop() {
+    $ rm -rf /tmp/x
+  }
+}
+
+nightly :: service(daily) {
+  at       "09:00"
+  work_dir "/repo"
+
+  on_run(run: core.Run) {
+    $ echo nightly
+  }
+}
+
+watch :: service(fswatch) {
+  paths    "docs"
+  debounce 500ms
+  work_dir "/repo"
+
+  on_run(run: core.Run, changes: list[string]) {
+    $ make docs
+  }
+}
+"#;
+
+    /// The imported package of [`KITCHEN_SINK`]: a service whose group is its package.
+    const WORKERS: &str = "import \"core\"\nimport \"core:interval\"\n\nbeat :: service(interval) {\n  every 1h\n\n  on_run(run: core.Run) {\n    $ echo 監視\n  }\n}\n";
+
+    fn kitchen_sink() -> Config {
+        testload::v2(&[
+            ("daemon.afkd", KITCHEN_SINK),
+            ("workers/workers.afkd", WORKERS),
+        ])
+    }
+
+    /// The service of `cfg` named `name`.
+    fn service<'a>(cfg: &'a Config, name: &str) -> &'a crate::model::Service {
+        cfg.services
+            .iter()
+            .find(|s| s.name == name)
+            .unwrap_or_else(|| panic!("no service {name}"))
+    }
+
+    /// The number of `line:` fields `debug` renders as something other than `0`.
+    fn nonzero_lines(debug: &str) -> usize {
+        debug
+            .match_indices("line: ")
+            .filter(|(at, _)| {
+                let rest = &debug[at + "line: ".len()..];
+                let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+                digits != "0"
+            })
+            .count()
+    }
+
+    /// A config holding only a workflow of `steps`, for the step kinds no v2 text lowers
+    /// to.
+    fn workflow(line: usize, steps: Vec<Step>) -> Config {
+        Config {
+            workflows: vec![Workflow {
+                name: "w".into(),
+                namespace: String::new(),
+                line,
+                steps,
+            }],
+            ..Config::default()
         }
-    "#;
+    }
+
+    fn binding(name: &str, value: &str, line: usize) -> EnvBinding {
+        EnvBinding {
+            name: name.into(),
+            value: value.into(),
+            line,
+        }
+    }
+
+    fn scalar(key: &str, value: &str, line: usize) -> SettingsEntry {
+        SettingsEntry {
+            key: key.into(),
+            line,
+            value: Some(SettingsValue::Scalar(value.into())),
+            block: None,
+        }
+    }
 
     /// A stripped kitchen-sink config carries **no** span anywhere: its `Debug` shows
     /// every `line:` (and `block_line:`) as `0`, no `file:` naming the source, and no
@@ -409,64 +511,61 @@ mod tests {
     #[test]
     fn stripping_erases_every_span_in_a_kitchen_sink_config() {
         // The scan is only worth anything if the un-stripped sink carries the spans it
-        // looks for: a non-zero line and the source path.
-        let raw = format!("{:?}", load_src(KITCHEN_SINK));
-        assert!(raw.contains("line: 6"), "the sink must carry real lines");
+        // looks for: non-zero lines and the source path.
+        let raw = format!("{:?}", kitchen_sink());
+        assert!(nonzero_lines(&raw) > 0, "the sink must carry real lines");
         assert!(
-            raw.contains("afkd.conf"),
-            "the sink must carry a source path"
+            raw.contains("daemon.afkd") && raw.contains("workers.afkd"),
+            "the sink must carry its source paths"
         );
 
-        let stripped = load_src(KITCHEN_SINK).stripped();
+        let stripped = kitchen_sink().stripped();
         let debug = format!("{stripped:?}");
 
         // Every `line:`/`block_line:` field renders as `0`.
-        for (at, _) in debug.match_indices("line: ") {
-            let rest = &debug[at + "line: ".len()..];
-            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-            assert_eq!(
-                digits, "0",
-                "a non-zero span survived stripping: ...{rest:.40}"
-            );
-        }
-        // No source path survives (the `Sandbox.file` / `Step::Fail.file` spans).
+        assert_eq!(
+            nonzero_lines(&debug),
+            0,
+            "a span survived stripping: {debug}"
+        );
+        // No source path survives (the `Sandbox.file` / `Code.file` spans).
         assert!(
-            !debug.contains("afkd.conf"),
+            !debug.contains("daemon.afkd") && !debug.contains("workers.afkd"),
             "a source path survived stripping: {debug}"
         );
-        // Semantic content is untouched: the sink still holds everything it loaded.
-        assert_eq!(stripped.services.len(), 1);
+        // Semantic content is untouched: the sink still holds everything it loaded, the
+        // three copies of `svc` included.
+        assert_eq!(stripped.services.len(), 6);
         assert_eq!(stripped.agents[0].settings.scalar("model").unwrap(), "opus");
-        assert_eq!(stripped.services[0].root, PathBuf::from("/repo"));
-        assert_eq!(stripped.services[0].sandbox.as_deref(), Some("strict"));
+        let svc = service(&stripped, "svc.1");
+        assert_eq!(svc.root, PathBuf::from("/repo"));
+        assert_eq!(svc.sandbox.as_deref(), Some("strict"));
         // The lane is kept too, not zeroed: re-queueing a service (or dropping its lane)
         // changes what it may overlap with, so a reload must see it as stale.
-        assert_eq!(
-            stripped.services[0].queue.as_ref().map(|q| q.name.as_str()),
-            Some("heavy")
-        );
+        assert_eq!(svc.queue.as_ref().map(|q| q.name.as_str()), Some("heavy"));
         assert_eq!(stripped.queues[0].name, "heavy");
-        // `group` (the service's namespace, ADR-0072) is semantic identity, not a span,
-        // so it survives stripping.
-        assert_eq!(stripped.services[0].group, "workers");
+        // `group` (the service's package) is semantic identity, not a span, so it
+        // survives stripping.
+        assert_eq!(service(&stripped, "workers.beat").group, "workers");
     }
 
     /// `strip_spans` is idempotent — stripping a stripped value changes nothing.
     #[test]
     fn stripping_is_idempotent() {
-        let once = load_src(KITCHEN_SINK).stripped();
+        let once = kitchen_sink().stripped();
         let twice = once.clone().stripped();
         assert_eq!(once, twice);
     }
+
+    const ONE_SERVICE: &str = "import \"core\"\nimport \"core:interval\"\n\na :: service(interval) {\n  every 1m\n\n  on_run(run: core.Run) {\n    $ echo x\n  }\n}\n";
 
     /// The whole point: a comment inserted above a definition moves every line below
     /// it, so the derived `PartialEq` says "different" while `semantically_eq` says
     /// "same".
     #[test]
     fn a_comment_drifts_the_derived_eq_but_not_the_semantic_one() {
-        let plain = load_src("service a { trigger interval { } run { run_cmd \"x\" } }\n");
-        let commented =
-            load_src("# a note\n\nservice a { trigger interval { } run { run_cmd \"x\" } }\n");
+        let plain = load_src(ONE_SERVICE);
+        let commented = load_src(&format!("// a note — 注記\n\n{ONE_SERVICE}"));
         assert_ne!(plain, commented, "the derived Eq compares source lines");
         assert!(semantically_eq(&plain, &commented));
     }
@@ -475,22 +574,22 @@ mod tests {
     /// order-insensitive content, never content itself.
     #[test]
     fn a_real_edit_is_not_semantically_equal() {
-        let before = load_src("service a { trigger interval { } run { run_cmd \"x\" } }\n");
-        let after = load_src("service a { trigger interval { } run { run_cmd \"y\" } }\n");
+        let before = load_src(ONE_SERVICE);
+        let after = load_src(&ONE_SERVICE.replace("echo x", "echo y"));
         assert!(!semantically_eq(&before, &after));
     }
 
     /// Per-type spot checks: each span field is zeroed, each neighbouring field kept.
     #[test]
     fn each_type_zeroes_its_own_spans() {
-        let cfg = load_src(KITCHEN_SINK).stripped();
+        let cfg = kitchen_sink().stripped();
 
-        let svc = &cfg.services[0];
+        let svc = service(&cfg, "svc.0");
         assert_eq!(svc.line, 0);
         assert_eq!(svc.trigger.line, 0);
         assert_eq!(svc.trigger.kind, "interval");
-        assert_eq!(svc.env[0].line, 0);
-        assert_eq!(svc.env[0].name, "TOKEN");
+        let token = svc.env.iter().find(|b| b.name == "TOKEN").expect("TOKEN");
+        assert_eq!((token.line, token.value.as_str()), (0, "t"));
 
         let sandbox = &cfg.sandboxes[0];
         assert_eq!(sandbox.line, 0);
@@ -504,20 +603,75 @@ mod tests {
 
         let wf = &cfg.workflows[0];
         assert_eq!(wf.line, 0);
-        assert!(matches!(wf.steps[1], Step::Break { line: 0 }));
+        let Step::Code { code } = &wf.steps[0] else {
+            panic!("expected a code step, got {:?}", wf.steps[0]);
+        };
+        assert_eq!(
+            (code.line, code.file.as_path()),
+            (0, PathBuf::new().as_path())
+        );
 
         assert_eq!(cfg.runs_dir.as_ref().unwrap().line, 0);
         assert_eq!(cfg.runs_dir.as_ref().unwrap().value, "/tmp/runs");
     }
 
-    /// The nested-body span carriers — `Step::Fail`'s `line`/`file`,
-    /// `Step::AfkdQuit`, `Step::AfkdLifecycle`, and the guard's boxed step —
-    /// are reached through the recursion, not just the top level.
+    /// The nested-body span carriers — `Step::Fail`'s `line`/`file`, `Step::AfkdQuit`,
+    /// `Step::AfkdLifecycle`, an `in_env` binding and the guard's boxed step — are
+    /// reached through the recursion, not just the top level.
     #[test]
     fn nested_step_spans_are_reached() {
-        let cfg = load_src(KITCHEN_SINK).stripped();
-        let run = &cfg.services[0].on_trigger;
+        let fail = Step::Fail {
+            reason: Some("nope — 失敗".into()),
+            line: 14,
+            file: Some(PathBuf::from("/home/ops/.config/afkd/daemon.afkd")),
+        };
+        let guard = Guard::And(
+            Box::new(Guard::Cmd(Box::new(Step::IsFile { path: "/a".into() }))),
+            Box::new(Guard::Not(Box::new(Guard::Cmd(Box::new(
+                Step::DeleteFile {
+                    path: "/b".into(),
+                    props: SettingsTree::from_entries(vec![scalar("force", "true", 12)]),
+                },
+            ))))),
+        );
+        let mut cfg = workflow(
+            10,
+            vec![
+                Step::If {
+                    guard,
+                    body: vec![Step::Repeat {
+                        times: 2,
+                        body: vec![Step::InParallel {
+                            body: vec![Step::Break { line: 13 }],
+                        }],
+                    }],
+                    else_body: vec![Step::InWorktree {
+                        rev: "origin/main".into(),
+                        body: vec![Step::InEnv {
+                            bindings: vec![binding("LOG", "1", 13)],
+                            body: vec![fail],
+                        }],
+                    }],
+                },
+                Step::AfkdLifecycle {
+                    action: LifecycleAction::Stop,
+                    target: LifecycleTarget::SelfService,
+                    wait: None,
+                    timeout: None,
+                    line: 15,
+                },
+                Step::AfkdQuit { line: 16 },
+            ],
+        );
+        cfg.strip_spans();
+        let debug = format!("{cfg:?}");
+        assert_eq!(
+            nonzero_lines(&debug),
+            0,
+            "a span survived stripping: {debug}"
+        );
 
+        let run = &cfg.workflows[0].steps;
         let Step::If { else_body, .. } = &run[0] else {
             panic!("expected an if step, got {:?}", run[0]);
         };
@@ -540,10 +694,8 @@ mod tests {
             "{:?}",
             body[0]
         );
-        assert!(matches!(run[2], Step::AfkdLifecycle { line: 0, .. }));
-
-        let cleanup = &cfg.services[0].cleanup;
-        assert!(matches!(cleanup[3], Step::AfkdQuit { line: 0 }));
+        assert!(matches!(run[1], Step::AfkdLifecycle { line: 0, .. }));
+        assert!(matches!(run[2], Step::AfkdQuit { line: 0 }));
     }
 
     /// A guard's boxed command step is reached through the recursion: its prop bag's
@@ -551,21 +703,30 @@ mod tests {
     /// semantically identical.
     #[test]
     fn guard_operands_are_stripped() {
-        let guarded = |lead: &str| {
-            load_src(&format!(
-                "{lead}service a {{\n  trigger none\n  run {{\n    if is_file \"/a\" && not path_exists \"/b\" {{ run_cmd \"x\" }}\n  }}\n}}\n"
-            ))
+        let guarded = |path: &str, line: usize| {
+            workflow(
+                line,
+                vec![Step::If {
+                    guard: Guard::Cmd(Box::new(Step::DeleteDir {
+                        path: path.into(),
+                        props: SettingsTree::from_entries(vec![scalar("recurse", "true", line)]),
+                    })),
+                    body: vec![Step::RunCmd {
+                        cmd: "echo x".into(),
+                        timeout: None,
+                        detached: false,
+                    }],
+                    else_body: Vec::new(),
+                }],
+            )
         };
-        let top = guarded("");
-        let pushed_down = guarded("# a note\n\n");
+        let top = guarded("/tmp/媒体", 3);
+        let pushed_down = guarded("/tmp/媒体", 5);
         assert_ne!(top, pushed_down, "the derived Eq compares source lines");
         assert!(semantically_eq(&top, &pushed_down));
 
         // The guard's leaf is real content, not a span: changing it drifts.
-        let other = load_src(
-            "service a {\n  trigger none\n  run {\n    if is_file \"/a\" && not path_exists \"/c\" { run_cmd \"x\" }\n  }\n}\n",
-        );
-        assert!(!semantically_eq(&top, &other));
+        assert!(!semantically_eq(&top, &guarded("/tmp/other", 3)));
     }
 
     /// An agent **definition**'s skill order is not semantic (ADR-0017 §3): the same
@@ -573,18 +734,23 @@ mod tests {
     #[test]
     fn a_reordered_definition_skill_list_is_semantically_equal() {
         let agent = |skills: &str| {
-            load_src(&format!("agent coder {{ worker claude {{ {skills} }} }}\nservice a {{ trigger none; run {{ run_agent coder }} }}\n"))
+            load_src(&format!(
+                "import \"vendor:claude\"\n\ncoder :: agent(claude) {{\n  skills {skills}\n}}\n"
+            ))
         };
-        let one_two = agent("skills one two");
+        let one_two = agent("\"one\", \"二\"");
         assert_ne!(
             one_two,
-            agent("skills two one"),
+            agent("\"二\", \"one\""),
             "the derived Eq compares list order"
         );
-        assert!(semantically_eq(&one_two, &agent("skills two one")));
+        assert!(semantically_eq(&one_two, &agent("\"二\", \"one\"")));
         // Sorted, not ignored: an added or dropped skill is a real edit.
-        assert!(!semantically_eq(&one_two, &agent("skills one two three")));
-        assert!(!semantically_eq(&one_two, &agent("skills one")));
+        assert!(!semantically_eq(
+            &one_two,
+            &agent("\"one\", \"二\", \"three\"")
+        ));
+        assert!(!semantically_eq(&one_two, &agent("\"one\"")));
     }
 
     /// The same for a call-site **override**, reached through `StripSpans for Step`'s
@@ -592,68 +758,91 @@ mod tests {
     /// in a workflow body, so the recursion is what does the work.
     #[test]
     fn a_reordered_override_skill_list_is_semantically_equal() {
-        let over = |skills: &str| {
-            load_src(&format!(
-                "agent coder {{ worker claude {{ model opus }} }}\nworkflow w {{ run_agent coder {{ worker {{ {skills} }} }} }}\n"
-            ))
+        let over = |skills: Option<&[&str]>| {
+            workflow(
+                2,
+                vec![Step::RunAgent {
+                    name: "coder".into(),
+                    over: AgentOverride {
+                        prompt: Prompt::Inline("go".into()),
+                        timeout: Some(Duration::from_secs(60)),
+                        skills: skills.map(|s| s.iter().map(|s| s.to_string()).collect()),
+                        worker: SettingsTree::from_entries(vec![scalar("effort", "high", 3)]),
+                    },
+                }],
+            )
         };
-        let one_two = over("skills one two");
+        let one_two = over(Some(&["one", "二"]));
         assert_ne!(
             one_two,
-            over("skills two one"),
+            over(Some(&["二", "one"])),
             "the derived Eq compares list order"
         );
-        assert!(semantically_eq(&one_two, &over("skills two one")));
-        assert!(!semantically_eq(&one_two, &over("skills one two three")));
+        assert!(semantically_eq(&one_two, &over(Some(&["二", "one"]))));
+        assert!(!semantically_eq(
+            &one_two,
+            &over(Some(&["one", "二", "three"]))
+        ));
         // `Some([])` (clear the list) is not `None` (inherit it): the sort stays inside
         // the `Option`. The two overrides are otherwise the same worker tree.
-        assert!(!semantically_eq(
-            &over("effort high; skills"),
-            &over("effort high")
-        ));
+        assert!(!semantically_eq(&over(Some(&[])), &over(None)));
     }
 
-    /// A service-level `env` block's binding order is not semantic: distinct keys resolve
+    /// A service-level `env` map's binding order is not semantic: distinct keys resolve
     /// through a name-keyed `BTreeMap`, so a swapped order is the same environment. A
-    /// *changed value* or an *added/dropped binding* still is a real edit.
+    /// *changed value* or an *added/dropped binding* still is a real edit. The lowering
+    /// writes the map in key order, so the swapped order is made by hand.
     #[test]
     fn a_reordered_service_env_block_is_semantically_equal() {
         let svc = |env: &str| {
-            load_src(&format!(
-                "service a {{ trigger none; env {{ {env} }} run {{ run_cmd \"x\" }} }}\n"
-            ))
+            load_src(
+                &ONE_SERVICE.replace("  every 1m\n", &format!("  every 1m\n  env {{ {env} }}\n")),
+            )
         };
-        let a_b = svc("A \"1\"; B \"2\"");
-        assert_ne!(
-            a_b,
-            svc("B \"2\"; A \"1\""),
-            "the derived Eq compares binding order"
-        );
-        assert!(semantically_eq(&a_b, &svc("B \"2\"; A \"1\"")));
+        let a_b = svc("A: \"1\", B: \"2 — 二\"");
+        let mut b_a = a_b.clone();
+        b_a.services[0].env.reverse();
+        assert_ne!(a_b, b_a, "the derived Eq compares binding order");
+        assert!(semantically_eq(&a_b, &b_a));
         // Sorted, not ignored: a changed value, or an added/dropped binding, still differs.
-        assert!(!semantically_eq(&a_b, &svc("A \"1\"; B \"9\"")));
-        assert!(!semantically_eq(&a_b, &svc("A \"1\"; B \"2\"; C \"3\"")));
-        assert!(!semantically_eq(&a_b, &svc("A \"1\"")));
+        assert!(!semantically_eq(&a_b, &svc("A: \"1\", B: \"9\"")));
+        assert!(!semantically_eq(
+            &a_b,
+            &svc("A: \"1\", B: \"2 — 二\", C: \"3\"")
+        ));
+        assert!(!semantically_eq(&a_b, &svc("A: \"1\"")));
     }
 
     /// The same for a body-level `in_env` block, reached through `StripSpans for Step`'s
     /// `InEnv` recursion — the other of the two env binding lists the model carries.
     #[test]
     fn a_reordered_in_env_block_is_semantically_equal() {
-        let step = |env: &str| {
-            load_src(&format!(
-                "service a {{ trigger none; run {{ in_env {{ {env} }} {{ run_cmd \"x\" }} }} }}\n"
-            ))
+        let step = |bindings: &[(&str, &str)]| {
+            workflow(
+                1,
+                vec![Step::InEnv {
+                    bindings: bindings
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (name, value))| binding(name, value, i + 2))
+                        .collect(),
+                    body: vec![Step::RunCmd {
+                        cmd: "echo x".into(),
+                        timeout: None,
+                        detached: false,
+                    }],
+                }],
+            )
         };
-        let a_b = step("A \"1\"; B \"2\"");
+        let a_b = step(&[("A", "1"), ("B", "2 — 二")]);
         assert_ne!(
             a_b,
-            step("B \"2\"; A \"1\""),
+            step(&[("B", "2 — 二"), ("A", "1")]),
             "the derived Eq compares binding order"
         );
-        assert!(semantically_eq(&a_b, &step("B \"2\"; A \"1\"")));
-        assert!(!semantically_eq(&a_b, &step("A \"1\"; B \"9\"")));
-        assert!(!semantically_eq(&a_b, &step("A \"1\"")));
+        assert!(semantically_eq(&a_b, &step(&[("B", "2 — 二"), ("A", "1")])));
+        assert!(!semantically_eq(&a_b, &step(&[("A", "1"), ("B", "9")])));
+        assert!(!semantically_eq(&a_b, &step(&[("A", "1")])));
     }
 
     /// The exhaustiveness contract now holds **by construction**. These two

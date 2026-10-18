@@ -609,9 +609,10 @@ mod tests {
             .map(|line| {
                 err_finding(
                     root,
-                    ConfigError::ServiceWithoutTrigger {
+                    ConfigError::UnknownPlugin {
                         name: format!("媒体-{line}"),
                         line,
+                        suggestion: None,
                     },
                 )
             })
@@ -698,9 +699,10 @@ mod tests {
                 ),
                 err_finding(
                     "/home/ops/.config/afkd/conf.d/媒体.conf",
-                    ConfigError::ServiceWithoutTrigger {
+                    ConfigError::UnknownPlugin {
                         name: "媒体-ingest".into(),
                         line: 9,
+                        suggestion: None,
                     },
                 ),
             ],
@@ -750,9 +752,10 @@ mod tests {
             &[
                 err_finding(
                     root,
-                    ConfigError::ServiceWithoutTrigger {
+                    ConfigError::UnknownPlugin {
                         name: "媒体-ingest".into(),
                         line: 9,
+                        suggestion: None,
                     },
                 ),
                 err_finding(root, ConfigError::ReadMainConfig { path: root.into() }),
@@ -774,9 +777,10 @@ mod tests {
         assert_eq!(located["severity"], "error");
         assert_eq!(
             located["message"],
-            ConfigError::ServiceWithoutTrigger {
+            ConfigError::UnknownPlugin {
                 name: "媒体-ingest".into(),
-                line: 9
+                line: 9,
+                suggestion: None,
             }
             .card_message()
         );
@@ -791,9 +795,10 @@ mod tests {
     fn verdict_subject_prefers_the_root_else_the_first_include() {
         // The root is the subject iff it has ≥1 error, else the first (source-order)
         // error-bearing file; `k` counts the distinct error-bearing files.
-        let triggerless = |name: &str| ConfigError::ServiceWithoutTrigger {
+        let triggerless = |name: &str| ConfigError::UnknownPlugin {
             name: name.into(),
             line: 1,
+            suggestion: None,
         };
         // Root has an error ⇒ subject is the root, even with an include also broken.
         let (subject, k) = verdict_subject(

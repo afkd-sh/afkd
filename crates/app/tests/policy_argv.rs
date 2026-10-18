@@ -10,17 +10,10 @@
 //! hermetically — so a drift in either the algebra or the argv mapping is caught by
 //! default `cargo test`.
 //!
-//! Most of the file assembles its trees in memory and never touches disk. The one
-//! exception is [`the_scratch_lint_and_the_composer_read_the_same_lines`], which
-//! covers the seam *before* this one — a real file → `afkd_app::{load,
-//! validate_report}` → `compose` — because the two surfaces it compares (the
-//! static `SandboxOmitsScratch` lint and the composed policy) only meet at a
-//! loaded config.
-
-use std::path::{Path, PathBuf};
+//! Every tree here is assembled in memory; nothing touches disk.
 
 use afkd_bwrap::BwrapConfiner;
-use afkd_config::{ConfigWarning, SettingsEntry, SettingsTree, SettingsValue};
+use afkd_config::{SettingsEntry, SettingsTree, SettingsValue};
 use afkd_engine::sandbox::{SandboxPolicy, SandboxStack, SpawnDirs};
 use afkd_sandbox::{compose, validate, Confiner};
 
@@ -345,116 +338,4 @@ fn validate_rejects_the_removed_enforcement_key() {
         "the error names the unknown enforcement key: {}",
         err.message()
     );
-}
-
-/// The one `sandbox` body shape the two surfaces must agree about, written three
-/// ways: A names the literal tree first and the scratch dir second, B is the same
-/// two lines reversed, C omits the scratch line entirely. A and C differ by exactly
-/// one line, and before the list fold they composed to the same policy while only C
-/// was warned about — a file that was lint-clean *because of* a line the composer
-/// discarded.
-const SCRATCH_LINT_FIXTURES: [(&str, &str); 3] = [
-    (
-        "A — the literal first, the scratch dir second",
-        r#"read_write "/srv/déploiement/acme repo"
-             read_write "@{run:scratch_dir}""#,
-    ),
-    (
-        "B — the same two lines, reversed",
-        r#"read_write "@{run:scratch_dir}"
-             read_write "/srv/déploiement/acme repo""#,
-    ),
-    (
-        "C — the literal alone",
-        r#"read_write "/srv/déploiement/acme repo""#,
-    ),
-];
-
-/// Write `text` as the v1 config `afkd.conf` under `dir` and return its path.
-fn v1_config_file(dir: &Path, text: &str) -> PathBuf {
-    let path = dir.join("afkd.conf");
-    std::fs::write(&path, text).expect("write config");
-    path
-}
-
-/// Render one fixture's `read_write` lines into a complete, valid config: the
-/// `sandbox` definition plus a service that actually confines a step under it.
-fn scratch_lint_config(read_write: &str) -> String {
-    format!(
-        r#"sandbox repo-only {{
-             network    none
-             {read_write}
-             read_only  "/usr" "/etc/ssl"
-           }}
-           service builder {{
-             work_dir "/srv/déploiement/acme repo"
-             trigger interval {{ every 5m }}
-             run {{ in_sandbox repo-only {{ run_cmd "true" }} }}
-           }}
-        "#
-    )
-}
-
-#[test]
-fn the_scratch_lint_and_the_composer_read_the_same_lines() {
-    // No file may be lint-clean *because of* a line the composer discards. The
-    // `SandboxOmitsScratch` lint walks every `read_write` entry itself; the composer
-    // reads them through `SettingsTree::list`. Over one fixture set, the two must
-    // return the same verdict — asserted as a parity between the surfaces, plus the
-    // per-config expectations so it cannot pass vacuously with both sides wrong.
-    for (label, read_write, expect_granted) in SCRATCH_LINT_FIXTURES
-        .iter()
-        .zip([true, true, false])
-        .map(|((label, rw), granted)| (*label, *rw, granted))
-    {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = v1_config_file(dir.path(), &scratch_lint_config(read_write));
-
-        // Surface 1 — the static lint, through the report the CLI's `validate`
-        // renders (the nudge rides the collecting surface, not the run path).
-        let report = afkd_app::validate_report(&path, &afkd_app::ProviderRegistry::builtin());
-        assert!(
-            report.errors.is_empty(),
-            "{label} validates: {:?}",
-            report.errors
-        );
-        let lint_clean = !report.warnings.iter().any(|w| {
-            matches!(w, ConfigWarning::SandboxOmitsScratch { sandbox, .. } if sandbox == "repo-only")
-        });
-
-        // Surface 2 — the composer, over the same loaded definition.
-        let config = afkd_app::load(&path, &afkd_app::ProviderRegistry::builtin())
-            .unwrap_or_else(|e| panic!("{label} parses: {e:?}"));
-        let sandbox = config
-            .sandboxes
-            .iter()
-            .find(|sb| sb.name == "repo-only")
-            .unwrap_or_else(|| panic!("{label} defines `sandbox repo-only`"));
-        let resolved = compose(
-            &SandboxStack(vec![SandboxPolicy::new(sandbox.policy.clone())]),
-            &run_cmd_dirs(),
-        )
-        .unwrap_or_else(|e| panic!("{label} composes: {}", e.message()))
-        .unwrap_or_else(|| panic!("{label}: a non-empty stack composes to a policy"));
-        let composer_saw_scratch = resolved.fs.iter().any(|(p, _)| p == Path::new(SCRATCH));
-
-        assert_eq!(
-            lint_clean, composer_saw_scratch,
-            "{label}: the lint and the composer disagree about the same file",
-        );
-        assert_eq!(
-            composer_saw_scratch, expect_granted,
-            "{label}: the composed grant is not what the file says",
-        );
-        // The literal tree is granted either way — the fixtures differ only in the
-        // scratch line, so a vacuous "nothing composed" cannot satisfy the parity.
-        assert!(
-            resolved
-                .fs
-                .iter()
-                .any(|(p, _)| p == Path::new("/srv/déploiement/acme repo")),
-            "{label}: the literal grant is missing; fs={:?}",
-            resolved.fs
-        );
-    }
 }

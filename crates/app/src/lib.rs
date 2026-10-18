@@ -518,7 +518,7 @@ pub struct ValidationReport {
 /// reporting them here too would double-card them.
 pub fn validate_report(path: impl AsRef<Path>, providers: &ProviderRegistry) -> ValidationReport {
     let path = path.as_ref();
-    let (outcome, language): (LoadOutcome, _) = configload::collecting(path, providers);
+    let outcome: LoadOutcome = configload::collecting(path, providers);
 
     // Config-layer faults (parse + semantic), or a fatal bail: return them; the wiring
     // pass is not attempted over an incomplete config.
@@ -535,21 +535,19 @@ pub fn validate_report(path: impl AsRef<Path>, providers: &ProviderRegistry) -> 
     // the worker warnings (an unrecognized `model`), each already stamped with `path`.
     let config = outcome.config.unwrap_or_default();
     let (errors, mut worker_warnings) = collect_wiring_errors(providers, &config, path);
-    // v2's checker already raises each of these in the §18.1 shape, at the file and span
+    // The checker already raises each of these in the §18.1 shape, at the file and span
     // that wrote it (an unresolved skill, a monthly day some months lack, an `instances
     // auto` behind a kind that claims nothing); the wiring pass's own row would say it
-    // twice, at the root file. v1 has no checker, so it keeps the rows.
-    if language == configload::Language::V2 {
-        worker_warnings.retain(|w| {
-            !matches!(
-                w,
-                ConfigWarning::UnbundledSkill { .. }
-                    | ConfigWarning::MonthlyDayOvershoot { .. }
-                    | ConfigWarning::MonthlyOrdinalOvershoot { .. }
-                    | ConfigWarning::AutoInstancesWithoutClaims { .. }
-            )
-        });
-    }
+    // twice, at the root file.
+    worker_warnings.retain(|w| {
+        !matches!(
+            w,
+            ConfigWarning::UnbundledSkill { .. }
+                | ConfigWarning::MonthlyDayOvershoot { .. }
+                | ConfigWarning::MonthlyOrdinalOvershoot { .. }
+                | ConfigWarning::AutoInstancesWithoutClaims { .. }
+        )
+    });
     let mut warnings = outcome.warnings;
     warnings.extend(worker_warnings);
     ValidationReport {
@@ -2878,14 +2876,6 @@ fn state_dir_or_unset() -> Result<PathBuf, DefaultConfigPathError> {
     })
 }
 
-/// Repo-wide proptest sample count: every `proptest!` block in this crate draws this
-/// many cases, four times proptest's stock 256. `PROPTEST_CASES` overrides it — the
-/// `proptest!` macro passes its config expression through
-/// [`proptest::test_runner::contextualize_config`], which reads the environment last —
-/// so a deep-fuzz CI job can dial it up without touching the source.
-#[cfg(test)]
-pub(crate) const DEFAULT_PROPTEST_CASES: u32 = 1024;
-
 // The surface-parity guardrails (see the module docs): peek↔tree label parity and
 // backfill↔live tree parity over one shared adversarial fixture. A sibling test module
 // because it is the specification of a cross-surface invariant, not of this file.
@@ -2902,7 +2892,7 @@ mod tests {
     use super::*;
     use afkd_config::QueuePriority;
 
-    use crate::testconfig::{load_src, load_tree, v1, write_tree};
+    use crate::testconfig::{load_src, load_tree, write_tree};
 
     // The bootstrap concern moved to the sibling `bootstrap` module (ADR-0020 §3/§4);
     // its `pub(crate)` seeding entry points are reached by path here. `bootstrap_home`
@@ -3464,35 +3454,6 @@ mod tests {
     }
 
     #[test]
-    fn validate_report_collects_a_worker_router_failure() {
-        // A base agent whose worker setting the provider rejects (`effort ludicrous`) lowers
-        // cleanly at the config layer but fails the shared worker-router build in the wiring
-        // pass; `validate_report` collects that `Err` as an `InvalidSetting` finding instead
-        // of letting a bad worker reach a live run. On v1: v2's checker refuses the value
-        // at load, so the wiring pass never sees it.
-        let dir = std::env::temp_dir().join(format!("afkd-validate-worker-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("scratch dir");
-        let path = v1::write(
-            &dir,
-            "bad-worker.conf",
-            r#"
-            agent bot { worker claude { effort ludicrous } }
-            service s {
-              work_dir "/repo"
-              trigger interval { every 1s }
-              run { run_agent bot { prompt "x" } }
-            }
-            "#,
-        );
-        let report = validate_report(&path, &ProviderRegistry::builtin());
-        let flagged = report.errors.iter().any(
-            |f| matches!(&f.error, ConfigError::InvalidSetting { key, .. } if key == "effort"),
-        );
-        assert!(flagged, "an invalid worker setting is a wiring finding");
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
     fn build_services_wires_a_monthly_trigger() {
         // The real construction path: a `monthly` trigger (mixed numerics + `last`)
         // validates cleanly through `build_services` — no error, no warning (day 1/15
@@ -3513,47 +3474,6 @@ mod tests {
                 .any(|w| matches!(w, ConfigWarning::MonthlyDayOvershoot { .. })),
             "day 1/15/last does not overshoot"
         );
-    }
-
-    #[test]
-    fn validate_report_carries_a_monthly_overshoot_warning_stamped_with_the_path() {
-        // On v1: a v2 load keeps only the checker's §18.1 warning (the test below).
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let path = v1::write(
-            tmp.path(),
-            "daemon.conf",
-            r#"
-            service month_end {
-              work_dir "/repo"
-              trigger monthly { day 31; at "09:00" }
-              run { run_cmd "true" }
-            }
-            "#,
-        );
-        let report = validate_report(&path, &ProviderRegistry::builtin());
-        assert!(
-            report.errors.is_empty(),
-            "warning-only: {:?}",
-            report.errors
-        );
-        let overshoots: Vec<_> = report
-            .warnings
-            .iter()
-            .filter(|w| matches!(w, ConfigWarning::MonthlyDayOvershoot { .. }))
-            .collect();
-        assert_eq!(overshoots.len(), 1, "exactly one overshoot warning");
-        let ConfigWarning::MonthlyDayOvershoot {
-            service,
-            days,
-            file,
-            ..
-        } = overshoots[0]
-        else {
-            unreachable!("filtered to MonthlyDayOvershoot");
-        };
-        assert_eq!(service, "month_end");
-        assert_eq!(days, &vec![31]);
-        assert_eq!(file, &path, "the wiring seam stamped the root config path");
     }
 
     #[test]
@@ -4027,71 +3947,6 @@ mod tests {
     }
 
     #[test]
-    fn service_sandbox_property_wraps_lifecycle_bodies_outermost() {
-        // The `sandbox NAME` property desugars, at construction, to an OUTERMOST
-        // `in_sandbox NAME` around init/run/cleanup alike (ADR-0015 §2). Proven on the
-        // built `SupervisedService` so the wiring seam — not just the helper — is
-        // exercised: init/cleanup are each wrapped, an inner `in_sandbox` in a body
-        // ends up NESTED inside the service scope (the meet's outer-narrows-inner
-        // order), and a sibling service without the property is left unwrapped
-        //. The `run`/`on_trigger` body wraps identically (same helper) and is
-        // exercised behaviourally by the gated live-confinement e2e. On v1: it nests an
-        // inner `in_sandbox` step, which v2 has no step form for.
-        let cfg = v1::load_src(
-            r#"
-            sandbox locked { network none }
-            sandbox inner  { network none }
-            service confined {
-              trigger interval { every 5s }
-              sandbox locked
-              init { in_sandbox inner { run_cmd "i" } }
-              run { run_cmd "r" }
-              cleanup { run_cmd "c" }
-            }
-            service plain {
-              trigger interval { every 5s }
-              init { run_cmd "i" }
-            }
-            "#,
-        );
-        let process_groups = ChildProcessGroups::new();
-        let services = build_services(
-            &ProviderRegistry::builtin(),
-            &cfg,
-            &process_groups,
-            &ActiveRuns::new(),
-            &QueueRegistry::new(),
-            None,
-            None,
-            LogFormat::Console,
-        )
-        .expect("constructs");
-
-        let confined = services.iter().find(|s| s.name == "confined").unwrap();
-        // init: one outermost `in_sandbox locked`, the original inner `in_sandbox`
-        // nested inside it (so the meet composes service-outer with body-inner).
-        match confined.init.as_slice() {
-            [Step::InSandbox { name, body }] => {
-                assert_eq!(name, "locked");
-                assert!(
-                    matches!(body.as_slice(), [Step::InSandbox { name, .. }] if name == "inner"),
-                    "inner in_sandbox should nest inside the service scope: {body:?}"
-                );
-            }
-            other => panic!("init not wrapped outermost: {other:?}"),
-        }
-        // cleanup is wrapped the same way.
-        assert!(matches!(
-            confined.cleanup.as_slice(),
-            [Step::InSandbox { name, .. }] if name == "locked"
-        ));
-
-        // A sibling service with no `sandbox` property is byte-for-byte untouched.
-        let plain = services.iter().find(|s| s.name == "plain").unwrap();
-        assert!(matches!(plain.init.as_slice(), [Step::RunCmd { .. }]));
-    }
-
-    #[test]
     fn the_service_sandbox_property_leaves_an_empty_lifecycle_body_empty() {
         // The property must not turn an EMPTY `init`/`cleanup` into one `in_sandbox`
         // step around nothing: that scope confines nothing, yet it makes the body
@@ -4207,21 +4062,6 @@ mod tests {
 
     // --- ADR-0047 `auto`: the two non-fatal pool warnings ----------------------
 
-    /// A minimal, buildable trigger body per **registered** kind. Settings only — the
-    /// claim-bearing bit is never spelled here; it is read off the built trigger. A newly
-    /// registered kind that nobody adds a row for fails
-    /// [`auto_warns_exactly_when_the_trigger_claims_no_work`] rather than slipping
-    /// through unconsidered.
-    const TRIGGER_BODIES: &[(&str, &str)] = &[
-        ("interval", r#"{ every "1m" }"#),
-        ("daily", r#"{ at "02:00" }"#),
-        ("hourly", r#"{ at ":15" }"#),
-        ("monthly", r#"{ day "first-mon"; at "09:15" }"#),
-        ("fswatch", r#"{ paths "/repo" }"#),
-        ("webhook", r#"{ id "a-long-enough-webhook-id-000000000" }"#),
-        ("manual", "{ }"),
-    ];
-
     /// The `AutoInstancesWithoutClaims` warnings a wiring pass over `config` raises,
     /// against `providers`.
     fn pool_warnings_with(providers: &ProviderRegistry, config: &Config) -> Vec<ConfigWarning> {
@@ -4236,63 +4076,6 @@ mod tests {
     /// [`pool_warnings_with`] over the program `src`, under the compiled-in registry.
     fn pool_warnings(src: &str) -> Vec<ConfigWarning> {
         pool_warnings_with(&ProviderRegistry::builtin(), &load_src(src))
-    }
-
-    /// **The parity that keeps the claiming split honest.** `instances auto` only buys
-    /// throughput behind a trigger that *claims* work, and the built trigger already
-    /// declares that (`provides_claim`, set at each factory site). So the warning is
-    /// asserted against **that bool**, read off the same build the warning reads — not
-    /// against a second kind→bool list this test would have to keep in step.
-    ///
-    /// Table-driven over every **registered** kind, so a new compiled-in kind joins
-    /// automatically: it fails here for want of a settings row, and then its row proves
-    /// its own claim bit. A plugin kind — the only kind that claims today — is the last
-    /// row, built through the same registry the warning reads. On v1: that plugin row is a
-    /// proto-1 provider, which a v2 config cannot import.
-    #[test]
-    fn auto_warns_exactly_when_the_trigger_claims_no_work() {
-        let (_root, registry) = linear_registry();
-        let builtin = ProviderRegistry::builtin();
-        let builtins = builtin.trigger_kinds();
-        let mut covered: Vec<&str> = TRIGGER_BODIES.iter().map(|(kind, _)| *kind).collect();
-        covered.sort_unstable();
-        assert_eq!(
-            covered, builtins,
-            "every registered trigger kind needs a settings row in TRIGGER_BODIES",
-        );
-
-        let groups = ChildProcessGroups::new();
-        let plugin_row = ("linear", r#"{ api_key "lin_api_k"; team "Ops — 東京" }"#);
-        let mut claiming = Vec::new();
-        for (kind, body) in TRIGGER_BODIES.iter().chain([&plugin_row]) {
-            let src = format!(
-                "service bosse {{\n  instances auto\n  work_dir \"/repo\"\n  \
-                 trigger {kind} {body}\n  run {{ run_cmd \"true\" }}\n}}\n"
-            );
-            let config = v1::load_src(&src);
-            let built = build_service_trigger(
-                &registry,
-                &config,
-                &service_roster(&config).into(),
-                &config.services[0],
-                &groups,
-            )
-            .unwrap_or_else(|e| panic!("`{kind}` must build: {e}"));
-            let warned = pool_warnings_with(&registry, &config).len();
-            assert_eq!(
-                warned == 1,
-                !built.provides_claim,
-                "`{kind}`: the pool warning must be raised exactly when the trigger claims \
-                 no work (provides_claim = {})",
-                built.provides_claim,
-            );
-            if built.provides_claim {
-                claiming.push(*kind);
-            }
-        }
-        // The split, derived rather than asserted per-kind: the plugin poller claims, and
-        // no compiled-in kind — every one a scheduler or an event kind — does.
-        assert_eq!(claiming, ["linear"], "only the plugin kind claims work");
     }
 
     #[test]
@@ -4321,35 +4104,6 @@ mod tests {
         }
         assert!(warnings[0].card_body().contains("bosse"));
         assert!(warnings[0].location().starts_with("/etc/afkd.conf:"));
-    }
-
-    #[test]
-    fn an_auto_pool_on_a_queue_still_builds() {
-        // A claim-bearing pool on a lane of one buys no capacity, but it is well-defined:
-        // the config still loads, builds and runs. The pool-on-a-narrow-lane warning is a
-        // config-crate nudge now (`crates/config/src/validate.rs`), tested there. On v1:
-        // the claiming kind is a proto-1 provider, which a v2 config cannot import.
-        let (_root, providers) = linear_registry();
-        let src = "queue ops::lane\nservice ops::bosse {\n  instances auto\n  \
-                   queue lane\n  trigger linear {\n    api_key \"lin_api_k\"\n\
-                   \x20   team \"Ops — 東京\"\n    label \"ready\"\n  }\n  \
-                   run { run_cmd \"true\" }\n}\n";
-        let config = v1::load_src(src);
-        build_services(
-            &providers,
-            &config,
-            &ChildProcessGroups::new(),
-            &ActiveRuns::new(),
-            &QueueRegistry::new(),
-            None,
-            None,
-            LogFormat::Console,
-        )
-        .expect("a pool on a lane still builds");
-        assert!(
-            pool_warnings_with(&providers, &config).is_empty(),
-            "a claiming pool earns no adding-runs warning"
-        );
     }
 
     #[test]
@@ -4886,33 +4640,6 @@ mod tests {
     }
 
     #[test]
-    fn build_services_rejects_an_hourly_without_at() {
-        // `at` is required for hourly; its absence is an InvalidSetting.
-        // On v1: v2's checker refuses this at load, so the factory seam is reachable only
-        // from v1.
-        let cfg = v1::load_src(
-            r#"service r { trigger hourly { between "08:00" "20:00" } run { run_cmd "true" } }"#,
-        );
-        let process_groups = ChildProcessGroups::new();
-        let Err(err) = build_services(
-            &ProviderRegistry::builtin(),
-            &cfg,
-            &process_groups,
-            &ActiveRuns::new(),
-            &QueueRegistry::new(),
-            None,
-            None,
-            LogFormat::Console,
-        ) else {
-            panic!("expected a missing hourly `at` to fail validation");
-        };
-        assert!(
-            matches!(err, ConfigError::InvalidSetting { ref kind, ref key, .. } if kind == HOURLY_KIND && key == "at"),
-            "{err:?}"
-        );
-    }
-
-    #[test]
     fn build_services_wires_a_watch_trigger() {
         // A valid `fswatch` service constructs through the same `build_services` path
         // (FS-free: the lazy source defers the OS watch to arm time, so this builds
@@ -4946,304 +4673,6 @@ mod tests {
     }
 
     #[test]
-    fn build_services_rejects_a_bad_watch_event_kind() {
-        // An unknown `events` token is an InvalidSetting tagged to the watch kind —
-        // the same provider-validation path the other triggers take.
-        // On v1: v2's checker refuses this at load, so the factory seam is reachable only
-        // from v1.
-        let cfg = v1::load_src(
-            r#"service r { work_dir "/tmp"; trigger fswatch { paths "x"; events touch } run { run_cmd "true" } }"#,
-        );
-        let process_groups = ChildProcessGroups::new();
-        let Err(err) = build_services(
-            &ProviderRegistry::builtin(),
-            &cfg,
-            &process_groups,
-            &ActiveRuns::new(),
-            &QueueRegistry::new(),
-            None,
-            None,
-            LogFormat::Console,
-        ) else {
-            panic!("expected a bad watch event kind to fail validation");
-        };
-        assert!(
-            matches!(err, ConfigError::InvalidSetting { ref kind, ref key, .. } if kind == FSWATCH_KIND && key == "events"),
-            "{err:?}"
-        );
-    }
-
-    #[test]
-    fn build_services_rejects_a_watch_without_paths() {
-        // `paths` is required for watch; its absence is an InvalidSetting.
-        // On v1: v2's checker refuses this at load, so the factory seam is reachable only
-        // from v1.
-        let cfg = v1::load_src(
-            r#"service r { work_dir "/tmp"; trigger fswatch { debounce 1s } run { run_cmd "true" } }"#,
-        );
-        let process_groups = ChildProcessGroups::new();
-        let Err(err) = build_services(
-            &ProviderRegistry::builtin(),
-            &cfg,
-            &process_groups,
-            &ActiveRuns::new(),
-            &QueueRegistry::new(),
-            None,
-            None,
-            LogFormat::Console,
-        ) else {
-            panic!("expected a missing watch `paths` to fail validation");
-        };
-        assert!(
-            matches!(err, ConfigError::InvalidSetting { ref kind, ref key, .. } if kind == FSWATCH_KIND && key == "paths"),
-            "{err:?}"
-        );
-    }
-
-    #[test]
-    fn build_services_rejects_an_unknown_worker_kind() {
-        // On v1: v2's checker refuses this at load, so the factory seam is reachable only
-        // from v1.
-        let cfg = v1::load_src(
-            r#"
-            agent bot { worker gizmo-cli }
-            service tick { trigger interval { every 1s } }
-            "#,
-        );
-        let process_groups = ChildProcessGroups::new();
-        let Err(err) = build_services(
-            &ProviderRegistry::builtin(),
-            &cfg,
-            &process_groups,
-            &ActiveRuns::new(),
-            &QueueRegistry::new(),
-            None,
-            None,
-            LogFormat::Console,
-        ) else {
-            panic!("expected an unknown-worker-kind error");
-        };
-        assert!(
-            matches!(err, ConfigError::UnknownKind { ref role, .. } if role == "worker"),
-            "{err:?}"
-        );
-    }
-
-    #[test]
-    fn build_services_rejects_an_unknown_trigger_kind_with_a_suggestion() {
-        // The same unified variant serves triggers, and the suggestion is
-        // computed from the registry's registered kinds (no dead `None`).
-        // On v1: v2's checker refuses this at load, so the factory seam is reachable only
-        // from v1.
-        let cfg = v1::load_src(r#"service tick { trigger intervl { } }"#);
-        let process_groups = ChildProcessGroups::new();
-        let Err(err) = build_services(
-            &ProviderRegistry::builtin(),
-            &cfg,
-            &process_groups,
-            &ActiveRuns::new(),
-            &QueueRegistry::new(),
-            None,
-            None,
-            LogFormat::Console,
-        ) else {
-            panic!("expected an unknown-trigger-kind error");
-        };
-        match err {
-            ConfigError::UnknownKind {
-                role,
-                kind,
-                suggestion,
-                ..
-            } => {
-                assert_eq!(role, "trigger");
-                assert_eq!(kind, "intervl");
-                assert_eq!(suggestion.as_deref(), Some("interval"));
-            }
-            other => panic!("expected UnknownKind, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn build_services_validates_call_site_override_variants() {
-        // A retuning override resolves to an effective agent variant the worker
-        // provider validates up front, the SAME path as a named agent: a bad
-        // override worker setting is therefore a load-time InvalidSetting with the
-        // override's source line, before anything runs (ADR-0007 §5.1).
-        // On v1: a call-site override is v1 syntax, and the retuning walk reads v1 steps
-        // only.
-        let cfg = v1::load_src(
-            r#"
-            agent coder { worker claude { effort low } }
-            service tick {
-              trigger interval { every 1s }
-              run { run_agent coder { worker { effort ludicrous } } }
-            }
-            "#,
-        );
-        let process_groups = ChildProcessGroups::new();
-        let Err(err) = build_services(
-            &ProviderRegistry::builtin(),
-            &cfg,
-            &process_groups,
-            &ActiveRuns::new(),
-            &QueueRegistry::new(),
-            None,
-            None,
-            LogFormat::Console,
-        ) else {
-            panic!("expected the override variant to fail provider validation");
-        };
-        match err {
-            ConfigError::InvalidSetting { kind, key, .. } => {
-                assert_eq!(kind, afkd_claude::WORKER_KIND);
-                assert_eq!(key, "effort");
-            }
-            other => panic!("expected InvalidSetting, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn build_services_accepts_a_valid_call_site_override() {
-        // A valid override merges cleanly and validates: the effective variant
-        // (definition + override) passes the provider, so the config loads.
-        // On v1: a call-site override is v1 syntax, and the retuning walk reads v1 steps
-        // only.
-        let cfg = v1::load_src(
-            r#"
-            agent coder { worker claude { effort low; model sonnet } }
-            service tick {
-              trigger interval { every 1s }
-              run { run_agent coder { prompt """ship it"""; worker { model opus } } }
-            }
-            "#,
-        );
-        let process_groups = ChildProcessGroups::new();
-        build_services(
-            &ProviderRegistry::builtin(),
-            &cfg,
-            &process_groups,
-            &ActiveRuns::new(),
-            &QueueRegistry::new(),
-            None,
-            None,
-            LogFormat::Console,
-        )
-        .expect("a valid override variant validates");
-    }
-
-    #[test]
-    fn resolved_agents_skips_a_retuning_call_to_an_unknown_agent() {
-        // A retuning `run_agent` override that names an agent no `agent` block defines has
-        // no base to build a variant from, so `resolved_agents` registers nothing for it
-        // and does not panic — the interpreter's `unknown agent` fault is the backstop
-        // (ADR-0007 §5.1). Unreachable from a *loaded* config since `validate` resolves
-        // every `run_agent` name, so the unknown name is written onto the step after the
-        // load: this pins the guard itself, not a config that can exist.
-        // On v1: a call-site override is v1 syntax, and the retuning walk reads v1 steps
-        // only.
-        let mut cfg = v1::load_src(
-            r#"
-            agent coder { worker claude { effort low } }
-            service tick {
-              trigger interval { every 1s }
-              run { run_agent coder { worker { model opus } } }
-            }
-            "#,
-        );
-        match &mut cfg.services[0].on_trigger[0] {
-            Step::RunAgent { name, .. } => *name = "ghost".to_string(),
-            other => panic!("expected a run_agent step, got {other:?}"),
-        }
-        let agents = resolved_agents(&cfg);
-        let has_coder = agents.iter().any(|a| a.name == "coder");
-        let has_ghost = agents.iter().any(|a| a.name.starts_with("ghost"));
-        assert!(has_coder, "the defined agent is resolved");
-        assert!(!has_ghost, "an unknown retuning agent registers no variant");
-    }
-
-    #[test]
-    fn collect_retuning_descends_into_in_parallel_bodies() {
-        // Regression (ADR-0015 Slice 1): a retuning `run_agent` override nested
-        // inside an `in_parallel` body MUST be collected/registered. Before the fix
-        // `collect_retuning` skipped `in_parallel` bodies, so this retune went
-        // unregistered — its effective variant was never validated/registered and
-        // the interpreter would fault at run time recomputing a variant name that no
-        // built worker answered to. The walk now descends into `in_parallel`, so the
-        // nested retune is present in the collected set.
-        // On v1: a call-site override is v1 syntax, and the retuning walk reads v1 steps
-        // only.
-        let cfg = v1::load_src(
-            r#"
-            agent coder { worker claude { effort low } }
-            service tick {
-              trigger interval { every 1s }
-              run {
-                in_parallel { run_agent coder { worker { model opus } } }
-              }
-            }
-            "#,
-        );
-        let calls = retuning_calls(&cfg);
-        assert!(
-            calls
-                .iter()
-                .any(|(name, over)| name == "coder" && over.retunes()),
-            "the in_parallel-nested retune must be collected, got {calls:?}"
-        );
-    }
-
-    #[test]
-    fn a_retuning_call_registers_the_same_variant_from_init_and_cleanup_as_from_run() {
-        // A retuning `run_agent` override in `init` or `cleanup` is registered exactly as one
-        // in `run` is. It has to be: an unregistered variant is not a fault at run time — the
-        // worker resolves the unknown name to its **default** config
-        // (`ClaudeWorker::run`'s `configs.get(..).unwrap_or(&default)`), silently dropping
-        // the override — and its settings skip the load-time validation `resolved_agents`
-        // promises. Written as a parity assertion over one fixture rather than three
-        // hand-written expectations: the three bodies carry the *same* override (nested one
-        // level deeper each time), so the registered variant names must be one and the same.
-        // On v1: a call-site override is v1 syntax, and the retuning walk reads v1 steps
-        // only.
-        let cfg = v1::load_src(
-            r#"
-            agent coder { worker claude { effort low } }
-            service tick {
-              trigger interval { every 1s }
-              init { run_agent coder { worker { model opus } } }
-              run {
-                in_env { LOG "1" } { run_agent coder { worker { model opus } } }
-              }
-              cleanup {
-                in_parallel {
-                  in_sandbox open { run_agent coder { worker { model opus } } }
-                }
-              }
-            }
-            sandbox open { network host }
-            "#,
-        );
-        // All three calls retune the same base with the same override, so they fold to one
-        // content-named variant — collected three times, registered once.
-        let calls = retuning_calls(&cfg);
-        assert_eq!(
-            calls.len(),
-            3,
-            "init, run and cleanup each contribute their retune, got {calls:?}"
-        );
-        let variants: Vec<String> = resolved_agents(&cfg)
-            .into_iter()
-            .map(|a| a.name)
-            .filter(|n| n != "coder")
-            .collect();
-        assert_eq!(
-            variants,
-            vec![cfg.agents[0].effective_variant(&calls[0].1).name],
-            "one registered variant, the same one every body names"
-        );
-    }
-
-    #[test]
     fn sandbox_registry_pairs_each_name_with_its_opaque_policy() {
         // The registry is key-blind (ADR-0015 §2): each defined sandbox name pairs
         // with its opaque policy tree, moved whole — no intent key is read.
@@ -5265,33 +4694,6 @@ mod tests {
         let (name, policy) = &registry[0];
         assert_eq!(name, "repo_only");
         assert_eq!(policy.policy(), &cfg.sandboxes[0].policy);
-    }
-
-    #[test]
-    fn uses_in_sandbox_tracks_application_via_scopes_only() {
-        // A service is "sandboxed" iff its reachable bodies apply an `in_sandbox`
-        // scope (ADR-0015 §2/§3) — defining a `sandbox` but never wrapping with it
-        // is NOT confinement; wrapping (even via a reachable workflow) is.
-        // On v1: it pins the walk's `in_sandbox` arm. The v2 `with sandbox(…)` twin is
-        // the test below.
-        let cfg = v1::load_src(
-            r#"
-            sandbox repo-only { network none }
-            workflow ship { in_sandbox repo-only { run_cmd "true" } }
-            service applies {
-              trigger interval { every 1s }
-              run { run_workflow ship }
-            }
-            service defines_only {
-              trigger interval { every 1s }
-              run { run_cmd "true" }
-            }
-            "#,
-        );
-        let by_name = |n: &str| cfg.services.iter().find(|s| s.name == n).unwrap();
-        let registry = sandbox_registry(&cfg.sandboxes);
-        assert!(uses_in_sandbox(&cfg, by_name("applies"), &registry));
-        assert!(!uses_in_sandbox(&cfg, by_name("defines_only"), &registry));
     }
 
     #[test]
@@ -5410,45 +4812,6 @@ mod tests {
         assert_eq!(names("direct"), vec!["jail"]);
         assert_eq!(names("via_proc"), vec!["jail"]);
         assert_eq!(names("via_param"), vec!["other"]);
-    }
-
-    #[test]
-    fn build_services_rejects_a_malformed_sandbox_policy_at_load() {
-        // A malformed sandbox policy (here the removed `enforcement` key, now
-        // unknown — ADR-0011 §5) fails HERMETICALLY at load with a source line,
-        // not at first spawn (the well-formedness guarantee, preserved via
-        // afkd_sandbox::validate in build_services). Every *defined* policy is
-        // validated up front, whether or not an `in_sandbox` step uses it.
-        // On v1: v2's checker refuses this at load, so the factory seam is reachable only
-        // from v1.
-        let cfg = v1::load_src(
-            r#"
-            sandbox bad { network none; enforcement required }
-            workflow w { in_sandbox bad { run_cmd "true" } }
-            service s { work_dir "/repo"; trigger interval { every 1s } run { run_workflow w } }
-            "#,
-        );
-        let process_groups = ChildProcessGroups::new();
-        match build_services(
-            &ProviderRegistry::builtin(),
-            &cfg,
-            &process_groups,
-            &ActiveRuns::new(),
-            &QueueRegistry::new(),
-            None,
-            None,
-            LogFormat::Console,
-        ) {
-            Err(ConfigError::InvalidSetting { kind, problem, .. }) => {
-                assert_eq!(kind, "sandbox");
-                assert!(
-                    problem.contains("unknown setting `enforcement`"),
-                    "{problem}"
-                );
-            }
-            Err(other) => panic!("expected a load-time InvalidSetting, got {other:?}"),
-            Ok(_) => panic!("a malformed sandbox policy must fail at load, not build"),
-        }
     }
 
     /// Build a config's service graph and walk it for host requirements — the
@@ -5792,50 +5155,6 @@ mod tests {
         )
     }
 
-    /// [`unbundled_skill_src`] in v1, written to a path so one source drives both v1's
-    /// static pass and the `doctor` front-half. On v1: a v2 load's unresolved skill is
-    /// the checker's §18.1 note, and `validate_report` drops the wiring pass's
-    /// [`ConfigWarning::UnbundledSkill`] for it, so that note's own shape is v1's alone.
-    fn v1_unbundled_skill_src(work_dir: &std::path::Path) -> String {
-        format!(
-            "agent bot {{ worker claude {{ skills telegram/commenting }} }}\n\
-             service discuss {{\n\
-             \x20 work_dir \"{}\"\n\
-             \x20 trigger interval {{ every 1s }}\n\
-             \x20 run {{ run_agent bot {{ prompt \"x\" }} }}\n\
-             }}\n",
-            work_dir.display()
-        )
-    }
-
-    /// Every [`ConfigWarning::UnbundledSkill`] in a report, unwrapped to the tuple the
-    /// assertions read — so a test names the fields it cares about, not the variant
-    /// shape.
-    fn unbundled_warnings(
-        report: &ValidationReport,
-    ) -> Vec<(&str, &str, SkillOrigin, usize, &std::path::Path)> {
-        report
-            .warnings
-            .iter()
-            .filter_map(|w| match w {
-                ConfigWarning::UnbundledSkill {
-                    agent,
-                    skill,
-                    origin,
-                    line,
-                    file,
-                } => Some((
-                    agent.as_str(),
-                    skill.as_str(),
-                    *origin,
-                    *line,
-                    file.as_path(),
-                )),
-                _ => None,
-            })
-            .collect()
-    }
-
     /// The `skill` findings of a `doctor` run over `reqs` — target and outcome, in
     /// declaration order. Drives the REAL probe executor against the real host (a stat
     /// only, so no confiner or spawn is involved).
@@ -5847,37 +5166,6 @@ mod tests {
             .filter(|f| f.label == "skill")
             .map(|f| (f.target.unwrap_or_default(), f.outcome, f.reason))
             .collect()
-    }
-
-    #[test]
-    fn validate_report_warns_on_an_unbundled_skill_name() {
-        // The live typo earns exactly one warning naming the skill
-        // AND the agent it was declared on, located at the `agent` header line and
-        // stamped with the root config path — and ZERO errors, because a hard error
-        // here would reject a config that is correct on a host whose skills root holds
-        // the name.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let path = v1::write(
-            tmp.path(),
-            "selfdev.conf",
-            &v1_unbundled_skill_src(tmp.path()),
-        );
-        let report = validate_report(&path, &ProviderRegistry::builtin());
-        assert!(
-            report.errors.is_empty(),
-            "a warning, never a fault: {:?}",
-            report.errors
-        );
-        assert_eq!(
-            unbundled_warnings(&report),
-            vec![(
-                "bot",
-                "telegram/commenting",
-                SkillOrigin::Definition,
-                1,
-                path.as_path()
-            )],
-        );
     }
 
     #[test]
@@ -5930,103 +5218,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn validate_and_doctor_are_clean_for_a_bundled_skill() {
-        // The correctly-spelled `skills telegram` raises no warning on `validate`
-        // and passes `doctor` off the embed alone — no skills root planted anywhere.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let src = v1_unbundled_skill_src(tmp.path()).replace("telegram/commenting", "telegram");
-        let path = v1::write(tmp.path(), "selfdev.conf", &src);
-        let report = validate_report(&path, &ProviderRegistry::builtin());
-        assert!(report.errors.is_empty(), "{:?}", report.errors);
-        assert_eq!(unbundled_warnings(&report), vec![]);
-        assert_eq!(
-            skill_findings(&gather_with(
-                &ProviderRegistry::builtin(),
-                &v1::load_src(&src)
-            )),
-            vec![(
-                "telegram".to_string(),
-                ProbeOutcome::Ready,
-                "provided by the bundled skills".to_string()
-            )],
-        );
-    }
-
-    #[test]
-    fn validate_ignores_a_project_skills_root() {
-        // Plant the skill under the SERVICE's
-        // own `.afkd/skills` — the first tier the run resolves against — and the static
-        // pass must STILL warn. This is the one scenario where a stat leaking into
-        // `validate` would change the answer, so it goes red the moment one does.
-        // (Structurally reinforced: `collect_unbundled_skill_warnings` takes no
-        // `FileSystem` and no root, so it cannot stat; this pins that the caller
-        // does not either.)
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let planted = tmp.path().join(".afkd/skills/telegram/commenting");
-        std::fs::create_dir_all(&planted).expect("skill dir");
-        std::fs::write(planted.join("SKILL.md"), "---\nname: commenting\n---\n")
-            .expect("write SKILL.md");
-        let path = v1::write(
-            tmp.path(),
-            "selfdev.conf",
-            &v1_unbundled_skill_src(tmp.path()),
-        );
-        let report = validate_report(&path, &ProviderRegistry::builtin());
-        let warnings = unbundled_warnings(&report);
-        assert_eq!(
-            warnings.len(),
-            1,
-            "validate is config-only: a planted project root cannot silence it",
-        );
-        assert_eq!(warnings[0].1, "telegram/commenting");
-    }
-
-    #[test]
-    fn an_unbundled_skill_in_the_user_root_warns_but_passes_doctor() {
-        // A name absent
-        // from the embed but present in the user tier `$AFKD_HOME/skills` (the flat
-        // override, ADR-0075) WARNS in `validate` (which
-        // may not stat, so it cannot know better) and PASSES `doctor` (which may, and
-        // does). A change that hard-errors in `validate` cannot pass this test. The
-        // user-root half also pins hermeticity's second tier: the planted root is
-        // reachable and still does not silence the warning.
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        let home = tempfile::tempdir().expect("tempdir");
-        let planted = home.path().join("skills/team/helper");
-        std::fs::create_dir_all(&planted).expect("skill dir");
-        std::fs::write(planted.join("SKILL.md"), "---\nname: helper\n---\n")
-            .expect("write SKILL.md");
-        let work = tempfile::tempdir().expect("tempdir");
-        let src = v1_unbundled_skill_src(work.path()).replace("telegram/commenting", "team/helper");
-        let path = v1::write(work.path(), "selfdev.conf", &src);
-
-        let prior = swap_afkd_home(Some(&home.path().display().to_string()), None);
-        let report = validate_report(&path, &ProviderRegistry::builtin());
-        let findings = skill_findings(&gather_with(
-            &ProviderRegistry::builtin(),
-            &v1::load_src(&src),
-        ));
-        restore_home(prior);
-        let warnings = unbundled_warnings(&report);
-
-        assert_eq!(
-            warnings.len(),
-            1,
-            "validate cannot prove a name absent — it warns regardless of the root",
-        );
-        assert_eq!(warnings[0].1, "team/helper");
-        assert_eq!(
-            findings,
-            vec![(
-                "team/helper".to_string(),
-                ProbeOutcome::Ready,
-                format!("found at {}", planted.join("SKILL.md").display()),
-            )],
-            "doctor stats the user root and passes it",
-        );
-    }
-
     /// Plant `<root>/<plugin>/skills/<skill>/SKILL.md` with the given frontmatter body —
     /// the layout a plugin supplies a skill through (ADR-0082 amendment). Planted before
     /// [`registry_with`] discovers the plugin, since discovery reads the tree.
@@ -6039,138 +5230,6 @@ mod tests {
         )
         .expect("write SKILL.md");
         dir
-    }
-
-    #[test]
-    fn a_plugin_supplied_skill_is_silent_in_validate_and_resolves_for_doctor() {
-        // The plugin tier end to end at the app seam (ADR-0082 amendment), over BOTH
-        // spellings the mechanism has to carry: the flat `inbox/triage` and the scoped
-        // `@testplugs/webui/triage`. `validate` raises no unbundled-skill note for either
-        // — with plugins in play the note would otherwise fire on every CORRECT name —
-        // and `doctor`'s front half resolves both to the plugin's own directory.
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        let plugins_root = tempfile::tempdir().expect("tempdir");
-        let flat = plant_plugin_skill(plugins_root.path(), "inbox", "triage", "");
-        let scoped = plant_plugin_skill(plugins_root.path(), "@testplugs/webui", "triage", "");
-        // Both plugins land in ONE registry, so a flat and a scoped name are carried at
-        // once — which is what makes "at most one plugin can match a name" observable
-        // rather than assumed. A conf-pack beside a companion also pins that a skill is
-        // data: neither shape declares a kind.
-        plant_manifest(
-            plugins_root.path(),
-            "inbox",
-            "name = \"inbox\"\nversion = \"0.3.1\"\nproto = 1\nshape = \"conf-pack\"\n\
-             source = \"https://github.com/example/afkd-inbox\"\n",
-        );
-        plant_manifest(
-            plugins_root.path(),
-            "@testplugs/webui",
-            "name = \"@testplugs/webui\"\nversion = \"1.0.0\"\nproto = 1\n\
-             shape = \"companion\"\nsource = \"/home/u/src/afkd-webui\"\nexec = \"webui\"\n",
-        );
-        let providers = registry_over(plugins_root.path());
-
-        let work = tempfile::tempdir().expect("tempdir");
-        let src = format!(
-            "agent bot {{ worker claude {{ skills inbox/triage @testplugs/webui/triage }} }}\n\
-             service discuss {{\n\
-             \x20 work_dir \"{}\"\n\
-             \x20 trigger interval {{ every 1s }}\n\
-             \x20 run {{ run_agent bot {{ prompt \"x\" }} }}\n\
-             }}\n",
-            work.path().display()
-        );
-        // On v1: the plugins are proto-1 manifests, and the validate half reads v1's
-        // own unbundled-skill note.
-        let path = v1::write(work.path(), "selfdev.conf", &src);
-
-        // An isolated home, so neither physical root can be the thing that answers.
-        let home = tempfile::tempdir().expect("tempdir");
-        let prior = swap_afkd_home(Some(&home.path().display().to_string()), None);
-        let report = validate_report(&path, &providers);
-        let findings = skill_findings(&gather_with(&providers, &v1::load_src(&src)));
-        restore_home(prior);
-
-        assert!(report.errors.is_empty(), "{:?}", report.errors);
-        assert_eq!(
-            unbundled_warnings(&report),
-            vec![],
-            "a name an installed plugin supplies is not unbundled",
-        );
-        assert_eq!(
-            findings,
-            vec![
-                (
-                    "inbox/triage".to_string(),
-                    ProbeOutcome::Ready,
-                    format!("found at {}", flat.join("SKILL.md").display()),
-                ),
-                (
-                    "@testplugs/webui/triage".to_string(),
-                    ProbeOutcome::Ready,
-                    format!("found at {}", scoped.join("SKILL.md").display()),
-                ),
-            ],
-            "doctor stats the plugin tier and passes both spellings",
-        );
-    }
-
-    #[test]
-    fn a_name_no_installed_plugin_supplies_still_warns_and_names_the_plugin_dir() {
-        // The pair that is the point: the inventory is EXACT, so a typo in either half
-        // is caught. A leaf the installed plugin does not carry warns, and so does a
-        // name whose plugin is not installed at all — and `doctor`'s "looked in" list
-        // names the plugin's own `skills` directory, because the report reads the same
-        // `candidate_dirs` resolution walks.
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        let plugins_root = tempfile::tempdir().expect("tempdir");
-        plant_plugin_skill(plugins_root.path(), "inbox", "triage", "");
-        let providers = registry_with(
-            plugins_root.path(),
-            "inbox",
-            "name = \"inbox\"\nversion = \"0.3.1\"\nproto = 1\nshape = \"conf-pack\"\n\
-             source = \"https://github.com/example/afkd-inbox\"\n",
-        );
-
-        let work = tempfile::tempdir().expect("tempdir");
-        // `inbox/triag` — the leaf misspelled — and `outbox/triage`, whose plugin is not
-        // installed.
-        // On v1: the validate half reads v1's own unbundled-skill note.
-        let src = v1_unbundled_skill_src(work.path()).replace(
-            "skills telegram/commenting",
-            "skills inbox/triag outbox/triage",
-        );
-        let path = v1::write(work.path(), "selfdev.conf", &src);
-
-        let home = tempfile::tempdir().expect("tempdir");
-        let prior = swap_afkd_home(Some(&home.path().display().to_string()), None);
-        let report = validate_report(&path, &providers);
-        let findings = skill_findings(&gather_with(&providers, &v1::load_src(&src)));
-        restore_home(prior);
-
-        let warned: Vec<&str> = unbundled_warnings(&report).iter().map(|w| w.1).collect();
-        assert_eq!(warned, vec!["inbox/triag", "outbox/triage"]);
-        assert!(
-            findings.iter().all(|f| f.1 == ProbeOutcome::NotReady),
-            "doctor still fails both: {findings:?}"
-        );
-        // The installed plugin's own skills directory is among the places looked, so the
-        // reason tells an operator where the skill was expected to be.
-        let expected = plugins_root
-            .path()
-            .join("inbox/skills/triag/SKILL.md")
-            .display()
-            .to_string();
-        assert!(
-            findings[0].2.contains(&expected),
-            "the plugin path is named among the candidates: {findings:?}"
-        );
-        // The uninstalled plugin contributes no candidate at all — no extra statting for
-        // a prefix that matches nothing installed.
-        assert!(
-            !findings[1].2.contains("outbox/skills"),
-            "an uninstalled plugin offers no candidate: {findings:?}"
-        );
     }
 
     #[test]
@@ -6250,86 +5309,6 @@ mod tests {
                 ),
             "distinct roots are both named: {distinct:?}"
         );
-    }
-
-    #[test]
-    fn validate_report_warns_on_a_call_site_skills_override() {
-        // A typo in a call-site `worker { skills … }` override is
-        // its own declaration and is caught too — located at the enclosing `service`
-        // header (no `Step` carries a line) and worded as an override, so the reader
-        // knows to look inside that construct. The nested body pins that the walk
-        // descends `times`/`in_parallel`; the definition's correctly-spelled `telegram`
-        // raises nothing.
-        // On v1: a call-site override is v1 syntax.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let path = v1::write(
-            tmp.path(),
-            "selfdev.conf",
-            &format!(
-                "agent bot {{ worker claude {{ skills telegram }} }}\n\
-                 service discuss {{\n\
-                 \x20 work_dir \"{}\"\n\
-                 \x20 trigger interval {{ every 1s }}\n\
-                 \x20 run {{\n\
-                 \x20   times 2 {{\n\
-                 \x20     in_parallel {{ run_agent bot {{ worker {{ skills telegram/commenting }} }} }}\n\
-                 \x20   }}\n\
-                 \x20 }}\n\
-                 }}\n",
-                tmp.path().display()
-            ),
-        );
-        let report = validate_report(&path, &ProviderRegistry::builtin());
-        assert!(report.errors.is_empty(), "{:?}", report.errors);
-        assert_eq!(
-            unbundled_warnings(&report),
-            vec![(
-                "bot",
-                "telegram/commenting",
-                SkillOrigin::CallSite,
-                2,
-                path.as_path()
-            )],
-            "the base `telegram` is bundled and silent; the override's typo is not",
-        );
-    }
-
-    #[test]
-    fn doctor_front_half_fails_a_call_site_skill_override() {
-        // A call-site override rides `resolved_agents` as its own
-        // agent variant, so its skills are declared — and its typo fails — exactly like
-        // a definition's. Both names are declared here (the base variant's `telegram` and
-        // the override variant's `telegram/commenting`), so the assertion is that the
-        // typo's row is the failing one.
-        // On v1: a call-site override is v1 syntax.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let reqs = gather_with(
-            &ProviderRegistry::builtin(),
-            &v1::load_src(&format!(
-                "agent bot {{ worker claude {{ skills telegram }} }}\n\
-             service discuss {{\n\
-             \x20 work_dir \"{}\"\n\
-             \x20 trigger interval {{ every 1s }}\n\
-             \x20 run {{ run_agent bot {{ worker {{ skills telegram/commenting }} }} }}\n\
-             }}\n",
-                tmp.path().display()
-            )),
-        );
-        let findings = skill_findings(&reqs);
-        assert!(
-            findings.contains(&(
-                "telegram".to_string(),
-                ProbeOutcome::Ready,
-                "provided by the bundled skills".to_string()
-            )),
-            "the definition's bundled skill is ready: {findings:?}"
-        );
-        let failed: Vec<&String> = findings
-            .iter()
-            .filter(|(_, outcome, _)| *outcome == ProbeOutcome::NotReady)
-            .map(|(target, _, _)| target)
-            .collect();
-        assert_eq!(failed, vec!["telegram/commenting"], "{findings:?}");
     }
 
     #[test]
@@ -6612,38 +5591,6 @@ from . import helper
         assert_eq!(probe_confiner().is_some(), bwrap_available());
     }
 
-    #[test]
-    fn build_services_rejects_a_bad_vendor_setting() {
-        // On v1: v2's checker refuses this at load, so the factory seam is reachable only
-        // from v1.
-        let cfg = v1::load_src(
-            r#"
-            agent bot { worker { effort ludicrous } }
-            service tick { trigger interval { every 1s } }
-            "#,
-        );
-        let process_groups = ChildProcessGroups::new();
-        let Err(err) = build_services(
-            &ProviderRegistry::builtin(),
-            &cfg,
-            &process_groups,
-            &ActiveRuns::new(),
-            &QueueRegistry::new(),
-            None,
-            None,
-            LogFormat::Console,
-        ) else {
-            panic!("expected a bad-setting error");
-        };
-        match err {
-            ConfigError::InvalidSetting { kind, key, .. } => {
-                assert_eq!(kind, afkd_claude::WORKER_KIND);
-                assert_eq!(key, "effort");
-            }
-            other => panic!("expected InvalidSetting, got {other:?}"),
-        }
-    }
-
     /// Serialises the anchor-mutating tests below: `std::env::set_var`/`remove_var`
     /// are process-global, so a test that swaps `HOME` to drive `default_config_path`
     /// must not run concurrently with another doing the same. (Mirrors xtask's
@@ -6906,42 +5853,6 @@ from . import helper
         let got = default_config_path().expect("AFKD_HOME set ⇒ a default path");
         restore_home(prior);
         assert_eq!(got, PathBuf::from("/var/lib/afkd/daemon.afkd"));
-    }
-
-    #[test]
-    fn entry_in_prefers_daemon_afkd() {
-        // lang-v2 §3.2, §21.3: `daemon.afkd` is the entry, and a v1 `afkd.conf` is the
-        // fallback only while it is the one entry file there. A leftover `main.afkd` has
-        // no special meaning (ADR-0069): it neither is the entry nor hides the fallback.
-        let dir = tempfile::TempDir::new().expect("tempdir");
-        let entry = dir.path().join("daemon.afkd");
-        assert_eq!(
-            paths::entry_in(dir.path()),
-            entry,
-            "neither: the seed's path"
-        );
-        std::fs::write(dir.path().join("main.afkd"), "\n").expect("write leftover");
-        assert_eq!(
-            paths::entry_in(dir.path()),
-            entry,
-            "only a leftover main.afkd: still the seed's path"
-        );
-        let v1 = crate::testconfig::v1::write(
-            dir.path(),
-            "afkd.conf",
-            "service s {\n  trigger none\n}\n",
-        );
-        assert_eq!(
-            paths::entry_in(dir.path()),
-            v1,
-            "afkd.conf beside a leftover main.afkd: v1"
-        );
-        std::fs::remove_file(dir.path().join("main.afkd")).expect("remove leftover");
-        assert_eq!(paths::entry_in(dir.path()), v1, "only afkd.conf: v1");
-        std::fs::write(&entry, "\n").expect("write v2");
-        assert_eq!(paths::entry_in(dir.path()), entry, "both: daemon.afkd");
-        std::fs::remove_file(&v1).expect("remove v1");
-        assert_eq!(paths::entry_in(dir.path()), entry, "only daemon.afkd");
     }
 
     #[test]
@@ -7275,13 +6186,15 @@ from . import helper
 
     #[test]
     fn bootstrap_into_leaves_a_v1_afkd_conf_alone() {
-        // lang-v2 §21.3: a home still on a v1 `afkd.conf` is its default entry, so the
-        // bootstrap seeds nothing beside it — no `daemon.afkd` to shadow it on the next start.
+        // lang-v2 §3.2: afkd never reads a v1 `afkd.conf`, and the bootstrap seeds nothing
+        // beside one, so a home that was not moved to v2 fails to load naming `daemon.afkd`
+        // rather than starting a starter config in its place.
         let home = tempfile::TempDir::new().expect("tempdir");
         let p = afkd_paths(home.path());
         std::fs::create_dir_all(&p.config_dir).expect("mk the config dir");
         let text = "# orion — 監視\nservice s {\n  trigger none\n  run { run_cmd \"true\" }\n}\n";
-        let v1 = crate::testconfig::v1::write(&p.config_dir, "afkd.conf", text);
+        let v1 = p.config_dir.join("afkd.conf");
+        std::fs::write(&v1, text).expect("write the v1 config");
 
         bootstrap_into(&p.config_dir).expect("bootstrap over a v1 config");
         assert_eq!(std::fs::read_to_string(&v1).expect("read v1"), text);
@@ -8068,384 +6981,6 @@ probe_args = ["--version"]
         (tmp, providers)
     }
 
-    /// A v1 config naming the plugin trigger kind, with `body` as its settings block. On
-    /// v1: the kind is a proto-1 manifest's, which a v2 config cannot import.
-    fn linear_config(body: &str) -> String {
-        format!(
-            r#"
-            agent coder {{ worker claude {{ }} }}
-            service cards {{
-              trigger linear {{
-            {body}
-              }}
-              run {{ run_agent coder {{ prompt "hi" }} }}
-            }}
-            "#
-        )
-    }
-
-    /// The `plugin` block's two validation seams cannot drift: what `validate` cards,
-    /// the **run** path refuses too.
-    ///
-    /// `collect_wiring_errors` accumulates — four bad blocks card as four — while
-    /// `build_selected` takes the first and fails, so a config the surface refuses can
-    /// never be the one the daemon comes up on.
-    #[test]
-    fn the_run_path_refuses_the_plugin_blocks_validate_cards() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let providers = registry_with(tmp.path(), "linear", plugin_manifest());
-        // Three independently-wrong blocks: one uninstalled, one naming the installed
-        // **provider** (which takes no `plugin` block), and one scoped name — so the
-        // accumulate half is asserted on more than a single fault.
-        let src = "plugin nosuch { }\n\
-                   plugin linear { api_key \"k\" }\n\
-                   plugin @testplugs/webui { }\n\
-                   service s { work_dir \"/repo\"\n  trigger none\n  run { run_cmd \"true\" } }\n";
-        // On v1: a `plugin NAME { }` block is v1 syntax (v2 imports a plugin and writes its
-        // settings file).
-        let config = v1::load_src(src);
-
-        // The `validate` seam: every block, in config order.
-        let path = v1::write(tmp.path(), "afkd.conf", src);
-        let (findings, _warnings) = collect_wiring_errors(&providers, &config, &path);
-        let plugin_faults: Vec<&ConfigError> = findings
-            .iter()
-            .map(|f| &f.error)
-            .filter(|e| {
-                matches!(
-                    e,
-                    ConfigError::UnknownPlugin { .. } | ConfigError::PluginNotCompanion { .. }
-                )
-            })
-            .collect();
-        assert_eq!(
-            plugin_faults.len(),
-            3,
-            "the validate seam accumulates: {findings:?}"
-        );
-
-        // The run seam: the same config, first-`Err`, on the path a daemon actually takes.
-        let err = build_services(
-            &providers,
-            &config,
-            &ChildProcessGroups::new(),
-            &ActiveRuns::new(),
-            &QueueRegistry::new(),
-            None,
-            None,
-            LogFormat::Console,
-        )
-        .err()
-        .expect("the run path must refuse what validate cards");
-        assert!(
-            matches!(&err, ConfigError::UnknownPlugin { name, .. } if name == "nosuch"),
-            "{err:?}"
-        );
-
-        // The control: with the blocks removed, the same registry and the same service
-        // build clean — so the refusal is about the blocks and nothing else.
-        let clean = v1::load_src(
-            "service s { work_dir \"/repo\"\n  trigger none\n  \
-                              run { run_cmd \"true\" } }\n",
-        );
-        assert!(build_services(
-            &providers,
-            &clean,
-            &ChildProcessGroups::new(),
-            &ActiveRuns::new(),
-            &QueueRegistry::new(),
-            None,
-            None,
-            LogFormat::Console,
-        )
-        .is_ok());
-    }
-
-    #[test]
-    fn a_plugin_trigger_kind_resolves_and_builds() {
-        // The same config that is `UnknownKind` against the compiled-in
-        // registry constructs against one that carries the manifest — and the negative
-        // control is asserted in the same test, so the pass cannot be vacuous.
-        let (_tmp, providers) = linear_registry();
-        let src = linear_config(
-            "    api_key \"lin_api_abc123\"\n    team \"media\"\n    poll_interval 2m",
-        );
-        // On v1: the plugin is a proto-1 manifest, which a v2 config cannot import.
-        let config = v1::load_src(&src);
-        let service = &config.services[0];
-        let groups = ChildProcessGroups::new();
-
-        let built = build_service_trigger(
-            &providers,
-            &config,
-            &service_roster(&config).into(),
-            service,
-            &groups,
-        )
-        .expect("the plugin kind resolves and constructs");
-        assert!(
-            built.provides_claim,
-            "a plugin trigger claims a unit, so `@{{run:thread}}` resolves under it"
-        );
-        assert!(
-            built.prepares_scratch,
-            "the spine mints the attempt's scratch dir and writes the plugin's files into it"
-        );
-        assert!(built.warnings.is_empty());
-
-        match build_service_trigger(
-            &ProviderRegistry::builtin(),
-            &config,
-            &service_roster(&config).into(),
-            service,
-            &groups,
-        ) {
-            Err(ConfigError::UnknownKind { role, kind, .. }) => {
-                assert_eq!((role.as_str(), kind.as_str()), ("trigger", "linear"));
-            }
-            Err(other) => panic!("expected an UnknownKind, got {other:?}"),
-            Ok(_) => panic!("without the plugin the kind must still be unknown"),
-        }
-    }
-
-    #[test]
-    fn a_plugin_trigger_faults_at_drive_time_naming_the_plugin() {
-        // The whole wiring, end to end at this seam: a plugin kind whose executable is not
-        // there constructs fine — `doctor` builds through this path and a well-formed
-        // config must not fail it — and then **faults** on its first beat with a sentence
-        // naming the kind, the plugin and why. Never `Drained`: a service that quietly
-        // drained would look healthy while doing nothing.
-        let (_tmp, providers) = linear_registry();
-        let src = linear_config("    api_key \"k\"\n    team \"media\"");
-        // On v1: the plugin is a proto-1 manifest, which a v2 config cannot import.
-        let config = v1::load_src(&src);
-        let built = build_service_trigger(
-            &providers,
-            &config,
-            &service_roster(&config).into(),
-            &config.services[0],
-            &ChildProcessGroups::new(),
-        )
-        .expect("constructs");
-        // One tick that elapses, then an interrupted wait: the beat must be reached, and
-        // the loop must end whatever the beat did, so this cannot hang.
-        let outcome = built.trigger.drive(
-            &afkd_engine::testutil::ScriptRunner::proceeding(),
-            &afkd_engine::testutil::FakeClock::interrupting([afkd_engine::testutil::Tick::Elapsed]),
-            &afkd_engine::sync::StopToken::new(),
-        );
-        match outcome {
-            afkd_engine::trigger::DriveOutcome::Faulted(reason) => {
-                assert!(
-                    reason.starts_with(
-                        "trigger kind `linear` is provided by plugin `linear`: \
-                         its executable "
-                    ) && reason.contains("could not be run"),
-                    "the fault names the kind, the plugin and what went wrong: {reason}"
-                );
-            }
-            other => panic!("a broken plugin trigger must fault, not drain: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn a_plugin_worker_kind_routes_and_builds() {
-        // Through the real router, with the negative control beside it.
-        let (_tmp, providers) = linear_registry();
-        let src = r#"
-            agent bot { worker linear-bot { model "fast" think_time 30s } }
-            service cards {
-              trigger interval { every 1s }
-              run { run_agent bot { prompt "hi" } }
-            }
-            "#;
-        // On v1: the plugin is a proto-1 manifest, which a v2 config cannot import.
-        let config = v1::load_src(src);
-        let agents = resolved_agents(&config);
-        let groups = ChildProcessGroups::new();
-
-        let (_router, reqs, warns) =
-            build_worker_router(&providers, &agents, &groups).expect("the plugin kind routes");
-        assert!(warns.is_empty(), "a manifest declares no model catalogue");
-        assert!(reqs.contains(&HostRequirement::Executable {
-            program: "linear-bot".to_string(),
-            probe_args: vec!["--version".to_string()],
-        }));
-
-        match build_worker_router(&ProviderRegistry::builtin(), &agents, &groups) {
-            Err(ConfigError::UnknownKind { role, kind, .. }) => {
-                assert_eq!((role.as_str(), kind.as_str()), ("worker", "linear-bot"));
-            }
-            Err(other) => panic!("expected an UnknownKind, got {other:?}"),
-            Ok(_) => panic!("without the plugin the kind must still be unknown"),
-        }
-    }
-
-    #[test]
-    fn a_plugin_worker_runs_its_manifest_executable() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let providers = registry_with(tmp.path(), "linear", plugin_manifest());
-        let exec = tmp.path().join("linear").join("afkd-linear");
-        let seen = tmp.path().join("request.json");
-        std::fs::write(
-            &exec,
-            format!(
-                "#!/bin/sh\nhead -n 1 > '{}'\n\
-                 printf '%s\\n' '{{\"outcome\":\"finished\",\"proto\":1,\"turns\":3,\"cost\":0.125,\"tokens\":45012}}'\n",
-                seen.display()
-            ),
-        )
-        .expect("write the plugin executable");
-        std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-
-        // On v1: the plugin is a proto-1 manifest, which a v2 config cannot import.
-        let config = v1::load_src(
-            r#"
-            agent bot { worker linear-bot { model "fast"; think_time 30s } }
-            service cards {
-              trigger interval { every 1s }
-              run { run_agent bot { prompt "hi" } }
-            }
-            "#,
-        );
-        let agents = resolved_agents(&config);
-        let (router, _reqs, _warns) =
-            build_worker_router(&providers, &agents, &ChildProcessGroups::new()).expect("routes");
-        let task = afkd_engine::worker::WorkerTask::new("bot", "linear-bot", "hi", tmp.path());
-        assert_eq!(
-            router.run(&task).expect("the plugin answers its task"),
-            afkd_engine::worker::RunOutcome::Finished {
-                turns: Some(3),
-                cost: Some(0.125),
-                tokens: Some(45012),
-                text: String::new(),
-                session: None,
-                fields: std::collections::BTreeMap::new(),
-            }
-        );
-        // The agent's block was validated against the manifest AND delivered, rather than
-        // validated and discarded — which is the only way a declared vocabulary means
-        // anything to the plugin that declared it.
-        let request: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&seen).expect("the request"))
-                .expect("valid JSON");
-        assert_eq!(
-            request["settings"],
-            serde_json::json!({"model": "fast", "think_time": "30s"})
-        );
-
-        // Without the manifest the kind is still unknown: nothing compiled in provides it.
-        match build_worker_router(
-            &ProviderRegistry::builtin(),
-            &agents,
-            &ChildProcessGroups::new(),
-        ) {
-            Err(ConfigError::UnknownKind { role, kind, .. }) => {
-                assert_eq!((role.as_str(), kind.as_str()), ("worker", "linear-bot"));
-            }
-            Err(other) => panic!("expected an UnknownKind, got {other:?}"),
-            Ok(_) => panic!("without the plugin the kind must still be unknown"),
-        }
-    }
-
-    #[test]
-    fn an_unknown_setting_in_a_plugin_block_is_an_invalid_setting() {
-        // The same fault a built-in kind produces — the variant, the kind, the
-        // offending key, its line, and `suggest::nearest`'s own "did you mean" tail. The
-        // typo is one character from a DECLARED key, so the hint has to come from the
-        // manifest's vocabulary rather than from anything compiled in.
-        let (_tmp, providers) = linear_registry();
-        // On v1: the plugin is a proto-1 manifest, which a v2 config cannot import.
-        let config = v1::load_src(&linear_config(
-            "    api_key \"k\"\n    team \"media\"\n    poll_intervl 2m",
-        ));
-        match build_service_trigger(
-            &providers,
-            &config,
-            &service_roster(&config).into(),
-            &config.services[0],
-            &ChildProcessGroups::new(),
-        ) {
-            Err(ConfigError::InvalidSetting {
-                kind,
-                key,
-                line,
-                problem,
-            }) => {
-                assert_eq!(kind, "linear");
-                assert_eq!(key, "poll_intervl");
-                assert_eq!(line, 7, "the offending line, not the block's");
-                assert_eq!(
-                    problem,
-                    "unknown setting `poll_intervl`; did you mean `poll_interval`?"
-                );
-            }
-            Err(other) => panic!("expected an InvalidSetting, got {other:?}"),
-            Ok(_) => panic!("an unknown setting must fault"),
-        }
-    }
-
-    #[test]
-    fn a_missing_required_setting_in_a_plugin_block_faults_at_the_block_line() {
-        // An omission points at the block's own opening brace, never the
-        // meaningless line 0 — `require_present`'s contract, inherited unchanged.
-        let (_tmp, providers) = linear_registry();
-        // On v1: the plugin is a proto-1 manifest, which a v2 config cannot import.
-        let config = v1::load_src(&linear_config("    api_key \"k\""));
-        match build_service_trigger(
-            &providers,
-            &config,
-            &service_roster(&config).into(),
-            &config.services[0],
-            &ChildProcessGroups::new(),
-        ) {
-            Err(ConfigError::InvalidSetting {
-                kind, key, line, ..
-            }) => {
-                assert_eq!((kind.as_str(), key.as_str()), ("linear", "team"));
-                assert_eq!(line, 4, "the block line, never a meaningless 0");
-            }
-            Err(other) => panic!("expected an InvalidSetting, got {other:?}"),
-            Ok(_) => panic!("a missing required setting must fault"),
-        }
-    }
-
-    #[test]
-    fn the_manifests_cardinality_reaches_reject_unknown() {
-        // Both directions over one fixture: the DECLARED repeatable key may repeat, and a
-        // single-valued neighbour may not — so a manifest's `repeatable` list really is
-        // what `reject_unknown` is handed, rather than an empty default that would let
-        // every repeat through.
-        let (_tmp, providers) = linear_registry();
-        let build = |body: &str| {
-            // On v1: the plugin is a proto-1 manifest, which a v2 config cannot import.
-            let config = v1::load_src(&linear_config(body));
-            build_service_trigger(
-                &providers,
-                &config,
-                &service_roster(&config).into(),
-                &config.services[0],
-                &ChildProcessGroups::new(),
-            )
-        };
-        assert!(
-            build("    api_key \"k\"\n    team \"media\"\n    label \"bug\"\n    label \"ops\"")
-                .is_ok(),
-            "a declared repeatable key may repeat"
-        );
-        match build("    api_key \"k\"\n    team \"media\"\n    team \"ops\"") {
-            Err(ConfigError::InvalidSetting {
-                key, line, problem, ..
-            }) => {
-                assert_eq!(key, "team");
-                assert_eq!(line, 7, "the repeat's line — the one to delete");
-                assert!(problem.contains("is set more than once"), "{problem}");
-            }
-            Err(other) => panic!("expected an InvalidSetting, got {other:?}"),
-            Ok(_) => panic!("an undeclared repeat must fault"),
-        }
-    }
-
     #[test]
     fn the_candidate_set_includes_plugin_kinds() {
         // The did-you-mean candidate set is built-ins PLUS what is installed, so a
@@ -8476,98 +7011,6 @@ probe_args = ["--version"]
     }
 
     #[test]
-    fn a_plugin_kinds_duration_keys_reach_the_schema() {
-        // A declared duration key compares by VALUE, so a reload of `2m` written
-        // `120s` is a no-op — while an undeclared key of the same block keeps its spelling
-        // as its identity. Driven through `behaves_the_same`, the reload's own predicate.
-        use afkd_config::SettingsSchema;
-        let (_tmp, providers) = linear_registry();
-        let schema = providers.schema();
-        assert_eq!(schema.trigger_duration_keys("linear"), ["poll_interval"]);
-        assert_eq!(schema.worker_duration_keys("linear-bot"), ["think_time"]);
-        // The built-in tables still answer for a built-in kind, and an unregistered kind
-        // still gets `&[]` — the fall-through, unchanged.
-        assert_eq!(
-            schema.trigger_duration_keys(INTERVAL_KIND),
-            afkd_config::INTERVAL_DURATION_KEYS
-        );
-        assert!(schema.trigger_duration_keys("nobody").is_empty());
-
-        // On v1: the plugin is a proto-1 manifest, which a v2 config cannot import.
-        let minutes = v1::load_src(&linear_config(
-            "    api_key \"k\"\n    team \"media\"\n    poll_interval 2m",
-        ));
-        let seconds = v1::load_src(&linear_config(
-            "    api_key \"k\"\n    team \"media\"\n    poll_interval 120s",
-        ));
-        let other_team = v1::load_src(&linear_config(
-            "    api_key \"k\"\n    team \"ops\"\n    poll_interval 2m",
-        ));
-        assert!(
-            reconcile::behaves_the_same(&minutes, &seconds, &schema),
-            "a declared duration key compares by value"
-        );
-        assert!(
-            !reconcile::behaves_the_same(&minutes, &other_team, &schema),
-            "an undeclared key keeps its spelling as its identity"
-        );
-        assert!(
-            !reconcile::behaves_the_same(&minutes, &seconds, &factories::BuiltinSchema),
-            "and without the manifest the two are NOT the same — the schema is doing the work"
-        );
-    }
-
-    #[test]
-    fn a_plugin_trigger_kinds_host_requirements_reach_the_built_graph() {
-        // `doctor`'s front half, verbatim (`build_services` + `gather_host_requirements`)
-        // with the fixture registry injected. This is the plumbing that did not exist — no
-        // built-in trigger declares a requirement — so the negative control matters: the
-        // same config through the compiled-in registry does not construct at all.
-        let (_tmp, providers) = linear_registry();
-        let src = linear_config("    api_key \"k\"\n    team \"media\"");
-        let reqs = gather_with(&providers, &v1::load_src(&src));
-        assert!(
-            reqs.contains(&HostRequirement::Executable {
-                program: "linear-cli".to_string(),
-                probe_args: vec!["--version".to_string()],
-            }),
-            "the manifest's trigger requirement reaches doctor: {reqs:?}"
-        );
-        // The worker's own requirement is still there beside it — the fold adds, never
-        // replaces.
-        assert!(reqs.iter().any(|r| matches!(
-            r,
-            HostRequirement::Executable { program, .. } if program == "claude"
-        )));
-    }
-
-    #[test]
-    fn a_plugin_worker_kinds_host_requirements_reach_the_built_graph() {
-        // On v1: the plugin is a proto-1 manifest, which a v2 config cannot
-        // import.
-        let (_tmp, providers) = linear_registry();
-        let reqs = gather_with(
-            &providers,
-            &v1::load_src(
-                r#"
-            agent bot { worker linear-bot { } }
-            service cards {
-              trigger interval { every 1s }
-              run { run_agent bot { prompt "hi" } }
-            }
-            "#,
-            ),
-        );
-        assert!(
-            reqs.contains(&HostRequirement::Executable {
-                program: "linear-bot".to_string(),
-                probe_args: vec!["--version".to_string()],
-            }),
-            "{reqs:?}"
-        );
-    }
-
-    #[test]
     fn gather_for_is_gather_with_a_builtin_registry() {
         // The refactor is behaviour-preserving: `gather_for`'s fourteen existing callers are
         // not silently re-scoped by the new parameter. One realistic fixture — a claude
@@ -8590,52 +7033,6 @@ probe_args = ["--version"]
             gather_for(src),
             gather_with(&ProviderRegistry::builtin(), &load_src(src))
         );
-    }
-
-    #[test]
-    fn a_builtin_registry_never_reads_the_plugins_root() {
-        // The seam's guard. A build takes its registry as an argument and reaches no
-        // filesystem, so a plugins root planted under the process's own anchor cannot
-        // steer it — which is what keeps `ENV_LOCK`'s contents-exemption above earned
-        // rather than assumed, for every unlocked build call site in this binary.
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let home = tempfile::tempdir().expect("tempdir");
-        let root = config_dir_in(home.path()).join(paths::PLUGINS_SUBDIR_LEAF);
-        std::fs::create_dir_all(root.join("linear")).expect("plugins root");
-        std::fs::write(
-            root.join("linear").join(plugins::MANIFEST_FILENAME),
-            plugin_manifest(),
-        )
-        .expect("manifest");
-        let prior = swap_home(Some(&home.path().display().to_string()));
-
-        // The positive control first: discovery through the very anchor just planted DOES
-        // see it, so the negative below cannot pass because the fixture is inert.
-        let (discovered, faults) = ProviderRegistry::discover_plugins();
-        assert!(faults.is_empty(), "{faults:?}");
-        assert!(
-            discovered.trigger("linear").is_some(),
-            "the fixture is live"
-        );
-
-        // On v1: the plugin is a proto-1 manifest, which a v2 config cannot import.
-        let config = v1::load_src(&linear_config("    api_key \"k\"\n    team \"media\""));
-        let built = build_services(
-            &ProviderRegistry::builtin(),
-            &config,
-            &ChildProcessGroups::new(),
-            &ActiveRuns::new(),
-            &QueueRegistry::new(),
-            None,
-            None,
-            LogFormat::Console,
-        );
-        restore_home(prior);
-        match built {
-            Err(ConfigError::UnknownKind { kind, .. }) => assert_eq!(kind, "linear"),
-            Err(other) => panic!("expected an UnknownKind, got {other:?}"),
-            Ok(_) => panic!("a `builtin()` build must not see the planted root"),
-        }
     }
 
     #[test]

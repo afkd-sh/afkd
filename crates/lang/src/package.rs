@@ -390,13 +390,6 @@ const PLUGINS_DIR: &str = "plugins";
 /// The client's settings file at the root, which is `afkd top`'s, not main's (§17.2).
 const TOP_FILE: &str = "top.afkd";
 
-/// The names settings files had before v2 took `.afkd`: a root `top.conf` and a
-/// `plugins/@scope/name.conf` are not read, and warn so neither is silently ignored.
-/// The warnings go with v1.
-const STALE_TOP_FILE: &str = "top.conf";
-/// The extension of a stale `plugins/@scope/name.conf`; see [`STALE_TOP_FILE`].
-const STALE_EXT: &str = "conf";
-
 /// A node of the import graph.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Node {
@@ -629,16 +622,7 @@ impl<'a> Loader<'a> {
             if file.kind != EntryKind::File || file.hidden() {
                 continue;
             }
-            if file.name == STALE_TOP_FILE {
-                self.warn_ignored(
-                    &file.path,
-                    format!("the client file is {TOP_FILE}"),
-                    format!("rename it to {TOP_FILE}"),
-                );
-            } else if file.is_package_file()
-                && file.name != TOP_FILE
-                && Some(&*file.name) != entry_name
-            {
+            if file.is_package_file() && file.name != TOP_FILE && Some(&*file.name) != entry_name {
                 paths.push(file.path);
             }
         }
@@ -1076,8 +1060,7 @@ impl<'a> Loader<'a> {
 
     /// Reads each installed companion's config file (§16.4), and warns about every
     /// other `plugins/@scope/name.afkd`: nothing reads one for a plugin that is not
-    /// installed, a provider or a conf pack (§16.4, §16.6). A `plugins/@scope/name.conf`
-    /// warns too, whatever the plugin: it is not read under that name.
+    /// installed, a provider or a conf pack (§16.4, §16.6).
     fn plugin_configs(&mut self) -> BTreeMap<String, SettingsFile> {
         let mut configs = BTreeMap::new();
         let installed = self.opts.installed;
@@ -1099,7 +1082,7 @@ impl<'a> Loader<'a> {
             settings.file = Some(id);
             configs.insert(plugin.name.clone(), settings);
         }
-        for (name, path) in self.plugin_files(EXT) {
+        for (name, path) in self.plugin_files() {
             let (why, hint) = match installed.iter().find(|p| p.name == name).map(|p| p.shape) {
                 Some(PluginShape::Companion) => continue,
                 Some(PluginShape::Provider) => (
@@ -1117,14 +1100,6 @@ impl<'a> Loader<'a> {
             };
             self.warn_ignored(&path, why, hint);
         }
-        for (name, path) in self.plugin_files(STALE_EXT) {
-            let settings = format!("plugins/{name}.{EXT}");
-            self.warn_ignored(
-                &path,
-                format!("a plugin's settings file is {settings}"),
-                format!("rename it to {settings}"),
-            );
-        }
         configs
     }
 
@@ -1139,9 +1114,9 @@ impl<'a> Loader<'a> {
         );
     }
 
-    /// Every `plugins/@scope/name.<ext>` under the root, as `(@scope/name, path)`, in
+    /// Every `plugins/@scope/name.afkd` under the root, as `(@scope/name, path)`, in
     /// name order.
-    fn plugin_files(&self, ext: &str) -> Vec<(String, PathBuf)> {
+    fn plugin_files(&self) -> Vec<(String, PathBuf)> {
         let sorted = |dir: &Path| self.files.list(dir).unwrap_or_default();
         let mut out = Vec::new();
         for scope in sorted(&self.root.join(PLUGINS_DIR)) {
@@ -1151,7 +1126,7 @@ impl<'a> Loader<'a> {
             }
             for file in sorted(&scope.path) {
                 let stem = file.path.file_stem().and_then(OsStr::to_str);
-                let is_file = file.kind == EntryKind::File && has_ext(&file.path, ext);
+                let is_file = file.kind == EntryKind::File && has_ext(&file.path, EXT);
                 if let (Some(stem), true) = (stem, is_file) {
                     out.push((format!("{scope_name}/{stem}"), file.path));
                 }

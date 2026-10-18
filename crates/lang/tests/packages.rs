@@ -4,7 +4,8 @@
 //! (permissions, symlinks, unreadable files). The `package` line's error and the §18.2
 //! "Packages" errors are the conformance cases in `tests/conformance/packages/`; the
 //! `daemon` block's are in `tests/conformance/daemon/`, and what a companion's config
-//! file and a leftover `.conf` report is in `tests/conformance/config_files/`.
+//! file reports, and that a leftover `.conf` is not read, is in
+//! `tests/conformance/config_files/`.
 
 mod support;
 
@@ -513,7 +514,7 @@ fn companion_config_files_load() {
 }
 
 #[test]
-fn leftover_conf_settings_files_warn() {
+fn leftover_conf_settings_files_are_not_read() {
     let dir = tree(&[
         ("daemon.afkd", ""),
         (
@@ -538,6 +539,9 @@ fn leftover_conf_settings_files_warn() {
     assert_eq!(port.key.name, "port");
     let source = program.source(web_ui.file.expect("read into the program"));
     assert_eq!(source.path(), "plugins/@examples/web_ui.afkd");
+    // No `.conf` is read, nor named: the load says nothing at all.
+    let rendered = program.render_diagnostics();
+    assert!(rendered.is_empty(), "{rendered}");
 }
 
 #[test]
@@ -655,8 +659,6 @@ fn a_tree_held_in_memory_loads_as_it_does_from_disk() {
         "importable directories: tools",
         "Bad-Name",
         "tools/z_more.afkd:2:1: error",
-        "top.conf:1:1: warning",
-        "plugins/@examples/web_ui.conf:1:1: warning",
         "plugins/@test/kanban.afkd:1:1: warning",
         "plugins/@nobody/gone.afkd:1:1: warning",
     ] {
@@ -666,6 +668,8 @@ fn a_tree_held_in_memory_loads_as_it_does_from_disk() {
         );
     }
     assert!(!rendered.contains(".draft"), "{rendered}");
+    // A leftover `top.conf` and `plugins/@scope/name.conf` are not read, so not named.
+    assert!(!rendered.contains(".conf"), "{rendered}");
     assert_eq!(packages(&memory), packages(&disk));
     assert_eq!(packages(&disk), ["agents", "main", "pack", "tools"]);
     for (name, package) in &disk.packages {

@@ -1,0 +1,50 @@
+//! The crate's own tests load a config the way the app does: a v2 tree written to disk
+//! and read through [`load_v2`], with no plugin installed and every skill resolving.
+
+use std::fs;
+
+use afkd_lang::{PluginSchema, Schemas};
+
+use crate::model::Config;
+use crate::v2::{load_v2, V2Options};
+
+/// No plugin is installed; every skill resolves.
+struct NoPlugins;
+
+impl Schemas for NoPlugins {
+    fn plugin(&self, _: &str) -> Option<&PluginSchema> {
+        None
+    }
+
+    fn has_skill(&self, _: &str) -> bool {
+        true
+    }
+}
+
+/// `files` written under a fresh directory and loaded from its `daemon.afkd`, which
+/// must load clean: a fault panics with every finding's text.
+pub(crate) fn v2(files: &[(&str, &str)]) -> Config {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    for (rel, text) in files {
+        let path = dir.path().join(rel);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("make a package dir");
+        fs::write(path, text).expect("write a config file");
+    }
+    let env = |_: &str| None;
+    let outcome = load_v2(
+        &dir.path().join("daemon.afkd"),
+        &V2Options {
+            installed: &[],
+            schemas: &NoPlugins,
+            env: &env,
+        },
+    );
+    let faults: Vec<String> = outcome
+        .errors
+        .iter()
+        .map(|finding| finding.error.to_string())
+        .collect();
+    outcome
+        .config
+        .unwrap_or_else(|| panic!("the config loads: {faults:#?}"))
+}

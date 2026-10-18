@@ -478,8 +478,8 @@ mod tests {
     }
 
     /// A single-element stack whose **sole** `read_write` line names the run scratch
-    /// dir — the shape the `SandboxOmitsScratch` lint asks every operator to write, and
-    /// the one `doctor` could not compose. `read_only` carries a *composite* deferred
+    /// dir — the bind every lowered sandbox carries (lang-v2 §10.1), and the one `doctor`
+    /// could not compose. `read_only` carries a *composite* deferred
     /// path (a subdir of the same ref) beside a literal, so the substitution is exercised
     /// where the reference is only part of the string.
     fn scratch_dir_stack() -> SandboxStack {
@@ -873,9 +873,8 @@ mod tests {
     #[test]
     fn confinable_ready_when_the_policy_names_the_run_scratch_dir() {
         // The regression: composing a dry run with no context at all made every sandbox
-        // that follows afkd's own `SandboxOmitsScratch` advice fail its probe. With the
-        // stand-in context the deferred path binds and the backend is asked the real
-        // question.
+        // whose `read_write` names the run scratch dir fail its probe. With the stand-in
+        // context the deferred path binds and the backend is asked the real question.
         let pg = ChildProcessGroups::new();
         let report = probe_host(
             &[confinable("scratch", scratch_dir_stack())],

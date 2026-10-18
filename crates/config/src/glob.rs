@@ -1,10 +1,7 @@
 //! A small, dependency-free glob matcher: the **one** pattern dialect the DSL has.
 //!
-//! Two callers share it, so a pattern means the same thing wherever it is written:
-//! the `watch` trigger's `glob`/`ignore` path filter (ADR-0016 §3), which matches a
-//! `/`-separated relative path, and `include` expansion ([`crate::resolve`]), which
-//! matches a single directory entry name. The grammar is the familiar shell-glob
-//! subset:
+//! The `fswatch` trigger's `match`/`ignore` path filter (ADR-0016 §3) matches a
+//! `/`-separated relative path with it. The grammar is the familiar shell-glob subset:
 //!
 //! - `?` — any single character except the path separator `/`.
 //! - `*` — any run of characters except `/` (a single path segment).
@@ -13,12 +10,10 @@
 //!   `a.md` and `x/y/a.md`.
 //!
 //! Watch globs use that depth axis (`*.md` = top level, `**/*.md` = any depth), which
-//! is the one reason `watch` has no `recursive` key (§3). An include pattern is
-//! matched against an entry *name*, which never holds a `/`, so `**` there simply
-//! degenerates to `*` — no special case, one matcher.
+//! is the one reason `watch` has no `recursive` key (§3).
 //!
-//! It is pure and OS-free — it never touches the filesystem, only strings — so both
-//! callers stay unit-testable with no real tree.
+//! It is pure and OS-free — it never touches the filesystem, only strings — so its
+//! caller stays unit-testable with no real tree.
 
 /// Whether `path` (a `/`-separated relative path) matches the shell-style `pattern`.
 ///

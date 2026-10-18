@@ -24,7 +24,7 @@
 
 use std::time::Duration;
 
-use crate::cursor::parse_duration;
+use crate::duration::parse_duration;
 use crate::model::Config;
 use crate::settings::{SettingsTree, SettingsValue};
 
@@ -109,16 +109,45 @@ mod tests {
     //! an unknown kind declares nothing.
 
     use super::*;
-    use crate::loader::MemoryLoader;
-    use crate::resolve::ConfigLoader;
     use crate::semantic::StripSpans;
+    use crate::settings::SettingsEntry;
+    use crate::testload;
 
-    fn load_src(src: &str) -> Config {
-        ConfigLoader::builder()
-            .loader(MemoryLoader::new().with("afkd.conf", src))
-            .root("afkd.conf")
-            .load()
-            .expect("valid config")
+    /// `entries` as a settings tree of scalars, each on a line of its own.
+    fn tree(entries: &[(&str, &str)]) -> SettingsTree {
+        SettingsTree::from_entries(
+            entries
+                .iter()
+                .enumerate()
+                .map(|(i, (key, value))| SettingsEntry {
+                    key: key.to_string(),
+                    line: i + 2,
+                    value: Some(SettingsValue::Scalar(value.to_string())),
+                    block: None,
+                })
+                .collect(),
+        )
+    }
+
+    /// A lowered v2 config of one service and one agent, whose trigger is then set to
+    /// `kind` with `settings` and whose agent to `worker_kind` with `worker`. The trees
+    /// are set by hand because the lowering already spells a duration in its largest
+    /// whole unit, so text never hands canonicalization two spellings of one value.
+    fn config(
+        kind: &str,
+        settings: &[(&str, &str)],
+        worker_kind: &str,
+        worker: &[(&str, &str)],
+    ) -> Config {
+        let mut cfg = testload::v2(&[(
+            "daemon.afkd",
+            "import \"core\"\nimport \"core:manual\"\nimport \"vendor:claude\"\n\ncoder :: agent(claude) {\n}\n\na :: service(manual) {\n  on_run(run: core.Run) {\n    $ echo x\n  }\n}\n",
+        )]);
+        cfg.services[0].trigger.kind = kind.to_string();
+        cfg.services[0].trigger.settings = tree(settings);
+        cfg.agents[0].worker_kind = worker_kind.to_string();
+        cfg.agents[0].settings = tree(worker);
+        cfg
     }
 
     /// `interval` declares `every`; `test-worker` declares `poll`. Nothing else declares
@@ -141,40 +170,32 @@ mod tests {
         }
     }
 
-    fn canonical(src: &str) -> Config {
-        let mut cfg = load_src(src);
+    fn canonical(mut cfg: Config) -> Config {
         canonicalize_durations(&mut cfg, &TestSchema);
         cfg
     }
 
     #[test]
     fn a_declared_trigger_key_compares_by_value() {
-        let src = |every: &str| {
-            format!("service a {{ trigger interval {{ every \"{every}\" }}; run {{ run_cmd \"x\" }} }}\n")
-        };
-        let secs = canonical(&src("60s")).stripped();
+        let src = |every: &str| config("interval", &[("every", every)], "claude", &[]);
+        let secs = canonical(src("60s")).stripped();
         assert_eq!(
             secs.services[0].trigger.settings.scalar("every").unwrap(),
             "60000ms",
             "a declared duration is rewritten to whole milliseconds"
         );
-        assert_eq!(secs, canonical(&src("1m")).stripped());
+        assert_eq!(secs, canonical(src("1m")).stripped());
         // Values, not spellings: a different cadence still differs.
-        assert_ne!(secs, canonical(&src("90s")).stripped());
+        assert_ne!(secs, canonical(src("90s")).stripped());
     }
 
     #[test]
     fn a_declared_worker_key_compares_by_value() {
-        let src = |poll: &str| {
-            format!(
-                "agent coder {{ worker test-worker {{ poll {poll} }} }}\n\
-                 service a {{ trigger none; run {{ run_agent coder }} }}\n"
-            )
-        };
-        let secs = canonical(&src("60s")).stripped();
+        let src = |poll: &str| config("manual", &[], "test-worker", &[("poll", poll)]);
+        let secs = canonical(src("60s")).stripped();
         assert_eq!(secs.agents[0].settings.scalar("poll").unwrap(), "60000ms");
-        assert_eq!(secs, canonical(&src("1m")).stripped());
-        assert_ne!(secs, canonical(&src("90s")).stripped());
+        assert_eq!(secs, canonical(src("1m")).stripped());
+        assert_ne!(secs, canonical(src("90s")).stripped());
     }
 
     #[test]
@@ -182,9 +203,14 @@ mod tests {
         // The regression lock against type-guessing: `pick_from` is a *name*, and a list
         // named `1m` is not the list named `60s`.
         let src = |pick: &str| {
-            format!("service a {{ trigger interval {{ every 1m; pick_from \"{pick}\" }}; run {{ run_cmd \"x\" }} }}\n")
+            config(
+                "interval",
+                &[("every", "1m"), ("pick_from", pick)],
+                "claude",
+                &[],
+            )
         };
-        let one = canonical(&src("1m"));
+        let one = canonical(src("1m"));
         assert_eq!(
             one.services[0]
                 .trigger
@@ -194,7 +220,7 @@ mod tests {
             "1m",
             "an undeclared scalar keeps its spelling"
         );
-        assert_ne!(one.stripped(), canonical(&src("60s")).stripped());
+        assert_ne!(one.stripped(), canonical(src("60s")).stripped());
     }
 
     #[test]
@@ -202,14 +228,19 @@ mod tests {
         // A `fswatch` trigger is not in `TestSchema`, so its `debounce` keeps its spelling —
         // today's byte-compare, reached by the `&[]` arm rather than by omission.
         let src = |debounce: &str| {
-            format!("service a {{ trigger fswatch {{ paths \".\"; debounce {debounce} }}; run {{ run_cmd \"x\" }} }}\n")
+            config(
+                "fswatch",
+                &[("paths", "."), ("debounce", debounce)],
+                "claude",
+                &[],
+            )
         };
-        let one = canonical(&src("1s"));
+        let one = canonical(src("1s"));
         assert_eq!(
             one.services[0].trigger.settings.scalar("debounce").unwrap(),
             "1s"
         );
-        assert_ne!(one.stripped(), canonical(&src("1000ms")).stripped());
+        assert_ne!(one.stripped(), canonical(src("1000ms")).stripped());
     }
 
     #[test]
@@ -217,19 +248,12 @@ mod tests {
         // A declared key holding a list, a bare flag, a block, or an unparseable scalar is
         // left byte-for-byte alone — the provider still reads the user's own spelling. So is
         // a nested `every`, which is a different key.
-        let mut cfg = load_src(
-            "service a {\n\
-               trigger interval { every soon }\n\
-               run { run_cmd \"x\" }\n\
-             }\n",
-        );
+        let mut cfg = config("interval", &[("every", "soon")], "claude", &[]);
         let before = cfg.clone();
         canonicalize_durations(&mut cfg, &TestSchema);
         assert_eq!(cfg, before, "an unparseable scalar is not a duration");
 
-        // The other three shapes are not reachable through the `interval` grammar, so build
-        // the tree directly.
-        use crate::settings::SettingsEntry;
+        // The other three shapes, built directly.
         let entry = |value, block| SettingsEntry {
             key: "every".into(),
             line: 1,
@@ -257,16 +281,22 @@ mod tests {
 
     #[test]
     fn canonicalization_is_idempotent_and_commutes_with_stripping() {
-        let src = "agent coder { worker test-worker { poll 1m } }\n\
-                   service a { trigger interval { every 1m }; run { run_agent coder } }\n";
-        let once = canonical(src);
+        let src = || {
+            config(
+                "interval",
+                &[("every", "1m")],
+                "test-worker",
+                &[("poll", "1m")],
+            )
+        };
+        let once = canonical(src());
         let mut twice = once.clone();
         canonicalize_durations(&mut twice, &TestSchema);
         assert_eq!(once, twice, "`60000ms` re-canonicalizes to itself");
 
         // Strip-then-canonicalize and canonicalize-then-strip agree: the two projections
         // touch disjoint parts of the model, so the reload may compose them in either order.
-        let mut strip_first = load_src(src).stripped();
+        let mut strip_first = src().stripped();
         canonicalize_durations(&mut strip_first, &TestSchema);
         assert_eq!(strip_first, once.stripped());
     }

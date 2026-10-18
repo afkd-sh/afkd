@@ -1,35 +1,43 @@
-//! afkd configuration: model value types and a strict load pipeline.
+//! afkd configuration: the runtime model types, the lowering of a checked config
+//! language v2 program onto them, and the load that drives both.
 //!
-//! Loading runs as four single-responsibility stages —
-//! **lexer → grammar → resolve → validate**:
-//! - `lexer` turns source text into a token stream (pure, never fails);
-//! - `grammar` recognizes one file's tokens into definitions and deferred
-//!   `include` targets (pure: no I/O, no cross-file state);
-//! - `resolve` drives the include graph — the only caller of [`SourceLoader`] —
-//!   splicing every file's definitions into one merged, unvalidated config;
-//! - `validate` runs the semantic pass over that merged config (name
-//!   uniqueness, "a service must have a trigger", unknown-property rejection).
+//! [`lower()`] maps a checked program (`afkd_lang::ir`) onto the model, its code carried
+//! as [`Step::Code`], and [`load_v2`] drives the whole v2 pipeline (load, resolve, check,
+//! build, lower) into the [`LoadOutcome`] every surface renders: the config when nothing
+//! is wrong, and every finding in the §18.1 shape. [`load_top`] reads the client's
+//! `top.afkd` the same way.
 //!
-//! Beside the v1 pipeline, [`lower`] maps a checked config language v2 program
-//! (`afkd_lang::ir`) onto the same model, its code carried as [`Step::Code`], and
-//! [`load_v2`] drives the whole v2 pipeline into the collecting load's [`LoadOutcome`].
-//!
-//! The crate is pure and I/O-light: it performs no model calls and no process
-//! concerns. File reads go through the [`SourceLoader`] seam so includes resolve
-//! from the filesystem in production and from an in-memory map in tests.
+//! The crate performs no model calls and no process concerns: the one I/O is the load's
+//! reading of the config files.
 //!
 //! ```
-//! use afkd_config::{ConfigLoader, MemoryLoader};
+//! use afkd_config::{load_v2, V2Options};
+//! use afkd_lang::{PluginSchema, Schemas};
 //!
-//! let loader = MemoryLoader::new().with("afkd.conf", r#"
-//!     workflow hello { run_cmd "true" }
-//! "#);
-//! let cfg = ConfigLoader::builder()
-//!     .loader(loader)
-//!     .root("afkd.conf")
-//!     .load()
-//!     .expect("valid config");
-//! assert_eq!(cfg.workflows.len(), 1);
+//! struct NoPlugins;
+//! impl Schemas for NoPlugins {
+//!     fn plugin(&self, _: &str) -> Option<&PluginSchema> {
+//!         None
+//!     }
+//!     fn has_skill(&self, _: &str) -> bool {
+//!         true
+//!     }
+//! }
+//!
+//! let dir = tempfile::tempdir().unwrap();
+//! let entry = dir.path().join("daemon.afkd");
+//! std::fs::write(&entry, r#"import "core"; import "core:manual"
+//!
+//! hello :: service(manual) {
+//!   on_run(run: core.Run) {
+//!     $ echo hello
+//!   }
+//! }
+//! "#).unwrap();
+//! let env = |_: &str| None;
+//! let outcome = load_v2(&entry, &V2Options { installed: &[], schemas: &NoPlugins, env: &env });
+//! assert!(outcome.errors.is_empty());
+//! assert_eq!(outcome.config.unwrap().services.len(), 1);
 //! ```
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
@@ -45,52 +53,40 @@
 pub(crate) const DEFAULT_PROPTEST_CASES: u32 = 1024;
 
 mod canon;
-mod consts;
-mod cursor;
 mod duration;
 mod env;
 mod error;
 mod glob;
-mod grammar;
 mod keymap;
-mod lexer;
-mod loader;
-mod loops;
 mod lower;
 mod model;
 mod namespace;
-mod raw;
 mod report;
-mod resolve;
 mod semantic;
 mod settings;
 mod suggest;
+#[cfg(test)]
+mod testload;
 mod triggers;
 mod v2;
-mod validate;
-mod vocab;
 mod warning;
 
 pub use canon::{canonicalize_durations, canonicalize_tree, SettingsSchema};
 pub use duration::DurationSpec;
-pub use env::{
-    bind_run_context, has_context_ref, run_ref_keys, EnvLookup, ProcessEnv, CONTEXT_KEYS,
-    ENV_SCRATCH_DIR,
-};
-pub use error::{ConfigError, GuardLead};
+pub use env::{bind_run_context, has_context_ref, CONTEXT_KEYS, ENV_SCRATCH_DIR};
+pub use error::ConfigError;
 pub use glob::glob_matches;
 pub use keymap::{KeyChord, KeyToken, Keymap, NamedKey, Scope};
-pub use loader::{normalize, resolve_include, FsLoader, MemoryLoader, SourceLoader};
 pub use lower::{lower, v2_trigger_key, LowerError};
 pub use model::{
     instance_base, instance_family, instance_name, instance_split, variant_name, Agent,
     AgentOverride, BindSetting, Companion, Config, EnvBinding, Guard, LifecycleAction,
     LifecycleTarget, PluginBlock, PoolSpec, Prompt, Queue, QueuePriority, QueueRef, RunsDirSetting,
     Sandbox, Service, Step, TopSetting, Trigger, TriggerHook, Workflow, ENV_INSTANCE, HOOK_SLOTS,
+    MAX_INSTANCES, MAX_QUEUE_PARALLELISM,
 };
 pub use namespace::{fold_name, name_segment};
-pub use report::{Finding, ImportEdge, IncludeEdge, LoadOutcome};
-pub use resolve::{ConfigLoader, ConfigLoaderBuilder};
+pub use report::{Finding, ImportEdge, LoadOutcome};
 pub use semantic::{semantically_eq, StripSpans};
 pub use settings::{SettingsEntry, SettingsError, SettingsTree, SettingsValue};
 pub use suggest::nearest as nearest_keyword;
@@ -101,8 +97,4 @@ pub use triggers::{
     INTERVAL_DURATION_KEYS,
 };
 pub use v2::{load_top, load_v2, TopConf, V2Options};
-pub use validate::{MAX_INSTANCES, MAX_QUEUE_PARALLELISM};
-pub use vocab::dsl_keywords;
-pub use warning::{
-    ConfigWarning, ReservedNamespace, SkillOrigin, WideningAxis, WideningFs, WideningNetwork,
-};
+pub use warning::{ConfigWarning, SkillOrigin};

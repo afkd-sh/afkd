@@ -1529,32 +1529,6 @@ for line in sys.stdin:
     std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).expect("mark +x");
 }
 
-/// The v1 config language's fixtures, for the tests that pin v1-only behaviour:
-/// `cli.rs`'s `validate_with_only_a_v1_afkd_conf_reads_it_as_v1` (an `afkd.conf` with no
-/// `daemon.afkd` beside it is read as v1) and `e2e_webui_example.rs`'s
-/// `under_a_v1_config_an_unnamed_companion_serves_nothing` (v1's opt-in companion rule, which
-/// v2 reverses). The removal of v1 deletes this module and both callers, so a straggler
-/// fails to compile rather than silently loading a language that no longer exists.
-pub(crate) mod v1 {
-    use super::*;
-
-    /// The v1 main config under a temp `$HOME` — `<config dir>/afkd.conf`, the default entry
-    /// while no `daemon.afkd` sits beside it (lang-v2 §21.3).
-    pub(crate) fn main_conf(home: &Path) -> PathBuf {
-        config_dir(home).join("afkd.conf")
-    }
-
-    /// [`super::dir_with_config`] for a v1 `config`: the controlled `$HOME`, seeded at
-    /// `<dir>/.config/afkd/afkd.conf`.
-    pub(crate) fn dir_with_config(config: &str) -> TempDir {
-        let dir = TempDir::new().expect("tempdir");
-        let conf = main_conf(dir.path());
-        std::fs::create_dir_all(conf.parent().expect("has parent")).expect("mk the config dir");
-        std::fs::write(&conf, config).expect("write default config");
-        dir
-    }
-}
-
 /// The fenced block a published page marks `<!-- example: NAME -->`, without its fence
 /// lines and with a trailing newline — the doc-driven suites' one extractor.
 ///

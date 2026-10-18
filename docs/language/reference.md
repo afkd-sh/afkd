@@ -3561,10 +3561,18 @@ The directory-name errors are §1.5's and §1.6's.
 ### 12.2 The entry file and package main
 
 - `afkd`, `afkd validate` and `afkd doctor` load the entry file the command line names. Without one they load `daemon.afkd` in afkd's config directory: `$AFKD_HOME`, else `$XDG_CONFIG_HOME/afkd`, else `~/.config/afkd`.
+- The entry file's name ends in `.afkd`. One that does not, a v1 `afkd.conf` among them, is refused before it is read, and afkd never reads an `afkd.conf` in place of `daemon.afkd`.
 - The entry file's directory is the **config root**. It is package `main`, whatever the directory is called, and every other `.afkd` file directly in it is a file of main too, except `top.afkd`, the client file (§15.2).
 - `main` cannot be imported, and no other directory is package main.
 - Only package main holds the `daemon { … }` block (§15.1). Anything else it declares, any package may declare.
-- A first run that finds no config at the default path seeds a commented `daemon.afkd` there. It never overwrites one.
+- A first run that finds no config at the default path seeds a commented `daemon.afkd` there. It never overwrites one, and seeds nothing while an `afkd.conf` sits in the config directory, so that home fails to load naming `daemon.afkd`.
+
+**Errors**
+
+Both are `afkd validate`'s own, each the load's one row (§16.2), and the verdict says `(stopped early; fix and re-run)`:
+
+- `Not a .afkd config file: <path>`, for an entry file whose name does not end in `.afkd`. Fix: `Rewrite it as daemon.afkd; afkd no longer reads a v1 config`.
+- `Main config not found: <path>`, for an entry file that does not exist. Fix: `Create it, or pass a path`.
 
 A tree of three packages, each file a fence of its own:
 
@@ -3625,7 +3633,7 @@ The services are `nightly` and `acme.deploy`, whatever name `daemon.afkd` import
 
 - **Only what is imported.** afkd reads the config root's own files and the directories that imports reach, and nothing else. It never walks the tree, so a directory nothing imports, broken files and all, never affects a load.
 - **Package files.** In a directory it reads, only the files ending in `.afkd` are package files, and anything whose name starts with `.` is skipped. Symlinks are followed, to a file or to a directory. A file is at most 4 MiB, and one past that is refused before more of it is read (§1.1).
-- **Not packages.** `plugins/` holds installed plugins and is never a package directory (chapter 13). In the config root, `top.afkd` is the client's (§15.2). A leftover `top.conf`, the client file's old name, is not read, and is a warning.
+- **Not packages.** `plugins/` holds installed plugins and is never a package directory (chapter 13). In the config root, `top.afkd` is the client's (§15.2).
 - **One name, one package.** Identities are `pkg.name` (§12.7), so no two loaded packages share a name: importing `a/tools` and `b/tools` is an error at the later import, naming both directories. A conf pack's package joins the same rule (§13.10).
 - **Depth first.** Imports are followed depth first, each package's files in name order and each file's imports in source order. The package loaded first keeps its name, so the same import takes the blame on every load.
 - **Nothing is fatal.** A file or directory that cannot be read is an error at its start, and the load goes on, so one `afkd validate` reports every problem in the tree.
@@ -3635,7 +3643,6 @@ The services are `nightly` and `acme.deploy`, whatever name `daemon.afkd` import
 - `two packages named "<name>": <dir>/ and <dir>/`, as in `two packages named "tools": a/tools/ and b/tools/`, with the note `a/tools/ is loaded first (daemon.afkd:1)`. Hint: `identities are package.name, so no two loaded packages may share a name: rename one directory`.
 - `cannot read the file: <reason>` and `cannot read the directory: <reason>`, with the host's reason.
 - `the file is not UTF-8 text` and `file larger than 4 MiB` (§1.1).
-- Warning: `the client file is top.afkd, so this file is ignored`, at a `top.conf`. Hint: `rename it to top.afkd`.
 
 ### 12.4 `import`
 
@@ -4016,7 +4023,7 @@ log_lines 500
 - **Settings only.** It holds `key value` settings and nothing else: no imports, no declarations, no code. A value is a literal, or `env.get("NAME")` with a `??` fallback where the key takes a `string`, read without an import (§12.5).
 - **Checked.** afkd checks it against the `[config]` schema of the plugin's manifest, with the errors of §5.3, and hands the plugin the result at start and on every reload.
 - **No file** means the manifest's defaults, and the companion still runs. A required key missing, in the file or with no file at all, is an error.
-- **Ignored files.** A file for a plugin that is not installed, for a provider, for a conf pack, or for a companion with no config schema, is a warning, and nothing reads it. So is a leftover `plugins/@scope/name.conf`, the old name of the file.
+- **Ignored files.** A file for a plugin that is not installed, for a provider, for a conf pack, or for a companion with no config schema, is a warning, and nothing reads it.
 - A reload picks up an install, an uninstall or a changed file.
 
 **Errors**
@@ -4032,7 +4039,6 @@ log_lines 500
 - Warning: `@acme/kanban is a provider plugin, which reads no config file, so this file is ignored`. Hint: `its settings go in the services and agents of its kinds`.
 - Warning: `@local/notes is a conf pack, which reads no config file, so this file is ignored`. Hint: `its settings are its own config files`.
 - Warning: `plugin @local/quiet has no config schema, so this file is ignored`. Hint: `delete the file, or check the plugin's docs for where its settings go`.
-- Warning: `a plugin's settings file is plugins/@acme/kanban.afkd, so this file is ignored`, at a `.conf` one. Hint: `rename it to plugins/@acme/kanban.afkd`.
 
 ### 13.10 Conf packs
 
@@ -4583,7 +4589,7 @@ The checks, by what they are about, and the sections whose **Errors** lists quot
 | Area | Checks | Sections |
 | --- | --- | --- |
 | Lexical | UTF-8 and the 4 MiB cap; nesting deeper than 256; comments; separators and continuations; identifiers; numbers, durations and jitter ranges; strings, escapes, backtick strings and interpolation; commas in lists, maps and argument lists | §1 |
-| Packages | a `package` line; import paths; directories that are no package; directory names; two packages of one name; cycles; depth past 64; `main`; unknown collections and std packages; plugins not installed, companions imported, manifests older than proto 2; conf packs | §12.1 to §12.5, §13.1, §13.10 |
+| Packages | an entry file missing or not named `.afkd`; a `package` line; import paths; directories that are no package; directory names; two packages of one name; cycles; depth past 64; `main`; unknown collections and std packages; plugins not installed, companions imported, manifests older than proto 2; conf packs | §12.1 to §12.5, §13.1, §13.10 |
 | Names | unknown names and types; names declared twice; case-only twins; names out of case; reserved words; `_`; shadowing; definitions out of their place; imports that clash or repeat; std names without their import and retired spellings; `as` names; `sleep` | §1.4 to §1.6, §5.1, §5.6, §12.4 to §12.6 |
 | Types | every expression, argument, return value and setting value; enums and `.member`; conditions; `T?` and `nil`; `??`; interpolation; struct and schema literals; handles; proc values; comparison and ordering | §2, §3, §5.4, §5.5 |
 | Constants | values not known at load; cycles; faults while evaluating; size and nesting bounds | §5.2 |
@@ -4616,8 +4622,7 @@ A warning reports something that loads but is likely a mistake. It never stops a
 | `day 31 never runs in a month shorter than 31 days`, and `fifth_fri never runs in a month with only four Fridays` | §11.5 |
 | `webhook secret is shorter than 32 characters` | §11.7 |
 | ``plugins expose no values, so `[[value]]` <names> is ignored`` | §13.6 |
-| `<plugin> is a provider plugin, which reads no config file, so this file is ignored`, and the same for a conf pack, a plugin that is not installed, a companion with no config schema and a `.conf` file | §13.9 |
-| `the client file is top.afkd, so this file is ignored` | §12.3 |
+| `<plugin> is a provider plugin, which reads no config file, so this file is ignored`, and the same for a conf pack, a plugin that is not installed and a companion with no config schema | §13.9 |
 | `password nil binds the TCP endpoint unauthenticated` | §15.1 |
 
 ### 16.5 The catalogue

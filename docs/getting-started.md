@@ -68,8 +68,7 @@ you have seen it, replace it with your own.
 
 **It created two directories.** afkd splits its files across two XDG base
 directories: your **config** (`~/.config/afkd`, or `$XDG_CONFIG_HOME/afkd`) holds
-`daemon.afkd` and its packages (or a v1 `afkd.conf` and anything it `include`s), and your
-own `skills/`; its **state**
+`daemon.afkd` and its packages, and your own `skills/`; its **state**
 (`~/.local/state/afkd`, or `$XDG_STATE_HOME/afkd`) holds the run lock, the control
 socket, the daemon log, and one directory per run under `runs/`. The
 [CLI reference](cli.md#where-afkd-keeps-its-files) has the full table.

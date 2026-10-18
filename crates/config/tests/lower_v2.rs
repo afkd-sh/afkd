@@ -1,6 +1,6 @@
 //! A checked v2 program lowered onto the runtime model (lang-v2 §20, ADR-0083 step 11):
-//! its declarative half equals what the v1 loader builds from the same config, compared
-//! span-blind, and its code lands whole in the slots it was written in.
+//! its declarative half lands in the model's fields under the names §20.2 maps, and its
+//! code lands whole in the slots it was written in.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -8,8 +8,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use afkd_config::{
-    lower, semantically_eq, Companion, Config, ConfigLoader, MemoryLoader, SettingsValue, Step,
-    StripSpans,
+    lower, semantically_eq, Companion, Config, QueuePriority, SettingsValue, Step, StripSpans,
 };
 use afkd_lang::ir::{Arg, Callee, Expr, SettingValue, StmtKind};
 use afkd_lang::schema::{
@@ -21,9 +20,7 @@ use afkd_lang::{CheckOptions, InstalledPlugin, LoadOptions, PluginShape, Resolve
 
 /// §20.5's v2 half, the fixture the lang crate type-checks: one copy of it.
 const BEFORE_AFTER_V2: &str = include_str!("../../lang/tests/fixtures/before_after.afkd");
-const BEFORE_AFTER_V1: &str = include_str!("fixtures/before_after_v1.conf");
 const WIDE_V2: &str = include_str!("fixtures/wide_v2.afkd");
-const WIDE_V1: &str = include_str!("fixtures/wide_v1.conf");
 
 /// The plugins these tests install: `@test/kanban`, a tracker whose main trigger kind
 /// `card` claims a `kanban.Card`, with a worker kind `fast` and the actions
@@ -196,17 +193,8 @@ fn v2(src: &str, vars: &[(&str, &str)]) -> Config {
     try_v2(src, vars).unwrap_or_else(|errors| panic!("v2 did not lower:\n{errors}"))
 }
 
-#[track_caller]
-fn v1(src: &str) -> Config {
-    ConfigLoader::builder()
-        .loader(MemoryLoader::new().with("afkd.conf", src))
-        .root("afkd.conf")
-        .load()
-        .unwrap_or_else(|err| panic!("v1 did not load: {err}"))
-}
-
 /// The declarative half of `config`, span-blind: its code (every workflow's steps and
-/// every service slot) left out, since v2's is IR and v1's steps.
+/// every service slot) left out.
 fn declarative(config: &Config) -> Config {
     let mut config = config.clone().stripped();
     for workflow in &mut config.workflows {
@@ -220,19 +208,6 @@ fn declarative(config: &Config) -> Config {
     config
 }
 
-#[track_caller]
-fn assert_same_model(v2: &Config, v1: &Config) {
-    let (v2, v1) = (declarative(v2), declarative(v1));
-    // Field by field first, so a failure names the part that differs.
-    assert_eq!(v2.queues, v1.queues);
-    assert_eq!(v2.sandboxes, v1.sandboxes);
-    assert_eq!(v2.agents, v1.agents);
-    assert_eq!(v2.services, v1.services);
-    assert_eq!(v2.runs_dir, v1.runs_dir);
-    assert_eq!(v2.bind, v1.bind);
-    assert_eq!(v2, v1);
-}
-
 /// The single step of a body, as v2 code.
 #[track_caller]
 fn code(steps: &[Step]) -> &afkd_lang::ir::Code {
@@ -243,9 +218,40 @@ fn code(steps: &[Step]) -> &afkd_lang::ir::Code {
 }
 
 #[test]
-fn the_before_after_pair_lowers_to_the_v1_model() {
-    let (after, before) = (v2(BEFORE_AFTER_V2, &[]), v1(BEFORE_AFTER_V1));
-    assert_same_model(&after, &before);
+fn the_before_after_program_lowers() {
+    let after = v2(BEFORE_AFTER_V2, &[]);
+
+    // The declarative half: the constant reached the sandbox, which binds the run's
+    // scratch dir after what was written (§10.1), and the agents' vendor keys are the
+    // model's names.
+    let [repo_only] = after.sandboxes.as_slice() else {
+        panic!("one sandbox: {:?}", after.sandboxes);
+    };
+    assert_eq!(repo_only.policy.opt_scalar("network"), Some("loopback"));
+    assert_eq!(
+        repo_only.policy.list("read_write"),
+        ["/srv/widgets", "@{run:scratch_dir}"]
+    );
+    assert_eq!(
+        repo_only.policy.list("read_only"),
+        ["/usr", "/etc/ssl", "/etc/resolv.conf"]
+    );
+    let agents: Vec<(&str, Duration)> = after
+        .agents
+        .iter()
+        .map(|a| (a.name.as_str(), a.timeout))
+        .collect();
+    assert_eq!(
+        agents,
+        [
+            ("builder", Duration::from_secs(45 * 60)),
+            ("critic", Duration::from_secs(20 * 60))
+        ]
+    );
+    assert_eq!(
+        after.agents[1].settings.list("disallowed_tools"),
+        ["Edit", "Write", "Bash(git push *)"]
+    );
 
     // The code landed where it was written: the proc is its workflow's one step, and
     // `on_run` is the service's per-run body.
@@ -281,32 +287,87 @@ fn the_before_after_pair_lowers_to_the_v1_model() {
 }
 
 #[test]
-fn a_wide_before_after_pair_lowers_to_the_v1_model() {
-    let (after, before) = (v2(WIDE_V2, &[]), v1(WIDE_V1));
-    assert_same_model(&after, &before);
+fn a_wide_program_lowers() {
+    let after = v2(WIDE_V2, &[]);
 
-    // What the comparison strips as cosmetic, compared unstripped.
-    let cosmetic = |config: &Config| -> Vec<(String, String, String)> {
-        config
-            .services
-            .iter()
-            .map(|s| (s.name.clone(), s.icon.clone(), s.description.clone()))
-            .collect()
-    };
-    assert_eq!(cosmetic(&after), cosmetic(&before));
+    // The cosmetic fields, unstripped: an explicit icon and description, and the default
+    // icon of every service that writes none.
     let nightly = &after.services[0];
     assert_eq!(nightly.icon, "🧩🧩");
     assert_eq!(
         nightly.description,
         "Nightly rebuild · 夜間ビルド — ünïcödé"
     );
+    assert_eq!(after.services[1].name, "watch.0");
     assert_eq!(after.services[1].icon, "🔹");
+    assert_eq!(after.services[1].description, "");
 
-    // The spellings the equality rests on, spelled out.
+    // The service settings onto the model's fields.
+    assert!(!nightly.persist_runs, "keep_runs on_fail");
+    assert!(nightly.stop_on_error, "stop_on_fail true");
+    assert!(!nightly.autostart);
+    assert_eq!(nightly.sandbox.as_deref(), Some("jail"));
+    let lane = nightly.queue.as_ref().expect("a lane");
     assert_eq!(
-        after.agents[0].settings.opt_scalar("permission_mode"),
-        Some("acceptEdits")
+        (lane.name.as_str(), lane.priority),
+        ("heavy", QueuePriority::High)
     );
+    let env: Vec<(&str, &str)> = nightly
+        .env
+        .iter()
+        .map(|b| (b.name.as_str(), b.value.as_str()))
+        .collect();
+    assert_eq!(
+        env,
+        [
+            ("LANG", "ja_JP.UTF-8"),
+            ("OUT", "/srv/runs/nightly/出力"),
+            ("STAMP", "run-nightly · 夜")
+        ]
+    );
+    let queues: Vec<(&str, usize)> = after
+        .queues
+        .iter()
+        .map(|q| (q.name.as_str(), q.parallelism))
+        .collect();
+    assert_eq!(queues, [("heavy", 2), ("light", 1)]);
+    assert_eq!(
+        after.runs_dir.as_ref().map(|r| r.value.as_str()),
+        Some("/var/lib/afkd/runs")
+    );
+
+    // The vendor spellings §20.2 renames: every claude `permission_mode` word, and the
+    // tool lists' keys.
+    let modes: Vec<Option<&str>> = after
+        .agents
+        .iter()
+        .map(|a| a.settings.opt_scalar("permission_mode"))
+        .collect();
+    assert_eq!(
+        modes,
+        [
+            Some("acceptEdits"),
+            Some("bypassPermissions"),
+            Some("dontAsk"),
+            Some("auto"),
+            Some("manual"),
+            Some("plan"),
+            None
+        ]
+    );
+    assert_eq!(after.agents[0].settings.list("allowed_tools"), ["Read"]);
+    assert_eq!(after.agents[0].skills, ["code/review", "git/commit"]);
+    // The trigger keys §20.2 renames, and a jitter range as `lo..hi`.
+    let setting = |name: &str, key: &str| {
+        let service = after.services.iter().find(|s| s.name == name).expect(name);
+        service.trigger.settings.opt_scalar(key).map(str::to_string)
+    };
+    assert_eq!(setting("watch.0", "glob").as_deref(), Some("*.rs"));
+    assert_eq!(
+        setting("hook.0", "id").as_deref(),
+        Some("0123456789abcdef0123456789abcdef-hook")
+    );
+    assert_eq!(setting("poll", "every").as_deref(), Some("2m..3m"));
     assert_eq!(
         after.services[0].trigger.settings.entries()[0].value,
         Some(SettingsValue::List(vec![
@@ -326,18 +387,15 @@ fn a_wide_before_after_pair_lowers_to_the_v1_model() {
 }
 
 #[test]
-fn a_quoted_none_password_lowers_to_the_v1_literal() {
+fn a_quoted_none_password_lowers_to_the_literal() {
     let after = v2(
         "\n\ndaemon {\n  listen   \"127.0.0.1:8787\"\n  password \"none\"\n}\n",
         &[],
     );
-    let before = v1("bind {\n  listen   \"127.0.0.1:8787\"\n  password \"none\"\n}\n");
-    assert_same_model(&after, &before);
-    for config in [&after, &before] {
-        let bind = config.bind.as_ref().expect("a bind");
-        assert!(!bind.password_none);
-        assert_eq!(bind.settings.opt_scalar("password"), Some("none"));
-    }
+    let bind = after.bind.as_ref().expect("a bind");
+    assert!(!bind.password_none);
+    assert_eq!(bind.settings.opt_scalar("password"), Some("none"));
+    assert_eq!(bind.settings.opt_scalar("listen"), Some("127.0.0.1:8787"));
 }
 
 #[test]
@@ -617,7 +675,7 @@ groom :: service(kanban) {
 
 #[test]
 fn an_empty_slot_lowers_to_no_steps() {
-    // A slot with no statements is an empty body, as v1's `init { }` is, so nothing
+    // A slot with no statements is an empty body, so nothing
     // downstream mints or sandboxes a run for it; a comment is not a statement. A hook
     // keeps its place with no steps, and the slot with code beside them and an empty
     // proc, which a call needs, keep their one code step.

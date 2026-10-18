@@ -1073,69 +1073,6 @@ fn an_unknown_verb_is_refused_and_nothing_reaches_the_wire() {
     daemon.reap(BUDGET);
 }
 
-/// The v1 rule this test pins: under a v1 `afkd.conf`, an installed companion runs only once
-/// a `plugin` block names it. v2 reverses it — installing is the opt-in (lang-v2 §16.1) — so
-/// this test goes with the language, and it stays
-/// on v1 through [`v1::dir_with_config`]. The services are the v1 spelling of [`SERVICES`]
-/// and [`OPS`].
-const V1_SERVICES: &str = r#"service ops::monitor {
-  description "ウェブ — the wide one"
-  trigger none
-  run {
-    run_cmd "touch ran.txt"
-    run_cmd "echo ライン one"
-  }
-}
-
-service never {
-  trigger none
-  run { run_cmd "touch never.txt" }
-}
-
-service cron {
-  trigger interval { every 1h }
-  run { run_cmd "true" }
-}
-"#;
-
-#[test]
-fn under_a_v1_config_an_unnamed_companion_serves_nothing() {
-    // The positive half is in the other legs, so the absence here cannot be vacuous.
-    if !python3_available() {
-        eprintln!("skipping: python3 is not on PATH, and the example is python");
-        return;
-    }
-    let dir = v1::dir_with_config(V1_SERVICES);
-    let (out, err, code) = install_example(dir.path());
-    assert_eq!(code, Some(0), "{out}{err}");
-
-    let daemon = spawn_headless_streaming(dir.path(), &[]);
-    assert!(
-        daemon.wait_for_stderr_line(SUPERVISING_BANNER, BUDGET),
-        "the daemon never reached its banner"
-    );
-    // A window several times wider than the one the companion needs to bind and announce.
-    std::thread::sleep(Duration::from_secs(2));
-    daemon.signal(libc::SIGINT);
-    let out = daemon.reap(BUDGET);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-
-    assert!(
-        stderr.contains("supervising 3 service(s) - Ctrl-C to stop"),
-        "with no companion the banner stays byte-identical:\n{stderr}"
-    );
-    let log = std::fs::read_to_string(daemon_log(dir.path())).unwrap_or_default();
-    assert!(
-        !log.contains("companion"),
-        "an installed companion no `plugin` block names was started anyway:\n{log}"
-    );
-    assert_eq!(
-        serving_port(&log),
-        None,
-        "…and nothing announced a port:\n{log}"
-    );
-}
-
 #[test]
 fn a_clean_drain_stops_the_example_and_frees_its_port() {
     // The daemon closes the companion's

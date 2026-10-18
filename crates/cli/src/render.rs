@@ -2339,15 +2339,11 @@ mod tests {
         assert_eq!(valid_verdict("other.conf"), "✓ other.conf: valid");
     }
 
-    /// A `SandboxWidening` warning fixture (network shape) for the widening renderer.
-    fn widen(file: &str, line: usize) -> ConfigWarning {
-        ConfigWarning::SandboxWidening {
-            inner: "loose".to_string(),
-            outer: "strict".to_string(),
-            axis: afkd_app::afkd_config::WideningAxis::Network {
-                inner: afkd_app::afkd_config::WideningNetwork::Host,
-                outer: afkd_app::afkd_config::WideningNetwork::None,
-            },
+    /// A `WeakWebhookId` warning fixture: a config-layer warning that carries a fix.
+    fn weak_id(file: &str, line: usize) -> ConfigWarning {
+        ConfigWarning::WeakWebhookId {
+            service: "hook".to_string(),
+            id_len: 6,
             line,
             file: std::path::PathBuf::from(file),
         }
@@ -2367,11 +2363,11 @@ mod tests {
     #[test]
     fn warning_lines_emits_every_warning_kind_as_a_plain_line() {
         // `doctor`'s single warning emit prints the WHOLE union — a config-layer
-        // widening warning AND a worker `UnknownModel` — each as a plain `{w}` line in
+        // webhook-id warning AND a worker `UnknownModel` — each as a plain `{w}` line in
         // the config core's own wording (unlike `worker_warning_lines`, which filters to
         // the worker kind so the two run/reload surfaces don't double-print). Both kinds
         // survive, in source order, so the block is faithful ahead of the host section.
-        let warnings = vec![widen("afkd.conf", 5), unknown_model("bot", "gpt-5")];
+        let warnings = vec![weak_id("afkd.conf", 5), unknown_model("bot", "gpt-5")];
         let lines = warning_lines(&warnings, false);
         assert_eq!(
             lines,
@@ -2379,7 +2375,7 @@ mod tests {
         );
         // The worker filter would drop the config-layer warning; the union keeps it.
         assert!(
-            lines[0].contains("Sandbox `loose`"),
+            lines[0].contains("Webhook id in `hook`"),
             "config-layer kept: {lines:?}"
         );
         assert!(lines[1].contains("gpt-5"), "worker kept: {lines:?}");
@@ -2414,18 +2410,19 @@ mod tests {
         let errors = vec![
             err_finding(
                 "afkd.conf",
-                ConfigError::ServiceWithoutTrigger {
+                ConfigError::UnknownPlugin {
                     name: "s".into(),
                     line: 22,
+                    suggestion: None,
                 },
             ),
             err_finding(
                 "afkd.conf",
-                ConfigError::UnknownStep {
-                    word: "frobnicate".into(),
+                ConfigError::UnknownKind {
+                    role: "worker".into(),
+                    kind: "claud".into(),
                     line: 11,
-                    owner: "workflow `w`".into(),
-                    suggestion: Some("run_cmd".into()),
+                    suggestion: Some("claude".into()),
                 },
             ),
         ];
@@ -2437,7 +2434,7 @@ mod tests {
         }];
         let rows = findings_rows(&errors, &warnings, "afkd.conf");
         assert_eq!(rows.len(), 3);
-        // Source order by line: 11 (step), 22 (trigger), 27 (monthly overshoot).
+        // Source order by line: 11 (kind), 22 (plugin), 27 (monthly overshoot).
         assert!(
             rows[0].contains("afkd.conf:11") && rows[0].contains('✗'),
             "{rows:?}"
@@ -2457,8 +2454,8 @@ mod tests {
         assert_eq!(arrows[0], arrows[1], "{rows:?}");
         assert_eq!(arrows[1], arrows[2], "{rows:?}");
         // The wording flows from the config core verbatim.
-        assert!(rows[0].contains("Unknown step `frobnicate` in workflow `w`"));
-        assert!(rows[0].contains("→ Did you mean `run_cmd`?"));
+        assert!(rows[0].contains("Unknown worker kind `claud`"));
+        assert!(rows[0].contains("→ Did you mean `claude`?"));
     }
 
     #[test]
@@ -2478,9 +2475,10 @@ mod tests {
                 ),
                 err_finding(
                     "afkd.conf",
-                    ConfigError::ServiceWithoutTrigger {
+                    ConfigError::UnknownPlugin {
                         name: "s".into(),
                         line: 5,
+                        suggestion: None,
                     },
                 ),
             ],
@@ -2488,7 +2486,10 @@ mod tests {
             "afkd.conf",
         );
         assert!(!rows[0].contains('→'), "no fix ⇒ no arrow: {rows:?}");
-        assert!(rows[1].contains("→ Add a `trigger` block"), "{rows:?}");
+        assert!(
+            rows[1].contains("→ No plugin named `s` is installed"),
+            "{rows:?}"
+        );
     }
 
     /// The shared adversarial token both halves of the column-parity test below measure:
@@ -2521,23 +2522,24 @@ mod tests {
 
         // (a) The findings card, over a wide row and an ASCII row that both carry a `→`.
         // The wide row is wide *twice*: a CJK file name in the `loc` column and a CJK
-        // service name quoted into the body, plus the `(included by …)` trail an
-        // include-sourced fault carries (which sits past the arrow and must not move it).
+        // kind name quoted into the body, plus the `(included by …)` trail a fault in
+        // another file carries (which sits past the arrow and must not move it).
         let errors = vec![
             err_finding(
-                &format!("{WIDE}.conf"),
-                ConfigError::UnknownStep {
-                    word: "run_cmdd".into(),
+                &format!("{WIDE}.afkd"),
+                ConfigError::UnknownKind {
+                    role: "worker".into(),
+                    kind: format!("{WIDE}-bot"),
                     line: 12,
-                    owner: format!("service `{WIDE}`"),
-                    suggestion: Some("run_cmd".into()),
+                    suggestion: Some("claude".into()),
                 },
             ),
             err_finding(
                 "afkd.conf",
-                ConfigError::ServiceWithoutTrigger {
+                ConfigError::UnknownPlugin {
                     name: "web".into(),
                     line: 3,
+                    suggestion: None,
                 },
             ),
         ];
@@ -2602,8 +2604,8 @@ mod tests {
         );
     }
 
-    /// One fixture per [`ConfigWarning`] variant, in declaration order — the corpus the
-    /// `✓`-path drift guard folds. A variant the card cannot render (or renders empty)
+    /// One fixture per [`ConfigWarning`] variant, in declaration order, but `Lang`, which
+    /// renders as its block rather than a row — the corpus the `✓`-path drift guard folds. A variant the card cannot render (or renders empty)
     /// makes `every_warning_variant_renders_on_the_valid_path` red: on the `✓` path the
     /// config is reported clean, so a swallowed nudge is silent.
     ///
@@ -2612,65 +2614,46 @@ mod tests {
     /// name, and one file per variant so the source sort has something to sort.
     fn one_warning_per_variant() -> Vec<ConfigWarning> {
         vec![
-            widen("widen.conf", 1),
-            ConfigWarning::EmptyWorkflow {
-                name: "nightly".to_string(),
-                line: 2,
-                file: std::path::PathBuf::from("empty.conf"),
-            },
             ConfigWarning::UnknownModel {
                 agent: "coder".to_string(),
                 model: "opus-4-8".to_string(),
                 line: 3,
                 suggestion: Some("claude-opus-4-8".to_string()),
-                file: std::path::PathBuf::from("model.conf"),
+                file: std::path::PathBuf::from("model.afkd"),
             },
             ConfigWarning::MonthlyDayOvershoot {
                 service: "媒体-billing".to_string(),
                 days: vec![31],
                 line: 4,
-                file: std::path::PathBuf::from("monthly.conf"),
+                file: std::path::PathBuf::from("monthly.afkd"),
             },
             ConfigWarning::MonthlyOrdinalOvershoot {
                 service: "billing".to_string(),
                 tokens: vec!["fifth-mon".to_string()],
                 line: 5,
-                file: std::path::PathBuf::from("monthly.conf"),
+                file: std::path::PathBuf::from("monthly.afkd"),
             },
-            ConfigWarning::WeakWebhookId {
-                service: "hook".to_string(),
-                id_len: 6,
+            ConfigWarning::AutoInstancesWithoutClaims {
+                service: "媒体-sweep".to_string(),
+                kind: "interval".to_string(),
                 line: 6,
-                file: std::path::PathBuf::from("hook.conf"),
+                file: std::path::PathBuf::from("pool.afkd"),
             },
-            ConfigWarning::MapNamedReserved {
-                namespace: afkd_app::afkd_config::ReservedNamespace::Env,
-                line: 7,
-                file: std::path::PathBuf::from("map.conf"),
-            },
+            weak_id("hook.afkd", 7),
             ConfigWarning::KeySteal {
                 key: "x".to_string(),
                 loser: "service_stop".to_string(),
                 winner: "service_run".to_string(),
                 scope: "overview".to_string(),
                 line: 8,
-                file: std::path::PathBuf::from("keys.conf"),
-            },
-            ConfigWarning::UnauthenticatedBind {
-                line: 9,
-                file: std::path::PathBuf::from("bind.conf"),
-            },
-            ConfigWarning::SandboxOmitsScratch {
-                sandbox: "repo-only".to_string(),
-                line: 10,
-                file: std::path::PathBuf::from("sandbox.conf"),
+                file: std::path::PathBuf::from("keys.afkd"),
             },
             ConfigWarning::UnbundledSkill {
                 agent: "編集者".to_string(),
                 skill: "kanban/commenting".to_string(),
                 origin: afkd_app::afkd_config::SkillOrigin::Definition,
                 line: 11,
-                file: std::path::PathBuf::from("skill.conf"),
+                file: std::path::PathBuf::from("skill.afkd"),
             },
         ]
     }
@@ -2722,17 +2705,18 @@ mod tests {
         // order in the input, one of them carrying a wide CJK name so the shared column
         // is measured in terminal columns rather than `char`s.
         let warnings = vec![
-            ConfigWarning::MapNamedReserved {
-                namespace: afkd_app::afkd_config::ReservedNamespace::Env,
+            ConfigWarning::KeySteal {
+                key: "x".to_string(),
+                loser: "service_stop".to_string(),
+                winner: "service_run".to_string(),
+                scope: "overview".to_string(),
                 line: 7,
                 file: std::path::PathBuf::from("afkd.conf"),
             },
-            ConfigWarning::UnauthenticatedBind {
-                line: 1,
-                file: std::path::PathBuf::from("afkd.conf"),
-            },
-            ConfigWarning::EmptyWorkflow {
-                name: WIDE.to_string(),
+            weak_id("afkd.conf", 1),
+            ConfigWarning::MonthlyDayOvershoot {
+                service: WIDE.to_string(),
+                days: vec![31],
                 line: 6,
                 file: std::path::PathBuf::from("afkd.conf"),
             },
@@ -2742,7 +2726,7 @@ mod tests {
         let text = String::from_utf8(buf.into_inner()).expect("utf-8");
         let rows: Vec<&str> = text.lines().collect();
 
-        // Source order, not variant order: line 1 (bind), 6 (workflow), 7 (map).
+        // Source order, not variant order: line 1 (webhook), 6 (monthly), 7 (keys).
         assert_eq!(rows.len(), 3, "{text}");
         assert!(rows[0].contains("afkd.conf:1"), "{text}");
         assert!(
@@ -2789,17 +2773,15 @@ mod tests {
         let v1_error = || {
             err_finding(
                 "afkd.conf",
-                ConfigError::ServiceWithoutTrigger {
+                ConfigError::UnknownPlugin {
                     name: WIDE.into(),
                     line: 2,
+                    suggestion: None,
                 },
             )
         };
         let v1_errors = vec![v1_error()];
-        let warnings = vec![ConfigWarning::UnauthenticatedBind {
-            line: 1,
-            file: std::path::PathBuf::from("afkd.conf"),
-        }];
+        let warnings = vec![weak_id("afkd.conf", 1)];
         let errors = vec![v1_error(), lang_finding()];
         let mut buf = NoColor::new(Vec::new());
         write_findings_card(&mut buf, &card_rows(&errors, &warnings, "afkd.conf")).expect("write");
@@ -2833,16 +2815,14 @@ mod tests {
             lang_finding(),
             err_finding(
                 "afkd.conf",
-                ConfigError::ServiceWithoutTrigger {
+                ConfigError::UnknownPlugin {
                     name: WIDE.into(),
                     line: 2,
+                    suggestion: None,
                 },
             ),
         ];
-        let warnings = vec![ConfigWarning::UnauthenticatedBind {
-            line: 1,
-            file: std::path::PathBuf::from("afkd.conf"),
-        }];
+        let warnings = vec![weak_id("afkd.conf", 1)];
         let rows = card_rows(&errors, &warnings, "afkd.conf");
         let mut buf = NoColor::new(Vec::new());
         write_findings(&mut buf, &rows, true).expect("write");
@@ -2895,12 +2875,13 @@ mod tests {
         // tail plain; a `NoColor` sink drops the codes while keeping glyphs + alignment.
         let errors = vec![err_finding(
             "afkd.conf",
-            ConfigError::ServiceWithoutTrigger {
+            ConfigError::UnknownPlugin {
                 name: "s".into(),
                 line: 5,
+                suggestion: None,
             },
         )];
-        let warnings = vec![widen("afkd.conf", 7)];
+        let warnings = vec![weak_id("afkd.conf", 7)];
 
         let mut ansi = Ansi::new(Vec::new());
         write_findings_card(&mut ansi, &card_rows(&errors, &warnings, "afkd.conf")).expect("write");
@@ -2960,7 +2941,7 @@ mod tests {
         // The warnings-only `✓` path colours each `⚠` yellow (33) and a `NoColor` sink
         // emits the plain block — the same degradation the mixed card makes, since it IS
         // the mixed card with an empty error slice.
-        let warnings = vec![widen("afkd.conf", 7)];
+        let warnings = vec![weak_id("afkd.conf", 7)];
 
         let mut ansi = Ansi::new(Vec::new());
         write_findings_card(&mut ansi, &card_rows(&[], &warnings, "afkd.conf")).expect("write");
@@ -3001,16 +2982,18 @@ mod tests {
         let errors = vec![
             err_finding(
                 "child.conf",
-                ConfigError::ServiceWithoutTrigger {
+                ConfigError::UnknownPlugin {
                     name: "t".into(),
                     line: 1,
+                    suggestion: None,
                 },
             ),
             err_finding(
                 "afkd.conf",
-                ConfigError::ServiceWithoutTrigger {
+                ConfigError::UnknownPlugin {
                     name: "s".into(),
                     line: 2,
+                    suggestion: None,
                 },
             ),
         ];

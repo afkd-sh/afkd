@@ -6,7 +6,8 @@
 //! rewrites live ([`state_dir`]), which the run corpus grows under too. This module
 //! owns their resolution — the single place any of the four environment variables is
 //! read ([`family_dir`]) — plus the entry filename
-//! ([`ENTRY_FILENAME`]) and which one a config dir uses ([`entry_in`]), the user-skills
+//! ([`ENTRY_FILENAME`]) and the retired one the first-run seed stays away from
+//! ([`RETIRED_ENTRY_FILENAME`]), the user-skills
 //! leaf ([`SKILLS_SUBDIR_LEAF`]), the installed-plugin leaf ([`PLUGINS_SUBDIR_LEAF`]), the
 //! runs leaf ([`RUNS_LEAF`]), the state filenames, the `<config dir>/daemon.afkd` default
 //! resolver ([`default_config_path`]), and the structured
@@ -18,7 +19,7 @@
 //! and stays in `lib.rs` — it names a project tree, not one of afkd's own
 //! directories, and the two are not shared.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// The `afkd` leaf appended to an `$XDG_*_HOME` base (ADR-0075): with
 /// `$XDG_STATE_HOME=/x` afkd's state dir is `/x/afkd`. Not appended to `$AFKD_HOME`,
@@ -34,8 +35,8 @@ const AFKD_LEAF: &str = "afkd";
 /// crosses the `anyhow` boundary must say *which* directory could not be resolved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Family {
-    /// `~/.config/afkd` — `daemon.afkd` and its packages (or a v1 `afkd.conf` and its
-    /// `include`d fragments), `top.afkd`, `skills/`, `plugins/`. The
+    /// `~/.config/afkd` — `daemon.afkd` and its packages, `top.afkd`, `skills/`,
+    /// `plugins/`. The
     /// operator's own files: hand-edited, worth backing up, never rewritten by afkd
     /// (beyond the fill-missing config seed).
     Config,
@@ -86,23 +87,10 @@ impl std::fmt::Display for Family {
 /// explicit `[PATH]`, the one case where the leaf really does travel without its directory.
 pub(crate) const ENTRY_FILENAME: &str = "daemon.afkd";
 
-/// The v1 entry file a config dir falls back to while v1 lives (lang-v2 §21.3): a home
-/// still on a v1 `afkd.conf` keeps loading it until it moves to v2. Removed with v1.
-pub(crate) const V1_ENTRY_FILENAME: &str = "afkd.conf";
-
-/// The entry file of the config in `config_dir`: [`ENTRY_FILENAME`], unless that is
-/// absent and a v1 [`V1_ENTRY_FILENAME`] is present, which then loads as v1. The one
-/// rule [`default_config_path`] and the first-run seed share, so the seed lands only
-/// where neither file exists.
-pub(crate) fn entry_in(config_dir: &Path) -> PathBuf {
-    let entry = config_dir.join(ENTRY_FILENAME);
-    let v1 = config_dir.join(V1_ENTRY_FILENAME);
-    if !entry.exists() && v1.exists() {
-        v1
-    } else {
-        entry
-    }
-}
+/// The v1 entry file, which afkd never reads (lang-v2 §3.2). While one sits in the
+/// config dir the first-run seed writes nothing, so a home that was not moved to v2 fails
+/// to load naming [`ENTRY_FILENAME`] rather than starting on a starter config.
+pub(crate) const RETIRED_ENTRY_FILENAME: &str = "afkd.conf";
 
 /// The failure to resolve one of afkd's two directories because no anchor is set
 /// (ADR-0075).
@@ -152,8 +140,7 @@ pub(crate) fn anchor_unset(family: Family) -> String {
     )
 }
 
-/// The default main-config path, the absolute `<config dir>/daemon.afkd` (ADR-0075), or a
-/// v1 `afkd.conf` that is the only entry there ([`entry_in`]),
+/// The default main-config path, the absolute `<config dir>/daemon.afkd` (ADR-0075),
 /// shared by `run`/`validate`/`doctor` when no explicit `[PATH]` positional
 /// (ADR-0018) is given. The config dir is resolved at run time by [`config_dir`];
 /// when no anchor is set the default cannot be formed and this returns a structured
@@ -165,7 +152,7 @@ pub fn default_config_path() -> Result<PathBuf, DefaultConfigPathError> {
     let config_dir = config_dir().ok_or(DefaultConfigPathError::HomeUnset {
         family: Family::Config,
     })?;
-    Ok(entry_in(&config_dir))
+    Ok(config_dir.join(ENTRY_FILENAME))
 }
 
 /// afkd's **config** directory, the absolute `~/.config/afkd` by default (ADR-0075):
@@ -260,7 +247,7 @@ pub(crate) const DAEMON_LOG_OLD_FILENAME: &str = "daemon.log.old";
 /// The bare `skills` leaf under afkd's **config** directory — search root 2
 /// (ADR-0017 §5): the user's personal, machine-local skills, at
 /// `~/.config/afkd/skills`. Hand-edited content the operator owns, so it sits in the
-/// config family beside `afkd.conf`, not with the state files.
+/// config family beside `daemon.afkd`, not with the state files.
 ///
 /// The bootstrap does **not** create it (ADR-0062 §13), and never seeds or
 /// overwrites it — it exists only once `afkd unpack-skills` or the user puts
