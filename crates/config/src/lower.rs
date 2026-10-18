@@ -14,6 +14,10 @@
 //! - **Only what was written** goes into a trigger's, agent's or sandbox's settings
 //!   tree, in source order, as v1 keeps it; its provider owns the defaults. A typed
 //!   field of the model takes the §12.1 or §9.1 default when absent.
+//! - **An empty slot is no steps**: a service slot or trigger hook with no statements
+//!   lowers to an empty body, exactly as v1's `init { }`, so it mints no run and the
+//!   service's `sandbox` wraps nothing. A proc keeps its one code step, because a call
+//!   needs it.
 //! - **A trigger hook slot** (`on_claim`, `on_done`, …) is a [`TriggerHook`] on the
 //!   service, not a trigger setting. A slot afkd runs at no moment (a manifest may declare
 //!   any name) is an error here rather than a body that silently never runs.
@@ -262,6 +266,16 @@ fn namespace(origin: &ir::Origin) -> String {
 fn code_step(code: &ir::Code) -> Step {
     Step::Code {
         code: Arc::new(code.clone()),
+    }
+}
+
+/// A slot's body: none for a slot with no statements, as v1's `init { }` is, so nothing
+/// downstream mints or wraps a run for it.
+fn slot_steps(code: &ir::Code) -> Vec<Step> {
+    if code.body.stmts.is_empty() {
+        Vec::new()
+    } else {
+        vec![code_step(code)]
     }
 }
 
@@ -650,7 +664,7 @@ impl Lowering {
                     ir::SettingValue::Code(code) if HOOK_SLOTS.contains(&key) => {
                         lowered.hooks.push(TriggerHook {
                             name: key.to_string(),
-                            body: vec![code_step(code)],
+                            body: slot_steps(code),
                         });
                     }
                     ir::SettingValue::Code(_) => self.error(
@@ -676,7 +690,7 @@ impl Lowering {
                         "on_run" => &mut lowered.on_trigger,
                         _ => &mut lowered.cleanup,
                     };
-                    *body = vec![code_step(code)];
+                    *body = slot_steps(code);
                 }
                 "work_dir" => {
                     if let Some(dir) = self.text(at, key, value) {

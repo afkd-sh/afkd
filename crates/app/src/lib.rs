@@ -535,10 +535,20 @@ pub fn validate_report(path: impl AsRef<Path>, providers: &ProviderRegistry) -> 
     // the worker warnings (an unrecognized `model`), each already stamped with `path`.
     let config = outcome.config.unwrap_or_default();
     let (errors, mut worker_warnings) = collect_wiring_errors(providers, &config, path);
-    // v2's checker already notes an unresolved skill, in the §18.1 shape and at the file
-    // that names it; the wiring pass's own note would say it twice, at the root file.
+    // v2's checker already raises each of these in the §18.1 shape, at the file and span
+    // that wrote it (an unresolved skill, a monthly day some months lack, an `instances
+    // auto` behind a kind that claims nothing); the wiring pass's own row would say it
+    // twice, at the root file. v1 has no checker, so it keeps the rows.
     if language == configload::Language::V2 {
-        worker_warnings.retain(|w| !matches!(w, ConfigWarning::UnbundledSkill { .. }));
+        worker_warnings.retain(|w| {
+            !matches!(
+                w,
+                ConfigWarning::UnbundledSkill { .. }
+                    | ConfigWarning::MonthlyDayOvershoot { .. }
+                    | ConfigWarning::MonthlyOrdinalOvershoot { .. }
+                    | ConfigWarning::AutoInstancesWithoutClaims { .. }
+            )
+        });
     }
     let mut warnings = outcome.warnings;
     warnings.extend(worker_warnings);
@@ -3507,10 +3517,19 @@ mod tests {
 
     #[test]
     fn validate_report_carries_a_monthly_overshoot_warning_stamped_with_the_path() {
-        let (_dir, path) = write_tree(&[(
-            "daemon.afkd",
-            named_service_src("month_end", "monthly", r#"day [ 31 ]; at [ "09:00" ]"#),
-        )]);
+        // On v1: a v2 load keeps only the checker's §18.1 warning (the test below).
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = v1::write(
+            tmp.path(),
+            "daemon.conf",
+            r#"
+            service month_end {
+              work_dir "/repo"
+              trigger monthly { day 31; at "09:00" }
+              run { run_cmd "true" }
+            }
+            "#,
+        );
         let report = validate_report(&path, &ProviderRegistry::builtin());
         assert!(
             report.errors.is_empty(),
@@ -3535,6 +3554,31 @@ mod tests {
         assert_eq!(service, "month_end");
         assert_eq!(days, &vec![31]);
         assert_eq!(file, &path, "the wiring seam stamped the root config path");
+    }
+
+    #[test]
+    fn validate_report_keeps_only_the_checkers_warning_for_a_v2_overshoot() {
+        // v2's checker raises a monthly day some months lack, and an `instances auto`
+        // behind a kind that claims nothing, as its own §18.1 warning; the wiring pass's
+        // `MonthlyDayOvershoot` / `MonthlyOrdinalOvershoot` / `AutoInstancesWithoutClaims`
+        // twin is dropped, so each prints once.
+        for (kind, settings) in [
+            ("monthly", r#"day [ 31 ]; at [ "09:00" ]"#),
+            ("monthly", r#"day [ fifth_mon ]; at [ "09:00" ]"#),
+            ("interval", "every 1m; instances auto"),
+        ] {
+            let (_dir, path) = write_tree(&[(
+                "daemon.afkd",
+                named_service_src("month_end", kind, settings),
+            )]);
+            let report = validate_report(&path, &ProviderRegistry::builtin());
+            assert!(report.errors.is_empty(), "{settings}: {:?}", report.errors);
+            assert!(
+                matches!(&report.warnings[..], [ConfigWarning::Lang { .. }]),
+                "{settings}: exactly the checker's warning, got {:?}",
+                report.warnings
+            );
+        }
     }
 
     #[test]
@@ -3991,8 +4035,8 @@ mod tests {
         // ends up NESTED inside the service scope (the meet's outer-narrows-inner
         // order), and a sibling service without the property is left unwrapped
         //. The `run`/`on_trigger` body wraps identically (same helper) and is
-        // exercised behaviourally by the gated live-confinement e2e. On v1: the wrap is
-        // asserted on v1 steps, and a v2 slot is one `Step::Code`.
+        // exercised behaviourally by the gated live-confinement e2e. On v1: it nests an
+        // inner `in_sandbox` step, which v2 has no step form for.
         let cfg = v1::load_src(
             r#"
             sandbox locked { network none }
@@ -4057,23 +4101,37 @@ mod tests {
         // over a REAL `init` — the wrapped half is what stops the new arm over-applying.
         // `SupervisedService` exposes no trigger body, so the `run { }` leg is asserted
         // at the helper instead, in `wrap_service_sandbox_leaves_an_empty_body_unwrapped`.
-        // On v1: the wrap is asserted on v1 steps, and a v2 slot is one `Step::Code`.
-        let cfg = v1::load_src(
-            r#"
-            sandbox locked { network none }
-            service boxed_idle {
-              trigger interval { every 5s }
+        // A v2 slot with no statements (a comment is none) lowers to no steps, so it
+        // reaches the helper as v1's `init { }` does.
+        let cfg = load_src(
+            r#"import "core"; import "core:interval"
+
+            locked :: sandbox { network none }
+
+            boxed_idle :: service(interval) {
+              every   5s
               sandbox locked
-              init { }
-              run { }
-              cleanup { }
+              on_start() {
+              }
+              on_run(_: core.Run) {
+              }
+              on_stop() {
+                // 夜間 — nothing to tidy ✓
+              }
             }
-            service boxed_busy {
-              trigger interval { every 5s }
+
+            boxed_busy :: service(interval) {
+              every   5s
               sandbox locked
-              init { run_cmd "i" }
-              run { run_cmd "r" }
-              cleanup { run_cmd "c" }
+              on_start() {
+                $ echo "i"
+              }
+              on_run(run: core.Run) {
+                $ echo "r"
+              }
+              on_stop() {
+                $ echo "c"
+              }
             }
             "#,
         );

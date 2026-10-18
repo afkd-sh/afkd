@@ -31,6 +31,17 @@ fn validate(dir: &std::path::Path) -> (String, String, Option<i32>) {
     )
 }
 
+/// The run warned exactly once: one §18.1 `warning:` headline, and no wiring pass's
+/// aligned `⚠` row repeating it in either stream.
+#[track_caller]
+fn assert_warns_once(stdout: &str, stderr: &str) {
+    assert_eq!(stderr.matches("warning: ").count(), 1, "{stderr}");
+    assert!(
+        !stderr.contains('⚠') && !stdout.contains('⚠'),
+        "{stdout}{stderr}"
+    );
+}
+
 /// Every file under `dir`, recursively, appended to `into` — except the `plugins/`
 /// directory directly under `root`, which holds an installable plugin, not a config.
 fn example_files(root: &Path, dir: &Path, into: &mut Vec<PathBuf>) {
@@ -921,10 +932,6 @@ fn monthly(name: &str, days: &str) -> String {
     ))
 }
 
-// The day-31, fifth-ordinal and `instances auto` overshoots below each print twice today —
-// once as the §18.1 warning and once as the wiring pass's aligned `⚠` row — so these tests
-// pin the §18.1 warning and the verdict, never a row count.
-
 #[test]
 fn monthly_day_31_is_a_warning_and_stays_valid() {
     // ADR-0048: a `day 31` overshoot is a NUDGE, not a fault — a warning naming the
@@ -947,6 +954,7 @@ fn monthly_day_31_is_a_warning_and_stays_valid() {
         stderr.contains("hint: use last or a last_<weekday> token for the end of every month"),
         "{stderr}"
     );
+    assert_warns_once(&stdout, &stderr);
     assert!(stdout.contains(": valid"), "{stdout}");
 }
 
@@ -971,6 +979,7 @@ fn instances_auto_without_claims_is_a_warning_and_stays_valid() {
         ),
         "{stderr}"
     );
+    assert_warns_once(&stdout, &stderr);
     assert!(stdout.contains(": valid"), "{stdout}");
 }
 
@@ -1165,6 +1174,7 @@ fn monthly_fifth_ordinal_is_a_warning_and_stays_valid() {
         ),
         "{stderr}"
     );
+    assert_warns_once(&stdout, &stderr);
     assert!(stdout.contains(": valid"), "{stdout}");
 }
 

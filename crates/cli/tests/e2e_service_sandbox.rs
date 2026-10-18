@@ -307,9 +307,7 @@ fn bwrap_on_path() -> bool {
 /// `on_run(run: core.Run) { }` on a fast interval, so its dirs exist (a run is still a run) but must now
 /// be free of the sandbox narration; `driver` is the unsandboxed sentinel that proves
 /// the daemon actually booted and reached a run.
-// Proves, once the gap closes, that the v2 setting over empty slots mints and narrates nothing.
 #[test]
-#[ignore = "wrap_service_sandbox (app/src/lib.rs) only skips an empty step list, and an empty v2 slot lowers to one Step::Code, so every empty on_start/on_run/on_stop is wrapped and mints a `[sbox]` run dir"]
 fn service_sandbox_empty_bodies_mint_no_run_dir_and_narrate_no_sbox_scope() {
     if !bwrap_on_path() {
         return;

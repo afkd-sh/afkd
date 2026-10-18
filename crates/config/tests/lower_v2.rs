@@ -616,6 +616,51 @@ groom :: service(kanban) {
 }
 
 #[test]
+fn an_empty_slot_lowers_to_no_steps() {
+    // A slot with no statements is an empty body, as v1's `init { }` is, so nothing
+    // downstream mints or sandboxes a run for it; a comment is not a statement. A hook
+    // keeps its place with no steps, and the slot with code beside them and an empty
+    // proc, which a call needs, keep their one code step.
+    let config = v2(
+        r#"import "core"
+
+import "@test/kanban"
+
+tidy :: proc() {
+}
+
+groom :: service(kanban) {
+  board     "https://kanban.example/b/42/看板"
+  pick_from "Discussion"
+  on_start() {
+  }
+  on_claim(card: kanban.Card) {
+  }
+  on_run(run: core.Run, card: kanban.Card) {
+    $ echo "grooming #{card.key} — 整理 ✓"
+  }
+  on_stop() {
+    // 夜間 — nothing to tidy ✓
+    // a second line, still no statement
+  }
+}
+"#,
+        &[],
+    );
+    let service = &config.services[0];
+    assert!(service.init.is_empty(), "on_start: {:?}", service.init);
+    assert!(service.cleanup.is_empty(), "on_stop: {:?}", service.cleanup);
+    let hooks: Vec<_> = service
+        .hooks
+        .iter()
+        .map(|h| (h.name.as_str(), h.body.len()))
+        .collect();
+    assert_eq!(hooks, [("on_claim", 0)]);
+    assert_eq!(code(&service.on_trigger).body.stmts.len(), 1);
+    assert!(code(&config.workflows[0].steps).body.stmts.is_empty());
+}
+
+#[test]
 fn a_hook_slot_afkd_runs_at_no_moment_is_an_error() {
     let errors = try_v2(
         r#"import "core"
