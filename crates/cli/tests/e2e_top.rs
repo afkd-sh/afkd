@@ -4065,9 +4065,7 @@ fn tcp_daemon_block(port: u16) -> String {
 /// `<state dir>/runs` is **empty**, so any run-tree node it renders can only have come from the
 /// daemon over the wire.
 fn tcp_client_home() -> tempfile::TempDir {
-    // The stub `daemon.afkd` is there only because `afkd top` ignores a `top.afkd` without one
-    // beside it; "fix(tui,app): afkd top under a v2 config" removes it.
-    let home = dir_with_config("\n");
+    let home = tempfile::TempDir::new().expect("tempdir");
     write_sibling(home.path(), "top.afkd", "password \"s3cret\"\n");
     home
 }
@@ -4860,7 +4858,7 @@ fn top_with_no_daemon_exits_one_with_a_pointer() {
     );
 }
 
-/// A TCP endpoint that refuses the connection → exit 1 with the `bind`-endpoint pointer
+/// A TCP endpoint that refuses the connection → exit 1 with the `daemon { listen }` pointer
 /// (ADR-0060 §7). `afkd @127.0.0.1:1 top` targets port 1 (always refused, no free-port probe
 /// needed): the client resolves the `@host[:port]` target as a TCP target, uses the `password`
 /// stored in its `top.afkd` (so no interactive prompt), fails the connect, and exits 1 on plain
@@ -4891,8 +4889,58 @@ fn top_tcp_endpoint_unreachable_exits_one() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         stderr.contains("no afkd daemon reachable at 127.0.0.1:1")
-            && stderr.contains("`bind` endpoint"),
-        "stderr must point at the daemon's bind endpoint; stderr=\n{stderr}"
+            && stderr.contains("`daemon { listen }`"),
+        "stderr must point at the daemon's `daemon {{ listen }}`; stderr=\n{stderr}"
+    );
+}
+
+/// The client machine of a remote daemon (lang-v2 §17.2): a home holding **only** a `top.afkd`,
+/// no `daemon.afkd` beside it. Plain `afkd top` — no `@` target — must read the file and dial
+/// its `endpoint`, not the local socket a home without a config would fall back to. Port 1 is
+/// always refused, so the dial fails deterministically and the exit-1 pointer names the
+/// endpoint the file gave.
+#[test]
+fn top_reads_top_afkd_without_a_daemon_afkd() {
+    let home = tempfile::TempDir::new().expect("tempdir");
+    write_sibling(
+        home.path(),
+        "top.afkd",
+        "// the laptop — the daemon runs on orion (ünïcode in a comment)\n\
+         endpoint \"127.0.0.1:1\"\n\
+         password \"s3cret ✓\"\n\
+         color    truecolor\n",
+    );
+    assert!(
+        !config_dir(home.path()).join("daemon.afkd").exists(),
+        "the home holds no daemon.afkd"
+    );
+
+    let mut cmd = std::process::Command::new(bin_path());
+    let out = clear_layout_env(&mut cmd)
+        .current_dir(home.path())
+        .env("HOME", home.path())
+        .arg("top")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("run afkd top");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "a refused dial exits 1; stderr=\n{stderr}"
+    );
+    assert!(
+        stderr.contains("no afkd daemon reachable at 127.0.0.1:1")
+            && stderr.contains("`daemon { listen }`"),
+        "`afkd top` dials the endpoint top.afkd names; stderr=\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("sock"),
+        "the local socket is never dialled; stderr=\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("error:"),
+        "the whole file reads clean, so no setting was set aside; stderr=\n{stderr}"
     );
 }
 
@@ -4924,8 +4972,8 @@ fn top_tcp_without_a_stored_password_never_prompts() {
     );
     assert!(
         stderr.contains("no afkd daemon reachable at 127.0.0.1:1")
-            && stderr.contains("`bind` endpoint"),
-        "stderr still points at the daemon's bind endpoint; output=\n{stderr}"
+            && stderr.contains("`daemon { listen }`"),
+        "stderr still points at the daemon's `daemon {{ listen }}`; output=\n{stderr}"
     );
 }
 
@@ -4981,9 +5029,7 @@ fn top_with_a_positional_host_refuses_and_names_the_selector() {
 /// spelled.
 #[test]
 fn top_with_a_target_reaches_the_dial() {
-    // The stub `daemon.afkd` is there only because `afkd top` ignores a `top.afkd` without one
-    // beside it; "fix(tui,app): afkd top under a v2 config" removes it.
-    let dir = dir_with_config("\n");
+    let dir = tempfile::TempDir::new().expect("tempdir");
     write_sibling(dir.path(), "top.afkd", "password \"s3cret\"\n");
 
     let mut cmd = std::process::Command::new(bin_path());
@@ -5673,7 +5719,6 @@ ghost :: service(interval) {
 /// namespace lives on the header, so the screen never spells `alpha.svc`/`omega.svc` out —
 /// the two `svc` rows are told apart by the header they hang under (and the 🪦 on the orphan).
 #[test]
-#[ignore = "a grouped v2 member row reads pkg.name, not its leaf"]
 fn top_ctrl_r_re_namespaces_a_running_service() {
     let dir = dir_with_tree("", &[("alpha", &hourly("svc"))]);
 
@@ -9076,9 +9121,10 @@ watcher :: service(fswatch) {
                 // config key prettified to a sentence-case label.
                 && s.contains("Paths")
                 && s.contains("Events")
-                // The `match` glob on a row of its own. Its label is not pinned: the view still
-                // names it after v1's `glob` key until "fix(tui,app): afkd top under a v2 config".
-                && s.lines().any(|l| l.contains("**/*.md") && !l.contains("Events"))
+                // The `match` glob on a row of its own, labelled from the v2 key — never from
+                // the `glob` it lowers to.
+                && s.lines().any(|l| l.contains("Match") && l.contains("**/*.md"))
+                && !s.contains("Glob")
                 // Not the old ` · `-joined dot-line, and no `Icon` row.
                 && !s.contains("fswatch · paths")
                 && !s.contains("Icon")

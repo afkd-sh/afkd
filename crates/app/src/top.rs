@@ -329,7 +329,8 @@ pub(crate) struct AttachError {
 impl AttachError {
     /// No endpoint to connect to — the *no daemon (yet)* miss. Retryable (the reconnect loop
     /// spins on it). Target-aware: a local UDS points at how to start a daemon; a TCP address
-    /// points at the daemon's `bind` endpoint, the remote counterpart.
+    /// points at the daemon's `daemon { listen }` setting (lang-v2 §17.1), the remote
+    /// counterpart.
     fn unreachable(target: &Target) -> Self {
         let message = match target {
             Target::Uds(path) => format!(
@@ -337,7 +338,8 @@ impl AttachError {
                 path.display()
             ),
             Target::Tcp { addr, .. } => format!(
-                "no afkd daemon reachable at {addr} - is the daemon's `bind` endpoint enabled?"
+                "no afkd daemon reachable at {addr} - does the daemon's config set \
+                 `daemon {{ listen }}`?"
             ),
         };
         AttachError {
@@ -570,9 +572,10 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
     // client↔server password wire path is proven by the `host` two-sided integration tests.
     //
     // Read the client defaults best-effort (§7): a v1 afkd.conf's `top { }`/`keys { }`, or
-    // the `top.afkd` beside a v2 entry file (lang-v2 §17.2). A load failure just means no
-    // configured endpoint/password, not a fatal — `top` is not a config-run mode. What a v2
-    // `top.afkd` could not give is said here, on plain stderr, before any alternate screen.
+    // the `top.afkd` beside a v2 entry file, read whether or not a `daemon.afkd` sits beside
+    // it (lang-v2 §17.2's client machine). A load failure just means no configured
+    // endpoint/password, not a fatal — `top` is not a config-run mode. What a v2 `top.afkd`
+    // could not give is said here, on plain stderr, before any alternate screen.
     let client = default_config_path()
         .ok()
         .map(|path| crate::configload::client(&path));

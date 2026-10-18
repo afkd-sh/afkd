@@ -81,7 +81,7 @@ pub use error::{ConfigError, GuardLead};
 pub use glob::glob_matches;
 pub use keymap::{KeyChord, KeyToken, Keymap, NamedKey, Scope};
 pub use loader::{normalize, resolve_include, FsLoader, MemoryLoader, SourceLoader};
-pub use lower::{lower, LowerError};
+pub use lower::{lower, v2_trigger_key, LowerError};
 pub use model::{
     instance_base, instance_family, instance_name, instance_split, variant_name, Agent,
     AgentOverride, BindSetting, Companion, Config, EnvBinding, Guard, LifecycleAction,

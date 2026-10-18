@@ -865,9 +865,9 @@ fn a_queue_at_an_unreachable_target_names_the_tcp_address() {
         assert!(
             err.starts_with("afkd queue: ")
                 && err.contains("no afkd daemon reachable at [2001:db8::1]:8788")
-                && err.contains("`bind` endpoint"),
+                && err.contains("`daemon { listen }`"),
             "the target reaches the dial with its default port, and a TCP miss points at the \
-             daemon's endpoint (production text still says `bind`); stderr=\n{err}"
+             daemon's endpoint; stderr=\n{err}"
         );
         assert!(
             !err.contains("refusing unrecognized input"),

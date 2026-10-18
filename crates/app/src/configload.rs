@@ -6,8 +6,8 @@
 //!
 //! The client half ([`client`]) reads only what a client needs: a v1 config's `top`/`keys`
 //! blocks as today, or, for a v2 entry file, the settings-only `top.afkd` beside it
-//! (§17.2). A v2 client never loads the daemon's package tree — the daemon's config is not
-//! the client's business.
+//! (§17.2), whether or not the entry file itself exists. A v2 client never loads the
+//! daemon's package tree — the daemon's config is not the client's business.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -79,8 +79,8 @@ pub(crate) fn strict(
 pub(crate) struct ClientRead {
     /// The client settings, or `None` when the file does not load (the defaults apply).
     pub(crate) config: Option<Config>,
-    /// The file the settings came from: `top.afkd` beside a v2 entry file, else the entry
-    /// file itself. Every client-side message about those settings names it.
+    /// The file the settings came from: `top.afkd` beside a v2 entry file (present or not),
+    /// else the entry file itself. Every client-side message about those settings names it.
     pub(crate) path: PathBuf,
     /// The lines `afkd top` prints before the dashboard about a file it could not fully
     /// read: the §18.1 headline of a bad `color` that was set aside, or of each fault that
@@ -93,13 +93,18 @@ pub(crate) struct ClientRead {
 /// blocks (a config that does not load is the defaults), or, for a v2 entry file,
 /// `<its dir>/top.afkd` — absent is the defaults, a bad `color` alone falls back on its
 /// own, and any other fault drops the whole file.
+///
+/// The route is the entry file's **name**, never whether it exists: the client machine of
+/// a remote daemon holds a `top.afkd` and no `daemon.afkd` (§17.2), and its home still
+/// names the v2 entry file ([`entry_in`](crate::paths::entry_in) falls back to a v1
+/// `afkd.conf` only when one is there).
 pub(crate) fn client(path: &Path) -> ClientRead {
     client_in(path, &process_env)
 }
 
 /// [`client`], reading `env.get(name)` from `env`.
 fn client_in(path: &Path, env: &dyn Fn(&str) -> Option<String>) -> ClientRead {
-    if language(path) == Language::V1 {
+    if path.extension() != Some(OsStr::new(V2_EXT)) {
         return ClientRead {
             config: strict(path, &ProviderRegistry::builtin())
                 .ok()
@@ -405,6 +410,42 @@ mod tests {
         let config = client.config.expect("the defaults");
         assert_eq!(resolve_target(None, Some(&config)).addr, None);
         assert_eq!(config.keymap, Keymap::default());
+    }
+
+    #[test]
+    fn a_client_only_home_reads_top_afkd() {
+        // The client machine of a remote daemon (§17.2): its home holds `top.afkd` and no
+        // `daemon.afkd`. The entry path comes the way the default path composes it, so a home
+        // without either entry file still names `daemon.afkd`, and its `top.afkd` is read.
+        let (dir, _) = write_tree(&[(
+            "top.afkd",
+            "// the laptop; the daemon runs on orion\nendpoint \"münchen.example:9000\"\npassword env.get(\"AFKD_PASSWORD\") ?? \"REPLACE_ME\"\ncolor    truecolor\n\nkeys {\n  global   { quit [ \"ctrl-q\" ] }\n  overview { show_info [ ] }\n}\n",
+        )]);
+        let entry = crate::paths::entry_in(dir.path());
+        assert!(!entry.exists(), "no daemon.afkd: {}", entry.display());
+        let client = client_in(&entry, &env_of(&[("AFKD_PASSWORD", "s3cret 日本")]));
+        assert!(client.notices.is_empty(), "{:?}", client.notices);
+        assert_eq!(client.path, dir.path().join("top.afkd"));
+        let config = client.config.expect("top.afkd reads without a daemon.afkd");
+        let spec = resolve_target(None, Some(&config));
+        assert_eq!(spec.addr.as_deref(), Some("münchen.example:9000"));
+        assert_eq!(spec.stored_password.as_deref(), Some("s3cret 日本"));
+        assert_eq!(
+            parse_palette(
+                config.top.as_ref(),
+                Some(OsStr::new("truecolor")),
+                &client.path
+            ),
+            (Palette::Rgb, None)
+        );
+        assert!(quit_on(&config.keymap, 'q'), "the rebind took");
+        assert!(
+            config
+                .keymap
+                .chords(Scope::Overview, "show_info")
+                .is_empty(),
+            "`[ ]` unbinds"
+        );
     }
 
     #[test]

@@ -269,8 +269,8 @@ fn a_remote_status_at_a_dead_port_exits_one_and_prints_no_report() {
     assert_eq!(
         err,
         format!(
-            "afkd status: no afkd daemon reachable at {endpoint} - is the daemon's `bind` \
-             endpoint enabled?"
+            "afkd status: no afkd daemon reachable at {endpoint} - does the daemon's config set \
+             `daemon {{ listen }}`?"
         )
     );
     assert!(

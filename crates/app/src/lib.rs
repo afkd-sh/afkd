@@ -397,9 +397,10 @@ pub fn load(path: impl AsRef<Path>, providers: &ProviderRegistry) -> Result<Conf
 }
 
 /// The client verbs' best-effort read for the client defaults — a v1 config's `top { }`
-/// and `keys { }`, or the `top.afkd` beside a v2 entry file (lang-v2 §17.2). `None` when
-/// that does not load, so the defaults apply. Warnings are dropped: they belong to the
-/// config commands and the run, not to every verb.
+/// and `keys { }`, or the `top.afkd` beside a v2 entry file, read whether or not a
+/// `daemon.afkd` exists (lang-v2 §17.2). `None` when that does not load, so the defaults
+/// apply. Warnings are dropped: they belong to the config commands and the run, not to
+/// every verb.
 pub(crate) fn load_quiet(path: impl AsRef<Path>) -> Option<Config> {
     configload::client(path.as_ref()).config
 }

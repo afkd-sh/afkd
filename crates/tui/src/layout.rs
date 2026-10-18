@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 use crate::keys::{act, Keys};
 use crate::legend::{Hint, HELP_LABEL};
 use crate::model::{
-    Badge, CardModel, DashboardModel, Filter, HostLoad, RunState, VisibleRow, PEEK_EMPTY,
+    Badge, CardModel, DashboardModel, Filter, HostLoad, RunState, VisibleRow, PACKAGE_SEP,
+    PEEK_EMPTY, SEP,
 };
 use crate::tracetree::NodeStatus;
 use crate::treeview::{Connector, Guide};
@@ -221,13 +222,9 @@ pub struct Row {
     /// — `lunchbox::digest` on a qualified row, `digest` on a leaf one, a group header's own
     /// label segment, empty (`0..0`) for a peek, which names nothing. Computed *by
     /// construction* from the composed prefix's length, never by searching the cell, so it
-    /// always lands on a char boundary and can never mistake a `::` inside a user-supplied icon
-    /// for structure. It exists so the shell can style the `::` **separators** inside the name
-    /// ([`shell::dim_separator_spans`](crate::shell)) without re-deriving that structure from
-    /// the rendered text — the same objection [`name`](Self::name) records against re-deriving
-    /// an identity from a composed cell. The
-    /// cell stays one measurable `String`: the spans the shell paints are a byte partition of
-    /// it, so the measured width is unchanged.
+    /// always lands on a char boundary and can never mistake text inside a user-supplied icon
+    /// for the name — the same objection [`name`](Self::name) records against re-deriving an
+    /// identity from a composed cell.
     pub name_range: Range<usize>,
     /// The trigger·cadence label.
     pub trigger: String,
@@ -1274,8 +1271,7 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                 let (service, name_range, capacity) =
                     queue_lane_line(queue_cols, lane, parallelism, held, waiting);
                 Row {
-                    // The lane's `::` recedes exactly as a service's and a group's does, so
-                    // the range spans the *displayed* name alone — the columns after it are
+                    // The range spans the *displayed* name alone — the columns after it are
                     // outside it (composed by `queue_lane_line`, not searched for here).
                     name_range,
                     service,
@@ -1380,13 +1376,15 @@ pub(crate) enum NameStyle {
 }
 
 /// The name [`service_row`] renders for `card` under `style`. The redundant prefix is
-/// exactly the card's group + `::` — since ADR-0072 the group *is* the namespace, so that
+/// exactly the card's group plus its separator — [`SEP`] after a v1 `::` path, [`PACKAGE_SEP`]
+/// after a v2 package (`alpha.svc`) — since ADR-0072 the group *is* the namespace, so that
 /// is the header text sitting above the row. Under ADR-0073 that group is the **full**
 /// ancestor path (`a::b` for `a::b::svc`), so a nested row strips every ancestor, not one
 /// segment, and the result is the [`leaf_segment`] the headers above it stop at (the two are
-/// pinned together by `a_nested_row_shows_only_its_leaf_segment`). Anything else (an empty
-/// group, or a group that isn't the name's prefix) falls back to the full name rather than
-/// guessing at a segment.
+/// pinned together by `a_nested_row_shows_only_its_leaf_segment`). A v2 package is a single
+/// flat group, so the strip leaves a pool copy's `.N` on its leaf (`selfdev.develop.0` reads
+/// `develop.0`). Anything else (an empty group, or a group that isn't the name's prefix) falls
+/// back to the full name rather than guessing at a segment.
 fn displayed_name(card: &CardModel, style: NameStyle) -> &str {
     match style {
         NameStyle::Qualified => &card.name,
@@ -1394,7 +1392,10 @@ fn displayed_name(card: &CardModel, style: NameStyle) -> &str {
         NameStyle::Leaf => card
             .name
             .strip_prefix(&card.group)
-            .and_then(|rest| rest.strip_prefix("::"))
+            .and_then(|rest| {
+                rest.strip_prefix(SEP)
+                    .or_else(|| rest.strip_prefix(PACKAGE_SEP))
+            })
             .unwrap_or(&card.name),
     }
 }
@@ -1830,14 +1831,14 @@ pub(crate) fn group_icon(name: &str) -> &'static str {
     }
 }
 
-/// The **leaf** of a `::`-qualified name — everything after the last separator, or the whole
-/// string when there is none. The one leaf rule both display surfaces read: a nested group
-/// header's spelled segment (its ancestors being the tree indent) and, via
-/// [`displayed_name`]'s `Leaf` style, a member row's own name (which strips its full ancestor
-/// path because [`CardModel::group`] *is* that path since ADR-0072). Pinned to
-/// `displayed_name` by `a_nested_row_shows_only_its_leaf_segment`.
+/// The **leaf** of a `::`-qualified group path — everything after the last [`SEP`], or the
+/// whole string when there is none: the segment a nested group header spells, its ancestors
+/// being the tree indent. A v2 package holds no separator (packages are flat, lang-v2 §20.3),
+/// so its header spells the whole package. A member row's leaf is [`displayed_name`]'s strip
+/// of its group instead — the one rule that also keeps a pool copy's `.N`; on a `::` path the
+/// two agree, pinned by `a_nested_row_shows_only_its_leaf_segment`.
 pub(crate) fn leaf_segment(name: &str) -> &str {
-    name.rsplit_once("::").map_or(name, |(_, leaf)| leaf)
+    name.rsplit_once(SEP).map_or(name, |(_, leaf)| leaf)
 }
 
 /// The label a group header is spelled with (ADR-0073): the [`group_icon`] and the header's
@@ -2225,8 +2226,8 @@ pub(crate) fn queue_header_line(cols: QueueCols) -> String {
 /// One **lane** line at the section's elastic widths `cols`, the byte range the displayed name
 /// occupies inside it, and the [`CapacityRanges`] of its `Capacity` field's four runs — all of them
 /// composed from the byte lengths this builds, never searched for (the shape
-/// [`group_row_label`] and the service arm both use), so the shell can recede the name's `::`
-/// and hue the bar's cells without re-deriving structure from rendered text.
+/// [`group_row_label`] and the service arm both use), so the shell can hue the bar's cells
+/// without re-deriving structure from rendered text.
 ///
 /// ```text
 /// Queue         Capacity           Parallelism   Held   Waiting
@@ -5083,10 +5084,11 @@ mod tests {
 
     #[test]
     fn a_nested_row_shows_only_its_leaf_segment() {
-        // Both display surfaces spell a `::` name by the **one** leaf rule —
-        // a member row's name (through `displayed_name`'s `Leaf` style, which strips the card's
-        // whole ancestor path since the group *is* that path) and a header's own segment
-        // (through `group_row_label`) — so a depth-3 leaf loses all three ancestors, not one.
+        // On a `::` path both display surfaces agree on the leaf — a member row's
+        // name (through `displayed_name`'s `Leaf` style, which strips the card's whole ancestor
+        // path since the group *is* that path) and a header's own segment (through
+        // `leaf_segment`, the header rule, via `group_row_label`) — so a depth-3 leaf loses all
+        // three ancestors, not one.
         let m = nested_open();
         let v = view(&m, m.started);
         for card in m.visible_cards().filter(|c| !c.group.is_empty()) {
@@ -5119,10 +5121,82 @@ mod tests {
     }
 
     #[test]
+    fn a_v2_member_row_spells_only_its_leaf() {
+        // A v2 identity is `package.name` (lang-v2 §3.6), the package its group, so under its
+        // `📦 package` header a member spells only what follows the package's `.`. Packages are
+        // flat (§20.3), so the strip happens once: a pool copy keeps its `.N` (§12.5) and the
+        // `.0` never reads as a group of its own.
+        let flat = crate::model::testkit::packages();
+        let mut m = flat.clone();
+        m.apply_intent(crate::model::UiIntent::ViewToggle);
+        let v = view(&m, m.started);
+        // The cell, and the name it spells — read through `name_range`, which the layout
+        // composed by construction, so a reconcile marker before the name cannot blur it.
+        let spelled = |name: &str| -> (&str, &str) {
+            let row = v
+                .rows
+                .iter()
+                .find(|r| r.name == name)
+                .unwrap_or_else(|| panic!("a row for {name}"));
+            (&row.service, &row.service[row.name_range.clone()])
+        };
+        for (name, leaf) in [
+            ("alpha.svc", "svc"),
+            ("selfdev.develop.0", "develop.0"),
+            ("selfdev.develop.1", "develop.1"),
+            ("harbour.夜間_backup", "夜間_backup"),
+        ] {
+            let (cell, displayed) = spelled(name);
+            assert_eq!(displayed, leaf, "{name} spells its leaf: {cell:?}");
+            for package in ["alpha.", "selfdev.", "harbour."] {
+                assert!(
+                    !cell.contains(package),
+                    "{name} spells no package: {cell:?}"
+                );
+            }
+        }
+        // The top-level rows — a main-package service, a main-package pool copy, and an orphan
+        // whose package is gone — have no header to supply anything, so they spell in full.
+        for name in ["nightly", "develop.0", "lunchbox.digest"] {
+            let (cell, displayed) = spelled(name);
+            assert_eq!(
+                displayed, name,
+                "{name} stands alone, spelled in full: {cell:?}"
+            );
+        }
+        // One header per package and no more: no `develop` level split off a pool copy.
+        let headers: Vec<&str> = v
+            .rows
+            .iter()
+            .filter(|r| matches!(r.kind, RowKind::Group { .. }))
+            .map(|r| r.name.as_str())
+            .collect();
+        assert_eq!(headers, ["alpha", "selfdev", "harbour"]);
+        // Parity with the identity: the header above a member plus its spelled leaf rebuild the
+        // qualified name the flat board spells, for every member.
+        for card in m.visible_cards().filter(|c| !c.group.is_empty()) {
+            assert_eq!(
+                format!("{}.{}", card.group, displayed_name(card, NameStyle::Leaf)),
+                card.name
+            );
+        }
+        // The flat board stands every row alone, so each spells its qualified name.
+        let fv = view(&flat, flat.started);
+        for card in &flat.cards {
+            let row = fv
+                .rows
+                .iter()
+                .find(|r| r.name == card.name)
+                .expect("a flat row per card");
+            assert_eq!(&row.service[row.name_range.clone()], card.name);
+        }
+    }
+
+    #[test]
     fn name_range_addresses_the_displayed_name() {
-        // `Row::name_range` is the seam the shell slices to dim a name's `::` separators, so its
-        // one invariant — it addresses *exactly* the displayed name inside the composed cell —
-        // has to hold on every row kind, in both views. Driven over the nested fixture (a
+        // `Row::name_range` locates the displayed name by construction, so its one invariant —
+        // it addresses *exactly* the displayed name inside the composed cell — has to hold on
+        // every row kind, in both views. Driven over the nested fixture (a
         // three-level wide-CJK leaf, a bare top-level row, nested group headers) with the
         // deepest card marked an **orphan**, so its cell carries the 🪦 marker immediately
         // before the name — the composed prefix a search-based range would trip over. Slicing with
@@ -5179,11 +5253,8 @@ mod tests {
                             "flat={flat}: the header's range addresses its own leaf segment: {:?}",
                             row.service
                         );
-                        // Since ADR-0073 a header spells only its leaf
-                        // (pinned by `a_nested_row_shows_only_its_leaf_segment`), so there is
-                        // nothing for the shell to dim — the seam is wired, the path is absent.
-                        // A header that ever did spell one would dim it (asserted shell-side by
-                        // `dim_separator_spans_dims_a_group_path`).
+                        // Since ADR-0073 a header spells only its leaf (pinned by
+                        // `a_nested_row_shows_only_its_leaf_segment`), never its path.
                         assert!(
                             !displayed.contains("::"),
                             "a header spells no path today: {displayed:?}"

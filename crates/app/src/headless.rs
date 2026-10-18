@@ -1516,7 +1516,9 @@ fn builtin_trigger_keys(kind: &str) -> &'static [(&'static str, bool)] {
 
 /// The **structured** info-view trigger config (ADR-0034 §5, ADR-0060 §3): each present
 /// setting as an ordered `(key, value)` sub-field, raw values echoed from the settings tree
-/// (durations/times read exactly as written — `30s`, `09:00`). List-valued keys are
+/// (durations/times read exactly as written — `30s`, `09:00`). Keys are spelled as v2 writes
+/// them ([`afkd_config::v2_trigger_key`]: fswatch's `match`, not its lowered `glob`), though
+/// the settings are read by the lowered key. List-valued keys are
 /// space-joined; scalar keys are echoed verbatim. Only keys actually set appear, in
 /// [`trigger_keys`] display order; a kind outside the expansion set yields an empty vec (the
 /// client falls back to the flat [`trigger_detail`] line). Formatted app-side so the settings
@@ -1537,6 +1539,7 @@ fn trigger_fields(service: &Service, providers: &ProviderRegistry) -> Vec<(Strin
                 _ => continue,
             }
         };
+        let key = afkd_config::v2_trigger_key(&service.trigger.kind, key);
         fields.push((key.to_string(), value));
     }
     fields
@@ -2364,7 +2367,7 @@ mod tests {
                 "fswatch",
                 r#"paths [ "docs/" ]; events [ modify ]; match [ "**/*.md" ]; debounce 500ms"#
             ),
-            "fswatch · paths docs/ · events modify · glob **/*.md · debounce 500ms"
+            "fswatch · paths docs/ · events modify · match **/*.md · debounce 500ms"
         );
     }
 
@@ -2390,7 +2393,8 @@ mod tests {
             vec![
                 ("paths".to_string(), "src/ docs/設計 ノート/".to_string()),
                 ("events".to_string(), "create modify".to_string()),
-                ("glob".to_string(), "**/*.{md,rs}".to_string()),
+                // Spelled as the config wrote it, not as it lowered (`glob`).
+                ("match".to_string(), "**/*.{md,rs}".to_string()),
                 ("debounce".to_string(), "2s".to_string()),
             ]
         );

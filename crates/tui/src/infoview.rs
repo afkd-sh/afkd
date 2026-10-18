@@ -2088,17 +2088,17 @@ mod tests {
         // fallback path.
         let mut m = five();
         m.cards[0].trigger_detail =
-            "fswatch · paths docs/ · events modify · glob **/*.md".to_string();
+            "fswatch · paths docs/ · events modify · match **/*.md".to_string();
         open_info(&mut m);
         let v = info_view_stock(&m, m.started).unwrap();
         assert_eq!(
             row_value(&v, "Kind"),
-            "fswatch · paths docs/ · events modify · glob **/*.md"
+            "fswatch · paths docs/ · events modify · match **/*.md"
         );
         // The flat line stays one row — the keys are *not* split into sub-rows in the fallback.
         assert!(
             v.rows()
-                .all(|(l, _)| l != "paths" && l != "events" && l != "glob"),
+                .all(|(l, _)| l != "paths" && l != "events" && l != "match"),
             "the fallback keeps the flat line, no sub-rows: {:?}",
             v.sections
         );

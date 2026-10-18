@@ -1519,9 +1519,14 @@ fn full_page(viewport: usize) -> usize {
 
 /// The namespace separator a group path is built from (ADR-0072/ADR-0073): the boundary
 /// [`build_rows`](DashboardModel::build_rows) buckets on, [`in_subtree`] tests against, and
-/// the ancestor walks step back over — and, in the shell, the run
-/// [`dim_separator_spans`](crate::shell) dims inside a displayed name.
+/// the ancestor walks step back over.
 pub(crate) const SEP: &str = "::";
+
+/// The v2 separator between a member's package and its name (`alpha.svc`, lang-v2 §3.6). The
+/// package is the member's whole group path: packages are flat (§20.3), so this separator only
+/// ever follows a whole group and never splits one. A pool copy's `.N` suffix (§12.5,
+/// `selfdev.develop.0`) is therefore part of the leaf, never a group level.
+pub(crate) const PACKAGE_SEP: char = '.';
 
 /// Whether the group path `group` lies in the subtree rooted at the group path `path` — the
 /// node itself, or any descendant (`a::b` is in `a`'s subtree; `ab` is not). The single
@@ -4756,7 +4761,7 @@ pub(crate) mod testkit {
 
     use std::time::Instant;
 
-    use super::{CardModel, DashboardModel};
+    use super::{Badge, CardModel, DashboardModel};
 
     /// Six services across mixed namespace depths (ADR-0073), deliberately adversarial: the
     /// `afkd` bucket holds both a **sub-namespace** and a **direct** service; the sibling order
@@ -4800,6 +4805,40 @@ pub(crate) mod testkit {
         m.apply_intent(super::UiIntent::ViewToggle);
         m.select_initial();
         m
+    }
+
+    /// Seven services under a **v2** config (lang-v2 §3.6), where every identity is
+    /// `package.name` and the package is its group. Adversarial where a `.` split would go
+    /// wrong: a pool's copies `selfdev.develop.0`/`.1` (§12.5 — two dots, the last one part of
+    /// the leaf), a wide-unicode leaf `harbour.夜間_backup`, a main-package service `nightly`
+    /// and a main-package pool copy `develop.0` (both top level, group `""`), and an **orphan**
+    /// `lunchbox.digest` whose package is gone, so it too stands at top level, qualified behind
+    /// its 🪦 marker.
+    ///
+    /// Every card is `Idle` and the groups are stamped *before* `DashboardModel::seed`, so the
+    /// board boots the way production does — flat, cursor on `alpha.svc` — and its first
+    /// [`ViewToggle`](super::UiIntent::ViewToggle) lands on a fully expanded tree.
+    pub(crate) fn packages() -> DashboardModel {
+        let card = |name: &str, group: &str, orphan: bool| {
+            let mut c = CardModel::seed(name, "monthly", false);
+            c.group = group.to_string();
+            c.badge = Badge::Idle;
+            c.orphan = orphan;
+            c
+        };
+        DashboardModel::seed(
+            "daemon.afkd",
+            Instant::now(),
+            vec![
+                card("alpha.svc", "alpha", false),
+                card("selfdev.develop.0", "selfdev", false),
+                card("selfdev.develop.1", "selfdev", false),
+                card("harbour.夜間_backup", "harbour", false),
+                card("nightly", "", false),
+                card("develop.0", "", false),
+                card("lunchbox.digest", "", true),
+            ],
+        )
     }
 
     /// Five services whose **leaves collide across namespaces** — the ambiguity the flat view
@@ -4879,7 +4918,7 @@ pub(crate) mod testkit {
     /// - one member of `ops::gpu` carrying **no width at all**, so the lane's `max` fold is
     ///   exercised rather than assumed;
     /// - lanes named **out of alphabetical order** in config order (`wide` first), so the
-    ///   sort is not vacuous, and a lane name whose `::` recedes;
+    ///   sort is not vacuous, and a lane name spelling a `::`;
     /// - a **grouped** board with a long, wide-CJK service name that sets the `Service`
     ///   column, a nested member and a bare un-namespaced service — so the lane rows' column
     ///   origin is measured against a real top-level row rather than a lone flush one;

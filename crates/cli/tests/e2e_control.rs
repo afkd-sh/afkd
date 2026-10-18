@@ -993,9 +993,8 @@ fn a_control_verb_at_an_unreachable_target_names_the_tcp_address() {
         "the target reaches the dial with its default port; stderr=\n{err}"
     );
     assert!(
-        err.contains("`bind` endpoint"),
-        "a TCP miss points at the daemon's endpoint (production text still says `bind`), \
-         not at `afkd`; stderr=\n{err}"
+        err.contains("`daemon { listen }`"),
+        "a TCP miss points at the daemon's endpoint, not at `afkd`; stderr=\n{err}"
     );
     assert!(
         !err.contains("refusing unrecognized input"),

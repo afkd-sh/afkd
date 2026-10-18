@@ -96,6 +96,25 @@ const CLAUDE_PERMISSION_MODES: [(&str, &str); 3] = [
 const TRIGGER_KEYS: [(&str, &str, &str); 2] =
     [("fswatch", "match", "glob"), ("webhook", "secret", "id")];
 
+/// The v1 spelling the lowering gives `key`, a v2 setting of a `kind` trigger (§20.2).
+fn v1_trigger_key<'a>(kind: &str, key: &'a str) -> &'a str {
+    TRIGGER_KEYS
+        .iter()
+        .find(|(k, v2, _)| *k == kind && *v2 == key)
+        .map_or(key, |(_, _, v1)| v1)
+}
+
+/// The v2 spelling of `key`, a lowered setting of a `kind` trigger: the inverse of
+/// [`v1_trigger_key`], the lowering's rename (§20.2), so a surface showing a lowered
+/// trigger spells its keys the way the config wrote them (`glob` reads `match`). A key both
+/// languages spell alike is `key`.
+pub fn v2_trigger_key<'a>(kind: &str, key: &'a str) -> &'a str {
+    TRIGGER_KEYS
+        .iter()
+        .find(|(k, _, v1)| *k == kind && *v1 == key)
+        .map_or(key, |(_, v2, _)| v2)
+}
+
 /// The worker settings afkd types on [`Agent`] rather than leaving to the provider.
 const AGENT_TYPED: [&str; 2] = ["timeout", "skills"];
 
@@ -713,13 +732,7 @@ impl Lowering {
             queue.priority = priority;
         }
         let trigger = ir::Settings { entries: trigger };
-        let rename = |key: &str| {
-            TRIGGER_KEYS
-                .iter()
-                .find(|(k, v2, _)| *k == kind && *v2 == key)
-                .map_or(key, |(_, _, v1)| v1)
-                .to_string()
-        };
+        let rename = |key: &str| v1_trigger_key(&kind, key).to_string();
         // v1's monthly day tokens are hyphenated: `first-mon`, `last-weekday` (§13.4).
         let word = |word: &str| {
             if kind == "monthly" {
@@ -901,6 +914,24 @@ mod tests {
         let (entry, errors) = entry(value);
         assert!(errors.is_empty(), "{errors:?}");
         entry.and_then(|e| e.value)
+    }
+
+    #[test]
+    fn v2_trigger_key_inverts_the_lowering_rename() {
+        assert_eq!(v2_trigger_key("fswatch", "glob"), "match");
+        assert_eq!(v2_trigger_key("webhook", "id"), "secret");
+        // A key both languages spell alike, and a renamed key on a kind that keeps it.
+        assert_eq!(v2_trigger_key("fswatch", "paths"), "paths");
+        assert_eq!(v2_trigger_key("interval", "glob"), "glob");
+        // Every rename round-trips, so the two directions cannot drift apart.
+        for (kind, v2, v1) in TRIGGER_KEYS {
+            assert_eq!(v1_trigger_key(kind, v2), v1, "{kind} {v2}");
+            assert_eq!(
+                v2_trigger_key(kind, v1_trigger_key(kind, v2)),
+                v2,
+                "{kind} {v2}"
+            );
+        }
     }
 
     #[test]
