@@ -272,9 +272,26 @@ the local one — one rule for every command that talks to a daemon. An explicit
 ### `afkd runs [SERVICE]` — what has this daemon run?
 
 Every run persists its `trace.jsonl` and `run.log` under
-`~/.local/state/afkd/runs/<service>/<run>/`, and that tree is the durable record of
-what a daemon has done. `afkd runs` reads it back: which runs are there, how long
-ago, how long each took, and how each ended.
+`~/.local/state/afkd/runs/<service>/<run>/`. The `run.log` is written as the run
+goes: one line as each step starts and one as it ends, with its exit status and time,
+or an agent's turns, time and cost. One failing night of the overview's
+[`nightly` service](language/overview.md#a-first-program), abridged to its steps and
+the failing test:
+
+```text
+261018 16:18:25.717 [nightly] [RUN] sh: cargo test
+261018 16:18:25.762 [nightly] [cargo] test tests::adds ... FAILED
+261018 16:18:25.763 [nightly] [ERR] sh: cargo test (exit 101, 45ms)
+261018 16:18:25.763 [nightly] [RUN] run_agent: fixer  prompt=Fix the tests:    Compiling app v0.1.0 (...
+261018 16:18:28.765 [nightly] [OK] run_agent: fixer  prompt=Fix the tests:    Compiling app v0.1.0 (... (14 turns, 3.00s, $0.83)
+261018 16:18:28.765 [nightly] [RUN] run_cmd: git commit -am "fix tests"
+261018 16:18:28.767 [nightly] [OK] run_cmd: git commit -am "fix tests" (exit 0, 2ms)
+261018 16:18:28.767 [nightly] [RUN] run_cmd: git push
+261018 16:18:28.773 [nightly] [OK] run_cmd: git push (exit 0, 5ms)
+```
+
+The runs tree is the durable record of what a daemon has done. `afkd runs` reads it
+back: which runs are there, how long ago, how long each took, and how each ended.
 
 ```text
 SERVICE           RUN                            WHEN       TOOK    OUTCOME

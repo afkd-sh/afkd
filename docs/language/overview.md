@@ -66,7 +66,34 @@ heartbeat :: service(interval) {
 }
 ```
 
-Full rules: [services](../lang-v2.md#12-services), [the `manual` trigger](../lang-v2.md#137-manual), [the `interval` trigger](../lang-v2.md#131-interval).
+Most services mix shell lines, agents and code. This one runs the tests at 02:30 every night, hands a failure to an agent, and commits and pushes the agent's fix:
+
+```afkd
+import "core"
+import "core:daily"
+import "vendor:claude"
+
+fixer :: agent(claude) {
+  timeout 1h
+}
+
+nightly :: service(daily) {
+  at       "02:30"
+  work_dir "/srv/app"
+
+  on_run(run: core.Run) {
+    r := sh("cargo test", timeout=30m)
+    if !r.ok {
+      fix := fixer <- "Fix the tests:\n#{r.stderr}"
+      if !fix.ok { fail("fixer: #{fix.error}") }
+      $ git commit -am "fix tests"
+      $ git push
+    }
+  }
+}
+```
+
+Full rules: [services](../lang-v2.md#12-services), [the `manual` trigger](../lang-v2.md#137-manual), [the `interval` trigger](../lang-v2.md#131-interval), [the `daily` trigger](../lang-v2.md#132-daily), [agents](../lang-v2.md#9-agents).
 
 ## Files, packages and imports
 
@@ -1321,7 +1348,7 @@ critic :: agent(claude) {
   model   "sonnet"
 }
 
-gate :: service(manual) {
+review :: service(manual) {
   work_dir "/srv/app"
 
   on_run(run: core.Run) {
@@ -1332,7 +1359,8 @@ gate :: service(manual) {
     if !reply.ok {
       fail("the critic did not answer: #{reply.error}")
     }
-    $ echo #{reply.cost} #{reply.turns} #{reply.duration} >> #{run.scratch_dir}/critic.log
+    $ echo #{reply.cost} #{reply.turns} #{reply.duration} \
+      >> #{run.scratch_dir}/critic.log
     if reply.text != "yes" {
       fail("the critic said: #{reply.text}")
     }
@@ -1451,7 +1479,7 @@ nightly :: service(daily) {
   on_run(run: core.Run) {
     r := sh("cargo test --offline", timeout=30m)
     if !r.ok {
-      fixed := fixer <- "cargo test fails in #{REPO}. Fix it:\n#{r.stderr}"
+      fixed := fixer <- "Fix the failing tests:\n#{r.stderr}"
       if !fixed.ok { fail("fixer: #{fixed.error}") }
     }
   }
