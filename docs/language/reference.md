@@ -3986,7 +3986,11 @@ with kanban.lock(card) {
 
 - A withable is named under the plugin's leaf, as an action is, and its name is no action's.
 - At load, a withable's call is typed as an action's is (§13.5): its arguments are bound against the manifest's `[[withable.param]]`s, positional and `~` parameters, defaults and handle parameters included. It returns a `core.Scope`, so a call of it anywhere but directly after `with` is an error, as a std withable's is (§4.12).
-- **Fails the run.** Entering one fails the run at the `with`, before its block runs: no plugin withable runs yet.
+- **Setup and teardown are the plugin's.** afkd asks the plugin to set the scope up before the block's first statement, and to tear it down after its last, however the block ends, as §4.12 lists the ways. Nested scopes unwind innermost first.
+- **Which child.** The route an action takes (§13.5): in a service of the plugin's own trigger kind, the plugin child the service is running; anywhere else, a child afkd starts for the scope, under the calling code's `work_dir`, `env` and sandbox, which lives for the whole block and is ended after its teardown.
+- **Bounded.** afkd waits 60 seconds for each of the two replies.
+- **A refused setup fails the run** at the `with`, and the block does not run.
+- **A refused teardown is logged**, and the run's outcome stands.
 
 **Errors**
 
@@ -3994,7 +3998,8 @@ with kanban.lock(card) {
 - `with takes a core.Scope, found kanban.Error?`, for an action after `with` (§4.12).
 - The errors of binding the arguments are §3.7's, as in `missing argument card of kanban.lock`, or `expected kanban.Card, found core.Run` with the note `parameter card of kanban.lock takes a kanban.Card`.
 - `a core.Scope is valid only directly after with`, for a call of it outside `with`. Hint: `enter it: with kanban.lock(card) { … }` (§4.12).
-- Fails the run: ``plugin withable `lock` cannot run yet (lang-v2 §16.3)``.
+- Fails the run, at the `with`: `@acme/kanban.lock: <the plugin's error>`, or `@acme/kanban.lock: the plugin refused to set the scope up` when it gives none.
+- Logged, the run's outcome unchanged: `@acme/kanban.lock teardown: <the plugin's error>`, or `@acme/kanban.lock teardown: the plugin refused to tear the scope down` when it gives none.
 
 ### 13.9 Plugin config files
 

@@ -248,17 +248,7 @@ impl Evaluator<'_, '_> {
         args: &[Arg],
         ctx: &RunContext,
     ) -> Result<Val, Fault> {
-        let mut values = Vec::with_capacity(args.len());
-        for arg in args {
-            let value = self.eval(frame, &arg.value, ctx)?;
-            let value = value.to_data().ok_or_else(|| {
-                frame.fault(format!(
-                    "{install}.{action}: {} is not a value a plugin takes",
-                    value.describe()
-                ))
-            })?;
-            values.push((arg.name.clone(), value));
-        }
+        let values = self.plugin_args(frame, install, action, args, ctx)?;
         let end = if ctx.actions.serves(install) {
             ctx.actions.call(install, action, values)
         } else {
@@ -269,6 +259,30 @@ impl Evaluator<'_, '_> {
             return Ok(Val::Nil);
         }
         Ok(Val::Error(Box::new(CallError::new(end.error))))
+    }
+
+    /// The arguments of a call of plugin `install`'s action or withable `name`, in written
+    /// order: each evaluated to data, an enum value as its member's name.
+    pub(super) fn plugin_args(
+        &self,
+        frame: &mut Frame,
+        install: &str,
+        name: &str,
+        args: &[Arg],
+        ctx: &RunContext,
+    ) -> Result<Vec<(Option<String>, Value)>, Fault> {
+        let mut values = Vec::with_capacity(args.len());
+        for arg in args {
+            let value = self.eval(frame, &arg.value, ctx)?;
+            let value = value.to_data().ok_or_else(|| {
+                frame.fault(format!(
+                    "{install}.{name}: {} is not a value a plugin takes",
+                    value.describe()
+                ))
+            })?;
+            values.push((arg.name.clone(), value));
+        }
+        Ok(values)
     }
 
     /// A string's text, each `#{…}` inserted as is (§2.6).

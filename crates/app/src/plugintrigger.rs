@@ -36,6 +36,13 @@
 //! → {"call":"call","action":"move_to",          (proto 2: its service's plugin action)
 //!      "args":{"card":{"id":"ENG-421","key":"linear:ENG-421"},"list":"In Progress","at":"top"}}
 //! ← {"ok":true}                           or {"ok":false,"error":"no such list"}
+//!
+//! → {"call":"enter","withable":"lock",       (proto 2: its service's plugin withable)
+//!      "args":{"card":{"id":"ENG-421","key":"linear:ENG-421"},"ttl":300000}}
+//! ← {"ok":true}                           or {"ok":false,"error":"ENG-421 is locked"}
+//! → {"call":"exit","withable":"lock",              (after the block, however it ended)
+//!      "args":{"card":{"id":"ENG-421","key":"linear:ENG-421"},"ttl":300000}}
+//! ← {"ok":true}
 //! ```
 //!
 //! **The spine is reused, not re-implemented.** A plugin trigger is
@@ -77,7 +84,9 @@
 //! `fields` are what the item's handle reads beyond `id` and `key`, each typed against the
 //! handle type its manifest declares when the unit is decoded, and fixed for every slot the
 //! unit reaches. A failing `on_claim` fails the run — no attempt, no `finish` — and gives the claim back with `release`; a
-//! failing post-run hook is diagnosed and changes nothing. afkd retries no action.
+//! failing post-run hook is diagnosed and changes nothing. afkd retries no action. A
+//! `with` over one of this plugin's withables is an `enter` before its block and an `exit`
+//! after it on this same child, typed the same way (lang-v2 §15.2).
 //!
 //! **Every protocol failure but a missed reply is terminal.** A child that will not spawn,
 //! dies, or answers malformed / version-skewed — on any call, optional or not — lands the
@@ -109,7 +118,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use afkd_config::{DurationSpec, SettingsError, SettingsTree, Step, TriggerHook};
-use afkd_engine::action::{ActionEnd, ActionHandle, PluginActions};
+use afkd_engine::action::{ActionEnd, ActionHandle, PluginActions, PluginScope};
 use afkd_engine::clock::Clock;
 use afkd_engine::context::RunContext;
 use afkd_engine::log::{LogSink, LogStream};
@@ -126,7 +135,7 @@ use afkd_forge::drive::{
 use afkd_forge::watch::{ClaimMemory, CommentWatcher, UnitWatcher, WatchSpec, WatchedComment};
 use afkd_system::{pump_to_sink, source_prefix, ChildProcessGroups, SpawnSpec, SpawnStdio};
 
-use crate::pluginaction::CallReply;
+use crate::pluginaction::{CallReply, ScopeRequest, ENTER, EXIT};
 use crate::plugins::PluginKind;
 use crate::proto::MAX_LINE;
 
@@ -1188,6 +1197,32 @@ impl Wire {
         })
     }
 
+    /// One scope request, [`ENTER`] or [`EXIT`], for withable `withable` with its bound
+    /// `args`, sent through [`exchange`](Self::exchange) as an action's `call` is. `Err`
+    /// is the plugin's refusal, or the wire's failure worded through
+    /// [`fault`](Self::fault).
+    fn scope(
+        &self,
+        call: &'static str,
+        withable: &str,
+        args: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<(), String> {
+        let request = ScopeRequest {
+            call,
+            proto: None,
+            withable,
+            args,
+        };
+        let refused = if call == ENTER {
+            "the plugin refused to set the scope up"
+        } else {
+            "the plugin refused to tear the scope down"
+        };
+        self.exchange::<CallReply>(call, &request)
+            .map_err(|problem| self.fault(problem))?
+            .agreed(refused)
+    }
+
     /// The `comments` call, as the watch's fetch: the unit's current comments, or `None`
     /// for "could not look" — which is what the plugin's own `"comments": null` says, and
     /// what a broken wire says too, after it is latched and diagnosed.
@@ -1402,6 +1437,57 @@ impl PluginActions for TriggerActions {
             ));
         }
         self.wire.action(action, args)
+    }
+
+    /// Another plugin's withable is refused as [`call`](Self::call) refuses its action;
+    /// this plugin's is bound against the manifest, then entered over the child.
+    fn enter(
+        &self,
+        install: &str,
+        withable: &str,
+        args: Vec<(Option<String>, Value)>,
+    ) -> Result<Box<dyn PluginScope>, String> {
+        if !self.serves(install) {
+            return Err(format!(
+                "{install}.{withable}: this trigger's child serves only plugin {}",
+                self.wire.install
+            ));
+        }
+        let args = crate::pluginaction::scope_args(
+            install,
+            &self.wire.plugin,
+            self.wire.schema.as_deref(),
+            withable,
+            args,
+        )?;
+        self.wire
+            .scope(ENTER, withable, &args)
+            .map_err(|problem| format!("{install}.{withable}: {problem}"))?;
+        Ok(Box::new(TriggerScope {
+            wire: Arc::clone(&self.wire),
+            withable: withable.to_string(),
+            args,
+        }))
+    }
+}
+
+/// A withable's scope set up over the trigger child: what its `exit` repeats.
+struct TriggerScope {
+    wire: Arc<Wire>,
+    withable: String,
+    args: serde_json::Map<String, serde_json::Value>,
+}
+
+impl PluginScope for TriggerScope {
+    fn exit(self: Box<Self>) -> Result<(), String> {
+        self.wire
+            .scope(EXIT, &self.withable, &self.args)
+            .map_err(|problem| {
+                format!(
+                    "{}.{} teardown: {problem}",
+                    self.wire.install, self.withable
+                )
+            })
     }
 }
 
@@ -6019,9 +6105,107 @@ line two",
                     .into()
             )
         );
+        let refused = |result: Result<Box<dyn PluginScope>, String>| match result {
+            Ok(_) => panic!("the scope was set up"),
+            Err(err) => err,
+        };
+        assert_eq!(
+            refused(own.enter("@other/kanban", "lock", vec![(None, card_of("kanban:7"))])),
+            "@other/kanban.lock: this trigger's child serves only plugin @acme/kanban"
+        );
+        assert_eq!(
+            refused(own.enter("@acme/kanban", "frobnicate", Vec::new())),
+            "@acme/kanban.frobnicate: plugin `@acme/kanban` declares no withable frobnicate"
+        );
+        assert_eq!(
+            refused(own.enter(
+                "@acme/kanban",
+                "lock",
+                vec![
+                    (None, card_of("kanban:7")),
+                    (Some("colour".into()), text("red"))
+                ]
+            )),
+            "@acme/kanban.lock: has no parameter colour"
+        );
         assert!(
-            plugin.calls_named("call").is_empty(),
+            plugin.calls_named("call").is_empty() && plugin.calls_named("enter").is_empty(),
             "no fault reached the wire"
+        );
+    }
+
+    #[test]
+    fn a_withable_enters_and_exits_over_the_trigger_child() {
+        let plugin = Plugin::kanban(
+            &[],
+            &[
+                (
+                    "enter",
+                    &[
+                        r#"{"ok":true}"#,
+                        r#"{"ok":true}"#,
+                        r#"{"ok":false,"error":"card 7 is locked — ロック中"}"#,
+                        "locked, I think",
+                    ],
+                ),
+                ("exit", &[r#"{"ok":true}"#, r#"{"ok":false}"#]),
+            ],
+        );
+        let armed = Armed::new(&plugin, Vec::new());
+        armed.idle_beat();
+        let own = TriggerActions {
+            wire: Arc::clone(&armed.trigger.inner.units().wire),
+        };
+        let enter = || own.enter("@acme/kanban", "lock", vec![(None, card_of("kanban:7"))]);
+
+        // Set up, an action inside the block, torn down: all on the greeted child.
+        let scope = enter().unwrap_or_else(|err| panic!("the scope is set up: {err}"));
+        let inside = own
+            .call(
+                "@acme/kanban",
+                "move_to",
+                vec![(None, card_of("kanban:7")), (None, text("Doing — 作業中"))],
+            )
+            .expect("the call binds");
+        assert!(inside.ok, "{inside:?}");
+        scope.exit().expect("the scope is torn down");
+        assert_eq!(
+            plugin.call_names(),
+            ["hello", "poll", "enter", "call", "exit"]
+        );
+        let args = serde_json::json!({"card": {"id": "7", "key": "kanban:7"}, "ttl": 300_000});
+        assert_eq!(
+            plugin.calls_named("enter"),
+            [serde_json::json!({"call": "enter", "withable": "lock", "args": args})],
+            "no `proto`: the child was greeted"
+        );
+        assert_eq!(
+            plugin.calls_named("exit"),
+            [serde_json::json!({"call": "exit", "withable": "lock", "args": args})]
+        );
+
+        // A refused teardown is its own failure; the wire stays in step.
+        let scope = enter().unwrap_or_else(|err| panic!("the scope is set up: {err}"));
+        assert_eq!(
+            scope.exit(),
+            Err("@acme/kanban.lock teardown: the plugin refused to tear the scope down".into())
+        );
+        let Err(refused) = enter() else {
+            panic!("a refused setup sets nothing up");
+        };
+        assert_eq!(refused, "@acme/kanban.lock: card 7 is locked — ロック中");
+        armed.idle_beat();
+
+        // A malformed reply is the wire's failure, named as the trigger names it.
+        let Err(broken) = enter() else {
+            panic!("a malformed reply sets nothing up");
+        };
+        assert!(
+            broken.starts_with(
+                "@acme/kanban.lock: trigger kind `card` is provided by plugin `@acme/kanban`: \
+                 it wrote a malformed `enter` reply"
+            ),
+            "{broken}"
         );
     }
 

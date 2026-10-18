@@ -89,11 +89,16 @@
 //!   to inner and the spawn chokepoint takes their meet (§10.2); `with
 //!   git.worktree(rev)` is v1's `in_worktree`, its node, narration and teardown
 //!   included; `with env.vars(m)` overlays the context's environment, the inner scope
-//!   winning. The body's end, `return`, `break`, `fail`, a failure and a stop all leave
-//!   through the teardown, and nested scopes unwind innermost first.
+//!   winning; a plugin's withable asks its plugin to set the scope up and to tear it
+//!   down, over the route its actions take ([`crate::action`]), and a teardown the plugin
+//!   refuses is narrated `[ERR]` and changes nothing. The body's end, `return`, `break`,
+//!   `fail`, a failure and a stop all leave through the teardown, and nested scopes
+//!   unwind innermost first.
 //! - **`with env.vars` opens no trace node**, as v1's `in_env` opens none: its values
 //!   may be secrets, and there is no node kind for it. That is a known gap against
 //!   §19.8's one node per `with` scope.
+//! - **A plugin scope opens no trace node either**, as a plugin action opens none: there
+//!   is no node kind for it.
 //! - **A `parallel` branch runs under a run token of its own**, `<run>+<n>`, `n` drawn
 //!   from the run's counter (`RunContext::branch_seq`), so it is unique across every
 //!   slot and nested `parallel` of one run. The branch's commands, agents and worktree
@@ -160,8 +165,6 @@
 //!   it. It is recorded as v1's `fail` is, a `Lifecycle` node labelled with the located
 //!   reason, closed failed, and a `[fail] <reason>` line, so `afkd runs` reads the run
 //!   failed and a run that faults before its first step still leaves a trace.
-//! - **What a later change builds fails the run** with a located message naming the
-//!   construct and its section: plugin withables.
 
 mod agent;
 mod expr;

@@ -77,6 +77,9 @@ const EXAMPLES: &[&str] = &[
     "worker-config",
     "per-call-transcript",
     "command-config",
+    // Driven by `e2e_plugin_withables.rs`, which lifts its unit from these lines and
+    // compares its `→` lines to the scope requests a real daemon sends.
+    "scope-transcript",
     "handshake-transcript",
     "control-transcript",
     "companion-client",
@@ -95,6 +98,7 @@ const SECTIONS: &[&str] = &[
     "## The trigger protocol",
     "## The worker protocol",
     "## Plugin actions",
+    "## Plugin withables",
     "## Failure and version skew",
     "## Companion plugins: the control wire",
     "## The four verbs, from your side",
@@ -378,6 +382,7 @@ fn the_guide_ships_no_uncopied_example() {
         "trigger-transcript",
         "trigger-calls-transcript",
         "worker-transcript",
+        "scope-transcript",
         "control-transcript",
     ] {
         assert!(

@@ -15,6 +15,11 @@
 //! Everywhere a trigger stamps nothing, the context carries [`ActionHandle::noop`], which
 //! serves no plugin.
 //!
+//! A plugin's withable (lang-v2 §15.2) takes the same two routes: `with kanban.lock(card)
+//! { … }` asks the plugin to set the scope up before the block and returns a
+//! [`PluginScope`], which asks it to tear the scope down after. On the second route the
+//! child is started for the scope and lives for the whole block.
+//!
 //! It also defines [`PostRun`], the facts of the attempt that decided a run's outcome,
 //! which a post-run hook's context carries for its `outcome` parameter (§12.6, §13.8).
 
@@ -36,6 +41,13 @@ pub struct ActionEnd {
     pub duration: Duration,
 }
 
+/// A plugin scope that is set up: what tears it down (lang-v2 §15.2).
+pub trait PluginScope {
+    /// Ask the plugin to tear the scope down. `Err` is the teardown's failure, worded in
+    /// full: `<install>.<withable> teardown: <why>`.
+    fn exit(self: Box<Self>) -> Result<(), String>;
+}
+
 /// The plugin a trigger's attempts and hooks reach over its running child (lang-v2 §16.3).
 ///
 /// `Err` is a fault of the config the checker could not see — an action the plugin does
@@ -55,6 +67,16 @@ pub trait PluginActions: Send + Sync {
         action: &str,
         args: Vec<(Option<String>, Value)>,
     ) -> Result<ActionEnd, String>;
+
+    /// Ask plugin `install` to set up the scope of its withable `withable` with `args`, as
+    /// [`call`](Self::call) takes them. `Err` is the setup's failure, worded in full:
+    /// `<install>.<withable>: <why>`, a refusal and a broken wire alike.
+    fn enter(
+        &self,
+        install: &str,
+        withable: &str,
+        args: Vec<(Option<String>, Value)>,
+    ) -> Result<Box<dyn PluginScope>, String>;
 }
 
 /// The [`PluginActions`] wherever no plugin trigger runs the code: it serves no plugin.
@@ -75,6 +97,18 @@ impl PluginActions for NoActions {
     ) -> Result<ActionEnd, String> {
         Err(format!(
             "{install}.{action}: no plugin trigger serves this context"
+        ))
+    }
+
+    /// Unreached, as [`call`](Self::call) is.
+    fn enter(
+        &self,
+        install: &str,
+        withable: &str,
+        _args: Vec<(Option<String>, Value)>,
+    ) -> Result<Box<dyn PluginScope>, String> {
+        Err(format!(
+            "{install}.{withable}: no plugin trigger serves this context"
         ))
     }
 }
@@ -117,6 +151,16 @@ impl ActionHandle {
     ) -> Result<ActionEnd, String> {
         self.0.call(install, action, args)
     }
+
+    /// Forward [`PluginActions::enter`].
+    pub fn enter(
+        &self,
+        install: &str,
+        withable: &str,
+        args: Vec<(Option<String>, Value)>,
+    ) -> Result<Box<dyn PluginScope>, String> {
+        self.0.enter(install, withable, args)
+    }
 }
 
 /// Plugin actions outside the service's own trigger child (lang-v2 §16.3): each call is
@@ -126,6 +170,9 @@ impl ActionHandle {
 /// [`PluginCommandRunner`](crate::command::PluginCommandRunner) does, so the child runs
 /// under the context's sandbox, env and working dir and in its run's process group.
 /// `Err` and [`ActionEnd`] split as for [`PluginActions::call`].
+///
+/// A withable's scope is one child too, started at [`enter`](Self::enter) and ended when
+/// its [`PluginScope`] exits, so it lives for the whole block.
 pub trait PluginCalls {
     /// Call `action` of plugin `install` with `args`, in written order, from `ctx`.
     fn call(
@@ -135,6 +182,16 @@ pub trait PluginCalls {
         args: Vec<(Option<String>, Value)>,
         ctx: &RunContext,
     ) -> Result<ActionEnd, String>;
+
+    /// Set up the scope of withable `withable` of plugin `install` with `args`, from `ctx`,
+    /// as [`PluginActions::enter`] does.
+    fn enter(
+        &self,
+        install: &str,
+        withable: &str,
+        args: Vec<(Option<String>, Value)>,
+        ctx: &RunContext,
+    ) -> Result<Box<dyn PluginScope>, String>;
 }
 
 /// The default [`PluginCalls`]: every call faults, naming the action.
@@ -154,6 +211,18 @@ impl PluginCalls for NoPluginCalls {
     ) -> Result<ActionEnd, String> {
         Err(format!(
             "{install}.{action}: plugin actions are not available here"
+        ))
+    }
+
+    fn enter(
+        &self,
+        install: &str,
+        withable: &str,
+        _args: Vec<(Option<String>, Value)>,
+        _ctx: &RunContext,
+    ) -> Result<Box<dyn PluginScope>, String> {
+        Err(format!(
+            "{install}.{withable}: plugin withables are not available here"
         ))
     }
 }
@@ -190,6 +259,14 @@ mod tests {
             err,
             "@acme/kanban.move_to: no plugin trigger serves this context"
         );
+        let card = vec![(None, Value::Str("kanban:42 — 看板".into()))];
+        let Err(err) = noop.enter("@acme/kanban", "lock", card) else {
+            panic!("no trigger child to set a scope up over");
+        };
+        assert_eq!(
+            err,
+            "@acme/kanban.lock: no plugin trigger serves this context"
+        );
     }
 
     #[test]
@@ -201,6 +278,13 @@ mod tests {
         assert_eq!(
             err,
             "@acme/kanban.note: plugin actions are not available here"
+        );
+        let Err(err) = NoPluginCalls.enter("@acme/kanban", "lock", Vec::new(), &ctx) else {
+            panic!("nothing is wired");
+        };
+        assert_eq!(
+            err,
+            "@acme/kanban.lock: plugin withables are not available here"
         );
     }
 }

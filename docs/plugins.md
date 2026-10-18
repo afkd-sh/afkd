@@ -109,7 +109,7 @@ Thirteen top-level keys:
 | `[[handle]]` | table array | no | one [handle type](#the-tables): an item your plugin hands over |
 | `[[kind]]` | table array | no | one [trigger or worker kind](#the-tables) this plugin provides |
 | `[[action]]` | table array | no | one [action](#plugin-actions) a service's code may call |
-| `[[withable]]` | table array | no | one [withable](#the-tables) a `with` block may open |
+| `[[withable]]` | table array | no | one [withable](#plugin-withables) a `with` block may open |
 | `[config]` | table | shape-conditional | a companion's own [settings](#the-tables), as `[[config.setting]]`s |
 
 `exec` is **conditional, not optional**: a `provider` or a `companion` without one is
@@ -271,7 +271,7 @@ provides as **typed** tables: which kind is the main one, every setting's type, 
 types and their fields, each run slot's signature and whether it runs before or after the
 run, and every action's signature.
 
-A proto 2 provider's trigger kinds, their hooks and its actions run today. The runtime for
+A proto 2 provider's trigger kinds, their hooks, its actions and its withables run today. The runtime for
 its worker kinds is on its way ([the worker protocol](#the-worker-protocol)).
 
 <!-- example: manifest-v2 -->
@@ -570,7 +570,8 @@ frontmatter declares.
 
 A trigger plugin is **one long-lived child per arming**, spoken to in newline-delimited
 JSON on its stdin and stdout. Three calls every plugin answers, a `call` for each
-[action](#plugin-actions) its service calls, plus five optional ones it may opt into (see
+[action](#plugin-actions) its service calls, an `enter` and an `exit` for each
+[withable](#plugin-withables) its code opens, plus five optional ones it may opt into (see
 *Optional calls* below), and afkd always speaks first:
 
 <!-- example: trigger-transcript -->
@@ -1106,6 +1107,70 @@ digest :: service(interval) {
 
 The digest is not a service of the `inbox` kind, so each run's `note` is
 [a child for one call](#a-child-for-one-call), started in the digest's `work_dir`.
+
+## Plugin withables
+
+A **withable** is a scope your plugin sets up and tears down around a block of a service's
+code: hold a lock on a card while an agent works it, say. You declare it as a
+[`[[withable]]`](#the-tables), and a file that imports your plugin opens it with `with`:
+
+```text
+with kanban.lock(card) {
+  builder <- "fix the card"
+}
+```
+
+afkd asks your plugin to set the scope up before the block's first statement, and to tear
+it down after its last, however the block ends: at its end, by `return` or `break`, by
+`fail(…)`, by a statement that fails, or by a stop. Nested scopes are torn down innermost
+first. A withable's arguments are checked against its `[[withable.param]]`s at load, as an
+action's are.
+
+### The scope requests
+
+The setup is an `enter` request and the teardown an `exit` request, each answered as a
+`call` is. You do not list them at `hello`: every proto 2 plugin that declares a
+`[[withable]]` answers both.
+
+<!-- example: scope-transcript -->
+```text
+→ {"call":"enter","withable":"lock","args":{"card":{"id":"42","key":"kanban:42"}}}
+← {"ok":true}
+→ {"call":"exit","withable":"lock","args":{"card":{"id":"42","key":"kanban:42"}}}
+← {"ok":true}
+```
+
+- **`withable` is the manifest's own name**, and `args` is bound exactly as a `call`'s:
+  by parameter name, defaults filled, a handle as `{"id":…,"key":…}`.
+- **`exit` repeats `enter`'s `withable` and `args`.** There is no scope id, so pair the two
+  by that pair. Two `parallel` branches that open the same scope with the same arguments
+  send two `enter`s and two `exit`s of one pair, so count them, as a re-entrant lock does.
+- **A refused `enter` fails the run at the `with`.** The block does not run, and no `exit`
+  follows. The run's error names the withable by its install name and gives your `error`:
+  `@acme/kanban.lock: card 42 is locked by another run`, or
+  `@acme/kanban.lock: the plugin refused to set the scope up` when you send none.
+- **A refused `exit` is logged, and the run's outcome stands**: the block has already
+  ended. The service log reads `[ERR] @acme/kanban.lock teardown: <your error>`, or
+  `… teardown: the plugin refused to tear the scope down` when you send none.
+- **The 60-second call deadline applies to each request.** A missed reply to `enter` fails
+  the run, and a missed reply to `exit` is logged as a failed teardown.
+
+### Which child gets them
+
+In a service of your own trigger kind, both requests go to the trigger child that service
+is already running, as its actions do. A child restarted mid-block after a missed reply can
+receive an `exit` for a scope it never saw, so answer `{"ok":true}` for a scope you do not
+hold. If the restart is still waiting when the block ends, no `exit` is sent at all: the
+teardown fails with the wire's reason, ending `waiting to restart it`, and is logged like
+any refused teardown.
+
+Anywhere else, afkd starts a child for the scope, the way it starts
+[a child for one call](#a-child-for-one-call): no `hello`, an `enter` that carries
+`"proto":2`, and the calling service's `work_dir`, `env` and `sandbox`. That child receives
+exactly `enter` and then `exit`, lives for the whole block, and is then ended. Actions the
+block calls get children of their own. A kill aimed at the run, such as an agent's deadline
+or a cancelled `parallel` branch, does not reach the scope's child, so its `exit` still
+arrives.
 
 ## Failure and version skew
 

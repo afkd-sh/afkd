@@ -29,6 +29,25 @@
 //! **stdout is protocol; stderr is the debug channel** (ADR-0082 §6). The child's stderr is
 //! teed into the run's captured output under the `[<install name>:err]` tag.
 //!
+//! **A withable's scope is one child for its block** (lang-v2 §15.2). Its `enter` is the
+//! first request, carrying the `proto` as a call's does, and its `exit` the second and
+//! last, with the same `withable` and `args`; the block runs between them, and its own
+//! actions get children of their own:
+//!
+//! ```text
+//! → {"call":"enter","proto":2,"withable":"lock","args":{"card":{"id":"42","key":"kanban:42"},"ttl":300000}}
+//! ← {"ok":true}                           or {"ok":false,"error":"card 42 is locked"}
+//! → {"call":"exit","withable":"lock","args":{"card":{"id":"42","key":"kanban:42"},"ttl":300000}}
+//! ← {"ok":true}
+//! ```
+//!
+//! That child is registered under `scope~<run token>`, which no kill aimed at the run
+//! [covers](afkd_engine::context::RunToken::covers): an agent deadline, a cancelled
+//! `parallel` branch or a force-abandon would otherwise end it mid-block, and its `exit`,
+//! the teardown the plugin is owed however the block ended, would never arrive. It is
+//! still bounded: each request by the per-call deadline, its group ended by pgid after
+//! `exit` or when its scope is dropped, and every group by `kill_all` at shutdown.
+//!
 //! The child itself — spawn, one-in-one-out call, teardown — is shared with
 //! [`plugincommand`](crate::plugincommand)'s per-invocation child.
 
@@ -41,14 +60,14 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-use afkd_engine::action::{ActionEnd, PluginCalls};
+use afkd_engine::action::{ActionEnd, PluginCalls, PluginScope};
 use afkd_engine::context::RunContext;
 use afkd_engine::log::LogStream;
 use afkd_lang::Value;
 use afkd_system::{drain_capturing, source_prefix, ChildProcessGroups, Pid, SpawnSpec, SpawnStdio};
 
 use crate::factories::ProviderRegistry;
-use crate::pluginaction::{call_args, CallReply};
+use crate::pluginaction::{call_args, scope_args, CallReply, ScopeRequest, ENTER, EXIT};
 use crate::plugins::ActionProvider;
 use crate::plugintrigger::{frame_replies, Precall, ReplyLine, OUT_OF_TURN};
 use crate::proto::MAX_LINE;
@@ -78,7 +97,8 @@ pub(crate) struct PluginCallAdapter {
 }
 
 impl PluginCallAdapter {
-    /// The adapter over every provider `providers` found installed that declares actions.
+    /// The adapter over every provider `providers` found installed that declares actions
+    /// or withables.
     pub(crate) fn new(
         providers: &ProviderRegistry,
         process_groups: Arc<ChildProcessGroups>,
@@ -111,8 +131,7 @@ impl PluginCallAdapter {
         // Unconditional: ok, refused, malformed, crashed and timed-out alike. A per-call
         // child that outlived its call would accumulate for the life of the daemon.
         live.end();
-        serde_json::from_str(&reply?)
-            .map_err(|err| format!("it wrote a malformed `{CALL}` reply: {err}"))
+        decoded(reply, CALL)
     }
 }
 
@@ -153,6 +172,105 @@ impl PluginCalls for PluginCallAdapter {
             duration: started.elapsed(),
         })
     }
+
+    /// Start a child for the scope, under a token no run kill covers, and send it `enter`;
+    /// the child is ended on any failure, and otherwise held by the scope until `exit`.
+    fn enter(
+        &self,
+        install: &str,
+        withable: &str,
+        args: Vec<(Option<String>, Value)>,
+        ctx: &RunContext,
+    ) -> Result<Box<dyn PluginScope>, String> {
+        // Unreachable after the checker, answered as `call` answers it.
+        let provider = self.providers.get(install).ok_or_else(|| {
+            format!("{install}.{withable}: no installed plugin {install} declares withables")
+        })?;
+        let args = scope_args(
+            install,
+            &provider.plugin,
+            Some(&provider.schema),
+            withable,
+            args,
+        )?;
+        let request = |call, proto| {
+            crate::proto::to_line(&ScopeRequest {
+                call,
+                proto,
+                withable,
+                args: &args,
+            })
+        };
+        let fault = |problem: String| format!("{install}.{withable}: {problem}");
+        let token = format!("scope~{}", ctx.run_token);
+        let mut live = Live::spawn_under(
+            &provider.exec,
+            &provider.install,
+            &token,
+            ctx,
+            &self.process_groups,
+        )
+        .map_err(fault)?;
+        let entered = decoded(
+            live.call(
+                ENTER,
+                &request(ENTER, Some(provider.proto)),
+                self.call_deadline,
+            ),
+            ENTER,
+        )
+        .and_then(|reply| reply.agreed("the plugin refused to set the scope up"));
+        if let Err(problem) = entered {
+            live.end();
+            return Err(fault(problem));
+        }
+        Ok(Box::new(CallScope {
+            live: Some(live),
+            exit: request(EXIT, None),
+            name: format!("{install}.{withable}"),
+            deadline: self.call_deadline,
+        }))
+    }
+}
+
+/// A reply line decoded as the `call` reply, or why it is not one.
+fn decoded(line: Result<String, String>, call: &str) -> Result<CallReply, String> {
+    serde_json::from_str(&line?)
+        .map_err(|err| format!("it wrote a malformed `{call}` reply: {err}"))
+}
+
+/// A withable's scope set up in a child of its own: the child, held for the block, and
+/// the `exit` line that tears the scope down, built at `enter` from the same arguments.
+struct CallScope {
+    /// Taken by `exit`; still held on drop only when the scope was never exited.
+    live: Option<Live>,
+    exit: String,
+    /// `<install>.<withable>`, as a teardown failure names it.
+    name: String,
+    deadline: Duration,
+}
+
+impl PluginScope for CallScope {
+    /// Send `exit`, then end the child whichever way it answered.
+    fn exit(mut self: Box<Self>) -> Result<(), String> {
+        let Some(mut live) = self.live.take() else {
+            return Ok(());
+        };
+        let answered = decoded(live.call(EXIT, &self.exit, self.deadline), EXIT)
+            .and_then(|reply| reply.agreed("the plugin refused to tear the scope down"));
+        live.end();
+        answered.map_err(|problem| format!("{} teardown: {problem}", self.name))
+    }
+}
+
+impl Drop for CallScope {
+    /// A scope dropped unexited still ends its child, with no `exit` sent: the child is
+    /// ended on every path.
+    fn drop(&mut self) {
+        if let Some(live) = self.live.take() {
+            live.end();
+        }
+    }
 }
 
 /// The request for one call: the trigger child's `call` request, plus the `proto` no
@@ -186,6 +304,17 @@ impl Live {
         ctx: &RunContext,
         process_groups: &Arc<ChildProcessGroups>,
     ) -> Result<Self, String> {
+        Self::spawn_under(exec, tag, ctx.run_token.as_str(), ctx, process_groups)
+    }
+
+    /// [`spawn`](Self::spawn), its group registered under `token` rather than the run's.
+    fn spawn_under(
+        exec: &Path,
+        tag: &str,
+        token: &str,
+        ctx: &RunContext,
+        process_groups: &Arc<ChildProcessGroups>,
+    ) -> Result<Self, String> {
         // Field for field the `run_cmd` spec (`system::command`), which is what confines
         // this child exactly as the command beside it: the working dir, the worktree
         // backing store as structural grants with its read-only islands, the run's env,
@@ -200,11 +329,12 @@ impl Live {
             .sandbox_context(ctx.run_context_map())
             .stdio(SpawnStdio::PipedDuplex);
 
-        // The run's own token, so the run deadline and the supervisor's force-abandon
-        // still reach a wedged child; the teardown below is pgid-precise for exactly the
-        // reason this registration is token-wide.
+        // The run's own token for a call, so the run deadline and the supervisor's
+        // force-abandon still reach a wedged child; the teardown below is pgid-precise for
+        // exactly the reason this registration is token-wide. A scope's child passes a
+        // token of its own (see the module doc).
         let (mut child, pgid) = process_groups
-            .spawn_in_group(ctx.run_token.as_str(), &spec, &ctx.sandbox)
+            .spawn_in_group(token, &spec, &ctx.sandbox)
             .map_err(|err| format!("its executable {} could not be run: {err}", exec.display()))?;
         let Some(stdin) = child.stdin.take() else {
             // Unreachable with `PipedDuplex`, but a child with no write half is a child
@@ -360,6 +490,7 @@ mod tests {
     use afkd_config::{SettingsEntry, SettingsTree, SettingsValue};
     use afkd_engine::context::RunToken;
     use afkd_engine::log::CapturedOutput;
+    use afkd_engine::process::ProcessGroups;
     use afkd_engine::sandbox::{SandboxPolicy, SandboxStack};
     use afkd_engine::testutil::RecordingSink;
     use afkd_lang::Entries;
@@ -385,9 +516,14 @@ mod tests {
     /// The registry over `@acme/kanban` holding `body` as its executable — built through
     /// the **real** discovery walk, so `exec` and the schema are what production reads.
     fn registry(tmp: &Path, body: &str) -> ProviderRegistry {
-        let dir = tmp.join("@acme").join("kanban");
+        registry_of(tmp, "@acme/kanban", &manifest(), body)
+    }
+
+    /// [`registry`] over plugin `install`, whose manifest is `manifest`.
+    fn registry_of(tmp: &Path, install: &str, manifest: &str, body: &str) -> ProviderRegistry {
+        let dir = tmp.join(install);
         std::fs::create_dir_all(&dir).expect("mk the plugin dir");
-        std::fs::write(dir.join(crate::plugins::MANIFEST_FILENAME), manifest()).expect("manifest");
+        std::fs::write(dir.join(crate::plugins::MANIFEST_FILENAME), manifest).expect("manifest");
         let exec = dir.join("bot");
         std::fs::write(&exec, body).expect("write the plugin executable");
         std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).expect("chmod");
@@ -828,5 +964,281 @@ mod tests {
         assert!(end.error.contains("could not be run"), "{}", end.error);
         assert!(!marker.exists(), "nothing ran");
         assert_eq!(groups.tracked_groups(), 0);
+    }
+
+    // --- a withable's scope in a child of its own: `enter`, the block, `exit` ---
+
+    /// The reply a hung plugin never gives: it sleeps instead.
+    const HANG: &str = "hang";
+    const OK: &str = r#"{"ok":true}"#;
+
+    /// A `#!/bin/sh` plugin that serves every line it reads: it logs its pid and the line
+    /// into `seen`, then answers `enter` with `enter` and anything else with `exit`, or
+    /// sleeps for a [`HANG`].
+    fn scoped(seen: &Path, enter: &str, exit: &str) -> String {
+        format!(
+            "#!/bin/sh\nwhile IFS= read -r request; do\n\
+             \x20 printf '%s %s\\n' \"$$\" \"$request\" >> '{seen}'\n\
+             \x20 case $request in\n\
+             \x20   *'\"call\":\"enter\"'*) reply='{enter}' ;;\n\
+             \x20   *) reply='{exit}' ;;\n\
+             \x20 esac\n\
+             \x20 if [ \"$reply\" = {HANG} ]; then sleep 600; fi\n\
+             \x20 printf '%s\\n' \"$reply\"\n\
+             done\n",
+            seen = seen.display()
+        )
+    }
+
+    /// Each request the plugin logged into `seen`: the pid that read it, and the request.
+    fn logged(seen: &Path) -> Vec<(String, serde_json::Value)> {
+        std::fs::read_to_string(seen)
+            .unwrap_or_default()
+            .lines()
+            .map(|line| {
+                let (pid, request) = line.split_once(' ').expect("a pid, then the request");
+                let request = serde_json::from_str(request).expect("the request is JSON");
+                (pid.to_string(), request)
+            })
+            .collect()
+    }
+
+    /// An adapter over `providers` whose per-request deadline is `deadline`, and its groups.
+    fn adapter(
+        providers: &ProviderRegistry,
+        deadline: Duration,
+    ) -> (PluginCallAdapter, Arc<ChildProcessGroups>) {
+        let groups = ChildProcessGroups::new();
+        let adapter =
+            PluginCallAdapter::new(providers, Arc::clone(&groups)).with_call_deadline(deadline);
+        (adapter, groups)
+    }
+
+    /// `lock(card)`, the fixture's withable, as code enters it.
+    fn lock_card() -> Vec<(Option<String>, Value)> {
+        vec![(None, card())]
+    }
+
+    /// The `args` both scope requests carry for [`lock_card`]: the item, and the `ttl`
+    /// the manifest defaults.
+    fn lock_args() -> serde_json::Value {
+        serde_json::json!({"card": {"id": "42", "key": "kanban:42"}, "ttl": 300_000})
+    }
+
+    #[test]
+    fn a_scope_is_one_child_for_its_block_entered_then_exited() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let seen = tmp.path().join("scope.log");
+        let providers = registry(tmp.path(), &scoped(&seen, OK, OK));
+        let (adapter, groups) = adapter(&providers, Duration::from_secs(5));
+        let scope = adapter
+            .enter("@acme/kanban", "lock", lock_card(), &ctx(tmp.path()))
+            .unwrap_or_else(|err| panic!("the scope is set up: {err}"));
+        assert_eq!(groups.tracked_groups(), 1, "the child lives for the block");
+        assert_eq!(logged(&seen).len(), 1, "only `enter` so far");
+        scope.exit().expect("the scope is torn down");
+        assert_eq!(groups.tracked_groups(), 0, "ended after `exit`");
+
+        let requests = logged(&seen);
+        assert_eq!(requests.len(), 2, "{requests:?}");
+        assert_eq!(requests[0].0, requests[1].0, "one child for the scope");
+        assert_eq!(
+            requests[0].1,
+            serde_json::json!({"call": "enter", "proto": 2, "withable": "lock", "args": lock_args()})
+        );
+        assert_eq!(
+            requests[1].1,
+            serde_json::json!({"call": "exit", "withable": "lock", "args": lock_args()}),
+            "`exit` repeats `enter`'s withable and args, and no `proto`"
+        );
+    }
+
+    #[test]
+    fn a_refused_or_broken_setup_fails_naming_the_withable_and_leaves_no_group() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        for (tag, reply, want) in [
+            (
+                "said",
+                r#"{"ok":false,"error":"card 42 is locked — ロック中\nby run 7"}"#,
+                "@acme/kanban.lock: card 42 is locked — ロック中\nby run 7",
+            ),
+            (
+                "bare",
+                r#"{"ok":false}"#,
+                "@acme/kanban.lock: the plugin refused to set the scope up",
+            ),
+            (
+                "malformed",
+                "locked, I think",
+                "@acme/kanban.lock: it wrote a malformed `enter` reply",
+            ),
+            (
+                "hung",
+                HANG,
+                "@acme/kanban.lock: it did not answer `enter` within 0.2s",
+            ),
+        ] {
+            let root = tmp.path().join(tag);
+            std::fs::create_dir_all(&root).expect("mk a root per reply");
+            let seen = root.join("scope.log");
+            let providers = registry(&root, &scoped(&seen, reply, OK));
+            let (adapter, groups) = adapter(&providers, Duration::from_millis(200));
+            let Err(err) = adapter.enter("@acme/kanban", "lock", lock_card(), &ctx(&root)) else {
+                panic!("`{tag}`: the scope was set up");
+            };
+            assert!(err.starts_with(want), "`{tag}` got {err}");
+            assert_eq!(groups.tracked_groups(), 0, "`{tag}` left a group behind");
+            let calls: Vec<serde_json::Value> = logged(&seen)
+                .into_iter()
+                .map(|(_, r)| r["call"].clone())
+                .collect();
+            assert_eq!(
+                calls,
+                ["enter"],
+                "`{tag}`: no `exit` for a scope never set up"
+            );
+        }
+    }
+
+    #[test]
+    fn a_refused_teardown_is_its_own_failure_and_the_child_still_ends() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        for (tag, reply, want) in [
+            (
+                "said",
+                r#"{"ok":false,"error":"the lock had already expired — 期限切れ"}"#,
+                "@acme/kanban.lock teardown: the lock had already expired — 期限切れ",
+            ),
+            (
+                "bare",
+                r#"{"ok":false,"error":""}"#,
+                "@acme/kanban.lock teardown: the plugin refused to tear the scope down",
+            ),
+            (
+                "hung",
+                HANG,
+                "@acme/kanban.lock teardown: it did not answer `exit` within 0.2s",
+            ),
+        ] {
+            let root = tmp.path().join(tag);
+            std::fs::create_dir_all(&root).expect("mk a root per reply");
+            let providers = registry(&root, &scoped(&root.join("scope.log"), OK, reply));
+            let (adapter, groups) = adapter(&providers, Duration::from_millis(200));
+            let scope = adapter
+                .enter("@acme/kanban", "lock", lock_card(), &ctx(&root))
+                .unwrap_or_else(|err| panic!("`{tag}`: the scope is set up: {err}"));
+            assert_eq!(scope.exit(), Err(want.to_string()), "{tag}");
+            assert_eq!(groups.tracked_groups(), 0, "`{tag}` left a group behind");
+        }
+    }
+
+    #[test]
+    fn a_scope_that_does_not_bind_faults_and_spawns_nothing() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let marker = tmp.path().join("ran.marker");
+        let body = format!("#!/bin/sh\n: > '{}'\n", marker.display());
+        let providers = registry(tmp.path(), &body);
+        let (adapter, groups) = adapter(&providers, Duration::from_secs(5));
+        for (install, withable, args, want) in [
+            (
+                "@acme/kanban",
+                "frobnicate",
+                lock_card(),
+                "@acme/kanban.frobnicate: plugin `@acme/kanban` declares no withable frobnicate",
+            ),
+            (
+                "@acme/kanban",
+                "lock",
+                vec![
+                    (None, card()),
+                    (Some("colour".into()), Value::Str("red".into())),
+                ],
+                "@acme/kanban.lock: has no parameter colour",
+            ),
+            (
+                "@other/board",
+                "lock",
+                lock_card(),
+                "@other/board.lock: no installed plugin @other/board declares withables",
+            ),
+        ] {
+            let Err(err) = adapter.enter(install, withable, args, &ctx(tmp.path())) else {
+                panic!("{want}: the scope was set up");
+            };
+            assert_eq!(err, want);
+        }
+        assert_eq!(groups.tracked_groups(), 0);
+        assert!(!marker.exists(), "nothing was spawned");
+    }
+
+    #[test]
+    fn no_run_kill_reaches_a_scopes_child() {
+        // An agent deadline, a cancelled `parallel` branch and a force-abandon all aim at
+        // the run's token; the scope's child must outlive them to receive its `exit`.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let seen = tmp.path().join("scope.log");
+        let providers = registry(tmp.path(), &scoped(&seen, OK, OK));
+        let (adapter, groups) = adapter(&providers, Duration::from_secs(5));
+        let ctx = ctx(tmp.path());
+        let scope = adapter
+            .enter("@acme/kanban", "lock", lock_card(), &ctx)
+            .unwrap_or_else(|err| panic!("the scope is set up: {err}"));
+        let run = ctx.run_token.as_str();
+        groups.kill_group_now(run);
+        groups.terminate_group(run, Duration::from_millis(100));
+        groups.kill_group(run);
+        assert_eq!(scope.exit(), Ok(()), "the child answered its `exit`");
+        let calls: Vec<serde_json::Value> = logged(&seen)
+            .into_iter()
+            .map(|(_, r)| r["call"].clone())
+            .collect();
+        assert_eq!(calls, ["enter", "exit"]);
+        assert_eq!(groups.tracked_groups(), 0);
+    }
+
+    #[test]
+    fn a_scope_dropped_unexited_still_ends_its_child() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let seen = tmp.path().join("scope.log");
+        let providers = registry(tmp.path(), &scoped(&seen, OK, OK));
+        let (adapter, groups) = adapter(&providers, Duration::from_secs(5));
+        let scope = adapter
+            .enter("@acme/kanban", "lock", lock_card(), &ctx(tmp.path()))
+            .unwrap_or_else(|err| panic!("the scope is set up: {err}"));
+        assert_eq!(groups.tracked_groups(), 1);
+        drop(scope);
+        assert_eq!(groups.tracked_groups(), 0);
+        assert_eq!(logged(&seen).len(), 1, "no `exit` is sent on drop");
+    }
+
+    #[test]
+    fn a_provider_declaring_only_withables_gets_a_per_call_child() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let seen = tmp.path().join("scope.log");
+        let manifest = "name = \"@acme/locks\"\nversion = \"0.1.0\"\nproto = 2\n\
+                        shape = \"provider\"\nsource = \"https://example.com/afkd-locks\"\n\
+                        exec = \"bot\"\n\n[[withable]]\nname = \"hold\"\n\n  \
+                        [[withable.param]]\n  name = \"name\"\n  type = \"string\"\n  \
+                        required = true\n";
+        let providers = registry_of(tmp.path(), "@acme/locks", manifest, &scoped(&seen, OK, OK));
+        assert!(
+            providers
+                .plugin_action_providers()
+                .contains_key("@acme/locks"),
+            "{:?}",
+            providers.plugin_action_providers().keys()
+        );
+        let (adapter, _) = adapter(&providers, Duration::from_secs(5));
+        let name = vec![(None, Value::Str("digest — 夜間 ✓".into()))];
+        let scope = adapter
+            .enter("@acme/locks", "hold", name, &ctx(tmp.path()))
+            .unwrap_or_else(|err| panic!("the scope is set up: {err}"));
+        scope.exit().expect("the scope is torn down");
+        let requests = logged(&seen);
+        assert_eq!(
+            requests[0].1,
+            serde_json::json!({"call": "enter", "proto": 2, "withable": "hold", "args": {"name": "digest — 夜間 ✓"}})
+        );
+        assert_eq!(requests[1].1["call"], "exit");
     }
 }

@@ -396,8 +396,9 @@ impl ProviderRegistry {
         self.plugins.commands()
     }
 
-    /// Every proto 2 provider that declares actions, keyed by install name — the
-    /// snapshot [`PluginCallAdapter`](crate::plugincall::PluginCallAdapter) is built over.
+    /// Every proto 2 provider that declares actions or withables, keyed by install name —
+    /// the snapshot [`PluginCallAdapter`](crate::plugincall::PluginCallAdapter) is built
+    /// over.
     pub(crate) fn plugin_action_providers(&self) -> &BTreeMap<String, ActionProvider> {
         self.plugins.action_providers()
     }

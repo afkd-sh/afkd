@@ -342,8 +342,9 @@ pub(crate) struct PluginKind {
     pub(crate) schema: Option<Arc<afkd_lang::PluginSchema>>,
 }
 
-/// A proto 2 provider whose actions code may call (lang-v2 §16.3): what a child started for
-/// one call needs, beside a trigger child's.
+/// A proto 2 provider whose actions code may call (lang-v2 §16.3), or whose withables it
+/// may enter (§15.2): what a child started for one call or one scope needs, beside a
+/// trigger child's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ActionProvider {
     /// The plugin as its manifest names it, for the sentences about it.
@@ -356,7 +357,8 @@ pub(crate) struct ActionProvider {
     pub(crate) exec: PathBuf,
     /// The plugin protocol its manifest declares, which the call request carries.
     pub(crate) proto: u32,
-    /// Its typed schema, whose actions a call's arguments are bound against.
+    /// Its typed schema, whose actions and withables a call's and a scope's arguments are
+    /// bound against.
     pub(crate) schema: Arc<afkd_lang::PluginSchema>,
 }
 
@@ -973,7 +975,7 @@ impl Plugins {
                     PluginKind::v2_kind(name, kind, exec, decl, &schema, true),
                 );
             }
-            if !schema.actions.is_empty() {
+            if !(schema.actions.is_empty() && schema.withables.is_empty()) {
                 self.v2_actions.insert(
                     install.clone(),
                     ActionProvider {
@@ -1130,8 +1132,8 @@ impl Plugins {
         self.workers.get(kind).or_else(|| self.v2_workers.get(kind))
     }
 
-    /// Every proto 2 provider that declares actions, keyed by install name — the table
-    /// the per-call adapter is built over.
+    /// Every proto 2 provider that declares actions or withables, keyed by install name —
+    /// the table the per-call adapter is built over.
     pub(crate) fn action_providers(&self) -> &BTreeMap<String, ActionProvider> {
         &self.v2_actions
     }

@@ -21,8 +21,13 @@
 //!
 //! Every fault names the action as `<install>.<name>`, the way the failure text
 //! of the `<leaf>.Error` it would have been names it.
+//!
+//! A withable (lang-v2 §15.2) is typed the same way, against the manifest's
+//! `[[withable]]` tables: its scope is an [`ENTER`] request before the block and an
+//! [`EXIT`] request after it, each carrying the withable's name and its arguments, bound
+//! once and sent twice, and each answered as a `call` is.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use afkd_lang::schema::{CallSchema, ParamSchema, ParamType};
 use afkd_lang::{Entries, Float, PluginSchema, Value, ValueType};
@@ -47,7 +52,43 @@ pub(crate) fn call_args(
     bind(install, action, declared, args)
 }
 
-/// The `call` reply, on either wire: whether the plugin did the action, and why not.
+/// The request that asks a plugin to set a withable's scope up.
+pub(crate) const ENTER: &str = "enter";
+/// The request that asks a plugin to tear a withable's scope down.
+pub(crate) const EXIT: &str = "exit";
+
+/// An [`ENTER`] or [`EXIT`] request: the withable by its manifest name and its bound
+/// arguments, the same on both. `proto` is carried only where no `hello` was: by the
+/// `enter` that starts a child for the scope.
+#[derive(Debug, Serialize)]
+pub(crate) struct ScopeRequest<'a> {
+    pub(crate) call: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) proto: Option<u32>,
+    pub(crate) withable: &'a str,
+    pub(crate) args: &'a serde_json::Map<String, serde_json::Value>,
+}
+
+/// The `args` object of the scope requests for withable `withable` of plugin `plugin`,
+/// installed as `install`: `args` bound against the withable `schema` declares, as
+/// [`call_args`] binds an action's.
+pub(crate) fn scope_args(
+    install: &str,
+    plugin: &str,
+    schema: Option<&PluginSchema>,
+    withable: &str,
+    args: Vec<(Option<String>, Value)>,
+) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    let declared = schema
+        .and_then(|schema| schema.withables.get(withable))
+        .ok_or_else(|| {
+            format!("{install}.{withable}: plugin `{plugin}` declares no withable {withable}")
+        })?;
+    bind(install, withable, declared, args)
+}
+
+/// The `call` reply, on either wire: whether the plugin did the action, and why not. A
+/// scope request is answered the same way.
 #[derive(Debug, Deserialize)]
 pub(crate) struct CallReply {
     ok: bool,
@@ -59,13 +100,27 @@ impl CallReply {
     /// The call's `(ok, error)`: a refusal's error is the plugin's own text, or a plain
     /// refusal when it gave none.
     pub(crate) fn verdict(self) -> (bool, String) {
+        self.verdict_or("the plugin refused the action")
+    }
+
+    /// A scope request's answer: `Err` a refusal's error, the plugin's own text, or
+    /// `refused` when it gave none.
+    pub(crate) fn agreed(self, refused: &str) -> Result<(), String> {
+        match self.verdict_or(refused) {
+            (true, _) => Ok(()),
+            (false, error) => Err(error),
+        }
+    }
+
+    /// [`verdict`](Self::verdict), `refused` the text of a refusal that gave none.
+    fn verdict_or(self, refused: &str) -> (bool, String) {
         match self {
             Self { ok: true, .. } => (true, String::new()),
             Self { ok: false, error } => (
                 false,
                 error
                     .filter(|error| !error.is_empty())
-                    .unwrap_or_else(|| "the plugin refused the action".to_string()),
+                    .unwrap_or_else(|| refused.to_string()),
             ),
         }
     }

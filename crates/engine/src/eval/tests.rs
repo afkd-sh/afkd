@@ -23,7 +23,7 @@ use afkd_lang::schema::{
 use afkd_lang::types::Type;
 use afkd_lang::{CheckOptions, InstalledPlugin, LoadOptions, PluginShape, ResolveOptions, Value};
 
-use crate::action::{ActionEnd, ActionHandle, PluginActions, PluginCalls, PostRun};
+use crate::action::{ActionEnd, ActionHandle, PluginActions, PluginCalls, PluginScope, PostRun};
 use crate::clock::{Clock, WaitOutcome};
 use crate::command::{
     shell_quote, CommandOutcome, CommandRunner, CommandStatus, NoopPluginCommands, ShellCommand,
@@ -60,7 +60,8 @@ use super::{Evaluator, Fault, Seams};
 /// pre-run hook `on_claim`, passed the card alone, and post-run hooks `on_done`, `on_fail`
 /// and `on_park`, each passed the run, the card and the outcome. Its worker kind `scorer` replies
 /// four fields beyond the core ones, one of them a `turns` of its own. It declares the
-/// handle type `Card` with fields `title`, `url` and `labels`, the value `me`, the withable `lock`, and the actions the tests
+/// handle type `Card` with fields `title`, `url` and `labels`, the value `me`, the withable
+/// `lock(card, ~name)`, a `Card` and an optional string, and the actions the tests
 /// call: `move_to(list, ~at)`, `add_member(member)`, `comment(text, count, ids)` with the
 /// last two optional, `note(text, ~labels)` and `frobnicate()`, which the running plugin
 /// refuses.
@@ -153,7 +154,19 @@ impl Kanban {
             triggers: BTreeMap::from([("card".into(), card)]),
             workers: BTreeMap::from([("scorer".into(), scorer)]),
             actions,
-            withables: BTreeMap::from([("lock".into(), call(Vec::new()))]),
+            withables: BTreeMap::from([(
+                "lock".into(),
+                call(vec![
+                    ParamSchema {
+                        name: "card".into(),
+                        ty: ParamType::Handle(item().expect("a handle")),
+                        named_only: false,
+                        required: true,
+                        default: None,
+                    },
+                    param("name", ValueType::string(), false, true),
+                ]),
+            )]),
             handles: BTreeMap::from([(
                 "Card".into(),
                 HandleSchema {
@@ -1206,9 +1219,8 @@ fn a_worktree_scope_moves_the_current_directory_in() {
 }
 
 #[test]
-fn the_withable_hooks_fault_where_the_checker_cannot_reach() {
-    // The checker keeps a scope value out of anywhere but `with`, and `@test/kanban`
-    // declares no withable, so both are hand-built.
+fn a_scope_outside_with_faults_where_the_checker_cannot_reach() {
+    // The checker keeps a scope value out of anywhere but `with`, so it is hand-built.
     let h = Harness::new("$ echo a", "");
     let interp = h.interp(&h.commands);
     let seams = Seams {
@@ -1228,23 +1240,6 @@ fn the_withable_hooks_fault_where_the_checker_cannot_reach() {
         sessions: Mutex::default(),
     };
     let mut frame = Frame::new(PathBuf::from("daemon.afkd"), 3);
-    let plugin = ir::Expr::Call {
-        callee: Callee::Plugin {
-            install: "@test/kanban".into(),
-            action: "lock".into(),
-        },
-        args: Vec::new(),
-    };
-    let Err(Fault {
-        reason: message, ..
-    }) = evaluator.withable(&mut frame, &plugin, &h.ctx())
-    else {
-        panic!("a plugin withable ran");
-    };
-    assert_eq!(
-        message,
-        "daemon.afkd:3: plugin withable `lock` cannot run yet (lang-v2 §16.3)"
-    );
     let worktree = ir::Expr::Call {
         callee: Callee::Std {
             ns: Some("git"),
@@ -4644,15 +4639,53 @@ fn self_passed_to_a_proc_is_the_running_service() {
 
 // --- §13.8 trigger hooks and §16.3 plugin actions --------------------------------------
 
-/// One call a [`RecordingActions`] was handed: install, action and arguments.
+/// One call a [`RecordingActions`] was handed: install, action and arguments. A scope's
+/// setup and teardown are `enter <withable>` and `exit <withable>`, with the withable's
+/// arguments.
 type ActionCall = (String, String, Vec<(Option<String>, Value)>);
 
-/// A trigger child that records each action call and answers it: `refused` actions fail
-/// with their text, `frobnicate` is a fault, the rest are ok. It serves `@test/kanban`
-/// unless built [`serving`](Self::serving) another plugin.
+/// A plugin scope a double set up: its teardown records itself and answers.
+struct RecordingScope(Box<dyn FnOnce() -> Result<(), String>>);
+
+impl PluginScope for RecordingScope {
+    fn exit(self: Box<Self>) -> Result<(), String> {
+        (self.0)()
+    }
+}
+
+/// What a double answers `enter` with, having logged `entered` into `log`: refused when
+/// `refused` holds `enter <withable>`, and otherwise a scope whose teardown logs `exited`
+/// and is refused when `refused` holds `exit <withable>`. Each refusal is worded as the
+/// app words it.
+fn recorded_scope<T: Send + 'static>(
+    log: &Arc<Mutex<Vec<T>>>,
+    refused: &BTreeMap<String, String>,
+    install: &str,
+    withable: &str,
+    entered: T,
+    exited: T,
+) -> Result<Box<dyn PluginScope>, String> {
+    log.lock().unwrap().push(entered);
+    if let Some(text) = refused.get(&format!("enter {withable}")) {
+        return Err(format!("{install}.{withable}: {text}"));
+    }
+    let teardown = refused
+        .get(&format!("exit {withable}"))
+        .map(|text| format!("{install}.{withable} teardown: {text}"));
+    let log = Arc::clone(log);
+    Ok(Box::new(RecordingScope(Box::new(move || {
+        log.lock().unwrap().push(exited);
+        teardown.map_or(Ok(()), Err)
+    }))))
+}
+
+/// A trigger child that records each action call and scope request in one ordered log,
+/// and answers it: `refused` actions and scope requests fail with their text,
+/// `frobnicate` is a fault, the rest are ok. It serves `@test/kanban` unless built
+/// [`serving`](Self::serving) another plugin.
 #[derive(Default)]
 struct RecordingActions {
-    calls: Mutex<Vec<ActionCall>>,
+    calls: Arc<Mutex<Vec<ActionCall>>>,
     refused: BTreeMap<String, String>,
     serving: Option<&'static str>,
 }
@@ -4703,12 +4736,42 @@ impl PluginActions for RecordingActions {
             duration: Duration::from_millis(1_500),
         })
     }
+
+    fn enter(
+        &self,
+        install: &str,
+        withable: &str,
+        args: Vec<(Option<String>, Value)>,
+    ) -> Result<Box<dyn PluginScope>, String> {
+        let entry = |verb: &str| {
+            (
+                install.to_string(),
+                format!("{verb} {withable}"),
+                args.clone(),
+            )
+        };
+        recorded_scope(
+            &self.calls,
+            &self.refused,
+            install,
+            withable,
+            entry("enter"),
+            entry("exit"),
+        )
+    }
 }
 
 /// `daemon.afkd` importing `@test/kanban` as `import` spells it, with service `site` of
 /// its `card` kind holding `hooks` and a trivial `on_run`.
 fn kanban(import: &str, hooks: &str) -> String {
     format!("import \"core\"\n\n{import}\n\nsite :: service(kanban) {{\n{hooks}\n  on_run(run: core.Run, card: kanban.Card) {{\n    $ true\n  }}\n}}\n")
+}
+
+/// `daemon.afkd` importing `@test/kanban`, with service `site` of its `card` kind whose
+/// `on_run` is `body`, then `rest`.
+fn kanban_run(body: &str, rest: &str) -> String {
+    let body: String = body.lines().map(|line| format!("    {line}\n")).collect();
+    format!("import \"core\"\n\nimport \"@test/kanban\"\n\nsite :: service(kanban) {{\n  on_run(run: core.Run, card: kanban.Card) {{\n{body}  }}\n}}\n{rest}")
 }
 
 impl Harness {
@@ -4908,11 +4971,12 @@ fn what_the_plugin_cannot_take_fails_the_hook() {
 /// dir of the context it was called from.
 type PerCall = (String, String, Vec<(Option<String>, Value)>, PathBuf);
 
-/// The per-call seam's double: records each call with its context's working dir and
-/// answers it, `refused` actions failing with their text.
+/// The per-call seam's double: records each call and scope request with its context's
+/// working dir, as [`RecordingActions`] records them, and answers it, `refused` ones
+/// failing with their text.
 #[derive(Default)]
 struct RecordingCalls {
-    calls: Mutex<Vec<PerCall>>,
+    calls: Arc<Mutex<Vec<PerCall>>>,
     refused: BTreeMap<String, String>,
 }
 
@@ -4949,6 +5013,31 @@ impl PluginCalls for RecordingCalls {
             error,
             duration: Duration::from_millis(250),
         })
+    }
+
+    fn enter(
+        &self,
+        install: &str,
+        withable: &str,
+        args: Vec<(Option<String>, Value)>,
+        ctx: &RunContext,
+    ) -> Result<Box<dyn PluginScope>, String> {
+        let entry = |verb: &str| {
+            (
+                install.to_string(),
+                format!("{verb} {withable}"),
+                args.clone(),
+                ctx.working_dir.clone(),
+            )
+        };
+        recorded_scope(
+            &self.calls,
+            &self.refused,
+            install,
+            withable,
+            entry("enter"),
+            entry("exit"),
+        )
     }
 }
 
@@ -5162,4 +5251,306 @@ fn an_action_with_no_per_call_seam_wired_faults_naming_it() {
             "@test/kanban.note: plugin actions are not available here"
         )
     );
+}
+
+// --- §15.2 plugin withables -------------------------------------------------------------
+
+/// The card every plugin-scope test's run is handed: a multi-line, wide title, no url.
+fn scope_card() -> Payload {
+    card(
+        Some("Fix the \"login\" page — 看板 ✓\nsecond line `$(id)`"),
+        None,
+        &["bug", "優先"],
+    )
+}
+
+/// [`scope_card`] as a withable's argument reaches the plugin: its `id`, `key` and the
+/// fields it was sent.
+fn scope_card_arg() -> (Option<String>, Value) {
+    let text = |t: &str| Value::Str(t.into());
+    let value = Value::Map(afkd_lang::Entries::from([
+        ("id".to_string(), text("c-7")),
+        ("key".to_string(), text("kanban:c-7")),
+        (
+            "title".to_string(),
+            text("Fix the \"login\" page — 看板 ✓\nsecond line `$(id)`"),
+        ),
+        (
+            "labels".to_string(),
+            Value::List(vec![text("bug"), text("優先")]),
+        ),
+    ]));
+    (None, value)
+}
+
+impl Harness {
+    /// [`Self::ctx`] as `@test/kanban`'s trigger stamps it: [`scope_card`] its payload, and
+    /// `plugin` the trigger child its actions and scopes go over.
+    fn carded(&self, plugin: &Arc<RecordingActions>) -> RunContext {
+        self.ctx()
+            .with_payload(scope_card())
+            .with_actions(ActionHandle::new(
+                Arc::clone(plugin) as Arc<dyn PluginActions>
+            ))
+    }
+}
+
+impl RecordingActions {
+    /// The name of every entry logged, in order.
+    fn names(&self) -> Vec<String> {
+        self.calls().into_iter().map(|call| call.1).collect()
+    }
+}
+
+/// `site`'s body for the scope tests: a `with kanban.lock(card)` whose first and last
+/// statements are actions, so the log shows the scope around them, then a command.
+const LOCKED: &str = "with kanban.lock(card) {\n  kanban.note(\"first — 中 ✓\\nline two\")\n  $ echo in\n  kanban.note(\"last\")\n}\n$ echo after";
+
+#[test]
+fn a_plugin_withable_runs_its_block_inside_the_plugins_scope() {
+    let h = Harness::files(&[("daemon.afkd", &kanban_run(LOCKED, ""))]);
+    let plugin = Arc::new(RecordingActions::default());
+    assert_eq!(h.run_over(&h.commands, &h.carded(&plugin)), Signal::Proceed);
+    let text = |t: &str| Value::Str(t.into());
+    let call = |name: &str, args| ("@test/kanban".to_string(), name.to_string(), args);
+    assert_eq!(
+        plugin.calls(),
+        [
+            call("enter lock", vec![scope_card_arg()]),
+            call("note", vec![(None, text("first — 中 ✓\nline two"))]),
+            call("note", vec![(None, text("last"))]),
+            call("exit lock", vec![scope_card_arg()]),
+        ],
+        "set up before the block's first statement, torn down after its last"
+    );
+    assert_eq!(h.commands.seen(), ["echo in", "echo after"]);
+}
+
+#[test]
+fn a_withable_outside_its_triggers_service_goes_to_the_per_call_seam() {
+    let h = Harness::files(&[("daemon.afkd", &kanban_run(LOCKED, ""))])
+        .with_plugin_calls(RecordingCalls::default());
+    let other = RecordingActions::serving("@other/kanban");
+    assert_eq!(h.run_over(&h.commands, &h.carded(&other)), Signal::Proceed);
+    assert!(other.calls().is_empty(), "{:?}", other.calls());
+    let calls = h.per_calls();
+    let names: Vec<&str> = calls.iter().map(|call| call.1.as_str()).collect();
+    assert_eq!(names, ["enter lock", "note", "note", "exit lock"]);
+    assert!(
+        calls.iter().all(|call| call.3 == Path::new("/work")),
+        "every request carries the calling context: {calls:?}"
+    );
+    assert_eq!(calls[0].2, [scope_card_arg()]);
+    assert_eq!(calls[3].2, [scope_card_arg()]);
+    assert_eq!(h.commands.seen(), ["echo in", "echo after"]);
+}
+
+/// One way out of a `with kanban.lock` block, and how the run ends.
+struct ScopeExit {
+    /// `site`'s `on_run`.
+    body: &'static str,
+    /// Beside it in `daemon.afkd`.
+    rest: &'static str,
+    /// Scripts the commands the block runs.
+    script: fn(&MockCommands),
+    /// Whether the first command stops the run.
+    stops: bool,
+    signal: fn(&Harness) -> Signal,
+}
+
+#[test]
+fn a_plugin_scope_tears_down_on_every_way_out() {
+    let exits = [
+        ScopeExit {
+            body: "tidy(card)\n$ echo after",
+            rest: "tidy :: proc(card: kanban.Card) {\n  with kanban.lock(card) {\n    return\n    $ echo never\n  }\n}\n",
+            script: |_| {},
+            stops: false,
+            signal: |_| Signal::Proceed,
+        },
+        ScopeExit {
+            body: "for _ in [ 1, 2 ] {\n  with kanban.lock(card) {\n    break\n    $ echo never\n  }\n}\n$ echo after",
+            rest: "",
+            script: |_| {},
+            stops: false,
+            signal: |_| Signal::Proceed,
+        },
+        ScopeExit {
+            body: "with kanban.lock(card) {\n  fail(\"no — 失敗\")\n  $ echo never\n}",
+            rest: "",
+            script: |_| {},
+            stops: false,
+            signal: |h| h.fault("fail(", "no — 失敗"),
+        },
+        ScopeExit {
+            body: "with kanban.lock(card) {\n  $ false\n  $ echo never\n}",
+            rest: "",
+            script: |commands| commands.push(CommandStatus::code(1)),
+            stops: false,
+            signal: |h| h.fault("$ false", "command failed: false (exit status 1)"),
+        },
+        ScopeExit {
+            body: "with kanban.lock(card) {\n  kanban.frobnicate()\n  $ echo never\n}",
+            rest: "",
+            script: |_| {},
+            stops: false,
+            signal: |h| h.fault("kanban.frobnicate", "@test/kanban has no action frobnicate"),
+        },
+        ScopeExit {
+            body: "with kanban.lock(card) {\n  $ halt\n  $ echo never\n}",
+            rest: "",
+            script: |_| {},
+            stops: true,
+            signal: |h| h.fault("echo never", "stopped"),
+        },
+    ];
+    for exit in exits {
+        let h = Harness::files(&[("daemon.afkd", &kanban_run(exit.body, exit.rest))]);
+        let plugin = Arc::new(RecordingActions::default());
+        let stop = StopToken::new();
+        let stopping = StopsOnFirstRun {
+            stop: stop.clone(),
+            inner: MockCommands::new(),
+        };
+        let commands = if exit.stops {
+            &stopping.inner
+        } else {
+            &h.commands
+        };
+        (exit.script)(commands);
+        let signal = if exit.stops {
+            h.run_over(&stopping, &h.carded(&plugin).with_stop(stop))
+        } else {
+            h.run_over(&h.commands, &h.carded(&plugin))
+        };
+        assert_eq!(signal, (exit.signal)(&h), "{}", exit.body);
+        let names = plugin.names();
+        let scopes: Vec<&str> = names
+            .iter()
+            .map(String::as_str)
+            .filter(|name| name.ends_with(" lock"))
+            .collect();
+        assert_eq!(scopes, ["enter lock", "exit lock"], "{}", exit.body);
+        assert_eq!(
+            names.last().map(String::as_str),
+            Some("exit lock"),
+            "{}",
+            exit.body
+        );
+        assert!(
+            !commands.seen().iter().any(|cmd| cmd.contains("never")),
+            "{}",
+            exit.body
+        );
+    }
+}
+
+#[test]
+fn nested_plugin_scopes_tear_down_innermost_first() {
+    let h = Harness::files(&[(
+        "daemon.afkd",
+        &kanban_run(
+            "with kanban.lock(card, name=\"outer — 外\") {\n  with kanban.lock(card, name=\"inner — 内\") {\n    $ halt\n    $ echo never\n  }\n}\n$ echo after",
+            "",
+        ),
+    )]);
+    let plugin = Arc::new(RecordingActions::default());
+    let stop = StopToken::new();
+    let commands = StopsOnFirstRun {
+        stop: stop.clone(),
+        inner: MockCommands::new(),
+    };
+    assert_eq!(
+        h.run_over(&commands, &h.carded(&plugin).with_stop(stop)),
+        h.fault("echo never", "stopped")
+    );
+    assert_eq!(commands.inner.seen(), ["halt"]);
+    let named = |name: &str| (Some("name".to_string()), Value::Str(name.into()));
+    let scoped: Vec<(String, Value)> = plugin
+        .calls()
+        .into_iter()
+        .map(|(_, verb, args)| {
+            assert_eq!(args[0], scope_card_arg(), "{verb}");
+            let (_, name) = args[1].clone();
+            (verb, name)
+        })
+        .collect();
+    let at = |verb: &str, name: &str| (verb.to_string(), named(name).1);
+    assert_eq!(
+        scoped,
+        [
+            at("enter lock", "outer — 外"),
+            at("enter lock", "inner — 内"),
+            at("exit lock", "inner — 内"),
+            at("exit lock", "outer — 外"),
+        ]
+    );
+}
+
+#[test]
+fn a_setup_the_plugin_refuses_fails_at_the_with_and_runs_nothing() {
+    let h = Harness::files(&[(
+        "daemon.afkd",
+        &kanban_run(
+            "$ echo first\nwith kanban.lock(card) {\n  $ echo never\n}\n$ echo after",
+            "",
+        ),
+    )]);
+    let plugin = RecordingActions::refusing("enter lock", "card c-7 is held — 保持中");
+    assert_eq!(
+        h.run_over(&h.commands, &h.carded(&plugin)),
+        h.fault(
+            "with kanban.lock",
+            "@test/kanban.lock: card c-7 is held — 保持中"
+        )
+    );
+    assert_eq!(h.commands.seen(), ["echo first"]);
+    assert_eq!(
+        plugin.names(),
+        ["enter lock"],
+        "no teardown of a scope never set up"
+    );
+}
+
+fn narrated(
+    h: &Harness,
+    plugin: &Arc<RecordingActions>,
+) -> (RunContext, Arc<crate::testutil::RecordingSink>) {
+    let sink = crate::testutil::RecordingSink::shared();
+    let ctx = h
+        .carded(plugin)
+        .with_narration(Some(crate::log::CapturedOutput {
+            sink: Arc::clone(&sink) as Arc<dyn crate::log::LogSink>,
+            prefix: Arc::from(&b"[site] "[..]),
+            node: None,
+        }));
+    (ctx, sink)
+}
+
+#[test]
+fn a_teardown_the_plugin_refuses_is_logged_and_the_outcome_stands() {
+    let refused = "the lock had already expired — 期限切れ";
+    let logged = format!("[site] [ERR] @test/kanban.lock teardown: {refused}");
+
+    let h = Harness::files(&[("daemon.afkd", &kanban_run(LOCKED, ""))]);
+    let plugin = RecordingActions::refusing("exit lock", refused);
+    let (ctx, sink) = narrated(&h, &plugin);
+    assert_eq!(h.run_over(&h.commands, &ctx), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo in", "echo after"]);
+    assert!(sink.trimmed().contains(&logged), "{:?}", sink.trimmed());
+
+    // A block that failed still fails with its own reason, not the teardown's.
+    let h = Harness::files(&[(
+        "daemon.afkd",
+        &kanban_run(
+            "with kanban.lock(card) {\n  fail(\"boom\")\n}\n$ echo never",
+            "",
+        ),
+    )]);
+    let plugin = RecordingActions::refusing("exit lock", refused);
+    let (ctx, sink) = narrated(&h, &plugin);
+    assert_eq!(h.run_over(&h.commands, &ctx), h.fault("fail(", "boom"));
+    assert!(h.commands.seen().is_empty());
+    assert!(sink.trimmed().contains(&logged), "{:?}", sink.trimmed());
+    assert_eq!(plugin.names(), ["enter lock", "exit lock"]);
 }

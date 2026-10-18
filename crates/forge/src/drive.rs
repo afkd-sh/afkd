@@ -2461,7 +2461,7 @@ mod tests {
     }
 
     /// The trigger child [`ScriptUnits`]' hooked vendor stamps: it serves `@acme/kanban`,
-    /// and answers nothing, because no test here runs code that calls it.
+    /// and answers nothing, because no test here runs code that calls or enters it.
     struct KanbanChild;
 
     impl afkd_engine::action::PluginActions for KanbanChild {
@@ -2476,6 +2476,15 @@ mod tests {
             _args: Vec<(Option<String>, afkd_lang::Value)>,
         ) -> Result<afkd_engine::action::ActionEnd, String> {
             Err(format!("{install}.{action}: not called here"))
+        }
+
+        fn enter(
+            &self,
+            install: &str,
+            withable: &str,
+            _args: Vec<(Option<String>, afkd_lang::Value)>,
+        ) -> Result<Box<dyn afkd_engine::action::PluginScope>, String> {
+            Err(format!("{install}.{withable}: not entered here"))
         }
     }
 
