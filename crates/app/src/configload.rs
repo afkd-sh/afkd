@@ -151,6 +151,7 @@ fn load_v2(path: &Path, providers: &ProviderRegistry) -> LoadOutcome {
     let schemas = LangSchemas {
         plugins: providers.lang_schemas(),
         plugin_skills: providers.plugin_skill_names(),
+        time_zones: Some(afkd_system::wallclock::zone_names()).filter(|names| !names.is_empty()),
     };
     let mut outcome = afkd_config::load_v2(
         path,
@@ -204,10 +205,13 @@ fn ignored_values(dir: &Path, manifest: &Path, install: &str, names: &[String]) 
 /// declares none, so importing a proto 1 provider is the checker's error, and a proto 1
 /// companion has no config schema. A skill resolves when the binary bundles it or an
 /// installed plugin supplies it as `<plugin>/<skill>`, the two sources `validate` can
-/// prove without touching disk.
+/// prove without touching disk. A `timezone` is judged against the zone database the
+/// wall clock resolves it in; a host with no database (no tzdata) lists no zone, and then
+/// none is judged.
 struct LangSchemas {
     plugins: BTreeMap<String, afkd_lang::PluginSchema>,
     plugin_skills: Vec<String>,
+    time_zones: Option<Vec<String>>,
 }
 
 impl afkd_lang::Schemas for LangSchemas {
@@ -217,6 +221,10 @@ impl afkd_lang::Schemas for LangSchemas {
 
     fn has_skill(&self, name: &str) -> bool {
         crate::is_bundled_skill(name) || self.plugin_skills.iter().any(|skill| skill == name)
+    }
+
+    fn time_zones(&self) -> Option<&[String]> {
+        self.time_zones.as_deref()
     }
 }
 

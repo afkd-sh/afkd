@@ -14,11 +14,12 @@
 //! bound; its `fuzz/` folder holds the inputs `tests/fuzz.rs` found).
 //!
 //! Every case sees the same installed plugins: the docs' stand-ins and
-//! [`TEST_PLUGINS`]. A directory case may install its own beside them, each as
-//! `plugins/@scope/name/afkd-plugin.toml`, where afkd reads a manifest: that plugin is
-//! installed for this case alone, in place of a shared one of the same name, with the
-//! shape its `shape = "…"` line names. The manifest is not part of the tree checked. Its
-//! environment holds only `HOME`, [`fence::DOC_HOME`], and what its `// env:` lines set.
+//! [`TEST_PLUGINS`], and the zone names of [`TEST_ZONES`]. A directory case may install
+//! its own beside them, each as `plugins/@scope/name/afkd-plugin.toml`, where afkd reads
+//! a manifest: that plugin is installed for this case alone, in place of a shared one of
+//! the same name, with the shape its `shape = "…"` line names. The manifest is not part
+//! of the tree checked. Its environment holds only `HOME`, [`fence::DOC_HOME`], and what
+//! its `// env:` lines set.
 //!
 //! The entry's first line says what the case expects:
 //!

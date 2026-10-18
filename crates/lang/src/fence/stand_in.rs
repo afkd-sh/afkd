@@ -395,13 +395,15 @@ pub fn doc_example(doc: &str, name: &str) -> Result<String, String> {
 
 /// The stand-ins installed, as a check reads them: each one's install directory
 /// `plugins/@scope/name`, relative to the config root, and its schema, plus every skill
-/// name that resolves.
+/// name that resolves. It knows no zone database unless given one, so no `timezone` is
+/// judged.
 #[derive(Debug, Clone)]
 pub struct Plugins {
     installed: Vec<InstalledPlugin>,
     schemas: BTreeMap<String, PluginSchema>,
     /// The bundled skills by name, and each plugin's as `@scope/name/skill`.
     skills: Vec<String>,
+    time_zones: Option<Vec<String>>,
 }
 
 impl Plugins {
@@ -414,6 +416,7 @@ impl Plugins {
             installed: Vec::new(),
             schemas: BTreeMap::new(),
             skills: bundled.iter().map(|skill| skill.to_string()).collect(),
+            time_zones: None,
         };
         for stand_in in stand_ins {
             let refused = |problem| format!("the stand-in {} {problem}", stand_in.install);
@@ -444,6 +447,14 @@ impl Plugins {
         Ok(plugins)
     }
 
+    /// These plugins under a host whose zone database holds `zones`: the names a check
+    /// judges `timezone` against, for a caller that stands in for such a host (the
+    /// conformance runner). The browser gives none.
+    pub fn with_time_zones(mut self, zones: &[&str]) -> Self {
+        self.time_zones = Some(zones.iter().map(|zone| zone.to_string()).collect());
+        self
+    }
+
     /// The installed plugins, as a load takes them.
     pub fn installed(&self) -> &[InstalledPlugin] {
         &self.installed
@@ -457,5 +468,9 @@ impl Schemas for Plugins {
 
     fn has_skill(&self, name: &str) -> bool {
         self.skills.iter().any(|skill| skill == name)
+    }
+
+    fn time_zones(&self) -> Option<&[String]> {
+        self.time_zones.as_deref()
     }
 }

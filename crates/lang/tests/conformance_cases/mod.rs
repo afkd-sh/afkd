@@ -73,6 +73,18 @@ pub(crate) const TEST_PLUGINS: &[(&str, PluginShape, &str, &[&str])] = &[
     ),
 ];
 
+/// The zone names every case's `timezone` is judged against: a fixture standing in for
+/// the host's zone database, not one. It holds the zones the cases name, and the docs'
+/// common ones.
+pub(crate) const TEST_ZONES: &[&str] = &[
+    "America/New_York",
+    "Asia/Kolkata",
+    "Asia/Tokyo",
+    "Europe/Lisbon",
+    "Europe/Oslo",
+    "UTC",
+];
+
 /// A conf pack's manifest: the header alone, as the plugin guide's are.
 pub(crate) const CONF_PACK: &str = "version = \"1.0.0\"\nproto = 2\nshape = \"conf-pack\"\n";
 
@@ -734,7 +746,8 @@ pub(crate) fn shared() -> Vec<StandIn> {
 }
 
 /// The `shared` plugins installed with a case's `own`, each of which replaces a shared
-/// one of its name, or why one of them does not read.
+/// one of its name, or why one of them does not read, under a host whose zone database
+/// holds [`TEST_ZONES`].
 pub(crate) fn installed(shared: &[StandIn], own: &[StandIn]) -> Result<Plugins, String> {
     let merged: Vec<StandIn> = shared
         .iter()
@@ -742,7 +755,7 @@ pub(crate) fn installed(shared: &[StandIn], own: &[StandIn]) -> Result<Plugins, 
         .chain(own)
         .cloned()
         .collect();
-    Plugins::new(&merged, &["telegram"])
+    Plugins::new(&merged, &["telegram"]).map(|plugins| plugins.with_time_zones(TEST_ZONES))
 }
 
 /// Checks `case` with `plugins` installed, under its environment: `HOME` is

@@ -1796,6 +1796,26 @@ daemon.afkd:3:11: error: timeout must be longer than 0s
   timeout 0s
           ^^
   hint: write a duration above 0s, such as 30m
+== settings/interval_every ==
+daemon.afkd:3:9: error: every must be longer than 0s
+  every 0s
+        ^^
+  hint: write a duration above 0s, such as 30m
+== settings/interval_every_jitter ==
+daemon.afkd:3:9: error: every must be longer than 0s
+  every 0s~1s
+        ^^
+  hint: write a duration above 0s, such as 30m
+== settings/unknown_timezone ==
+daemon.afkd:4:12: error: unknown timezone "Europe/Olso"
+  timezone "Europe/Olso"
+           ^^^^^^^^^^^^^
+  hint: did you mean "Europe/Oslo"?
+== settings/unknown_timezone_far ==
+daemon.afkd:4:12: error: unknown timezone "Mars/Olympus"
+  timezone "Mars/Olympus"
+           ^^^^^^^^^^^^^^
+  hint: write an IANA zone name such as "Europe/Oslo", or drop the setting to use the system's zone
 == settings/priority_needs_a_queue ==
 daemon.afkd:3:3: error: priority needs a queue
   priority high

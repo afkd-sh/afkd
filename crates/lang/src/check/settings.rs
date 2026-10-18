@@ -661,6 +661,11 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+            "interval" => {
+                if let Some(every) = set.get("every") {
+                    self.every(sc, &every.value);
+                }
+            }
             "monthly" => {
                 // A list of days, or one day alone.
                 let days: Vec<&Expr> = match expr_of(&set, "day") {
@@ -675,6 +680,11 @@ impl<'a> Checker<'a> {
                 }
             }
             _ => {}
+        }
+        if matches!(builtin.as_str(), "daily" | "hourly" | "monthly") {
+            if let Some(timezone) = expr_of(&set, "timezone") {
+                self.timezone(sc, timezone);
+            }
         }
         if let (Some(work_dir), Some(sandbox)) =
             (expr_of(&set, "work_dir"), expr_of(&set, "sandbox"))
@@ -802,6 +812,60 @@ impl<'a> Checker<'a> {
             Some(Value::Int(n)) => (file, Some(n)),
             _ => (file, None),
         }
+    }
+
+    /// §13.1: a gap of 0s runs the service back to back. A range is judged by its low end,
+    /// once the schema has found it well formed.
+    fn every(&mut self, sc: &Scope<'a>, every: &'a SettingValue) {
+        let (gap, ms) = match every {
+            SettingValue::Expr(expr) => match self.load_value(sc, expr) {
+                Some(Value::Duration(ms)) => (expr, ms),
+                _ => return,
+            },
+            SettingValue::Jitter { lo, hi, .. } => {
+                match (self.load_value(sc, lo), self.load_value(sc, hi)) {
+                    (Some(Value::Duration(low)), Some(Value::Duration(high))) if low < high => {
+                        (lo, low)
+                    }
+                    _ => return,
+                }
+            }
+            _ => return,
+        };
+        if ms <= 0 {
+            self.push(
+                sc.file,
+                Diagnostic::error(gap.span, "every must be longer than 0s")
+                    .hint("write a duration above 0s, such as 30m"),
+            );
+        }
+    }
+
+    /// §13.2-§13.4: a zone the host's database does not know would run the schedule in
+    /// the system's zone. Names match ignoring ASCII case, as the runtime resolves them.
+    fn timezone(&mut self, sc: &Scope<'a>, timezone: &'a Expr) {
+        let Some(zones) = self.opts.schemas.time_zones() else {
+            return;
+        };
+        let Some(Value::Str(name)) = self.load_value(sc, timezone) else {
+            return;
+        };
+        if zones.iter().any(|zone| zone.eq_ignore_ascii_case(&name)) {
+            return;
+        }
+        let names: Vec<&str> = zones.iter().map(String::as_str).collect();
+        let hint = match nearest(&name, &names) {
+            Some(zone) => format!("did you mean \"{zone}\"?"),
+            None => "write an IANA zone name such as \"Europe/Oslo\", or drop the setting to use the system's zone".to_string(),
+        };
+        self.push(
+            sc.file,
+            Diagnostic::error(
+                timezone.span,
+                format!("unknown timezone \"{}\"", name.escape_debug()),
+            )
+            .hint(hint),
+        );
     }
 
     /// §13.4, §18.3: a day some months skip.

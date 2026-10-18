@@ -1076,8 +1076,11 @@ pub(crate) fn assert_check(
 ///   `@test/kanban`'s;
 /// - `@examples/web_ui`, a companion with a config schema (two lists among its keys,
 ///   `origins` of strings and `panels` of words), and `@local/quiet`, one without.
+///
+/// Its zone database knows `Asia/Tokyo`, `Europe/Oslo` and `UTC`.
 pub(crate) struct TestSchemas {
     plugins: BTreeMap<String, PluginSchema>,
+    zones: Vec<String>,
 }
 
 impl TestSchemas {
@@ -1261,7 +1264,10 @@ impl TestSchemas {
             ("@examples/web_ui".into(), web_ui),
             ("@local/quiet".into(), PluginSchema::default()),
         ]);
-        Self { plugins }
+        let zones = ["Asia/Tokyo", "Europe/Oslo", "UTC"]
+            .map(String::from)
+            .into();
+        Self { plugins, zones }
     }
 }
 
@@ -1272,6 +1278,10 @@ impl Schemas for TestSchemas {
 
     fn has_skill(&self, name: &str) -> bool {
         name == "@test/kanban/kanban"
+    }
+
+    fn time_zones(&self) -> Option<&[String]> {
+        Some(&self.zones)
     }
 }
 

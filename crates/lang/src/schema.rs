@@ -459,6 +459,12 @@ pub trait Schemas {
 
     /// Whether skill `name` is bundled or provided by an installed plugin (§9.6).
     fn has_skill(&self, name: &str) -> bool;
+
+    /// The IANA zone names a `timezone` setting may name (§13.2), from the host's zone
+    /// database; `None` where the host has none — a browser — and then no zone is judged.
+    fn time_zones(&self) -> Option<&[String]> {
+        None
+    }
 }
 
 // --- The compiled-in schemas ----------------------------------------------------------

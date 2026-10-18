@@ -9,12 +9,13 @@
 //! ([`jiff::Timestamp::now`]) and projecting it into the named zone
 //! ([`jiff::tz::TimeZone`]).
 //!
-//! The chosen library is **jiff**: it bundles its own concatenated IANA database
-//! (the `tzdb-bundle-platform`/`tzdb-concatenated` default features), so civil-time
-//! resolution is self-contained and reproducible — it does not depend on the host
-//! shipping `/usr/share/zoneinfo` — while still honoring `TZ`/system-local when the
-//! config names no zone. An unknown or empty zone name falls back to the
-//! system-local zone, matching the DSL default (`timezone` ⇒ system local).
+//! The chosen library is **jiff**, with its default features: on Unix it reads the
+//! host's IANA database (`/usr/share/zoneinfo`), and it bundles a copy only on Windows
+//! and wasm (`tzdb-bundle-platform`). It honours `TZ`/system-local when the config
+//! names no zone. The same database lists the names a `timezone` setting is judged
+//! against at load ([`zone_names`]), so a loaded config names no zone it does not know;
+//! an empty or unknown name still falls back to the system-local zone, as the
+//! defensive default (a host with no database judges no name at load).
 //!
 //! The pure projection (a [`jiff::Timestamp`] + a resolved [`jiff::tz::TimeZone`] →
 //! a [`CivilTime`]) is factored out so it is unit-tested against a fixed instant and
@@ -42,7 +43,7 @@ use afkd_engine::wallclock::{CivilTime, WallClock, Weekday};
 const FAKE_NOW_ENV: &str = "AFKD_FAKE_NOW";
 
 /// A [`WallClock`] reading the real OS clock and resolving zones against jiff's
-/// bundled IANA database.
+/// IANA database.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemWallClock;
 
@@ -79,8 +80,19 @@ fn fake_now(value: Option<&str>) -> Option<Timestamp> {
     value?.parse().ok()
 }
 
+/// Every zone name the database [`resolve_zone`] reads knows, sorted — the names a
+/// `timezone` setting is judged against at load. Empty on a host with no database.
+pub fn zone_names() -> Vec<String> {
+    let mut names: Vec<String> = jiff::tz::db()
+        .available()
+        .map(|name| name.as_str().to_string())
+        .collect();
+    names.sort();
+    names
+}
+
 /// Resolve an IANA zone name to a [`TimeZone`], falling back to the system-local
-/// zone for an empty name (the DSL default) or an unknown name (a zone the bundled
+/// zone for an empty name (the DSL default) or an unknown name (a zone the
 /// database does not carry — better to run in local time than to panic at a missing
 /// zone file). This is the sole tz-library use; the engine/config name no zone API.
 fn resolve_zone(tz: &str) -> TimeZone {
@@ -191,6 +203,27 @@ mod tests {
         let local = civil_at(instant, &TimeZone::system());
         assert_eq!(civil_at(instant, &resolve_zone("")), local);
         assert_eq!(civil_at(instant, &resolve_zone("Not/AZone")), local);
+    }
+
+    #[test]
+    fn zone_names_lists_the_database_sorted() {
+        let names = zone_names();
+        for zone in ["Asia/Tokyo", "Europe/Oslo", "UTC"] {
+            assert!(names.iter().any(|name| name == zone), "{zone} is listed");
+        }
+        assert!(names.is_sorted(), "zone names are sorted");
+    }
+
+    #[test]
+    fn every_listed_zone_resolves_without_the_fallback() {
+        // The load judges `timezone` against `zone_names`, so a name it lets through must
+        // reach a real zone here, never the system-local fallback.
+        for name in zone_names() {
+            assert!(TimeZone::get(&name).is_ok(), "{name} resolves");
+        }
+        // jiff matches names ignoring ASCII case, as the load's check does.
+        assert!(TimeZone::get("asia/tokyo").is_ok());
+        assert!(TimeZone::get("Europe/Olso").is_err());
     }
 
     #[test]

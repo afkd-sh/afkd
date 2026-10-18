@@ -3197,6 +3197,7 @@ A compiled-in kind claims nothing, so none of them takes `session per_claim` age
 
 - The first run starts one `every` after the service starts. Each run, whatever started it, starts the gap again from the moment it ends.
 - A jitter range, `every 4m~6m`, draws a fresh gap in the range for each wait (§1.7).
+- `every`, and the low end of a jitter range, must be above `0s`: a gap of `0s` would run the service back to back.
 - **`catch_up`.** Without it, a restart starts the countdown over. With it, the countdown carries across the restart, and a gap that ended while afkd was down runs once when it is back.
 
 ```afkd
@@ -3226,6 +3227,7 @@ inbox_sync :: service(interval) {
 - `missing required setting "every" for service(interval)`. Hint: `add every 5m`.
 - `expected duration, found int`, for `every 5`, with the note `setting "every" takes a duration`. Hint: `a duration has a unit: write 5s or 5m`.
 - `a jitter range runs from low to high` and `a jitter range needs two different durations` (§1.7).
+- `every must be longer than 0s`, for `every 0s` and for a range from `0s`, `every 0s~1s`. Hint: `write a duration above 0s, such as 30m`.
 
 ### 11.3 `daily`
 
@@ -3238,7 +3240,8 @@ inbox_sync :: service(interval) {
 
 - `at` times are 24-hour, `"02:30"`, `"17:05"`.
 - **`catch_up`.** Without it, a time that passes while afkd is down is skipped. With it, one missed time runs once when afkd is back, however many passed.
-- `timezone` names a zone such as `"Europe/Oslo"` or `"Asia/Tokyo"`. A name the system does not know is read as the system's own zone.
+- `timezone` names a zone such as `"Europe/Oslo"` or `"Asia/Tokyo"`, in any case: `"asia/tokyo"` is
+  Tokyo too. A name afkd's zone database does not know is an error.
 
 ```afkd
 import "core"
@@ -3261,6 +3264,7 @@ standup :: service(daily) {
 - `` Invalid daily setting `at`: `25:00` is not a `HH:MM` time ``, reported by `afkd validate` at the setting's line.
 - `days has no value "mnday"`, with the note `days takes mon, tue, wed, thu, fri, sat or sun`. Hint: `write one of its words, such as days mon`. A quoted day is `tue is a bare word here`, hint `write tue, without quotes`.
 - `unknown name "yes"`, for `catch_up yes`. Hint: `did you mean "true"?`.
+- `unknown timezone "Europe/Olso"`. Hint: `did you mean "Europe/Oslo"?`. A name with no zone near it, `"Mars/Olympus"`, has the hint `write an IANA zone name such as "Europe/Oslo", or drop the setting to use the system's zone`.
 
 ### 11.4 `hourly`
 
@@ -3294,7 +3298,7 @@ office_sync :: service(hourly) {
 
 - `` Invalid hourly setting `at`: `09:15` is not a `:MM` minute past the hour ``.
 - ``Invalid hourly setting `between`: `between` expects two `HH:MM` times (start and end)``, for a window of more or fewer times, and ``Invalid hourly setting `between`: `between` start must be before end``.
-- The errors of `days` and `catch_up` are §11.3's.
+- The errors of `days`, `timezone` and `catch_up` are §11.3's.
 
 ### 11.5 `monthly`
 
@@ -3335,6 +3339,7 @@ reconcile :: service(monthly) {
 - `` Invalid monthly setting `at`: `6pm` is not a `HH:MM` time ``.
 - Warning: `day 31 never runs in a month shorter than 31 days`, and the same for days 29 and 30, with the note `such a month is skipped, not shifted to its last day`. Hint: `use last or a last_<weekday> token for the end of every month`.
 - Warning: `fifth_fri never runs in a month with only four Fridays`, with the same note and hint.
+- The `timezone` error is §11.3's.
 
 ### 11.6 `fswatch`
 

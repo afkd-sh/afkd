@@ -2008,6 +2008,26 @@ fn cases() -> Vec<Case> {
             "import \"vendor:claude\"\nreviewer :: agent(claude) {\n  timeout 0s\n}\n",
         ),
         main_case(
+            "settings/interval_every",
+            "every must be longer than 0s",
+            "import \"core\"; import \"core:interval\"\nbusy :: service(interval) {\n  every 0s\n  on_run(run: core.Run) {\n    $ echo tick\n  }\n}\n",
+        ),
+        main_case(
+            "settings/interval_every_jitter",
+            "every must be longer than 0s",
+            "import \"core\"; import \"core:interval\"\nbusy :: service(interval) {\n  every 0s~1s\n  on_run(run: core.Run) {\n    $ echo tick\n  }\n}\n",
+        ),
+        main_case(
+            "settings/unknown_timezone",
+            "unknown timezone \"Europe/Olso\"",
+            "import \"core\"; import \"core:daily\"\nnightly :: service(daily) {\n  at       \"02:30\"\n  timezone \"Europe/Olso\"\n  on_run(run: core.Run) {\n    $ echo 夜\n  }\n}\n",
+        ),
+        main_case(
+            "settings/unknown_timezone_far",
+            "unknown timezone \"Mars/Olympus\"",
+            "import \"core\"; import \"core:daily\"\nnightly :: service(daily) {\n  at       \"02:30\"\n  timezone \"Mars/Olympus\"\n  on_run(run: core.Run) {\n    $ echo 夜\n  }\n}\n",
+        ),
+        main_case(
             "settings/priority_needs_a_queue",
             "priority needs a queue",
             "import \"core\"; import \"core:manual\"\nsite :: service(manual) {\n  priority high\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
@@ -2370,7 +2390,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 323;
+const SITES: usize = 325;
 
 #[test]
 fn the_catalogue_covers_every_site() {

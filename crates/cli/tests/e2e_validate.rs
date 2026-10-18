@@ -358,6 +358,93 @@ fn an_interval_service_without_every_fails_validate() {
     assert_eq!(code, Some(0), "{stdout}{stderr}");
 }
 
+/// The card's config: an `every` of `0s`, and a `timezone` no zone database knows.
+const BACK_TO_BACK_ON_MARS: &str = "import \"core\"
+import \"core:interval\"
+import \"core:daily\"
+
+busy :: service(interval) {
+  every 0s
+
+  on_run(run: core.Run) {
+    $ echo tick
+  }
+}
+
+nightly :: service(daily) {
+  at       \"02:30\"
+  timezone \"Mars/Olympus\"
+
+  on_run(run: core.Run) {
+    $ echo 夜
+  }
+}
+";
+
+#[test]
+fn an_every_of_0s_and_an_unknown_timezone_fail_the_real_validate_binary() {
+    // Both used to load clean: `every 0s` ran the service back to back, and a zone the
+    // database does not know ran the schedule in the system's zone. Each is an error at
+    // its line, judged against the host's real zone database.
+    let dir = dir_with_config(BACK_TO_BACK_ON_MARS);
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    assert!(
+        stderr.contains(
+            "daemon.afkd:6:9: error: every must be longer than 0s
+  every 0s
+        ^^
+  \
+             hint: write a duration above 0s, such as 30m\n"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "daemon.afkd:15:12: error: unknown timezone \"Mars/Olympus\"\n  \
+             timezone \"Mars/Olympus\"\n           ^^^^^^^^^^^^^^\n  \
+             hint: write an IANA zone name such as \"Europe/Oslo\", or drop the setting to \
+             use the system's zone\n"
+        ),
+        "{stderr}"
+    );
+    assert!(stdout.contains(": invalid — 2 errors, "), "{stdout}");
+
+    // A typo of a real zone names it, and a jittered gap from 0s is the same error.
+    let near = BACK_TO_BACK_ON_MARS
+        .replace("Mars/Olympus", "Europe/Olso")
+        .replace("every 0s", "every 0s~1s");
+    write_sibling(dir.path(), "daemon.afkd", &near);
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    assert!(
+        stderr.contains("daemon.afkd:6:9: error: every must be longer than 0s\n  every 0s~1s\n"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "daemon.afkd:15:12: error: unknown timezone \"Europe/Olso\"\n  \
+             timezone \"Europe/Olso\"\n           ^^^^^^^^^^^^^\n  \
+             hint: did you mean \"Europe/Oslo\"?\n"
+        ),
+        "{stderr}"
+    );
+    assert!(stdout.contains(": invalid — 2 errors, "), "{stdout}");
+
+    // The controls: a gap above 0s with a known zone, the zone in any case, and no
+    // `timezone` at all each validate.
+    let known = BACK_TO_BACK_ON_MARS
+        .replace("every 0s", "every 30m")
+        .replace("Mars/Olympus", "Asia/Tokyo");
+    let lower = known.replace("Asia/Tokyo", "asia/tokyo");
+    let local = known.replace("  timezone \"Asia/Tokyo\"\n", "");
+    for ok in [known, lower, local] {
+        write_sibling(dir.path(), "daemon.afkd", &ok);
+        let (stdout, stderr, code) = validate(dir.path());
+        assert_eq!(code, Some(0), "{ok}\n{stdout}{stderr}");
+    }
+}
+
 #[test]
 fn errors_and_warnings_interleave_in_source_order() {
     // AC C: errors and warnings render in ONE run sorted by `file:line`, NOT "all errors
