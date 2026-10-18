@@ -1,0 +1,18 @@
+// case: fail
+// spec: 15.2, 6.6
+// `@test/locker`'s withable `lock(name, ~wait = 30s, ~mode = exclusive)` takes no other
+// name: a misspelt one is reported with its nearest, which is then not missing.
+import "core"
+import "core:manual"
+import "@test/locker"
+
+deploy :: service(manual) {
+  on_run(run: core.Run) {
+    with locker.lock("deploy — 配備", wat=1m) { // error: locker.lock has no parameter "wat" // hint: did you mean "wait"?
+      $ ./deploy.sh
+    }
+    with locker.lock("deploy", colour="red") { // error: locker.lock has no parameter "colour" // hint: its parameters are name, wait and mode
+      $ ./deploy.sh
+    }
+  }
+}

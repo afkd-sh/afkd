@@ -1318,7 +1318,7 @@ daemon.afkd:3:41: error: unknown name "yes"
 daemon.afkd:5:28: error: unknown name "txt"
   _ = kanban.comment(card, txt)
                            ^^^
-  note: only an enum parameter of a plugin action takes a bare word
+  note: only an enum parameter of a plugin action or withable takes a bare word
   hint: did you mean "text" (daemon.afkd:4)?
 == check/no_enum_member ==
 daemon.afkd:7:9: error: Target has no member "stagng"

@@ -27,8 +27,9 @@
 //!   parameter is an enum of its words, written `.word` (§5.2). A bare word there is
 //!   reported with its `.word` spelling, and one for any other parameter as an unknown
 //!   name.
-//!   A withable is known but stays open (`Unknown`), and a plugin agent's reply has typed
-//!   core fields only. A member or handle type the schema does not declare is an error; a
+//!   A withable binds the same way and returns a `core.Scope`, so it stands only directly
+//!   after `with`, as a std withable does, and a plugin agent's reply has typed core fields
+//!   only. A member or handle type the schema does not declare is an error; a
 //!   plugin with no schema stays open, its import reported. A plugin exposes no values, so
 //!   a member read as one is an error, with or without a schema.
 //! - **An agent's type is its kind's** (§9.3): an agent definition, and every local,
@@ -513,7 +514,7 @@ enum Words {
     Resolver,
     /// A std namespace function's, which takes no bare word.
     Std,
-    /// A plugin action's, whose enum parameters take their words.
+    /// A plugin action's or withable's, whose enum parameters take their words.
     Action,
 }
 
@@ -528,7 +529,7 @@ impl Words {
             // `bind` reports with its `.word` spelling.
             (Words::Action, None | Some(ParamTy::Is(Type::Enum(_)))) => None,
             (Words::Action, Some(_)) => {
-                Some("only an enum parameter of a plugin action takes a bare word")
+                Some("only an enum parameter of a plugin action or withable takes a bare word")
             }
         }
     }
@@ -588,7 +589,7 @@ enum Use {
 enum Callee<'a> {
     Proc(&'a ast::Decl),
     Std(&'static StdFn),
-    /// A plugin action its manifest declares, and its manifest's parameters.
+    /// A plugin action or withable its manifest declares, and its manifest's parameters.
     Action(Rc<Signature>, &'a CallSchema),
     /// A schema's slot (§5.11), with what the call reaches: the slot of one instance, or
     /// of every instance through a value; `None` for a slot the instance leaves out.
@@ -599,8 +600,8 @@ enum Callee<'a> {
     /// A value of a proc type (§8.1): every argument positional, as the type has no names
     /// that count.
     Value(Arc<ProcSig>),
-    /// A plugin's withable, a member of a plugin with no schema, or a callee already
-    /// reported: its arguments are only typed.
+    /// A member of a plugin with no schema, or a callee already reported: its arguments
+    /// are only typed.
     Open,
 }
 
@@ -4653,8 +4654,8 @@ impl<'a> Checker<'a> {
     }
 
     /// What a call of member `member` of the plugin `root` names binds against (§16.3):
-    /// an action the manifest declares binds as declared, and a withable is open. Any
-    /// other member is reported. A plugin with no schema is open.
+    /// an action or withable the manifest declares binds as declared (a withable returning
+    /// a `core.Scope`); any other member is reported. A plugin with no schema is open.
     fn plugin_call(&mut self, sc: &Scope<'a>, root: &'a Expr, member: &'a Ident) -> Callee<'a> {
         let ExprKind::Name(name) = &root.kind else {
             return Callee::Open;
@@ -4663,11 +4664,17 @@ impl<'a> Checker<'a> {
             return Callee::Open;
         };
         if let Some(call) = plugin.schema.actions.get(&member.name) {
-            return Callee::Action(Rc::new(action_sig(call, plugin.install)), call);
+            let ret = Type::optional(Type::Error(ErrorOf::Plugin {
+                install: plugin.install.to_string(),
+            }));
+            return Callee::Action(Rc::new(plugin_sig(call, ret)), call);
+        }
+        if let Some(call) = plugin.schema.withables.get(&member.name) {
+            return Callee::Action(Rc::new(plugin_sig(call, Type::Scope)), call);
         }
         if member.name == stdlib::SESSION_OPEN && !plugin.schema.workers.is_empty() {
             self.no_sessions(sc, root, plugin, member);
-        } else if !plugin.schema.withables.contains_key(&member.name) {
+        } else {
             self.no_plugin_member(sc, root, plugin, member, Use::Call);
         }
         Callee::Open
@@ -4693,7 +4700,7 @@ impl<'a> Checker<'a> {
         );
     }
 
-    /// Notes each argument of a call of the action `schema` that reads a plugin's member
+    /// Notes each argument of a call of the action or withable `schema` that reads a plugin's member
     /// and fills a parameter with a manifest `default`, so its report can say to leave
     /// the argument out (§16.3). A positional argument fills the next parameter that is
     /// not named-only, a named one the parameter it names.
@@ -5268,14 +5275,14 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether `value` is a bare word no name binds, which the resolver left to this
-    /// check as a whole argument of a plugin action.
+    /// check as a whole argument of a plugin action or withable.
     fn is_bare_word(&self, sc: &Scope<'a>, value: &Expr) -> bool {
         matches!(&value.kind, ExprKind::Name(word)
             if word != "_" && sc.local(word).is_none() && self.lookup(sc.file, word, value.span).is_none())
     }
 
-    /// Bare word `value` passed for a plugin action's enum parameter of enum `e`, which
-    /// is written `.word` in code (§5.2).
+    /// Bare word `value` passed for a plugin action's or withable's enum parameter of enum
+    /// `e`, which is written `.word` in code (§5.2).
     fn bare_enum_word(&mut self, sc: &Scope<'a>, value: &Expr, e: &EnumType) {
         let ExprKind::Name(word) = &value.kind else {
             return;
@@ -5868,9 +5875,9 @@ pub(crate) fn no_plugin_value(
     }
 }
 
-/// What a call of the plugin action the manifest declares as `call` binds against
-/// (§16.3): its parameters as declared, and the plugin `install`'s `<leaf>.Error?`.
-fn action_sig(call: &CallSchema, install: &str) -> Signature {
+/// What a call of the plugin action or withable the manifest declares as `call` binds
+/// against (§16.3): its parameters as declared, returning `ret`.
+fn plugin_sig(call: &CallSchema, ret: Type) -> Signature {
     let params = call
         .params
         .iter()
@@ -5891,9 +5898,7 @@ fn action_sig(call: &CallSchema, install: &str) -> Signature {
         .collect();
     Signature {
         params,
-        rets: vec![Type::optional(Type::Error(ErrorOf::Plugin {
-            install: install.to_string(),
-        }))],
+        rets: vec![ret],
         at: None,
     }
 }

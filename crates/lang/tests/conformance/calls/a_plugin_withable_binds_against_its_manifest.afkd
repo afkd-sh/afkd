@@ -1,0 +1,32 @@
+// case: check
+// spec: 15.2, 6.6, 5.2
+// `@test/locker` declares the withable `lock(name: string, ~wait: duration = 30s,
+// ~mode: shared|exclusive = exclusive)` and the action `release(name: string)`: a call
+// of each that fits its manifest is valid, a withable's directly after `with`.
+import "core"
+import "core:git"
+import "core:manual"
+import "@test/locker"
+
+deploy :: service(manual) {
+  on_run(run: core.Run) {
+    with locker.lock("deploy", wait=1m) {
+      $ ./deploy.sh
+    }
+    with locker.lock("cache — キャッシュ ✓", mode=.shared) {
+      $ ./warm-cache.sh
+    }
+    with locker.lock("x") {
+      $ true
+    }
+    with git.worktree("origin/master") {
+      with locker.lock("build #{run.id}", wait=90s, mode=.exclusive) {
+        $ make release NAME="#{run.id}"
+      }
+    }
+    err := locker.release("deploy")
+    if err != nil {
+      fail(err.message)
+    }
+  }
+}

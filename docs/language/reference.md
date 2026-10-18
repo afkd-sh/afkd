@@ -3985,13 +3985,15 @@ with kanban.lock(card) {
 ```
 
 - A withable is named under the plugin's leaf, as an action is, and its name is no action's.
-- At load, a plugin withable's call is not typed: its arguments are not bound against the manifest's parameters, and a call of it outside `with` is not reported, as a std withable's is (§4.12).
+- At load, a withable's call is typed as an action's is (§13.5): its arguments are bound against the manifest's `[[withable.param]]`s, positional and `~` parameters, defaults and handle parameters included. It returns a `core.Scope`, so a call of it anywhere but directly after `with` is an error, as a std withable's is (§4.12).
 - **Fails the run.** Entering one fails the run at the `with`, before its block runs: no plugin withable runs yet.
 
 **Errors**
 
 - `plugin kanban has no action "<name>"`, for a name the manifest declares as neither (§13.5).
 - `with takes a core.Scope, found kanban.Error?`, for an action after `with` (§4.12).
+- The errors of binding the arguments are §3.7's, as in `missing argument card of kanban.lock`, or `expected kanban.Card, found core.Run` with the note `parameter card of kanban.lock takes a kanban.Card`.
+- `a core.Scope is valid only directly after with`, for a call of it outside `with`. Hint: `enter it: with kanban.lock(card) { … }` (§4.12).
 - Fails the run: ``plugin withable `lock` cannot run yet (lang-v2 §16.3)``.
 
 ### 13.9 Plugin config files

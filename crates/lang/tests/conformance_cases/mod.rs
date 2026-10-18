@@ -37,6 +37,8 @@ pub(crate) const WEB_UI_MANIFEST: &str =
 /// - `@test/scribe`, a provider of workers only: its main kind `scribe` and `deep`, each
 ///   with its own agent and reply types;
 /// - `@test/plain`, a provider that marks no main kind: its one trigger kind `check`;
+/// - `@test/locker`, a provider of a withable `lock(name, ~wait, ~mode)` and an action
+///   `release(name)`;
 /// - `@acme/ghost`, a provider whose manifest declares nothing;
 /// - `@local/notes`, `@acme/notes` and `@acme/main`, conf packs for the rules on a
 ///   package's name: one leaf in two scopes, and the entry package's own name;
@@ -59,6 +61,12 @@ pub(crate) const TEST_PLUGINS: &[(&str, PluginShape, &str, &[&str])] = &[
         "@test/plain",
         PluginShape::Provider,
         include_str!("../conformance_plugins/@test/plain/afkd-plugin.toml"),
+        &[],
+    ),
+    (
+        "@test/locker",
+        PluginShape::Provider,
+        include_str!("../conformance_plugins/@test/locker/afkd-plugin.toml"),
         &[],
     ),
     ("@acme/ghost", PluginShape::Provider, EMPTY_PROVIDER, &[]),

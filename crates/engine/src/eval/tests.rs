@@ -4842,31 +4842,66 @@ fn an_unused_failed_action_lets_the_hook_continue() {
 
 #[test]
 fn what_the_plugin_cannot_take_fails_the_hook() {
-    // The manifest declares `frobnicate`, which the running plugin refuses; and a value
-    // the checker leaves open, here the error the withable `lock` returns when called
-    // outside `with` and refused, can be one no plugin takes.
+    // The manifest declares `frobnicate`, which the running plugin refuses. And an
+    // error is a value no plugin takes, which the checker lets reach no plugin
+    // parameter, so that call is hand-built: the error `move_to` returns when refused,
+    // passed to `comment`.
     let h = Harness::files(&[(
         "daemon.afkd",
         &kanban(
             "import \"@test/kanban\"",
-            "  on_claim(card: kanban.Card) {\n    kanban.frobnicate()\n  }\n  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {\n    r := kanban.lock()\n    kanban.comment(r)\n  }",
+            "  on_claim(card: kanban.Card) {\n    kanban.frobnicate()\n  }",
         ),
     )]);
-    let plugin = RecordingActions::refusing("lock", "the board is held — 保持中");
+    let plugin = RecordingActions::refusing("move_to", "the board is held — 保持中");
     let ctx = h.ctx().with_actions(ActionHandle::new(plugin.clone()));
     assert_eq!(
         h.run_hook("on_claim", &ctx),
         h.fault("kanban.frobnicate", "@test/kanban has no action frobnicate")
     );
+    let interp = h.interp(&h.commands);
+    let seams = Seams {
+        interp: &interp,
+        commands: &h.commands,
+        process: &h.process,
+        clock: &h.clock,
+        fs: &h.fs,
+        procs: &h.config.workflows,
+        queues: &h.queues,
+        plugin_calls: &crate::action::NoPluginCalls,
+    };
+    let evaluator = Evaluator {
+        seams: &seams,
+        usage: Mutex::default(),
+        deferred: Mutex::default(),
+        sessions: Mutex::default(),
+    };
+    let mut frame = Frame::new(PathBuf::from("daemon.afkd"), 7);
+    let action = |action: &str, args: Vec<ir::Arg>| ir::Expr::Call {
+        callee: Callee::Plugin {
+            install: "@test/kanban".into(),
+            action: action.into(),
+        },
+        args,
+    };
+    let refused = action("move_to", Vec::new());
+    let comment = action(
+        "comment",
+        vec![ir::Arg {
+            name: None,
+            value: refused,
+        }],
+    );
     assert_eq!(
-        h.run_hook("on_done", &ctx),
-        h.fault(
-            "kanban.comment",
-            "@test/kanban.comment: an error is not a value a plugin takes"
-        )
+        evaluator.eval(&mut frame, &comment, &ctx),
+        Err(Fault {
+            reason: "daemon.afkd:7: @test/kanban.comment: an error is not a value a plugin takes"
+                .into(),
+            recorded: false,
+        })
     );
     let calls: Vec<String> = plugin.calls().into_iter().map(|c| c.1).collect();
-    assert_eq!(calls, ["lock"]);
+    assert_eq!(calls, ["move_to"]);
 }
 
 /// One call a [`RecordingCalls`] was handed: install, action, arguments, and the working
