@@ -1,6 +1,112 @@
 #!/usr/bin/env bash
 set -eu
 # Count Rust LOC under crates/. Prefers tokei; falls back to wc -l.
+# `--split` instead prints one row per crate with its code, comment and test lines, and a
+# total row, by the rules tools/README gives. It is line-based, not a Rust parser.
+case "$#:${1-}" in
+  0:) ;;
+  1:--split)
+    if [ ! -d crates ]; then
+      echo "tools/sloc: no crates/ here; run it from the repo root" >&2
+      exit 2
+    fi
+    exec python3 - <<'PY'
+import pathlib
+import re
+import sys
+
+CFG_TEST = re.compile(r"\s*#\[cfg\(test\)\]\s*$")
+ATTR_OR_COMMENT = re.compile(r"\s*(#\[|//)")
+PATH_ATTR = re.compile(r'\s*#\[path\s*=\s*"([^"]+)"\]')
+FILE_MOD = re.compile(r"\s*(pub(\([^)]*\))?\s+)?mod\s+(\w+)\s*;")
+INLINE_MOD = re.compile(r"\s*(pub(\([^)]*\))?\s+)?mod\s+\w+\s*\{")
+
+
+def after_cfg_test(lines, i):
+    """The index of the line after the `#[cfg(test)]` at `i`, past attributes and comments,
+    and any `#[path]` among them; the index is len(lines) at the end of the file."""
+    j, path = i + 1, None
+    while j < len(lines) and ATTR_OR_COMMENT.match(lines[j]):
+        m = PATH_ATTR.match(lines[j])
+        path = m.group(1) if m else path
+        j += 1
+    return j, path
+
+
+def resolve(file, name, path):
+    """The file a `mod name;` in `file` loads, by rustc's rules; None if it is missing."""
+    if path:
+        candidates = [file.parent / path]
+    else:
+        base = file.parent
+        if file.name not in ("lib.rs", "main.rs", "mod.rs"):
+            base = base / file.stem
+        candidates = [base / f"{name}.rs", base / name / "mod.rs"]
+    return next((c for c in candidates if c.is_file()), None)
+
+
+def count(crate):
+    texts = {f: f.read_text().splitlines() for f in sorted(crate.rglob("*.rs"))}
+    tests = {
+        f
+        for f in texts
+        if f.relative_to(crate).parts[0] == "tests" or f.name in ("testutil.rs", "tests.rs")
+    }
+    # A file that is already all tests is never scanned for `#[cfg(test)]`: its string
+    # fixtures would read as declarations.
+    production = [f for f in texts if f not in tests]
+    cut, worklist = {}, []
+    for f in production:
+        lines = texts[f]
+        for i, line in enumerate(lines):
+            if not CFG_TEST.match(line):
+                continue
+            j, path = after_cfg_test(lines, i)
+            if j == len(lines):
+                continue
+            m = FILE_MOD.match(lines[j])
+            if m:
+                worklist.append((f, j, m.group(3), path))
+            elif INLINE_MOD.match(lines[j]):
+                cut.setdefault(f, i)
+    # A test module's own `mod y;` declarations are tests too, transitively.
+    while worklist:
+        f, i, name, path = worklist.pop()
+        target = resolve(f, name, path)
+        if target is None:
+            print(f"tools/sloc: unresolved `mod {name};` at {f}:{i + 1}", file=sys.stderr)
+            continue
+        if target in tests or target not in texts:
+            continue
+        tests.add(target)
+        for k, line in enumerate(texts[target]):
+            m = FILE_MOD.match(line)
+            if m:
+                worklist.append((target, k, m.group(3), None))
+    code = comments = test = 0
+    for f, lines in texts.items():
+        split = 0 if f in tests else cut.get(f, len(lines))
+        for line in lines[:split]:
+            stripped = line.strip()
+            if stripped.startswith("//"):
+                comments += 1
+            elif stripped:
+                code += 1
+        test += sum(1 for line in lines[split:] if line.strip())
+    return code, comments, test
+
+
+rows = [(c.name, *count(c)) for c in sorted(pathlib.Path("crates").iterdir()) if c.is_dir()]
+rows.append(("total", *(sum(r[k] for r in rows) for k in (1, 2, 3))))
+header = ("crate", "code", "comments", "tests")
+widths = [max(len(str(r[k])) for r in [header, *rows]) for k in range(4)]
+for r in [header, *rows]:
+    cells = [str(r[0]).ljust(widths[0])] + [str(v).rjust(w) for v, w in zip(r[1:], widths[1:])]
+    print("  ".join(cells))
+PY
+    ;;
+  *) echo "usage: tools/sloc [--split]" >&2; exit 2 ;;
+esac
 if command -v tokei >/dev/null 2>&1; then
   exec tokei crates
 fi
