@@ -287,7 +287,7 @@ fn run_valid_case(entry: &Path, header: &Header, name: &str) {
     // Every service has an `on_run`, header or not.
     for svc in &config.services {
         assert!(
-            !svc.on_trigger.is_empty(),
+            svc.on_trigger.is_some(),
             "{name}: service `{}` has no `on_run`",
             svc.name
         );

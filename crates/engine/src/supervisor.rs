@@ -25,7 +25,7 @@ use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
 
-use afkd_config::{fold_name, instance_family, Step};
+use afkd_config::{fold_name, instance_family};
 
 use crate::active_runs::ActiveRuns;
 use crate::clock::Clock;
@@ -42,7 +42,7 @@ use crate::queue::{Lane, QueuedRunner};
 use crate::quit::{family_key, typical, Member, NoRunTimes, QuitOrder, RunTimes};
 use crate::report::{NoopReporter, ReportHandle, Reporter};
 use crate::signal::Signal;
-use crate::step::{RunFacts, StepsRunner};
+use crate::step::{Body, RunFacts, StepsRunner};
 use crate::sync::StopToken;
 use crate::trace::TraceHandle;
 use crate::trigger::{DriveOutcome, Trigger};
@@ -53,7 +53,7 @@ use crate::trigger::{DriveOutcome, Trigger};
 /// because each runs on its own thread.
 ///
 /// `Clone` (ADR-0028): every field is `Arc`/`String`/`Vec`/`Clone` ([`RunContext`]
-/// and [`Step`] are both `Clone`), so the wiring can keep a recipe map and clone one
+/// and [`Body`] are both `Clone`), so the wiring can keep a recipe map and clone one
 /// to send as a [`ServiceControl::Insert`](crate::control::ServiceControl::Insert) /
 /// [`Start`](crate::control::ServiceControl::Start) recipe for a cold reload.
 #[derive(Clone)]
@@ -97,11 +97,11 @@ pub struct SupervisedService {
     /// The service's `init` body: run once **before** the trigger arms. An empty
     /// body (the default) is an immediate success that gates nothing — exactly
     /// today's service (ADR-0012 §2/§5).
-    pub init: Vec<Step>,
+    pub init: Body,
     /// The service's `cleanup` body: run once on **every** exit path — clean
     /// drain, faulted drive, and faulted/partial `init` (ADR-0012 §5). An empty
     /// body (the default) is a no-op.
-    pub cleanup: Vec<Step>,
+    pub cleanup: Body,
     /// The base context the `init`/`cleanup` runs derive their per-run context
     /// from (working dir + scratch root), built by the wiring the same way the
     /// trigger's base is. The runner stamps the service sandbox onto it (§7); the
@@ -299,7 +299,7 @@ impl StepsRunner for ReportingRunner {
         facts.with_duration(elapsed)
     }
 
-    fn run_body(&self, base: &RunContext, body: &[Step]) -> Signal {
+    fn run_body(&self, base: &RunContext, body: &Body) -> Signal {
         // `init`/`cleanup` are not runs: stamp the same seams so breadcrumbs, per-body
         // diagnostics, and lifecycle commands inside them still flow, but emit no
         // run-boundary events.
@@ -327,8 +327,8 @@ struct RetainedSpec {
     /// takes the lane before the observer brackets it.
     runner: Arc<dyn StepsRunner + Send + Sync>,
     clock: Arc<dyn Clock + Send + Sync>,
-    init: Vec<Step>,
-    cleanup: Vec<Step>,
+    init: Body,
+    cleanup: Body,
     lifecycle_base: RunContext,
     report: ReportHandle,
     /// Where this service's `init`/`cleanup`-fault diagnostics go (ADR-0027). The
@@ -2187,8 +2187,8 @@ fn run_service_lifecycle(
     runner: &(dyn StepsRunner + Sync),
     clock: &dyn Clock,
     stop: &StopToken,
-    init: &[Step],
-    cleanup: &[Step],
+    init: &Body,
+    cleanup: &Body,
     lifecycle_base: &RunContext,
     report: &ReportHandle,
     sink: &dyn LogSink,
@@ -2309,14 +2309,17 @@ mod tests {
     use std::sync::Mutex;
 
     use afkd_config::DurationSpec;
+    use afkd_lang::ir;
+    use afkd_lang::Value;
 
     use crate::context::{RunContext, RunToken};
     use crate::duejournal::DueTracker;
     use crate::queue::QueueSlot;
     use crate::sync::lock;
     use crate::testutil::{
-        CountingRunner, FakeClock, FakeFsWatch, MockProcessGroups, ParkSwitch, RecordingDueJournal,
-        RecordingRunner, RecordingSink, ScriptedSignals, Tick, WatchScript,
+        call_stmt, code_body, shell_line, shell_lines, shell_stmt, CountingRunner, FakeClock,
+        FakeFsWatch, MockProcessGroups, ParkSwitch, RecordingDueJournal, RecordingRunner,
+        RecordingSink, ScriptedSignals, Tick, WatchScript,
     };
     use crate::trigger::{IntervalTrigger, ManualTrigger};
 
@@ -2350,8 +2353,8 @@ mod tests {
             runner: Arc::new(CountingRunner::new()),
             clock: Arc::new(FakeClock::new(ticks)),
             // No-regression default: empty lifecycle bodies behave as before.
-            init: Vec::new(),
-            cleanup: Vec::new(),
+            init: Body::default(),
+            cleanup: Body::default(),
             lifecycle_base: base(),
             // The supervisor ignores readiness data (a `doctor`-only concern).
             host_requirements: Vec::new(),
@@ -2428,8 +2431,8 @@ mod tests {
             // `manual` parks on the gate's idle cap; an empty script defaults to UntilStop,
             // which the run (or the shutdown) wakes at once.
             clock: Arc::new(FakeClock::new(Vec::new())),
-            init: Vec::new(),
-            cleanup: Vec::new(),
+            init: Body::default(),
+            cleanup: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
@@ -2450,8 +2453,8 @@ mod tests {
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             runner: Arc::new(CountingRunner::new()),
             clock: Arc::new(FakeClock::parkable([Tick::Park], Arc::clone(switch))),
-            init: Vec::new(),
-            cleanup: Vec::new(),
+            init: Body::default(),
+            cleanup: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
@@ -2560,8 +2563,8 @@ mod tests {
         name: &str,
         runner: RecordingRunner,
         ticks: Vec<Tick>,
-        init: Vec<Step>,
-        cleanup: Vec<Step>,
+        init: Body,
+        cleanup: Body,
         sandbox: SandboxStack,
     ) -> SupervisedService {
         let lifecycle_base = base().with_sandbox(sandbox);
@@ -2592,8 +2595,8 @@ mod tests {
         name: &str,
         runner: RecordingRunner,
         ticks: Vec<Tick>,
-        init: Vec<Step>,
-        cleanup: Vec<Step>,
+        init: Body,
+        cleanup: Body,
         sandbox: SandboxStack,
         switch: &Arc<ParkSwitch>,
     ) -> SupervisedService {
@@ -3047,7 +3050,7 @@ mod tests {
     }
 
     /// A [`StepsRunner`] that runs each lifecycle body through a **real**
-    /// [`Interpreter`](crate::interp::Interpreter), so a `sleep` in a `cleanup`
+    /// [`Interpreter`](crate::eval::Interpreter), so a `sleep` in a `cleanup`
     /// body actually rides `Clock::wait(dur, &ctx.stop)` — the seam §6
     /// stop-awareness depends on. Unlike [`RecordingRunner`] (which fakes a body
     /// as one tagged record), this one *interprets* the body verbatim, which is
@@ -3098,11 +3101,10 @@ mod tests {
             StdArc::clone(&self.fs)
         }
 
-        fn interp(&self) -> crate::interp::Interpreter<'_> {
-            crate::interp::Interpreter::new(
+        fn interp(&self) -> crate::eval::Interpreter<'_> {
+            crate::eval::Interpreter::new(
                 &self.worker,
                 &self.commands,
-                &crate::command::NoopPluginCommands,
                 &*self.fs,
                 &self.worktrees,
                 &self.workflows,
@@ -3118,13 +3120,13 @@ mod tests {
     impl StepsRunner for InterpRunner {
         fn run_once(&self, base: &RunContext) -> Signal {
             // No on_trigger runs in these drain tests; an empty body proceeds.
-            self.interp().run(&[], base)
+            self.interp().run(&Body::default(), base).outcome
         }
 
-        fn run_body(&self, base: &RunContext, body: &[Step]) -> Signal {
+        fn run_body(&self, base: &RunContext, body: &Body) -> Signal {
             // Interpret the lifecycle body for real against the supervisor-stamped
             // context, which carries this loop's stop (already flipped on drain).
-            self.interp().run(body, base)
+            self.interp().run(body, base).outcome
         }
     }
 
@@ -3135,8 +3137,8 @@ mod tests {
         name: &str,
         runner: InterpRunner,
         ticks: Vec<Tick>,
-        init: Vec<Step>,
-        cleanup: Vec<Step>,
+        init: Body,
+        cleanup: Body,
     ) -> SupervisedService {
         SupervisedService {
             name: name.to_string(),
@@ -3173,11 +3175,9 @@ mod tests {
             runner,
             // The trigger's loop ends on the graceful stop with no run.
             vec![Tick::UntilStop],
-            Vec::new(),
-            vec![Step::Sleep {
-                // A long nominal duration: only the stop, not the clock, ends it.
-                dur: Duration::from_secs(3600),
-            }],
+            Body::default(),
+            // A long nominal duration: only the stop, not the clock, ends it.
+            code_body(vec![sleep(Duration::from_secs(3600))]),
         );
         let supervisor = Supervisor::new(vec![svc]);
         let signals: Arc<dyn SignalSource + Send + Sync> = Arc::new(ScriptedSignals::new(1));
@@ -3210,26 +3210,14 @@ mod tests {
             "svc",
             runner,
             vec![Tick::UntilStop],
-            Vec::new(),
-            vec![
+            Body::default(),
+            code_body(vec![
                 // The courtesy delete is best-effort across a half-initialized
-                // state, so it carries `{ force true }` — a missing `stale.lock`
-                // no-ops rather than faulting the cleanup body (ADR-0033 §6).
-                Step::DeleteFile {
-                    path: "stale.lock".into(),
-                    props: afkd_config::SettingsTree::from_entries(vec![
-                        afkd_config::SettingsEntry {
-                            key: "force".into(),
-                            line: 0,
-                            value: Some(afkd_config::SettingsValue::Scalar("true".into())),
-                            block: None,
-                        },
-                    ]),
-                },
-                Step::Sleep {
-                    dur: Duration::from_secs(3600),
-                },
-            ],
+                // state, so it carries `force=true` — a missing `stale.lock`
+                // no-ops rather than failing the cleanup code (ADR-0033 §6).
+                marker("stale.lock"),
+                sleep(Duration::from_secs(3600)),
+            ]),
         );
         let supervisor = Supervisor::new(vec![svc]);
         let signals: Arc<dyn SignalSource + Send + Sync> = Arc::new(ScriptedSignals::new(1));
@@ -3298,8 +3286,8 @@ mod tests {
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             runner: Arc::new(runner),
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
-            init: Vec::new(),
-            cleanup: Vec::new(),
+            init: Body::default(),
+            cleanup: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
@@ -3411,7 +3399,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
             self.0.clone()
         }
-        fn run_body(&self, _base: &RunContext, _body: &[Step]) -> Signal {
+        fn run_body(&self, _base: &RunContext, _body: &Body) -> Signal {
             Signal::Proceed
         }
     }
@@ -4026,11 +4014,9 @@ mod tests {
             Signal::Proceed
         }
 
-        fn run_body(&self, base: &RunContext, body: &[Step]) -> Signal {
-            for step in body {
-                if let Step::RunCmd { cmd, .. } = step {
-                    self.record(cmd, &base.stop);
-                }
+        fn run_body(&self, base: &RunContext, body: &Body) -> Signal {
+            for cmd in shell_lines(body) {
+                self.record(cmd, &base.stop);
             }
             Signal::Proceed
         }
@@ -4047,7 +4033,7 @@ mod tests {
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             runner: Arc::new(runner),
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
-            init: Vec::new(),
+            init: Body::default(),
             cleanup: StepLogRunner::body(&["cleanup"]),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
@@ -5203,7 +5189,7 @@ mod tests {
             Signal::Proceed
         }
 
-        fn run_body(&self, _base: &RunContext, _body: &[Step]) -> Signal {
+        fn run_body(&self, _base: &RunContext, _body: &Body) -> Signal {
             // init/cleanup proceed immediately — only the *run* hangs.
             Signal::Proceed
         }
@@ -5321,8 +5307,8 @@ mod tests {
             // never reaches a second tick.
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed])),
             runner: Arc::new(runner),
-            init: Vec::new(),
-            cleanup: Vec::new(),
+            init: Body::default(),
+            cleanup: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
@@ -5403,8 +5389,8 @@ mod tests {
             // sees the flipped stop on its next tick (UntilStop) and returns.
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
             runner: Arc::new(runner),
-            init: Vec::new(),
-            cleanup: Vec::new(),
+            init: Body::default(),
+            cleanup: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
@@ -5511,8 +5497,8 @@ mod tests {
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
             runner: Arc::new(runner_a),
-            init: Vec::new(),
-            cleanup: Vec::new(),
+            init: Body::default(),
+            cleanup: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
@@ -5525,8 +5511,8 @@ mod tests {
             "B",
             RecordingRunner::new(),
             vec![Tick::UntilStop],
-            Vec::new(),
-            Vec::new(),
+            Body::default(),
+            Body::default(),
             SandboxStack::default(),
         );
         // C is parked `Stopped` at boot (ADR-0043): it emits `paused:C:true` once and is
@@ -5535,8 +5521,8 @@ mod tests {
             "C",
             RecordingRunner::new(),
             vec![],
-            Vec::new(),
-            Vec::new(),
+            Body::default(),
+            Body::default(),
             SandboxStack::default(),
         );
         c.autostart = false;
@@ -5697,8 +5683,8 @@ mod tests {
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
             runner: Arc::new(runner_a),
-            init: Vec::new(),
-            cleanup: Vec::new(),
+            init: Body::default(),
+            cleanup: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
@@ -5709,8 +5695,8 @@ mod tests {
             "B",
             RecordingRunner::new(),
             vec![Tick::UntilStop],
-            Vec::new(),
-            Vec::new(),
+            Body::default(),
+            Body::default(),
             SandboxStack::default(),
         );
 
@@ -5820,12 +5806,10 @@ mod tests {
             Signal::Proceed
         }
 
-        fn run_body(&self, base: &RunContext, body: &[Step]) -> Signal {
+        fn run_body(&self, base: &RunContext, body: &Body) -> Signal {
             lock(&self.stop).get_or_insert_with(|| base.stop.clone());
-            for step in body {
-                if let Step::RunCmd { cmd, .. } = step {
-                    lock(&self.log).push(format!("{}: {cmd}", self.name));
-                }
+            for cmd in shell_lines(body) {
+                lock(&self.log).push(format!("{}: {cmd}", self.name));
             }
             Signal::Proceed
         }
@@ -6661,8 +6645,8 @@ mod tests {
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
             runner: Arc::new(runner),
-            init: Vec::new(),
-            cleanup: Vec::new(),
+            init: Body::default(),
+            cleanup: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
@@ -6745,8 +6729,8 @@ mod tests {
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
             runner: Arc::new(runner),
-            init: Vec::new(),
-            cleanup: Vec::new(),
+            init: Body::default(),
+            cleanup: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
@@ -6813,8 +6797,8 @@ mod tests {
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
             runner: Arc::new(runner),
-            init: Vec::new(),
-            cleanup: Vec::new(),
+            init: Body::default(),
+            cleanup: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
@@ -6909,8 +6893,8 @@ mod tests {
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
             runner: Arc::new(runner),
-            init: Vec::new(),
-            cleanup: Vec::new(),
+            init: Body::default(),
+            cleanup: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
@@ -7086,8 +7070,8 @@ mod tests {
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
             runner: Arc::new(runner),
-            init: Vec::new(),
-            cleanup: Vec::new(),
+            init: Body::default(),
+            cleanup: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
@@ -7280,7 +7264,7 @@ mod tests {
             Signal::Proceed
         }
 
-        fn run_body(&self, _base: &RunContext, _body: &[Step]) -> Signal {
+        fn run_body(&self, _base: &RunContext, _body: &Body) -> Signal {
             self.bump();
             std::thread::yield_now();
             self.active.fetch_sub(1, SeqCst);
@@ -7468,8 +7452,8 @@ mod tests {
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
             runner: Arc::new(runner),
-            init: Vec::new(),
-            cleanup: Vec::new(),
+            init: Body::default(),
+            cleanup: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
@@ -7761,8 +7745,8 @@ mod tests {
             trigger: Arc::new(ManualTrigger::new(base())),
             runner: Arc::new(RecordingRunner::new()),
             clock: Arc::new(FakeClock::new(vec![Tick::Interrupted])),
-            init: Vec::new(),
-            cleanup: Vec::new(),
+            init: Body::default(),
+            cleanup: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
@@ -8933,14 +8917,8 @@ mod tests {
 
         /// A body whose steps are tagged `tags`, in order — the multi-step sibling of
         /// [`RecordingRunner::body`].
-        fn body(tags: &[&str]) -> Vec<Step> {
-            tags.iter()
-                .map(|tag| Step::RunCmd {
-                    cmd: (*tag).to_string(),
-                    timeout: None,
-                    detached: false,
-                })
-                .collect()
+        fn body(tags: &[&str]) -> Body {
+            code_body(tags.iter().map(|tag| shell_stmt(tag)).collect())
         }
 
         /// The recorded steps with the `(stopped)` annotations dropped — for a run whose
@@ -8970,11 +8948,9 @@ mod tests {
             Signal::Proceed
         }
 
-        fn run_body(&self, base: &RunContext, body: &[Step]) -> Signal {
-            for step in body {
-                if let Step::RunCmd { cmd, .. } = step {
-                    self.record(base, cmd);
-                }
+        fn run_body(&self, base: &RunContext, body: &Body) -> Signal {
+            for cmd in shell_lines(body) {
+                self.record(base, cmd);
             }
             Signal::Proceed
         }
@@ -9094,8 +9070,8 @@ mod tests {
             trigger: Arc::new(trigger),
             runner: Arc::clone(&runner) as Arc<dyn StepsRunner + Send + Sync>,
             clock: Arc::new(FakeClock::new(Vec::new())),
-            init: Vec::new(),
-            cleanup: Vec::new(),
+            init: Body::default(),
+            cleanup: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: Arc::clone(&sink) as Arc<dyn LogSink>,
@@ -10035,8 +10011,8 @@ mod tests {
             Signal::Proceed
         }
 
-        fn run_body(&self, base: &RunContext, body: &[Step]) -> Signal {
-            if let Some(Step::RunCmd { cmd, .. }) = body.first() {
+        fn run_body(&self, base: &RunContext, body: &Body) -> Signal {
+            if let Some(cmd) = shell_line(body) {
                 self.record(cmd, base);
             }
             Signal::Proceed
@@ -10136,17 +10112,16 @@ mod tests {
         // `Stop(self)` on `ctx.control`, the supervisor's internal forwarder delivers it to
         // the same `dispatch_control` a dashboard would reach, and the service parks. This
         // is what ADR-0052 §5 means by "a lifecycle step works identically under `run` and
-        // `run -i`". A test double writes the handle; no production `Step` does yet.
+        // `run -i`". A test double writes the handle, as `daemon.stop(self)` does when a
+        // slot's code ends.
         struct SelfStoppingRunner;
         impl StepsRunner for SelfStoppingRunner {
             fn run_once(&self, _base: &RunContext) -> Signal {
                 Signal::Proceed
             }
 
-            fn run_body(&self, base: &RunContext, body: &[Step]) -> Signal {
-                if let (Some(Step::RunCmd { cmd, .. }), Some(name)) =
-                    (body.first(), base.service.as_ref())
-                {
+            fn run_body(&self, base: &RunContext, body: &Body) -> Signal {
+                if let (Some(cmd), Some(name)) = (shell_line(body), base.service.as_ref()) {
                     if cmd == "init" {
                         // The deferred enqueue an `afkd_stop self` step will make: name
                         // ourselves from the context, hand the command over, return.
@@ -10167,7 +10142,7 @@ mod tests {
             // Park in the drive until the self-sent Stop flips this loop's token.
             clock: Arc::new(FakeClock::new(vec![Tick::UntilStop])),
             init: RecordingRunner::body("init"),
-            cleanup: Vec::new(),
+            cleanup: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
@@ -10739,30 +10714,67 @@ mod tests {
     // and resolved through the select loop. Every service's runner shares one `MockFs`, so
     // `fs.deleted()` is a single ordered marker log across services.
 
-    /// A `delete_file <name> { force true }` — an ordered marker in the shared `MockFs`
+    /// `fs.remove_file(<name>, force=true)` — an ordered marker in the shared `MockFs`
     /// deletion log (`MockFs::delete` records the attempt whether or not the path exists,
-    /// and `force` keeps a missing path from faulting the body).
-    fn marker(name: &str) -> Step {
-        Step::DeleteFile {
-            path: name.to_string(),
-            props: afkd_config::SettingsTree::from_entries(vec![afkd_config::SettingsEntry {
-                key: "force".into(),
-                line: 0,
-                value: Some(afkd_config::SettingsValue::Scalar("true".into())),
-                block: None,
-            }]),
-        }
+    /// and `force` keeps a missing path from failing the code).
+    fn marker(name: &str) -> ir::Stmt {
+        call_stmt(
+            "fs",
+            "remove_file",
+            vec![
+                ir::Arg {
+                    name: None,
+                    value: ir::Expr::Value(Value::Str(name.to_string())),
+                },
+                ir::Arg {
+                    name: Some("force".into()),
+                    value: ir::Expr::Value(Value::Bool(true)),
+                },
+            ],
+        )
     }
 
-    /// One lifecycle step naming `target`, with `wait` left to the default when `None`.
-    fn lifecycle(action: afkd_config::LifecycleAction, target: &str, wait: Option<bool>) -> Step {
-        Step::AfkdLifecycle {
-            action,
-            target: afkd_config::LifecycleTarget::Named(target.to_string()),
-            wait,
-            timeout: None,
-            line: 0,
+    /// `time.sleep(dur)`.
+    fn sleep(dur: Duration) -> ir::Stmt {
+        let ms = i64::try_from(dur.as_millis()).unwrap();
+        call_stmt(
+            "time",
+            "sleep",
+            vec![ir::Arg {
+                name: None,
+                value: ir::Expr::Value(Value::Duration(ms)),
+            }],
+        )
+    }
+
+    /// `daemon.<verb>(<target>)` naming the service `target`, with `wait` left to the
+    /// default when `None`.
+    fn lifecycle(
+        action: afkd_config::LifecycleAction,
+        target: &str,
+        wait: Option<bool>,
+    ) -> ir::Stmt {
+        use afkd_config::LifecycleAction::{Restart, Start, Stop, Trigger};
+        let verb = match action {
+            Start => "start",
+            Stop => "stop",
+            Restart => "restart",
+            Trigger => "run",
+        };
+        let mut args = vec![ir::Arg {
+            name: None,
+            value: ir::Expr::Def(ir::DefRef {
+                kind: afkd_lang::ast::DefKind::Service,
+                identity: target.to_string(),
+            }),
+        }];
+        if let Some(wait) = wait {
+            args.push(ir::Arg {
+                name: Some("wait".into()),
+                value: ir::Expr::Value(Value::Bool(wait)),
+            });
         }
+        call_stmt("daemon", verb, args)
     }
 
     /// The marker names recorded so far, in order.
@@ -10816,11 +10828,11 @@ mod tests {
             "driver",
             InterpRunner::with_fs(RecordingClock::new(Vec::new()), StdArc::clone(&fs)),
             vec![Tick::UntilStop],
-            vec![
+            code_body(vec![
                 lifecycle(afkd_config::LifecycleAction::Stop, "db", None),
                 lifecycle(afkd_config::LifecycleAction::Start, "db2", None),
-            ],
-            Vec::new(),
+            ]),
+            Body::default(),
         );
         let db = interp_service(
             "db",
@@ -10829,21 +10841,19 @@ mod tests {
                 StdArc::clone(&fs),
             ),
             vec![Tick::UntilStop],
-            Vec::new(),
-            vec![
+            Body::default(),
+            code_body(vec![
                 marker("db-cleanup-entered"),
-                Step::Sleep {
-                    dur: Duration::from_secs(3600),
-                },
+                sleep(Duration::from_secs(3600)),
                 marker("db-cleanup"),
-            ],
+            ]),
         );
         let mut db2 = interp_service(
             "db2",
             InterpRunner::with_fs(RecordingClock::new(Vec::new()), StdArc::clone(&fs)),
             vec![Tick::UntilStop],
-            vec![marker("db2-init")],
-            Vec::new(),
+            code_body(vec![marker("db2-init")]),
+            Body::default(),
         );
         // Parked at boot, so only the driver's `afkd_start` can run its `init`.
         db2.autostart = false;
@@ -10880,11 +10890,11 @@ mod tests {
             "driver",
             InterpRunner::with_fs(RecordingClock::new(Vec::new()), StdArc::clone(&fs)),
             vec![Tick::UntilStop],
-            vec![
+            code_body(vec![
                 lifecycle(afkd_config::LifecycleAction::Stop, "db", Some(false)),
                 marker("driver-after"),
-            ],
-            Vec::new(),
+            ]),
+            Body::default(),
         );
         let db = interp_service(
             "db",
@@ -10893,14 +10903,12 @@ mod tests {
                 StdArc::clone(&fs),
             ),
             vec![Tick::UntilStop],
-            Vec::new(),
-            vec![
+            Body::default(),
+            code_body(vec![
                 // Blocks on the switch, not on the stop: the terminal edge is held open.
-                Step::Sleep {
-                    dur: Duration::from_secs(3600),
-                },
+                sleep(Duration::from_secs(3600)),
                 marker("db-cleanup"),
-            ],
+            ]),
         );
 
         let (sender, _events, signals, run) = spawn_run(vec![driver, db]);
@@ -10930,21 +10938,21 @@ mod tests {
             "driver",
             InterpRunner::with_fs(RecordingClock::new(Vec::new()), StdArc::clone(&fs)),
             vec![Tick::UntilStop],
-            vec![
+            code_body(vec![
                 lifecycle(afkd_config::LifecycleAction::Stop, "db", None),
                 // `driver` naming itself: the default resolves to `wait false`, so this
                 // enqueues its own stop and returns rather than waiting on its own join.
                 lifecycle(afkd_config::LifecycleAction::Stop, "driver", None),
                 marker("driver-after"),
-            ],
-            Vec::new(),
+            ]),
+            Body::default(),
         );
         let db = interp_service(
             "db",
             InterpRunner::with_fs(RecordingClock::new(Vec::new()), StdArc::clone(&fs)),
             vec![Tick::UntilStop],
-            Vec::new(),
-            vec![marker("db-cleanup")],
+            Body::default(),
+            code_body(vec![marker("db-cleanup")]),
         );
 
         let (sender, _events, signals, run) = spawn_run(vec![driver, db]);
@@ -10973,11 +10981,11 @@ mod tests {
             "driver",
             InterpRunner::with_fs(RecordingClock::new(Vec::new()), StdArc::clone(&fs)),
             vec![Tick::UntilStop],
-            vec![
+            code_body(vec![
                 lifecycle(afkd_config::LifecycleAction::Stop, "db", None),
                 marker("driver-after"),
-            ],
-            Vec::new(),
+            ]),
+            Body::default(),
         );
         let db = interp_service(
             "db",
@@ -10986,16 +10994,14 @@ mod tests {
                 StdArc::clone(&fs),
             ),
             vec![Tick::UntilStop],
-            Vec::new(),
-            vec![
+            Body::default(),
+            code_body(vec![
                 // Recorded before the park, so the test can observe that `db`'s cleanup
                 // has begun — i.e. the driver's `Stop` was dispatched and drained `db`.
                 marker("db-cleanup-entered"),
-                Step::Sleep {
-                    dur: Duration::from_secs(3600),
-                },
+                sleep(Duration::from_secs(3600)),
                 marker("db-cleanup"),
-            ],
+            ]),
         );
 
         let (sender, _events, signals, run) = spawn_run(vec![driver, db]);
@@ -11163,8 +11169,8 @@ mod tests {
             // A cooperative drive: the flipped stop ends it on the next tick (no wedge).
             clock: Arc::new(FakeClock::new(vec![Tick::UntilStop])),
             runner: Arc::new(RecordingRunner::new()),
-            init: Vec::new(),
-            cleanup: Vec::new(),
+            init: Body::default(),
+            cleanup: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: Arc::clone(&sink) as Arc<dyn LogSink>,
@@ -11580,12 +11586,12 @@ mod tests {
             self.enter("run")
         }
 
-        fn run_body(&self, _base: &RunContext, body: &[Step]) -> Signal {
+        fn run_body(&self, _base: &RunContext, body: &Body) -> Signal {
             // An empty body is the ADR-0012 no-op: nothing is logged and nothing is
             // held, exactly as `CountingRunner`/`RecordingRunner` treat it.
-            match body.first() {
-                Some(Step::RunCmd { cmd, .. }) => self.enter(cmd),
-                _ => Signal::Proceed,
+            match shell_line(body) {
+                Some(cmd) => self.enter(cmd),
+                None => Signal::Proceed,
             }
         }
     }
@@ -11682,8 +11688,8 @@ mod tests {
         name: &str,
         runner: Arc<dyn StepsRunner + Send + Sync>,
         ticks: Vec<Tick>,
-        init: Vec<Step>,
-        cleanup: Vec<Step>,
+        init: Body,
+        cleanup: Body,
         slot: Option<Arc<QueueSlot>>,
     ) -> SupervisedService {
         SupervisedService {
@@ -11714,8 +11720,8 @@ mod tests {
         name: &str,
         runner: LaneRunner,
         ticks: Vec<Tick>,
-        init: Vec<Step>,
-        cleanup: Vec<Step>,
+        init: Body,
+        cleanup: Body,
         slot: Option<Arc<QueueSlot>>,
     ) -> SupervisedService {
         queued_service(name, Arc::new(runner), ticks, init, cleanup, slot)
@@ -11808,16 +11814,16 @@ mod tests {
                 "a",
                 LaneRunner::new("a", &shared).gated(&gate),
                 vec![Tick::Elapsed, Tick::UntilStop],
-                Vec::new(),
-                Vec::new(),
+                Body::default(),
+                Body::default(),
                 None,
             ),
             lane_service(
                 "b",
                 LaneRunner::new("b", &shared).gated(&gate),
                 vec![Tick::Elapsed, Tick::UntilStop],
-                Vec::new(),
-                Vec::new(),
+                Body::default(),
+                Body::default(),
                 None,
             ),
         ];
@@ -11868,8 +11874,8 @@ mod tests {
                 "b",
                 LaneRunner::new("b", &shared),
                 vec![Tick::UntilStop],
-                Vec::new(),
-                Vec::new(),
+                Body::default(),
+                Body::default(),
                 Some(Arc::clone(&slot)),
             ),
         ];
@@ -11935,8 +11941,8 @@ mod tests {
                 "svc",
                 LaneRunner::new("svc", &shared),
                 vec![Tick::Elapsed, Tick::UntilStop],
-                Vec::new(),
-                Vec::new(),
+                Body::default(),
+                Body::default(),
                 lane.clone(),
             );
             let reporter = Arc::new(RecordingReporter::new());
@@ -11980,8 +11986,8 @@ mod tests {
             "svc",
             LaneRunner::new("svc", &shared),
             vec![Tick::Elapsed, Tick::UntilStop],
-            Vec::new(),
-            Vec::new(),
+            Body::default(),
+            Body::default(),
             Some(Arc::clone(&slot)),
         );
         svc.autostart = false;
@@ -12100,8 +12106,8 @@ mod tests {
             "svc",
             LaneRunner::new("svc", &shared),
             vec![Tick::Elapsed, Tick::UntilStop],
-            Vec::new(),
-            Vec::new(),
+            Body::default(),
+            Body::default(),
             Some(Arc::clone(&slot)),
         );
         // Boot-stopped and started only once the holder is observably inside its run, so
@@ -12168,7 +12174,7 @@ mod tests {
                 "a",
                 LaneRunner::new("a", &shared),
                 vec![Tick::Elapsed, Tick::UntilStop],
-                Vec::new(),
+                Body::default(),
                 RecordingRunner::body("cleanup"),
                 Some(Arc::clone(&slot)),
             ),
@@ -12176,7 +12182,7 @@ mod tests {
                 "b",
                 LaneRunner::new("b", &shared),
                 vec![Tick::Elapsed, Tick::UntilStop],
-                Vec::new(),
+                Body::default(),
                 RecordingRunner::body("cleanup"),
                 Some(Arc::clone(&slot)),
             ),
@@ -12245,7 +12251,7 @@ mod tests {
             "svc",
             LaneRunner::new("svc", &shared),
             vec![Tick::Elapsed, Tick::UntilStop],
-            Vec::new(),
+            Body::default(),
             RecordingRunner::body("cleanup"),
             Some(Arc::clone(&slot)),
         );
@@ -12342,8 +12348,8 @@ mod tests {
             "holder",
             LaneRunner::new("holder", shared).gated(gate),
             vec![Tick::Elapsed, Tick::UntilStop],
-            Vec::new(),
-            Vec::new(),
+            Body::default(),
+            Body::default(),
             Some(Arc::clone(slot)),
         )
     }

@@ -47,9 +47,6 @@
 //! the teardown the plugin is owed however the block ended, would never arrive. It is
 //! still bounded: each request by the per-call deadline, its group ended by pgid after
 //! `exit` or when its scope is dropped, and every group by `kill_all` at shutdown.
-//!
-//! The child itself — spawn, one-in-one-out call, teardown — is shared with
-//! [`plugincommand`](crate::plugincommand)'s per-invocation child.
 
 use std::collections::BTreeMap;
 use std::io::{BufReader, Write};
@@ -707,7 +704,7 @@ mod tests {
     /// `<leaf>.Error`, which the code may read — and each leaving **no** tracked group.
     ///
     /// A child speaking **out of turn** before the call is a race a live fixture pins only
-    /// probabilistically; the rule is [`Precall`]'s, pinned in `plugincommand`'s tests.
+    /// probabilistically; the rule is [`Precall`]'s, pinned below.
     #[test]
     fn every_broken_wire_is_a_false_result_and_leaves_no_group() {
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -1240,5 +1237,96 @@ mod tests {
             serde_json::json!({"call": "enter", "proto": 2, "withable": "hold", "args": {"name": "digest — 夜間 ✓"}})
         );
         assert_eq!(requests[1].1["call"], "exit");
+    }
+
+    /// The one-in-one-out rule, as the value it is decided through: a line already
+    /// waiting is **refused**, never consumed.
+    ///
+    /// That is the whole point — this child speaks only when spoken to, so a stray line
+    /// consumed as the call's reply would make the next call read this call's real reply
+    /// and answer a question nobody asked. The rule is shared with the trigger's
+    /// long-lived child rather than re-implemented, so the two cannot drift.
+    #[test]
+    fn the_pre_call_drain_refuses_a_line_written_out_of_turn() {
+        assert_eq!(
+            Precall::of(Ok(ReplyLine::Line(r#"{"ok":true}"#.to_string()))),
+            Precall::Spoke
+        );
+        assert_eq!(Precall::of(Ok(ReplyLine::OverCap)), Precall::Spoke);
+        assert_eq!(
+            Precall::of(Err(mpsc::TryRecvError::Disconnected)),
+            Precall::Gone
+        );
+        assert_eq!(Precall::of(Err(mpsc::TryRecvError::Empty)), Precall::Clear);
+    }
+
+    #[test]
+    fn a_background_grandchild_does_not_outlive_the_call() {
+        // The leak the unconditional teardown exists to prevent, and the case a
+        // reply-shaped-only test would miss: the plugin answers cleanly and *then* leaves
+        // a background process behind. The pgid kill reaches it, so the marker its
+        // grandchild would write never appears.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let marker = tmp.path().join("grandchild — 孫.marker");
+        let body = format!(
+            "#!/bin/sh\n\
+             IFS= read -r request\n\
+             ( sleep 3; : > '{marker}' ) &\n\
+             printf '%s\\n' '{{\"ok\":true}}'\n",
+            marker = marker.display()
+        );
+        let (end, tracked) = call(tmp.path(), &body, "note", vec![(None, text("x"))]);
+        assert!(end.expect("a clean answer").ok);
+        assert_eq!(tracked, 0);
+        std::thread::sleep(Duration::from_secs(5));
+        assert!(
+            !marker.exists(),
+            "the background grandchild survived the call's teardown"
+        );
+    }
+
+    #[test]
+    fn concurrent_calls_do_not_tear_down_each_others_children() {
+        // The reason the teardown is pgid-precise: a `parallel` fans its branches under
+        // one run's token, so a token-scoped kill from one branch would SIGKILL a
+        // sibling's child. Both lanes call the same slow-ish plugin under the same token;
+        // both must still get their own answer.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let providers = registry(
+            tmp.path(),
+            "#!/bin/sh\nIFS= read -r request\nsleep 1\nprintf '%s\\n' '{\"ok\":true}'\n",
+        );
+        let groups = ChildProcessGroups::new();
+        let adapter = PluginCallAdapter::new(&providers, Arc::clone(&groups));
+        let root = tmp.path();
+        let mut ends: Vec<(usize, bool)> = thread::scope(|scope| {
+            let lanes: Vec<_> = (0..2)
+                .map(|i| {
+                    let adapter = &adapter;
+                    scope.spawn(move || {
+                        // The same token for both, which is exactly what a `parallel` gives.
+                        let ctx = RunContext::new(
+                            ctx(root).working_dir,
+                            root.join("scratch"),
+                            RunToken::new("run-shared"),
+                        );
+                        let end =
+                            adapter.call("@acme/kanban", "note", vec![(None, text("x"))], &ctx);
+                        (i, end.expect("an answer, not a fault").ok)
+                    })
+                })
+                .collect();
+            lanes
+                .into_iter()
+                .map(|lane| lane.join().expect("a call lane panicked"))
+                .collect()
+        });
+        ends.sort_by_key(|(i, _)| *i);
+        assert_eq!(
+            ends,
+            vec![(0, true), (1, true)],
+            "a sibling lane's teardown must not reach this one's child"
+        );
+        assert_eq!(groups.tracked_groups(), 0);
     }
 }

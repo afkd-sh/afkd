@@ -21,8 +21,8 @@ use std::time::Duration;
 use afkd_config::{
     daily_config, fswatch_config, hourly_config, instance_base, interval_config, manual_config,
     monthly_config, webhook_config, Agent, Config, ConfigError, ConfigWarning, DayTargetToken,
-    EventKindToken, Finding, Guard, OrdinalDayToken, OrdinalToken, SettingsError, SettingsSchema,
-    SettingsTree, Step, TriggerHook,
+    EventKindToken, Finding, OrdinalDayToken, OrdinalToken, SettingsError, SettingsSchema,
+    SettingsTree,
 };
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::fswatch::EventKind;
@@ -30,6 +30,7 @@ use afkd_engine::readiness::HostRequirement;
 use afkd_engine::schedule::{
     DailySchedule, DayTarget, HourlySchedule, MonthlySchedule, Nth, OrdinalDay,
 };
+use afkd_engine::step::Body;
 use afkd_engine::sync::StopToken;
 use afkd_engine::trigger::{
     DailyTrigger, HourlyTrigger, IntervalTrigger, ManualTrigger, MonthlyTrigger, Trigger,
@@ -44,7 +45,7 @@ use afkd_system::{ChildProcessGroups, LazyFsWatch, SystemClock, SystemWallClock,
 
 use crate::companion::CompanionSpec;
 use crate::pluginaction;
-use crate::plugins::{self, ActionProvider, Builtins, InstalledPlugin, PluginKind, Plugins, Shape};
+use crate::plugins::{self, ActionProvider, Builtins, InstalledPlugin, PluginKind, Plugins};
 use crate::plugintrigger::{PluginSpine, PluginTrigger, PluginUnits};
 use crate::pluginworker::{self, PluginWorker};
 use crate::{
@@ -383,31 +384,11 @@ impl ProviderRegistry {
         self.plugins.trigger(kind)
     }
 
-    /// The declaration for command `verb` on plugin `name`, if it declares one — the seam
-    /// a `run_plugin NAME VERB` step resolves through, at load and at dispatch alike.
-    pub(crate) fn plugin_command(&self, name: &str, verb: &str) -> Option<&PluginKind> {
-        self.plugins.command(name, verb)
-    }
-
-    /// Every command the installed providers supply, keyed `(plugin, verb)` — the
-    /// snapshot [`PluginCommandAdapter`](crate::plugincommand::PluginCommandAdapter) is
-    /// built over.
-    pub(crate) fn plugin_commands(&self) -> &BTreeMap<(String, String), PluginKind> {
-        self.plugins.commands()
-    }
-
     /// Every proto 2 provider that declares actions or withables, keyed by install name —
     /// the snapshot [`PluginCallAdapter`](crate::plugincall::PluginCallAdapter) is built
     /// over.
     pub(crate) fn plugin_action_providers(&self) -> &BTreeMap<String, ActionProvider> {
         self.plugins.action_providers()
-    }
-
-    /// Every verb plugin `name` declares, sorted — the candidate set for a
-    /// "did you mean …?" on an unknown verb. Scoped to the one plugin: another plugin's
-    /// verb is not a usable hint, because the name is half of the reference.
-    pub(crate) fn command_verbs(&self, name: &str) -> Vec<&str> {
-        self.plugins.command_verbs(name)
     }
 
     /// The registered worker kinds, sorted — the candidate set for a
@@ -748,139 +729,6 @@ pub(crate) fn validate_plugin_blocks(
         .collect()
 }
 
-/// Validate every `run_plugin NAME VERB { … }` step in `config` against what is
-/// installed (ADR-0082, amending §3), collecting **every** fault: four bad steps card
-/// as four.
-///
-/// Four checks, in the order an operator meets them — is the plugin installed, is it the
-/// shape that supplies a command, does it declare that verb, and is the bag the vocabulary
-/// the verb declares. The fourth is [`validate_plugin_settings`] **verbatim**, which is
-/// what gives a command bag the same per-key `path:line` fault, the same did-you-mean and
-/// the same nested-block rule a `trigger` block gets — the `[[command]]` table lowers to a
-/// [`PluginKind`], so there is no second validator to drift.
-///
-/// This is why the grammar can stay closed (ADR-0082 §3): `run_plugin` parses identically
-/// on every host, and *installation* is judged here, at load, with no filesystem read and
-/// nothing spawned — so `validate` and `doctor` stay hermetic (§8/§12).
-pub(crate) fn validate_plugin_commands(
-    providers: &ProviderRegistry,
-    config: &Config,
-) -> Vec<ConfigError> {
-    let mut errors = Vec::new();
-    for workflow in &config.workflows {
-        check_plugin_commands(providers, &workflow.steps, &mut errors);
-    }
-    for service in &config.services {
-        for body in service.bodies() {
-            check_plugin_commands(providers, body, &mut errors);
-        }
-    }
-    errors
-}
-
-/// Walk `steps` — every nested body and every guard leaf — pushing one fault per
-/// `run_plugin` step that does not resolve.
-///
-/// A `run_workflow` target is **not** followed: every workflow body is walked in its own
-/// right by [`validate_plugin_commands`], so following one would card the same step twice
-/// (and would need a cycle guard to terminate).
-fn check_plugin_commands(
-    providers: &ProviderRegistry,
-    steps: &[Step],
-    errors: &mut Vec<ConfigError>,
-) {
-    for step in steps {
-        match step {
-            Step::RunPlugin { .. } => errors.extend(plugin_command_error(providers, step)),
-            // Both branches, and the guard: a `run_plugin` leaf inside an `if`'s
-            // condition is dispatched exactly like one in a body.
-            Step::If {
-                guard,
-                body,
-                else_body,
-            } => {
-                check_plugin_command_guard(providers, guard, errors);
-                check_plugin_commands(providers, body, errors);
-                check_plugin_commands(providers, else_body, errors);
-            }
-            Step::Repeat { body, .. }
-            | Step::InWorktree { body, .. }
-            | Step::InSandbox { body, .. }
-            | Step::InParallel { body }
-            | Step::InEnv { body, .. }
-            // Dead post-expansion (the loop pass leaves no `foreach` in a lowered
-            // `Config`), walked anyway so the check never fails open if that
-            // invariant regresses.
-            | Step::ForEach { body, .. } => check_plugin_commands(providers, body, errors),
-            // v2 code holds no `run_plugin`: a plugin action is a call the `afkd_lang`
-            // checker resolves against the plugin's manifest at load, so an unknown action
-            // never reaches this pass.
-            Step::Code { .. } => {}
-            _ => {}
-        }
-    }
-}
-
-/// [`check_plugin_commands`]' guard arm: every command leaf of an expression, through
-/// `not`/`&&`/`||`.
-fn check_plugin_command_guard(
-    providers: &ProviderRegistry,
-    guard: &Guard,
-    errors: &mut Vec<ConfigError>,
-) {
-    match guard {
-        Guard::Cmd(step) => errors.extend(plugin_command_error(providers, step)),
-        Guard::Not(inner) => check_plugin_command_guard(providers, inner, errors),
-        Guard::And(lhs, rhs) | Guard::Or(lhs, rhs) => {
-            check_plugin_command_guard(providers, lhs, errors);
-            check_plugin_command_guard(providers, rhs, errors);
-        }
-    }
-}
-
-/// Resolve one step against the installed plugins, returning the fault it earns — or
-/// `None` when it resolves, or is not a `run_plugin` at all.
-fn plugin_command_error(providers: &ProviderRegistry, step: &Step) -> Option<ConfigError> {
-    let Step::RunPlugin {
-        name,
-        verb,
-        props,
-        line,
-    } = step
-    else {
-        return None;
-    };
-    let Some(installed) = providers.installed_plugin(name) else {
-        return Some(ConfigError::UnknownPlugin {
-            suggestion: afkd_config::nearest_keyword(name, &providers.plugin_names()),
-            name: name.clone(),
-            line: *line,
-        });
-    };
-    // Shape before verb: a companion or a conf pack declares no `[[command]]` at all, so
-    // "unknown command" would send the operator hunting for a spelling that can never
-    // exist. `Shape` is read off what was installed, never re-derived.
-    if installed.shape != Shape::Provider {
-        return Some(ConfigError::NotACommandProvider {
-            name: name.clone(),
-            shape: installed.shape.to_string(),
-            line: *line,
-        });
-    }
-    let Some(decl) = providers.plugin_command(name, verb) else {
-        return Some(ConfigError::UnknownPluginCommand {
-            suggestion: afkd_config::nearest_keyword(verb, &providers.command_verbs(name)),
-            plugin: name.clone(),
-            verb: verb.clone(),
-            line: *line,
-        });
-    };
-    // The bag, judged exactly as a `trigger` block is. The `kind` the fault is worded
-    // with is `<plugin> <verb>`, so an operator reading "invalid setting for `linear
-    // comment`" knows which of a plugin's verbs they mis-spelled a key on.
-    validate_plugin_settings(decl, props, &format!("{name} {verb}")).err()
-}
-
 /// Resolve every companion the config runs into the spec the daemon runs it by
 /// (ADR-0082 §1/§7) — the registry+config fold the supervisor is handed, so
 /// [`companion`](crate::companion) itself never learns what a registry is. A v1 config
@@ -1001,7 +849,7 @@ fn setting_value(value: &afkd_lang::ir::SettingValue) -> Option<afkd_lang::Value
 pub(crate) fn plugin_trigger_factory(
     decl: &PluginKind,
     settings: &SettingsTree,
-    hooks: &[TriggerHook],
+    hooks: &[(String, Body)],
     ctx: &ServiceCtx,
     process_groups: &Arc<ChildProcessGroups>,
 ) -> Result<BuiltTrigger, ConfigError> {
@@ -2429,11 +2277,7 @@ mod tests {
             afkd_engine::signal::Signal::Proceed
         }
 
-        fn run_body(
-            &self,
-            _base: &RunContext,
-            _body: &[afkd_config::Step],
-        ) -> afkd_engine::signal::Signal {
+        fn run_body(&self, _base: &RunContext, _body: &Body) -> afkd_engine::signal::Signal {
             afkd_engine::signal::Signal::Proceed
         }
     }

@@ -1,5 +1,5 @@
 //! Small v2 programs, loaded, checked, built and lowered for real, then run through
-//! the interpreter's `Step::Code` arm over the test doubles: what a run's output cannot
+//! the interpreter's code entry over the test doubles: what a run's output cannot
 //! show. What a statement, a proc call, a `$` line, `sh`, `parallel`, a `with` scope or a
 //! §7.9 rule prints and how it fails is the conformance suite's run cases
 //! (`crates/lang/tests/conformance/run/`, run for real by
@@ -14,7 +14,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use afkd_config::{Config, Queue, Step};
+use afkd_config::{Config, Queue};
 use afkd_lang::ir::{self, Callee};
 use afkd_lang::schema::{
     hook_params, run_params, CallSchema, HandleSchema, Key, KindSchema, ParamSchema, ParamType,
@@ -26,8 +26,8 @@ use afkd_lang::{CheckOptions, InstalledPlugin, LoadOptions, PluginShape, Resolve
 use crate::action::{ActionEnd, ActionHandle, PluginActions, PluginCalls, PluginScope, PostRun};
 use crate::clock::{Clock, WaitOutcome};
 use crate::command::{
-    shell_quote, CommandOutcome, CommandRunner, CommandStatus, NoopPluginCommands, ShellCommand,
-    ShellEnd, ShellOutcome, ShellRequest,
+    shell_quote, CommandOutcome, CommandRunner, CommandStatus, ShellCommand, ShellEnd,
+    ShellOutcome, ShellRequest,
 };
 use crate::context::{RunContext, RunToken};
 use crate::control::{
@@ -35,7 +35,6 @@ use crate::control::{
     QUIT_REFUSAL,
 };
 use crate::filesystem::FileSystem;
-use crate::interp::Interpreter;
 use crate::logclock::EpochLogClock;
 use crate::payload::{Item, Payload, WebhookRequest};
 use crate::process::ProcessGroups;
@@ -43,7 +42,7 @@ use crate::run_ref;
 use crate::sandbox::SandboxPolicy;
 use crate::signal::Signal;
 use crate::skills::SkillPrep;
-use crate::step::RunFacts;
+use crate::step::{Body, RunFacts};
 use crate::sync::StopToken;
 use crate::testutil::{
     FakeClock, MockCommands, MockFs, MockProcessGroups, MockWorktrees, RecordingReporter,
@@ -53,7 +52,7 @@ use crate::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceHandle, Trace
 use crate::worker::{RunOutcome, WorkerError};
 
 use super::frame::Frame;
-use super::{Evaluator, Fault, Seams};
+use super::{Evaluator, Fault, Interpreter};
 
 /// The one plugin installed: `@test/kanban`, whose main trigger kind `card` claims
 /// work, so an agent of a service of it may keep a `per_claim` session, and has a
@@ -419,16 +418,21 @@ impl Harness {
 
     /// Runs `site`'s `on_run` through the interpreter, over `commands`, in `ctx`.
     fn run_over(&self, commands: &(dyn CommandRunner + Sync), ctx: &RunContext) -> Signal {
-        self.run_steps(commands, &self.service("site").on_trigger, ctx)
+        self.run_body(commands, &self.slot(&self.service("site").on_trigger), ctx)
     }
 
-    fn run_steps(
+    fn run_body(
         &self,
         commands: &(dyn CommandRunner + Sync),
-        steps: &[Step],
+        body: &Body,
         ctx: &RunContext,
     ) -> Signal {
-        self.interp(commands).run(steps, ctx)
+        self.interp(commands).run(body, ctx).outcome
+    }
+
+    /// A slot's code as the unconfined body a runner runs.
+    fn slot(&self, code: &Option<Arc<ir::Code>>) -> Body {
+        Body::new(code.clone())
     }
 
     /// Runs `site`'s `on_run` in `ctx` over `commands` and `process`.
@@ -439,13 +443,14 @@ impl Harness {
         ctx: &RunContext,
     ) -> Signal {
         self.interp_over(commands, process)
-            .run(&self.service("site").on_trigger, ctx)
+            .run(&self.slot(&self.service("site").on_trigger), ctx)
+            .outcome
     }
 
     /// Runs `site`'s `on_run` in `ctx`, collecting the run's facts.
     fn facts(&self, ctx: &RunContext) -> RunFacts {
         self.interp(&self.commands)
-            .run_collecting(&self.service("site").on_trigger, ctx)
+            .run(&self.slot(&self.service("site").on_trigger), ctx)
     }
 
     /// The interpreter over this harness's doubles and the program's registries.
@@ -462,7 +467,6 @@ impl Harness {
         let interp = Interpreter::new(
             &self.worker,
             commands,
-            &NoopPluginCommands,
             &self.fs,
             &self.worktrees,
             &self.config.workflows,
@@ -742,18 +746,8 @@ fn a_call_through_a_value_faults_on_what_is_not_a_proc() {
     // The checker refuses this; built by hand, the run fails rather than panicking.
     let h = Harness::new("$ echo before", "");
     let interp = h.interp(&h.commands);
-    let seams = Seams {
-        interp: &interp,
-        commands: &h.commands,
-        process: &h.process,
-        clock: &h.clock,
-        fs: &h.fs,
-        procs: &h.config.workflows,
-        queues: &h.queues,
-        plugin_calls: &crate::action::NoPluginCalls,
-    };
     let evaluator = Evaluator {
-        seams: &seams,
+        seams: &interp,
         usage: Mutex::default(),
         deferred: Mutex::default(),
         sessions: Mutex::default(),
@@ -845,10 +839,6 @@ impl CommandRunner for StopsOnFirstRun {
         self.inner.run(cmd, timeout, ctx)
     }
 
-    fn spawn_detached(&self, cmd: &str, ctx: &RunContext) -> bool {
-        self.inner.spawn_detached(cmd, ctx)
-    }
-
     fn run_shell(&self, req: &ShellRequest, ctx: &RunContext) -> ShellOutcome {
         self.inner.run_shell(req, ctx)
     }
@@ -891,10 +881,6 @@ impl CommandRunner for WindsDownOnRun {
     fn run(&self, cmd: &str, timeout: Option<Duration>, ctx: &RunContext) -> CommandOutcome {
         self.stop.wind_down();
         self.inner.run(cmd, timeout, ctx)
-    }
-
-    fn spawn_detached(&self, cmd: &str, ctx: &RunContext) -> bool {
-        self.inner.spawn_detached(cmd, ctx)
     }
 
     fn run_shell(&self, req: &ShellRequest, ctx: &RunContext) -> ShellOutcome {
@@ -1223,18 +1209,8 @@ fn a_scope_outside_with_faults_where_the_checker_cannot_reach() {
     // The checker keeps a scope value out of anywhere but `with`, so it is hand-built.
     let h = Harness::new("$ echo a", "");
     let interp = h.interp(&h.commands);
-    let seams = Seams {
-        interp: &interp,
-        commands: &h.commands,
-        process: &h.process,
-        clock: &h.clock,
-        fs: &h.fs,
-        procs: &h.config.workflows,
-        queues: &h.queues,
-        plugin_calls: &crate::action::NoPluginCalls,
-    };
     let evaluator = Evaluator {
-        seams: &seams,
+        seams: &interp,
         usage: Mutex::default(),
         deferred: Mutex::default(),
         sessions: Mutex::default(),
@@ -1393,10 +1369,6 @@ impl CommandRunner for GatedCommands {
             status,
             ..CommandOutcome::ok()
         }
-    }
-
-    fn spawn_detached(&self, _: &str, _: &RunContext) -> bool {
-        true
     }
 
     fn run_shell(&self, _: &ShellRequest, _: &RunContext) -> ShellOutcome {
@@ -1782,9 +1754,9 @@ impl Record {
 }
 
 impl Harness {
-    /// Runs `steps` in a context traced and narrated afresh: how they ended, and the
-    /// record they left.
-    fn recorded(&self, steps: &[Step]) -> (Signal, Record) {
+    /// Runs `body` in a context traced and narrated afresh: how it ended, and the
+    /// record it left.
+    fn recorded(&self, body: &Body) -> (Signal, Record) {
         let trace = Arc::new(RecordingTrace::default());
         let sink = crate::testutil::RecordingSink::shared();
         let ctx = self
@@ -1799,7 +1771,7 @@ impl Harness {
                 prefix: Arc::from(&b"[site] "[..]),
                 node: None,
             }));
-        let signal = self.run_steps(&self.commands, steps, &ctx);
+        let signal = self.run_body(&self.commands, body, &ctx);
         let events = trace.0.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let status = |id: u64| {
             events.iter().find_map(|ev| match ev {
@@ -1839,8 +1811,109 @@ impl Harness {
 
     /// [`Self::recorded`] over `site`'s `on_run`.
     fn recorded_run(&self) -> (Signal, Record) {
-        self.recorded(&self.service("site").on_trigger)
+        self.recorded(&self.slot(&self.service("site").on_trigger))
     }
+}
+
+// --- the code entry: an empty body, and a body its service confines -----------------
+
+#[test]
+fn an_empty_body_proceeds_and_records_nothing() {
+    // A slot not written, confined or not: no node, no line, no usage.
+    let h = Harness::new("$ echo unused", "jail :: sandbox {\n  network none\n}\n");
+    let sink = crate::testutil::RecordingSink::shared();
+    let ctx = h.ctx().with_narration(Some(crate::log::CapturedOutput {
+        sink: Arc::clone(&sink) as Arc<dyn crate::log::LogSink>,
+        prefix: Arc::from(&b"[site] "[..]),
+        node: None,
+    }));
+    for body in [Body::default(), Body::default().confined(Some("jail"))] {
+        let facts = h.interp(&h.commands).run(&body, &ctx);
+        assert_eq!(facts.outcome, Signal::Proceed);
+        assert_eq!((facts.cost, facts.turns, facts.tokens), (0.0, None, None));
+    }
+    assert!(h.events().is_empty(), "{:?}", h.events());
+    assert!(sink.trimmed().is_empty(), "{:?}", sink.trimmed());
+    assert!(h.commands.seen().is_empty());
+}
+
+#[test]
+fn a_confined_body_runs_its_code_inside_the_sandbox_node() {
+    // A service's `sandbox` is the outermost scope of its slot's code: the `Sandbox`
+    // node is the run's root, every node the code opens — the fault the record did not
+    // yet name included — parents under it, the `[fail]` line lands before `[sbox]
+    // leave`, and the node closes failed with the send's usage.
+    let h = Harness::new(
+        "builder <- \"fix the ünï 日本 test\"\n$ echo 'after — 後'\nfail(\"boom — 失敗\")",
+        &format!("jail :: sandbox {{\n  network none\n}}\n{AGENTS}"),
+    );
+    h.worker.push(finished(Some(2), Some(0.25), "done ✓", None));
+    let body = h.slot(&h.service("site").on_trigger).confined(Some("jail"));
+    let sink = crate::testutil::RecordingSink::shared();
+    let ctx = h.ctx().with_narration(Some(crate::log::CapturedOutput {
+        sink: Arc::clone(&sink) as Arc<dyn crate::log::LogSink>,
+        prefix: Arc::from(&b"[site] "[..]),
+        node: None,
+    }));
+    let facts = h.interp(&h.commands).run(&body, &ctx);
+    let fault = h.fault("fail(", "boom — 失敗");
+    assert_eq!(facts.outcome, fault);
+    assert_eq!((facts.cost, facts.turns), (0.25, Some(2)));
+
+    let (jail, root, kind) = h.node("jail");
+    assert_eq!((root, kind), (None, NodeKind::Sandbox));
+    let children: Vec<(Option<u64>, NodeKind, String)> = h
+        .opened()
+        .into_iter()
+        .filter(|(id, ..)| *id != jail)
+        .map(|(_, parent, kind, label)| (parent, kind, label))
+        .collect();
+    assert_eq!(
+        children,
+        [
+            (Some(jail), NodeKind::Agent, "builder".to_string()),
+            (Some(jail), NodeKind::Cmd, "echo 'after — 後'".to_string()),
+            (Some(jail), NodeKind::Lifecycle, reason(&fault).to_string()),
+        ]
+    );
+    let closed = h.events().into_iter().find_map(|ev| match ev {
+        TraceEvent::Closed {
+            id,
+            status,
+            cost,
+            turns,
+            ..
+        } if id == jail => Some((status, cost, turns)),
+        _ => None,
+    });
+    assert_eq!(closed, Some((NodeStatus::Failed, Some(0.25), Some(2))));
+    assert_eq!(
+        h.closed_ids().last(),
+        Some(&jail),
+        "the sandbox closes last"
+    );
+
+    let lines = sink.trimmed();
+    assert_eq!(
+        lines.first().map(String::as_str),
+        Some("[site] [sbox] enter jail")
+    );
+    assert_eq!(
+        lines.last().map(String::as_str),
+        Some("[site] [sbox] leave jail")
+    );
+    let fail = lines
+        .iter()
+        .position(|l| *l == format!("[site] [fail] {}", reason(&fault)))
+        .unwrap_or_else(|| panic!("no [fail] line: {lines:?}"));
+    assert_eq!(
+        fail,
+        lines.len() - 2,
+        "[fail] comes just before [sbox] leave"
+    );
+    // Every spawn the code made ran confined.
+    assert_eq!(h.commands.sandbox_stacks(), [vec![h.policy("jail")]]);
+    assert_eq!(h.worker.tasks()[0].sandbox.0, [h.policy("jail")]);
 }
 
 /// The located reason `signal` faulted with.
@@ -1995,24 +2068,6 @@ fn a_failed_dollar_line_is_not_recorded_twice() {
     let (_, record) = h.recorded_run();
     assert_eq!(record.faults(), []);
     assert!(record.fail_lines().is_empty(), "{:?}", record.lines);
-}
-
-#[test]
-fn v1_fail_and_v2_fail_leave_the_same_record() {
-    // v2's `fail` is recorded as v1's `fail` step is: one node, one line, read alike.
-    let h = Harness::new("$ echo before\nfail(\"boom — 失敗\")", "");
-    let (v2_signal, v2) = h.recorded_run();
-    let at = h.at("fail(");
-    let line = at.rsplit(':').next().unwrap().parse().unwrap();
-    let (v1_signal, v1) = h.recorded(&[Step::Fail {
-        reason: Some("boom — 失敗".into()),
-        line,
-        file: Some(h.dir.path().join("daemon.afkd")),
-    }]);
-    assert_eq!(v1_signal, v2_signal);
-    assert_eq!(v1.faults(), v2.faults());
-    assert_eq!(v1.fail_lines(), v2.fail_lines());
-    assert_eq!(v2.faults().len(), 1);
 }
 
 #[test]
@@ -2491,10 +2546,16 @@ watch :: service(fswatch) {
         .ctx()
         .with_payload(Payload::Changes(paths.map(String::from).to_vec()));
     let watch = &h.service("watch").on_trigger;
-    assert_eq!(h.run_steps(&h.commands, watch, &ctx), Signal::Proceed);
+    assert_eq!(
+        h.run_body(&h.commands, &h.slot(watch), &ctx),
+        Signal::Proceed
+    );
     // A forced run is passed no changes.
     let forced = h.ctx().with_payload(Payload::Changes(Vec::new()));
-    assert_eq!(h.run_steps(&h.commands, watch, &forced), Signal::Proceed);
+    assert_eq!(
+        h.run_body(&h.commands, &h.slot(watch), &forced),
+        Signal::Proceed
+    );
     assert_eq!(
         h.commands.seen(),
         [
@@ -2535,12 +2596,18 @@ hook :: service(webhook) {
     };
     let on_run = &h.service("hook").on_trigger;
     let ctx = h.ctx().with_payload(Payload::Request(request));
-    assert_eq!(h.run_steps(&h.commands, on_run, &ctx), Signal::Proceed);
+    assert_eq!(
+        h.run_body(&h.commands, &h.slot(on_run), &ctx),
+        Signal::Proceed
+    );
     // A forced run is passed the empty request.
     let forced = h
         .ctx()
         .with_payload(Payload::Request(WebhookRequest::default()));
-    assert_eq!(h.run_steps(&h.commands, on_run, &forced), Signal::Proceed);
+    assert_eq!(
+        h.run_body(&h.commands, &h.slot(on_run), &forced),
+        Signal::Proceed
+    );
     assert_eq!(
         h.commands.seen(),
         [
@@ -2716,7 +2783,7 @@ fn a_base_slot_binds_nothing() {
         .ctx()
         .with_payload(Payload::Changes(vec!["src/a.rs".into()]));
     assert_eq!(
-        h.run_steps(&h.commands, &h.service("site").init, &ctx),
+        h.run_body(&h.commands, &h.slot(&h.service("site").init), &ctx),
         Signal::Proceed
     );
     assert_eq!(h.commands.seen(), ["echo up ✓"]);
@@ -2802,9 +2869,8 @@ fn a_proc_with_parameters_is_called_from_code_only() {
         .iter()
         .find(|w| w.name == "tidy")
         .unwrap();
-    assert!(matches!(tidy.steps.as_slice(), [Step::Code { .. }]));
     assert_eq!(
-        h.run_steps(&h.commands, &tidy.steps, &h.ctx()),
+        h.run_body(&h.commands, &Body::new(Some(tidy.code.clone())), &h.ctx()),
         h.fault("tidy ::", "a proc takes parameters: call it from code")
     );
     assert!(h.commands.seen().is_empty());
@@ -4346,10 +4412,6 @@ impl CommandRunner for WatchesControl {
         self.inner.run(cmd, timeout, ctx)
     }
 
-    fn spawn_detached(&self, cmd: &str, ctx: &RunContext) -> bool {
-        self.inner.spawn_detached(cmd, ctx)
-    }
-
     fn run_shell(&self, req: &ShellRequest, ctx: &RunContext) -> ShellOutcome {
         self.inner.run_shell(req, ctx)
     }
@@ -4784,7 +4846,7 @@ impl Harness {
             .iter()
             .find(|hook| hook.name == name)
             .unwrap_or_else(|| panic!("no hook {name}"));
-        self.run_steps(&self.commands, &hook.body, ctx)
+        self.run_body(&self.commands, &self.slot(&hook.body), ctx)
     }
 }
 
@@ -4923,18 +4985,8 @@ fn what_the_plugin_cannot_take_fails_the_hook() {
         h.fault("kanban.frobnicate", "@test/kanban has no action frobnicate")
     );
     let interp = h.interp(&h.commands);
-    let seams = Seams {
-        interp: &interp,
-        commands: &h.commands,
-        process: &h.process,
-        clock: &h.clock,
-        fs: &h.fs,
-        procs: &h.config.workflows,
-        queues: &h.queues,
-        plugin_calls: &crate::action::NoPluginCalls,
-    };
     let evaluator = Evaluator {
-        seams: &seams,
+        seams: &interp,
         usage: Mutex::default(),
         deferred: Mutex::default(),
         sessions: Mutex::default(),
@@ -5076,7 +5128,7 @@ fn an_action_outside_its_triggers_service_goes_to_the_per_call_seam() {
     let noop = h.ctx();
     assert!(!noop.actions.serves("@test/kanban"));
     assert_eq!(
-        h.run_steps(&h.commands, &h.service("digest").on_trigger, &noop),
+        h.run_body(&h.commands, &h.slot(&h.service("digest").on_trigger), &noop),
         Signal::Proceed
     );
     let text = |t: &str| Value::Str(t.into());
@@ -5245,7 +5297,11 @@ site :: service(manual) {
 fn an_action_with_no_per_call_seam_wired_faults_naming_it() {
     let h = Harness::files(&[("daemon.afkd", DIGEST)]);
     assert_eq!(
-        h.run_steps(&h.commands, &h.service("digest").on_trigger, &h.ctx()),
+        h.run_body(
+            &h.commands,
+            &h.slot(&h.service("digest").on_trigger),
+            &h.ctx()
+        ),
         h.fault(
             "kanban.note(\"from on_run",
             "@test/kanban.note: plugin actions are not available here"

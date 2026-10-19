@@ -3,9 +3,9 @@
 //! grammar spells the same config, so the providers read a lowered settings tree exactly
 //! as they read a parsed one: a list of one item is a scalar and of more a list, a
 //! duration is its largest whole unit (`30m`), and a jitter range is `lo..hi`. Code
-//! (proc bodies and the service slots) is carried whole as [`Step::Code`], which the engine's v2
-//! evaluator runs. [`lower_top`] lowers the client's `top.afkd` (§17.2) the same way, onto
-//! the `top`/`keys` settings a v1 config carries.
+//! (proc bodies and the service slots) is carried whole as [`afkd_lang::ir::Code`], which
+//! the engine's v2 evaluator runs. [`lower_top`] lowers the client's `top.afkd` (§17.2) the
+//! same way, onto the `top`/`keys` settings a v1 config carries.
 //!
 //! Decisions the spec leaves to the lowering:
 //! - **Identities are names.** A definition is named by its v2 identity (`afkd.develop`,
@@ -14,10 +14,9 @@
 //! - **Only what was written** goes into a trigger's, agent's or sandbox's settings
 //!   tree, in source order, as v1 keeps it; its provider owns the defaults. A typed
 //!   field of the model takes the §12.1 or §9.1 default when absent.
-//! - **An empty slot is no steps**: a service slot or trigger hook with no statements
-//!   lowers to an empty body, exactly as v1's `init { }`, so it mints no run and the
-//!   service's `sandbox` wraps nothing. A proc keeps its one code step, because a call
-//!   needs it.
+//! - **An empty slot is no code**: a service slot or trigger hook with no statements
+//!   lowers to `None`, so it mints no run and the service's `sandbox` wraps nothing. A
+//!   proc keeps its code, because a call needs it.
 //! - **A trigger hook slot** (`on_claim`, `on_done`, …) is a [`TriggerHook`] on the
 //!   service, not a trigger setting. A slot afkd runs at no moment (a manifest may declare
 //!   any name) is an error here rather than a body that silently never runs.
@@ -48,8 +47,8 @@ use afkd_lang::Value;
 use crate::keymap::{lower_keymap, Keymap};
 use crate::model::{
     instance_name, Agent, BindSetting, Companion, Config, EnvBinding, KeysSetting, PoolSpec, Queue,
-    QueuePriority, QueueRef, RunsDirSetting, Sandbox, Service, Step, TopSetting, Trigger,
-    TriggerHook, Workflow, DEFAULT_ICON, ENV_INSTANCE, HOOK_SLOTS,
+    QueuePriority, QueueRef, RunsDirSetting, Sandbox, Service, TopSetting, Trigger, TriggerHook,
+    Workflow, DEFAULT_ICON, ENV_INSTANCE, HOOK_SLOTS,
 };
 use crate::report::Finding;
 use crate::settings::{SettingsEntry, SettingsTree, SettingsValue};
@@ -367,20 +366,10 @@ fn namespace(origin: &ir::Origin) -> String {
     }
 }
 
-fn code_step(code: &ir::Code) -> Step {
-    Step::Code {
-        code: Arc::new(code.clone()),
-    }
-}
-
-/// A slot's body: none for a slot with no statements, as v1's `init { }` is, so nothing
-/// downstream mints or wraps a run for it.
-fn slot_steps(code: &ir::Code) -> Vec<Step> {
-    if code.body.stmts.is_empty() {
-        Vec::new()
-    } else {
-        vec![code_step(code)]
-    }
+/// A slot's code: none for a slot with no statements, so nothing downstream mints or
+/// wraps a run for it.
+fn slot_code(code: &ir::Code) -> Option<Arc<ir::Code>> {
+    (!code.body.stmts.is_empty()).then(|| Arc::new(code.clone()))
 }
 
 fn lower_proc(proc: &ir::Proc) -> Workflow {
@@ -388,7 +377,7 @@ fn lower_proc(proc: &ir::Proc) -> Workflow {
         name: proc.origin.identity.clone(),
         namespace: namespace(&proc.origin),
         line: proc.origin.line,
-        steps: vec![code_step(&proc.code)],
+        code: Arc::new(proc.code.clone()),
     }
 }
 
@@ -745,9 +734,9 @@ impl Lowering {
             env: Vec::new(),
             sandbox: None,
             queue: None,
-            init: Vec::new(),
-            on_trigger: Vec::new(),
-            cleanup: Vec::new(),
+            init: None,
+            on_trigger: None,
+            cleanup: None,
             hooks: Vec::new(),
             group: namespace(origin),
             icon: DEFAULT_ICON.to_string(),
@@ -768,7 +757,7 @@ impl Lowering {
                     ir::SettingValue::Code(code) if HOOK_SLOTS.contains(&key) => {
                         lowered.hooks.push(TriggerHook {
                             name: key.to_string(),
-                            body: slot_steps(code),
+                            body: slot_code(code),
                         });
                     }
                     ir::SettingValue::Code(_) => self.error(
@@ -794,7 +783,7 @@ impl Lowering {
                         "on_run" => &mut lowered.on_trigger,
                         _ => &mut lowered.cleanup,
                     };
-                    *body = slot_steps(code);
+                    *body = slot_code(code);
                 }
                 "work_dir" => {
                     if let Some(dir) = self.text(at, key, value) {

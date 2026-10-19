@@ -153,8 +153,8 @@ pub fn substitute(text: &str, facts: &RunFacts) -> String {
     out
 }
 
-/// Render one run-fact key against `facts`, matching the interpreter's finished
-/// line (`interp.rs`): `duration` via [`narrate::format_duration`], `cost` as
+/// Render one run-fact key against `facts`, matching the interpreter's narration
+/// (`eval/agent.rs`): `duration` via [`narrate::format_duration`], `cost` as
 /// `$<2dp>`, `turns` as a bare integer (`0` when no agent confirmed a count — the
 /// user writes the literal `" turns"` after it), `name` as the run's run directory
 /// name ([`UNKNOWN_RUN_ID`] when unset). An unknown key is `None`.

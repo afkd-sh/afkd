@@ -42,10 +42,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crate::clock::{Clock, WaitOutcome};
-use crate::command::{
-    CommandOutcome, CommandRunner, CommandStatus, PluginCommandOutcome, PluginCommandRunner,
-    ShellOutcome, ShellRequest,
-};
+use crate::command::{CommandOutcome, CommandRunner, CommandStatus, ShellOutcome, ShellRequest};
 use crate::context::RunContext;
 use crate::filesystem::FileSystem;
 use crate::fswatch::{FsWatch, PathEvent, WatchOutcome};
@@ -54,13 +51,16 @@ use crate::log::{LogSink, LogStream};
 use crate::process::ProcessGroups;
 use crate::report::{ReportHandle, Reporter};
 use crate::signal::Signal;
-use crate::step::{RunFacts, StepsRunner};
+use crate::step::{Body, RunFacts, StepsRunner};
 use crate::sync::{lock, StopToken};
 use crate::wallclock::{CivilTime, WallClock, Weekday};
 use crate::webhooksource::{DeliveryOutcome, WebhookRequest, WebhookSource};
 use crate::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
 use crate::worktree::{Worktree, WorktreeError, Worktrees};
-use afkd_config::{Agent, SettingsTree, Step};
+use afkd_config::{Agent, SettingsTree};
+use afkd_lang::ast::DefKind;
+use afkd_lang::ir;
+use afkd_lang::Value;
 use std::time::Duration as Dur;
 
 /// The backstop every barrier below blocks under. It is **not** a timing assumption:
@@ -471,24 +471,17 @@ pub struct MockCommands {
     scripted: Mutex<VecDeque<CommandOutcome>>,
     seen: Mutex<Vec<String>>,
     /// The confinement stack (`ctx.sandbox`) each `run` call carried, in order.
-    /// Records the **opaque attachment list** so a test can prove an `in_sandbox`
-    /// scope pushed its policy onto the spawn the `run_cmd` made (ADR-0015 §2).
+    /// Records the **opaque attachment list** so a test can prove a sandbox scope
+    /// pushed its policy onto the spawn a `$` line made (ADR-0015 §2).
     sandbox_stacks: Mutex<Vec<Vec<crate::sandbox::SandboxPolicy>>>,
     /// The backing store (`ctx.backing_store`) each `run` call carried, in order —
-    /// so a test can prove `in_worktree` stamped the copy's store onto the body's
+    /// so a test can prove a worktree scope stamped the copy's store onto the body's
     /// context (ADR-0015 §5/§6) and dropped it after.
     backing_stores: Mutex<Vec<crate::worktree::BackingStore>>,
     /// The environment additions (`ctx.extra_env`) each `run` call carried, in
-    /// order — so a test can prove an `in_env` scope merged its bindings onto the
-    /// `run_cmd` spawn's context (ADR-0023) and dropped them after.
+    /// order — so a test can prove an env scope merged its bindings onto the
+    /// spawn's context (ADR-0023) and dropped them after.
     extra_envs: Mutex<Vec<std::collections::BTreeMap<String, String>>>,
-    /// The command lines a detached spawn ([`CommandRunner::spawn_detached`],
-    /// ADR-0040) was asked to launch, in order — kept **separate** from `seen` so a
-    /// test can prove the detached path (not `run`) was taken.
-    detached_seen: Mutex<Vec<String>>,
-    /// Scripted launch outcomes a later `spawn_detached` returns; defaults to
-    /// `true` (launched) once exhausted, so a test only scripts a forced failure.
-    detached_scripted: Mutex<VecDeque<bool>>,
     /// Scripted outcomes a later `run_shell` returns; a clean silent exit once
     /// exhausted.
     shell_scripted: Mutex<VecDeque<ShellOutcome>>,
@@ -563,20 +556,6 @@ impl MockCommands {
         lock(&self.extra_envs).clone()
     }
 
-    /// Queue the launch outcome a later [`CommandRunner::spawn_detached`] call
-    /// returns (ADR-0040): `false` scripts a forced spawn failure. Mirrors
-    /// [`Self::push`] for the awaited path.
-    pub fn push_spawn(&self, launched: bool) {
-        lock(&self.detached_scripted).push_back(launched);
-    }
-
-    /// The command lines a detached spawn was asked to launch, in order (verbatim)
-    /// — separate from [`Self::seen`] so a test can prove the detached path was
-    /// taken (ADR-0040).
-    pub fn detached_seen(&self) -> Vec<String> {
-        lock(&self.detached_seen).clone()
-    }
-
     /// Queue the outcome a later [`CommandRunner::run_shell`] call returns.
     pub fn push_shell(&self, outcome: ShellOutcome) {
         lock(&self.shell_scripted).push_back(outcome);
@@ -600,18 +579,6 @@ impl CommandRunner for MockCommands {
             .unwrap_or_else(CommandOutcome::ok)
     }
 
-    fn spawn_detached(&self, cmd: &str, ctx: &RunContext) -> bool {
-        // Record the verbatim command on the detached-only log (proving the
-        // detached path, not `run`, was taken) plus the carried confinement/env
-        // exactly as `run` does, then return the scripted outcome (default
-        // `true` = launched).
-        lock(&self.detached_seen).push(cmd.to_string());
-        lock(&self.sandbox_stacks).push(ctx.sandbox.0.clone());
-        lock(&self.backing_stores).push(ctx.backing_store.clone());
-        lock(&self.extra_envs).push(ctx.extra_env.clone());
-        lock(&self.detached_scripted).pop_front().unwrap_or(true)
-    }
-
     fn run_shell(&self, req: &ShellRequest, ctx: &RunContext) -> ShellOutcome {
         lock(&self.shells).push(ShellCall {
             req: req.clone(),
@@ -621,58 +588,6 @@ impl CommandRunner for MockCommands {
         lock(&self.shell_scripted)
             .pop_front()
             .unwrap_or_else(ShellOutcome::ok)
-    }
-}
-
-/// A [`PluginCommandRunner`] double: replays scripted outcomes and records the
-/// `(plugin, verb, props)` triples it was asked to dispatch, plus the confinement
-/// stack each call carried. `Mutex`-backed so the double is `Sync` for the
-/// `in_parallel` scoped-thread fan-out, exactly like [`MockCommands`].
-#[derive(Default)]
-pub struct MockPluginCommands {
-    scripted: Mutex<VecDeque<PluginCommandOutcome>>,
-    seen: Mutex<Vec<(String, String, SettingsTree)>>,
-    /// The confinement stack (`ctx.sandbox`) each `run` call carried, in order —
-    /// so a test can prove an `in_sandbox` scope reached the dispatch.
-    sandbox_stacks: Mutex<Vec<Vec<crate::sandbox::SandboxPolicy>>>,
-}
-
-impl MockPluginCommands {
-    /// A double whose dispatches all succeed.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Queue the outcome a later [`PluginCommandRunner::run`] call returns; once the
-    /// queue is exhausted every call is [`PluginCommandOutcome::Ok`].
-    pub fn push(&self, outcome: PluginCommandOutcome) {
-        lock(&self.scripted).push_back(outcome);
-    }
-
-    /// The `(plugin, verb, props)` triples dispatched, in call order.
-    pub fn seen(&self) -> Vec<(String, String, SettingsTree)> {
-        lock(&self.seen).clone()
-    }
-
-    /// The confinement stacks each dispatch carried on its context, in call order.
-    pub fn sandbox_stacks(&self) -> Vec<Vec<crate::sandbox::SandboxPolicy>> {
-        lock(&self.sandbox_stacks).clone()
-    }
-}
-
-impl PluginCommandRunner for MockPluginCommands {
-    fn run(
-        &self,
-        name: &str,
-        verb: &str,
-        props: &SettingsTree,
-        ctx: &RunContext,
-    ) -> PluginCommandOutcome {
-        lock(&self.seen).push((name.to_string(), verb.to_string(), props.clone()));
-        lock(&self.sandbox_stacks).push(ctx.sandbox.0.clone());
-        lock(&self.scripted)
-            .pop_front()
-            .unwrap_or(PluginCommandOutcome::Ok)
     }
 }
 
@@ -1522,7 +1437,7 @@ impl StepsRunner for CountingRunner {
         self.reply.clone()
     }
 
-    fn run_body(&self, _base: &RunContext, body: &[Step]) -> Signal {
+    fn run_body(&self, _base: &RunContext, body: &Body) -> Signal {
         // An empty body (the default `init`/`cleanup`) is an immediate Proceed and
         // is *not* counted as a run — so a service with empty lifecycle bodies
         // counts exactly as before. A non-empty body is treated as one run,
@@ -1536,7 +1451,7 @@ impl StepsRunner for CountingRunner {
 }
 
 /// A [`StepsRunner`] that records, in call order, each lifecycle body it was
-/// asked to run — tagged by a recording [`Step`] the test plants in the body — so
+/// asked to run — tagged by the `$` line the test plants in the body — so
 /// a supervisor test can assert the `init → on_trigger* → cleanup` ordering and
 /// that `cleanup` ran on every exit path.
 ///
@@ -1597,23 +1512,18 @@ impl RecordingRunner {
         Arc::clone(&self.sandboxes)
     }
 
-    /// Build a one-step body tagged `tag` (a `run_cmd` whose text is the tag): the
-    /// runner reads the tag back from the body so a test can label each lifecycle
-    /// block and later assert the order they ran in.
-    pub fn body(tag: &str) -> Vec<Step> {
-        vec![Step::RunCmd {
-            cmd: tag.to_string(),
-            timeout: None,
-            detached: false,
-        }]
+    /// Build a body tagged `tag` (a `$` line whose text is the tag): the runner reads
+    /// the tag back from the body so a test can label each lifecycle block and later
+    /// assert the order they ran in.
+    pub fn body(tag: &str) -> Body {
+        shell_body(tag)
     }
 
-    fn record(&self, base: &RunContext, body: &[Step]) -> Signal {
-        let tag = match body.first() {
-            Some(Step::RunCmd { cmd, .. }) => cmd.clone(),
-            // An empty body (default init/cleanup) is an un-tagged no-op: record
-            // nothing and proceed, so the default service behaves as before.
-            _ => return Signal::Proceed,
+    fn record(&self, base: &RunContext, body: &Body) -> Signal {
+        // An empty body (default init/cleanup) is an un-tagged no-op: record
+        // nothing and proceed, so the default service behaves as before.
+        let Some(tag) = shell_line(body).map(str::to_string) else {
+            return Signal::Proceed;
         };
         lock(&self.seen).push(tag.clone());
         lock(&self.sandboxes).push(base.sandbox.clone());
@@ -1637,7 +1547,7 @@ impl StepsRunner for RecordingRunner {
         self.record(base, &Self::body("run"))
     }
 
-    fn run_body(&self, base: &RunContext, body: &[Step]) -> Signal {
+    fn run_body(&self, base: &RunContext, body: &Body) -> Signal {
         self.record(base, body)
     }
 }
@@ -1764,7 +1674,7 @@ impl StepsRunner for ScriptRunner {
         }
     }
 
-    fn run_body(&self, base: &RunContext, body: &[Step]) -> Signal {
+    fn run_body(&self, base: &RunContext, body: &Body) -> Signal {
         // An empty body (the default `init`/`cleanup`) is an immediate `Proceed`
         // (`step.rs`'s contract): nothing recorded, no scripted signal burned.
         if body.is_empty() {
@@ -2150,6 +2060,92 @@ impl Reporter for RecordingReporter {
     }
 }
 
+/// A body of `stmts`, hand-built so no test needs a loaded program: a slot written in
+/// `daemon.afkd` at line 1, taking no parameters and passed no run.
+pub fn code_body(stmts: Vec<ir::Stmt>) -> Body {
+    Body::new(Some(Arc::new(ir::Code {
+        file: PathBuf::from("daemon.afkd"),
+        line: 1,
+        params: Vec::new(),
+        slot_params: Vec::new(),
+        passed_run: false,
+        body: ir::Block { stmts },
+    })))
+}
+
+/// The `$` line `cmd`, verbatim, at line 1.
+pub fn shell_stmt(cmd: &str) -> ir::Stmt {
+    stmt(ir::StmtKind::Shell(vec![ir::Part::Text(cmd.to_string())]))
+}
+
+/// A body of the one `$` line `cmd`.
+pub fn shell_body(cmd: &str) -> Body {
+    code_body(vec![shell_stmt(cmd)])
+}
+
+/// The command line of a [`shell_body`], read back: its first plain `$` line, or `None`
+/// for an empty body or one with none.
+pub fn shell_line(body: &Body) -> Option<&str> {
+    shell_lines(body).into_iter().next()
+}
+
+/// Every plain `$` line of `body`'s top-level statements, in order — the multi-line
+/// sibling of [`shell_line`].
+pub fn shell_lines(body: &Body) -> Vec<&str> {
+    let stmts = body.code().map_or(&[][..], |code| &code.body.stmts);
+    stmts
+        .iter()
+        .filter_map(|stmt| match &stmt.kind {
+            ir::StmtKind::Shell(parts) => match parts.as_slice() {
+                [ir::Part::Text(cmd)] => Some(cmd.as_str()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// The std call `ns.name(args)` as a statement, its value dropped.
+pub fn call_stmt(ns: &'static str, name: &'static str, args: Vec<ir::Arg>) -> ir::Stmt {
+    stmt(ir::StmtKind::Expr(ir::Expr::Call {
+        callee: ir::Callee::Std { ns: Some(ns), name },
+        args,
+    }))
+}
+
+/// The send `agent <- prompt` as a statement, its reply dropped.
+pub fn send_stmt(agent: &str, prompt: &str) -> ir::Stmt {
+    stmt(ir::StmtKind::Expr(ir::Expr::Send {
+        agent: Box::new(ir::Expr::Def(ir::DefRef {
+            kind: DefKind::Agent,
+            identity: agent.to_string(),
+        })),
+        prompt: Box::new(ir::Expr::Value(Value::Str(prompt.to_string()))),
+    }))
+}
+
+/// `with git.worktree(rev) { body }`.
+pub fn worktree_stmt(rev: &str, body: Vec<ir::Stmt>) -> ir::Stmt {
+    stmt(ir::StmtKind::With {
+        scope: ir::Expr::Call {
+            callee: ir::Callee::Std {
+                ns: Some("git"),
+                name: "worktree",
+            },
+            args: vec![ir::Arg {
+                name: None,
+                value: ir::Expr::Value(Value::Str(rev.to_string())),
+            }],
+        },
+        body: ir::Block { stmts: body },
+    })
+}
+
+/// A statement of `kind` at line 1.
+fn stmt(kind: ir::StmtKind) -> ir::Stmt {
+    ir::Stmt { kind, line: 1 }
+}
+
 /// Build a minimal [`Agent`] shell named `name` for interpreter tests: a generic
 /// test worker kind, the default deadline, and no vendor settings.
 pub fn agent(name: &str) -> Agent {
@@ -2386,15 +2382,16 @@ mod tests {
         assert!(matches!(runner.run_once(&ctx), Signal::Proceed));
         assert_eq!(runner.runs(), 1);
         // An empty lifecycle body proceeds without counting.
-        assert!(matches!(runner.run_body(&ctx, &[]), Signal::Proceed));
+        assert!(matches!(
+            runner.run_body(&ctx, &Body::default()),
+            Signal::Proceed
+        ));
         assert_eq!(runner.runs(), 1);
         // A non-empty body counts as one run.
-        let body = [Step::RunCmd {
-            cmd: "x".to_string(),
-            timeout: None,
-            detached: false,
-        }];
-        assert!(matches!(runner.run_body(&ctx, &body), Signal::Proceed));
+        assert!(matches!(
+            runner.run_body(&ctx, &shell_body("x")),
+            Signal::Proceed
+        ));
         assert_eq!(runner.runs(), 2);
     }
 
@@ -2415,7 +2412,10 @@ mod tests {
             Signal::Fault(_)
         ));
         // An empty / non-RunCmd body is an un-tagged no-op: not recorded.
-        assert!(matches!(runner.run_body(&ctx, &[]), Signal::Proceed));
+        assert!(matches!(
+            runner.run_body(&ctx, &Body::default()),
+            Signal::Proceed
+        ));
         assert_eq!(
             *lock(&runner.log()),
             vec!["run".to_string(), "init".to_string(), "boom".to_string()]
@@ -2459,7 +2459,10 @@ mod tests {
         // An EMPTY body is `step.rs`'s immediate Proceed: nothing recorded, no signal
         // burned. A non-empty one is one run, so it *does* burn the next signal.
         let runner = ScriptRunner::new([Signal::Fault("body".into())]);
-        assert!(matches!(runner.run_body(&ctx, &[]), Signal::Proceed));
+        assert!(matches!(
+            runner.run_body(&ctx, &Body::default()),
+            Signal::Proceed
+        ));
         assert_eq!(runner.runs(), 0, "an empty body records nothing");
         let body = RecordingRunner::body("work");
         assert!(matches!(runner.run_body(&ctx, &body), Signal::Fault(m) if m == "body"));

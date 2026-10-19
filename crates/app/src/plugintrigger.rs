@@ -117,7 +117,7 @@ use std::time::{Duration, Instant};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use afkd_config::{DurationSpec, SettingsError, SettingsTree, Step, TriggerHook};
+use afkd_config::{DurationSpec, SettingsError, SettingsTree};
 use afkd_engine::action::{ActionEnd, ActionHandle, PluginActions, PluginScope};
 use afkd_engine::clock::Clock;
 use afkd_engine::context::RunContext;
@@ -126,7 +126,7 @@ use afkd_engine::payload::{Item, Payload};
 use afkd_engine::process::ProcessGroups;
 use afkd_engine::sandbox::SandboxStack;
 use afkd_engine::signal::Signal;
-use afkd_engine::step::{RunFacts, StepsRunner};
+use afkd_engine::step::{Body, RunFacts, StepsRunner};
 use afkd_engine::sync::{lock, StopToken};
 use afkd_engine::trigger::{DriveOutcome, Trigger};
 use afkd_forge::drive::{
@@ -308,32 +308,32 @@ impl ItemType {
 /// empty when the service fills no such slot — and for every v1 service.
 #[derive(Debug, Clone, Default)]
 struct Hooks {
-    on_claim: Vec<Step>,
-    on_done: Vec<Step>,
-    on_park: Vec<Step>,
-    on_fail: Vec<Step>,
+    on_claim: Body,
+    on_done: Body,
+    on_park: Body,
+    on_fail: Body,
 }
 
 impl Hooks {
     /// The bodies `hooks` fills, by name. Lowering refuses a slot of any other name, so
     /// nothing is dropped here.
-    fn of(hooks: &[TriggerHook]) -> Self {
+    fn of(hooks: &[(String, Body)]) -> Self {
         let mut out = Self::default();
-        for hook in hooks {
-            let slot = match hook.name.as_str() {
+        for (name, body) in hooks {
+            let slot = match name.as_str() {
                 "on_claim" => &mut out.on_claim,
                 "on_done" => &mut out.on_done,
                 "on_park" => &mut out.on_park,
                 "on_fail" => &mut out.on_fail,
                 _ => continue,
             };
-            slot.clone_from(&hook.body);
+            slot.clone_from(body);
         }
         out
     }
 
     /// The post-run hook `outcome` picks, by name and body.
-    fn after(&self, outcome: UnitOutcome) -> (&'static str, &[Step]) {
+    fn after(&self, outcome: UnitOutcome) -> (&'static str, &Body) {
         match outcome {
             UnitOutcome::Clean => ("on_done", &self.on_done),
             UnitOutcome::Park => ("on_park", &self.on_park),
@@ -354,7 +354,7 @@ impl PluginSpine {
     pub(crate) fn new(
         decl: &PluginKind,
         settings: &SettingsTree,
-        hooks: &[TriggerHook],
+        hooks: &[(String, Body)],
         root: &Path,
         service_name: &str,
         roster: &Arc<[String]>,
@@ -701,9 +701,9 @@ pub(crate) const OUT_OF_TURN: &str = "it wrote a line with no call outstanding";
 /// that is worth pinning directly rather than only through a fixture whose two legal
 /// interleavings both end in a fault.
 ///
-/// Shared with [`plugincall`](crate::plugincall), whose per-call child — `plugincommand`'s
-/// too — obeys the same rule: one-in-one-out is one rule for every child afkd speaks this protocol
-/// to, and a second copy of it could drift.
+/// Shared with [`plugincall`](crate::plugincall), whose per-call child obeys the same rule:
+/// one-in-one-out is one rule for every child afkd speaks this protocol to, and a second
+/// copy of it could drift.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Precall {
     /// Nothing waiting: this call's reply is the next line to arrive.
@@ -1398,7 +1398,7 @@ impl PluginUnits {
     /// failed it, if any.
     fn run_hook(
         &self,
-        body: &[Step],
+        body: &Body,
         runner: &(dyn StepsRunner + Sync),
         ctx: &RunContext,
     ) -> Option<String> {
@@ -2288,7 +2288,9 @@ mod tests {
     use afkd_engine::claimjournal::ClaimJournal as _;
     use afkd_engine::context::RunContext;
     use afkd_engine::queue::{Lane, QueueSlot};
-    use afkd_engine::testutil::{FakeClock, RecordingReporter, RecordingSink, ScriptRunner, Tick};
+    use afkd_engine::testutil::{
+        shell_body, shell_line, FakeClock, RecordingReporter, RecordingSink, ScriptRunner, Tick,
+    };
     use afkd_lang::Entries;
 
     use crate::plugins::{Builtins, Plugins};
@@ -2803,7 +2805,11 @@ durations = ["poll_interval"]
         }
 
         /// Arm `plugin` as a v2 service filling `hooks`, against `journal` (ADR-0059).
-        fn hooked(plugin: &Plugin, hooks: &[TriggerHook], journal: &Arc<RecordingJournal>) -> Self {
+        fn hooked(
+            plugin: &Plugin,
+            hooks: &[(String, Body)],
+            journal: &Arc<RecordingJournal>,
+        ) -> Self {
             let tracker = afkd_engine::claimjournal::ClaimTracker::new(
                 Arc::clone(journal) as Arc<dyn afkd_engine::claimjournal::ClaimJournal>,
                 "cards",
@@ -2833,7 +2839,7 @@ durations = ["poll_interval"]
             journal: Option<afkd_engine::claimjournal::ClaimTracker>,
             renew: Option<Duration>,
             ephemeral: Option<PathBuf>,
-            hooks: &[TriggerHook],
+            hooks: &[(String, Body)],
             watch: DurationSpec,
         ) -> Self {
             let root = plugin.tmp.path().join("work");
@@ -4395,7 +4401,7 @@ durations = ["poll_interval"]
                 .with_run_id(base.run_token.as_str().to_string())
         }
 
-        fn run_body(&self, base: &RunContext, body: &[afkd_config::Step]) -> Signal {
+        fn run_body(&self, base: &RunContext, body: &Body) -> Signal {
             if body.is_empty() {
                 return Signal::Proceed;
             }
@@ -4590,7 +4596,7 @@ durations = ["poll_interval"]
             facts.with_run_id(base.run_token.as_str().to_string())
         }
 
-        fn run_body(&self, base: &RunContext, body: &[afkd_config::Step]) -> Signal {
+        fn run_body(&self, base: &RunContext, body: &Body) -> Signal {
             if body.is_empty() {
                 return Signal::Proceed;
             }
@@ -5082,7 +5088,7 @@ durations = ["poll_interval"]
             proceeded()
         }
 
-        fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
+        fn run_body(&self, base: &RunContext, _body: &Body) -> Signal {
             self.run_once(base)
         }
     }
@@ -5596,17 +5602,10 @@ durations = ["poll_interval"]
 
     // --- Trigger hooks (lang-v2 §13.8) -----------------------------------------------------
 
-    /// Hook `name` for [`HookRunner`]: one `RunCmd` naming it, so the runner knows which
+    /// Hook `name` for [`HookRunner`]: one `$` line naming it, so the runner knows which
     /// hook the spine handed it.
-    fn hook(name: &str) -> TriggerHook {
-        TriggerHook {
-            name: name.to_string(),
-            body: vec![Step::RunCmd {
-                cmd: name.to_string(),
-                timeout: None,
-                detached: false,
-            }],
-        }
+    fn hook(name: &str) -> (String, Body) {
+        (name.to_string(), shell_body(name))
     }
 
     /// What a hook does through its context's plugin actions.
@@ -5675,11 +5674,11 @@ durations = ["poll_interval"]
             self.act("attempt", base)
         }
 
-        fn run_body(&self, base: &RunContext, body: &[Step]) -> Signal {
-            let [Step::RunCmd { cmd: name, .. }] = body else {
+        fn run_body(&self, base: &RunContext, body: &Body) -> Signal {
+            let Some(name) = shell_line(body) else {
                 return Signal::Fault(format!("not a hook: {body:?}"));
             };
-            lock(&self.ran).push(name.clone());
+            lock(&self.ran).push(name.to_string());
             lock(&self.contexts).push(base.clone());
             self.act(name, base)
         }

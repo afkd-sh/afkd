@@ -25,7 +25,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use afkd_config::{Config, Step};
+use afkd_config::Config;
 use afkd_lang::ir;
 
 use super::{effective_def, ConfigOfRecord, Reconcile};
@@ -285,11 +285,8 @@ reacher :: service(manual) {
             .iter_mut()
             .find(|w| w.name == "q")
             .expect("q lowers to a workflow");
-        let [Step::Code { code }] = q.steps.as_mut_slice() else {
-            panic!("a proc lowers to one code step");
-        };
         for callee in ["p", "q"] {
-            Arc::make_mut(code).body.stmts.push(ir::Stmt {
+            Arc::make_mut(&mut q.code).body.stmts.push(ir::Stmt {
                 kind: ir::StmtKind::Expr(ir::Expr::Call {
                     callee: ir::Callee::Proc(callee.to_string()),
                     args: Vec::new(),

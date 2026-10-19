@@ -2651,7 +2651,6 @@ mod tests {
             ConfigWarning::UnbundledSkill {
                 agent: "編集者".to_string(),
                 skill: "kanban/commenting".to_string(),
-                origin: afkd_app::afkd_config::SkillOrigin::Definition,
                 line: 11,
                 file: std::path::PathBuf::from("skill.afkd"),
             },

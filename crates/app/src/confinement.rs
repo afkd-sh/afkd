@@ -120,8 +120,8 @@ pub fn select_confiner(config: &Config) -> ConfinerSelection {
     // rebuilding the registry per service. Behavior is identical (same resolution).
     let registry = sandbox_registry(&config.sandboxes);
 
-    // The services that apply a sandbox via an `in_sandbox` or `with sandbox(…)` scope.
-    // The walk is key-blind (it inspects `Step` and IR shape, reads no policy key); a
+    // The services that apply a sandbox via a `with sandbox(…)` scope or their own
+    // `sandbox`. The walk is key-blind (it inspects IR shape, reads no policy key); a
     // service that names no sandbox is unsandboxed (ADR-0015 §3).
     let sandboxed: Vec<&str> = config
         .services

@@ -601,12 +601,6 @@ pub(crate) struct Plugins {
     /// The proto 2 plugins' worker kinds, keyed `<install>.<kind>` — `v2_triggers`' twin,
     /// apart from `workers` for the same reason.
     v2_workers: BTreeMap<String, PluginKind>,
-    /// The commands the installed providers supply (ADR-0082, amending §3), keyed
-    /// `(plugin, verb)`. A **tuple** key rather than a joined string: a scoped plugin
-    /// name already contains `/`, so any separator would be ambiguous — and unlike a
-    /// kind, a verb is namespaced by its plugin, so two plugins may both declare
-    /// `comment`.
-    commands: BTreeMap<(String, String), PluginKind>,
     /// The proto 2 providers that declare actions, keyed by install name: what a plugin
     /// action outside its service's own trigger child starts a child of.
     v2_actions: BTreeMap<String, ActionProvider>,
@@ -915,10 +909,6 @@ impl Plugins {
         for decl in workers {
             self.workers.insert(decl.kind.clone(), decl);
         }
-        for decl in commands {
-            self.commands
-                .insert((decl.plugin.clone(), decl.kind.clone()), decl);
-        }
         Ok(())
     }
 
@@ -1136,28 +1126,6 @@ impl Plugins {
     /// the table the per-call adapter is built over.
     pub(crate) fn action_providers(&self) -> &BTreeMap<String, ActionProvider> {
         &self.v2_actions
-    }
-
-    /// The command `verb` plugin `name` supplies, if it declares one (ADR-0082,
-    /// amending §3).
-    pub(crate) fn command(&self, name: &str, verb: &str) -> Option<&PluginKind> {
-        self.commands.get(&(name.to_string(), verb.to_string()))
-    }
-
-    /// Every verb plugin `name` declares, sorted — the candidate set for a "did you
-    /// mean …?" on a `run_plugin` step naming a verb it does not.
-    pub(crate) fn command_verbs(&self, name: &str) -> Vec<&str> {
-        self.commands
-            .keys()
-            .filter(|(plugin, _)| plugin == name)
-            .map(|(_, verb)| verb.as_str())
-            .collect()
-    }
-
-    /// Every command the installed providers supply, keyed `(plugin, verb)` — the table
-    /// the dispatch adapter is built over, so it resolves a step with no registry borrow.
-    pub(crate) fn commands(&self) -> &BTreeMap<(String, String), PluginKind> {
-        &self.commands
     }
 
     /// Every plugin-provided trigger kind, sorted (the map is a `BTreeMap`).

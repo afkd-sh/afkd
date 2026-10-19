@@ -1,14 +1,19 @@
 //! The v2 evaluator (lang-v2 §5-§9, §14, §19): runs the code a checked program
-//! lowers to [`Step::Code`], a proc body or a service slot, against a run's
-//! [`RunContext`].
+//! lowers to, a proc body or a service slot, against a run's [`RunContext`].
+//!
+//! [`Interpreter`] is the entry the runners call: it borrows the seams (the
+//! [`Worker`], a [`CommandRunner`], a [`FileSystem`], a [`Worktrees`], a
+//! [`ProcessGroups`], a [`Clock`]) and never touches the outside world itself, and
+//! [`Interpreter::run`] runs one [`Body`], inside the service's sandbox when it names
+//! one.
 //!
 //! It holds locals with value semantics ([`frame`], [`value`]), evaluates §6's
 //! expressions ([`expr`]), runs §7's statements, calls procs as `Workflow` trace
 //! nodes, runs `$` commands and `sh(...)` through the [`CommandRunner`] seam, sends to
 //! agents ([`agent`]) and runs the std namespaces ([`stdlib`]) through the
-//! interpreter's own step arms, and applies §7.9's rule: no call or send fails the run
-//! by itself, used or not; only a `$` line, `fail`, a failed proc and the always-fatal
-//! faults do.
+//! interpreter's leaves ([`leaves`]), and applies §7.9's rule: no call or send fails
+//! the run by itself, used or not; only a `$` line, `fail`, a failed proc and the
+//! always-fatal faults do.
 //!
 //! Decisions the spec leaves to the evaluator:
 //! - **A fault names where it happened**: `<file>:<line>: <message>`, the line of the
@@ -16,7 +21,7 @@
 //!   proc's line and reaches the caller unchanged. `fail()` with no reason reads `failed`,
 //!   in a statement or an expression.
 //! - **A proc's trace node is labelled with its identity** (§3.6): `lib.tidy`, or bare
-//!   `tidy` in `package main`, of kind [`NodeKind::Workflow`] as v1's `run_workflow`.
+//!   `tidy` in `package main`, of kind [`NodeKind::Workflow`].
 //! - **A `$` line's failure names its exit status**, `exit status N`, `timed out after
 //!   10m`, or `killed by a signal`: the command seam's status carries no signal number,
 //!   where `sh`'s result names it (`killed by SIGTERM`).
@@ -43,10 +48,11 @@
 //!   its interruptible waits (`time.sleep`, a `daemon.*` wait) return early.
 //! - **The current directory is the context's working dir** (§19.3), which the
 //!   service runner sets to its `work_dir`; a per-call `cwd` resolves against it.
-//! - **A send is a v1 `run_agent`** of the agent with the prompt inline: the same
-//!   `Agent` trace node, narration, deadline, skills and task facts, so `session
-//!   per_claim` keys a conversation by claim, service and agent as `@{run:thread}` does
-//!   (§9.4). Its usage folds into the slot's, as a `run_agent`'s folds into its run.
+//! - **A send runs the agent** with the prompt inline: an `Agent` trace node labelled
+//!   with the agent and a 40-character prompt snippet, `[RUN] run_agent: …` narration,
+//!   the agent's deadline, skills and task facts, so `session per_claim` keys a
+//!   conversation by claim, service and agent as `@{run:thread}` does (§9.4). Its usage
+//!   folds into the slot's.
 //! - **A session value** (§9.5) is its agent and its conversation's key. `session_open`
 //!   given a key keeps it as is, so it is the key space of the agent's `session`
 //!   setting: the provider folds it with the service and agent names, and it resumes
@@ -63,16 +69,16 @@
 //!   `session` is the conversation id the provider resumed or created, `""` on a cold
 //!   start; `cost` is the US dollars claude reported, a `float`, `0.0` when unreported;
 //!   `turns` is 0 when unreported. A failed send has empty `text` and `session`, a `cost`
-//!   of `0.0`, and an `error` in v1's words: `stopped at its turn limit`, `no reply`,
+//!   of `0.0`, and an `error` in the narration's words: `stopped at its turn limit`, `no reply`,
 //!   `timed out after 20m`, `ended with 2 background tasks running`, `unknown agent`,
 //!   or the worker's own text.
 //!   A plugin kind's reply also reads the fields its manifest declares, typed as
 //!   declared and shadowing a compiled-in `cost`/`turns`/`session` of the same name; a
 //!   failed send reads each at its type's zero, as the worker's
 //!   [`blank_reply_fields`](crate::worker::Worker::blank_reply_fields) gives it.
-//! - **The std namespaces reuse v1's steps** (`create_dir`, `afkd_queue`, `sleep`, …):
-//!   their nodes and narration keep v1's spellings, and their values are not
-//!   late-bound again, so text holding `@{run:` stays literal.
+//! - **The std namespaces keep afkd's narration spellings** (`create_dir`, `afkd_queue`,
+//!   `sleep`, …) for their nodes and lines, and their values are not late-bound again, so
+//!   text holding `@{run:` stays literal.
 //!   `daemon.start/stop/restart/run` open a `Lifecycle` node `daemon.<verb> <name>`, and
 //!   `git.*` a `Cmd` node of its git line.
 //! - **An action on the running service is deferred** (§8.4, §19.6): `self`, its own
@@ -87,16 +93,15 @@
 //! - **A `with` scope tears down on every way out** (§15, §19.7): `with sandbox(s)`
 //!   pushes the sandbox onto the context's confinement stack, so nested ones stack outer
 //!   to inner and the spawn chokepoint takes their meet (§10.2); `with
-//!   git.worktree(rev)` is v1's `in_worktree`, its node, narration and teardown
-//!   included; `with env.vars(m)` overlays the context's environment, the inner scope
-//!   winning; a plugin's withable asks its plugin to set the scope up and to tear it
+//!   git.worktree(rev)` cuts a worktree, a `Worktree` node narrated `[wt] enter
+//!   in_worktree <rev>` and torn down after; `with env.vars(m)` overlays the context's
+//!   environment, the inner scope winning; a plugin's withable asks its plugin to set the scope up and to tear it
 //!   down, over the route its actions take ([`crate::action`]), and a teardown the plugin
 //!   refuses is narrated `[ERR]` and changes nothing. The body's end, `return`, `break`,
 //!   `fail`, a failure and a stop all leave through the teardown, and nested scopes
 //!   unwind innermost first.
-//! - **`with env.vars` opens no trace node**, as v1's `in_env` opens none: its values
-//!   may be secrets, and there is no node kind for it. That is a known gap against
-//!   §19.8's one node per `with` scope.
+//! - **`with env.vars` opens no trace node**: its values may be secrets, and there is
+//!   no node kind for it. That is a known gap against §19.8's one node per `with` scope.
 //! - **A plugin scope opens no trace node either**, as a plugin action opens none: there
 //!   is no node kind for it.
 //! - **A `parallel` branch runs under a run token of its own**, `<run>+<n>`, `n` drawn
@@ -105,7 +110,7 @@
 //!   branch are keyed by it, and it is the `run_token` its worker is handed; a kill
 //!   aimed at the run still reaches it (`RunToken::covers`). A `with git.worktree`
 //!   directly inside another in one branch reuses the token, so its worktree cannot be
-//!   cut and the inner `with` fails, as v1's nested `in_worktree` does.
+//!   cut and the inner `with` fails.
 //! - **The first failing branch cancels the rest** (§7.7): no further branch starts,
 //!   the branches' stop is flipped so each ends `stopped` at its next statement, and
 //!   every branch still running has its process groups, its agents' included, sent
@@ -116,7 +121,7 @@
 //!   written or iteration order, closed `Killed` when it ended after being cancelled.
 //! - **A plugin action is one request to the plugin** (§16.3, [`crate::action`]): over the
 //!   running trigger child the context carries when it serves that plugin, and otherwise
-//!   to a child [`Seams::plugin_calls`] starts for that one call. Its arguments are
+//!   to a child the interpreter's [`PluginCalls`] seam starts for that one call. Its arguments are
 //!   evaluated to data, a bare enum word as its text, its answer `nil` when ok and
 //!   otherwise a `<leaf>.Error` whose `message` is the plugin's error. An action its
 //!   plugin does not declare, and a value read where no trigger of its plugin runs, fail
@@ -151,7 +156,7 @@
 //!   dropped by `_ =`.
 //! - **A package's error** (§5.4) is a `Val::Error`, and `nil` when the call worked. Its
 //!   `path` is the path as the call was given it, not as the work dir resolves it. Its
-//!   `message` is v1's own fault text for the `fs` steps and `daemon.*` (`file not found:
+//!   `message` is the leaf's own fault text for the `fs` writes and `daemon.*` (`file not found:
 //!   x`, `timed out after 30s`), and the bare reason for `fs.read_file`, `fs.write_file`,
 //!   `git.is_merged` and the strconv parses (`no such file`, `no such directory`, `exit
 //!   status 128: fatal: …`, `not a number`, `out of range`).
@@ -162,13 +167,18 @@
 //!   values do.
 //! - **A fault the run's record does not already name is recorded when the slot's code
 //!   ends**: every fault but a failed `$` line's, whose `Cmd` node and `[ERR]` line name
-//!   it. It is recorded as v1's `fail` is, a `Lifecycle` node labelled with the located
-//!   reason, closed failed, and a `[fail] <reason>` line, so `afkd runs` reads the run
-//!   failed and a run that faults before its first step still leaves a trace.
+//!   it. It is recorded as a `Lifecycle` node labelled with the located reason, closed
+//!   failed, and a `[fail] <reason>` line, so `afkd runs` reads the run
+//!   failed and a run that faults before its first step still leaves a trace. A slot run
+//!   in its service's sandbox records it inside the `Sandbox` node, before `[sbox] leave`.
 
 mod agent;
 mod expr;
+#[cfg(test)]
+mod fixture;
 mod frame;
+mod leaves;
+mod node;
 mod parallel;
 mod scope;
 mod slot;
@@ -182,55 +192,186 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use afkd_config::{Queue, Step, Workflow};
+use afkd_config::{Agent, Queue, Workflow};
 use afkd_lang::ast::{AssignOp, DefKind};
 use afkd_lang::ir::{self, Arg, Iter, Part, StmtKind};
 use afkd_lang::Value;
 
-use crate::action::PluginCalls;
+use crate::action::{NoPluginCalls, PluginCalls};
 use crate::clock::Clock;
 use crate::command::{shell_quote, CommandRunner, ShellCommand, ShellEnd, ShellRequest};
 use crate::context::RunContext;
 use crate::control::ServiceControl;
 use crate::filesystem::FileSystem;
-use crate::interp::{add_opt, Interpreter};
 use crate::narrate::signal_name;
 use crate::process::ProcessGroups;
+use crate::sandbox::SandboxPolicy;
 use crate::signal::Signal;
+use crate::skills::SkillPrep;
+use crate::step::{Body, RunFacts};
 use crate::sync::lock;
 use crate::trace::{NodeKind, NodeStatus};
+use crate::worker::Worker;
+use crate::worktree::Worktrees;
 
 use frame::{located, Frame, PathStep};
+use node::{add_opt, Flow};
+use scope::sandbox_node;
 use stdlib::{bound, captured, SH_TIMEOUT};
 use value::{CallResult, Val};
 
-/// The seams and registries the evaluator borrows from its interpreter.
-pub(crate) struct Seams<'a> {
-    /// Runs sends and the std functions v1 has a step for, through that step's arm.
-    pub(crate) interp: &'a Interpreter<'a>,
+/// Runs a service's code slots against a [`RunContext`], over the seams and registries
+/// it borrows for one run.
+///
+/// Holds no state of its own, so the same interpreter can run many bodies. Every seam is
+/// `Sync`: a `parallel` (§7.7) runs its branches on scoped threads that each borrow the
+/// interpreter (and so each seam) concurrently, and a send races its worker on one. The
+/// real adapters are `Sync`; the test doubles use interior mutability behind a `Mutex`
+/// (not `RefCell`) for the same reason.
+pub struct Interpreter<'a> {
+    /// Runs the agents sends name.
+    worker: &'a (dyn Worker + Sync),
     /// Runs `$` lines, `sh(...)` and `git.*`.
-    pub(crate) commands: &'a (dyn CommandRunner + Sync),
-    /// Stops the process groups of a `parallel`'s cancelled branches.
-    pub(crate) process: &'a (dyn ProcessGroups + Sync),
-    /// Times proc calls.
-    pub(crate) clock: &'a (dyn Clock + Sync),
-    /// Reads files and answers the `fs.*` predicates.
-    pub(crate) fs: &'a (dyn FileSystem + Sync),
-    /// Every proc, as the workflow it lowered to: named by identity, its one step
-    /// its [`Step::Code`].
-    pub(crate) procs: &'a [Workflow],
-    /// The declared queue lanes, whose capacity `daemon.reset_capacity` restores.
-    pub(crate) queues: &'a [Queue],
-    /// Runs a plugin action no trigger child in the context serves, in a child of its own.
-    pub(crate) plugin_calls: &'a (dyn PluginCalls + Sync),
+    commands: &'a (dyn CommandRunner + Sync),
+    /// Reads files, answers the `fs.*` predicates and runs the `fs` writes.
+    fs: &'a (dyn FileSystem + Sync),
+    /// Cuts and tears down the worktrees `with git.worktree(rev)` runs in.
+    worktrees: &'a (dyn Worktrees + Sync),
+    /// Kills the process group of a send cut short on its deadline, and of a
+    /// `parallel`'s cancelled branches.
+    process: &'a (dyn ProcessGroups + Sync),
+    /// The clock seam (ADR-0009 §8): `time.sleep` and a `daemon.*` wait wait on it via
+    /// [`Clock::wait`] — the same interruptible wait the interval trigger uses — so
+    /// `FakeClock` drives them in tests without really sleeping; proc calls and sends
+    /// are timed on it.
+    clock: &'a (dyn Clock + Sync),
+    /// Every proc, as the workflow it lowered to: named by identity, holding its code.
+    procs: &'a [Workflow],
+    /// The agents sends name.
+    agents: &'a [Agent],
+    /// The named confinement policies a sandbox scope resolves against (ADR-0015 §2).
+    /// Each entry pairs a top-level `sandbox` name with its **opaque** [`SandboxPolicy`]
+    /// attachment, assembled key-blind by the wiring (it only *moves* the policy tree —
+    /// it reads no intent key). A scope looks a name up here and pushes the attachment
+    /// onto the run's confinement stack for the body's dynamic extent; the meet over the
+    /// resulting stack is the `afkd-sandbox` algebra's job at the chokepoint (ADR-0011 §6).
+    sandboxes: &'a [(String, SandboxPolicy)],
+    /// The skill-preparation config (ADR-0017 §4/§8 Revision §2): the search roots a
+    /// skill name resolves under and the `kind → staging-subdir` map. A send reads it to
+    /// resolve, stage (under scratch), and grant an agent's skills (read-only
+    /// carve-outs). Empty (no roots, no kinds) ⇒ skill staging is a no-op.
+    skill_prep: &'a SkillPrep,
+    /// The declared queue lanes, whose capacity `daemon.reset_capacity` restores
+    /// (§11.3). Empty unless the wiring passed them through [`Self::with_queues`].
+    queues: &'a [Queue],
+    /// Runs a plugin action no trigger child in the context serves, in a child of its
+    /// own (§16.3). The default [`NoPluginCalls`] faults every call until the wiring
+    /// passes the app's adapter through [`Self::with_plugin_calls`].
+    plugin_calls: &'a (dyn PluginCalls + Sync),
+}
+
+impl<'a> Interpreter<'a> {
+    /// Build an interpreter over the given seams and registries.
+    ///
+    /// The parameter count is the seam roster itself — one positional per seam
+    /// the interpreter borrows (worker, commands, fs, worktrees, process, clock) plus
+    /// the registries — so the lint's "bundle into a struct" advice would only move the
+    /// same list behind a parallel type. Each is a distinct concept seam (ADR-0005
+    /// decision 8), so they stay positional.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        worker: &'a (dyn Worker + Sync),
+        commands: &'a (dyn CommandRunner + Sync),
+        fs: &'a (dyn FileSystem + Sync),
+        worktrees: &'a (dyn Worktrees + Sync),
+        procs: &'a [Workflow],
+        agents: &'a [Agent],
+        process: &'a (dyn ProcessGroups + Sync),
+        clock: &'a (dyn Clock + Sync),
+        sandboxes: &'a [(String, SandboxPolicy)],
+        skill_prep: &'a SkillPrep,
+    ) -> Self {
+        Self {
+            worker,
+            commands,
+            fs,
+            worktrees,
+            process,
+            clock,
+            procs,
+            agents,
+            sandboxes,
+            skill_prep,
+            queues: &[],
+            plugin_calls: &NoPluginCalls,
+        }
+    }
+
+    /// This interpreter over the declared queue lanes `queues`, which
+    /// `daemon.reset_capacity` reads a lane's declared capacity from (§11.3).
+    pub fn with_queues(mut self, queues: &'a [Queue]) -> Self {
+        self.queues = queues;
+        self
+    }
+
+    /// This interpreter with `plugin_calls` as the seam a plugin action outside its
+    /// service's own trigger child is sent through (§16.3).
+    pub fn with_plugin_calls(mut self, plugin_calls: &'a (dyn PluginCalls + Sync)) -> Self {
+        self.plugin_calls = plugin_calls;
+        self
+    }
+
+    /// Runs `body` in `ctx` and returns the [`RunFacts`] it produced: its terminal
+    /// [`Signal`] plus the summed usage of its sends. An empty body proceeds and records
+    /// nothing. A confined body runs inside its sandbox's `Sandbox` node and `[sbox]`
+    /// pair, which closes with the code's usage.
+    ///
+    /// The `duration` is left [`Duration::ZERO`]: the authoritative run span is stamped
+    /// later by the `ReportingRunner` bracket (ADR-0024), not measured a second time here.
+    /// The `run_id` is left `None` for the same reason: the interpreter does not own the
+    /// run directory, so the `ServiceRunner` stamps it from the dir it used.
+    pub fn run(&self, body: &Body, ctx: &RunContext) -> RunFacts {
+        let Some(code) = body.code() else {
+            return RunFacts::none();
+        };
+        let flow = match body.sandbox() {
+            None => self.code_flow(code, ctx),
+            Some(name) => {
+                self.traced(Some(sandbox_node(name)), ctx, |ctx| {
+                    self.sandbox_scope(name, ctx, |inner| self.code_flow(code, inner))
+                })
+                .0
+            }
+        };
+        RunFacts {
+            outcome: flow.signal,
+            duration: Duration::ZERO,
+            cost: flow.cost,
+            turns: flow.turns,
+            tokens: flow.tokens,
+            run_id: None,
+        }
+    }
+
+    /// Runs `code` as a [`Flow`] carrying its sends' usage, so a node around it closes
+    /// with that usage.
+    fn code_flow(&self, code: &ir::Code, ctx: &RunContext) -> Flow {
+        let ran = run_code(self, code, ctx);
+        Flow {
+            cost: ran.cost,
+            turns: ran.turns,
+            tokens: ran.tokens,
+            ..Flow::of(ran.signal)
+        }
+    }
 }
 
 /// How a code slot ended, and the usage of the sends it made.
-pub(crate) struct Ran {
-    pub(crate) signal: Signal,
-    pub(crate) cost: f64,
-    pub(crate) turns: Option<u32>,
-    pub(crate) tokens: Option<u64>,
+struct Ran {
+    signal: Signal,
+    cost: f64,
+    turns: Option<u32>,
+    tokens: Option<u64>,
 }
 
 /// The summed usage of a run's sends, folded as the interpreter folds `run_agent`'s.
@@ -289,9 +430,9 @@ fn unpack(frame: &Frame, value: Val, n: usize) -> Result<Vec<Val>, Fault> {
 /// Runs a code slot's body in `ctx`: [`Signal::Proceed`] when it ends or returns,
 /// [`Signal::Fault`] with a located reason when it fails. The actions it deferred on
 /// its own service are sent once it has ended, either way.
-pub(crate) fn run(seams: &Seams<'_>, code: &ir::Code, ctx: &RunContext) -> Ran {
+fn run_code(interp: &Interpreter<'_>, code: &ir::Code, ctx: &RunContext) -> Ran {
     let evaluator = Evaluator {
-        seams,
+        seams: interp,
         usage: Mutex::default(),
         deferred: Mutex::default(),
         sessions: Mutex::default(),
@@ -315,7 +456,7 @@ pub(crate) fn run(seams: &Seams<'_>, code: &ir::Code, ctx: &RunContext) -> Ran {
         Ok(()) => Signal::Proceed,
         Err(fault) => {
             if !fault.recorded {
-                record_fault(seams, ctx, &fault.reason);
+                record_fault(interp, ctx, &fault.reason);
             }
             Signal::Fault(fault.reason)
         }
@@ -336,18 +477,17 @@ pub(crate) fn run(seams: &Seams<'_>, code: &ir::Code, ctx: &RunContext) -> Ran {
     }
 }
 
-/// Records a fault the run's record does not yet name as v1's `fail` records one: a
-/// `Lifecycle` node labelled with the located `reason`, closed failed, and a `[fail]`
-/// line, so the run reads failed and a run that faults before any step leaves a trace.
-/// Not [`Interpreter::call`] with a `Step::Fail`, which would locate `reason` again.
-fn record_fault(seams: &Seams<'_>, ctx: &RunContext, reason: &str) {
+/// Records a fault the run's record does not yet name: a `Lifecycle` node labelled with
+/// the located `reason`, closed failed, and a `[fail]` line, so the run reads failed and
+/// a run that faults before any step leaves a trace.
+fn record_fault(interp: &Interpreter<'_>, ctx: &RunContext, reason: &str) {
     let id = ctx.trace.opened(
         ctx.trace_node,
         NodeKind::Lifecycle,
         reason.to_string(),
         String::new(),
     );
-    seams.interp.narrate(&ctx.with_node(id), "fail", reason);
+    interp.narrate(&ctx.with_node(id), "fail", reason);
     ctx.trace
         .closed(id, NodeStatus::Failed, 0, None, None, None, None);
 }
@@ -355,7 +495,7 @@ fn record_fault(seams: &Seams<'_>, ctx: &RunContext, reason: &str) {
 /// Runs statements and evaluates expressions over the borrowed seams. `Sync`, so the
 /// branches of a `parallel` share it.
 struct Evaluator<'s, 'a> {
-    seams: &'s Seams<'a>,
+    seams: &'s Interpreter<'a>,
     /// The usage of every send so far, the procs' and the branches' included.
     usage: Mutex<Usage>,
     /// The actions on the running service, in the order they were called.
@@ -633,10 +773,7 @@ impl Evaluator<'_, '_> {
             .procs
             .iter()
             .find(|workflow| workflow.name == identity)
-            .and_then(|workflow| match workflow.steps.as_slice() {
-                [Step::Code { code }] => Some(code),
-                _ => None,
-            })
+            .map(|workflow| &workflow.code)
             .ok_or_else(|| frame.fault(format!("unknown proc {identity}")))?;
         let mut positional = Vec::new();
         let mut named = BTreeMap::new();

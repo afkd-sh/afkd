@@ -1871,7 +1871,7 @@ mod tests {
             std::fs::write(base.scratch_dir.join(crate::PARK_FILE), b"").unwrap();
             Signal::Proceed
         }
-        fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
+        fn run_body(&self, base: &RunContext, _body: &afkd_engine::step::Body) -> Signal {
             self.run_once(base)
         }
     }
@@ -1903,7 +1903,7 @@ mod tests {
             lock(&self.seen).push(base.scratch_dir.clone());
             lock(&self.facts).pop_front().unwrap_or_else(RunFacts::none)
         }
-        fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
+        fn run_body(&self, base: &RunContext, _body: &afkd_engine::step::Body) -> Signal {
             self.run_once(base)
         }
     }
@@ -1968,7 +1968,7 @@ mod tests {
                 ..RunFacts::of(self.outcome.clone())
             }
         }
-        fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
+        fn run_body(&self, base: &RunContext, _body: &afkd_engine::step::Body) -> Signal {
             self.run_once(base)
         }
     }
@@ -2781,7 +2781,7 @@ mod tests {
             }
             self.outcome.clone()
         }
-        fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
+        fn run_body(&self, base: &RunContext, _body: &afkd_engine::step::Body) -> Signal {
             self.run_once(base)
         }
     }
@@ -4222,7 +4222,7 @@ mod tests {
             assert!(!self.panic_after, "boom mid-run, with a renewal in flight");
             Signal::Proceed
         }
-        fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
+        fn run_body(&self, base: &RunContext, _body: &afkd_engine::step::Body) -> Signal {
             self.run_once(base)
         }
     }
@@ -4250,7 +4250,7 @@ mod tests {
             thread::sleep(self.dur);
             Signal::Proceed
         }
-        fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
+        fn run_body(&self, base: &RunContext, _body: &afkd_engine::step::Body) -> Signal {
             self.run_once(base)
         }
     }
@@ -4374,7 +4374,7 @@ mod tests {
             }
             Signal::Proceed
         }
-        fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
+        fn run_body(&self, base: &RunContext, _body: &afkd_engine::step::Body) -> Signal {
             self.run_once(base)
         }
     }
@@ -4660,7 +4660,7 @@ mod tests {
                 );
                 self.inner.run_once(base)
             }
-            fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
+            fn run_body(&self, base: &RunContext, _body: &afkd_engine::step::Body) -> Signal {
                 self.run_once(base)
             }
         }

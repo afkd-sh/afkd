@@ -8,8 +8,6 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use afkd_config::SettingsTree;
-
 use crate::context::RunContext;
 use crate::trace::OutSize;
 
@@ -64,11 +62,10 @@ impl CommandStatus {
     }
 
     /// Whether the process was terminated by a signal (no exit code). Lets the
-    /// interpreter close a signalled `run_cmd` node as
+    /// interpreter close a signalled `$` line's node as
     /// [`NodeStatus::Killed`](crate::trace::NodeStatus::Killed) rather than a plain
     /// `Failed`, without exposing the private `code` — a purely additive read that
-    /// leaves [`succeeded`](CommandStatus::succeeded) (and so `Guard::Cmd`
-    /// truthiness) untouched.
+    /// leaves [`succeeded`](CommandStatus::succeeded) untouched.
     pub(crate) fn was_signalled(&self) -> bool {
         self.code.is_none()
     }
@@ -86,14 +83,13 @@ impl CommandStatus {
     }
 }
 
-/// The full result of an **awaited** `run_cmd`: the terminal [`CommandStatus`], the
+/// The full result of an **awaited** `$` line: the terminal [`CommandStatus`], the
 /// engine-adapter-measured wall span, and the stdout+stderr line count of its output.
-/// Nests [`CommandStatus`] unchanged, so `ok()`/`code()`/`succeeded()` keep working
-/// and `Guard::Cmd` truthiness is untouched.
+/// Nests [`CommandStatus`] unchanged, so `ok()`/`code()`/`succeeded()` keep working.
 ///
-/// A detached spawn produces none of these — it is never awaited, its pipes are never
-/// drained — so it goes through [`CommandRunner::spawn_detached`] (a bare `bool`)
-/// instead.
+/// A detached launch produces none of these — it is never awaited, its pipes are never
+/// drained — so it goes through [`CommandRunner::run_shell`], whose
+/// [`ShellEnd::Launched`] is the only fact it has.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CommandOutcome {
     /// The command's terminal status (exit code / signalled).
@@ -277,85 +273,16 @@ pub trait CommandRunner {
     /// [`CommandStatus::timed_out`].
     fn run(&self, cmd: &str, timeout: Option<Duration>, ctx: &RunContext) -> CommandOutcome;
 
-    /// Spawn `cmd` as a detached background child through the same tracked spawn
-    /// chokepoint and return immediately, without waiting for it (ADR-0040). The
-    /// child is registered under the run token like every spawn (so `kill_all`
-    /// can reap it) but is never joined here. Returns `true` iff the spawn itself
-    /// succeeded; the adapter owns the one-line `[BG]`/`[ERR]` narration.
-    ///
-    /// A `bool` (not [`CommandStatus`]) because there is no exit code to observe —
-    /// the only fact is "did it launch?" (ADR-0040 OQ4).
-    fn spawn_detached(&self, cmd: &str, ctx: &RunContext) -> bool;
-
     /// Run a v2 `sh(...)` call (lang-v2 §14.1) in `ctx`: through `/bin/sh` in its
     /// own tracked group, streaming its output to the run log and, when asked,
-    /// capturing it; bounded by the request's timeout; or launched detached.
+    /// capturing it; bounded by the request's timeout; or launched detached, through
+    /// the same tracked spawn chokepoint without waiting for it (ADR-0040): the child is
+    /// registered under the run token like every spawn (so `kill_all` can reap it) but
+    /// is never joined, and the adapter owns its one-line `[BG]`/`[ERR]` narration.
     ///
     /// Required rather than defaulted to [`run`](Self::run): a fallback would silently
     /// drop the capture and the timeout.
     fn run_shell(&self, req: &ShellRequest, ctx: &RunContext) -> ShellOutcome;
-}
-
-/// The result of dispatching one `run_plugin` command (ADR-0082, amending §3).
-///
-/// Two states, not three: a plugin's own refusal (`{"ok":false,"reason":"…"}`) and a
-/// transport failure (a crashed child, a malformed reply, a missed deadline) differ
-/// only in the **sentence** they carry, which is the only thing an operator observes —
-/// the contract [`WorkerError::Unavailable`](crate::worker::WorkerError::Unavailable)
-/// already states. As a guard leaf every non-`Proceed` signal collapses to `false`
-/// anyway, so a third variant could change nothing there either.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PluginCommandOutcome {
-    /// The plugin ran the verb and reported success.
-    Ok,
-    /// The step faulted, carrying the whole operator-facing sentence (composed by
-    /// the wiring layer, which knows the plugin, the verb and what went wrong).
-    Fault(String),
-}
-
-/// Dispatches one command verb to an installed plugin — the `run_plugin` seam
-/// (ADR-0082, amending §3).
-///
-/// A sibling of [`CommandRunner`] and, like it, a boundary the pure engine calls but
-/// never satisfies: resolving a plugin name against the plugins root, spawning its
-/// `exec`, and speaking the newline-delimited JSON protocol all live in the app crate,
-/// exactly as [`Worker`](crate::worker::Worker) is implemented there. The engine
-/// carries no serde and never learns the wire.
-pub trait PluginCommandRunner {
-    /// Dispatch `verb` to plugin `name` with `props` as its arguments, in `ctx`.
-    ///
-    /// `props` arrives already late-bound, so a `@{run:name}` a bag value carried is
-    /// this run's value by the time the adapter lowers it.
-    fn run(
-        &self,
-        name: &str,
-        verb: &str,
-        props: &SettingsTree,
-        ctx: &RunContext,
-    ) -> PluginCommandOutcome;
-}
-
-/// The default [`PluginCommandRunner`]: every dispatch faults, naming the plugin.
-///
-/// The seam is only wired in the app, so a service built without it (a unit test, a
-/// headless embedding) must not silently *succeed* a `run_plugin` — an unavailable
-/// seam is a fault, the shape
-/// [`ManualTrigger`](crate::trigger::ManualTrigger)/[`NoopReporter`](crate::report::NoopReporter)
-/// take for their own "nothing is wired here" defaults.
-pub struct NoopPluginCommands;
-
-impl PluginCommandRunner for NoopPluginCommands {
-    fn run(
-        &self,
-        name: &str,
-        verb: &str,
-        _props: &SettingsTree,
-        _ctx: &RunContext,
-    ) -> PluginCommandOutcome {
-        PluginCommandOutcome::Fault(format!(
-            "plugin commands are not available: cannot run `{verb}` on plugin `{name}`"
-        ))
-    }
 }
 
 #[cfg(test)]
@@ -444,8 +371,7 @@ mod tests {
     #[test]
     fn outcome_nests_the_status_unchanged() {
         // The widened seam wraps `CommandStatus` verbatim: `succeeded()` /
-        // `was_signalled()` read through the nested status exactly as before, so
-        // `Guard::Cmd` truthiness is untouched.
+        // `was_signalled()` read through the nested status exactly as before.
         let failed = CommandOutcome {
             status: CommandStatus::code(1),
             ..CommandOutcome::ok()

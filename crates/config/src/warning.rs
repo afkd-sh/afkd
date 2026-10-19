@@ -170,20 +170,12 @@ pub enum ConfigWarning {
     /// embed) with an **empty** `file`, stamped there like
     /// [`ConfigWarning::UnknownModel`]'s.
     UnbundledSkill {
-        /// Name of the agent the skill was declared on — its definition for a
-        /// [`SkillOrigin::Definition`], the called agent for a
-        /// [`SkillOrigin::CallSite`].
+        /// Name of the agent the skill was declared on.
         agent: String,
         /// The skill name, verbatim as written (a relative path: `kanban` or
         /// `kanban/commenting`).
         skill: String,
-        /// Whether the name came from the agent's definition or from a call-site
-        /// `run_agent … { worker { skills … } }` override — which decides both the
-        /// wording and what `line` can honestly point at.
-        origin: SkillOrigin,
-        /// Line the declaration is located at: the `agent` header for a
-        /// [`SkillOrigin::Definition`], the enclosing `service`/`workflow` header for
-        /// a [`SkillOrigin::CallSite`] (no `Step` carries a line of its own).
+        /// Line the declaration is located at: the `agent` header.
         line: usize,
         /// The source file the declaration was written in — **empty** as produced by
         /// the wiring seam, stamped with the root config path there
@@ -206,20 +198,6 @@ pub enum ConfigWarning {
         /// The §18.1 JSON form, one compact object.
         json: String,
     },
-}
-
-/// Where a [`ConfigWarning::UnbundledSkill`]'s name was written — the distinction
-/// that keeps the message honest about the `line` it carries, since a `skills`
-/// override can appear at a call site that has no source line of its own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SkillOrigin {
-    /// An `agent NAME { worker … { skills … } }` definition: `line` is that agent's
-    /// header line, exactly.
-    Definition,
-    /// A `run_agent NAME { worker { skills … } }` call-site override (ADR-0007 §5):
-    /// `line` is the enclosing `service`/`workflow` header, so the message says the
-    /// name came from an override and the reader knows to look inside that construct.
-    CallSite,
 }
 
 impl ConfigWarning {
@@ -320,20 +298,8 @@ impl ConfigWarning {
             // body: it reads like a child of the skill named by its first segment, and it
             // is not one — it is a plain relative path a skills root must hold in full
             // (ADR-0017 §5; the `/`→`-` flatten is staging-only, ADR-0021).
-            ConfigWarning::UnbundledSkill {
-                agent,
-                skill,
-                origin,
-                ..
-            } => {
-                let prefix = match origin {
-                    SkillOrigin::Definition => {
-                        format!("Skill `{skill}` in agent `{agent}` is not bundled")
-                    }
-                    SkillOrigin::CallSite => {
-                        format!("Skill `{skill}` in a `run_agent {agent}` override is not bundled")
-                    }
-                };
+            ConfigWarning::UnbundledSkill { agent, skill, .. } => {
+                let prefix = format!("Skill `{skill}` in agent `{agent}` is not bundled");
                 match namespace_head(skill) {
                     Some(head) => format!(
                         "{prefix} — a namespaced name is a path under a skills root, not part \
@@ -793,7 +759,6 @@ mod tests {
         let unstamped = ConfigWarning::UnbundledSkill {
             agent: "afkd::discuss".to_string(),
             skill: "kanban/commenting".to_string(),
-            origin: SkillOrigin::Definition,
             line: 31,
             file: PathBuf::new(),
         };
@@ -827,7 +792,6 @@ mod tests {
         let w = ConfigWarning::UnbundledSkill {
             agent: "編集者".to_string(),
             skill: "校閲".to_string(),
-            origin: SkillOrigin::Definition,
             line: 4,
             file: PathBuf::from("afkd.conf"),
         };
@@ -845,58 +809,6 @@ mod tests {
             "afkd.conf:4  Skill `校閲` in agent `編集者` is not bundled — nothing is staged \
              and the agent improvises  → Provide `<root>/校閲/SKILL.md`, or use a bundled \
              name",
-        );
-    }
-
-    /// A **call-site** override says so in its body — its `line` is the enclosing
-    /// `service`/`workflow` header, not the `run_agent` step (no `Step` carries a
-    /// line), so the wording has to point the reader inside that construct. Driven
-    /// over a backslash-namespaced, long name: both separators are namespaces (the
-    /// staging flatten maps them alike), and nothing is elided.
-    #[test]
-    fn unbundled_skill_renders_a_call_site_override() {
-        let skill = "engineering\\review/deeply/nested/pull-request-commentary".to_string();
-        let w = ConfigWarning::UnbundledSkill {
-            agent: "reviewer".to_string(),
-            skill: skill.clone(),
-            origin: SkillOrigin::CallSite,
-            line: 118,
-            file: PathBuf::from("services/review.conf"),
-        };
-        assert_eq!(
-            w.card_body(),
-            format!(
-                "Skill `{skill}` in a `run_agent reviewer` override is not bundled — a \
-                 namespaced name is a path under a skills root, not part of the skill \
-                 `engineering`"
-            )
-        );
-        assert_eq!(
-            w.card_fix(),
-            format!("Provide `<root>/{skill}/SKILL.md`, or use a bundled name")
-        );
-        assert!(w.to_string().starts_with("services/review.conf:118  "));
-    }
-
-    /// A single-segment **call site** completes the 2×2: the origin decides the prefix,
-    /// the namespace decides the tail, and neither shape borrows the other's wording.
-    #[test]
-    fn unbundled_skill_renders_a_single_segment_call_site() {
-        let w = ConfigWarning::UnbundledSkill {
-            agent: "reviewer".to_string(),
-            skill: "校閲".to_string(),
-            origin: SkillOrigin::CallSite,
-            line: 12,
-            file: PathBuf::from("services/review.conf"),
-        };
-        assert_eq!(
-            w.card_body(),
-            "Skill `校閲` in a `run_agent reviewer` override is not bundled — nothing is \
-             staged and the agent improvises"
-        );
-        assert_eq!(
-            w.card_fix(),
-            "Provide `<root>/校閲/SKILL.md`, or use a bundled name"
         );
     }
 
@@ -940,8 +852,8 @@ mod tests {
     /// One specimen per [`ConfigWarning`] variant, plus a second (or third) wherever an
     /// arm **branches internally** and words each branch differently: `UnknownModel`
     /// with and without a suggestion, both `MonthlyOrdinalOvershoot` token arities, and
-    /// `UnbundledSkill`'s origin × namespaced 2×2 — the 13 worded shapes behind the 8
-    /// variants.
+    /// `UnbundledSkill` single-segment, namespaced and backslash-namespaced — the 12
+    /// specimens behind the 8 variants.
     ///
     /// The data is realistic rather than `foo`/`bar` — a CJK skill/agent pair, a
     /// backslash-namespaced long name, a real service name — so a wording that mangles
@@ -1004,29 +916,19 @@ mod tests {
             ConfigWarning::UnbundledSkill {
                 agent: "編集者".to_string(),
                 skill: "校閲".to_string(),
-                origin: SkillOrigin::Definition,
                 line: 16,
                 file: conf(),
             },
             ConfigWarning::UnbundledSkill {
                 agent: "afkd::discuss".to_string(),
                 skill: "kanban/commenting".to_string(),
-                origin: SkillOrigin::Definition,
                 line: 17,
                 file: conf(),
             },
             ConfigWarning::UnbundledSkill {
                 agent: "reviewer".to_string(),
                 skill: "engineering\\review/deeply/nested/pull-request-commentary".to_string(),
-                origin: SkillOrigin::CallSite,
                 line: 18,
-                file: conf(),
-            },
-            ConfigWarning::UnbundledSkill {
-                agent: "reviewer".to_string(),
-                skill: "校閲".to_string(),
-                origin: SkillOrigin::CallSite,
-                line: 19,
                 file: conf(),
             },
             ConfigWarning::Lang {

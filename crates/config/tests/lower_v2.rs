@@ -5,10 +5,11 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use afkd_config::{
-    lower, semantically_eq, Companion, Config, QueuePriority, SettingsValue, Step, StripSpans,
+    lower, semantically_eq, Companion, Config, QueuePriority, SettingsValue, StripSpans,
 };
 use afkd_lang::ir::{Arg, Callee, Expr, SettingValue, StmtKind};
 use afkd_lang::schema::{
@@ -193,28 +194,27 @@ fn v2(src: &str, vars: &[(&str, &str)]) -> Config {
     try_v2(src, vars).unwrap_or_else(|errors| panic!("v2 did not lower:\n{errors}"))
 }
 
-/// The declarative half of `config`, span-blind: its code (every workflow's steps and
-/// every service slot) left out.
+/// The declarative half of `config`, span-blind: its code (every workflow's statements
+/// and every service slot) left out.
 fn declarative(config: &Config) -> Config {
     let mut config = config.clone().stripped();
     for workflow in &mut config.workflows {
-        workflow.steps.clear();
+        let code = Arc::make_mut(&mut workflow.code);
+        code.params.clear();
+        code.body.stmts.clear();
     }
     for service in &mut config.services {
-        service.init.clear();
-        service.on_trigger.clear();
-        service.cleanup.clear();
+        service.init = None;
+        service.on_trigger = None;
+        service.cleanup = None;
     }
     config
 }
 
-/// The single step of a body, as v2 code.
+/// A slot's code, which the slot must hold.
 #[track_caller]
-fn code(steps: &[Step]) -> &afkd_lang::ir::Code {
-    match steps {
-        [Step::Code { code }] => code,
-        other => panic!("one code step, not {other:?}"),
-    }
+fn code(slot: &Option<Arc<afkd_lang::ir::Code>>) -> &afkd_lang::ir::Code {
+    slot.as_deref().expect("the slot holds code")
 }
 
 #[test]
@@ -253,17 +253,13 @@ fn the_before_after_program_lowers() {
         ["Edit", "Write", "Bash(git push *)"]
     );
 
-    // The code landed where it was written: the proc is its workflow's one step, and
+    // The code landed where it was written: the proc is its workflow's code, and
     // `on_run` is the service's per-run body.
     let [task] = after.workflows.as_slice() else {
         panic!("one workflow: {:?}", after.workflows);
     };
     assert_eq!(task.name, "task");
-    let params: Vec<&str> = code(&task.steps)
-        .params
-        .iter()
-        .map(|p| p.name.as_str())
-        .collect();
+    let params: Vec<&str> = task.code.params.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(params, ["run"]);
     let roadmap = &after.services[0];
     let on_run = code(&roadmap.on_trigger);
@@ -283,7 +279,7 @@ fn the_before_after_program_lowers() {
             }],
         })]
     );
-    assert!(roadmap.init.is_empty() && roadmap.cleanup.is_empty());
+    assert!(roadmap.init.is_none() && roadmap.cleanup.is_none());
 }
 
 #[test]
@@ -630,8 +626,8 @@ groom :: service(kanban) {
     let names: Vec<&str> = service.hooks.iter().map(|h| h.name.as_str()).collect();
     assert_eq!(names, ["on_done", "on_claim"], "in source order");
     for hook in &service.hooks {
-        let [Step::Code { code }] = hook.body.as_slice() else {
-            panic!("{} is one code step: {:?}", hook.name, hook.body);
+        let Some(code) = hook.body.as_deref() else {
+            panic!("{} holds code: {:?}", hook.name, hook.body);
         };
         let StmtKind::Expr(Expr::Call { callee, .. }) = &code.body.stmts[0].kind else {
             panic!("{} opens with a call: {:?}", hook.name, code.body.stmts[0]);
@@ -665,20 +661,20 @@ groom :: service(kanban) {
         .map(|e| e.key.as_str())
         .collect();
     assert_eq!(keys, ["board", "pick_from"], "no hook is a trigger setting");
-    assert_eq!(service.on_trigger.len(), 1);
+    assert!(service.on_trigger.is_some());
     assert_eq!(
         service.bodies().count(),
-        5,
-        "init, run, cleanup and two hooks"
+        3,
+        "run and two hooks; init and cleanup are not written"
     );
 }
 
 #[test]
-fn an_empty_slot_lowers_to_no_steps() {
-    // A slot with no statements is an empty body, so nothing
+fn an_empty_slot_lowers_to_no_code() {
+    // A slot with no statements lowers to no code, so nothing
     // downstream mints or sandboxes a run for it; a comment is not a statement. A hook
-    // keeps its place with no steps, and the slot with code beside them and an empty
-    // proc, which a call needs, keep their one code step.
+    // keeps its place with no code, and the slot with code beside them and an empty
+    // proc, which a call needs, keep their code.
     let config = v2(
         r#"import "core"
 
@@ -706,16 +702,16 @@ groom :: service(kanban) {
         &[],
     );
     let service = &config.services[0];
-    assert!(service.init.is_empty(), "on_start: {:?}", service.init);
-    assert!(service.cleanup.is_empty(), "on_stop: {:?}", service.cleanup);
+    assert!(service.init.is_none(), "on_start: {:?}", service.init);
+    assert!(service.cleanup.is_none(), "on_stop: {:?}", service.cleanup);
     let hooks: Vec<_> = service
         .hooks
         .iter()
-        .map(|h| (h.name.as_str(), h.body.len()))
+        .map(|h| (h.name.as_str(), h.body.is_some()))
         .collect();
-    assert_eq!(hooks, [("on_claim", 0)]);
+    assert_eq!(hooks, [("on_claim", false)]);
     assert_eq!(code(&service.on_trigger).body.stmts.len(), 1);
-    assert!(code(&config.workflows[0].steps).body.stmts.is_empty());
+    assert!(config.workflows[0].code.body.stmts.is_empty());
 }
 
 #[test]

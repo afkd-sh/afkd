@@ -473,7 +473,7 @@ mod tests {
         // The agent-reachable set is deliberately WIDER than the bind set — it
         // leads with the scratch dir the sandbox binds only when named, then the
         // structural grant. Realistic paths: a stamped central run dir and a worktree
-        // backing store, as `interp.rs` builds them.
+        // backing store, as `eval/agent.rs` builds them.
         let scratch =
             PathBuf::from("/home/u/.local/state/afkd/runs/afkd::selfdev/260721-070037-card-1");
         let store = PathBuf::from("/home/u/git/afkd/.git");

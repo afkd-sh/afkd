@@ -82,12 +82,10 @@
 //!   [`filesystem::FileSystem`] seam, stage each flat under the run's scratch plugin
 //!   dir (never `.claude/`, ADR-0019), and grant the resolved dir reachable
 //!   read-only. Vendor-blind and OS-free; unit-tested against a fake FS.
-//! - [`interp`] — the step interpreter: the sequence runner, every step kind,
-//!   and prompt reading (via the [`filesystem::FileSystem`] seam), wiring the
-//!   skill-prep step at the `run_agent` chokepoint.
-//! - `eval` — the v2 evaluator the interpreter hands a `Step::Code` to: locals,
-//!   expressions, statements, proc calls, `$` lines and `sh(...)` results (lang-v2
-//!   §5-§8, §14.1), over the same command, clock and trace seams.
+//! - [`eval`] — the v2 evaluator and its [`eval::Interpreter`], the code entry the
+//!   runners call: locals, expressions, statements, proc calls, `$` lines and `sh(...)`
+//!   results, sends and the std namespaces (lang-v2 §5-§9, §14), over the seams above,
+//!   wiring the skill-prep step at the send chokepoint.
 //! - [`wallclock`] — the [`wallclock::WallClock`] **calendar** seam (ADR-0016 §5):
 //!   the engine's only civil-time source, defined here and satisfied in `system`
 //!   over an IANA database; the monotonic [`clock::Clock`] stays calendar-blind.
@@ -129,11 +127,10 @@ pub mod command;
 pub mod context;
 pub mod control;
 pub mod duejournal;
-mod eval;
+pub mod eval;
 pub mod filesystem;
 pub mod fswatch;
 pub mod inbox;
-pub mod interp;
 pub mod interrupt;
 pub mod jitter;
 pub mod log;

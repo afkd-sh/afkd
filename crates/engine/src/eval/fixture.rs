@@ -1,0 +1,130 @@
+//! The interpreter over test doubles, for the tests that drive one leaf directly — a
+//! send, a scope, an `fs` write, a sleep, a `daemon.*` control — rather than a loaded
+//! program (`eval/tests.rs`'s harness): what its narration and trace node are, and which
+//! seam it reached.
+
+use std::sync::{Arc, Mutex};
+
+use afkd_config::{Agent, Workflow};
+
+use super::Interpreter;
+use crate::context::{RunContext, RunToken};
+use crate::log::{CapturedOutput, LogSink};
+use crate::logclock::EpochLogClock;
+use crate::sandbox::SandboxPolicy;
+use crate::skills::SkillPrep;
+use crate::testutil::{
+    FakeClock, MockCommands, MockFs, MockProcessGroups, MockWorktrees, RecordingSink, Tick,
+};
+use crate::trace::{TraceEvent, TraceHandle, TraceSink};
+use crate::worker::{MockWorker, Worker};
+
+/// The bare run context a leaf runs in: `/work`, `/scratch/run1`, run token `run1`.
+pub(super) fn ctx() -> RunContext {
+    RunContext::new("/work", "/scratch/run1", RunToken::new("run1"))
+}
+
+/// The doubles and registries an interpreter borrows, owned in one place.
+pub(super) struct Parts {
+    pub(super) worker: MockWorker,
+    pub(super) commands: MockCommands,
+    pub(super) fs: MockFs,
+    pub(super) worktrees: MockWorktrees,
+    pub(super) process: MockProcessGroups,
+    pub(super) clock: FakeClock,
+    pub(super) procs: Vec<Workflow>,
+    pub(super) agents: Vec<Agent>,
+    pub(super) sandboxes: Vec<(String, SandboxPolicy)>,
+    pub(super) skill_prep: SkillPrep,
+}
+
+impl Parts {
+    /// An empty clock script: every `wait` yields `Tick::UntilStop`, which blocks
+    /// until the stop flips. Fine for the leaves that never wait; the ones that do
+    /// (`sleep_for`, an awaited lifecycle) script their own ticks via
+    /// [`Parts::with_ticks`].
+    pub(super) fn new() -> Self {
+        Self::with_ticks([])
+    }
+
+    pub(super) fn with_ticks(ticks: impl IntoIterator<Item = Tick>) -> Self {
+        Self {
+            worker: MockWorker::new(),
+            commands: MockCommands::new(),
+            fs: MockFs::new(),
+            worktrees: MockWorktrees::new(),
+            process: MockProcessGroups::new(),
+            clock: FakeClock::new(ticks),
+            procs: Vec::new(),
+            agents: Vec::new(),
+            sandboxes: Vec::new(),
+            // Empty: no roots, no kinds ⇒ skill staging is a no-op (ADR-0017).
+            skill_prep: SkillPrep::default(),
+        }
+    }
+
+    /// The interpreter over these parts.
+    pub(super) fn interp(&self) -> Interpreter<'_> {
+        self.interp_with(&self.worker)
+    }
+
+    /// [`Self::interp`] with `worker` in place of the mock worker — for a send whose
+    /// worker has to act (block past a deadline, capture its task).
+    pub(super) fn interp_with<'a>(&'a self, worker: &'a (dyn Worker + Sync)) -> Interpreter<'a> {
+        Interpreter::new(
+            worker,
+            &self.commands,
+            &self.fs,
+            &self.worktrees,
+            &self.procs,
+            &self.agents,
+            &self.process,
+            &self.clock,
+            &self.sandboxes,
+            &self.skill_prep,
+        )
+    }
+
+    /// Runs `f` against a context carrying a recording narration channel, returning
+    /// every captured narration line, each still wearing the `[svc] ` prefix
+    /// `CapturedOutput::emit` frames it with.
+    pub(super) fn narrated(&self, f: impl FnOnce(&Interpreter<'_>, &RunContext)) -> Vec<String> {
+        let captured = RecordingSink::shared();
+        let c = ctx().with_narration(Some(CapturedOutput {
+            sink: Arc::clone(&captured) as Arc<dyn LogSink>,
+            prefix: Arc::from(&b"[svc] "[..]),
+            node: None,
+        }));
+        f(&self.interp(), &c);
+        captured.trimmed()
+    }
+
+    /// Runs `f` against a context carrying a recording [`TraceSink`], returning every
+    /// emitted [`TraceEvent`].
+    pub(super) fn traced(&self, f: impl FnOnce(&Interpreter<'_>, &RunContext)) -> Vec<TraceEvent> {
+        let (c, rec) = traced_ctx();
+        f(&self.interp(), &c);
+        let events = rec.0.lock().unwrap_or_else(|p| p.into_inner());
+        events.clone()
+    }
+}
+
+/// [`ctx`] carrying a recording trace sink, and the sink.
+pub(super) fn traced_ctx() -> (RunContext, Arc<RecordingTrace>) {
+    let rec = Arc::new(RecordingTrace(Mutex::new(Vec::new())));
+    let c = ctx().with_trace(TraceHandle::new(
+        Arc::clone(&rec) as Arc<dyn TraceSink>,
+        "svc",
+        Arc::new(EpochLogClock),
+    ));
+    (c, rec)
+}
+
+/// A recording [`TraceSink`]: every emitted event lands in a shared `Vec`.
+pub(super) struct RecordingTrace(pub(super) Mutex<Vec<TraceEvent>>);
+
+impl TraceSink for RecordingTrace {
+    fn emit(&self, ev: TraceEvent) {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).push(ev);
+    }
+}

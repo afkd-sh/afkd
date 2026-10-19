@@ -46,7 +46,7 @@ pub struct TraceNode {
     pub detail: String,
 }
 
-/// The vendor-blind kind of a trace node — one per instrumented `Step` variant family
+/// The vendor-blind kind of a trace node — one per instrumented construct family
 /// (ADR-0068 decision 2). `Tool` is reserved for the vendor-side projection (deferred to
 /// `crates/claude`); the interpreter never opens one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

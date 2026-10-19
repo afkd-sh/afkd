@@ -1544,11 +1544,7 @@ mod tests {
             }
             crate::signal::Signal::Proceed
         }
-        fn run_body(
-            &self,
-            _base: &RunContext,
-            _body: &[afkd_config::Step],
-        ) -> crate::signal::Signal {
+        fn run_body(&self, _base: &RunContext, _body: &crate::step::Body) -> crate::signal::Signal {
             crate::signal::Signal::Proceed
         }
     }

@@ -527,9 +527,8 @@ impl RunContext {
 
     /// The run **context** as a `key → value` map ([`afkd_config::CONTEXT_KEYS`]:
     /// `scratch_dir`, `name`) — the **one** builder every late-bind surface derives its
-    /// bind map from (the interpreter's step operands, the sandbox composer's policy
-    /// paths, the runner's `work_dir`/`env` baseline), so `scratch_dir` and `name` can
-    /// never disagree. The loop over the key set lives in
+    /// bind map from (the sandbox composer's policy paths, the runner's `work_dir`/`env`
+    /// baseline), so `scratch_dir` and `name` can never disagree. The loop over the key set lives in
     /// [`crate::run_ref::context_map`], beside the single per-key renderer where `name`'s
     /// leaf logic lives — and the same leaf `RunFacts::run_id` reads back off the run
     /// dir, so a `@{run:name}` in a run body and in a post-run comment render identically.
@@ -541,25 +540,12 @@ impl RunContext {
         crate::run_ref::context_map(&self.scratch_dir)
     }
 
-    /// Late-bind the `@{run:KEY}` context references in `raw` against **this run's**
-    /// context map — the run-side entry point to [`afkd_config::bind_run_context`], and
-    /// the one place "which context" is decided (always [`Self::run_context_map`]).
-    ///
-    /// # Errors
-    ///
-    /// A message naming the key when a referenced context key has no value for this run:
-    /// fail-closed, never the literal.
-    pub(crate) fn bind_run_context(&self, raw: &str) -> Result<String, String> {
-        afkd_config::bind_run_context(raw, &self.run_context_map())
-    }
-
     /// Resolve a path reference: a path is taken **literally** — kept as-is if
     /// absolute, otherwise anchored to the working directory. There is no token
     /// rewriting; `.afkd` (afkd's own runtime dir name) is a plain literal
     /// like any other path component, never substituted for the scratch dir.
     ///
-    /// It stays **infallible**: a `@{run:…}` operand is already late-bound by the time
-    /// it reaches here (the interpreter binds a step's operands at dispatch), so this
+    /// It stays **infallible**: v2 code hands it a value it already evaluated, so this
     /// only ever anchors a real path.
     pub(crate) fn resolve_path(&self, raw: &str) -> PathBuf {
         let path = PathBuf::from(raw);

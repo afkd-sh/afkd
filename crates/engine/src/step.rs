@@ -1,26 +1,26 @@
 //! The step-runner seam: the interpreter entry a trigger runs once per cycle,
 //! plus the arbitrary-body entry the supervisor brackets a drive with.
 //!
-//! A [`StepsRunner`] runs one pass of a service's `on_trigger` body — not a named
-//! `workflow NAME { }`. [`StepsRunner::run_once`] is what a
-//! [`crate::trigger::Trigger`] runs each cycle; an implementation builds a fresh
-//! per-run context and interprets the service's `on_trigger` steps, returning the
-//! run's top-level [`Signal`].
+//! A [`StepsRunner`] runs one pass of a service's `on_trigger` code slot — not a
+//! proc. [`StepsRunner::run_once`] is what a [`crate::trigger::Trigger`] runs each
+//! cycle; an implementation builds a fresh per-run context and runs the service's
+//! `on_trigger` [`Body`], returning the run's top-level [`Signal`].
 //!
-//! [`StepsRunner::run_body`] runs an **arbitrary** step body once through the same
+//! [`StepsRunner::run_body`] runs an **arbitrary** body once through the same
 //! interpreter and the same per-run context construction (working dir, scratch,
-//! run token, **and the same `in_sandbox` policy registry**, ADR-0015 §2). It is
+//! run token, **and the same sandbox policy registry**, ADR-0015 §2). It is
 //! what the supervisor uses to run a service's `init` and `cleanup` bodies around
 //! `trigger.drive(...)` (ADR-0012 §4): the lifecycle wrap is the engine's
 //! bracket, run through the *same* runner that runs `on_trigger`, so no trigger
 //! provider learns anything and the `Trigger`/drive seam is unchanged. `run_once`
 //! is then just `run_body` over the service's stored `on_trigger` body. The base
-//! context is unsandboxed (ADR-0015 §3): a policy is applied only by an
-//! `in_sandbox` scope inside a body, never by a per-service seed.
+//! context is unsandboxed (ADR-0015 §3): a policy is applied only by a body's own
+//! service sandbox ([`Body::confined`]) or a `with sandbox(s)` scope inside its code.
 
+use std::sync::Arc;
 use std::time::Duration;
 
-use afkd_config::Step;
+use afkd_lang::ir;
 
 use crate::action::PostRun;
 use crate::context::RunContext;
@@ -125,14 +125,67 @@ impl RunFacts {
     }
 }
 
+/// A body a runner runs: a code slot's code, or none for a slot not written, and the
+/// sandbox its service confines it to (`sandbox NAME`, lang-v2 §12.1).
+///
+/// The sandbox is the body's, not its code's: the [`crate::eval::Interpreter`] runs
+/// the code inside the sandbox's node and `[sbox]` pair, so a fault the code's record
+/// does not name is recorded inside that node, before `[sbox] leave`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Body {
+    code: Option<Arc<ir::Code>>,
+    sandbox: Option<String>,
+}
+
+impl Body {
+    /// The body of `code`, unconfined; `None` is the empty body.
+    pub fn new(code: Option<Arc<ir::Code>>) -> Self {
+        Self {
+            code,
+            sandbox: None,
+        }
+    }
+
+    /// This body confined to the sandbox named `sandbox`, when it names one: the
+    /// outermost scope its code runs in, so a `with sandbox(s)` inside still only
+    /// narrows, by the meet.
+    ///
+    /// An empty body stays empty and unconfined. Confining nothing is not free: the
+    /// interpreter would enter and leave a scope nothing spawns in, narrating an
+    /// `[sbox]` pair into a `run.log` and opening a `sandbox` node into a
+    /// `trace.jsonl` — a whole run dir recording nothing. Left empty, the `run_body`
+    /// guard sees it as empty and mints no run at all.
+    pub fn confined(mut self, sandbox: Option<&str>) -> Self {
+        if self.code.is_some() {
+            self.sandbox = sandbox.map(str::to_string);
+        }
+        self
+    }
+
+    /// Whether there is no code to run.
+    pub fn is_empty(&self) -> bool {
+        self.code.is_none()
+    }
+
+    /// The code to run, if any.
+    pub fn code(&self) -> Option<&ir::Code> {
+        self.code.as_deref()
+    }
+
+    /// The sandbox the code runs confined to, if any.
+    pub fn sandbox(&self) -> Option<&str> {
+        self.sandbox.as_deref()
+    }
+}
+
 /// The interpreter entry a [`crate::trigger::Trigger`] runs once per cycle (the
 /// service's `on_trigger` body), plus the [`run_body`](StepsRunner::run_body)
 /// entry the supervisor uses to run a service's `init`/`cleanup` bodies once each
 /// around the drive loop.
 ///
-/// An implementation builds a fresh per-run context from `base` and interprets
-/// the requested steps, returning the run's top-level [`Signal`]. The two entries
-/// build that context identically and resolve `in_sandbox` scopes against the same
+/// An implementation builds a fresh per-run context from `base` and runs the
+/// requested body, returning the run's top-level [`Signal`]. The two entries
+/// build that context identically and resolve sandboxes against the same
 /// policy registry, so an `init`/`cleanup` spawn is confined exactly as an
 /// `on_trigger` spawn is (ADR-0015 §2).
 pub trait StepsRunner {
@@ -156,17 +209,17 @@ pub trait StepsRunner {
         RunFacts::of(self.run_once(base))
     }
 
-    /// Run an arbitrary step `body` (an `init` or `cleanup` block, ADR-0012 §4)
+    /// Run an arbitrary `body` (an `init` or `cleanup` slot, ADR-0012 §4)
     /// once against a context derived from `base` exactly as
     /// [`run_once`](StepsRunner::run_once) derives it — same working dir, scratch
-    /// policy, run-token minting, and **`in_sandbox` policy registry** (ADR-0015
+    /// policy, run-token minting, and **sandbox policy registry** (ADR-0015
     /// §2). This is the seam the supervisor's lifecycle bracket runs
     /// `init`/`cleanup` through, so they reuse the interpreter wholesale without
     /// any trigger involvement.
     ///
     /// An **empty** body is an immediate [`Signal::Proceed`] — a service with no
     /// `init`/`cleanup` (the default) behaves exactly as before.
-    fn run_body(&self, base: &RunContext, body: &[Step]) -> Signal;
+    fn run_body(&self, base: &RunContext, body: &Body) -> Signal;
 }
 
 #[cfg(test)]
@@ -194,5 +247,26 @@ mod tests {
         let parked = faulted.post_run(true);
         assert!(parked.ok);
         assert_eq!(parked.error, "");
+    }
+
+    #[test]
+    fn confining_an_empty_body_leaves_it_empty_and_a_body_with_code_names_its_sandbox() {
+        let empty = Body::default().confined(Some("locked — 鍵"));
+        assert!(empty.is_empty());
+        assert_eq!(empty.sandbox(), None, "an empty slot mints no [sbox] pair");
+        assert_eq!(empty, Body::default());
+
+        let code = crate::testutil::shell_body("echo 'grooming — 整理 ✓'");
+        let written = code.code().cloned();
+        let confined = code.clone().confined(Some("locked — 鍵"));
+        assert!(!confined.is_empty());
+        assert_eq!(confined.sandbox(), Some("locked — 鍵"));
+        assert_eq!(
+            confined.code(),
+            written.as_ref(),
+            "confining keeps the code"
+        );
+        // No sandbox written leaves a body with code unconfined.
+        assert_eq!(code.clone().confined(None), code);
     }
 }

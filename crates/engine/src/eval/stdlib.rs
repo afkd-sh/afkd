@@ -1,5 +1,5 @@
 //! The std namespaces (lang-v2 §14.2-§14.5, §14.8, §14.9) and `float`, `int`, `has_key`
-//! and `contains` (§14.1): each over the seam or the v1 step that already does the same,
+//! and `contains` (§14.1): each over the seam or the interpreter's leaf that does it,
 //! its outcome a value, `nil` or a package's error, or a `core.Process_Result`; and the
 //! vendor packages' `session_open` (§9.5), which only makes a value.
 
@@ -7,21 +7,18 @@ use std::collections::BTreeMap;
 use std::io;
 use std::time::Duration;
 
-use afkd_config::{
-    LifecycleAction, SettingsEntry, SettingsTree, SettingsValue, Step, MAX_QUEUE_PARALLELISM,
-};
+use afkd_config::{LifecycleAction, MAX_QUEUE_PARALLELISM};
 use afkd_lang::ast::DefKind;
 use afkd_lang::ir::{Arg, DefRef};
 use afkd_lang::Float;
 
 use super::frame::Frame;
+use super::leaves::{control_of, targets_self};
 use super::value::{self, CallError, CallResult, Session, Val};
 use super::{expected, spelled, Evaluator, Fault, SelfAction};
 use crate::command::{shell_quote, ShellRequest};
 use crate::context::RunContext;
 use crate::control::{LifecycleOutcome, QUIT_REFUSAL};
-use crate::interp::{control_of, targets_self};
-use crate::signal::Signal;
 use crate::sync::lock;
 use crate::trace::{NodeKind, NodeStatus};
 
@@ -152,33 +149,25 @@ impl Evaluator<'_, '_> {
             (Some("fs"), "make_dir") => {
                 let [path, parents] = self.bind(frame, args, ["path", "parents"], ctx)?;
                 let path = string(frame, path, "the path")?;
-                let step = Step::CreateDir {
-                    path: path.clone(),
-                    props: props(&[("create_parents", flag(frame, parents, "parents")?)]),
-                };
-                Ok(fs_error(path, self.stepped(&step, ctx)))
+                let parents = flag(frame, parents, "parents")?;
+                let fault = self.seams.create_dir(&path, parents, ctx);
+                Ok(fs_error(path, fault))
             }
             (Some("fs"), "remove_file") => {
                 let [path, force] = self.bind(frame, args, ["path", "force"], ctx)?;
                 let path = string(frame, path, "the path")?;
-                let step = Step::DeleteFile {
-                    path: path.clone(),
-                    props: props(&[("force", flag(frame, force, "force")?)]),
-                };
-                Ok(fs_error(path, self.stepped(&step, ctx)))
+                let force = flag(frame, force, "force")?;
+                let fault = self.seams.delete_file(&path, force, ctx);
+                Ok(fs_error(path, fault))
             }
             (Some("fs"), "remove_dir") => {
                 let [path, recursive, force] =
                     self.bind(frame, args, ["path", "recursive", "force"], ctx)?;
                 let path = string(frame, path, "the path")?;
-                let step = Step::DeleteDir {
-                    path: path.clone(),
-                    props: props(&[
-                        ("recurse", flag(frame, recursive, "recursive")?),
-                        ("force", flag(frame, force, "force")?),
-                    ]),
-                };
-                Ok(fs_error(path, self.stepped(&step, ctx)))
+                let recursive = flag(frame, recursive, "recursive")?;
+                let force = flag(frame, force, "force")?;
+                let fault = self.seams.delete_dir(&path, recursive, force, ctx);
+                Ok(fs_error(path, fault))
             }
             (Some("daemon"), "start") => {
                 self.service_action(frame, LifecycleAction::Start, name, args, ctx)
@@ -194,13 +183,13 @@ impl Evaluator<'_, '_> {
             }
             (Some("daemon"), "reload") => {
                 self.bind(frame, args, [], ctx)?;
-                let fault = self.stepped(&Step::AfkdReload { line: frame.line }, ctx);
+                let fault = self.seams.reload(ctx);
                 Ok(fault.map_or(Val::Nil, |fault| daemon_error("", fault)))
             }
             (Some("daemon"), "quit") => {
                 self.bind(frame, args, [], ctx)?;
-                let fault = self.stepped(&Step::AfkdQuit { line: frame.line }, ctx);
-                Ok(fault.map_or(Val::Nil, |fault| daemon_error("", fault)))
+                self.seams.quit(ctx);
+                Ok(Val::Nil)
             }
             (Some("daemon"), "set_capacity") => {
                 let [queue, capacity] = self.bind(frame, args, ["q", "capacity"], ctx)?;
@@ -209,7 +198,7 @@ impl Evaluator<'_, '_> {
                     Some(Val::Int(capacity)) => capacity,
                     other => return Err(frame.fault(expected_opt("capacity", "an int", other))),
                 };
-                Ok(self.set_capacity(queue, capacity, frame, ctx))
+                Ok(self.set_capacity(queue, capacity, ctx))
             }
             (Some("daemon"), "reset_capacity") => {
                 let [queue] = self.bind(frame, args, ["q"], ctx)?;
@@ -218,7 +207,7 @@ impl Evaluator<'_, '_> {
                 Ok(match declared {
                     Some(declared) => {
                         let capacity = i64::try_from(declared.parallelism).unwrap_or(i64::MAX);
-                        self.set_capacity(queue, capacity, frame, ctx)
+                        self.set_capacity(queue, capacity, ctx)
                     }
                     None => {
                         let error = format!("no queue {queue} is declared");
@@ -273,7 +262,7 @@ impl Evaluator<'_, '_> {
         }
     }
 
-    /// `time.sleep(d)` (§14.8): v1's `sleep` step, which a stop ends early.
+    /// `time.sleep(d)` (§14.8), which a stop ends early.
     fn sleep(&self, frame: &mut Frame, args: &[Arg], ctx: &RunContext) -> Result<Val, Fault> {
         let [dur] = self.bind(frame, args, ["d"], ctx)?;
         let dur = match dur {
@@ -285,11 +274,11 @@ impl Evaluator<'_, '_> {
                 return Err(frame.fault(expected_opt("time.sleep's duration", "a duration", other)))
             }
         };
-        self.seams.interp.call(&Step::Sleep { dur }, ctx);
+        self.seams.sleep_for(dur, ctx);
         Ok(Val::Unit)
     }
 
-    /// `daemon.<verb>(s, ~wait = nil, ~timeout = 10m)` (§14.3): v1's lifecycle send as a
+    /// `daemon.<verb>(s, ~wait = nil, ~timeout = 10m)` (§14.3): the lifecycle send as a
     /// `Lifecycle` node, or, on the running service, the action deferred until the code ends.
     fn service_action(
         &self,
@@ -343,7 +332,7 @@ impl Evaluator<'_, '_> {
             .trace
             .opened(ctx.trace_node, NodeKind::Lifecycle, label, String::new());
         let started = self.seams.clock.now();
-        let outcome = self.seams.interp.lifecycle(
+        let outcome = self.seams.lifecycle(
             action,
             name.clone(),
             true,
@@ -374,9 +363,9 @@ impl Evaluator<'_, '_> {
         Ok(daemon_error(&name, error))
     }
 
-    /// Sets `queue`'s capacity to `capacity` through v1's `afkd_queue`, or returns a
-    /// `daemon.Error` outside `0..=MAX_QUEUE_PARALLELISM` (§14.4).
-    fn set_capacity(&self, queue: String, capacity: i64, frame: &Frame, ctx: &RunContext) -> Val {
+    /// Sets `queue`'s capacity to `capacity`, or returns a `daemon.Error` outside
+    /// `0..=MAX_QUEUE_PARALLELISM` (§14.4).
+    fn set_capacity(&self, queue: String, capacity: i64, ctx: &RunContext) -> Val {
         let parallelism = usize::try_from(capacity)
             .ok()
             .filter(|&capacity| capacity <= MAX_QUEUE_PARALLELISM);
@@ -384,24 +373,8 @@ impl Evaluator<'_, '_> {
             let error = format!("capacity must be 0 to {MAX_QUEUE_PARALLELISM}, not {capacity}");
             return daemon_error("", error);
         };
-        let step = Step::AfkdQueue {
-            queue,
-            parallelism,
-            line: frame.line,
-        };
-        match self.stepped(&step, ctx) {
-            None => Val::Nil,
-            Some(fault) => daemon_error("", fault),
-        }
-    }
-
-    /// Runs v1's `step` as its own node, which records its time: the step's fault, or
-    /// `None` when it proceeded.
-    fn stepped(&self, step: &Step, ctx: &RunContext) -> Option<String> {
-        match self.seams.interp.call(step, ctx) {
-            Signal::Proceed | Signal::Break => None,
-            Signal::Fault(error) => Some(error),
-        }
+        self.seams.set_queue_parallelism(&queue, parallelism, ctx);
+        Val::Nil
     }
 
     /// Runs the git command `line` in the current directory, captured.
@@ -429,7 +402,7 @@ pub(super) fn bound(written: Option<Duration>, detached: bool) -> Option<Duratio
 }
 
 /// What an `fs` call on `path`, as the call was given it, returns: `nil`, or the
-/// `fs.Error` of its step's `fault`.
+/// `fs.Error` of its leaf's `fault`.
 fn fs_error(path: String, fault: Option<String>) -> Val {
     match fault {
         None => Val::Nil,
@@ -443,22 +416,6 @@ fn daemon_error(service: &str, message: String) -> Val {
     Val::Error(Box::new(
         CallError::new(message).with("service", service.to_string()),
     ))
-}
-
-/// v1 props setting each of `flags` that is on.
-fn props(flags: &[(&str, bool)]) -> SettingsTree {
-    SettingsTree::from_entries(
-        flags
-            .iter()
-            .filter(|(_, on)| *on)
-            .map(|(key, _)| SettingsEntry {
-                key: (*key).to_string(),
-                line: 0,
-                value: Some(SettingsValue::Scalar("true".to_string())),
-                block: None,
-            })
-            .collect(),
-    )
 }
 
 /// Why a file could not be read, in the language's words: `no such file`, `permission

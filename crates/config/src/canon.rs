@@ -47,10 +47,7 @@ pub trait SettingsSchema {
 /// configs that differ only in how a duration was written compare equal.
 ///
 /// Covers a service's [`Trigger`](crate::Trigger) settings and an agent **definition**'s
-/// worker settings. It deliberately does *not* cover a call-site `run_agent a { worker { … } }`
-/// override: [`variant_name`](crate::variant_name) hashes that tree verbatim to mint the
-/// anonymous variant's identity (ADR-0007 §5.1), and canonicalizing one of the two notions of
-/// "the same agent" without the other would split them.
+/// worker settings.
 ///
 /// Only an entry at the **top level** of a tree is rewritten. Every declared key is read
 /// there by its provider; a nested key of the same spelling (inside an `on_claim { … }`

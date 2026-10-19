@@ -21,10 +21,10 @@
 //! An ordered field is canonicalized here only when its order is *documented* as
 //! meaningless. `Agent.skills` is (ADR-0017 §3: resolve → link → grant is
 //! order-independent, and shadowing is decided by search-root precedence, not list
-//! position); env bindings are too (`Service.env` and `Step::InEnv.bindings` resolve
+//! position); env bindings are too (`Service.env` resolves
 //! through a name-keyed `BTreeMap`, and a duplicate key is a load-time fault); a
 //! [`SettingsTree`]'s entries are **not** — they are a lifecycle sequence — and neither
-//! is a body's step list.
+//! is a body's statement list.
 //!
 //! Stripping is **lossy and one-way**: a stripped value is only ever compared, never
 //! rendered in a diagnostic.
@@ -42,22 +42,22 @@
 //! `match` the same way. The derive replaces the old hand-written no-`..` destructure —
 //! see [`afkd_config_derive`] for the codegen and its guarantee.
 //!
-//! The five impls that remain **hand-written below** are the genuinely non-mechanical
-//! ones: [`Service`], [`Agent`], and [`AgentOverride`] *sort* an order-insensitive list
-//! (env bindings, skills) as well as erasing spans; [`Step`] sorts `in_env` bindings and
-//! nulls a `Fail.file`; and [`SettingsTree`] reaches through opaque accessors
-//! (`clear_block_line`/`entries_mut`) rather than destructuring fields. Each carries the
+//! The three impls that remain **hand-written below** are the genuinely non-mechanical
+//! ones: [`Service`] and [`Agent`] *sort* an order-insensitive list (env bindings,
+//! skills) as well as erasing spans, and [`SettingsTree`] reaches through opaque
+//! accessors (`clear_block_line`/`entries_mut`) rather than destructuring fields. The
+//! IR code a body carries strips through its own `strip_lines`. Each carries the
 //! reason it is special as its own comment. The three blanket impls (`Vec`/`Option`/
 //! `Box`) below are real generic recursion the derive emits calls against.
 
 use std::sync::Arc;
 
-use crate::model::{Agent, AgentOverride, Service, Step};
+use crate::model::{Agent, Service};
 use crate::settings::SettingsTree;
 
 /// Reduce a value to its canonical semantic form: erase every source-span field (line
 /// numbers, source-file paths), and sort every list whose order is not semantic (today,
-/// the two `skills` lists and the two `env` binding lists — see the module docs). What is
+/// an agent's `skills` list and a service's `env` bindings — see the module docs). What is
 /// left is the content.
 ///
 /// Implemented for every type reachable from [`Config`]. See the module docs for the
@@ -208,118 +208,12 @@ impl StripSpans for Agent {
     }
 }
 
-impl StripSpans for AgentOverride {
+impl StripSpans for Arc<afkd_lang::ir::Code> {
     fn strip_spans(&mut self) {
-        let AgentOverride {
-            prompt,
-            timeout: _,
-            skills,
-            worker,
-        } = self;
-        prompt.strip_spans();
-        // As `StripSpans for Agent`, and inside the `Option`: `None` (inherit the
-        // definition's list) and `Some([])` (clear it) are different overrides.
-        // `variant_name` folds the same order out of the same list.
-        if let Some(list) = skills {
-            list.sort();
-        }
-        worker.strip_spans();
-    }
-}
-
-impl StripSpans for Step {
-    fn strip_spans(&mut self) {
-        match self {
-            Step::RunAgent { name: _, over } => over.strip_spans(),
-            Step::RunWorkflow { name: _ } => {}
-            Step::RunCmd {
-                cmd: _,
-                timeout: _,
-                detached: _,
-            } => {}
-            Step::PathExists { path: _ } => {}
-            Step::IsFile { path: _ } => {}
-            Step::IsDir { path: _ } => {}
-            Step::DeleteFile { path: _, props } => props.strip_spans(),
-            Step::DeleteDir { path: _, props } => props.strip_spans(),
-            Step::CreateDir { path: _, props } => props.strip_spans(),
-            Step::RunPlugin {
-                name: _,
-                verb: _,
-                props,
-                line,
-            } => {
-                props.strip_spans();
-                *line = 0;
-            }
-            Step::Break { line } => *line = 0,
-            Step::AfkdQuit { line } => *line = 0,
-            Step::AfkdReload { line } => *line = 0,
-            // The lane and the **width** both survive the strip, deliberately — the
-            // reason `Queue::parallelism` is `#[strip_spans(keep)]`: a stripped width
-            // would make "change the step's number and reload" a silent no-op, since
-            // `behaves_the_same` judges a reload on the stripped tree.
-            Step::AfkdQueue {
-                queue: _,
-                parallelism: _,
-                line,
-            } => *line = 0,
-            Step::AfkdLifecycle {
-                action: _,
-                target,
-                wait: _,
-                timeout: _,
-                line,
-            } => {
-                target.strip_spans();
-                *line = 0;
-            }
-            Step::InWorktree { rev: _, body } => body.strip_spans(),
-            Step::InSandbox { name: _, body } => body.strip_spans(),
-            Step::If {
-                guard,
-                body,
-                else_body,
-            } => {
-                guard.strip_spans();
-                body.strip_spans();
-                else_body.strip_spans();
-            }
-            Step::Repeat { times: _, body } => body.strip_spans(),
-            Step::Sleep { dur: _ } => {}
-            Step::InParallel { body } => body.strip_spans(),
-            Step::InEnv { bindings, body } => {
-                bindings.strip_spans();
-                // Same class as `Service.env`: the bindings resolve through a name-keyed
-                // `BTreeMap` with a `DuplicateEnvKey` guard, so distinct-key order is
-                // invisible to the running step. See `StripSpans for Service`.
-                bindings.sort_by(|a, b| a.name.cmp(&b.name));
-                body.strip_spans();
-            }
-            Step::Fail {
-                reason: _,
-                line,
-                file,
-            } => {
-                *line = 0;
-                *file = None;
-            }
-            // The IR's lines and file are spans like every other: a comment or a reflow
-            // in a v2 file must not restart the service running it. The `Arc` is
-            // shared with every clone of the model, so stripping copies it first.
-            Step::Code { code } => Arc::make_mut(code).strip_lines(),
-            // Dead post-expansion (the loop pass leaves no `Step::ForEach`); strip the
-            // body and header line anyway so the walk stays total, not panicking.
-            Step::ForEach {
-                vars: _,
-                map: _,
-                body,
-                line,
-            } => {
-                body.strip_spans();
-                *line = 0;
-            }
-        }
+        // The IR's lines and file are spans like every other: a comment or a reflow
+        // in a v2 file must not restart the service running it. The `Arc` is
+        // shared with every clone of the model, so stripping copies it first.
+        Arc::make_mut(self).strip_lines();
     }
 }
 
@@ -341,12 +235,8 @@ mod tests {
     //! moves. Plus a Debug-scan backstop over a kitchen-sink config, which catches the
     //! one mistake the exhaustiveness contract cannot: an arm that binds a new span
     //! field and then forgets to zero it.
-    //!
-    //! The step kinds no v2 text lowers to (a v2 body is one [`Step::Code`]) are built
-    //! in Rust, since their hand-written arms still have to strip.
 
     use std::path::PathBuf;
-    use std::time::Duration;
 
     // The derive macro (macro namespace) alongside the trait `super::*` brings in (type
     // namespace) — the two share the name `StripSpans` but not the namespace. Used by
@@ -354,11 +244,7 @@ mod tests {
     use afkd_config_derive::StripSpans;
 
     use super::*;
-    use crate::model::{
-        AgentOverride, Config, EnvBinding, Guard, LifecycleAction, LifecycleTarget, Prompt,
-        Workflow,
-    };
-    use crate::settings::{SettingsEntry, SettingsValue};
+    use crate::model::Config;
     use crate::testload;
 
     /// A one-file config.
@@ -474,37 +360,6 @@ watch :: service(fswatch) {
             .count()
     }
 
-    /// A config holding only a workflow of `steps`, for the step kinds no v2 text lowers
-    /// to.
-    fn workflow(line: usize, steps: Vec<Step>) -> Config {
-        Config {
-            workflows: vec![Workflow {
-                name: "w".into(),
-                namespace: String::new(),
-                line,
-                steps,
-            }],
-            ..Config::default()
-        }
-    }
-
-    fn binding(name: &str, value: &str, line: usize) -> EnvBinding {
-        EnvBinding {
-            name: name.into(),
-            value: value.into(),
-            line,
-        }
-    }
-
-    fn scalar(key: &str, value: &str, line: usize) -> SettingsEntry {
-        SettingsEntry {
-            key: key.into(),
-            line,
-            value: Some(SettingsValue::Scalar(value.into())),
-            block: None,
-        }
-    }
-
     /// A stripped kitchen-sink config carries **no** span anywhere: its `Debug` shows
     /// every `line:` (and `block_line:`) as `0`, no `file:` naming the source, and no
     /// leftover source path. This is the backstop for "arm written, zeroing forgotten".
@@ -603,130 +458,13 @@ watch :: service(fswatch) {
 
         let wf = &cfg.workflows[0];
         assert_eq!(wf.line, 0);
-        let Step::Code { code } = &wf.steps[0] else {
-            panic!("expected a code step, got {:?}", wf.steps[0]);
-        };
         assert_eq!(
-            (code.line, code.file.as_path()),
+            (wf.code.line, wf.code.file.as_path()),
             (0, PathBuf::new().as_path())
         );
 
         assert_eq!(cfg.runs_dir.as_ref().unwrap().line, 0);
         assert_eq!(cfg.runs_dir.as_ref().unwrap().value, "/tmp/runs");
-    }
-
-    /// The nested-body span carriers — `Step::Fail`'s `line`/`file`, `Step::AfkdQuit`,
-    /// `Step::AfkdLifecycle`, an `in_env` binding and the guard's boxed step — are
-    /// reached through the recursion, not just the top level.
-    #[test]
-    fn nested_step_spans_are_reached() {
-        let fail = Step::Fail {
-            reason: Some("nope — 失敗".into()),
-            line: 14,
-            file: Some(PathBuf::from("/home/ops/.config/afkd/daemon.afkd")),
-        };
-        let guard = Guard::And(
-            Box::new(Guard::Cmd(Box::new(Step::IsFile { path: "/a".into() }))),
-            Box::new(Guard::Not(Box::new(Guard::Cmd(Box::new(
-                Step::DeleteFile {
-                    path: "/b".into(),
-                    props: SettingsTree::from_entries(vec![scalar("force", "true", 12)]),
-                },
-            ))))),
-        );
-        let mut cfg = workflow(
-            10,
-            vec![
-                Step::If {
-                    guard,
-                    body: vec![Step::Repeat {
-                        times: 2,
-                        body: vec![Step::InParallel {
-                            body: vec![Step::Break { line: 13 }],
-                        }],
-                    }],
-                    else_body: vec![Step::InWorktree {
-                        rev: "origin/main".into(),
-                        body: vec![Step::InEnv {
-                            bindings: vec![binding("LOG", "1", 13)],
-                            body: vec![fail],
-                        }],
-                    }],
-                },
-                Step::AfkdLifecycle {
-                    action: LifecycleAction::Stop,
-                    target: LifecycleTarget::SelfService,
-                    wait: None,
-                    timeout: None,
-                    line: 15,
-                },
-                Step::AfkdQuit { line: 16 },
-            ],
-        );
-        cfg.strip_spans();
-        let debug = format!("{cfg:?}");
-        assert_eq!(
-            nonzero_lines(&debug),
-            0,
-            "a span survived stripping: {debug}"
-        );
-
-        let run = &cfg.workflows[0].steps;
-        let Step::If { else_body, .. } = &run[0] else {
-            panic!("expected an if step, got {:?}", run[0]);
-        };
-        let Step::InWorktree { body, .. } = &else_body[0] else {
-            panic!("expected in_worktree");
-        };
-        let Step::InEnv { bindings, body } = &body[0] else {
-            panic!("expected in_env");
-        };
-        assert_eq!(bindings[0].line, 0);
-        assert!(
-            matches!(
-                &body[0],
-                Step::Fail {
-                    line: 0,
-                    file: None,
-                    ..
-                }
-            ),
-            "{:?}",
-            body[0]
-        );
-        assert!(matches!(run[1], Step::AfkdLifecycle { line: 0, .. }));
-        assert!(matches!(run[2], Step::AfkdQuit { line: 0 }));
-    }
-
-    /// A guard's boxed command step is reached through the recursion: its prop bag's
-    /// entry lines are zeroed, so the same guard written lower in the file is
-    /// semantically identical.
-    #[test]
-    fn guard_operands_are_stripped() {
-        let guarded = |path: &str, line: usize| {
-            workflow(
-                line,
-                vec![Step::If {
-                    guard: Guard::Cmd(Box::new(Step::DeleteDir {
-                        path: path.into(),
-                        props: SettingsTree::from_entries(vec![scalar("recurse", "true", line)]),
-                    })),
-                    body: vec![Step::RunCmd {
-                        cmd: "echo x".into(),
-                        timeout: None,
-                        detached: false,
-                    }],
-                    else_body: Vec::new(),
-                }],
-            )
-        };
-        let top = guarded("/tmp/媒体", 3);
-        let pushed_down = guarded("/tmp/媒体", 5);
-        assert_ne!(top, pushed_down, "the derived Eq compares source lines");
-        assert!(semantically_eq(&top, &pushed_down));
-
-        // The guard's leaf is real content, not a span: changing it drifts.
-        assert!(!semantically_eq(&top, &guarded("/tmp/other", 3)));
     }
 
     /// An agent **definition**'s skill order is not semantic (ADR-0017 §3): the same
@@ -753,41 +491,6 @@ watch :: service(fswatch) {
         assert!(!semantically_eq(&one_two, &agent("\"one\"")));
     }
 
-    /// The same for a call-site **override**, reached through `StripSpans for Step`'s
-    /// `RunAgent` recursion — the other of the two skill lists the model carries. Nested
-    /// in a workflow body, so the recursion is what does the work.
-    #[test]
-    fn a_reordered_override_skill_list_is_semantically_equal() {
-        let over = |skills: Option<&[&str]>| {
-            workflow(
-                2,
-                vec![Step::RunAgent {
-                    name: "coder".into(),
-                    over: AgentOverride {
-                        prompt: Prompt::Inline("go".into()),
-                        timeout: Some(Duration::from_secs(60)),
-                        skills: skills.map(|s| s.iter().map(|s| s.to_string()).collect()),
-                        worker: SettingsTree::from_entries(vec![scalar("effort", "high", 3)]),
-                    },
-                }],
-            )
-        };
-        let one_two = over(Some(&["one", "二"]));
-        assert_ne!(
-            one_two,
-            over(Some(&["二", "one"])),
-            "the derived Eq compares list order"
-        );
-        assert!(semantically_eq(&one_two, &over(Some(&["二", "one"]))));
-        assert!(!semantically_eq(
-            &one_two,
-            &over(Some(&["one", "二", "three"]))
-        ));
-        // `Some([])` (clear the list) is not `None` (inherit it): the sort stays inside
-        // the `Option`. The two overrides are otherwise the same worker tree.
-        assert!(!semantically_eq(&over(Some(&[])), &over(None)));
-    }
-
     /// A service-level `env` map's binding order is not semantic: distinct keys resolve
     /// through a name-keyed `BTreeMap`, so a swapped order is the same environment. A
     /// *changed value* or an *added/dropped binding* still is a real edit. The lowering
@@ -811,38 +514,6 @@ watch :: service(fswatch) {
             &svc("A: \"1\", B: \"2 — 二\", C: \"3\"")
         ));
         assert!(!semantically_eq(&a_b, &svc("A: \"1\"")));
-    }
-
-    /// The same for a body-level `in_env` block, reached through `StripSpans for Step`'s
-    /// `InEnv` recursion — the other of the two env binding lists the model carries.
-    #[test]
-    fn a_reordered_in_env_block_is_semantically_equal() {
-        let step = |bindings: &[(&str, &str)]| {
-            workflow(
-                1,
-                vec![Step::InEnv {
-                    bindings: bindings
-                        .iter()
-                        .enumerate()
-                        .map(|(i, (name, value))| binding(name, value, i + 2))
-                        .collect(),
-                    body: vec![Step::RunCmd {
-                        cmd: "echo x".into(),
-                        timeout: None,
-                        detached: false,
-                    }],
-                }],
-            )
-        };
-        let a_b = step(&[("A", "1"), ("B", "2 — 二")]);
-        assert_ne!(
-            a_b,
-            step(&[("B", "2 — 二"), ("A", "1")]),
-            "the derived Eq compares binding order"
-        );
-        assert!(semantically_eq(&a_b, &step(&[("B", "2 — 二"), ("A", "1")])));
-        assert!(!semantically_eq(&a_b, &step(&[("A", "1"), ("B", "9")])));
-        assert!(!semantically_eq(&a_b, &step(&[("A", "1")])));
     }
 
     /// The exhaustiveness contract now holds **by construction**. These two

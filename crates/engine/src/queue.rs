@@ -57,12 +57,12 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::ThreadId;
 
-use afkd_config::{QueuePriority, Step};
+use afkd_config::QueuePriority;
 
 use crate::context::RunContext;
 use crate::report::ReportHandle;
 use crate::signal::Signal;
-use crate::step::{RunFacts, StepsRunner};
+use crate::step::{Body, RunFacts, StepsRunner};
 use crate::sync::{lock, StopToken, STOP_POLL};
 
 /// One lane: a counted mutual-exclusion slot — `parallelism` holders wide, 1 by default —
@@ -634,7 +634,7 @@ impl StepsRunner for QueuedRunner {
         }
     }
 
-    fn run_body(&self, base: &RunContext, body: &[Step]) -> Signal {
+    fn run_body(&self, base: &RunContext, body: &Body) -> Signal {
         // Deliberately transparent: the lane serializes jobs, not the brackets around
         // them. Gating `init` would park a service un-armed behind a lane-mate's run —
         // trigger not yet watching, an edit in that window gone — and gating `cleanup`
@@ -694,7 +694,7 @@ mod tests {
             self.enter("run")
         }
 
-        fn run_body(&self, _base: &RunContext, body: &[Step]) -> Signal {
+        fn run_body(&self, _base: &RunContext, body: &Body) -> Signal {
             self.enter(if body.is_empty() { "empty" } else { "body" })
         }
     }
@@ -706,7 +706,7 @@ mod tests {
 
     /// A non-empty lifecycle body — the shape a queued service's `init`/`cleanup` hands
     /// the decorator.
-    fn a_body() -> Vec<Step> {
+    fn a_body() -> Body {
         RecordingRunner::body("cleanup")
     }
 
@@ -770,7 +770,7 @@ mod tests {
             RunFacts::of(self.run_once(base))
         }
 
-        fn run_body(&self, _base: &RunContext, body: &[Step]) -> Signal {
+        fn run_body(&self, _base: &RunContext, body: &Body) -> Signal {
             self.enter(if body.is_empty() { "empty" } else { "body" })
         }
     }
@@ -1257,7 +1257,7 @@ mod tests {
             // `init`/`cleanup` never take the lane, so a paused lane still arms, reloads
             // and restarts its members — only their runs wait.
             let started = Instant::now();
-            for body in [Vec::new(), a_body()] {
+            for body in [Body::default(), a_body()] {
                 assert!(matches!(runner.run_body(&ctx, &body), Signal::Proceed));
                 assert_eq!(queued(&slot), 0, "a lifecycle body queued on a paused lane");
             }
@@ -1375,7 +1375,7 @@ mod tests {
             }
             wait_until(|| slot.held() == 1);
             let started = Instant::now();
-            for body in [Vec::new(), a_body()] {
+            for body in [Body::default(), a_body()] {
                 assert!(matches!(runner.run_body(&base(), &body), Signal::Proceed));
                 assert_eq!(queued(&slot), 0, "a lifecycle body took a ticket");
             }
@@ -1447,7 +1447,7 @@ mod tests {
             }
             wait_until(|| slot.held() == 1);
             // Both lifecycle shapes, empty and not, against the held lane: silent.
-            for body in [Vec::new(), a_body()] {
+            for body in [Body::default(), a_body()] {
                 runner.run_body(&ctx, &body);
             }
             assert!(
@@ -1515,7 +1515,7 @@ mod tests {
                 }
                 wait_until(|| slot.held() == 1);
                 let started = Instant::now();
-                for body in [Vec::new(), a_body()] {
+                for body in [Body::default(), a_body()] {
                     assert!(matches!(runner.run_body(&ctx, &body), Signal::Proceed));
                     assert_eq!(queued(&slot), 0, "a {priority:?} lifecycle body queued");
                 }
@@ -2038,7 +2038,7 @@ mod tests {
                 }
                 wait_until(|| slot.held() == parallelism);
                 let started = Instant::now();
-                for body in [Vec::new(), a_body()] {
+                for body in [Body::default(), a_body()] {
                     assert!(matches!(runner.run_body(&base(), &body), Signal::Proceed));
                     assert_eq!(
                         queued(&slot),

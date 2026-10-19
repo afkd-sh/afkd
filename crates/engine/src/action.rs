@@ -166,9 +166,9 @@ impl ActionHandle {
 /// Plugin actions outside the service's own trigger child (lang-v2 §16.3): each call is
 /// one child of the plugin, started for it and ended after its reply.
 ///
-/// Takes the calling [`RunContext`], as
-/// [`PluginCommandRunner`](crate::command::PluginCommandRunner) does, so the child runs
-/// under the context's sandbox, env and working dir and in its run's process group.
+/// Takes the calling [`RunContext`], as [`CommandRunner`](crate::command::CommandRunner)
+/// does, so the child runs under the context's sandbox, env and working dir and in its
+/// run's process group.
 /// `Err` and [`ActionEnd`] split as for [`PluginActions::call`].
 ///
 /// A withable's scope is one child too, started at [`enter`](Self::enter) and ended when
@@ -198,7 +198,8 @@ pub trait PluginCalls {
 ///
 /// The seam is only wired in the app, so an interpreter built without it (a unit test,
 /// a headless embedding) never *succeeds* a call it could not have made — the shape
-/// [`NoopPluginCommands`](crate::command::NoopPluginCommands) takes.
+/// [`ManualTrigger`](crate::trigger::ManualTrigger)/[`NoopReporter`](crate::report::NoopReporter)
+/// take for their own "nothing is wired here" defaults.
 pub struct NoPluginCalls;
 
 impl PluginCalls for NoPluginCalls {

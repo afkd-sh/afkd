@@ -18,13 +18,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use afkd_config::Config;
-use afkd_engine::command::NoopPluginCommands;
 use afkd_engine::context::{RunContext, RunToken};
-use afkd_engine::interp::Interpreter;
+use afkd_engine::eval::Interpreter;
 use afkd_engine::log::{LogSink, LogStream};
 use afkd_engine::sandbox::SandboxPolicy;
 use afkd_engine::signal::Signal;
 use afkd_engine::skills::SkillPrep;
+use afkd_engine::step::Body;
 use afkd_engine::testutil::{MockWorktrees, RecordingWorker};
 use afkd_lang::fence::{build_tree, Plugins, DOC_HOME, ENTRY_FILE};
 use afkd_lang::ir;
@@ -170,7 +170,6 @@ fn run(case: &Case, config: &Config, name: &str) -> Result<Vec<u8>, Vec<String>>
     let interp = Interpreter::new(
         &worker,
         &commands,
-        &NoopPluginCommands,
         &fs,
         &worktrees,
         &config.workflows,
@@ -182,7 +181,9 @@ fn run(case: &Case, config: &Config, name: &str) -> Result<Vec<u8>, Vec<String>>
     )
     .with_queues(&config.queues);
     let ctx = RunContext::new(&work, &scratch, RunToken::new(RUN_TOKEN)).with_service(name);
-    let signal = interp.run(&service.on_trigger, &ctx);
+    let signal = interp
+        .run(&Body::new(service.on_trigger.clone()), &ctx)
+        .outcome;
     let mut out = std::mem::take(&mut *stdout.0.lock().unwrap_or_else(|p| p.into_inner()));
     match signal {
         Signal::Proceed => {}

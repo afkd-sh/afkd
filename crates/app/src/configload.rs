@@ -775,18 +775,12 @@ develop :: service(kanban) {
         assert_eq!(env, [("HOOK_TAG", "hook ✓ 日本")]);
 
         let hooks = crate::service_hooks(develop);
-        let names: Vec<&str> = hooks.iter().map(|h| h.name.as_str()).collect();
+        let names: Vec<&str> = hooks.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, ["on_claim", "on_done", "on_park", "on_fail"]);
-        for (hook, written) in hooks.iter().zip(&develop.hooks) {
+        for ((name, body), written) in hooks.iter().zip(&develop.hooks) {
             assert!(
-                matches!(
-                    hook.body.as_slice(),
-                    [afkd_config::Step::InSandbox { name, body }]
-                        if name == "jail" && body == &written.body
-                ),
-                "{} runs inside the service's sandbox: {:?}",
-                hook.name,
-                hook.body
+                body.sandbox() == Some("jail") && body.code() == written.body.as_deref(),
+                "{name} runs inside the service's sandbox: {body:?}",
             );
         }
         let jail = config

@@ -42,9 +42,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use afkd_config::{
-    instance_base, name_segment, Agent, AgentOverride, Config, ConfigError, ConfigWarning, Finding,
-    LoadOutcome, PoolSpec, Sandbox, Service, SettingsTree, SettingsValue, SkillOrigin, Step,
-    TriggerHook,
+    instance_base, name_segment, Agent, Config, ConfigError, ConfigWarning, Finding, LoadOutcome,
+    PoolSpec, Sandbox, Service, SettingsTree, SettingsValue,
 };
 use afkd_engine::active_runs::ActiveRuns;
 use afkd_engine::context::{RunContext, RunToken};
@@ -52,8 +51,10 @@ use afkd_engine::queue::{Lane, QueueRegistry};
 use afkd_engine::readiness::HostRequirement;
 use afkd_engine::run_ref;
 use afkd_engine::sandbox::{SandboxPolicy, SandboxStack};
+use afkd_engine::step::Body;
 use afkd_engine::supervisor::{Shutdown, SupervisedService};
 use afkd_engine::worker::Worker;
+use afkd_lang::ir;
 use afkd_sandbox::Confiner;
 use afkd_system::service::ScratchPolicy;
 use afkd_system::{
@@ -128,13 +129,8 @@ mod pluginaction;
 
 mod plugincall;
 // A plugin action no trigger child serves, run in a child of its own for that one call
-// (lang-v2 §16.3), and the per-call child `plugincommand` shares. Reached by the wiring
-// below, which injects it as the engine's `PluginCalls` seam.
-
-mod plugincommand;
-// The command half of ADR-0082 (amending §3): a `run_plugin` step dispatches to one
-// per-invocation child over the same newline-delimited JSON wire. Reached only by the
-// wiring below, which injects it as the engine's `PluginCommandRunner` seam.
+// (lang-v2 §16.3). Reached by the wiring below, which injects it as the engine's
+// `PluginCalls` seam.
 
 mod companion;
 // The companion half of ADR-0082: the daemon runs one child per `plugin NAME { … }` block,
@@ -147,8 +143,7 @@ mod factories;
 // its items by bare name. Nothing here is part of the crate's public API.
 pub use factories::ProviderRegistry;
 use factories::{
-    build_worker_router, validate_plugin_blocks, validate_plugin_commands, BuiltTrigger,
-    ServiceCtx, TriggerProvision,
+    build_worker_router, validate_plugin_blocks, BuiltTrigger, ServiceCtx, TriggerProvision,
 };
 
 mod reconcile;
@@ -639,10 +634,6 @@ fn collect_wiring_errors(
     // **Accumulating**, unlike the whole-config sandbox check below: each block is
     // independent, so four bad blocks card as four rather than masking one another.
     errors.extend(validate_plugin_blocks(providers, config));
-    // And every `run_plugin NAME VERB { … }` step, accumulating for the same reason
-    // (ADR-0082, amending §3). Nothing is spawned: the step is resolved against the
-    // carried registry, so `validate` stays hermetic (§8).
-    errors.extend(validate_plugin_commands(providers, config));
     // Each defined sandbox policy's load-time well-formedness (ADR-0011 §6).
     let registry = sandbox_registry(&config.sandboxes);
     let all_stack = SandboxStack(registry.iter().map(|(_, p)| p.clone()).collect());
@@ -1282,110 +1273,19 @@ pub(crate) fn outcome_of(shutdown: Shutdown) -> Outcome {
 
 // --- The provider registry: the one vendor-aware composition point ----------
 
-/// The agent shells the providers validate and the interpreter runs against:
-/// every defined agent **plus** one **effective agent variant** per distinct
-/// retuning call-site override (ADR-0007 §5.1), each with its `worker_kind`
-/// defaulted.
+/// The agent shells the providers validate and the interpreter runs against: every
+/// defined agent, its `worker_kind` defaulted.
 ///
-/// An override is "sugar for an anonymous, pre-validated agent variant"
-/// (ADR-0007 §5.1): so that a typo'd or unsupported override key is a load-time
-/// configuration error — through the *same* provider validation as a named
-/// agent — every `(agent, override)` combination written in the config is
-/// resolved here to its effective variant ([`Agent::effective_variant`]) and
-/// added to the list the worker router validates. The interpreter selects the
-/// matching variant at run time by recomputing its name
-/// ([`afkd_config::variant_name`]), so the worker task stays settings-free
-/// (ADR-0006 §5).
-///
-/// An empty `worker_kind` becomes [`DEFAULT_WORKER_KIND`] here (on both the base
-/// agents and the variants, which inherit the base kind), so the router routes
+/// An empty `worker_kind` becomes [`DEFAULT_WORKER_KIND`] here, so the router routes
 /// by a concrete kind and the core stores no vendor default.
 fn resolved_agents(config: &Config) -> Vec<Agent> {
-    let by_name: HashMap<&str, &Agent> =
-        config.agents.iter().map(|a| (a.name.as_str(), a)).collect();
-
-    // Start with every defined agent.
-    let mut agents: Vec<Agent> = config.agents.clone();
-
-    // Add one variant per distinct retuning call-site override, de-duplicated by
-    // the variant's (content-derived) name so each is validated/registered once.
-    let mut seen: std::collections::HashSet<String> =
-        agents.iter().map(|a| a.name.clone()).collect();
-    for (name, over) in retuning_calls(config) {
-        let Some(base) = by_name.get(name.as_str()) else {
-            // Unreachable from a loaded config: `validate` resolves every
-            // `run_agent` name against the defined agents and stamps the canonical
-            // one onto the step, so a miss here means a `Config` built by hand. The
-            // interpreter's `unknown agent` fault is the backstop; nothing to
-            // register.
-            continue;
-        };
-        let variant = base.effective_variant(&over);
-        if seen.insert(variant.name.clone()) {
-            agents.push(variant);
-        }
-    }
-
+    let mut agents = config.agents.clone();
     for agent in &mut agents {
         if agent.worker_kind.is_empty() {
             agent.worker_kind = DEFAULT_WORKER_KIND.to_string();
         }
     }
     agents
-}
-
-/// Collect every **retuning** `run_agent` call in the config — its agent name and
-/// override — across **all three** of each service's bodies (`init`/`on_trigger`/
-/// `cleanup`, the same set every other reachability walk covers) and all workflows,
-/// descending into nested `repeat`/`if`/`in_worktree`/`in_sandbox`/`in_env`/`in_parallel`
-/// bodies. A call the walk misses is never registered as a variant, and the worker then
-/// resolves its unknown name to the **default** configuration at run time — silently
-/// dropping the override instead of faulting — so an under-reporting walk here is a
-/// wrong-behaviour bug, not a diagnostic one.
-///
-/// Prompt-only calls are skipped: they do not vary the agent (they reuse its base
-/// variant), so they need no separate registration ([`AgentOverride::retunes`]).
-fn retuning_calls(config: &Config) -> Vec<(String, AgentOverride)> {
-    let mut calls = Vec::new();
-    for service in &config.services {
-        for body in service.bodies() {
-            collect_retuning(body, &mut calls);
-        }
-    }
-    for workflow in &config.workflows {
-        collect_retuning(&workflow.steps, &mut calls);
-    }
-    calls
-}
-
-/// Walk `steps` (and their nested bodies) appending every retuning `run_agent`
-/// call to `out`.
-fn collect_retuning(steps: &[Step], out: &mut Vec<(String, AgentOverride)>) {
-    for step in steps {
-        match step {
-            Step::RunAgent { name, over } if over.retunes() => {
-                out.push((name.clone(), over.clone()));
-            }
-            // A retuning call inside an `else` branch retunes just the same.
-            Step::If {
-                body, else_body, ..
-            } => {
-                collect_retuning(body, out);
-                collect_retuning(else_body, out);
-            }
-            Step::Repeat { body, .. }
-            | Step::InWorktree { body, .. }
-            | Step::InSandbox { body, .. }
-            | Step::InEnv { body, .. }
-            | Step::InParallel { body } => {
-                collect_retuning(body, out);
-            }
-            // v2 code holds no retuning call: v2 has no call-site overrides (lang-v2 §9.3),
-            // and a different setting is a second agent, which the agent list registers.
-            Step::Code { .. } => {}
-            _ => {}
-        }
-    }
 }
 
 /// Whether the compiled-in embed carries a skill named `name` — the app-side
@@ -1425,99 +1325,32 @@ fn is_bundled_skill(name: &str) -> bool {
 /// plugin inventory is data **already in hand** — discovery walked the plugins root when
 /// the registry was built, exactly as `validate` reads its kinds from it today.
 ///
-/// Two sources, because either can carry the typo:
-/// - each `agent` definition's own `skills`, located at the agent's header line;
-/// - each call-site `run_agent … { worker { skills … } }` override
-///   ([`AgentOverride::skills`]), over the same reachability set
-///   [`retuning_calls`] walks (all three service bodies and every workflow,
-///   descending nested bodies). No [`Step`] carries a source line, so a call-site
-///   note is located at the enclosing `service`/`workflow` header and its wording
-///   says it came from an override.
+/// The source is each `agent` definition's own `skills`, located at the agent's header
+/// line.
 fn collect_unbundled_skill_warnings(
     config: &Config,
     plugin_skills: &[String],
 ) -> Vec<ConfigWarning> {
     let mut warnings: Vec<ConfigWarning> = Vec::new();
-    let mut push = |agent: &str, skill: &str, origin: SkillOrigin, line: usize| {
-        if is_bundled_skill(skill) || plugin_skills.iter().any(|name| name == skill) {
-            return;
-        }
-        let warning = ConfigWarning::UnbundledSkill {
-            agent: agent.to_string(),
-            skill: skill.to_string(),
-            origin,
-            line,
-            file: PathBuf::new(),
-        };
-        // The same name written twice (two call sites in one service, a definition
-        // repeated) is one note: dedupe by the whole warning, so nothing that differs
-        // in agent, origin, or line is collapsed.
-        if !warnings.contains(&warning) {
-            warnings.push(warning);
-        }
-    };
     for agent in &config.agents {
         for skill in &agent.skills {
-            push(&agent.name, skill, SkillOrigin::Definition, agent.line);
-        }
-    }
-    for service in &config.services {
-        for body in service.bodies() {
-            for (agent, skill) in call_site_skills(body) {
-                push(&agent, &skill, SkillOrigin::CallSite, service.line);
+            if is_bundled_skill(skill) || plugin_skills.iter().any(|name| name == skill) {
+                continue;
             }
-        }
-    }
-    for workflow in &config.workflows {
-        for (agent, skill) in call_site_skills(&workflow.steps) {
-            push(&agent, &skill, SkillOrigin::CallSite, workflow.line);
+            let warning = ConfigWarning::UnbundledSkill {
+                agent: agent.name.clone(),
+                skill: skill.clone(),
+                line: agent.line,
+                file: PathBuf::new(),
+            };
+            // The same name written twice in one definition is one note: dedupe by the
+            // whole warning, so nothing that differs in agent or line is collapsed.
+            if !warnings.contains(&warning) {
+                warnings.push(warning);
+            }
         }
     }
     warnings
-}
-
-/// Every `(agent, skill)` pair a `run_agent` call-site `worker { skills … }` override
-/// names in `steps`, descending the nested `repeat`/`if`/`in_worktree`/`in_sandbox`/
-/// `in_env`/`in_parallel` bodies — the same reachability set [`collect_retuning`]
-/// walks, as a sibling walk rather than a widening of it: `retuning_calls` drops both
-/// the enclosing construct and the non-retuning calls, and widening it would perturb
-/// [`resolved_agents`].
-fn call_site_skills(steps: &[Step]) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    collect_call_site_skills(steps, &mut out);
-    out
-}
-
-/// Walk `steps` (and their nested bodies) appending each call-site `skills` override's
-/// `(agent, skill)` pairs to `out`.
-fn collect_call_site_skills(steps: &[Step], out: &mut Vec<(String, String)>) {
-    for step in steps {
-        match step {
-            Step::RunAgent { name, over } => {
-                for skill in over.skills.iter().flatten() {
-                    out.push((name.clone(), skill.clone()));
-                }
-            }
-            // An override inside an `else` branch is written just the same.
-            Step::If {
-                body, else_body, ..
-            } => {
-                collect_call_site_skills(body, out);
-                collect_call_site_skills(else_body, out);
-            }
-            Step::Repeat { body, .. }
-            | Step::InWorktree { body, .. }
-            | Step::InSandbox { body, .. }
-            | Step::InEnv { body, .. }
-            | Step::InParallel { body } => {
-                collect_call_site_skills(body, out);
-            }
-            // v2 code holds no call-site `skills`: v2 has no call-site overrides (lang-v2
-            // §9.3), and a skill is an agent setting, which the `config.agents` pass reads.
-            Step::Code { .. } => {}
-            _ => {}
-        }
-    }
 }
 
 /// Assemble one [`SupervisedService`] per service in `config`, validating every
@@ -1612,15 +1445,6 @@ fn build_selected(
     // The same `plugin` block check `validate` cards, on the **run** path (ADR-0082 §1),
     // so a config the surface refuses can never be the one the daemon comes up on.
     if let Some(err) = validate_plugin_blocks(providers, config).into_iter().next() {
-        return Err(err);
-    }
-    // And the same for every `run_plugin` step (ADR-0082, amending §3): this is the seam
-    // `run` and `doctor` share, so an uninstalled plugin or an undeclared verb refuses the
-    // config here rather than becoming a fault at the step's first run.
-    if let Some(err) = validate_plugin_commands(providers, config)
-        .into_iter()
-        .next()
-    {
         return Err(err);
     }
 
@@ -2194,7 +2018,7 @@ fn build_service(
         node: None,
     };
 
-    // The service's "program" (body + the registries its steps resolve names
+    // The service's "program" (body + the registries its code resolves names
     // against), grouped so the always-together values travel as one. The `env`
     // baseline rides along (ADR-0023).
     let def = ServiceDef {
@@ -2235,16 +2059,10 @@ fn build_service(
     // (resolution finds nothing, stages nothing). Reuses the `skill_prep` built above
     // for the ADR-0044 executable collection — one construction, two consumers.
     .with_skill_prep(skill_prep)
-    // Inject the `run_plugin` dispatch seam (ADR-0082, amending §3), beside the skill
-    // config and for the same reason: the plugins root is the wiring's knowledge, not the
-    // engine's. A config that writes no `run_plugin` never reaches it — the adapter
-    // spawns nothing until a resolved step actually runs.
-    .with_plugin_commands(Arc::new(plugincommand::PluginCommandAdapter::new(
-        providers,
-        Arc::clone(process_groups),
-    )))
-    // …and the seam a plugin action no trigger child serves runs through (lang-v2 §16.3),
-    // for the same reason. It spawns nothing until such a call actually runs.
+    // Inject the seam a plugin action no trigger child serves runs through (lang-v2
+    // §16.3), beside the skill config and for the same reason: the plugins root is the
+    // wiring's knowledge, not the engine's. It spawns nothing until such a call actually
+    // runs.
     .with_plugin_calls(Arc::new(plugincall::PluginCallAdapter::new(
         providers,
         Arc::clone(process_groups),
@@ -2359,40 +2177,27 @@ fn build_service(
 }
 
 /// Desugar the service-level `sandbox NAME` property (ADR-0015 §2) for one lifecycle
-/// body: `None` ⇒ the body unchanged (byte-for-byte today's service); `Some(name)` ⇒
-/// the body wrapped in a single **outermost** `in_sandbox NAME`, unless the body is
-/// empty, in which case there is nothing to confine and it stays empty. This is the one
-/// place the property becomes runtime confinement — at construction — so nothing
-/// downstream learns a new concept: `init`, `run`, and `cleanup` each pass through
-/// here identically, and because the result is a genuine [`Step::InSandbox`], the
-/// interpreter's existing confinement-stack push handles it and it composes via the
-/// meet with any inner `in_sandbox` (the property is the outermost scope, so nesting
-/// still only narrows — never widens).
-fn wrap_service_sandbox(sandbox: &Option<String>, body: &[Step]) -> Vec<Step> {
-    match sandbox {
-        None => body.to_vec(),
-        // Wrapping zero steps confines nothing, and it is not free: the interpreter
-        // enters and leaves a scope nothing spawns in, narrating an `[sbox]` pair into
-        // a `run.log` and opening a `sandbox` node into a `trace.jsonl` — a whole run
-        // dir recording no step. An empty body stays empty, so the `run_body` guard
-        // (`ServiceRunner::run_body`) sees it as empty and mints no run at all.
-        Some(_) if body.is_empty() => Vec::new(),
-        Some(name) => vec![Step::InSandbox {
-            name: name.clone(),
-            body: body.to_vec(),
-        }],
-    }
+/// slot: `None` ⇒ the slot's code unconfined (byte-for-byte today's service);
+/// `Some(name)` ⇒ the code confined to `name` as its **outermost** scope, unless the slot
+/// has no code, in which case there is nothing to confine and it stays empty
+/// ([`Body::confined`]). This is the one place the property becomes runtime confinement —
+/// at construction — so nothing downstream learns a new concept: `init`, `run`,
+/// `cleanup` and every hook each pass through here identically, and the confinement
+/// composes via the meet with any inner `with sandbox(s)` (the property is the outermost
+/// scope, so nesting still only narrows — never widens).
+fn wrap_service_sandbox(sandbox: &Option<String>, code: &Option<Arc<ir::Code>>) -> Body {
+    Body::new(code.clone()).confined(sandbox.as_deref())
 }
 
-/// `service`'s trigger hooks (lang-v2 §13.8), each body confined by the service's
-/// `sandbox` exactly as `init` and `cleanup` are.
-fn service_hooks(service: &Service) -> Vec<TriggerHook> {
+/// `service`'s trigger hooks (lang-v2 §13.8), each named by its slot and confined by the
+/// service's `sandbox` exactly as `init` and `cleanup` are.
+fn service_hooks(service: &Service) -> Vec<(String, Body)> {
     service
         .hooks
         .iter()
-        .map(|hook| TriggerHook {
-            name: hook.name.clone(),
-            body: wrap_service_sandbox(&service.sandbox, &hook.body),
+        .map(|hook| {
+            let body = wrap_service_sandbox(&service.sandbox, &hook.body);
+            (hook.name.clone(), body)
         })
         .collect()
 }
@@ -2565,24 +2370,24 @@ pub(crate) fn sandbox_registry(sandboxes: &[Sandbox]) -> Vec<(String, SandboxPol
         .collect()
 }
 
-/// The distinct confinement [`SandboxStack`]s a `service` **actually applies** via
-/// `in_sandbox` or `with sandbox(…)` scopes in its reachable bodies (ADR-0015 §2), each
+/// The distinct confinement [`SandboxStack`]s a `service` **actually applies** via its
+/// own `sandbox` or `with sandbox(…)` scopes in its reachable code (ADR-0015 §2), each
 /// as a single-element stack the platform backend must be able to confine on this host
 /// (ADR-0014 §7). This is the doctor-only readiness gathering: it walks the
-/// constructed graph — the service's `init`/`on_trigger`/`cleanup`, v2 slots and hooks
-/// included, plus every `workflow` and proc they reach — with the drift walk
+/// constructed graph — the service's `init`/`on_trigger`/`cleanup` and hooks, plus every
+/// proc they reach — with the drift walk
 /// [`collect_reachable_refs`], resolves each named policy through `registry`, and
 /// yields one stack per distinct policy used.
 ///
-/// The walk reads v1 `in_sandbox NAME` steps and **every** sandbox a v2 body or reached
-/// proc names, not only a literal `with sandbox(NAME)`: `sandbox(…)` takes a value, so a
+/// The walk reads **every** sandbox a body or reached proc names, not only a literal
+/// `with sandbox(NAME)`: `sandbox(…)` takes a value, so a
 /// proc that confines with its parameter is handed the sandbox at a call site, and
 /// confinement selection fails *open* on an under-report (ADR-0011 §5).
 ///
 /// A service with no sandbox anywhere yields **nothing** (no probe); one that
 /// uses a sandbox yields a sandbox readiness probe. No construct is named by
-/// kind: the walk dispatches on `Step` and IR shape, exactly as the break-in-parallel and
-/// retuning walks do. Each named policy resolves through the *opaque* registry — no
+/// kind: the walk dispatches on IR shape, exactly as the reload's reachability walk does.
+/// Each named policy resolves through the *opaque* registry — no
 /// intent key is read here (that is the `afkd-sandbox` algebra's job, ADR-0011
 /// §6); the system-side probe asks the backend for a dry-run.
 ///
@@ -2598,10 +2403,10 @@ pub(crate) fn confinable_stacks(
     let mut names: Vec<String> = Vec::new();
     let mut refs = ReachableRefs::default();
     let mut seen_workflows: Vec<&str> = Vec::new();
-    // The whole-service `sandbox NAME` property is sugar over an outermost
-    // `in_sandbox NAME` around every body (ADR-0015 §2). A service confined *only*
-    // via the property still applies that policy, so `doctor` must probe it too —
-    // fold the name in as if a top-level `in_sandbox` referenced it.
+    // The whole-service `sandbox NAME` property is the outermost scope around every
+    // slot (ADR-0015 §2). A service confined *only* via the property still applies that
+    // policy, so `doctor` must probe it too — fold the name in as if a top-level
+    // `with sandbox(s)` referenced it.
     if let Some(name) = &service.sandbox {
         names.push(name.clone());
     }
@@ -2624,12 +2429,11 @@ pub(crate) fn confinable_stacks(
         .collect()
 }
 
-/// Whether a `service` **applies** any sandbox — i.e. its reachable bodies use an
-/// `in_sandbox` or `with sandbox(…)` scope, or name a sandbox in reachable v2 code,
-/// referencing a defined policy (ADR-0015 §2). The run-time
+/// Whether a `service` **applies** any sandbox — i.e. it names its own `sandbox`, or its
+/// reachable code names one, referencing a defined policy (ADR-0015 §2). The run-time
 /// confiner selection (fail-closed) and the doctor gathering share this one
 /// key-blind reachability fact, so a service is "sandboxed" by the same definition
-/// in both. `registry`-resolved names are filtered, so an `in_sandbox` to an
+/// in both. `registry`-resolved names are filtered, so a sandbox reference to an
 /// undefined name (already a load-time fault) does not count here.
 ///
 /// Takes the **prebuilt** name→policy registry so the caller computes it **once**
@@ -4005,8 +3809,8 @@ mod tests {
 
         let idle = services.iter().find(|s| s.name == "boxed_idle").unwrap();
         assert!(
-            idle.init.is_empty(),
-            "an empty init stays empty under `sandbox NAME`, not [InSandbox {{ body: [] }}]: {:?}",
+            idle.init.is_empty() && idle.init.sandbox().is_none(),
+            "an empty init stays empty and unconfined under `sandbox NAME`: {:?}",
             idle.init
         );
         assert!(
@@ -4015,16 +3819,22 @@ mod tests {
             idle.cleanup
         );
 
-        // The same property over non-empty bodies is byte-for-byte today's wrapping.
+        // The same property over non-empty bodies confines each to the sandbox, its code
+        // the slot's as written.
         let busy = services.iter().find(|s| s.name == "boxed_busy").unwrap();
-        assert!(matches!(
-            busy.init.as_slice(),
-            [Step::InSandbox { name, body }] if name == "locked" && body.len() == 1
-        ));
-        assert!(matches!(
-            busy.cleanup.as_slice(),
-            [Step::InSandbox { name, body }] if name == "locked" && body.len() == 1
-        ));
+        let written = cfg
+            .services
+            .iter()
+            .find(|s| s.name == "boxed_busy")
+            .unwrap();
+        for (body, code) in [
+            (&busy.init, &written.init),
+            (&busy.cleanup, &written.cleanup),
+        ] {
+            assert_eq!(body.sandbox(), Some("locked"), "{body:?}");
+            assert_eq!(body.code(), code.as_deref());
+            assert_eq!(body.code().map(|c| c.body.stmts.len()), Some(1));
+        }
     }
 
     #[test]
@@ -4032,32 +3842,28 @@ mod tests {
         // The helper seam, called directly because it is the ONE path all three call
         // sites take — `init`, `cleanup`, and the trigger body, the last of which the
         // built `SupervisedService` does not expose (it moves into `ServiceDef`). An
-        // empty `run { }` under the property therefore produces no `InSandbox` step for
-        // the interpreter to enter, so no `[sbox] enter`/`leave` pair is narrated into a
+        // empty `run { }` under the property therefore produces no sandbox for the
+        // interpreter to enter, so no `[sbox] enter`/`leave` pair is narrated into a
         // `run.log` and no `sandbox` node is opened into a `trace.jsonl`.
-        let body = vec![Step::RunCmd {
-            cmd: "r".into(),
-            timeout: None,
-            detached: false,
-        }];
+        let code = afkd_engine::testutil::shell_body("echo 'r — 実行'")
+            .code()
+            .cloned()
+            .map(Arc::new);
         let locked = Some("locked".to_string());
 
+        let empty = wrap_service_sandbox(&locked, &None);
         assert!(
-            wrap_service_sandbox(&locked, &[]).is_empty(),
-            "an empty body under `sandbox NAME` stays empty"
+            empty.is_empty() && empty.sandbox().is_none(),
+            "an empty body under `sandbox NAME` stays empty: {empty:?}"
         );
-        // Parity: the same property over a real step still wraps exactly as before, so
-        // the empty arm cannot over-apply.
-        assert!(
-            matches!(
-                wrap_service_sandbox(&locked, &body).as_slice(),
-                [Step::InSandbox { name, body: inner }] if name == "locked" && inner == &body
-            ),
-            "a non-empty body is still wrapped outermost"
-        );
+        // Parity: the same property over real code still confines it, so the empty arm
+        // cannot over-apply.
+        let wrapped = wrap_service_sandbox(&locked, &code);
+        assert_eq!(wrapped.sandbox(), Some("locked"));
+        assert_eq!(wrapped.code(), code.as_deref());
         // Parity: the unsandboxed arm is untouched on both shapes.
-        assert!(wrap_service_sandbox(&None, &[]).is_empty());
-        assert_eq!(wrap_service_sandbox(&None, &body), body);
+        assert_eq!(wrap_service_sandbox(&None, &None), Body::default());
+        assert_eq!(wrap_service_sandbox(&None, &code), Body::new(code.clone()));
     }
 
     // --- ADR-0047 `auto`: the two non-fatal pool warnings ----------------------

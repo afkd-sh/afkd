@@ -408,7 +408,7 @@ impl ChildProcessGroups {
     /// How many child groups are tracked right now — a read-only census.
     ///
     /// The one observable that makes "this adapter leaks no group" assertable from
-    /// outside this crate: a per-invocation child (a `run_plugin` dispatch) must leave
+    /// outside this crate: a per-invocation child (a plugin action's call) must leave
     /// the record exactly as it found it, on the clean path and every failing one, or the
     /// daemon accumulates a row per run for its whole life. Exposes no pgid and no
     /// token, so it is a count and not a handle.
@@ -610,8 +610,8 @@ impl ChildProcessGroups {
     /// token-scoped, because of what a run token actually covers: an `in_parallel`
     /// fans its branches under the **one** `ctx.run_token`, so a step that tore its
     /// own child down by token would SIGKILL whatever a sibling branch was running.
-    /// The caller that wants this is a per-invocation child of a single step (a
-    /// `run_plugin` dispatch) that has already given its answer, or forfeited it, and
+    /// The caller that wants this is a per-invocation child of a single call (a
+    /// plugin action's call) that has already given its answer, or forfeited it, and
     /// so has no side effect left to flush — the one condition that selects an
     /// immediate kill over [`ProcessGroups::kill_group`]'s escalation ladder, which
     /// would otherwise hold the step for seconds on a child that ignores SIGINT.

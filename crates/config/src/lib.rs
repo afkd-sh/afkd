@@ -2,7 +2,7 @@
 //! language v2 program onto them, and the load that drives both.
 //!
 //! [`lower()`] maps a checked program (`afkd_lang::ir`) onto the model, its code carried
-//! as [`Step::Code`], and [`load_v2`] drives the whole v2 pipeline (load, resolve, check,
+//! as [`afkd_lang::ir::Code`], and [`load_v2`] drives the whole v2 pipeline (load, resolve, check,
 //! build, lower) into the [`LoadOutcome`] every surface renders: the config when nothing
 //! is wrong, and every finding in the §18.1 shape. [`load_top`] reads the client's
 //! `top.afkd` the same way.
@@ -79,11 +79,10 @@ pub use glob::glob_matches;
 pub use keymap::{KeyChord, KeyToken, Keymap, NamedKey, Scope};
 pub use lower::{lower, v2_trigger_key, LowerError};
 pub use model::{
-    instance_base, instance_family, instance_name, instance_split, variant_name, Agent,
-    AgentOverride, BindSetting, Companion, Config, EnvBinding, Guard, LifecycleAction,
-    LifecycleTarget, PluginBlock, PoolSpec, Prompt, Queue, QueuePriority, QueueRef, RunsDirSetting,
-    Sandbox, Service, Step, TopSetting, Trigger, TriggerHook, Workflow, ENV_INSTANCE, HOOK_SLOTS,
-    MAX_INSTANCES, MAX_QUEUE_PARALLELISM,
+    instance_base, instance_family, instance_name, instance_split, Agent, BindSetting, Companion,
+    Config, EnvBinding, LifecycleAction, PluginBlock, PoolSpec, Queue, QueuePriority, QueueRef,
+    RunsDirSetting, Sandbox, Service, TopSetting, Trigger, TriggerHook, Workflow, ENV_INSTANCE,
+    HOOK_SLOTS, MAX_INSTANCES, MAX_QUEUE_PARALLELISM,
 };
 pub use namespace::{fold_name, name_segment};
 pub use report::{Finding, ImportEdge, LoadOutcome};
@@ -97,4 +96,4 @@ pub use triggers::{
     INTERVAL_DURATION_KEYS,
 };
 pub use v2::{load_top, load_v2, TopConf, V2Options};
-pub use warning::{ConfigWarning, SkillOrigin};
+pub use warning::ConfigWarning;

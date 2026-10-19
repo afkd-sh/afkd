@@ -1,9 +1,9 @@
 //! The [`StepsRunner`] adapter bridging a trigger to the engine interpreter.
 //!
 //! A [`ServiceRunner`] owns one service's effectful seams (worker, command
-//! runner, filesystem, worktrees) plus its workflow/agent registries and step
-//! body. Each run derives a per-run context from the trigger's base context and
-//! interprets the service's steps once.
+//! runner, filesystem, worktrees) plus its proc/agent registries and its
+//! `on_trigger` body. Each run derives a per-run context from the trigger's base
+//! context and runs the service's code once.
 //!
 //! How the per-run scratch directory is chosen depends on the trigger (its
 //! [`ScratchPolicy`]):
@@ -24,20 +24,19 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use afkd_config::{Agent, EnvBinding, Step, Workflow};
+use afkd_config::{Agent, EnvBinding, Workflow};
 use afkd_engine::action::{NoPluginCalls, PluginCalls};
 use afkd_engine::active_runs::ActiveRuns;
-use afkd_engine::command::{NoopPluginCommands, PluginCommandRunner};
 use afkd_engine::context::{RunContext, RunToken, ENV_SCRATCH_DIR};
+use afkd_engine::eval::Interpreter;
 use afkd_engine::filesystem::FileSystem;
-use afkd_engine::interp::Interpreter;
 use afkd_engine::log::{JsonlTraceSink, RunFileTee};
 use afkd_engine::logclock::LogClock;
 use afkd_engine::run_id::{run_id, RunKind};
 use afkd_engine::sandbox::SandboxPolicy;
 use afkd_engine::signal::Signal;
 use afkd_engine::skills::SkillPrep;
-use afkd_engine::step::{RunFacts, StepsRunner};
+use afkd_engine::step::{Body, RunFacts, StepsRunner};
 use afkd_engine::worker::Worker;
 
 use crate::clock::SystemClock;
@@ -77,23 +76,23 @@ pub enum ScratchPolicy {
 }
 
 /// The service's "program" handed to a [`ServiceRunner`]: the per-run body plus
-/// the workflow/agent registries its steps resolve names against. Grouped so the
+/// the proc/agent registries its code resolves names against. Grouped so the
 /// three values that always travel together into a runner stay together at the
 /// call site (and keep the constructors under the positional-argument limit).
 pub struct ServiceDef {
     /// The `on_trigger` body run once per trigger run (ADR-0012 §2).
-    pub on_trigger: Vec<Step>,
-    /// Workflows a `run_workflow` step resolves by name.
+    pub on_trigger: Body,
+    /// The procs a call resolves by identity.
     pub workflows: Vec<Workflow>,
-    /// Agents a `run_agent` step resolves by name.
+    /// The agents a send resolves by name.
     pub agents: Vec<Agent>,
     /// The service-level `env { … }` baseline bindings (ADR-0023), merged onto
-    /// every run's context beneath any enclosing `in_env` scope. Empty for a
+    /// every run's context beneath any enclosing `with env.vars` scope. Empty for a
     /// service with no `env` block.
     pub env: Vec<EnvBinding>,
 }
 
-/// Drives one service's steps on each trigger run.
+/// Drives one service's code on each trigger run.
 pub struct ServiceRunner {
     worker: Arc<dyn Worker + Send + Sync>,
     commands: ShellCommandRunner,
@@ -114,7 +113,7 @@ pub struct ServiceRunner {
     /// once each time the trigger runs. The once-per-lifetime `init`/`cleanup`
     /// bodies are handed to [`StepsRunner::run_body`] directly by the supervisor
     /// and are not stored here.
-    on_trigger: Vec<Step>,
+    on_trigger: Body,
     scratch: ScratchPolicy,
     /// Whether a **successful** keyless run keeps its per-run `<run-id>/` scratch dir
     /// (the `persist_runs` service key). `true` by default (every run persists, today's
@@ -136,13 +135,13 @@ pub struct ServiceRunner {
     /// — is also what makes [`Self::reap_run_dir`] *relocate* a faulted run onto the
     /// persistent tree rather than leave it in volatile temp.
     ephemeral_scratch_root: Option<PathBuf>,
-    /// The named confinement policies an `in_sandbox NAME` scoping step resolves
-    /// against (ADR-0015 §2). Assembled **key-blind** by the wiring (each entry
-    /// pairs a top-level `sandbox` name with its opaque [`SandboxPolicy`]); the
-    /// interpreter looks a name up here and pushes the attachment onto the run's
-    /// confinement stack for the body's dynamic extent. There is no per-service
-    /// sandbox seed anymore (ADR-0015 §3): confinement is applied only by
-    /// `in_sandbox`, so a service with no `in_sandbox` step is unsandboxed.
+    /// The named confinement policies a sandbox scope resolves against (ADR-0015 §2).
+    /// Assembled **key-blind** by the wiring (each entry pairs a top-level `sandbox`
+    /// name with its opaque [`SandboxPolicy`]); the interpreter looks a name up here
+    /// and pushes the attachment onto the run's confinement stack for the body's
+    /// dynamic extent. There is no per-service sandbox seed on the base context
+    /// (ADR-0015 §3): confinement is applied only by a body's own service sandbox
+    /// ([`Body::confined`]) or a `with sandbox(s)` scope in its code.
     sandboxes: Vec<(String, SandboxPolicy)>,
     /// The **resolved** service-level environment baseline (ADR-0023): the `env`
     /// block's literal bindings, computed once at construction. Merged onto every
@@ -156,16 +155,10 @@ pub struct ServiceRunner {
     /// handed to every run's interpreter. Empty by default (no roots/kinds) ⇒
     /// skill staging is a no-op, so a config that names no skills is unaffected.
     skill_prep: SkillPrep,
-    /// The plugin-command seam a `run_plugin` step dispatches through (ADR-0082,
-    /// amending §3). Injected by the wiring, which is where the plugins root and the
-    /// manifests are known; the default
-    /// [`NoopPluginCommands`](afkd_engine::command::NoopPluginCommands) faults every
-    /// dispatch, so a runner built without it never silently succeeds a step it could
-    /// not have run.
-    plugin_commands: Arc<dyn PluginCommandRunner + Send + Sync>,
     /// The seam a plugin action no trigger child serves runs through, one child per call
-    /// (lang-v2 §16.3). Injected by the wiring beside `plugin_commands`, for the same
-    /// reason; the default [`NoPluginCalls`] faults every call.
+    /// (lang-v2 §16.3). Injected by the wiring, which is where the plugins root and the
+    /// manifests are known; the default [`NoPluginCalls`] faults every call, so a runner
+    /// built without it never silently succeeds a call it could not have made.
     plugin_calls: Arc<dyn PluginCalls + Send + Sync>,
     /// The per-run captured-output payload stamped onto every run's context
     /// (ADR-0027): the service's capturing sink plus its rendered `[name]` prefix, so a
@@ -281,7 +274,6 @@ impl ServiceRunner {
             sandboxes: Vec::new(),
             service_env,
             skill_prep: SkillPrep::default(),
-            plugin_commands: Arc::new(NoopPluginCommands),
             plugin_calls: Arc::new(NoPluginCalls),
             worker_capture: None,
             narration: None,
@@ -292,10 +284,10 @@ impl ServiceRunner {
         }
     }
 
-    /// Set the named confinement policies `in_sandbox NAME` steps resolve against
+    /// Set the named confinement policies a sandbox scope resolves against
     /// (ADR-0015 §2). Assembled key-blind by the wiring; left empty when the
     /// config defines no `sandbox`. The base context is always unsandboxed — a
-    /// policy is applied only by an `in_sandbox` scope in a step body.
+    /// policy is applied only by a sandbox scope around or inside a body's code.
     pub fn with_sandboxes(mut self, sandboxes: Vec<(String, SandboxPolicy)>) -> Self {
         self.sandboxes = sandboxes;
         self
@@ -308,17 +300,6 @@ impl ServiceRunner {
     /// skill staging is a no-op.
     pub fn with_skill_prep(mut self, skill_prep: SkillPrep) -> Self {
         self.skill_prep = skill_prep;
-        self
-    }
-
-    /// Set the seam a `run_plugin` step dispatches through (ADR-0082, amending §3).
-    /// Injected by the wiring, which resolves each `(plugin, verb)` against the
-    /// installed manifests; left as the faulting no-op default otherwise.
-    pub fn with_plugin_commands(
-        mut self,
-        plugin_commands: Arc<dyn PluginCommandRunner + Send + Sync>,
-    ) -> Self {
-        self.plugin_commands = plugin_commands;
         self
     }
 
@@ -735,8 +716,8 @@ impl StepsRunner for ServiceRunner {
 
     fn run_once_facts(&self, base: &RunContext) -> RunFacts {
         // Build the per-run context exactly as `run_body` does (same scratch
-        // policy, run-token minting, `in_sandbox` registry, and `run.log` tee),
-        // then interpret the service's `on_trigger` body through `run_collecting`
+        // policy, run-token minting, sandbox registry, and `run.log` tee),
+        // then run the service's `on_trigger` body through the interpreter
         // so the run's already-computed cost/turns/tokens ride out beside the
         // terminal signal. `duration` stays ZERO here — the ReportingRunner
         // wrapping this runner stamps the authoritative run span (ADR-0024).
@@ -763,7 +744,6 @@ impl StepsRunner for ServiceRunner {
             Interpreter::new(
                 &*self.worker,
                 &self.commands,
-                &*self.plugin_commands,
                 &self.fs,
                 &self.worktrees,
                 &self.workflows,
@@ -774,7 +754,7 @@ impl StepsRunner for ServiceRunner {
                 &self.skill_prep,
             )
             .with_plugin_calls(&*self.plugin_calls)
-            .run_collecting(&self.on_trigger, &ctx)
+            .run(&self.on_trigger, &ctx)
         };
         // Stamp the run's own identity: the last component of the dir this run used
         // IS the §5 run id, on both scratch policies (`PerRunSubdir` minted it just
@@ -791,9 +771,9 @@ impl StepsRunner for ServiceRunner {
         facts
     }
 
-    fn run_body(&self, base: &RunContext, body: &[Step]) -> Signal {
+    fn run_body(&self, base: &RunContext, body: &Body) -> Signal {
         // Nothing to run ⇒ no run. Minting a §5 run dir and creating its `run.log` for
-        // a body with no steps leaves a record of nothing that outnumbers the real runs
+        // a body with no code leaves a record of nothing that outnumbers the real runs
         // (ADR-0050 §3): every arm and every stop of a service declaring no `init`/
         // `cleanup` left one such dir each. `Proceed` is exactly what interpreting an
         // empty body already returned, so ADR-0012 §5 (an empty `init` is success and
@@ -802,9 +782,9 @@ impl StepsRunner for ServiceRunner {
             return Signal::Proceed;
         }
         // Derive the per-run context exactly as a run does — same scratch policy
-        // and run-token minting — and hand the interpreter the same `in_sandbox`
+        // and run-token minting — and hand the interpreter the same sandbox
         // registry, so an `init`/`cleanup` spawn is confined identically to an
-        // `on_trigger` spawn: a policy is applied only by an `in_sandbox` scope
+        // `on_trigger` spawn: a policy is applied only by a sandbox scope around or
         // inside the body (ADR-0015 §2/§3), never by a per-service seed.
         let ctx = match self.context_for(base) {
             Ok(ctx) => ctx,
@@ -832,7 +812,6 @@ impl StepsRunner for ServiceRunner {
             Interpreter::new(
                 &*self.worker,
                 &self.commands,
-                &*self.plugin_commands,
                 &self.fs,
                 &self.worktrees,
                 &self.workflows,
@@ -844,6 +823,7 @@ impl StepsRunner for ServiceRunner {
             )
             .with_plugin_calls(&*self.plugin_calls)
             .run(body, &ctx)
+            .outcome
         };
         self.reap_run_dir(&outcome, &run_dir, &base.scratch_dir);
         outcome
@@ -853,7 +833,10 @@ impl StepsRunner for ServiceRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use afkd_config::{Guard, SettingsTree};
+    use afkd_config::SettingsTree;
+    use afkd_engine::testutil::{
+        call_stmt, code_body, send_stmt, shell_body, shell_stmt, worktree_stmt,
+    };
     use afkd_engine::worker::{MockWorker, RunOutcome};
     use std::time::Duration;
     use tempfile::TempDir;
@@ -913,11 +896,7 @@ mod tests {
             ChildProcessGroups::new(),
             dir.path(),
             ServiceDef {
-                on_trigger: vec![Step::RunCmd {
-                    cmd: "true".into(),
-                    timeout: None,
-                    detached: false,
-                }],
+                on_trigger: shell_body("true"),
                 workflows: Vec::new(),
                 agents: Vec::new(),
                 env: Vec::new(),
@@ -954,7 +933,7 @@ mod tests {
     #[test]
     fn two_runs_stamp_the_two_run_dirs_they_actually_wrote() {
         let dir = TempDir::new().unwrap();
-        let runner = reaping_runner(&dir, vec![run_cmd("true")]);
+        let runner = reaping_runner(&dir, shell_body("true"));
         let base = base_in(&dir);
 
         let first = runner.run_once_facts(&base).run_id;
@@ -986,7 +965,7 @@ mod tests {
             ChildProcessGroups::new(),
             dir.path(),
             ServiceDef {
-                on_trigger: vec![run_cmd("true")],
+                on_trigger: shell_body("true"),
                 workflows: Vec::new(),
                 agents: Vec::new(),
                 env: Vec::new(),
@@ -1017,7 +996,7 @@ mod tests {
     /// Build a keyless `PerRunSubdir` runner over `body` with the fixed naming clock, so
     /// its one run lands under `scratch/<FIXED_NAME>` — the shared scaffold for the
     /// `persist_runs` reaping tests below.
-    fn reaping_runner(dir: &TempDir, body: Vec<Step>) -> ServiceRunner {
+    fn reaping_runner(dir: &TempDir, body: Body) -> ServiceRunner {
         ServiceRunner::new(
             Arc::new(MockWorker::new()),
             ChildProcessGroups::new(),
@@ -1033,14 +1012,6 @@ mod tests {
         .with_naming_clock(fixed_clock())
     }
 
-    fn run_cmd(cmd: &str) -> Step {
-        Step::RunCmd {
-            cmd: cmd.into(),
-            timeout: None,
-            detached: false,
-        }
-    }
-
     /// The default (unset ⇒ `persist_runs true`) keeps a successful run's run
     /// dir — byte-for-byte today's behaviour. Explicit `with_persist_runs(true)` is the
     /// same. This pins the omitting-it half at the teardown seam, not just at parse.
@@ -1048,7 +1019,7 @@ mod tests {
     fn persist_runs_default_and_explicit_true_keep_a_successful_run_dir() {
         for explicit in [None, Some(true)] {
             let dir = TempDir::new().unwrap();
-            let mut runner = reaping_runner(&dir, vec![run_cmd("true")]);
+            let mut runner = reaping_runner(&dir, shell_body("true"));
             if let Some(p) = explicit {
                 runner = runner.with_persist_runs(p);
             }
@@ -1065,7 +1036,7 @@ mod tests {
     #[test]
     fn persist_runs_false_reaps_a_successful_run_dir() {
         let dir = TempDir::new().unwrap();
-        let runner = reaping_runner(&dir, vec![run_cmd("true")]).with_persist_runs(false);
+        let runner = reaping_runner(&dir, shell_body("true")).with_persist_runs(false);
         assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
         assert!(
             !dir.path().join(format!("scratch/{FIXED_NAME}")).exists(),
@@ -1082,7 +1053,7 @@ mod tests {
     #[test]
     fn persist_runs_false_keeps_a_faulted_run_dir() {
         let dir = TempDir::new().unwrap();
-        let runner = reaping_runner(&dir, vec![run_cmd("false")]).with_persist_runs(false);
+        let runner = reaping_runner(&dir, shell_body("false")).with_persist_runs(false);
         assert!(
             matches!(runner.run_once(&base_in(&dir)), Signal::Fault(_)),
             "a nonzero run_cmd faults the run",
@@ -1101,10 +1072,10 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let runner = reaping_runner(
             &dir,
-            vec![
-                run_cmd(r#"printf x > "$AFKD_SCRATCH_DIR/proof""#),
-                run_cmd("false"),
-            ],
+            code_body(vec![
+                shell_stmt(r#"printf x > "$AFKD_SCRATCH_DIR/proof""#),
+                shell_stmt("false"),
+            ]),
         )
         .with_persist_runs(false);
         assert!(
@@ -1131,7 +1102,7 @@ mod tests {
         use afkd_engine::testutil::RecordingReporter;
 
         let dir = TempDir::new().unwrap();
-        let inner = reaping_runner(&dir, vec![run_cmd("true")]).with_persist_runs(false);
+        let inner = reaping_runner(&dir, shell_body("true")).with_persist_runs(false);
         let rec = RecordingReporter::shared();
         let runner = ReportingRunner::new(
             Arc::new(inner),
@@ -1159,23 +1130,21 @@ mod tests {
 
     /// An `init`-shaped body: narrate the boot into the run's own scratch, then start the
     /// supervisor — the shape that leaks a start dir.
-    fn init_body() -> Vec<Step> {
-        vec![
-            run_cmd(
+    fn init_body() -> Body {
+        code_body(vec![
+            shell_stmt(
                 r#"printf '[BG] supervise.sh >> data/supervise.log\n' >> "$AFKD_SCRATCH_DIR/boot.log""#,
             ),
-            run_cmd("true"),
-        ]
+            shell_stmt("true"),
+        ])
     }
 
     /// A `cleanup`-shaped body: the `pkill -TERM -f …` a daemon stop runs, over a pattern
     /// nothing matches (so the `|| true` carries it, as a real stop's does). The leading
     /// character class is the usual self-match dodge — without it the pattern matches the
     /// shell running `pkill` and the body signals itself.
-    fn cleanup_body() -> Vec<Step> {
-        vec![run_cmd(
-            "pkill -TERM -f '[a]fkd-test-no-such-supervise.sh' || true",
-        )]
+    fn cleanup_body() -> Body {
+        shell_body("pkill -TERM -f '[a]fkd-test-no-such-supervise.sh' || true")
     }
 
     /// `persist_runs false` reaps a **successful lifecycle** body's run dir —
@@ -1185,7 +1154,7 @@ mod tests {
     fn persist_runs_false_reaps_a_successful_lifecycle_run_dir() {
         for (label, body) in [("init", init_body()), ("cleanup", cleanup_body())] {
             let dir = TempDir::new().unwrap();
-            let runner = reaping_runner(&dir, Vec::new()).with_persist_runs(false);
+            let runner = reaping_runner(&dir, Body::default()).with_persist_runs(false);
             assert_eq!(runner.run_body(&base_in(&dir), &body), Signal::Proceed);
             assert!(
                 !dir.path().join(format!("scratch/{FIXED_NAME}")).exists(),
@@ -1204,7 +1173,7 @@ mod tests {
     fn persist_runs_default_and_explicit_true_keep_a_lifecycle_run_dir() {
         for explicit in [None, Some(true)] {
             let dir = TempDir::new().unwrap();
-            let mut runner = reaping_runner(&dir, Vec::new());
+            let mut runner = reaping_runner(&dir, Body::default());
             if let Some(p) = explicit {
                 runner = runner.with_persist_runs(p);
             }
@@ -1232,8 +1201,11 @@ mod tests {
     #[test]
     fn an_empty_lifecycle_body_mints_no_run_dir() {
         let dir = TempDir::new().unwrap();
-        let runner = reaping_runner(&dir, Vec::new());
-        assert_eq!(runner.run_body(&base_in(&dir), &[]), Signal::Proceed);
+        let runner = reaping_runner(&dir, Body::default());
+        assert_eq!(
+            runner.run_body(&base_in(&dir), &Body::default()),
+            Signal::Proceed
+        );
         assert!(
             !dir.path().join(format!("scratch/{FIXED_NAME}")).exists(),
             "an empty lifecycle body mints no run dir",
@@ -1256,7 +1228,7 @@ mod tests {
         let tee = Arc::new(RunFileTee::new(fixed_clock(), stdio_sink()));
         let sink = Arc::clone(&tee) as Arc<dyn afkd_engine::log::LogSink>;
         let trace_sink = Arc::new(JsonlTraceSink::new());
-        let runner = reaping_runner(&dir, Vec::new())
+        let runner = reaping_runner(&dir, Body::default())
             .with_persist_runs(false)
             .with_sink(Arc::clone(&sink))
             .with_narration(Some(afkd_engine::log::CapturedOutput {
@@ -1273,10 +1245,10 @@ mod tests {
         );
         let base = base_in(&dir).with_trace(handle);
         // An `init` that narrates, then fails to start — the case worth keeping.
-        let body = vec![
-            run_cmd(r#"printf 'starting supervise.sh\n'"#),
-            run_cmd("false"),
-        ];
+        let body = code_body(vec![
+            shell_stmt(r#"printf 'starting supervise.sh\n'"#),
+            shell_stmt("false"),
+        ]);
         assert!(
             matches!(runner.run_body(&base, &body), Signal::Fault(_)),
             "the nonzero run_cmd faults the lifecycle body",
@@ -1313,12 +1285,12 @@ mod tests {
     #[test]
     fn a_retained_faulted_dir_keeps_the_service_root_alive_through_a_later_reap() {
         let dir = TempDir::new().unwrap();
-        let runner = reaping_runner(&dir, Vec::new()).with_persist_runs(false);
+        let runner = reaping_runner(&dir, Body::default()).with_persist_runs(false);
         let base = base_in(&dir);
 
         assert!(
             matches!(
-                runner.run_body(&base, &[run_cmd("false")]),
+                runner.run_body(&base, &shell_body("false")),
                 Signal::Fault(_)
             ),
             "the first lifecycle body faults and keeps its dir",
@@ -1353,7 +1325,7 @@ mod tests {
     #[test]
     fn a_persist_runs_false_start_stop_cycle_leaves_no_service_dir() {
         let dir = TempDir::new().unwrap();
-        let runner = reaping_runner(&dir, vec![run_cmd("true")]).with_persist_runs(false);
+        let runner = reaping_runner(&dir, shell_body("true")).with_persist_runs(false);
         let base = base_in(&dir);
 
         assert_eq!(runner.run_body(&base, &init_body()), Signal::Proceed);
@@ -1381,7 +1353,7 @@ mod tests {
     /// `<temp>/afkd/runs/<service>`), while `base_in`'s `<dir>/scratch` stays the
     /// **persistent** per-service root a fault relocates onto. The shared scaffold for the
     /// ephemeral tests below.
-    fn ephemeral_runner(dir: &TempDir, body: Vec<Step>) -> ServiceRunner {
+    fn ephemeral_runner(dir: &TempDir, body: Body) -> ServiceRunner {
         reaping_runner(dir, body)
             .with_persist_runs(false)
             .with_ephemeral_scratch_root(Some(dir.path().join("tmp")))
@@ -1397,7 +1369,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let runner = ephemeral_runner(
             &dir,
-            vec![run_cmd(r#"printf '%s' "$AFKD_SCRATCH_DIR" > where.txt"#)],
+            shell_body(r#"printf '%s' "$AFKD_SCRATCH_DIR" > where.txt"#),
         );
         assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
         assert_eq!(
@@ -1420,7 +1392,7 @@ mod tests {
     #[test]
     fn a_successful_ephemeral_run_reaps_its_temp_run_dir_and_root() {
         let dir = TempDir::new().unwrap();
-        let runner = ephemeral_runner(&dir, vec![run_cmd("true")]);
+        let runner = ephemeral_runner(&dir, shell_body("true"));
         assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
         assert!(
             !dir.path().join(format!("tmp/{FIXED_NAME}")).exists(),
@@ -1449,7 +1421,7 @@ mod tests {
         std::fs::create_dir_all(&sibling).unwrap();
         std::fs::write(sibling.join("run.log"), "a concurrent run is mid-flight\n").unwrap();
 
-        let runner = ephemeral_runner(&dir, vec![run_cmd("true")]);
+        let runner = ephemeral_runner(&dir, shell_body("true"));
         assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
 
         assert!(
@@ -1475,10 +1447,10 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let runner = ephemeral_runner(
             &dir,
-            vec![
-                run_cmd(r#"printf 'exit 1 from supervise.sh\n' > "$AFKD_SCRATCH_DIR/proof""#),
-                run_cmd("false"),
-            ],
+            code_body(vec![
+                shell_stmt(r#"printf 'exit 1 from supervise.sh\n' > "$AFKD_SCRATCH_DIR/proof""#),
+                shell_stmt("false"),
+            ]),
         );
         assert!(
             matches!(runner.run_once(&base_in(&dir)), Signal::Fault(_)),
@@ -1521,7 +1493,7 @@ mod tests {
         let tee = Arc::new(RunFileTee::new(fixed_clock(), stdio_sink()));
         let sink = Arc::clone(&tee) as Arc<dyn afkd_engine::log::LogSink>;
         let trace_sink = Arc::new(JsonlTraceSink::new());
-        let runner = ephemeral_runner(&dir, Vec::new())
+        let runner = ephemeral_runner(&dir, Body::default())
             .with_sink(Arc::clone(&sink))
             .with_narration(Some(afkd_engine::log::CapturedOutput {
                 sink: Arc::clone(&sink),
@@ -1537,14 +1509,14 @@ mod tests {
         );
         let base = base_in(&dir).with_trace(handle);
         // An `init` that narrates and writes a nested artifact, then fails to start.
-        let body = vec![
-            run_cmd(r#"printf 'starting supervise.sh\n'"#),
-            run_cmd(r#"mkdir -p "$AFKD_SCRATCH_DIR/sub""#),
-            run_cmd(&format!(
+        let body = code_body(vec![
+            shell_stmt(r#"printf 'starting supervise.sh\n'"#),
+            shell_stmt(r#"mkdir -p "$AFKD_SCRATCH_DIR/sub""#),
+            shell_stmt(&format!(
                 r#"printf '%s' '{nested}' > "$AFKD_SCRATCH_DIR/sub/deep.txt""#
             )),
-            run_cmd("false"),
-        ];
+            shell_stmt("false"),
+        ]);
         assert!(
             matches!(runner.run_body(&base, &body), Signal::Fault(_)),
             "the nonzero run_cmd faults the lifecycle body",
@@ -1592,12 +1564,12 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let runner = ephemeral_runner(
             &dir,
-            vec![
-                run_cmd(
+            code_body(vec![
+                shell_stmt(
                     r#"cd "$AFKD_SCRATCH_DIR" && mkdir -p lib/python3.12 && printf 'site\n' > lib/python3.12/site.py && ln -s lib lib64 && printf '# タスク\nbody\n' > task.md && ln -s task.md brief && ln -s node_modules/.bin/gone dangling"#,
                 ),
-                run_cmd("false"),
-            ],
+                shell_stmt("false"),
+            ]),
         );
         assert!(
             matches!(runner.run_once(&base_in(&dir)), Signal::Fault(_)),
@@ -1649,7 +1621,7 @@ mod tests {
             ChildProcessGroups::new(),
             dir.path(),
             ServiceDef {
-                on_trigger: vec![run_cmd(r#"printf x > "$AFKD_SCRATCH_DIR/proof""#)],
+                on_trigger: shell_body(r#"printf x > "$AFKD_SCRATCH_DIR/proof""#),
                 workflows: Vec::new(),
                 agents: Vec::new(),
                 env: Vec::new(),
@@ -1699,7 +1671,7 @@ mod tests {
             ChildProcessGroups::new(),
             dir.path(),
             ServiceDef {
-                on_trigger: Vec::new(),
+                on_trigger: Body::default(),
                 workflows: Vec::new(),
                 agents: Vec::new(),
                 env: Vec::new(),
@@ -1718,11 +1690,7 @@ mod tests {
             fixed_clock(),
         );
         let base = base_in(&dir).with_trace(handle);
-        let body = vec![Step::RunCmd {
-            cmd: "true".into(),
-            timeout: None,
-            detached: false,
-        }];
+        let body = shell_body("true");
         assert_eq!(runner.run_body(&base, &body), Signal::Proceed);
 
         let trace = dir.path().join(format!("scratch/{FIXED_NAME}/trace.jsonl"));
@@ -1746,7 +1714,7 @@ mod tests {
     fn install_trace_is_gated_like_the_run_log() {
         let dir = TempDir::new().unwrap();
         let def = || ServiceDef {
-            on_trigger: Vec::new(),
+            on_trigger: Body::default(),
             workflows: Vec::new(),
             agents: Vec::new(),
             env: Vec::new(),
@@ -1794,7 +1762,7 @@ mod tests {
             ChildProcessGroups::new(),
             dir.path(),
             ServiceDef {
-                on_trigger: Vec::new(),
+                on_trigger: Body::default(),
                 workflows: Vec::new(),
                 agents: Vec::new(),
                 env: Vec::new(),
@@ -1806,11 +1774,10 @@ mod tests {
 
         // A `run_cmd` that spins until the marker file appears — a deterministic barrier
         // that holds the run (and thus its registration) open while we observe it.
-        let body = vec![Step::RunCmd {
-            cmd: format!("while [ ! -f {} ]; do sleep 0.01; done", release.display()),
-            timeout: None,
-            detached: false,
-        }];
+        let body = shell_body(&format!(
+            "while [ ! -f {} ]; do sleep 0.01; done",
+            release.display()
+        ));
         let base = base_in(&dir).with_service("svc");
 
         std::thread::scope(|scope| {
@@ -1848,7 +1815,7 @@ mod tests {
             ChildProcessGroups::new(),
             dir.path(),
             ServiceDef {
-                on_trigger: Vec::new(),
+                on_trigger: Body::default(),
                 workflows: Vec::new(),
                 agents: Vec::new(),
                 env: Vec::new(),
@@ -1872,13 +1839,7 @@ mod tests {
             ChildProcessGroups::new(),
             dir.path(),
             ServiceDef {
-                on_trigger: vec![Step::RunAgent {
-                    name: "planner".into(),
-                    over: afkd_config::AgentOverride {
-                        prompt: afkd_config::Prompt::Inline("hi".into()),
-                        ..Default::default()
-                    },
-                }],
+                on_trigger: code_body(vec![send_stmt("planner", "hi")]),
                 workflows: Vec::new(),
                 agents: vec![agent("planner")],
                 env: Vec::new(),
@@ -1913,19 +1874,13 @@ mod tests {
             session: None,
             fields: BTreeMap::new(),
         });
-        let agent_step = |prompt: &str| Step::RunAgent {
-            name: "planner".into(),
-            over: afkd_config::AgentOverride {
-                prompt: afkd_config::Prompt::Inline(prompt.into()),
-                ..Default::default()
-            },
-        };
+        let agent_step = |prompt: &str| send_stmt("planner", prompt);
         let runner = ServiceRunner::new(
             Arc::new(mock),
             ChildProcessGroups::new(),
             dir.path(),
             ServiceDef {
-                on_trigger: vec![agent_step("first"), agent_step("second")],
+                on_trigger: code_body(vec![agent_step("first"), agent_step("second")]),
                 workflows: Vec::new(),
                 agents: vec![agent("planner")],
                 env: Vec::new(),
@@ -1968,13 +1923,7 @@ mod tests {
             ChildProcessGroups::new(),
             dir.path(),
             ServiceDef {
-                on_trigger: vec![Step::RunAgent {
-                    name: "planner".into(),
-                    over: afkd_config::AgentOverride {
-                        prompt: afkd_config::Prompt::Inline("go".into()),
-                        ..Default::default()
-                    },
-                }],
+                on_trigger: code_body(vec![send_stmt("planner", "go")]),
                 workflows: Vec::new(),
                 agents: vec![planner],
                 env: Vec::new(),
@@ -2029,7 +1978,7 @@ mod tests {
                 ChildProcessGroups::new(),
                 dir.path(),
                 ServiceDef {
-                    on_trigger: Vec::new(),
+                    on_trigger: Body::default(),
                     workflows: Vec::new(),
                     agents: Vec::new(),
                     env: env.clone(),
@@ -2075,7 +2024,7 @@ mod tests {
                 ChildProcessGroups::new(),
                 dir.path(),
                 ServiceDef {
-                    on_trigger: Vec::new(),
+                    on_trigger: Body::default(),
                     workflows: Vec::new(),
                     agents: Vec::new(),
                     env: Vec::new(),
@@ -2105,7 +2054,7 @@ mod tests {
             ChildProcessGroups::new(),
             dir.path(),
             ServiceDef {
-                on_trigger: Vec::new(),
+                on_trigger: Body::default(),
                 workflows: Vec::new(),
                 agents: Vec::new(),
                 env: vec![EnvBinding {
@@ -2138,7 +2087,7 @@ mod tests {
             ChildProcessGroups::new(),
             dir.path(),
             ServiceDef {
-                on_trigger: Vec::new(),
+                on_trigger: Body::default(),
                 workflows: Vec::new(),
                 agents: Vec::new(),
                 env: vec![
@@ -2198,7 +2147,7 @@ mod tests {
             ChildProcessGroups::new(),
             dir.path(),
             ServiceDef {
-                on_trigger: Vec::new(),
+                on_trigger: Body::default(),
                 workflows: Vec::new(),
                 agents: Vec::new(),
                 env: vec![EnvBinding {
@@ -2246,13 +2195,7 @@ mod tests {
             ChildProcessGroups::new(),
             dir.path(),
             ServiceDef {
-                on_trigger: vec![Step::RunAgent {
-                    name: "coder".into(),
-                    over: afkd_config::AgentOverride {
-                        prompt: afkd_config::Prompt::Inline("go".into()),
-                        ..Default::default()
-                    },
-                }],
+                on_trigger: code_body(vec![send_stmt("coder", "go")]),
                 workflows: Vec::new(),
                 agents: vec![agent("coder")],
                 env: Vec::new(),
@@ -2276,9 +2219,8 @@ mod tests {
         // context, so the supervisor-stamped control handle and service name must be
         // carried through it — otherwise every per-service lifecycle verb under those
         // triggers holds a detached handle and an unresolvable `self`, and reaches
-        // nothing. `afkd_stop self` in the body must arrive on the channel as
-        // `Stop("svc")`.
-        use afkd_config::{LifecycleAction, LifecycleTarget};
+        // nothing. `daemon.stop(self)` in the body must arrive on the channel as
+        // `Stop("svc")`, sent when the code ends.
         use afkd_engine::control::{control_channel, ControlHandle, ServiceControl};
 
         let dir = TempDir::new().unwrap();
@@ -2287,13 +2229,14 @@ mod tests {
             ChildProcessGroups::new(),
             dir.path(),
             ServiceDef {
-                on_trigger: vec![Step::AfkdLifecycle {
-                    action: LifecycleAction::Stop,
-                    target: LifecycleTarget::SelfService,
-                    wait: None,
-                    timeout: None,
-                    line: 1,
-                }],
+                on_trigger: code_body(vec![call_stmt(
+                    "daemon",
+                    "stop",
+                    vec![afkd_lang::ir::Arg {
+                        name: None,
+                        value: afkd_lang::ir::Expr::SelfRef,
+                    }],
+                )]),
                 workflows: Vec::new(),
                 agents: Vec::new(),
                 env: Vec::new(),
@@ -2327,7 +2270,7 @@ mod tests {
             ChildProcessGroups::new(),
             dir.path(),
             ServiceDef {
-                on_trigger: Vec::new(),
+                on_trigger: Body::default(),
                 workflows: Vec::new(),
                 agents: Vec::new(),
                 env: Vec::new(),
@@ -2376,11 +2319,7 @@ mod tests {
                 ChildProcessGroups::new(),
                 dir.path(),
                 ServiceDef {
-                    on_trigger: vec![Step::RunCmd {
-                        cmd: "true".into(),
-                        timeout: None,
-                        detached: false,
-                    }],
+                    on_trigger: shell_body("true"),
                     workflows: Vec::new(),
                     agents: Vec::new(),
                     env: Vec::new(),
@@ -2407,7 +2346,7 @@ mod tests {
         // The interpreter's tagged step narration rides the per-service channel
         // stamped by `with_narration`, so it covers EVERY trigger — driven here over
         // BOTH scratch policies (the `PerRunSubdir` arm IS the interval/daily/hourly/
-        // fswatch path that rebuilds a fresh context). A real `is_file` step lands
+        // fswatch path that rebuilds a fresh context). A real `fs.remove_file` lands
         // its `[RUN]`/`[OK]` lines on the sink; headless uses the same `Arc` sink,
         // so the same lines flow to the console — the parity proof.
         for scratch in [
@@ -2423,9 +2362,22 @@ mod tests {
                 ChildProcessGroups::new(),
                 dir.path(),
                 ServiceDef {
-                    on_trigger: vec![Step::IsFile {
-                        path: "marker".into(),
-                    }],
+                    on_trigger: code_body(vec![call_stmt(
+                        "fs",
+                        "remove_file",
+                        vec![
+                            afkd_lang::ir::Arg {
+                                name: None,
+                                value: afkd_lang::ir::Expr::Value(afkd_lang::Value::Str(
+                                    "absent — 不在.lock".into(),
+                                )),
+                            },
+                            afkd_lang::ir::Arg {
+                                name: Some("force".into()),
+                                value: afkd_lang::ir::Expr::Value(afkd_lang::Value::Bool(true)),
+                            },
+                        ],
+                    )]),
                     workflows: Vec::new(),
                     agents: Vec::new(),
                     env: Vec::new(),
@@ -2441,73 +2393,18 @@ mod tests {
             assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
             let lines = captured.texts();
             assert!(
-                lines.iter().any(|l| l.contains("[RUN] is_file marker")),
+                lines
+                    .iter()
+                    .any(|l| l.contains("[RUN] delete_file absent — 不在.lock")),
                 "interpreter start line reached the sink: {lines:?}",
             );
             assert!(
-                lines.iter().any(|l| l.contains("[OK] is_file marker")),
+                lines
+                    .iter()
+                    .any(|l| l.contains("[OK] delete_file absent — 不在.lock (absent)")),
                 "interpreter result line reached the sink: {lines:?}",
             );
         }
-    }
-
-    #[test]
-    fn if_false_guard_logs_err_run_cmd_without_faulting() {
-        let dir = TempDir::new().unwrap();
-        let captured = afkd_engine::testutil::RecordingSink::shared();
-        let sink: Arc<dyn afkd_engine::log::LogSink> = captured.clone();
-        let runner = ServiceRunner::new(
-            Arc::new(MockWorker::new()),
-            ChildProcessGroups::new(),
-            dir.path(),
-            ServiceDef {
-                on_trigger: vec![Step::If {
-                    guard: Guard::Cmd(Box::new(Step::RunCmd {
-                        cmd: "test -f /no/such/afkd/file".into(),
-                        timeout: None,
-                        detached: false,
-                    })),
-                    body: vec![Step::RunCmd {
-                        cmd: "echo ran".into(),
-                        timeout: None,
-                        detached: false,
-                    }],
-                    else_body: vec![],
-                }],
-                workflows: Vec::new(),
-                agents: Vec::new(),
-                env: Vec::new(),
-            },
-            LinePrefix::plain("svc"),
-        )
-        .with_sink(Arc::clone(&sink))
-        .with_narration(Some(afkd_engine::log::CapturedOutput {
-            sink: Arc::clone(&sink),
-            prefix: Arc::from(&b"[svc] "[..]),
-            node: None,
-        }));
-        // The run proceeds: a false guard is not a fault.
-        assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
-        let lines = captured.texts();
-        // The guard's own run_cmd is `[ERR]` (exit non-zero) — from the runner.
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.contains("[ERR]") && l.contains("run_cmd: test -f /no/such/afkd/file")),
-            "the false guard's run_cmd logs `[ERR]`: {lines:?}",
-        );
-        // The interpreter's decision line, distinct from the guard's own line.
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.contains("[if] test -f /no/such/afkd/file -> false (skipped)")),
-            "the `[if]` decision line is present: {lines:?}",
-        );
-        // The body never ran (skipped): no narration for `echo ran`.
-        assert!(
-            !lines.iter().any(|l| l.contains("echo ran")),
-            "the skipped body did not run: {lines:?}",
-        );
     }
 
     #[test]
@@ -2521,11 +2418,7 @@ mod tests {
             ChildProcessGroups::new(),
             dir.path(),
             ServiceDef {
-                on_trigger: vec![Step::RunCmd {
-                    cmd: "true".into(),
-                    timeout: None,
-                    detached: false,
-                }],
+                on_trigger: shell_body("true"),
                 workflows: Vec::new(),
                 agents: Vec::new(),
                 env: Vec::new(),
@@ -2546,11 +2439,7 @@ mod tests {
         // suffix — the proof the manual-vs-scheduled signal reaches the naming layer.
         let dir = TempDir::new().unwrap();
         let def = || ServiceDef {
-            on_trigger: vec![Step::RunCmd {
-                cmd: "true".into(),
-                timeout: None,
-                detached: false,
-            }],
+            on_trigger: shell_body("true"),
             workflows: Vec::new(),
             agents: Vec::new(),
             env: Vec::new(),
@@ -2594,11 +2483,7 @@ mod tests {
             ChildProcessGroups::new(),
             dir.path(),
             ServiceDef {
-                on_trigger: vec![Step::RunCmd {
-                    cmd: "true".into(),
-                    timeout: None,
-                    detached: false,
-                }],
+                on_trigger: shell_body("true"),
                 workflows: Vec::new(),
                 agents: Vec::new(),
                 env: Vec::new(),
@@ -2674,10 +2559,7 @@ mod tests {
             ChildProcessGroups::new(),
             dir.path(),
             ServiceDef {
-                on_trigger: vec![Step::InWorktree {
-                    rev: "main".into(),
-                    body: Vec::new(),
-                }],
+                on_trigger: code_body(vec![worktree_stmt("main", Vec::new())]),
                 workflows: Vec::new(),
                 agents: Vec::new(),
                 env: Vec::new(),
@@ -2708,7 +2590,7 @@ mod tests {
         // in the branch, which `git check-ref-format` rejects, so EVERY run died before
         // the body ran. Driven through the REAL runner + interpreter over a real temp git
         // repo — a mock would accept the invalid ref — for a two-level name and both live
-        // n-level shapes. The body is a real `run_cmd` whose stdout is the copy's own
+        // n-level shapes. The body is a real `$` line whose stdout is the copy's own
         // HEAD branch, so one assertion proves the body ran, that it ran INSIDE the
         // worktree copy, and that git accepted the ref.
         for (name, segment) in [
@@ -2741,14 +2623,10 @@ mod tests {
                 ChildProcessGroups::new(),
                 dir.path(),
                 ServiceDef {
-                    on_trigger: vec![Step::InWorktree {
-                        rev: "main".into(),
-                        body: vec![Step::RunCmd {
-                            cmd: "git rev-parse --abbrev-ref HEAD".into(),
-                            timeout: None,
-                            detached: false,
-                        }],
-                    }],
+                    on_trigger: code_body(vec![worktree_stmt(
+                        "main",
+                        vec![shell_stmt("git rev-parse --abbrev-ref HEAD")],
+                    )]),
                     workflows: Vec::new(),
                     agents: Vec::new(),
                     env: Vec::new(),
@@ -2833,7 +2711,7 @@ mod tests {
             ChildProcessGroups::new(),
             work.path(),
             ServiceDef {
-                on_trigger: site.on_trigger.clone(),
+                on_trigger: Body::new(site.on_trigger.clone()),
                 workflows: config.workflows.clone(),
                 agents: Vec::new(),
                 env: Vec::new(),

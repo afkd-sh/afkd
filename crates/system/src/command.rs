@@ -234,7 +234,7 @@ fn first_word(cmd: &str) -> &str {
 }
 
 /// The structural dirs a `run_cmd`/detached spawn is granted read-write: any worktree
-/// backing-store dirs (ADR-0015 §5/§6). Mirrors the worker path's grant (`interp.rs`).
+/// backing-store dirs (ADR-0015 §5/§6). Mirrors the worker path's grant (`eval/agent.rs`).
 /// Outside a worktree body the store is empty, so nothing but `working_dir` is bound.
 /// The run's own scratch dir is **not** granted (ADR-0011 §4.3): it lives under the
 /// central `runs_dir`, outside the bound `working_dir`, and a confined `run_cmd`
@@ -456,9 +456,8 @@ impl ShellCommandRunner {
     }
 
     /// Launch a detached background child through the same tracked spawn chokepoint
-    /// and return without waiting (ADR-0040): the `run_cmd … detached` and the
-    /// `sh(…, detached=true)` path. Narrates the one `[BG]`/`[ERR]` line with `verb`;
-    /// `Err` carries the host's text.
+    /// and return without waiting (ADR-0040): the `sh(…, detached=true)` path. Narrates
+    /// the one `[BG]`/`[ERR]` line with `verb`; `Err` carries the host's text.
     fn launch(
         &self,
         verb: &str,
@@ -542,13 +541,6 @@ impl CommandRunner for ShellCommandRunner {
             elapsed: dur,
             out: OutSize::Lines(awaited.lines),
         }
-    }
-
-    fn spawn_detached(&self, cmd: &str, ctx: &RunContext) -> bool {
-        // ADR-0040: launch `cmd` as a detached background child and return without
-        // waiting.
-        self.launch("run_cmd", cmd, shell_args(cmd, &[], None), ctx)
-            .is_ok()
     }
 
     fn run_shell(&self, req: &ShellRequest, ctx: &RunContext) -> ShellOutcome {
@@ -1252,7 +1244,15 @@ mod tests {
         );
     }
 
-    /// A successful detached spawn narrates **exactly one** line — the
+    /// A detached `sh` of `cmd`, its other settings `sh`'s defaults.
+    fn detached(cmd: &str) -> ShellRequest {
+        ShellRequest {
+            detached: true,
+            ..sh(cmd)
+        }
+    }
+
+    /// A successful detached `sh` narrates **exactly one** line — the
     /// `[BG]` spawn boundary with the verbatim command — and **none** of the
     /// awaited-path tags (`[RUN]`/`[OK]`/`[ERR]`/`[SIG]`) ever appears.
     #[test]
@@ -1261,11 +1261,12 @@ mod tests {
         let captured = RecordingSink::shared();
         let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"))
             .with_sink(Arc::clone(&captured) as Arc<dyn LogSink>);
-        assert!(runner.spawn_detached("true", &ctx_in(&dir)));
+        let outcome = runner.run_shell(&detached("true"), &ctx_in(&dir));
+        assert_eq!(outcome.end, ShellEnd::Launched);
         let lines = captured.stream_texts();
         assert_eq!(lines.len(), 1, "one BG line only: {lines:?}");
         assert!(
-            lines[0].1.contains("[BG]") && lines[0].1.contains("run_cmd: true"),
+            lines[0].1.contains("[BG]") && lines[0].1.contains("sh: true"),
             "the one line is the tagged BG boundary: {lines:?}",
         );
         for tag in ["[RUN]", "[OK]", "[ERR]", "[SIG]"] {
@@ -1277,10 +1278,10 @@ mod tests {
     }
 
     /// A spawn that fails closed (a confinement-requiring
-    /// context on a runner with no backend installed) makes `spawn_detached` return
-    /// `false`, narrating **exactly one** `[ERR]` line and **no** `[BG]`.
+    /// context on a runner with no backend installed) ends a detached `sh` as a host
+    /// failure, narrating **exactly one** `[ERR]` line and **no** `[BG]`.
     #[test]
-    fn detached_spawn_failure_narrates_one_err_and_returns_false() {
+    fn detached_spawn_failure_narrates_one_err_and_is_a_host_failure() {
         let dir = TempDir::new().unwrap();
         let captured = RecordingSink::shared();
         let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"))
@@ -1288,11 +1289,16 @@ mod tests {
         // A non-empty stack with no confiner installed ⇒ the chokepoint fails closed.
         let mut ctx = ctx_in(&dir);
         ctx.sandbox = sandboxed_stack();
-        assert!(!runner.spawn_detached("true", &ctx));
+        let outcome = runner.run_shell(&detached("true"), &ctx);
+        assert!(
+            matches!(&outcome.end, ShellEnd::HostFailure(e) if e.starts_with("could not launch /bin/sh: ")),
+            "{:?}",
+            outcome.end
+        );
         let lines = captured.stream_texts();
         assert_eq!(lines.len(), 1, "one ERR line only: {lines:?}");
         assert!(
-            lines[0].1.contains("[ERR]") && lines[0].1.contains("run_cmd: true"),
+            lines[0].1.contains("[ERR]") && lines[0].1.contains("sh: true"),
             "the one line is the tagged ERR boundary: {lines:?}",
         );
         assert!(
@@ -1301,7 +1307,7 @@ mod tests {
         );
     }
 
-    /// A detached spawn of a long-lived child **returns promptly** (well under
+    /// A detached `sh` of a long-lived child **returns promptly** (well under
     /// the child's 30 s lifetime) and leaves the child running — proof the call did
     /// not wait. The child's group answers a signal-0 probe until we tear it down.
     #[test]
@@ -1311,11 +1317,12 @@ mod tests {
         let runner = ShellCommandRunner::new(Arc::clone(&process_groups), LinePrefix::plain("svc"));
 
         let started = Instant::now();
-        assert!(runner.spawn_detached("echo $$ > pid; exec sleep 30", &ctx_in(&dir)));
+        let outcome = runner.run_shell(&detached("echo $$ > pid; exec sleep 30"), &ctx_in(&dir));
+        assert_eq!(outcome.end, ShellEnd::Launched);
         let elapsed = started.elapsed();
         assert!(
             elapsed < Duration::from_secs(10),
-            "spawn_detached blocked on the 30s child: {elapsed:?}",
+            "a detached sh blocked on the 30s child: {elapsed:?}",
         );
 
         let pgid = wait_for_pgid(&dir.path().join("pid"));
@@ -1339,7 +1346,8 @@ mod tests {
         let process_groups = ChildProcessGroups::new();
         let runner = ShellCommandRunner::new(Arc::clone(&process_groups), LinePrefix::plain("svc"));
 
-        assert!(runner.spawn_detached("echo $$ > pid; exec sleep 30", &ctx_in(&dir)));
+        let outcome = runner.run_shell(&detached("echo $$ > pid; exec sleep 30"), &ctx_in(&dir));
+        assert_eq!(outcome.end, ShellEnd::Launched);
         let pgid = wait_for_pgid(&dir.path().join("pid"));
         assert!(
             !group_gone(pgid),
@@ -1354,7 +1362,7 @@ mod tests {
         );
     }
 
-    /// A detached launch is attributed to the service whose body made it, so a graceful
+    /// A detached `sh` is attributed to the service whose body made it, so a graceful
     /// quit can stop that service last (ADR-0026, 2026-10-07); a run with no service to
     /// name marks nothing.
     #[test]
@@ -1363,12 +1371,14 @@ mod tests {
         let process_groups = ChildProcessGroups::new();
         let runner = ShellCommandRunner::new(Arc::clone(&process_groups), LinePrefix::plain("svc"));
 
-        assert!(runner.spawn_detached("echo $$ > pid; exec sleep 30", &ctx_in(&dir)));
+        let outcome = runner.run_shell(&detached("echo $$ > pid; exec sleep 30"), &ctx_in(&dir));
+        assert_eq!(outcome.end, ShellEnd::Launched);
         let anonymous = wait_for_pgid(&dir.path().join("pid"));
         assert!(!process_groups.keeps_detached_alive("bot"));
 
         let ctx = ctx_in(&dir).with_service("bot");
-        assert!(runner.spawn_detached("echo $$ > pid2; exec sleep 30", &ctx));
+        let outcome = runner.run_shell(&detached("echo $$ > pid2; exec sleep 30"), &ctx);
+        assert_eq!(outcome.end, ShellEnd::Launched);
         let pgid = wait_for_pgid(&dir.path().join("pid2"));
         assert!(process_groups.keeps_detached_alive("bot"));
         assert!(!process_groups.keeps_detached_alive("other"));
@@ -1386,7 +1396,8 @@ mod tests {
         let process_groups = ChildProcessGroups::new();
         let runner = ShellCommandRunner::new(Arc::clone(&process_groups), LinePrefix::plain("svc"));
 
-        assert!(runner.spawn_detached("echo $$ > pid; exec sleep 30", &ctx_in(&dir)));
+        let outcome = runner.run_shell(&detached("echo $$ > pid; exec sleep 30"), &ctx_in(&dir));
+        assert_eq!(outcome.end, ShellEnd::Launched);
         let pgid = wait_for_pgid(&dir.path().join("pid"));
         assert!(
             !group_gone(pgid),

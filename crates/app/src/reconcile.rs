@@ -26,8 +26,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use afkd_config::{
-    Agent, Config, Guard, RunsDirSetting, Sandbox, Service, SettingsSchema, Step, StripSpans,
-    Workflow,
+    Agent, Config, RunsDirSetting, Sandbox, Service, SettingsSchema, StripSpans, Workflow,
 };
 use afkd_lang::ast::DefKind;
 use afkd_lang::consts::{Instance, ProcRef};
@@ -129,13 +128,12 @@ impl OrphanStash {
 /// [`reconcile`] canonicalizes both configs through a [`SettingsSchema`] before computing
 /// any def, so a trigger's `every "60s"` and `every "1m"` are the same trigger. A key no
 /// provider declared keeps its spelling as its identity — a tracker list named `1m` is not
-/// the list named `60s` — and so does the call-site `worker { … }` override tree, whose
-/// bytes `variant_name` hashes (ADR-0028 amendment).
+/// the list named `60s` (ADR-0028 amendment).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EffectiveDef {
     service: Service,
-    /// The reachable workflow definitions, sorted by name (a `run_workflow` target or a v2
-    /// proc, transitively), so an edit to a shared workflow drifts every caller.
+    /// The reachable proc definitions, sorted by name (transitively), so an edit to a
+    /// shared proc drifts every caller.
     workflows: Vec<Workflow>,
     /// The referenced agent definitions, sorted by name, so an edit to a shared agent
     /// drifts every referencing service.
@@ -178,22 +176,21 @@ pub(crate) struct ReachableRefs {
     pub(crate) sandboxes: Vec<String>,
 }
 
-/// Compute a service's [`EffectiveDef`] (ADR-0028): walk its bodies, including v2 code
-/// and the procs it reaches (descending into nested bodies and `run_workflow` targets
-/// once), for the shared resources it references, then snapshot those definitions resolved against
+/// Compute a service's [`EffectiveDef`] (ADR-0028): walk its code and the procs it
+/// reaches (each once), for the shared resources it references, then snapshot those
+/// definitions resolved against
 /// `config`, span-stripped — plus `config`'s process-global `runs_dir`, which no walk
 /// reaches and every service depends on (ADR-0028 amendment). Pure — no I/O, no host
 /// read.
 pub(crate) fn effective_def(config: &Config, service: &Service) -> EffectiveDef {
     let mut refs = ReachableRefs::default();
     let mut seen_workflows: Vec<&str> = Vec::new();
-    // The whole-service `sandbox NAME` property is sugar over an outermost
-    // `in_sandbox NAME` around every body (ADR-0015 §2), desugared later in the app
-    // layer — so it leaves no `Step::InSandbox` for the walk below to find. A service
-    // confined *only* via the property still depends on that policy: an edit to it
-    // changes the service's confinement at the next restart, so it must drift. Fold
-    // the name in as if a top-level `in_sandbox` referenced it, as `confinable_stacks`
-    // does for the doctor probe.
+    // The whole-service `sandbox NAME` property wraps every slot in its sandbox
+    // (ADR-0015 §2), later, in the app layer — so the code the walk below reads never
+    // names it. A service confined *only* via the property still depends on that policy:
+    // an edit to it changes the service's confinement at the next restart, so it must
+    // drift. Fold the name in as if a top-level `with sandbox(s)` referenced it, as
+    // `confinable_stacks` does for the doctor probe.
     if let Some(name) = &service.sandbox {
         push_unique(&mut refs.sandboxes, name);
     }
@@ -223,139 +220,8 @@ fn resolve_sorted<T: Clone>(names: &[String], defs: &[T], name_of: impl Fn(&T) -
     out
 }
 
-/// Walk `steps` (and nested bodies, plus `run_workflow` targets and v2 procs once)
-/// appending the distinct shared-resource names referenced. A v2 [`Step::Code`] body is
-/// walked through its IR by [`collect_code_refs`]. Mirrors the existing reachability walk
-/// [`crate::collect_retuning`], and is the walk [`crate::confinable_stacks`] reads its
-/// sandboxes from; `seen_workflows` breaks a `run_workflow` or proc reference cycle so the
-/// walk terminates.
-///
-/// The `match` below is **deliberately exhaustive**: no `_ =>` arm, no `..` in a
-/// pattern. Reload staleness must have no false negatives, so a new ref-bearing or
-/// body-bearing [`Step`] variant has to be classified here or the crate does not
-/// build. Under-reporting a reference means a service silently keeps running against
-/// an edited definition; that must not be reachable by forgetting to update a walker.
-pub(crate) fn collect_reachable_refs<'a>(
-    steps: &'a [Step],
-    config: &'a Config,
-    refs: &mut ReachableRefs,
-    seen_workflows: &mut Vec<&'a str>,
-) {
-    for step in steps {
-        match step {
-            Step::RunAgent { name, over: _ } => push_unique(&mut refs.agents, name),
-            Step::InSandbox { name, body } => {
-                push_unique(&mut refs.sandboxes, name);
-                collect_reachable_refs(body, config, refs, seen_workflows);
-            }
-            // `if` has two bodies, and the guard is an expression over command steps:
-            // a ref in an `else` branch — or, one day, in a guard leaf — is reachable.
-            Step::If {
-                guard,
-                body,
-                else_body,
-            } => {
-                collect_guard_refs(guard, config, refs, seen_workflows);
-                collect_reachable_refs(body, config, refs, seen_workflows);
-                collect_reachable_refs(else_body, config, refs, seen_workflows);
-            }
-            Step::Repeat { times: _, body }
-            | Step::InWorktree { rev: _, body }
-            | Step::InEnv { bindings: _, body }
-            | Step::InParallel { body }
-            // Dead post-expansion (the loop pass leaves no `foreach` in a lowered
-            // `Config`), but recurse the body so the exhaustive walk keeps reporting
-            // every reachable ref even if that invariant ever regresses.
-            | Step::ForEach {
-                vars: _,
-                map: _,
-                body,
-                line: _,
-            } => {
-                collect_reachable_refs(body, config, refs, seen_workflows);
-            }
-            Step::RunWorkflow { name } => reach_workflow(name, config, refs, seen_workflows),
-            // Leaves that name no shared resource. Listed one by one, and destructured
-            // in full, so a new field on any of them is a compile error too.
-            Step::RunCmd {
-                cmd: _,
-                timeout: _,
-                detached: _,
-            }
-            | Step::PathExists { path: _ }
-            | Step::IsFile { path: _ }
-            | Step::IsDir { path: _ }
-            | Step::DeleteFile { path: _, props: _ }
-            | Step::DeleteDir { path: _, props: _ }
-            | Step::CreateDir { path: _, props: _ }
-            // A plugin name is not a *config* definition — it names a directory under
-            // the plugins root, which no reload closes over — so `run_plugin` joins
-            // the leaves that reference nothing shared.
-            | Step::RunPlugin {
-                name: _,
-                verb: _,
-                props: _,
-                line: _,
-            }
-            | Step::Break { line: _ }
-            | Step::AfkdQuit { line: _ }
-            | Step::AfkdReload { line: _ }
-            // The lane an `afkd_queue` step names is **not** a shared definition an
-            // effective def closes over: it is daemon control, like the two verbs above,
-            // so a body gaining or losing the step drifts its own service and nothing
-            // else — not even another service on the same lane.
-            | Step::AfkdQueue {
-                queue: _,
-                parallelism: _,
-                line: _,
-            }
-            | Step::AfkdLifecycle {
-                action: _,
-                target: _,
-                wait: _,
-                timeout: _,
-                line: _,
-            }
-            | Step::Sleep { dur: _ }
-            | Step::Fail {
-                reason: _,
-                line: _,
-                file: _,
-            } => {}
-            // A v2 slot or proc body: walk its IR for the agents, sandboxes and procs it
-            // names.
-            Step::Code { code } => collect_code_refs(code, config, refs, seen_workflows),
-        }
-    }
-}
-
-/// Walk a [`Step::If`]'s guard expression for the shared resources its command-step
-/// leaves reference, descending through `not`/`&&`/`||` (ADR-0053 §2).
-///
-/// Today a guard leaf can never name one: `COMMAND_KEYWORDS` forbids `run_agent`,
-/// `run_workflow` and `in_sandbox` inside a guard, so this contributes nothing. It
-/// exists so that widening that grammar cannot silently reintroduce a stale-marker
-/// false negative.
-fn collect_guard_refs<'a>(
-    guard: &'a Guard,
-    config: &'a Config,
-    refs: &mut ReachableRefs,
-    seen_workflows: &mut Vec<&'a str>,
-) {
-    match guard {
-        Guard::Cmd(step) => {
-            collect_reachable_refs(std::slice::from_ref(step), config, refs, seen_workflows)
-        }
-        Guard::Not(inner) => collect_guard_refs(inner, config, refs, seen_workflows),
-        Guard::And(lhs, rhs) | Guard::Or(lhs, rhs) => {
-            collect_guard_refs(lhs, config, refs, seen_workflows);
-            collect_guard_refs(rhs, config, refs, seen_workflows);
-        }
-    }
-}
-
-/// Reach the workflow `name` — a v1 `run_workflow` target or a v2 proc, which lowers to
-/// a workflow named by its identity — once: record it and walk its steps. A name seen
+/// Reach the proc `name`, which lowers to a workflow named by its identity, once: record
+/// it and walk its code. A name seen
 /// before is skipped, which is what makes a reference cycle terminate.
 fn reach_workflow<'a>(
     name: &'a str,
@@ -367,21 +233,25 @@ fn reach_workflow<'a>(
         push_unique(&mut refs.workflows, name);
         seen_workflows.push(name);
         if let Some(wf) = config.workflows.iter().find(|w| w.name == name) {
-            collect_reachable_refs(&wf.steps, config, refs, seen_workflows);
+            collect_reachable_refs(&wf.code, config, refs, seen_workflows);
         }
     }
 }
 
-/// Walk a v2 code body (lang-v2 §7, §8) for the shared resources it names: every agent
-/// and sandbox written by identity, and every proc it calls or holds as a value, each
-/// walked in turn through [`reach_workflow`].
+/// Walk a code body (lang-v2 §7, §8) for the shared resources it names: every agent and
+/// sandbox written by identity, and every proc it calls or holds as a value, each walked
+/// in turn through [`reach_workflow`]. It is the walk [`crate::confinable_stacks`] reads
+/// its sandboxes from; `seen_workflows` breaks a proc reference cycle so the walk
+/// terminates.
 ///
-/// Syntactic, like the v1 walk: a reference in a branch that never runs still counts,
-/// and an agent held in a local or passed as an argument counts where it is written. The
-/// walk below is as **deliberately exhaustive** as [`collect_reachable_refs`]: no `_ =>`
-/// arm, no `..` in a pattern, so a new IR form or field that could carry a reference
-/// does not build until it is classified.
-fn collect_code_refs<'a>(
+/// Syntactic: a reference in a branch that never runs still counts, and an agent held in
+/// a local or passed as an argument counts where it is written. The walk is
+/// **deliberately exhaustive**: no `_ =>` arm, no `..` in a pattern. Reload staleness
+/// must have no false negatives, so a new IR form or field that could carry a reference
+/// does not build until it is classified. Under-reporting a reference means a service
+/// silently keeps running against an edited definition; that must not be reachable by
+/// forgetting to update a walker.
+pub(crate) fn collect_reachable_refs<'a>(
     code: &'a ir::Code,
     config: &'a Config,
     refs: &mut ReachableRefs,
@@ -582,8 +452,8 @@ fn callee_refs<'a>(
         ir::Callee::Proc(identity) => reach_workflow(identity, config, refs, seen_workflows),
         ir::Callee::Slot { instance, slot: _ } => expr_refs(instance, config, refs, seen_workflows),
         ir::Callee::Value(value) => expr_refs(value, config, refs, seen_workflows),
-        // A std function or a plugin's action names no config definition, like
-        // `run_plugin`; the call's arguments are walked by the caller.
+        // A std function or a plugin's action names no config definition; the call's
+        // arguments are walked by the caller.
         ir::Callee::Std { ns: _, name: _ }
         | ir::Callee::Plugin {
             install: _,

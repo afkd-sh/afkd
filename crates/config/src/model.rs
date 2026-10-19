@@ -12,7 +12,7 @@ use std::time::Duration;
 use afkd_config_derive::StripSpans;
 
 use crate::keymap::Keymap;
-use crate::settings::{deep_merge, SettingsTree, SettingsValue};
+use crate::settings::SettingsTree;
 
 /// A fully loaded and validated configuration.
 ///
@@ -140,7 +140,7 @@ pub struct RunsDirSetting {
     pub line: usize,
 }
 
-/// A named, ordered procedure made of [`Step`]s.
+/// A proc (lang-v2 §8), lowered: its identity and its code.
 #[derive(Debug, Clone, PartialEq, Eq, StripSpans)]
 pub struct Workflow {
     /// The workflow's unique top-level name.
@@ -154,431 +154,13 @@ pub struct Workflow {
     /// Source line of the definition header (for diagnostics).
     #[strip_spans(span)]
     pub line: usize,
-    /// The ordered steps that make up the workflow body.
-    pub steps: Vec<Step>,
+    /// The proc's code: its parameters, file, line and statements. Shared behind an
+    /// `Arc` because it is cloned with every model clone (a reload diff, an instance copy)
+    /// and is never mutated after lowering.
+    pub code: Arc<afkd_lang::ir::Code>,
 }
 
-/// The condition of a [`Step::If`]: a boolean expression over command steps
-/// (ADR-0053 §2).
-///
-/// Precedence, as the grammar encodes it, is `not` > `&&` > `||`, with parens
-/// overriding; parens leave no trace in the tree. `And`/`Or` **short-circuit** at
-/// eval time, so a side-effecting leaf on the right runs only when the left leaves
-/// the outcome undecided (ADR-0053 §6).
-#[derive(Debug, Clone, PartialEq, Eq, StripSpans)]
-pub enum Guard {
-    /// A single command step evaluated for truthiness (ADR-0033 §2): `Proceed` ⇒
-    /// true, `Fault`/`Break` ⇒ false. Boxed because a [`Step::If`] holds a `Guard`.
-    Cmd(Box<Step>),
-    /// `not <guard>` — inverts its operand.
-    Not(Box<Guard>),
-    /// `<lhs> && <rhs>` — `rhs` is evaluated only when `lhs` holds.
-    And(Box<Guard>, Box<Guard>),
-    /// `<lhs> || <rhs>` — `rhs` is evaluated only when `lhs` does not hold.
-    Or(Box<Guard>, Box<Guard>),
-}
-
-/// One step in a workflow or service body.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Step {
-    /// Invoke a named agent with per-call overrides (ADR-0007 §4).
-    RunAgent {
-        /// Name of the agent to invoke. Resolved against the defined agents by the
-        /// `validate` pass; an unknown name is a load-time fault.
-        name: String,
-        /// The per-call overrides applied to the agent's definition for this one
-        /// invocation: the call-site prompt plus any `timeout`/`worker { … }`
-        /// retuning. An invocation with no override block carries
-        /// [`AgentOverride::default`] (an empty prompt and no retuning).
-        over: AgentOverride,
-    },
-    /// Invoke another workflow as a sub-procedure.
-    RunWorkflow {
-        /// Name of the workflow to invoke. Resolved against the defined workflows by
-        /// the `validate` pass; an unknown name is a load-time fault.
-        name: String,
-    },
-    /// Run a shell command.
-    RunCmd {
-        /// The command line to run.
-        cmd: String,
-        /// An opt-in per-command deadline; `None` ⇒ no deadline (today's
-        /// behaviour). On expiry the command's process group is torn down through
-        /// the same escalation ladder an agent deadline drives (ADR-0037).
-        timeout: Option<Duration>,
-        /// Launch-and-return bit (ADR-0040): `true` ⇒ spawn the command as a
-        /// detached background child and proceed without waiting for it; default
-        /// `false` ⇒ today's awaited behaviour. Mutually exclusive with `timeout`
-        /// (a detached step never waits, so a deadline could never fire), rejected
-        /// at load time. Follows the additive-field idiom of `timeout`.
-        detached: bool,
-    },
-    /// Succeed iff the named path exists, whatever kind it is.
-    PathExists {
-        /// Path tested for existence.
-        path: String,
-    },
-    /// Succeed iff the named path exists **and** is a regular file.
-    IsFile {
-        /// Path tested.
-        path: String,
-    },
-    /// Succeed iff the named path exists **and** is a directory.
-    IsDir {
-        /// Path tested.
-        path: String,
-    },
-    /// Delete the named file (ADR-0033 §6). A command step: bare it faults when
-    /// the target is absent, is not a file, or removal fails; `{ force true }`
-    /// restores the best-effort no-op-on-absent reading.
-    DeleteFile {
-        /// Path to delete.
-        path: String,
-        /// The command's prop bag (ADR-0033 §2): a validated [`SettingsTree`]
-        /// carrying `force`. Empty when no bag was written. The engine reads
-        /// `force` at runtime via [`SettingsTree::bool`](crate::SettingsTree::bool).
-        props: SettingsTree,
-    },
-    /// Remove the named directory (ADR-0033 §6). Bare = `rmdir` (faults on absent,
-    /// non-empty, or not-a-dir); `recurse true` removes a non-empty tree; `force
-    /// true` makes a missing target a no-op.
-    DeleteDir {
-        /// Path to remove.
-        path: String,
-        /// The command's prop bag: a validated [`SettingsTree`] carrying
-        /// `recurse`/`force`. Empty when no bag was written.
-        props: SettingsTree,
-    },
-    /// Create the named directory (ADR-0033 §6). Bare = plain `mkdir` (faults if a
-    /// parent is missing or `p` already exists); `create_parents true` = `mkdir -p`
-    /// (creates missing parents and is idempotent over an existing **directory**).
-    CreateDir {
-        /// Path to create.
-        path: String,
-        /// The command's prop bag: a validated [`SettingsTree`] carrying
-        /// `create_parents`. Empty when no bag was written.
-        props: SettingsTree,
-    },
-    /// Dispatch one command to an installed plugin (ADR-0082, amending §3).
-    ///
-    /// The **only** plugin-dispatch step, and afkd's own keyword: the grammar
-    /// stays closed and vendor-blind (ADR-0006 §6), so a config naming a plugin
-    /// that is not installed still parses identically on every host and faults at
-    /// load/wire time instead. A member of the command steps (ADR-0033 §2), so it
-    /// is fallible and may stand as an `if` guard (ADR-0038).
-    RunPlugin {
-        /// Name of the plugin to dispatch to, flat or scoped (ADR-0082 §9).
-        /// Resolved against the installed plugins by the wiring layer; an
-        /// uninstalled name is a load-time fault.
-        name: String,
-        /// The verb to invoke, one of those the plugin's manifest declares.
-        /// Resolved with `name`; an undeclared verb is a load-time fault.
-        verb: String,
-        /// The command's prop bag, lowered to the plugin's `args`. Unlike the
-        /// boolean bags of the filesystem verbs its vocabulary lives in the
-        /// plugin's manifest, so it is a generic settings tree validated at load
-        /// time against the verb's declaration. Empty when no bag was written.
-        props: SettingsTree,
-        /// Source line of the `run_plugin` keyword. Carried because the load-time
-        /// faults for an unknown plugin or verb must point at the step itself —
-        /// the enclosing definition's line would send the operator to the wrong
-        /// place in a long body.
-        line: usize,
-    },
-    /// Break out of the enclosing [`Step::Repeat`].
-    ///
-    /// Carries its source line purely for one load-time diagnostic: a `break`
-    /// that would escape past an enclosing `in_parallel` boundary is rejected at
-    /// load time with this line (ADR-0009 §5/§11). The line plays no part in
-    /// execution and is excluded from the variant's interpreter handling.
-    ///
-    /// Note: the `line` field is newly added to `Step::Break`. It
-    /// is the minimal line-tracking the §5 break-in-parallel diagnostic needs,
-    /// following the codebase's existing per-construct line idiom (`Workflow`,
-    /// `Trigger`, `Agent`, … all carry a source `line`).
-    Break {
-        /// Source line of the `break` keyword (for the §5 diagnostic only).
-        line: usize,
-    },
-    /// Quit the whole afkd daemon: drain every service and exit 0
-    /// (ADR-0049 §3, renamed by ADR-0052 §2, semantics amended). A **nullary
-    /// keyword step** modelled on [`Step::Break`]: `afkd_quit` parses to this
-    /// with no operands and no block. It is daemon-wide (unlike the per-service
-    /// `RestartSelected` control or the `r` reload key) and unconditional. The
-    /// daemon drains and exits cleanly; the process manager (`Restart=always`)
-    /// is what relaunches it into the freshly-installed binary.
-    ///
-    /// `line` is carried purely for the codebase's per-construct line idiom
-    /// (like `Break`); it plays no part in execution.
-    AfkdQuit {
-        /// Source line of the `afkd_quit` keyword (unused at execution).
-        line: usize,
-    },
-    /// Reload the daemon's config in place: re-read + reconcile, keep the process
-    /// and every other service's in-flight run alive (ADR-0028). A **nullary
-    /// keyword step** modelled on [`Step::AfkdQuit`]: `afkd_reload` parses to this
-    /// with no operands and no block. It is daemon-wide (reload is process-global,
-    /// no target) and the light, config-only tool — unlike [`Step::AfkdQuit`]'s
-    /// full drain-and-bounce, it applies a config-only change without a restart.
-    ///
-    /// Execution **enqueues** a reload onto the existing coalescing channel (the
-    /// one SIGHUP / the wire `reload` feed) and returns without blocking; the main
-    /// loop applies it between runs. The in-flight run finishes against the config
-    /// it started with — a service reloading the config that defines its own
-    /// running workflow would be a reentrancy hazard — and the new config takes
-    /// effect on the next run.
-    ///
-    /// `line` is carried purely for the codebase's per-construct line idiom
-    /// (like `AfkdQuit`); it plays no part in execution.
-    AfkdReload {
-        /// Source line of the `afkd_reload` keyword (unused at execution).
-        line: usize,
-    },
-    /// Set a **queue lane's** width from a running body (ADR-0052 §11):
-    /// `afkd_queue <lane> { parallelism <n> }`, echoing the lane's own declaration
-    /// syntax so a width reads the same whether it is declared or set. Daemon-wide
-    /// like [`Step::AfkdReload`] (a lane is shared by every service on it), not
-    /// per-service like [`Step::AfkdLifecycle`].
-    ///
-    /// The change is **immediate and in-memory**: nothing is written back to the
-    /// config, so a restart — or any reload — puts the declared width back. Unlike
-    /// the two nullary verbs, which only breadcrumb, this one applies inline and
-    /// returns: setting a width takes the slot's own state lock for a `usize` write
-    /// and a `notify_all`, and a running body holds a *guard*, not that lock, so a
-    /// service on lane `build` narrowing `build` cannot deadlock against itself.
-    /// Narrowing never interrupts a run already holding the lane — the lane simply
-    /// admits nobody new until it is back under the new width.
-    ///
-    /// The operand resolves against the declared queues at validate (ADR-0072 §3's
-    /// local-first rule, the `queue NAME` property's own path) and the canonical
-    /// qualified name is stamped back onto the step, because the app keys its slot
-    /// registry on that literal. `parallelism` is **required**: a step has nowhere
-    /// to print a number to, so a read form would be meaningless, and a bagless
-    /// `afkd_queue build` is a load fault.
-    AfkdQueue {
-        /// The lane whose width is set — the canonical qualified name after validate.
-        queue: String,
-        /// The width the lane is set to, range-checked (`0..=MAX_QUEUE_PARALLELISM`)
-        /// at validate exactly as a declaration's is — `0` included, which pauses the
-        /// lane for the rest of the daemon's life.
-        parallelism: usize,
-        /// Source line of the `afkd_queue` keyword (for the validate-time diagnostics).
-        line: usize,
-    },
-    /// Drive a service's lifecycle — **and every live copy of it** — from a running
-    /// body (ADR-0052 §3): `afkd_start` / `afkd_stop` / `afkd_restart` /
-    /// `afkd_trigger`, each taking a `self | <name>` operand and an optional same-line
-    /// `{ wait; timeout }` bag. `self` never fans out: it is one copy naming itself.
-    ///
-    /// One variant carrying an [`action`](LifecycleAction) — not four near-duplicate
-    /// variants: the four verbs share grammar, validation, and dispatch, and differ
-    /// only in the `ServiceControl` the engine emits (§5). Not to be confused with
-    /// the nullary, daemon-wide [`Step::AfkdQuit`] (§2).
-    ///
-    /// A `Named` operand resolves against the **authored** service names at load
-    /// (`validate` rejects an unknown one, §8). A service declaring `instances N`
-    /// expands to `foo.0`, `foo.1`, … at the very end of validation (ADR-0047, lang-v2
-    /// §12.5), and those suffixed names are ordinary bare `Word`s — writable — but they
-    /// name no *authored* service, so an operand naming one is a hard `UnknownService`
-    /// fault at load. The **authored** name is addressable, though, and it addresses the
-    /// whole family (ADR-0047 #8): `afkd_stop foo` validates against the authored `foo`
-    /// and, at run time, reaches every live `foo.<index>`. So the copies stay
-    /// un*writable* from config while no longer being un*reached* — and under
-    /// `instances auto`, "stopping the pool's copy 0 parks the pool" is no longer
-    /// starvation alone: the step parks every copy the pool has minted at that moment,
-    /// and copy 0 then mints no more. A consequence of the one-scheme naming rule,
-    /// surfaced here.
-    AfkdLifecycle {
-        /// Which lifecycle verb was written.
-        action: LifecycleAction,
-        /// The service the verb acts on: the executing one, or a named one.
-        target: LifecycleTarget,
-        /// Whether the step blocks until the supervisor confirms the action
-        /// (ADR-0052 §4); `None` ⇒ apply the target-dependent default: a `Named`
-        /// target the step is not itself part of waits, and a target that includes
-        /// the executing service does not — `self`, the step's own name written out,
-        /// and the **family this copy belongs to** (ADR-0047 #8), where a
-        /// wait could only ever observe the running copy's own join. A `self` target
-        /// that asks to `wait true` is a validate-time fault, for that reason.
-        wait: Option<bool>,
-        /// The deadline bounding a blocking `wait` (ADR-0052 §4); `None` ⇒ unbounded.
-        /// With no wait to bound — an explicit `wait false`, or a self-ish target,
-        /// whose `wait` defaults `false` — a `timeout` is dead config, and `validate`
-        /// rejects it.
-        timeout: Option<Duration>,
-        /// Source line of the verb keyword (for the validate-time diagnostics).
-        line: usize,
-    },
-    /// Cut an isolated working copy from a base revision and run a nested body
-    /// (ADR-0015 §3). An **execution-context wrapper** (`in_` prefix, body = a
-    /// uniform step list): `in_worktree <rev> { steps }`, where `<rev>` is the
-    /// revision the copy is cut from. ADR-0015 renamed this from `worktree … {}`
-    /// and dropped the optional `from` keyword; the execution semantics are
-    /// unchanged (the backing-store read-write union is a later slice).
-    ///
-    /// Note: `Step::InWorktree` is the renamed `Step::Worktree`
-    /// variant and its `rev` field is the renamed `from` field (ADR-0015 §3).
-    InWorktree {
-        /// Revision the working copy is cut from (the renamed `from`).
-        rev: String,
-        /// Steps run inside the isolated working copy.
-        body: Vec<Step>,
-    },
-    /// Apply a named confinement policy to a region of steps (ADR-0015 §2).
-    ///
-    /// An **execution-context wrapper** (`in_` prefix, body = a uniform step
-    /// list), joining `in_parallel` and `in_worktree`: `in_sandbox NAME { steps }`
-    /// runs `body` with the policy named `NAME` pushed onto the confinement stack
-    /// for the body's dynamic extent. It takes a **named reference only** — the
-    /// policy is defined top-level (`sandbox NAME { … }`) and referenced here; an
-    /// inline policy block is not allowed at the step. Composition is **lexical
-    /// nesting → meet** (ADR-0011): the effective policy at a spawn is the meet of
-    /// every enclosing `in_sandbox` scope. There is no per-service/agent/call-site
-    /// sandbox slot — confinement is applied only by this wrapper (ADR-0015 §2/§3).
-    ///
-    /// Note: `Step::InSandbox` is a newly added public `Step`
-    /// variant.
-    InSandbox {
-        /// Name of a top-level [`Sandbox`] policy. Resolved against the defined
-        /// sandboxes by the `validate` pass; an unknown name is a load-time fault.
-        name: String,
-        /// Steps run with the named policy pushed onto the confinement stack.
-        body: Vec<Step>,
-    },
-    /// Run the nested body only when the [`Guard`] expression holds (ADR-0033 §2,
-    /// ADR-0039, ADR-0053).
-    ///
-    /// The guard is a boolean expression over **command steps** (ADR-0038), each
-    /// evaluated for truthiness: it runs, and `Proceed` ⇒ true while a
-    /// `Fault`/`Break` ⇒ false (no run-fault). `else_body` (from a trailing
-    /// `else { … }`) is the branch run when the guard does **not** hold, empty when
-    /// there is no `else` (ADR-0039 §2).
-    ///
-    /// Note: `guard` changed from `Box<Step>` to `Guard` and the
-    /// `negate` flag was deleted — a leading `not` is now [`Guard::Not`]
-    /// (ADR-0053 §3).
-    If {
-        /// The boolean expression evaluated as the condition.
-        guard: Guard,
-        /// Steps run when the guard holds.
-        body: Vec<Step>,
-        /// Steps run when the guard does not hold; empty when there is no `else`.
-        else_body: Vec<Step>,
-    },
-    /// Repeat the nested body up to `times` passes.
-    Repeat {
-        /// Maximum number of passes.
-        times: u32,
-        /// Steps repeated each pass.
-        body: Vec<Step>,
-    },
-    /// Pause the sequence for a bounded, shutdown-interruptible delay
-    /// (ADR-0009 §7). A value-only leaf (`sleep 10s`): no block, no options.
-    ///
-    /// The duration reuses the existing parsed [`Duration`] vocabulary
-    /// (`15m`/`30s`/`1h`, as `timeout`/`every` already use), so there is no new
-    /// value syntax. The engine waits on it through the `Clock`/`StopToken`
-    /// interruptible-wait seam — never `std::thread::sleep` — so a `sleep` never
-    /// blocks graceful drain: a stop wakes it instantly and the sequence winds
-    /// down (ADR-0009 §7).
-    Sleep {
-        /// How long to pause; a stop signal ends the wait early.
-        dur: Duration,
-    },
-    /// Run the direct child steps **concurrently**, joining when all finish
-    /// (ADR-0009 §2). One keyword, no value, no block options — the same shape
-    /// as `worktree`/`repeat`/`if` minus the value, reusing the existing
-    /// trailing-`{}` block grammar.
-    ///
-    /// Each direct child is **one concurrent branch** (§3): a multi-step branch
-    /// is expressed by extracting it to a named workflow and invoking it with
-    /// `run_workflow`. There is no concurrency cap and no config block on the
-    /// keyword.
-    ///
-    /// The block's outcome is a **fail-fast join** (§4): all branches `Proceed`
-    /// ⇒ the block proceeds; the first branch to `Fault` cancels the remaining
-    /// branches cooperatively and yields that fault (first fault wins). A `break`
-    /// lexically inside a parallel body but not enclosed by a `repeat` *within*
-    /// that body is a load-time error (§5/§11), so the interpreter never sees a
-    /// `Break` escape a parallel boundary.
-    ///
-    /// Note: `Step::InParallel` is a newly added public `Step`
-    /// variant.
-    InParallel {
-        /// The direct child steps, each run as one concurrent branch.
-        body: Vec<Step>,
-    },
-    /// Add environment bindings to spawns inside a nested body (ADR-0023).
-    ///
-    /// An **execution-context wrapper** (`in_` prefix, body = a uniform step
-    /// list), joining `in_parallel`/`in_worktree`/`in_sandbox`:
-    /// `in_env { <bindings> } { steps }` runs `body` with `bindings` merged on top
-    /// of the inherited `extra_env` for the body's dynamic extent. Composition is
-    /// **child-wins**: an inner binding shadows an outer one of the same name, and
-    /// leaving the body restores the prior environment (pop-on-exit by dropping the
-    /// child context). Each binding is a literal `KEY "value"` used verbatim.
-    InEnv {
-        /// The ordered environment bindings applied to the body's spawns.
-        bindings: Vec<EnvBinding>,
-        /// Steps run with the bindings merged onto the inherited environment.
-        body: Vec<Step>,
-    },
-    /// Abort the enclosing sequence with an explicit fault (ADR-0039 §2). A
-    /// terminal action leaf: it surfaces a `Fault` that propagates like any other,
-    /// carrying an optional operator-written reason and its source location for a
-    /// legible message. Typically the body of an `if not` guard or an `else` branch.
-    ///
-    /// Note: `Step::Fail` is a newly added public `Step` variant
-    /// (ADR-0039). Its `line`/`file` follow the per-construct source-location idiom
-    /// (`Break { line }`); `file` is `None` at parse time and stamped with the
-    /// including file's path at splice (the only place file identity is available).
-    Fail {
-        /// The operator-written reason; `None` for a bare `fail`.
-        reason: Option<String>,
-        /// Source line of the `fail` keyword (for the fault message).
-        line: usize,
-        /// Path of the file the `fail` was loaded from; `None` until stamped at
-        /// splice, then the including file's path (ADR-0039 §C).
-        file: Option<PathBuf>,
-    },
-    /// A workflow-body `foreach k v… in NAME { <steps> }` (ADR-0061 §4, step
-    /// position): the same static clone-and-substitute as the top-level form, but
-    /// emitting N inline steps instead of N definitions.
-    ///
-    /// A **parse-time-only** construct: the v1 loop pass expanded
-    /// every `ForEach` away — splicing each entry's substituted body in place — before
-    /// the const pass, `validate`, lowering, and the interpreter ever run. So no
-    /// downstream consumer observes one; the executor's arm is `unreachable!`. Unlike
-    /// the top-level `RawForEach`, it carries no `order` (a step `foreach` lives inside
-    /// a definition, which has no merged directive order, so declare-before-use is not
-    /// enforced for it — ADR-0061 decision, mirroring order-independent `@{MAP:key}`).
-    ForEach {
-        /// The loop variables, in header order: the first binds each entry's key, the
-        /// rest its value atoms, positionally (ADR-0061 §4).
-        vars: Vec<String>,
-        /// The name of the map this loop iterates. Undefined at expansion ⇒
-        /// `UndefinedForeachMap`.
-        map: String,
-        /// The step body, cloned and substituted once per matching entry, spliced
-        /// inline in place of this node.
-        body: Vec<Step>,
-        /// Source line of the `foreach` keyword (for the header-level diagnostics).
-        line: usize,
-    },
-    /// A v2 proc body or code slot, checked (lang-v2 §7, §8, §12.3): the resolved
-    /// statement tree [`afkd_lang::ir`] builds, run by the engine's v2 evaluator rather
-    /// than by the v1 interpreter. [`crate::lower`] puts one as the whole body of a proc's
-    /// workflow and of each lowered service slot.
-    ///
-    /// Shared behind an `Arc` because a body is cloned with every model clone (a reload
-    /// diff, an instance copy) and is never mutated after lowering.
-    Code {
-        /// The code: its parameters, file, line and statements.
-        code: Arc<afkd_lang::ir::Code>,
-    },
-}
-
-/// Which per-service lifecycle verb a [`Step::AfkdLifecycle`] spells (ADR-0052 §3).
+/// Which per-service lifecycle verb a `daemon.*` service action sends (ADR-0052 §3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LifecycleAction {
     /// `afkd_start` — re-arm a stopped service (a no-op if it is running).
@@ -593,8 +175,7 @@ pub enum LifecycleAction {
 
 impl LifecycleAction {
     /// The verb's keyword spelling — the **single source** of the four strings, so
-    /// the parser, the serializer, the step label, and the fault messages cannot
-    /// drift apart.
+    /// the narration and the fault messages cannot drift apart.
     pub fn keyword(&self) -> &'static str {
         match self {
             LifecycleAction::Start => "afkd_start",
@@ -603,23 +184,6 @@ impl LifecycleAction {
             LifecycleAction::Trigger => "afkd_trigger",
         }
     }
-}
-
-/// Which service a [`Step::AfkdLifecycle`] acts on (ADR-0052 §3): the one executing
-/// the step, or one named outright.
-///
-/// `self` is a reserved word **only in this operand position** — it lexes as an
-/// ordinary bare `Word`, so there is no lexer change — and it selects
-/// [`SelfService`](LifecycleTarget::SelfService) whether written bare or quoted (the
-/// operand's bare/quoted spellings must agree). A service literally *named* `self` is
-/// therefore untargetable by name.
-#[derive(Debug, Clone, PartialEq, Eq, StripSpans)]
-pub enum LifecycleTarget {
-    /// The `self` operand: the service whose body is executing the step.
-    SelfService,
-    /// A named service, resolved against the authored names at load time.
-    // Span-free: a target is a service name, kept wherever it was written.
-    Named(#[strip_spans(keep)] String),
 }
 
 /// One environment binding inside an `env { … }` baseline or an `in_env { … }`
@@ -639,107 +203,16 @@ pub struct EnvBinding {
     pub line: usize,
 }
 
-/// The prompt handed to a [`Step::RunAgent`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, StripSpans)]
-pub enum Prompt {
-    /// Inline prompt text written directly in the configuration.
-    // Span-free: a prompt is text, kept wherever it was written.
-    Inline(#[strip_spans(keep)] String),
-    /// Prompt text drawn from a named file.
-    File(#[strip_spans(keep)] String),
-    /// No prompt was given (the default: `prompt` is just an always-supplied
-    /// override, ADR-0007 §4).
-    #[default]
-    Empty,
-}
-
-/// The per-call overrides a [`Step::RunAgent`] applies to an agent's definition
-/// for one invocation (ADR-0007 §4).
-///
-/// `run_agent NAME { … }` is "invoke this agent with these per-call overrides".
-/// The override block mirrors the agent body's structure (ADR-0007 §4.1): the
-/// call-site `prompt`/`prompt_file`, an optional `timeout`, and a **kindless**
-/// `worker { … }` prop bag of worker-setting overrides. The worker *kind* is the
-/// agent's type and is deliberately absent here — it cannot be changed at the
-/// call site (§4.2).
-///
-/// This type is a plain value and stays vendor-blind: `worker` is just a generic
-/// [`SettingsTree`] the core never interprets. Merging it with the definition to
-/// form the *effective* settings of a call is [`AgentOverride::effective_settings`]
-/// (ADR-0007 §5); the wiring layer validates that effective settings tree through
-/// the worker provider at load time (§5.1).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct AgentOverride {
-    /// The call-site prompt. `prompt` was never special — it is the override you
-    /// always supply (ADR-0007 §4); [`Prompt::Empty`] when none was written.
-    pub prompt: Prompt,
-    /// The call-site deadline override, replacing the definition's `timeout` for
-    /// this invocation when present (ADR-0007 §5).
-    pub timeout: Option<Duration>,
-    /// The call-site `skills` override (ADR-0017 §3): the typed skill-name list
-    /// pulled out of the override's `worker { skills … }` block, replacing the
-    /// definition's `skills` for this invocation when present. `None` means the
-    /// override named no `skills` (the definition's list wins); `Some(list)`
-    /// **replaces** it (lists replace, never append, ADR-0007 §5) — `Some(vec![])`
-    /// is an explicit empty override that clears the list. Typed like `timeout`,
-    /// out of the opaque `worker` tree, so the engine reads it without inspecting
-    /// vendor keys.
-    ///
-    /// Note: `skills` is a newly added public `AgentOverride` field
-    /// (ADR-0017 §3), mirroring the typed `timeout` override.
-    pub skills: Option<Vec<String>>,
-    /// The kindless `worker { … }` worker-setting overrides, opaque to the core
-    /// and deep-merged onto the definition's settings (ADR-0007 §5). Empty when
-    /// no `worker` override block was written.
-    pub worker: SettingsTree,
-}
-
-impl AgentOverride {
-    /// The effective worker settings of this call: the definition's `settings`
-    /// deep-merged with this override's `worker` settings (ADR-0007 §5). A key in
-    /// the override replaces the definition's for scalars/lists/flags; a block in
-    /// both merges recursively; lists replace, never append.
-    pub(crate) fn effective_settings(&self, definition: &SettingsTree) -> SettingsTree {
-        deep_merge(definition, &self.worker)
-    }
-
-    /// The effective deadline of this call: the override's `timeout` when present,
-    /// else the definition's (ADR-0007 §5, replace semantics).
-    pub(crate) fn effective_timeout(&self, definition: Duration) -> Duration {
-        self.timeout.unwrap_or(definition)
-    }
-
-    /// The effective skill-name list of this call (ADR-0017 §3): the override's
-    /// `skills` when present (replacing the definition's, including an explicit
-    /// empty list that clears it), else the definition's — the **replace, not
-    /// append** semantics `timeout` already follows (ADR-0007 §5).
-    pub(crate) fn effective_skills(&self, definition: &[String]) -> Vec<String> {
-        match &self.skills {
-            Some(skills) => skills.clone(),
-            None => definition.to_vec(),
-        }
-    }
-
-    /// Whether this override retunes the agent at all (a non-empty `worker` block,
-    /// a `timeout`, or a `skills` list). A call that only sets a prompt does
-    /// **not** retune, so it reuses the agent's base variant rather than minting a
-    /// new one (ADR-0007 §5.1) — the prompt rides the [`Step::RunAgent`], not the
-    /// agent.
-    pub fn retunes(&self) -> bool {
-        self.timeout.is_some() || self.skills.is_some() || !self.worker.is_empty()
-    }
-}
-
 /// The default service icon when none is written — 🔹 (U+1F539), a single codepoint
 /// that is inherently emoji (no VS16) and unambiguously 2 cells. Mirrored as
 /// `DEFAULT_ICON` in the tui layout (no shared low-level crate makes one worth a
 /// dependency; the group 📜/📦 glyphs are likewise duplicated as literals).
 pub(crate) const DEFAULT_ICON: &str = "🔹";
 
-/// A service: a working location, a [`Trigger`], and a lifecycle trio of step
-/// bodies — `init` (once at start), `on_trigger` (each run), `cleanup` (once at
+/// A service: a working location, a [`Trigger`], and a lifecycle trio of code
+/// slots — `init` (once at start), `on_trigger` (each run), `cleanup` (once at
 /// stop) (ADR-0012 §2). A service with only `on_trigger` is exactly today's
-/// service; `init`/`cleanup` default empty.
+/// service; `init`/`cleanup` default to none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Service {
     /// The service's unique top-level name.
@@ -839,13 +312,12 @@ pub struct Service {
     /// deliberately does not copy.
     pub queue: Option<QueueRef>,
     /// The body run **once at service start**, before the trigger arms and before
-    /// any run is possible (ADR-0012 §2/§5). Empty by default — a service with no
-    /// `init` is exactly today's service. Reuses the [`Step`] grammar verbatim (no
-    /// new step kind).
+    /// any run is possible (ADR-0012 §2/§5). `None` when the slot is not written or
+    /// holds no statements — a service with no `init` is exactly today's service.
     ///
     /// The supervisor runs it before the drive loop and gates the loop on its
     /// success (`engine`'s `run_service_lifecycle`, ADR-0012 Slice B).
-    pub init: Vec<Step>,
+    pub init: Option<Arc<afkd_lang::ir::Code>>,
     /// The body run **on each trigger run** — the per-run body. Declared with the
     /// preferred key `run` (deprecated alias: `on_trigger`, which still loads with a
     /// warning; `on_trigger` was itself the earlier rename of `steps`, and `steps`
@@ -856,20 +328,20 @@ pub struct Service {
     /// (deprecated aliases: `on_trigger`, and before it `steps`). Its runtime
     /// behavior is unchanged — it is still the body the supervisor interprets on
     /// every run.
-    pub on_trigger: Vec<Step>,
+    pub on_trigger: Option<Arc<afkd_lang::ir::Code>>,
     /// The body run **once at service stop**, on every exit path (ADR-0012 §2/§5).
-    /// Empty by default.
+    /// `None` by default.
     ///
     /// Contract: `cleanup` **always runs** — on a clean shutdown, a faulted drive
     /// loop, *and* after a partial or failed `init`. Because it must tolerate a
     /// **half-initialized state**, `cleanup` bodies are written defensively: a
-    /// `delete_file` that may race an absent target uses `{ force true }` to no-op
+    /// `fs.remove_file` that may race an absent target uses `force=true` to no-op
     /// on absence (ADR-0033 §6). A fault inside `cleanup` is best-effort: logged,
     /// but it changes nothing after it (ADR-0012 §5).
     ///
     /// The supervisor runs it on every exit path, including a graceful drain under
     /// the run `StopToken` (`engine`'s `run_service_lifecycle`, ADR-0012 Slices B/C).
-    pub cleanup: Vec<Step>,
+    pub cleanup: Option<Arc<afkd_lang::ir::Code>>,
     /// The trigger's **hook slots** a v2 service fills (`on_claim`, `on_done`, `on_park`,
     /// `on_fail`, lang-v2 §13.8), in source order: bodies the trigger runs around a claim
     /// rather than the supervisor around the service. Empty for every v1 service and every
@@ -918,13 +390,14 @@ pub struct Service {
 
 impl Service {
     /// Every body the service carries: `init`, `on_trigger`, `cleanup` and each hook's, in
-    /// that order — the one walk for what an agent, skill or sandbox a body names must be
-    /// built or seen for.
-    pub fn bodies(&self) -> impl Iterator<Item = &[Step]> {
+    /// that order, the slots not written left out — the one walk for what an agent, skill
+    /// or sandbox a body names must be built or seen for.
+    pub fn bodies(&self) -> impl Iterator<Item = &afkd_lang::ir::Code> {
         [&self.init, &self.on_trigger, &self.cleanup]
             .into_iter()
-            .map(Vec::as_slice)
-            .chain(self.hooks.iter().map(|hook| hook.body.as_slice()))
+            .chain(self.hooks.iter().map(|hook| &hook.body))
+            .flatten()
+            .map(Arc::as_ref)
     }
 }
 
@@ -940,8 +413,9 @@ pub struct TriggerHook {
     /// The slot, `on_claim` … `on_fail`.
     #[strip_spans(keep)]
     pub name: String,
-    /// The code the trigger runs at the slot's moment.
-    pub body: Vec<Step>,
+    /// The code the trigger runs at the slot's moment; `None` when the slot holds no
+    /// statements.
+    pub body: Option<Arc<afkd_lang::ir::Code>>,
 }
 
 /// How a service's copies are sized (`instances`) — the one shape that survives
@@ -1370,461 +844,9 @@ pub struct Agent {
     pub plugin_settings: Vec<(String, afkd_lang::ir::SettingValue)>,
 }
 
-impl Agent {
-    /// The **effective agent variant** of one `run_agent` call: this definition
-    /// merged with the call-site `over` (ADR-0007 §5/§5.1).
-    ///
-    /// An override is "sugar for an anonymous, pre-validated agent variant"
-    /// (ADR-0007 §5.1): a call that retunes the agent ([`AgentOverride::retunes`])
-    /// yields a fresh shell with the effective settings/timeout and a **stable,
-    /// content-derived name** ([`variant_name`]), so the wiring layer can register
-    /// and validate it up front and the interpreter can select it at run time by
-    /// computing the same name. A call that only sets a prompt yields the base
-    /// agent unchanged — the prompt rides the step, not the agent.
-    ///
-    /// The `worker_kind` is always this definition's: an override may not change
-    /// it (ADR-0007 §4.2).
-    pub fn effective_variant(&self, over: &AgentOverride) -> Agent {
-        if !over.retunes() {
-            return self.clone();
-        }
-        let settings = over.effective_settings(&self.settings);
-        let timeout = over.effective_timeout(self.timeout);
-        let skills = over.effective_skills(&self.skills);
-        Agent {
-            name: variant_name(&self.name, over),
-            // A retuned variant keeps its base agent's namespace.
-            namespace: self.namespace.clone(),
-            line: self.line,
-            worker_kind: self.worker_kind.clone(),
-            timeout,
-            skills,
-            settings,
-            plugin_settings: self.plugin_settings.clone(),
-        }
-    }
-}
-
-/// The stable name an effective agent variant is registered and selected under
-/// (ADR-0007 §5.1).
-///
-/// A retuning call-site override resolves to an anonymous agent variant; this
-/// derives that variant's name deterministically from the base agent name and the
-/// override's *retuning* content (its `timeout` and `worker` settings — never the
-/// prompt, which is per-call and does not vary the agent). Computing it the same
-/// way in the wiring layer (which registers and validates the variant) and the
-/// interpreter (which selects it) means a [`WorkerTask`](crate) need carry only
-/// this name — the settings-free task seam of ADR-0006 §5 is preserved.
-///
-/// The name is `<base>#<hash>`: a `#` cannot occur in a parsed agent name (names
-/// are bare-word tokens), so a variant name never collides with a real agent's.
-pub fn variant_name(base: &str, over: &AgentOverride) -> String {
-    use std::hash::{Hash, Hasher};
-    // A non-retuning override shares the base agent's variant (the base name).
-    if !over.retunes() {
-        return base.to_string();
-    }
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    over.timeout.hash(&mut hasher);
-    // The typed `skills` override is retuning content (ADR-0017 §3), so it folds
-    // into the variant identity beside `timeout` and the opaque `worker` tree —
-    // two calls differing only in their skill *list* mint distinct variants. Its
-    // **order** is not semantic, though, so it is folded out: the reload's identity
-    // (`StripSpans`) sorts the list before comparing it, and the two notions of "the
-    // same agent" must not disagree. `None` (inherit) and `Some([])` (clear) stay
-    // distinct — sorting happens inside the `Option`, never collapsing it.
-    let mut skills = over.skills.clone();
-    if let Some(list) = &mut skills {
-        list.sort();
-    }
-    skills.hash(&mut hasher);
-    hash_settings(&over.worker, &mut hasher);
-    format!("{base}#{:016x}", hasher.finish())
-}
-
-/// Fold a settings tree's *content* (keys, values, nested blocks) into a hasher,
-/// ignoring source lines so two structurally identical overrides written on
-/// different lines map to the same variant.
-fn hash_settings(tree: &SettingsTree, hasher: &mut impl std::hash::Hasher) {
-    use std::hash::Hash;
-    for entry in tree.entries() {
-        entry.key.hash(hasher);
-        match &entry.value {
-            None => 0u8.hash(hasher),
-            Some(SettingsValue::Scalar(s)) => {
-                1u8.hash(hasher);
-                s.hash(hasher);
-            }
-            Some(SettingsValue::List(items)) => {
-                2u8.hash(hasher);
-                items.hash(hasher);
-            }
-        }
-        match &entry.block {
-            None => 3u8.hash(hasher),
-            Some(block) => {
-                4u8.hash(hasher);
-                hash_settings(block, hasher);
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    //! The model's pure value helpers (ADR-0007 §5): override merge accessors and
-    //! the content-derived [`variant_name`] / [`hash_settings`]. Trees are
-    //! assembled directly — the model parses nothing.
-
     use super::*;
-    use crate::settings::{SettingsEntry, SettingsTree, SettingsValue};
-
-    fn scalar_entry(key: &str, v: &str) -> SettingsEntry {
-        SettingsEntry {
-            key: key.into(),
-            line: 0,
-            value: Some(SettingsValue::Scalar(v.into())),
-            block: None,
-        }
-    }
-
-    fn tree(entries: Vec<SettingsEntry>) -> SettingsTree {
-        SettingsTree::from_entries(entries)
-    }
-
-    /// `effective_settings` deep-merges the override's `worker` onto the
-    /// definition's settings: a shared key is replaced, a base-only key kept.
-    #[test]
-    fn effective_settings_merges_override_over_definition() {
-        let def = tree(vec![
-            scalar_entry("model", "opus"),
-            scalar_entry("effort", "low"),
-        ]);
-        let over = AgentOverride {
-            worker: tree(vec![scalar_entry("effort", "high")]),
-            ..Default::default()
-        };
-        let merged = over.effective_settings(&def);
-        assert_eq!(merged.scalar("model").unwrap(), "opus");
-        assert_eq!(merged.scalar("effort").unwrap(), "high");
-    }
-
-    /// A call site may write a list key on several lines too: `effective_settings`
-    /// carries **every** one of the override's occurrences, in source order, so the
-    /// vendor reading `list("allowed_tools")` downstream sees both rules. The
-    /// definition's own atoms are still replaced wholesale (ADR-0007 §5), and the
-    /// reading does not depend on whether the definition declared the key at all.
-    #[test]
-    fn effective_settings_folds_a_multi_line_override() {
-        let over = AgentOverride {
-            worker: tree(vec![
-                SettingsEntry {
-                    key: "allowed_tools".into(),
-                    line: 12,
-                    value: Some(SettingsValue::List(vec![
-                        "Bash(git *)".into(),
-                        "Read".into(),
-                    ])),
-                    block: None,
-                },
-                scalar_entry("model", "opus"),
-                SettingsEntry {
-                    key: "allowed_tools".into(),
-                    line: 14,
-                    value: Some(SettingsValue::Scalar("Edit(src/**)".into())),
-                    block: None,
-                },
-            ]),
-            ..Default::default()
-        };
-        let expected = vec![
-            "Bash(git *)".to_string(),
-            "Read".to_string(),
-            "Edit(src/**)".to_string(),
-        ];
-        let declared = tree(vec![
-            scalar_entry("allowed_tools", "WebFetch"),
-            scalar_entry("effort", "high"),
-        ]);
-        let merged = over.effective_settings(&declared);
-        assert_eq!(merged.list("allowed_tools"), expected);
-        assert_eq!(merged.scalar("effort").unwrap(), "high");
-        // …and the same override over a definition that never named the key.
-        let undeclared = tree(vec![scalar_entry("effort", "high")]);
-        assert_eq!(
-            over.effective_settings(&undeclared).list("allowed_tools"),
-            expected
-        );
-    }
-
-    /// `effective_timeout` is the override's when present, else the definition's.
-    #[test]
-    fn effective_timeout_prefers_the_override_then_falls_back() {
-        let def = Duration::from_secs(3600);
-        let with = AgentOverride {
-            timeout: Some(Duration::from_secs(60)),
-            ..Default::default()
-        };
-        assert_eq!(with.effective_timeout(def), Duration::from_secs(60));
-        let without = AgentOverride::default();
-        assert_eq!(without.effective_timeout(def), def);
-    }
-
-    /// `retunes` is true iff the override carries a timeout or non-empty worker.
-    #[test]
-    fn retunes_reflects_timeout_or_worker_presence() {
-        assert!(!AgentOverride::default().retunes());
-        assert!(AgentOverride {
-            timeout: Some(Duration::from_secs(1)),
-            ..Default::default()
-        }
-        .retunes());
-        assert!(AgentOverride {
-            worker: tree(vec![scalar_entry("model", "opus")]),
-            ..Default::default()
-        }
-        .retunes());
-        // A prompt-only override does NOT retune.
-        assert!(!AgentOverride {
-            prompt: Prompt::Inline("go".into()),
-            ..Default::default()
-        }
-        .retunes());
-    }
-
-    fn base_agent() -> Agent {
-        Agent {
-            name: "coder".into(),
-            namespace: String::new(),
-            line: 5,
-            worker_kind: "test-worker".into(),
-            timeout: Duration::from_secs(3600),
-            skills: vec!["code/review".into(), "git/commit".into()],
-            settings: tree(vec![scalar_entry("model", "opus")]),
-            plugin_settings: Vec::new(),
-        }
-    }
-
-    /// `effective_skills` replaces the definition's list with the override's when
-    /// present (lists replace, never append, ADR-0007 §5 / ADR-0017 §3), falling
-    /// back to the definition's when the override names none.
-    #[test]
-    fn effective_skills_replaces_then_falls_back() {
-        let definition = vec!["code/review".to_string(), "git/commit".to_string()];
-        // Override present ⇒ replaces wholesale (NOT a union).
-        let replace = AgentOverride {
-            skills: Some(vec!["git/commit".into()]),
-            ..Default::default()
-        };
-        assert_eq!(
-            replace.effective_skills(&definition),
-            vec!["git/commit".to_string()]
-        );
-        // An explicit empty override clears the list.
-        let clear = AgentOverride {
-            skills: Some(vec![]),
-            ..Default::default()
-        };
-        assert!(clear.effective_skills(&definition).is_empty());
-        // No override ⇒ the definition's list is kept.
-        assert_eq!(
-            AgentOverride::default().effective_skills(&definition),
-            definition
-        );
-    }
-
-    /// A `skills` override alone retunes the agent (ADR-0017 §3): the merged
-    /// variant carries the replaced list, and the variant name reflects it.
-    #[test]
-    fn skills_override_retunes_and_replaces_not_appends() {
-        let agent = base_agent();
-        let over = AgentOverride {
-            skills: Some(vec!["git/commit".into()]),
-            ..Default::default()
-        };
-        assert!(over.retunes());
-        let variant = agent.effective_variant(&over);
-        // Replaced, not appended: just the override's one skill.
-        assert_eq!(variant.skills, vec!["git/commit".to_string()]);
-        assert!(variant.name.starts_with("coder#"));
-        // Two overrides differing only in skills mint distinct variants.
-        let other = AgentOverride {
-            skills: Some(vec!["code/review".into()]),
-            ..Default::default()
-        };
-        assert_ne!(variant_name("coder", &over), variant_name("coder", &other));
-    }
-
-    /// Skill **order** is not part of the variant identity (ADR-0017 §3): the same names
-    /// in another order name the same agent, because `StripSpans` sorts the same list
-    /// before the reload compares it. Folding order out must not fold anything else out:
-    /// a changed list, and `Some([])` against `None`, still mint distinct variants.
-    #[test]
-    fn variant_name_folds_out_skill_order_but_nothing_else() {
-        let skills = |list: Option<Vec<&str>>| AgentOverride {
-            skills: list.map(|l| l.into_iter().map(String::from).collect()),
-            ..Default::default()
-        };
-        let name = |over: &AgentOverride| variant_name("coder", over);
-
-        let ab = skills(Some(vec!["code/review", "git/commit"]));
-        let ba = skills(Some(vec!["git/commit", "code/review"]));
-        assert_eq!(name(&ab), name(&ba), "skill order is not semantic");
-        // …and the merged variants agree, since `effective_variant` names them this way.
-        let agent = base_agent();
-        assert_eq!(
-            agent.effective_variant(&ab).name,
-            agent.effective_variant(&ba).name
-        );
-
-        // Sorted, not ignored: an added skill is a real change.
-        let abc = skills(Some(vec!["code/review", "git/commit", "docs/write"]));
-        assert_ne!(name(&ab), name(&abc));
-        // Duplicates are preserved: `[a, a]` is not `[a]`.
-        assert_ne!(
-            name(&skills(Some(vec!["code/review", "code/review"]))),
-            name(&skills(Some(vec!["code/review"])))
-        );
-        // Clearing the list is not inheriting it — but a `None` override does not retune
-        // at all, so compare it through a retuning sibling field.
-        let cleared = AgentOverride {
-            skills: Some(vec![]),
-            timeout: Some(Duration::from_secs(60)),
-            ..Default::default()
-        };
-        let inherited = AgentOverride {
-            skills: None,
-            timeout: Some(Duration::from_secs(60)),
-            ..Default::default()
-        };
-        assert_ne!(name(&cleared), name(&inherited));
-    }
-
-    /// A non-retuning override yields the base agent unchanged (same name, same
-    /// fields) — the prompt rides the step, not the agent (ADR-0007 §5.1).
-    #[test]
-    fn effective_variant_of_a_prompt_only_override_is_the_base_agent() {
-        let agent = base_agent();
-        let over = AgentOverride {
-            prompt: Prompt::Inline("go".into()),
-            ..Default::default()
-        };
-        let variant = agent.effective_variant(&over);
-        assert_eq!(variant, agent);
-        assert_eq!(variant.name, "coder");
-    }
-
-    /// A retuning override mints a fresh variant: merged settings/timeout, the
-    /// definition's worker kind (an override cannot change it), and a stable
-    /// `<base>#<hash>` name.
-    #[test]
-    fn effective_variant_of_a_retuning_override_mints_a_named_variant() {
-        let agent = base_agent();
-        let over = AgentOverride {
-            timeout: Some(Duration::from_secs(60)),
-            worker: tree(vec![scalar_entry("effort", "high")]),
-            ..Default::default()
-        };
-        let variant = agent.effective_variant(&over);
-        // Worker kind is the definition's; the override cannot change it.
-        assert_eq!(variant.worker_kind, "test-worker");
-        assert_eq!(variant.timeout, Duration::from_secs(60));
-        assert_eq!(variant.settings.scalar("model").unwrap(), "opus");
-        assert_eq!(variant.settings.scalar("effort").unwrap(), "high");
-        assert!(
-            variant.name.starts_with("coder#"),
-            "expected a content-derived variant name, got {}",
-            variant.name
-        );
-        // The name matches the standalone variant_name helper.
-        assert_eq!(variant.name, variant_name("coder", &over));
-    }
-
-    /// `variant_name` is the base name for a non-retuning override, and a stable,
-    /// content-derived `<base>#<hash>` otherwise — independent of source lines.
-    #[test]
-    fn variant_name_is_stable_and_content_derived() {
-        // Non-retuning ⇒ the base name verbatim.
-        assert_eq!(variant_name("a", &AgentOverride::default()), "a");
-
-        // Two overrides with identical retuning content but different lines hash
-        // to the same variant name.
-        let over1 = AgentOverride {
-            timeout: Some(Duration::from_secs(60)),
-            worker: SettingsTree::from_entries(vec![SettingsEntry {
-                key: "effort".into(),
-                line: 1,
-                value: Some(SettingsValue::Scalar("high".into())),
-                block: None,
-            }]),
-            ..Default::default()
-        };
-        let over2 = AgentOverride {
-            timeout: Some(Duration::from_secs(60)),
-            worker: SettingsTree::from_entries(vec![SettingsEntry {
-                key: "effort".into(),
-                line: 99,
-                value: Some(SettingsValue::Scalar("high".into())),
-                block: None,
-            }]),
-            ..Default::default()
-        };
-        assert_eq!(variant_name("a", &over1), variant_name("a", &over2));
-
-        // Different content ⇒ different name.
-        let over3 = AgentOverride {
-            timeout: Some(Duration::from_secs(120)),
-            ..over1.clone()
-        };
-        assert_ne!(variant_name("a", &over1), variant_name("a", &over3));
-    }
-
-    /// `hash_settings` (exercised through `variant_name`) folds every value shape
-    /// — flag (None), scalar, list — and nested blocks, so structurally distinct
-    /// trees produce distinct variant names.
-    #[test]
-    fn hash_settings_distinguishes_value_shapes_and_blocks() {
-        let flag = AgentOverride {
-            worker: tree(vec![SettingsEntry {
-                key: "verbose".into(),
-                line: 0,
-                value: None,
-                block: None,
-            }]),
-            ..Default::default()
-        };
-        let scalar = AgentOverride {
-            worker: tree(vec![scalar_entry("verbose", "on")]),
-            ..Default::default()
-        };
-        let list = AgentOverride {
-            worker: tree(vec![SettingsEntry {
-                key: "verbose".into(),
-                line: 0,
-                value: Some(SettingsValue::List(vec!["a".into(), "b".into()])),
-                block: None,
-            }]),
-            ..Default::default()
-        };
-        let block = AgentOverride {
-            worker: tree(vec![SettingsEntry {
-                key: "verbose".into(),
-                line: 0,
-                value: None,
-                block: Some(tree(vec![scalar_entry("at", "top")])),
-            }]),
-            ..Default::default()
-        };
-        let names: Vec<String> = [&flag, &scalar, &list, &block]
-            .iter()
-            .map(|o| variant_name("a", o))
-            .collect();
-        // All four value/block shapes hash to distinct variant names.
-        let mut unique = names.clone();
-        unique.sort();
-        unique.dedup();
-        assert_eq!(unique.len(), names.len(), "shapes collided: {names:?}");
-    }
 
     #[test]
     fn queue_priority_orders_on_its_rank_and_defaults_to_normal() {

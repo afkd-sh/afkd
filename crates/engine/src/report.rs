@@ -145,7 +145,7 @@ pub trait Reporter: Send + Sync {
     /// Unlike [`quit_requested`](Reporter::quit_requested) and
     /// [`reload_requested`](Reporter::reload_requested), which only breadcrumb, the live
     /// reporter **applies** this one before returning — neither of their hazards exists
-    /// here (see [`afkd_config::Step::AfkdQueue`]), so a body can narrow a lane, do its
+    /// here (see `Interpreter::set_queue_parallelism` in `eval/leaves.rs`), so a body can narrow a lane, do its
     /// work and widen it back within one run. The interpreter holds no registry handle,
     /// which is why the request travels this seam at all.
     ///
