@@ -1568,7 +1568,7 @@ The full table, with the chords each action ships with:
 | `confirm` | `accept` | `[ "y" ]` | confirm the action |
 | `confirm` | `cancel` | `[ "n", "esc" ]` | dismiss the modal |
 
-Each action takes a `list[string]` of **alternative** chords, and either fires it:
+Each action takes a `list[string]` of **alternative** chords, and any one of them runs it:
 
 - A chord is one key press: a printable ASCII character, which is case-sensitive (`"G"` and
   `"g"` are different keys), or a named key from the closed set `up`, `down`, `left`,

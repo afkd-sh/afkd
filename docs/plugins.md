@@ -33,7 +33,7 @@ Every shape may carry skills, because a skill is **data** — see
 Which one do you want?
 
 - You have a work source afkd cannot poll — a tracker, a queue, a mailbox — and you want a
-  service to fire when it has an item. That is a **provider** with a trigger `[[kind]]`.
+  service to run when it has an item. That is a **provider** with a trigger `[[kind]]`.
 - You have an agent runner that is not Claude Code or Codex. That is a **provider** with a
   worker `[[kind]]`.
 - You want to watch or drive a running daemon from something that is not `afkd top`. That
@@ -627,7 +627,7 @@ The last two are the service's `on_done` hook calling the plugin's two actions, 
 |---|---|---|
 | `id` | yes | becomes a component of the run directory's name, so it is capped at 64 characters and may hold only `A-Z a-z 0-9 . _ -` |
 | `key` | no | the claim-journal key, and what every optional call names the unit by; capped at 256 characters, no control characters. Defaults to the `id` |
-| `thread` | no | the run's thread — the key an agent session is resumed under across fires. Same limits as `key`, and defaults to it. Set it when your `key` changes per claim but the work item does not |
+| `thread` | no | the run's thread — the key an agent session is resumed under across runs. Same limits as `key`, and defaults to it. Set it when your `key` changes per claim but the work item does not |
 | `seen` | no | the ids of the comments your `task.md` already carries, so the mid-run watch does not deliver them again |
 | `self` | no | the author id afkd's own comments are posted as, so the mid-run watch never hands them back to the agent |
 | `fields` | no | the item's [handle](#the-tables) fields beyond `id` and `key`, by name, each a value of the `type` its `[[handle.field]]` declares: what `item.title` reads in every slot the item reaches. A name the handle type does not declare, or a value of another type, is a malformed reply. They are fixed when the unit is handed over, and afkd never asks again. A declared field you leave out (or send as `null`) is not delivered: code reading it fails its run, `@local/inbox sent no title for this item` |
@@ -644,11 +644,11 @@ everything below is done for you, and doing it yourself is either impossible or 
 | afkd owns | What that means for you |
 |---|---|
 | the cadence | `poll_interval` (default 30s) is jittered and the first beat is immediate. Do not sleep in `poll`; return promptly |
-| the operator's `[t]` fire | a forced fire from the dashboard polls you off-cadence. A `poll` may arrive at any time |
-| the queue lane | a fire's `queue` lane is entered **before** you are asked, so a lane at capacity means you are not polled |
+| the operator's `[t]` run now | a run forced from the dashboard polls you off-cadence. A `poll` may arrive at any time |
+| the queue lane | a run's `queue` lane is entered **before** you are asked, so a lane at capacity means you are not polled |
 | the claim journal and the run name | afkd mints the run directory and records the claim. `finish` tells you the name it minted |
 | the attempt bound | `max_attempts` (default 1) bounds how many attempts one unit gets |
-| the per-call deadline | 60 seconds per call. A call that does not answer in time counts as a failed fire; afkd restarts your child on the next beat, backing off to 10 minutes while you keep missing |
+| the per-call deadline | 60 seconds per call. A call that does not answer in time counts as a failed call; afkd restarts your child on the next beat, backing off to 10 minutes while you keep missing |
 | the scratch write | you return a unit's text as **data**; afkd writes the file |
 
 That last row is load-bearing. A work item's text is written by someone who is not the
@@ -691,7 +691,7 @@ when its last agent stops. If you do not, there is no watch.
 |---|---|
 | `signal` | the run's terminal control-flow word: `proceed`, `break` or `fault` |
 | `reason` | a fault's own sentence; `null` otherwise |
-| `duration_ms` | the fire's wall-clock span in milliseconds |
+| `duration_ms` | the run's wall-clock span in milliseconds |
 | `cost` | the run's summed agent cost in USD — always present, and `0.0` is a real measurement |
 | `turns`, `tokens` | present **only** when every agent envelope confirmed them |
 | `run_name` | the run directory afkd minted, or `null` if it never got that far |
@@ -825,7 +825,7 @@ slots make.
 
 | Call | When afkd sends it | Your reply |
 |---|---|---|
-| `release` | at the top of a beat, for each claim a previous run left in afkd's journal or whose `finish` you answered `held` — and right after a `poll` that handed over a unit while afkd was stopping, so the unit is not fired into a shutdown | `{"released":true}` if you released it; `false` to keep it and be asked again next arming; `null` if the key names nothing you can release, so afkd forgets it |
+| `release` | at the top of a beat, for each claim a previous run left in afkd's journal or whose `finish` you answered `held` — and right after a `poll` that handed over a unit while afkd was stopping, so no run starts on it during a shutdown | `{"released":true}` if you released it; `false` to keep it and be asked again next arming; `null` if the key names nothing you can release, so afkd forgets it |
 | `renew` | every 5 minutes while a unit's run is in flight, `renewal` counting from 1 | `{"ok":true}`; `false` is logged and the run carries on |
 | `comments` | every 25-35 s while a unit runs, and once more when its last agent stops | `{"comments":[…]}` — every comment on the unit, each with an `id`, an `author`, a `body` and an RFC 3339 `at` (`author_name` defaults to `author`); `null` if you could not look |
 | `classify` | after every attempt, with afkd's own verdict and the attempt's scratch directory — under the service's `persist_runs false`, a directory in the OS temp dir that is gone or moved once you reply | `{"outcome":"clean"}`, `"park"` or `"failed"` — yours is final |
@@ -847,8 +847,8 @@ slots make.
   runs tree (park or failed).
 - **The calls share one child.** A `renew` or a `comments` can arrive while you are between
   other calls, never during one: afkd sends one request at a time and waits for its reply.
-- **A bare fire gets none of them.** `{"fire":true}` with no unit has nothing to release,
-  renew, watch or mark. A `release` naming a key you do not recognise — a bare fire's, say —
+- **A bare run gets none of them.** `{"fire":true}` with no unit has nothing to release,
+  renew, watch or mark. A `release` naming a key you do not recognise — a bare run's, say —
   should be answered `null`.
 - **Credentials travel in `env`.** A skill that needs your tracker's token gets it from the
   unit's `env`, like any other per-unit binding.
@@ -1186,7 +1186,7 @@ malformed reply.
 | the executable will not spawn | the service is **faulted**, naming the kind and the plugin | the step fails, naming the kind and the plugin |
 | the child dies mid-exchange | faulted, with the exit status or signal | the step fails: "exited with status N without writing an outcome envelope" |
 | a reply is not valid JSON, or breaks a bound | faulted, quoting the problem | the step fails: "it wrote a malformed outcome envelope" |
-| a call does not answer in 60s | counted as a failed fire; the child is restarted on the next beat, backing off to 10 minutes | not applicable — the agent's own `timeout` bounds the run |
+| a call does not answer in 60s | counted as a failed call; the child is restarted on the next beat, backing off to 10 minutes | not applicable — the agent's own `timeout` bounds the run |
 | an outcome tag afkd does not know | not applicable | the step fails, quoting the tag |
 
 A hook's action rides the trigger child, so its `call` is a trigger call like any other: a

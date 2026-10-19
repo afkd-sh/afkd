@@ -179,7 +179,7 @@ answered, 1 when it could not be reached.
 launched by a process manager — the shipped systemd unit sets it in `ExecStart` — so the
 daemon may sweep its own cgroup empty as its last act at exit. It is off for every dev,
 test, and manual run, and is never inherited, which is exactly what keeps the sweep from
-firing for a transient `afkd`. Never write it into a hand-run command.
+running for a transient `afkd`. Never write it into a hand-run command.
 
 **Where afkd keeps its files.** Two XDG base directories (ADR-0075), each resolved
 independently:
@@ -1275,8 +1275,8 @@ multi-key sequence like `"g g"` is an error.
 | `confirm`     | `accept`             | `"y"`               | accept the modal                    |
 | `confirm`     | `cancel`             | `"n"` `"esc"`       | dismiss the modal                   |
 
-Two bindings **collide** when one chord fires two actions in one context, and that is an
-error. Contexts are the grain, not scopes: an `output` frame action is live in both
+Two bindings **collide** when one chord is bound to two actions in one context, and that
+is an error. Contexts are the grain, not scopes: an `output` frame action is live in both
 panes, so it collides with either, while the tree and log panes never share one — which is
 why the stock keymap can bind `k` under both. Taking a chord the stock keymap gave another
 action is legal and merely warns: that is the ordinary shape of a rebind.

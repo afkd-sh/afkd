@@ -224,7 +224,7 @@ welcome :: service(interval) {
 // }
 
 // ---- fswatch: a filesystem watcher --------------------------------------------
-// Fires on changes under `paths` (relative to `work_dir`). Depth is the glob's job:
+// Runs on changes under `paths` (relative to `work_dir`). Depth is the glob's job:
 // `*.md` is top-level only, `**/*.md` any depth. `debounce` collapses a burst of
 // saves into one run once the tree is quiet.
 // rebuild_docs :: service(fswatch) {

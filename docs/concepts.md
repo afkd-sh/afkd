@@ -14,8 +14,8 @@ a word, the [glossary](glossary.md) is the table.
 ## Service — the unit afkd supervises
 
 A **service** is one configured project: a name, a working directory, exactly one
-trigger, and the workflow to run when that trigger fires. It is the thing afkd
-owns a loop for — arming it, firing it, restarting it, reporting on it — and it is
+trigger, and the code to run each time that trigger goes off. It is the thing afkd
+owns a loop for — starting it, running it, restarting it, reporting on it — and it is
 the row you see in `afkd top`.
 
 Everything else in the config hangs off a service, or is shared between several.
@@ -45,14 +45,14 @@ change how many run at once, in opposite directions:
 `instances N` materializes several independent copies of one service
 (`name.0`, `name.1`, …) so it can work several items in parallel, while a `queue` is
 a named lane *shared between* services, so at most the lane's declared `parallelism`
-fires — one, unless the declaration says otherwise — run on it at a time, and none at all
+— one, unless the declaration says otherwise — run on it at a time, and none at all
 at `parallelism 0`, which holds the lane.
 
 → [Services](configuration.md#services)
 
 ---
 
-## Trigger and fire — when it happens
+## Trigger and run — when it happens
 
 A **trigger** is the condition that decides *when* a service acts. Exactly one per
 service, and the kind is part of the config:
@@ -62,12 +62,12 @@ service, and the kind is part of the config:
 - **inbound** — `webhook`, an HTTP request that rings a doorbell;
 - **work trackers** — Trello, Gitea, GitHub and GitLab, through their plugins
   (`afkd install @afkd/trello`, …), which poll a board and turn each item into work;
-- **`manual`** — nothing fires it automatically; you press `t` in `afkd top`.
+- **`manual`** — nothing runs it automatically; you press `t` in `afkd top`.
 
-One activation of a trigger is a **fire**. The trigger is the standing condition;
-the fire is the event. Fires of one service are serial — afkd never overlaps two
-runs of the same service — so a slow run delays the next fire rather than racing
-it.
+Each time a trigger goes off, the service gets a **run**. The trigger is the
+standing condition; the run is the event. Runs of one service are serial — afkd
+never overlaps two runs of the same service — so a slow run delays the next one
+rather than racing it.
 
 A work-tracker trigger is the one place a **stranger's text** enters a run. It
 fetches an item somebody else wrote — a card, an issue, a review comment — and
@@ -83,20 +83,22 @@ permissions you give the agent. afkd sets no floor of its own under either.
 
 ---
 
-## Run, step and workflow — what happens
+## Run, step and proc — what happens
 
-A **run** is one execution of a service's `run` body. Each run gets its own scratch
+A **run** is one execution of a service's `on_run`. Each run gets its own scratch
 directory, its own `run.log`, and a `trace.jsonl` you can re-render later with
-`afkd trace`. One fire drives one run.
+`afkd trace`. Each time the trigger goes off, one run starts.
 
-A **step** is one item inside it: `run_cmd` (a shell command), `run_agent` (an AI
-agent), `sleep`, `if`/`times`/`break` for control flow, `create_dir` and friends
-for the filesystem, and the scoping regions — `in_sandbox`, `in_worktree`,
-`in_parallel`, `in_env` — which wrap a block of other steps.
+A **step** is one node of the run: a `$` line (a shell command), an agent send
+(`reviewer <- "…"`), a std call such as `fs.make_dir(…)` or `time.sleep(5s)`,
+`if`/`for`/`break` for control flow, and the scopes — `with sandbox(…)`,
+`with git.worktree(…)`, `with env.vars(…)` and `parallel { }` — which wrap a block
+of other steps.
 
-A **workflow** is a named, reusable list of steps, invoked with `run_workflow`, so
-several services can share one procedure. A service's own `run`, `init` and
-`cleanup` bodies are workflows too — just anonymous ones.
+A **proc** is a named, typed piece of code, called like a function —
+`lint_and_test()` — so several services can share one procedure. A service's own
+`on_start`, `on_run` and `on_stop` slots are code blocks of the same kind, run once
+when it starts, once per run, and once when it stops.
 
 Steps nest, and a run is therefore a tree rather than a list. That is exactly what
 `afkd trace` prints:
@@ -176,8 +178,8 @@ own, so a step can always write its run's artifacts there.
 ## Daemon and client — the two processes
 
 A bare `afkd` is the **daemon**: the headless supervisor that owns the services,
-fires the triggers, and writes the logs. It is what a systemd unit runs, and only
-one may own a given state directory at a time.
+starts the runs its triggers call for, and writes the logs. It is what a systemd
+unit runs, and only one may own a given state directory at a time.
 
 `afkd top` is a **client**: it attaches to a running daemon — over a local socket,
 or a TCP endpoint if the daemon was configured to listen on one — and renders what
@@ -187,7 +189,7 @@ changes nothing; detaching with `q` leaves the daemon running. `afkd status` is
 the one-shot version of the same question.
 
 This split is why the dashboard can be closed and reopened without interrupting
-work, and why a run that fired while nothing was watching is still there when you
+work, and why a run that started while nothing was watching is still there when you
 attach.
 
 → [Daemon and client](configuration.md#daemon-and-client)
@@ -196,10 +198,10 @@ attach.
 
 ## Putting it together
 
-A **trigger** on a **service** produces a **fire**, which starts a **run** of that
-service's workflow. The run executes **steps** in a tree, some of which invoke an
-**agent** through a **worker**, possibly inside a **sandbox**. The **daemon**
-supervises all of it and narrates every step; a **client** watches.
+A **trigger** on a **service** starts a **run** of that service's `on_run`. The run
+executes **steps** in a tree, some of which invoke an **agent** through a
+**worker**, possibly inside a **sandbox**. The **daemon** supervises all of it and
+narrates every step; a **client** watches.
 
 Here is all of that in one config: a **service**, the **trigger** that runs it, the
 **proc** its **run** calls, and the **agent** that proc sends to:

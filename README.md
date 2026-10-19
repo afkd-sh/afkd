@@ -10,10 +10,10 @@ afkd is a daemon that supervises AI agents — systemd for AI agents — and it 
 programmed in the afkd language, a hybrid scripting language: one language for
 scripts you run now, services the daemon runs on a schedule, agents you send
 prompts to, and the shell lines between them. You describe a job once — when it
-fires, what it does, and which agent does it — and afkd runs it while you are
+runs, what it does, and which agent does it — and afkd runs it while you are
 away from keyboard: on a clock, on a file change, on an inbound webhook, or on a
 card landing in a tracker's list. Every command it runs on your behalf goes
-through one confinement seam, and every fire leaves a log and a replayable trace
+through one confinement seam, and every run leaves a log and a replayable trace
 behind.
 
 Before you read further: afkd is Linux-only (its confinement backend is
@@ -23,15 +23,15 @@ Claude Code and Codex.
 
 ## What afkd is
 
-The unit is a **service**: a trigger, a workflow and an agent in one block. The
-trigger says when to fire, the workflow says what to do step by step, and the
-agent says who does the thinking. A running daemon holds every service the config
-declares, schedules them, and fires each one on its own trigger; a **run** is one
-firing, from the first step to the last.
+The unit is a **service**: a trigger, the code it runs and the agents that code
+sends to, in one block. The trigger says when to run, the code says what to do
+step by step, and the agent says who does the thinking. A running daemon holds
+every service the config declares, schedules them, and runs each one on its own
+trigger; a **run** is one execution, from the first step to the last.
 
 The language names no vendor. `service`, `agent`, `sandbox`, `queue` and the `$`
 line are the vocabulary — a model, a forge and a secret are all settings, not
-keywords, so the same workflow reads the same whichever worker executes it.
+keywords, so the same proc reads the same whichever worker executes it.
 [`docs/concepts.md`](docs/concepts.md) explains the pieces; the
 [language guide](docs/language/guide.md) teaches the language and the
 [language reference](docs/language/reference.md) specifies it;
@@ -48,7 +48,7 @@ at all; the single place that says the word `bwrap` is
 [`crates/app/src/confinement.rs:1-31`](crates/app/src/confinement.rs), whose
 module doc records why the choice belongs to the wiring crate (ADR-0011).
 
-Every fire writes a `run.log` — the same narration the console prints — and a
+Every run writes a `run.log` — the same narration the console prints — and a
 `trace.jsonl` that `afkd trace` replays into the run tree afterwards, both under
 `~/.local/state/afkd/runs/<service>/<run>/`. While a daemon is up, `afkd top`
 attaches a dashboard to it over a socket, locally or across the network.
@@ -106,9 +106,9 @@ weekly_bump :: service(daily) {
 ## Build and run it
 
 You need Linux, a Rust toolchain (`cargo`), and `git`. Everything else is
-per-feature rather than up front: the `claude` CLI only when a workflow actually
-runs an agent, Bubblewrap (`bwrap`) only when a step enters an `in_sandbox`
-region. `afkd doctor` reports which of them *your* config wants.
+per-feature rather than up front: the `claude` CLI only when a service actually
+sends to a Claude agent, Bubblewrap (`bwrap`) only when code runs under a
+`sandbox`. `afkd doctor` reports which of them *your* config wants.
 
 ```sh
 git clone https://github.com/afkd-sh/afkd afkd
@@ -256,7 +256,7 @@ afkd's files live; and
 ## How afkd ships itself
 
 afkd develops afkd. A Trello trigger (the `@afkd/trello` plugin) draws a card from a
-watched list and runs a workflow for it; a builder agent works in this repository under an OS sandbox; a
+watched list and starts a run for it; a builder agent works in this repository under an OS sandbox; a
 critic agent gates each phase and only signs off work it would stake its name on;
 a human reviews the result. The issue's state follows the run as it starts,
 finishes or fails.

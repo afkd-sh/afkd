@@ -1,0 +1,1029 @@
+//! The vocabulary contract: **the text a user reads spells none of the words the v2
+//! language retired.**
+//!
+//! `docs/lang-v2.md` §1.4 keeps one word per concept and retires the v1 spelling of
+//! each: a run is not a "fire", a proc is not a `workflow`, a service's lifecycle slots
+//! are `on_start` and `on_stop`, not `init { }` and `cleanup { }` bodies, and a package
+//! is joined by `import`, not `include "…"`. Nothing else stops the old words drifting
+//! back, so this gate reads every surface a user reads:
+//!
+//! - the **published manual**: the pages [`PAGES`] lists, `llms.txt`, the root
+//!   `README.md`, the examples' own Markdown, and the spec outside the sections that
+//!   name the retired words on purpose ([`SPEC_EXEMPT_SECTIONS`]). Prose and code
+//!   examples alike: a fenced example is copied into configs;
+//! - every **`.afkd` file**, its comments included;
+//! - the **CLI's help and error text**: the string literals under `crates/*/src`, less
+//!   the test code ([`rust_text`]).
+//!
+//! What is out of scope, and why:
+//!
+//! - **Rust identifiers and comments.** Renaming the runtime model (a `Workflow` node
+//!   kind, the plugin protocol's `fire` field) is a change of its own, so a literal that
+//!   is one snake-case identifier, a wire or kind name, is not text either.
+//! - **A table's `Retires` column** (the glossary's, §1.4's), which names the retired
+//!   words on purpose. The rest of its row is read.
+//! - **Words §1.4 retires that still mean something else.** `namespace` had no v1
+//!   keyword and today names the std namespace, a pid namespace or a plugin's. `thread`
+//!   is an OS thread, a plugin's wire field or a comment thread, and its v1 spelling
+//!   `@{run:thread}` is still the runtime's session-key template. `stamp` was never a
+//!   v1 spelling; today it is a time stamp. Bare `init` and `cleanup` still name the
+//!   lifecycle in a few runtime messages, so only their v1 code shape is gated here
+//!   (a change renames those messages and widens [`V1_FORMS`] to the bare words).
+//!
+//! The match is a case-insensitive **whole word**, as `\b` reads one: a word joined to
+//! a hyphen or a dot counts (`force-fire`), one inside a longer identifier does not
+//! (`misfire`, `workflow_id`). This file is test code, outside every surface it reads,
+//! so it spells the words it forbids.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::process::Command;
+
+/// The repository root, reached from this crate the way the `llms.txt` contract
+/// reaches it.
+const REPO_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+
+/// The retired words, each matched whole (lower-case here; the match ignores case).
+const RETIRED_WORDS: &[&str] = &[
+    "fire",         // §1.4 run (noun, verb): "fire" as a noun or a verb
+    "fires",        // the same
+    "fired",        // the same
+    "firing",       // the same
+    "workflow",     // §1.4 proc: workflow
+    "workflows",    // the same
+    "run_workflow", // §1.4 proc: the v1 step that ran one
+    "afkd_trigger", // §1.4 run (verb): the v1 step that ran another service
+];
+
+/// The v1 code shapes of words that still mean something else, each matched with a
+/// word boundary before it. Each ends in `"` or `{`, so none needs a boundary after.
+const V1_FORMS: &[&str] = &[
+    "include \"", // §1.4 package: the v1 include statement
+    "init {",     // §1.4 on_start: the v1 init body
+    "cleanup {",  // §1.4 on_stop: the v1 cleanup body
+];
+
+/// Spellings fixed outside the docs, blanked out of a line before it is matched, as
+/// the tracker gate's `HOST_FORMS` are.
+const FIXED_FORMS: &[&str] = &[
+    "\"fire\":",          // the plugin protocol's poll-reply field, which the runtime speaks
+    ".github/workflows/", // GitHub's directory for CI, which the README links
+];
+
+/// A page added there is added here.
+const PAGES: &[&str] = &[
+    "docs/getting-started.md",
+    "docs/concepts.md",
+    "docs/language/overview.md",
+    "docs/language/guide.md",
+    "docs/language/reference.md",
+    "docs/configuration.md",
+    "docs/cli.md",
+    "docs/plugins.md",
+    "docs/glossary.md",
+    "llms.txt",
+    "README.md",
+    SPEC,
+];
+
+/// The v2 spec, read outside its [`SPEC_EXEMPT_SECTIONS`].
+const SPEC: &str = "docs/lang-v2.md";
+
+/// The spec's sections that name retired words on purpose, each with its subsections.
+const SPEC_EXEMPT_SECTIONS: &[&str] = &[
+    "1.4", // the vocabulary, whose table maps each retired word to its term
+    "20",  // the migration guide, which maps each v1 construct to its v2 spelling
+    "21",  // the implementation checklist, which lists the renames and this gate's words
+    "22",  // the decisions, which record why each word was retired
+];
+
+/// Lines that use a retired word in another sense, as `(path, trimmed line)`: each is
+/// allowed in its own file only, and must still be there.
+const ALLOWED_LINES: &[(&str, &str)] = &[
+    // The English idiom, not a run.
+    (
+        "examples/gallery/29-queue-priority/daemon.afkd",
+        "// The one you run by hand when production is on fire. `manual` gives it no schedule",
+    ),
+    // The grammar production for a struct field initializer, not a slot.
+    (
+        "docs/language/reference.md",
+        "inits       = init { ',' init } [ ',' ]",
+    ),
+];
+
+/// The kind of text a tracked file holds, for the files the gate reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Surface {
+    /// A page of the manual, read as Markdown.
+    Page,
+    /// A config file, read whole.
+    Afkd,
+    /// A crate's source, read for its string literals.
+    Rust,
+}
+
+/// Which surface `path` (repo-relative, `/`-separated) is, or `None` when the gate does
+/// not read it.
+fn surface(path: &str) -> Option<Surface> {
+    let segments: Vec<&str> = path.split('/').collect();
+    if PAGES.contains(&path) || (segments[0] == "examples" && path.ends_with(".md")) {
+        Some(Surface::Page)
+    } else if path.ends_with(".afkd") {
+        Some(Surface::Afkd)
+    } else if segments.len() > 3
+        && segments[0] == "crates"
+        && segments[2] == "src"
+        && path.ends_with(".rs")
+    {
+        Some(Surface::Rust)
+    } else {
+        None
+    }
+}
+
+/// Whether `byte` would continue a word as `\b` reads one.
+fn is_word_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+/// The retired spellings `line` holds, each once, in [`RETIRED_WORDS`] then
+/// [`V1_FORMS`] order. ASCII lower-casing keeps every byte offset, so the fixed forms
+/// can be blanked in place and a boundary read off the neighbouring bytes.
+fn retired(line: &str) -> Vec<&'static str> {
+    let mut scanned = line.to_ascii_lowercase();
+    for form in FIXED_FORMS {
+        scanned = scanned.replace(form, &" ".repeat(form.len()));
+    }
+    let bytes = scanned.as_bytes();
+    let starts_word = |at: usize| !at.checked_sub(1).is_some_and(|i| is_word_byte(bytes[i]));
+    let words = RETIRED_WORDS.iter().filter(|word| {
+        scanned.match_indices(**word).any(|(at, _)| {
+            starts_word(at)
+                && !bytes
+                    .get(at + word.len())
+                    .copied()
+                    .is_some_and(is_word_byte)
+        })
+    });
+    let forms = V1_FORMS
+        .iter()
+        .filter(|form| scanned.match_indices(**form).any(|(at, _)| starts_word(at)));
+    words.chain(forms).copied().collect()
+}
+
+/// The section a numbered spec heading opens (`## 20. Migration guide` opens `20`,
+/// `### 20.4 Namespaces` opens `20.4`), or `None` for any other line.
+fn heading_section(line: &str) -> Option<&str> {
+    let rest = line
+        .strip_prefix("##")?
+        .trim_start_matches('#')
+        .strip_prefix(' ')?;
+    let number = rest.split_whitespace().next()?.trim_end_matches('.');
+    let numbered = !number.is_empty()
+        && number
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
+    numbered.then_some(number)
+}
+
+/// The fence a line opens or closes: its character and how many of it lead the line.
+fn fence(line: &str) -> Option<(char, usize)> {
+    let trimmed = line.trim_start();
+    let mark = trimmed.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let run = trimmed.chars().take_while(|&c| c == mark).count();
+    (run >= 3).then_some((mark, run))
+}
+
+/// The lines of a manual page the gate reads, with their 1-based numbers: every line,
+/// fenced or not, less the spec's exempt sections, with a `Retires` column blanked.
+fn page_lines(path: &str, text: &str) -> Vec<(usize, String)> {
+    let spec = path == SPEC;
+    let mut open_fence: Option<(char, usize)> = None;
+    let mut exempt = false;
+    // Within a table: whether its header's last cell is `Retires`.
+    let mut table: Option<bool> = None;
+    let mut lines = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        match (open_fence, fence(line)) {
+            (None, Some(opened)) => open_fence = Some(opened),
+            (Some((mark, run)), Some((closing, len))) if closing == mark && len >= run => {
+                open_fence = None
+            }
+            (None, None) if spec => {
+                if let Some(section) = heading_section(line) {
+                    exempt = SPEC_EXEMPT_SECTIONS.iter().any(|exempt| {
+                        section == *exempt
+                            || section
+                                .strip_prefix(exempt)
+                                .is_some_and(|sub| sub.starts_with('.'))
+                    });
+                }
+            }
+            _ => {}
+        }
+        if exempt {
+            continue;
+        }
+        let row = open_fence.is_none() && line.trim_start().starts_with('|');
+        let mut read = line.to_string();
+        if row {
+            let cell = last_cell(line);
+            let retires = *table.get_or_insert_with(|| line[cell.clone()].trim() == "Retires");
+            if retires {
+                read.replace_range(cell.clone(), &" ".repeat(cell.len()));
+            }
+        } else {
+            table = None;
+        }
+        lines.push((i + 1, read));
+    }
+    lines
+}
+
+/// The byte range of a table row's last cell, between its last two pipes (or after
+/// the last one, when the row does not close with a pipe).
+fn last_cell(row: &str) -> std::ops::Range<usize> {
+    let body = row.trim_end();
+    let body = body.strip_suffix('|').unwrap_or(body);
+    let start = body.rfind('|').map_or(0, |at| at + 1);
+    start..body.len()
+}
+
+/// What the gate reads of a Rust source.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct RustText {
+    /// Each line of every string literal outside test code, with the 1-based source line
+    /// it is on. A literal that is one snake-case identifier is left out: it is a wire
+    /// or kind name, not text.
+    literals: Vec<(usize, String)>,
+    /// The file modules declared under `#[cfg(test)]`, as `mod NAME;`: each name, with
+    /// the literal of its `#[path = "…"]` attribute where it has one.
+    test_mods: Vec<(String, Option<String>)>,
+}
+
+/// The item a `#[cfg(test)]` attribute gates, while the lexer is inside it.
+struct TestItem {
+    /// The bracket depth the attribute sits at: the item ends at a `;` or `,` there, at
+    /// the close of the first `{ }` opened there, or when its enclosing bracket closes.
+    depth: usize,
+    /// The identifiers at that depth, to tell a `mod NAME;` declaration.
+    words: Vec<String>,
+    /// The literal of a `#[path = "…"]` among its attributes.
+    path: Option<String>,
+}
+
+/// Whether `chars` holds `pattern` at `at`.
+fn at(chars: &[char], at: usize, pattern: &str) -> bool {
+    pattern
+        .chars()
+        .enumerate()
+        .all(|(k, c)| chars.get(at + k) == Some(&c))
+}
+
+/// Whether `text` is one lower snake-case identifier (`[a-z][a-z0-9_]*`).
+fn is_identifier(text: &str) -> bool {
+    let mut bytes = text.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_lowercase())
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// The string literals of a Rust `source` outside test code, and the test file modules
+/// it declares, read by a lexer of its own: comments (doc comments included) are
+/// skipped, a char literal is told from a lifetime, and `"…"`, `b"…"` and raw `r#"…"#`
+/// literals are read. A backslash escape reads as two spaces, so `\n` cannot join the
+/// word after it, and a line continuation keeps its newline, so line numbers hold.
+///
+/// An item under `#[cfg(test)]` (the spelling rustfmt leaves) is test code, its
+/// literals dropped. A test module in a file of its own is the walk's to skip, through
+/// [`module_file`].
+fn rust_text(source: &str) -> RustText {
+    let chars: Vec<char> = source.chars().collect();
+    let mut text = RustText::default();
+    let mut test: Option<TestItem> = None;
+    let mut depth = 0usize;
+    let mut line = 1usize;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\n' {
+            line += 1;
+            i += 1;
+        } else if at(&chars, i, "//") {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+        } else if at(&chars, i, "/*") {
+            let mut nested = 0usize;
+            loop {
+                if i >= chars.len() {
+                    break;
+                } else if at(&chars, i, "/*") {
+                    nested += 1;
+                    i += 2;
+                } else if at(&chars, i, "*/") {
+                    nested -= 1;
+                    i += 2;
+                    if nested == 0 {
+                        break;
+                    }
+                } else {
+                    line += usize::from(chars[i] == '\n');
+                    i += 1;
+                }
+            }
+        } else if at(&chars, i, "#[cfg(test)]") {
+            test.get_or_insert(TestItem {
+                depth,
+                words: Vec::new(),
+                path: None,
+            });
+            i += "#[cfg(test)]".len();
+        } else if test.is_some() && at(&chars, i, "#[path = \"") {
+            let start = i + "#[path = \"".len();
+            let len = chars[start..].iter().take_while(|&&c| c != '"').count();
+            if let Some(item) = test.as_mut() {
+                item.path = Some(chars[start..start + len].iter().collect());
+            }
+            i = start + len + 1;
+        } else if c == '"' {
+            let start = line;
+            let (literal, end) = quoted(&chars, i + 1, &mut line);
+            keep(&mut text, test.is_none(), start, literal);
+            i = end;
+        } else if c == '\'' {
+            i += if chars.get(i + 1) == Some(&'\\') {
+                // An escaped char: past the escape, then to the closing quote.
+                3 + chars[i + 3..].iter().take_while(|&&c| c != '\'').count() + 1
+            } else if chars.get(i + 2) == Some(&'\'') {
+                3
+            } else {
+                // A lifetime or a label: its name is the next word.
+                1
+            };
+        } else if c.is_alphanumeric() || c == '_' {
+            let len = chars[i..]
+                .iter()
+                .take_while(|c| c.is_alphanumeric() || **c == '_')
+                .count();
+            let word: String = chars[i..i + len].iter().collect();
+            i += len;
+            let hashes = chars[i..].iter().take_while(|&&c| c == '#').count();
+            if matches!(word.as_str(), "r" | "br" | "cr") && chars.get(i + hashes) == Some(&'"') {
+                let start = line;
+                let (literal, end) = raw(&chars, i + hashes + 1, hashes, &mut line);
+                keep(&mut text, test.is_none(), start, literal);
+                i = end;
+            } else if matches!(word.as_str(), "b" | "c") && chars.get(i) == Some(&'"') {
+                let start = line;
+                let (literal, end) = quoted(&chars, i + 1, &mut line);
+                keep(&mut text, test.is_none(), start, literal);
+                i = end;
+            } else if let Some(item) = test.as_mut().filter(|item| item.depth == depth) {
+                item.words.push(word);
+            }
+        } else if matches!(c, '(' | '[' | '{') {
+            depth += 1;
+            i += 1;
+        } else if matches!(c, ')' | ']' | '}') {
+            depth = depth.saturating_sub(1);
+            i += 1;
+            if test
+                .as_ref()
+                .is_some_and(|item| depth < item.depth || (c == '}' && depth == item.depth))
+            {
+                test = None;
+            }
+        } else if matches!(c, ';' | ',') {
+            i += 1;
+            if let Some(item) = test.take_if(|item| item.depth == depth) {
+                let declared = item.words.iter().position(|word| word == "mod");
+                if let (';', Some(name)) = (c, declared.and_then(|k| item.words.get(k + 1))) {
+                    text.test_mods.push((name.clone(), item.path));
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    text
+}
+
+/// A non-raw literal's text from `from`, just past its opening quote, and the index
+/// past its closing quote, counting the lines it spans into `line`.
+fn quoted(chars: &[char], from: usize, line: &mut usize) -> (String, usize) {
+    let mut literal = String::new();
+    let mut i = from;
+    while i < chars.len() && chars[i] != '"' {
+        if chars[i] == '\\' {
+            let continued = chars.get(i + 1) == Some(&'\n');
+            literal.push_str(if continued { "\n" } else { "  " });
+            *line += usize::from(continued);
+            i += 2;
+        } else {
+            *line += usize::from(chars[i] == '\n');
+            literal.push(chars[i]);
+            i += 1;
+        }
+    }
+    (literal, i + 1)
+}
+
+/// A raw literal's text from `from`, just past its opening quote, closed by a quote
+/// and `hashes` hashes, and the index past that close, counting its lines into `line`.
+fn raw(chars: &[char], from: usize, hashes: usize, line: &mut usize) -> (String, usize) {
+    let close: String = std::iter::once('"')
+        .chain(std::iter::repeat_n('#', hashes))
+        .collect();
+    let mut i = from;
+    while i < chars.len() && !at(chars, i, &close) {
+        *line += usize::from(chars[i] == '\n');
+        i += 1;
+    }
+    (
+        chars[from..i.min(chars.len())].iter().collect(),
+        i + close.len(),
+    )
+}
+
+/// Record a literal that starts on `line`, one entry per line of it, unless it is test
+/// code or one identifier.
+fn keep(text: &mut RustText, outside_tests: bool, line: usize, literal: String) {
+    if outside_tests && !is_identifier(&literal) {
+        for (k, piece) in literal.split('\n').enumerate() {
+            text.literals.push((line + k, piece.to_string()));
+        }
+    }
+}
+
+/// The repo-relative file a `mod NAME;` in `declaring` loads, resolved as rustc does:
+/// a `#[path]` from the declaring file's directory, otherwise `NAME.rs` or
+/// `NAME/mod.rs` in its module directory. A file that is not tracked panics, so a
+/// resolution slip can neither read nor skip the wrong file in silence.
+fn module_file(
+    declaring: &str,
+    name: &str,
+    path: Option<&str>,
+    tracked: &BTreeSet<&str>,
+) -> String {
+    let (dir, file) = declaring.rsplit_once('/').unwrap_or(("", declaring));
+    let join = |dir: &str, rest: &str| {
+        if dir.is_empty() {
+            rest.to_string()
+        } else {
+            format!("{dir}/{rest}")
+        }
+    };
+    let candidates = match path {
+        Some(path) => vec![join(dir, path)],
+        None => {
+            let module_dir = match file {
+                "lib.rs" | "main.rs" | "mod.rs" => dir.to_string(),
+                _ => join(dir, file.trim_end_matches(".rs")),
+            };
+            vec![
+                join(&module_dir, &format!("{name}.rs")),
+                join(&module_dir, &format!("{name}/mod.rs")),
+            ]
+        }
+    };
+    candidates
+        .iter()
+        .find(|candidate| tracked.contains(candidate.as_str()))
+        .unwrap_or_else(|| {
+            panic!(
+                "{declaring} declares test module `{name}`, but none of {candidates:?} is tracked"
+            )
+        })
+        .clone()
+}
+
+/// Every line of `text` holding a retired spelling, as `(line, spelling, trimmed
+/// line)`, for the file at `path`, before the allowlist is applied.
+fn found(path: &str, text: &str) -> Vec<(usize, &'static str, String)> {
+    let lines = match surface(path) {
+        Some(Surface::Page) => page_lines(path, text),
+        Some(Surface::Afkd) => text
+            .lines()
+            .enumerate()
+            .map(|(i, line)| (i + 1, line.to_string()))
+            .collect(),
+        Some(Surface::Rust) => rust_text(text).literals,
+        None => Vec::new(),
+    };
+    lines
+        .iter()
+        .flat_map(|(number, line)| {
+            retired(line)
+                .into_iter()
+                .map(|spelling| (*number, spelling, line.trim().to_string()))
+        })
+        .collect()
+}
+
+/// Every line of the file at `path` holding a retired spelling, as [`found`] reads
+/// them, less the [`ALLOWED_LINES`] of that file: the whole per-file scan.
+fn hits(path: &str, text: &str) -> Vec<(usize, &'static str, String)> {
+    found(path, text)
+        .into_iter()
+        .filter(|(_, _, line)| !ALLOWED_LINES.contains(&(path, line.as_str())))
+        .collect()
+}
+
+#[test]
+fn no_retired_word_in_user_facing_text() {
+    let root = Path::new(REPO_ROOT);
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["ls-files", "-z"])
+        .output()
+        .unwrap_or_else(|e| panic!("cannot run `git ls-files` in {}: {e}", root.display()));
+    assert!(
+        output.status.success(),
+        "`git ls-files` failed in {} — the gate needs a git checkout: {}",
+        root.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let listing = String::from_utf8(output.stdout).expect("git lists UTF-8 paths");
+    let files: BTreeSet<&str> = listing.split('\0').filter(|p| !p.is_empty()).collect();
+    assert!(
+        files.contains("crates/engine/src/lib.rs"),
+        "`git ls-files` listed {} paths but not crates/engine/src/lib.rs — the walk is not \
+         reaching the tree",
+        files.len()
+    );
+
+    let mut texts = BTreeMap::new();
+    for &path in files.iter().filter(|path| surface(path).is_some()) {
+        match std::fs::read_to_string(root.join(path)) {
+            Ok(text) => {
+                texts.insert(path, text);
+            }
+            // Deleted in the working tree but not yet from the index: not in the tree.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => panic!("cannot read {path}: {e}"),
+        }
+    }
+
+    // A test module in a file of its own is test code, as its declaration says.
+    let mut sources = BTreeMap::new();
+    let mut test_files = BTreeSet::new();
+    for (&path, text) in texts
+        .iter()
+        .filter(|(path, _)| surface(path) == Some(Surface::Rust))
+    {
+        let source = rust_text(text);
+        for (name, attr) in &source.test_mods {
+            test_files.insert(module_file(path, name, attr.as_deref(), &files));
+        }
+        sources.insert(path, source);
+    }
+
+    let mut hit_lines = Vec::new();
+    let (mut pages, mut configs, mut rust_files, mut literals) = (Vec::new(), 0, 0, 0);
+    for (&path, text) in texts
+        .iter()
+        .filter(|(path, _)| !test_files.contains(**path))
+    {
+        match surface(path) {
+            Some(Surface::Page) => pages.push(path),
+            Some(Surface::Afkd) => configs += 1,
+            Some(Surface::Rust) => {
+                rust_files += 1;
+                literals += sources[path].literals.len();
+            }
+            None => unreachable!("{path} was read for a surface"),
+        }
+        for (line, spelling, text) in hits(path, text) {
+            hit_lines.push(format!("{path}:{line}: {spelling}: {text}"));
+        }
+    }
+
+    for page in PAGES {
+        assert!(
+            pages.contains(page),
+            "{page} was not read — is it still tracked?"
+        );
+    }
+    assert!(
+        configs > 500,
+        "only {configs} .afkd files read — the walk is not reaching the tree"
+    );
+    assert!(
+        rust_files > 150 && literals > 3000,
+        "only {literals} literals in {rust_files} Rust files read — the lexer is not reaching \
+         the sources"
+    );
+    for module in [
+        "crates/app/src/parity.rs",
+        "crates/app/src/reconcile_matrix.rs",
+        "crates/engine/src/eval/tests.rs",
+    ] {
+        assert!(
+            test_files.contains(module),
+            "{module} is not read as a test module: {test_files:?}"
+        );
+    }
+    for (path, allowed) in ALLOWED_LINES {
+        let text = texts
+            .get(path)
+            .unwrap_or_else(|| panic!("ALLOWED_LINES names {path}, which the gate does not read"));
+        assert!(
+            found(path, text).iter().any(|(_, _, line)| line == allowed),
+            "ALLOWED_LINES allows `{allowed}` in {path}, which no longer holds it — drop the \
+             entry"
+        );
+    }
+    assert!(
+        hit_lines.is_empty(),
+        "retired v1 words in user-facing text (docs/lang-v2.md §1.4):\n{}\n\nReword each one \
+         in §1.4's terms: a run, not a fire; a proc, not a workflow; `on_start`/`on_stop`, \
+         not init/cleanup bodies; `import`, not include. If a line uses the word in another \
+         sense, add it to ALLOWED_LINES in crates/cli/tests/no_retired_words.rs with a \
+         comment saying which.",
+        hit_lines.join("\n")
+    );
+}
+
+#[test]
+fn afkd_fire_added_to_a_doc_is_found() {
+    let added = "Run `afkd fire develop` now.";
+    let page = format!("# The CLI\n\n{added}\n\n```\nafkd run develop\n```\n");
+    assert_eq!(
+        hits("docs/cli.md", &page),
+        vec![(3, "fire", added.to_string())]
+    );
+    for path in [
+        "README.md",
+        "llms.txt",
+        "examples/README.md",
+        "docs/lang-v2.md",
+    ] {
+        assert_eq!(
+            hits(path, &page),
+            vec![(3, "fire", added.to_string())],
+            "{path}"
+        );
+    }
+    let config = format!("// {added}\nservice(manual) x {{}}\n");
+    assert_eq!(
+        hits("examples/gallery/01-x/daemon.afkd", &config),
+        vec![(1, "fire", format!("// {added}"))]
+    );
+    let source = format!("fn help() -> &'static str {{\n    \"{added}\"\n}}\n");
+    assert_eq!(
+        hits("crates/cli/src/x.rs", &source),
+        vec![(2, "fire", added.to_string())]
+    );
+    for (line, spelling) in [
+        ("AFKD FIRE DEVELOP", "fire"),
+        ("Fired at 09:00 · 日本語", "fired"),
+        ("press t to force-fire it", "fire"),
+    ] {
+        assert_eq!(
+            hits("docs/cli.md", line),
+            vec![(1, spelling, line.to_string())],
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn every_retired_spelling_is_found_whole_in_any_case() {
+    for spelling in RETIRED_WORDS.iter().chain(V1_FORMS) {
+        let title = spelling[..1].to_ascii_uppercase() + &spelling[1..];
+        let upper = spelling.to_ascii_uppercase();
+        let text = format!(
+            "first line, clean\n- a {spelling} here\n\n  {title} — 日本語 · ✓\nSET ({upper}\n"
+        );
+        assert_eq!(
+            found("docs/cli.md", &text),
+            vec![
+                (2, *spelling, format!("- a {spelling} here")),
+                (4, *spelling, format!("{title} — 日本語 · ✓")),
+                (5, *spelling, format!("SET ({upper}")),
+            ],
+            "{spelling}"
+        );
+    }
+    // Inside a longer identifier a word is not one; a hyphen or a dot joins nothing.
+    for miss in [
+        "service_fire",
+        "misfire",
+        "workflow_id",
+        "fireworks",
+        "WorkflowKind",
+        "run_workflows_x",
+    ] {
+        assert!(retired(miss).is_empty(), "{miss}");
+    }
+    assert_eq!(retired("force-fire"), ["fire"]);
+    assert_eq!(retired("it fire."), ["fire"]);
+    assert_eq!(retired("a run_workflow step"), ["run_workflow"]);
+    // Each spelling is named once, however often the line holds it.
+    assert_eq!(
+        retired("fire, fire, workflows and fire"),
+        ["fire", "workflows"]
+    );
+    assert!(retired("").is_empty());
+}
+
+#[test]
+fn v1_forms_are_code_shaped() {
+    for (line, spelling) in [
+        ("include \"shared.afkd\"", "include \""),
+        ("  init { $ make setup }", "init {"),
+        ("cleanup {", "cleanup {"),
+        ("    INIT {", "init {"),
+    ] {
+        assert_eq!(retired(line), [spelling], "{line}");
+    }
+    // English, and the v2 slots, are not the v1 forms. Nor is a bare word in a message:
+    // the limit a change lifts once the runtime's messages stop naming them.
+    for line in [
+        "include the file in your config",
+        "on_start() {",
+        "on_init {",
+        "\"init faulted\"",
+        "cleanup failed (best-effort, ignored)",
+    ] {
+        assert!(retired(line).is_empty(), "{line}");
+    }
+}
+
+#[test]
+fn a_fixed_form_is_not_a_mention_but_a_bare_word_beside_it_is() {
+    for line in [
+        "{\"fire\":true}",
+        "    reply({\"fire\": False})",
+        "see .github/workflows/ci.yml",
+        "{\"FIRE\":true} and .GitHub/Workflows/",
+    ] {
+        assert!(retired(line).is_empty(), "{line}");
+    }
+    assert_eq!(retired("{\"fire\":true} — a bare fire"), ["fire"]);
+    assert_eq!(
+        retired(".github/workflows/ is where a workflow lives"),
+        ["workflow"]
+    );
+}
+
+#[test]
+fn the_spec_names_retired_words_only_in_its_exempt_sections() {
+    let spec = "# afkd language v2\n\
+                \n\
+                ## 1. Overview\n\
+                ### 1.3 Conventions\n\
+                a fire in 1.3\n\
+                ### 1.4 Vocabulary\n\
+                a fire in 1.4\n\
+                ## 19. Runtime semantics\n\
+                a fire in 19\n\
+                ## 20. Migration guide\n\
+                a fire in 20\n\
+                ```\n\
+                ## 23. not a heading in a fence\n\
+                a fire in a fence in 20\n\
+                ```\n\
+                ### 20.2 Mapping\n\
+                a fire in 20.2\n\
+                ### Unnumbered, still in 20\n\
+                a fire under an unnumbered heading\n\
+                ## 21. Checklist\n\
+                ### 21.1 Steps\n\
+                a fire in 21.1\n\
+                ## 22. Decisions\n\
+                a fire in 22\n\
+                ## 23. Parked items\n\
+                a fire in 23\n\
+                ## 200. A section that is not 20\n\
+                a fire in 200\n";
+    let lines = |path| -> Vec<String> {
+        hits(path, spec)
+            .into_iter()
+            .map(|(_, _, line)| line)
+            .collect()
+    };
+    assert_eq!(
+        lines(SPEC),
+        [
+            "a fire in 1.3",
+            "a fire in 19",
+            "a fire in 23",
+            "a fire in 200"
+        ]
+    );
+    // Only the spec has sections to exempt: another page is read whole.
+    assert_eq!(lines("docs/cli.md").len(), 11);
+}
+
+#[test]
+fn a_retires_column_is_exempt_but_the_rest_of_its_row_is_not() {
+    let page = "## The core vocabulary\n\
+                \n\
+                | Term | What it names | Retires |\n\
+                |------|---------------|---------|\n\
+                | **run** (verb) | What a trigger does to a service. | \"fire\", \"force-fire\" |\n\
+                | **proc** | Code called like a function, never a workflow. | workflow |\n\
+                | **lane** | A queue · 日本語 | parallelism |\n\
+                \n\
+                | Term | Note |\n\
+                |---|---|\n\
+                | run | not a fire |\n\
+                ```\n\
+                | Term | Retires |\n\
+                | run | fire |\n\
+                ```\n";
+    assert_eq!(
+        hits("docs/glossary.md", page),
+        vec![
+            (
+                6,
+                "workflow",
+                "| **proc** | Code called like a function, never a workflow. |          |"
+                    .to_string()
+            ),
+            (11, "fire", "| run | not a fire |".to_string()),
+            (14, "fire", "| run | fire |".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn rust_text_is_its_non_test_string_literals() {
+    let source = r##"// a fire in a comment
+/// fired, in a doc comment
+/* outer /* nested */ fire */
+fn fire<'a>(x: &'a str) -> &'a str {
+    let quote = '"';
+    let tick = '\'';
+    let kind = "fire";
+    let help = "a run that fired";
+    let wide = "日本語 · ✓ fires";
+    let raw = r#"a "fire" quoted"#;
+    let bytes = b"fired bytes";
+    let joined = "x\nfire";
+    let escaped = "\"fired\"";
+    let wrapped = "first line, \
+                   then a fire";
+    'outer: loop { break 'outer; }
+    x
+}
+
+#[cfg(test)]
+mod tests {
+    const X: &str = "a fire in a test";
+}
+
+#[cfg(test)]
+fn helper() -> &'static str {
+    "fired in a helper"
+}
+
+#[cfg(test)]
+const LIST: [&str; 1] = ["fires in a const"];
+
+#[cfg(test)]
+#[path = "m.rs"]
+mod m;
+
+#[cfg(test)]
+pub(crate) mod plain;
+
+struct S {
+    #[cfg(test)]
+    field: u8,
+}
+
+fn after() -> &'static str {
+    "the run that follows"
+}
+"##;
+    let text = rust_text(source);
+    assert_eq!(
+        text.literals,
+        [
+            (8, "a run that fired"),
+            (9, "日本語 · ✓ fires"),
+            (10, "a \"fire\" quoted"),
+            (11, "fired bytes"),
+            (12, "x  fire"),
+            (13, "  fired  "),
+            (14, "first line, "),
+            (15, "                   then a fire"),
+            (46, "the run that follows"),
+        ]
+        .map(|(line, literal)| (line, literal.to_string()))
+    );
+    assert_eq!(
+        text.test_mods,
+        [
+            ("m".to_string(), Some("m.rs".to_string())),
+            ("plain".to_string(), None),
+        ]
+    );
+    let lines: Vec<usize> = hits("crates/app/src/x.rs", source)
+        .into_iter()
+        .map(|(line, _, _)| line)
+        .collect();
+    assert_eq!(lines, [8, 9, 10, 11, 12, 13, 15]);
+}
+
+#[test]
+fn test_modules_resolve_like_rustc() {
+    let tracked: BTreeSet<&str> = [
+        "crates/app/src/x.rs",
+        "crates/app/src/foo/x.rs",
+        "crates/engine/src/eval/tests.rs",
+        "crates/engine/src/eval/inner/mod.rs",
+        "crates/app/src/reconcile_matrix.rs",
+    ]
+    .into();
+    for (declaring, name, path, expected) in [
+        ("crates/app/src/lib.rs", "x", None, "crates/app/src/x.rs"),
+        ("crates/app/src/main.rs", "x", None, "crates/app/src/x.rs"),
+        (
+            "crates/app/src/foo.rs",
+            "x",
+            None,
+            "crates/app/src/foo/x.rs",
+        ),
+        (
+            "crates/engine/src/eval/mod.rs",
+            "tests",
+            None,
+            "crates/engine/src/eval/tests.rs",
+        ),
+        (
+            "crates/engine/src/eval/mod.rs",
+            "inner",
+            None,
+            "crates/engine/src/eval/inner/mod.rs",
+        ),
+        (
+            "crates/app/src/reconcile.rs",
+            "tests",
+            Some("reconcile_matrix.rs"),
+            "crates/app/src/reconcile_matrix.rs",
+        ),
+    ] {
+        assert_eq!(
+            module_file(declaring, name, path, &tracked),
+            expected,
+            "{declaring}: mod {name}"
+        );
+    }
+    let untracked =
+        std::panic::catch_unwind(|| module_file("crates/app/src/lib.rs", "gone", None, &tracked));
+    assert!(untracked.is_err(), "an untracked test module must panic");
+}
+
+#[test]
+fn only_the_manual_afkd_files_and_crate_sources_are_scanned() {
+    for (path, expected) in [
+        ("docs/cli.md", Some(Surface::Page)),
+        ("docs/glossary.md", Some(Surface::Page)),
+        ("llms.txt", Some(Surface::Page)),
+        ("README.md", Some(Surface::Page)),
+        ("docs/lang-v2.md", Some(Surface::Page)),
+        ("examples/README.md", Some(Surface::Page)),
+        (
+            "examples/plugins/@examples/web_ui/README.md",
+            Some(Surface::Page),
+        ),
+        ("x/y.afkd", Some(Surface::Afkd)),
+        ("examples/gallery/01-x/daemon.afkd", Some(Surface::Afkd)),
+        ("crates/app/src/a/b.rs", Some(Surface::Rust)),
+        ("crates/app/src/lib.rs", Some(Surface::Rust)),
+        ("docs/adr/0001.md", None),
+        ("docs/archive/x.md", None),
+        ("docs/agents/00-conventions.md", None),
+        ("web/README.md", None),
+        ("crates/tui/README.md", None),
+        ("crates/cli/tests/cli.rs", None),
+        ("crates/app/build.rs", None),
+        ("tools/gate", None),
+    ] {
+        assert_eq!(surface(path), expected, "{path}");
+    }
+}
+
+#[test]
+fn an_allowed_line_is_allowed_only_in_its_file() {
+    let (path, line) = ALLOWED_LINES[0];
+    let text = format!("// header\n{line}\n");
+    assert!(hits(path, &text).is_empty());
+    assert_eq!(found(path, &text), vec![(2, "fire", line.to_string())]);
+    assert_eq!(
+        hits("examples/gallery/30-other/daemon.afkd", &text),
+        vec![(2, "fire", line.to_string())]
+    );
+    assert_eq!(
+        hits("README.md", &text),
+        vec![(2, "fire", line.to_string())]
+    );
+    let changed = line.replace("on fire.", "on fire!");
+    let text = format!("// header\n{changed}\n");
+    assert_eq!(hits(path, &text), vec![(2, "fire", changed)]);
+}
