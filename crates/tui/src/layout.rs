@@ -11745,6 +11745,104 @@ mod tests {
     }
 
     #[test]
+    fn the_section_fills_a_fixed_screen_through_a_lane_handover() {
+        // The stretch over time rather than over widths: one fixed screen, and a one-wide lane
+        // whose slot is taken, waited on, released and granted again. The section folds what
+        // the lanes hold into every frame, so each frame has to come out at the screen's width
+        // whatever the counts read — a section that went back to fitting its own content would
+        // draw a short line into a full-width band and nothing else on the screen would notice.
+        const FIXED_SCREEN: usize = 97;
+        let mut m = stretched_at(FIXED_SCREEN);
+        // A second member for the one-wide `ops::io` lane, so its slot has someone to hand to.
+        let mut backfill = CardModel::seed("shipping::io-backfill", "Every 5m", false);
+        backfill.group = "shipping".to_string();
+        backfill.queue = "ops::io".to_string();
+        backfill.queue_parallelism = Some(1);
+        m.cards.push(backfill);
+        let run = Duration::from_secs(42);
+        let reel = [
+            ServiceEvent::RunStarted {
+                service: "shipping::io-sync".to_string(),
+            },
+            ServiceEvent::Queued {
+                service: "shipping::io-backfill".to_string(),
+                queue: "ops::io".to_string(),
+            },
+            // The handover gap: the slot is free and one member is still waiting at the door.
+            ServiceEvent::RunOk {
+                service: "shipping::io-sync".to_string(),
+                elapsed: run,
+            },
+            ServiceEvent::RunStarted {
+                service: "shipping::io-backfill".to_string(),
+            },
+            ServiceEvent::RunOk {
+                service: "shipping::io-backfill".to_string(),
+                elapsed: run,
+            },
+        ];
+        let mut held_waiting = Vec::new();
+        let mut frame = |m: &DashboardModel, step: &str| {
+            let cols = cols_of(m);
+            let v = view(m, m.started);
+            let header = queue_header(&v);
+            assert_eq!(
+                header,
+                queue_header_line(cols),
+                "{step}: the view laid the header on another ladder"
+            );
+            assert_eq!(
+                UnicodeWidthStr::width(header.as_str()),
+                FIXED_SCREEN,
+                "{step}: the section stops short of the screen: {header:?}"
+            );
+            assert_eq!(
+                cell_at(&header, QueueColumn::Waiting.label()),
+                FIXED_SCREEN - 7,
+                "{step}: the header's last label is off its column: {header:?}"
+            );
+            let lanes = queue_cells(&v);
+            assert_eq!(lanes.len(), 3, "{step}: the fixture's three lanes");
+            for (name, line) in &lanes {
+                assert!(
+                    UnicodeWidthStr::width(line.as_str()) <= FIXED_SCREEN,
+                    "{step}: {name}'s line outgrew the screen: {line:?}"
+                );
+            }
+            let io = m
+                .queue_lanes()
+                .iter()
+                .find(|l| l.lane == "ops::io")
+                .map(|l| (l.held, l.waiting))
+                .expect("the ops::io lane");
+            let (_, line) = lanes
+                .iter()
+                .find(|(name, _)| name == "ops::io")
+                .expect("an ops::io row");
+            for (col, want) in [(QueueColumn::Held, io.0), (QueueColumn::Waiting, io.1)] {
+                assert_eq!(
+                    queue_number(line, cols, col),
+                    want.to_string(),
+                    "{step}: ops::io's {col:?} count: {line:?}"
+                );
+            }
+            held_waiting.push(io);
+        };
+        frame(&m, "the base board");
+        for event in reel {
+            let step = format!("after {event:?}");
+            m.apply(event, m.started);
+            frame(&m, &step);
+        }
+        // The reel really moved what the lane holds, so the width held across every count
+        // rather than over one frame drawn six times.
+        assert_eq!(
+            held_waiting,
+            [(0, 0), (1, 0), (1, 1), (0, 1), (1, 0), (0, 0)]
+        );
+    }
+
+    #[test]
     fn the_stretch_lands_only_on_the_capacity_column() {
         // `Capacity` is the sole sink. Every other column keeps its named width at every
         // width the section is given — `Queue` exactly the content fit over the board's own

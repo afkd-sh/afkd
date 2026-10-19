@@ -211,7 +211,7 @@ test suite alone, `tools/rx` runs afkd from the tree, `tools/soak` loop-runs the
 concurrency-heavy engine tests, and `tools/README` documents the rest.
 
 CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs the same steps in
-the same order: Format, Clippy, Build, Site frame generator,
+the same order: Format, Clippy, Build, Site checker module,
 Test. A second job fuzzes the reload-staleness matrix at a high case count; it is
 advisory (`continue-on-error`), and the gate is the committed proptest seed it
 leaves behind, not the job.

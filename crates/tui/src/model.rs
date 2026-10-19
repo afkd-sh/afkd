@@ -3089,9 +3089,8 @@ impl DashboardModel {
     /// no terminal; this is the data hand-off.
     ///
     /// Without it the host-load strip (ADR-0080) is planned against a width of zero and sheds to
-    /// `None` on every frame — `list_view` refuses to draw a strip it cannot measure. Its log twin
-    /// stays crate-internal: nothing outside the shell renders the log view.
-    pub fn set_list_content_width(&mut self, width: usize) {
+    /// `None` on every frame — `list_view` refuses to draw a strip it cannot measure.
+    pub(crate) fn set_list_content_width(&mut self, width: usize) {
         self.ui.list_content_width = width;
     }
 

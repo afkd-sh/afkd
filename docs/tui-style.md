@@ -382,6 +382,25 @@ wider than the field nor a paused one with a run still in flight is one of them:
 its bar cut and marked, not dropped, and the second draws that run's cell and opens on the
 after-bar door like any barred lane.
 
+*Enforced by*, for the stretch,
+`layout::tests::the_section_fills_the_content_width_it_is_given` (the header line
+measures the width it is given, and the last column opens 7 cells from the right edge, over
+long, wide-CJK and one-cell lane names),
+`layout::tests::the_stretch_lands_only_on_the_capacity_column` (the four named widths, the number
+fields and every gutter, across the same widths),
+`layout::tests::a_lane_moves_only_the_bar_and_a_service_moves_nothing` (a lane renamed, dropped
+or added moves only the `Capacity` field's x, and a service renamed past every lane name moves
+nothing),
+`layout::tests::the_stretch_is_purely_additive_below_its_floor` (against a verbatim copy of the
+retired content-fit rule, swept over every width to 400),
+`layout::tests::every_lane_cell_starts_under_its_header_in_both_views` (one `queue_compose` for
+the header and the lanes, at the floor and stretched, in both views),
+`shell::tests::the_queues_section_renders_its_own_table` (the painted section, filling a
+110-column screen on its own ladder) and
+`layout::tests::the_section_fills_a_fixed_screen_through_a_lane_handover` (a fixed 97-cell
+screen, its header full width and every lane line inside it, through a one-wide lane's run,
+wait, release and grant).
+
 On a **narrow** terminal the list sheds whole columns **static configuration
 first, live clocks last** — `Trigger`, then `Next Run`, then `Last Activity`
 (`shell::visible_columns`) — so the columns that survive keep their full named
