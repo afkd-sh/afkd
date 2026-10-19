@@ -56,9 +56,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
-use std::process::ExitStatus;
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
@@ -73,6 +71,7 @@ use afkd_system::{drain_capturing, source_prefix, ChildProcessGroups, SpawnSpec,
 
 use crate::pluginaction;
 use crate::plugins::PluginKind;
+use crate::plugintrigger::exit_sentence;
 use crate::proto::MAX_LINE;
 
 /// The one call this protocol makes. A worker child is task-scoped, so there is no
@@ -298,10 +297,10 @@ impl Worker for PluginWorker {
         self.process_groups.deregister(pgid);
 
         let Some(reply) = reply else {
-            return Err(self.fault(format!(
-                "{} without writing an outcome envelope",
-                exit_note(status)
-            )));
+            // No code means a signal ended it — the engine's own deadline kill reaching a
+            // plugin that had not replied yet is exactly this row.
+            let ended = status.map_or_else(|| "it could not be reaped".to_string(), exit_sentence);
+            return Err(self.fault(format!("{ended} without writing an outcome envelope")));
         };
         let envelope: OutcomeEnvelope = serde_json::from_str(&reply)
             .map_err(|err| self.fault(format!("it wrote a malformed outcome envelope: {err}")))?;
@@ -362,20 +361,6 @@ fn read_reply(mut reader: impl BufRead) -> Option<String> {
         .ok()?;
     let _ = std::io::copy(&mut reader, &mut std::io::sink());
     (read > 0).then(|| String::from_utf8_lossy(&line).into_owned())
-}
-
-/// How the child ended, for the sentence that reports it wrote no envelope — the
-/// operator's only clue about a plugin that produced nothing.
-fn exit_note(status: Option<ExitStatus>) -> String {
-    match status {
-        Some(status) => match status.code() {
-            Some(code) => format!("it exited with status {code}"),
-            // No code means a signal ended it — the engine's own deadline kill reaching
-            // a plugin that had not replied yet is exactly this row.
-            None => format!("it was killed by signal {}", status.signal().unwrap_or(0)),
-        },
-        None => "it could not be reaped".to_string(),
-    }
 }
 
 /// The one request line: the call, the protocol version, the task, and the agent's

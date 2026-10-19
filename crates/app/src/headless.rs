@@ -161,7 +161,7 @@ pub fn run_headless(
     // claim/release/reap. It snapshots the previous run's leftover claims as crash
     // victims, which each forge trigger releases on the remote at its first poll
     // (release-and-retry). A home-path fault degrades to no journal (no reaping).
-    if let Some(path) = crate::claims::journal_path() {
+    if let Ok(path) = crate::state_path(crate::paths::CLAIM_JOURNAL_FILENAME) {
         crate::set_claim_journal(Arc::new(crate::FileClaimJournal::load(path)));
     }
 
@@ -171,7 +171,7 @@ pub fn run_headless(
     // it against the configured service names, which prunes a renamed service's or a
     // retired pool copy's record. A home-path fault degrades to no journal (today's
     // behaviour: nothing restored, nothing recorded).
-    if let Some(path) = crate::due::journal_path() {
+    if let Ok(path) = crate::state_path(crate::paths::DUE_JOURNAL_FILENAME) {
         let owners: Vec<String> = config.services.iter().map(|s| s.name.clone()).collect();
         crate::set_due_journal(Arc::new(crate::FileDueJournal::load(path, &owners)));
     }
@@ -1270,7 +1270,7 @@ pub(crate) fn service_state(
 /// dropped (ADR-0070 §4b). The built-in schedulers (interval/daily/hourly/monthly) and the
 /// run-on-event kinds (fswatch/webhook/none) are **not** pollers.
 fn is_poller(kind: &str, providers: &ProviderRegistry) -> bool {
-    providers.plugin_trigger(kind).is_some()
+    providers.plugins.trigger(kind).is_some()
 }
 
 /// A service's **wire metadata** — the [`ServiceState`] fields a card renders that are
@@ -2413,7 +2413,7 @@ mod tests {
             )
             .expect("manifest");
         }
-        let (plugins, faults) = ProviderRegistry::load_plugins_from(root);
+        let (plugins, faults) = crate::plugins::Plugins::load_from(root);
         assert!(
             faults.is_empty(),
             "fixture manifests are broken: {faults:?}"

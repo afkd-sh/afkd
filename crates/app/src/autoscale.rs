@@ -50,7 +50,7 @@ use afkd_engine::clock::{Clock, WaitOutcome};
 use afkd_engine::control::{ControlSender, ServiceControl};
 use afkd_engine::queue::QueueRegistry;
 use afkd_engine::report::Reporter;
-use afkd_engine::sync::StopToken;
+use afkd_engine::sync::{lock, StopToken};
 use afkd_lang::{
     instance_base, instance_name, instance_split, Config, PoolSpec, Service, ENV_INSTANCE,
     MAX_INSTANCES,
@@ -729,7 +729,7 @@ impl Autoscale {
     /// live `<family>.<k>` the previous config declared, so the first mint cannot collide
     /// with a service the reload left running.
     pub(crate) fn on_reload(&self, new: &Config, result: &Reconcile, running: &HashSet<String>) {
-        *self.config.lock().unwrap_or_else(|p| p.into_inner()) = Arc::new(new.clone());
+        *lock(&self.config) = Arc::new(new.clone());
         let mut pools = self.pools();
         pools.retain(
             |base, pool| match new.services.iter().find(|s| s.name == *base) {
@@ -790,12 +790,12 @@ impl Autoscale {
     /// The pool table, with a poisoned lock recovered rather than propagated (a fold must
     /// never panic on the engine's hot path).
     fn pools(&self) -> MutexGuard<'_, BTreeMap<String, Pool>> {
-        self.pools.lock().unwrap_or_else(|p| p.into_inner())
+        lock(&self.pools)
     }
 
     /// The current config-of-record.
     fn config(&self) -> Arc<Config> {
-        Arc::clone(&self.config.lock().unwrap_or_else(|p| p.into_inner()))
+        Arc::clone(&lock(&self.config))
     }
 
     /// Locate `service` in the pool table: its base and its index.

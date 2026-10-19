@@ -7,7 +7,7 @@
 //! plugin kind up beside its compiled-in ones, so a config naming one resolves.
 //!
 //! **Manifest v2.** A manifest declares `proto = 2` and typed
-//! `[[kind]]`/`[[action]]`/`[[withable]]` tables, read by [`crate::manifest_v2`] into the
+//! `[[kind]]`/`[[action]]`/`[[withable]]` tables, read by [`afkd_lang::manifest`] into the
 //! schema a config's checker reads ([`Plugins::lang_schemas`]); any other `proto` is
 //! refused. A provider's trigger and worker kinds are registered under `<install>.<kind>`
 //! (`@acme/kanban.card`), the spelling a lowered service or agent names.
@@ -29,20 +29,16 @@
 //!
 //! [`load_from`](Plugins::load_from) is **pure over a path**: it takes the root to walk, and
 //! names no plugin and no environment variable. [`Plugins::discover`] is the one-line wrapper that resolves the
-//! real root through [`paths::plugins_dir`](crate::paths::plugins_dir), and only the
-//! registry's discovery constructors reach it.
+//! real root under [`paths::config_dir`](crate::paths::config_dir), and only the
+//! registry's discovery constructors and [`installed_plugins`] reach it.
 
 use std::collections::BTreeMap;
-use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::Deserialize;
-use unicode_width::UnicodeWidthStr;
 
-use afkd_lang::ConfigError;
-
-use crate::manifest_v2;
+use afkd_lang::{ConfigError, PluginShape};
 
 /// The plugin protocol this build speaks (ADR-0082 §6), covering a manifest's format and
 /// the wire its program speaks: manifest v2, the typed manifest of config language v2
@@ -74,32 +70,6 @@ const SKILLS_SUBDIR: &str = "skills";
 /// tree itself and the engine's copy is not reachable from this crate's walk.
 const SKILL_MANIFEST_FILENAME: &str = "SKILL.md";
 
-/// What an installed plugin *is* (ADR-0082 §8). Only a `provider` may declare kinds, and
-/// only a `companion` may declare a `[config]` table; a `conf-pack` is listed and
-/// otherwise inert in this slice.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum Shape {
-    /// Supplies trigger and/or worker kinds — the shape this slice resolves.
-    Provider,
-    /// A program the daemon runs **alongside itself** for as long as it runs — a web UI
-    /// on a port, a notifier, an exporter. It runs whenever it is installed, configured by
-    /// `plugins/@scope/name.afkd`, whose settings the manifest's `[config]` table types.
-    Companion,
-    /// Supplies configuration fragments.
-    ConfPack,
-}
-
-impl fmt::Display for Shape {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Shape::Provider => "provider",
-            Shape::Companion => "companion",
-            Shape::ConfPack => "conf-pack",
-        })
-    }
-}
-
 /// The manifest exactly as it is written, before any of afkd's own rules are applied.
 ///
 /// Unknown fields are **tolerated** — the manifest takes the same posture ADR-0082 §6 sets
@@ -111,7 +81,7 @@ struct Manifest {
     name: String,
     version: String,
     proto: u32,
-    shape: Shape,
+    shape: PluginShape,
     /// Where the plugin was fetched from, carried **spanned**: the install verbs rewrite
     /// exactly this value's bytes — quotes included — when they record the source they
     /// resolved, so every comment, unknown field and key order in the file survives a
@@ -221,7 +191,7 @@ pub(crate) struct InstalledPlugin {
     pub(crate) version: String,
     /// The plugin protocol its manifest declares.
     pub(crate) proto: u32,
-    pub(crate) shape: Shape,
+    pub(crate) shape: PluginShape,
     /// Where it was installed from — a git URL, or a local path.
     pub(crate) source: String,
     /// What it provides, already worded as a config writes it, in declaration order
@@ -237,7 +207,7 @@ pub(crate) struct InstalledPlugin {
     pub(crate) skills: Vec<String>,
     /// The program a provider or a companion *is*: the manifest's `exec`, joined onto
     /// [`dir`](Self::dir) and never executed by discovery. `None` **iff** the shape is
-    /// [`Shape::ConfPack`], which ships no executable.
+    /// [`PluginShape::ConfPack`], which ships no executable.
     pub(crate) exec: Option<PathBuf>,
     /// The plugin's own directory under the plugins root — where discovery found it, so
     /// it is **carried** rather than re-derived from the environment (the registry's
@@ -371,7 +341,7 @@ impl Plugins {
     /// `expected` is the name that directory *is* — its path under the plugins root, which
     /// the caller composes because only the walk knows whether `dir` sits in a scope.
     ///
-    /// Past the header's own rules, the typed tables are read by [`manifest_v2::read`]. A
+    /// Past the header's own rules, the typed tables are read by [`afkd_lang::manifest::read`]. A
     /// config's checker reaches the kinds through [`Self::lang_schemas`], in the plugin's
     /// own namespace, and a provider's trigger and worker kinds are registered under
     /// `<install>.<kind>` for the lowered service and agent to run — so there is no
@@ -409,21 +379,21 @@ impl Plugins {
         // The resolved path is `exec` joined onto the plugin's own directory; nothing runs
         // it, this is discovery.
         let exec = match (manifest.shape, manifest.exec.as_deref()) {
-            (Shape::ConfPack, Some(_)) => {
+            (PluginShape::ConfPack, Some(_)) => {
                 return Err(
                     "declares `exec`, but its shape is `conf-pack`; a conf pack ships \
                      config fragments and no executable"
                         .to_string(),
                 )
             }
-            (Shape::ConfPack, None) if manifest.build.is_some() => {
+            (PluginShape::ConfPack, None) if manifest.build.is_some() => {
                 return Err(
                     "declares `build`, but its shape is `conf-pack`; a conf pack ships \
                      config fragments and has nothing to build"
                         .to_string(),
                 )
             }
-            (Shape::ConfPack, None) => None,
+            (PluginShape::ConfPack, None) => None,
             (shape, None) => {
                 return Err(format!(
                     "declares no `exec`; a `{shape}` is an executable, and only a \
@@ -437,8 +407,8 @@ impl Plugins {
         };
 
         let install = install_name(expected);
-        let read = manifest_v2::read(&text, &install, manifest.shape)?;
-        if let (Shape::Provider, Some(exec)) = (manifest.shape, exec.as_ref()) {
+        let read = afkd_lang::manifest::read(&text, &install, manifest.shape)?;
+        if let (PluginShape::Provider, Some(exec)) = (manifest.shape, exec.as_ref()) {
             let schema = Arc::new(read.schema.clone());
             for (kind, decl) in &schema.triggers {
                 self.triggers.insert(
@@ -554,11 +524,7 @@ impl Plugins {
             .map(|p| afkd_lang::InstalledPlugin {
                 name: install_name(&p.name),
                 dir: p.dir.clone(),
-                shape: match p.shape {
-                    Shape::Provider => afkd_lang::PluginShape::Provider,
-                    Shape::Companion => afkd_lang::PluginShape::Companion,
-                    Shape::ConfPack => afkd_lang::PluginShape::ConfPack,
-                },
+                shape: p.shape,
             })
             .collect()
     }
@@ -595,12 +561,14 @@ impl Plugins {
         self.installed.is_empty()
     }
 
-    /// Load the plugins installed under **this host's** config directory. The one place
-    /// this module reads an anchor, reached only from the registry's discovery
-    /// constructors; an unresolvable anchor is "nothing installed", like an absent root.
+    /// Load the plugins installed under **this host's** `<config dir>/plugins` (ADR-0082
+    /// §9). The one place this module reads an anchor, reached only from the registry's
+    /// discovery constructors and [`installed_plugins`]; an unresolvable anchor is "nothing
+    /// installed", like an absent root, the same way skill resolution skips its root while
+    /// absent.
     pub(crate) fn discover() -> (Self, Vec<ConfigError>) {
-        match crate::paths::plugins_dir() {
-            Some(root) => Plugins::load_from(&root),
+        match crate::paths::config_dir() {
+            Some(dir) => Plugins::load_from(&dir.join(crate::paths::PLUGINS_SUBDIR_LEAF)),
             None => (Plugins::default(), Vec::new()),
         }
     }
@@ -624,7 +592,7 @@ pub(crate) struct ManifestFacts {
     /// What the plugin is — a `companion` is what the daemon runs alongside itself, a
     /// `provider` supplies kinds and actions, and a `conf-pack` is config fragments with no
     /// process at all.
-    pub(crate) shape: Shape,
+    pub(crate) shape: PluginShape,
     /// The program, relative to the plugin's own directory — `None` for a `conf-pack`,
     /// whose payload is config fragments. Carried as the manifest writes it: whether the
     /// value **agrees with the shape** is [`Plugins::load_from`]'s rule, run over the
@@ -818,9 +786,6 @@ pub struct PluginsReport {
 /// The column headers of the listing, in order.
 const HEADERS: [&str; 5] = ["NAME", "VERSION", "SHAPE", "SUPPLIES", "SOURCE"];
 
-/// The blank columns between two cells, matching `afkd runs`'s table.
-const GUTTER: usize = 2;
-
 /// What a plugin that supplies neither a kind nor a skill prints in the `SUPPLIES`
 /// column. The column is no longer the provider-only `KINDS` it once was: a skill is
 /// data, so a companion and a conf-pack fill it too (ADR-0082 amendment).
@@ -845,9 +810,7 @@ fn supplies(row: &InstalledPlugin) -> String {
 /// Compose the `afkd plugins` listing from what is installed under one root. Split from
 /// [`crate::installed_plugins`] so a test renders realistic rows without an anchor.
 ///
-/// Column widths are measured from the rows in terminal **cells** (`unicode-width`), the
-/// same rule `afkd runs` follows, so a CJK or emoji-bearing plugin name does not shear
-/// every column to its right.
+/// The table is `afkd runs`'s ([`crate::runs::table`]), measured in terminal cells.
 pub(crate) fn render_plugins(plugins: &Plugins, faults: &[ConfigError]) -> PluginsReport {
     let mut lines = Vec::with_capacity(plugins.installed().len() + 2);
     lines.push(match plugins.is_empty() {
@@ -855,10 +818,7 @@ pub(crate) fn render_plugins(plugins: &Plugins, faults: &[ConfigError]) -> Plugi
         false => format!(
             "afkd: {} plugin{} installed",
             plugins.installed().len(),
-            match plugins.installed().len() {
-                1 => "",
-                _ => "s",
-            }
+            crate::runs::plural(plugins.installed().len())
         ),
     });
 
@@ -876,14 +836,7 @@ pub(crate) fn render_plugins(plugins: &Plugins, faults: &[ConfigError]) -> Plugi
         })
         .collect();
     if !table.is_empty() {
-        let mut widths = HEADERS.map(UnicodeWidthStr::width);
-        for row in &table {
-            for (width, cell) in widths.iter_mut().zip(row) {
-                *width = (*width).max(cell.width());
-            }
-        }
-        lines.push(padded(&HEADERS.map(String::from), &widths));
-        lines.extend(table.iter().map(|row| padded(row, &widths)));
+        lines.extend(crate::runs::table(&HEADERS, &table));
     }
 
     PluginsReport {
@@ -914,25 +867,14 @@ fn fault_line(error: &ConfigError) -> String {
 /// in this crate means "speak to a daemon over the control socket"). An absent root is
 /// zero rows and zero faults, which the CLI reports as exit 0.
 pub fn installed_plugins() -> PluginsReport {
-    let (plugins, faults) = crate::factories::ProviderRegistry::discover_plugins();
+    let (plugins, faults) = Plugins::discover();
     render_plugins(&plugins, &faults)
-}
-
-/// Join `cells` into one line, each padded to its column's width plus the gutter. The last
-/// column is written bare, so no line carries trailing blanks.
-fn padded(cells: &[String; 5], widths: &[usize; 5]) -> String {
-    let mut line = String::new();
-    for (index, cell) in cells.iter().enumerate() {
-        line.push_str(cell);
-        if index + 1 < cells.len() {
-            line.push_str(&" ".repeat(widths[index].saturating_sub(cell.width()) + GUTTER));
-        }
-    }
-    line
 }
 
 #[cfg(test)]
 mod tests {
+    use unicode_width::UnicodeWidthStr;
+
     use super::*;
 
     /// Plant `<root>/<dir>/afkd-plugin.toml` with `body`. `dir` is the directory name, so a
@@ -1534,7 +1476,7 @@ settings = ["port"]
             .installed_by_install_name("@testplugs/linear")
             .expect("the scoped name resolves");
         assert_eq!(installed.version, "0.3.1");
-        assert_eq!(installed.shape, Shape::Provider);
+        assert_eq!(installed.shape, PluginShape::Provider);
         assert_eq!(installed.dir, tmp.path().join("@testplugs").join("linear"));
         // Its kinds are registered under its scoped install name.
         let trigger = plugins
@@ -1753,7 +1695,7 @@ settings = ["port"]
         let (plugins, faults) = load(tmp.path());
         assert!(faults.is_empty(), "{faults:?}");
         let webui = &plugins.installed()[0];
-        assert_eq!(webui.shape, Shape::Companion);
+        assert_eq!(webui.shape, PluginShape::Companion);
         assert_eq!(webui.shape.to_string(), "companion");
         assert!(webui.kinds.is_empty());
         assert!(webui.schema.triggers.is_empty() && webui.schema.workers.is_empty());
@@ -1805,7 +1747,7 @@ settings = ["port"]
         for installed in plugins.installed() {
             assert_eq!(
                 installed.exec.is_some(),
-                installed.shape != Shape::ConfPack,
+                installed.shape != PluginShape::ConfPack,
                 "`exec` is Some iff the shape is not a conf pack: {installed:?}"
             );
         }
@@ -1992,7 +1934,7 @@ homepage = "https://example.com/afkd-notes"
         let (plugins, faults) = load(tmp.path());
         assert!(faults.is_empty(), "{faults:?}");
         let installed = &plugins.installed()[0];
-        assert_eq!(installed.shape, Shape::ConfPack);
+        assert_eq!(installed.shape, PluginShape::ConfPack);
         assert_eq!(installed.version, "1.2.0");
         assert!(installed.kinds.is_empty(), "{:?}", installed.kinds);
         assert_eq!(installed.exec, None);

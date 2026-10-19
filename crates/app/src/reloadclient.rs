@@ -1,9 +1,9 @@
 //! The one-shot **reload client** (ADR-0079 §2a amendment): `afkd reload`, the sixth
 //! operator verb the daemon has always accepted on its control wire.
 //!
-//! It is [`run_control`](crate::run_control) without a service: the same [`resolve_target`]
-//! precedence, the same [`attach`], the same reader seam, one [`Command::Reload`] frame, and
-//! a read to a verdict. Two things make that read different from its five siblings, and each
+//! It is [`run_control`](crate::run_control) without a service: the same
+//! [`client`](crate::client) dial, the same reader seam, one [`Command::Reload`] frame, and a
+//! read to a verdict. Two things make that read different from its five siblings, and each
 //! is a pure function below so the whole table is testable without a daemon:
 //!
 //! - **The daemon answers on one frame, not on a settle edge.** A reload is global, so there
@@ -28,15 +28,13 @@
 //! grounds.
 
 use std::sync::mpsc;
-use std::thread;
 use std::time::Duration;
 
+use crate::client;
 use crate::control::Report;
 use crate::proto::{Command, Frame, Meta, ReloadOutcome};
-use crate::top::{
-    attach, prompt_password, read_loop, resolve_target, write_frame, Attached, Target,
-};
-use crate::{default_config_path, socket_path, DefaultConfigPathError, Outcome};
+use crate::top::{write_frame, Attached, Target};
+use crate::{socket_path, DefaultConfigPathError, Outcome};
 
 /// How long the daemon has to broadcast its outcome, from the moment the command is written.
 /// Far more generous than [`statusclient`](crate::statusclient)'s 5s, and matched to
@@ -65,66 +63,25 @@ const ANSWER_WAIT: Duration = Duration::from_secs(30);
 /// `crates/cli/tests/e2e_control.rs` drives the whole thing against a real daemon over both
 /// a real socket and a real TCP bind.
 pub fn run_reload(target: Option<String>) -> Result<Outcome, DefaultConfigPathError> {
-    // Read afkd.conf best-effort for the client `top { }` defaults, exactly as `run_top` and
-    // `run_control` do: a load failure just means no configured endpoint/password, not a
-    // fatal.
-    let config = default_config_path().ok().and_then(crate::load_quiet);
-    let spec = resolve_target(target, config.as_ref());
-    let mut target = match spec.addr {
-        Some(addr) => Target::Tcp {
-            addr,
-            password: spec.stored_password,
-        },
+    let mut target = match client::remote(target) {
+        Some(target) => target,
         None => Target::Uds(socket_path()?),
     };
-
-    let attached = match attach(&target) {
-        Ok(attached) => attached,
-        // The endpoint is gated and this dial carried no password (ADR-0060 §6 amendment):
-        // prompt once and redial, the two-step `run_top` takes. `prompt_password` is
-        // best-effort about the terminal, so a piped secret works — but an **empty** answer
-        // (an EOF on a scripted invocation, which reads back as `Ok("")`) must not be
-        // redialled with: that would send an empty password and report the daemon's generic
-        // reject instead of the missing-credential fault the operator actually has.
-        Err(err) if err.challenged => {
-            let entered = prompt_password().unwrap_or_default();
-            if entered.is_empty() {
-                return Ok(refuse(&format!(
-                    "{} requires a password - set it in the client's `top {{ password }}`",
-                    target.label()
-                )));
-            }
-            if let Target::Tcp { password, .. } = &mut target {
-                *password = Some(entered);
-            }
-            match attach(&target) {
-                Ok(attached) => attached,
-                Err(err) => return Ok(refuse(&err.message)),
-            }
-        }
-        Err(err) => return Ok(refuse(&err.message)),
-    };
-
     let Attached {
         reader,
         mut write_half,
         ..
-    } = attached;
+    } = match client::dial(&mut target) {
+        Ok(attached) => attached,
+        Err(message) => return Ok(refuse(&message)),
+    };
     if let Err(err) = write_frame(&mut write_half, &Frame::Command(Command::Reload)) {
         return Ok(refuse(&format!("cannot send the command: {err}")));
     }
-    // The reader runs on its own thread over the client's one line reader, rather than a
-    // read timeout on the socket: a timeout mid-line would leave `read_line`'s partial bytes
-    // in an unspecified state, while `read_loop` already caps every line and skips malformed
-    // ones. It is detached and dies with this one-shot process.
-    let (frames_tx, frames_rx) = mpsc::channel::<Frame>();
-    thread::Builder::new()
-        .name("afkd-reload-read".into())
-        .spawn(move || read_loop(reader, frames_tx))
-        .ok();
+    let frames = client::listen(reader, "afkd-reload-read");
 
     let endpoint = target.label();
-    let (report, warnings) = drive(&frames_rx, ANSWER_WAIT, &endpoint);
+    let (report, warnings) = drive(&frames, ANSWER_WAIT, &endpoint);
     for warning in &warnings {
         eprintln!("{warning}");
     }
@@ -187,31 +144,15 @@ pub(crate) fn classify(frame: &Frame, endpoint: &str) -> Option<(Report, Vec<Str
 /// rather than an `AFKD_*_MS` knob). The warnings are [`classify`]'s; a silent daemon
 /// sent none.
 fn drive(frames: &mpsc::Receiver<Frame>, wait: Duration, endpoint: &str) -> (Report, Vec<String>) {
-    let deadline = std::time::Instant::now() + wait;
-    loop {
-        let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
-            return (silent(endpoint), Vec::new());
-        };
-        match frames.recv_timeout(remaining) {
-            Ok(frame) => {
-                if let Some(answer) = classify(&frame, endpoint) {
-                    return answer;
-                }
-            }
-            // A silent daemon and one that closed the connection are the same verdict here:
-            // no outcome came, so nothing is known about the config on disk.
-            Err(_) => return (silent(endpoint), Vec::new()),
-        }
-    }
+    client::await_frame(frames, wait, |frame| classify(&frame, endpoint))
+        .unwrap_or_else(|| (silent(endpoint), Vec::new()))
 }
 
 /// The verdict for a daemon that took the command and said nothing within the wait, and for
 /// one that hung up mid-reload. One sentence for both: either way no outcome came, so
 /// nothing is known about the config the operator asked about.
 fn silent(endpoint: &str) -> Report {
-    Report::fail(format!(
-        "afkd reload: the daemon at {endpoint} did not answer"
-    ))
+    Report::fail(format!("afkd reload: {}", client::silent(endpoint)))
 }
 
 /// Print a diagnostic **about the invocation** — an unreachable daemon, a missing password,

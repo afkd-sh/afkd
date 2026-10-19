@@ -16,18 +16,13 @@ use afkd_lang::{Config, ConfigError, ConfigWarning, Finding, LoadOutcome};
 
 use crate::factories::ProviderRegistry;
 
-/// The collecting load of the config at `path` — every fault, not the first.
-pub(crate) fn collecting(path: &Path, providers: &ProviderRegistry) -> LoadOutcome {
-    load_v2(path, providers)
-}
-
 /// The strict load of the config at `path`: the config and its warnings, or the first
 /// fault.
 pub(crate) fn strict(
     path: &Path,
     providers: &ProviderRegistry,
 ) -> Result<(Config, Vec<ConfigWarning>), ConfigError> {
-    let outcome = load_v2(path, providers);
+    let outcome = collecting(path, providers);
     match outcome.errors.into_iter().next() {
         Some(first) => Err(first.error),
         // A load carries a config exactly when it carries no error.
@@ -98,13 +93,14 @@ fn process_env(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
-/// The load of `path` against the plugins `providers` carries, warning about each
-/// installed manifest's ignored `[[value]]`s.
-fn load_v2(path: &Path, providers: &ProviderRegistry) -> LoadOutcome {
-    let installed = providers.lang_plugins();
+/// The collecting load of the config at `path` — every fault, not the first — against the
+/// plugins `providers` carries, warning about each installed manifest's ignored
+/// `[[value]]`s.
+pub(crate) fn collecting(path: &Path, providers: &ProviderRegistry) -> LoadOutcome {
+    let installed = providers.plugins.lang_installed();
     let schemas = LangSchemas {
-        plugins: providers.lang_schemas(),
-        plugin_skills: providers.plugin_skill_names(),
+        plugins: providers.plugins.lang_schemas(),
+        plugin_skills: providers.plugins.skill_names(),
         time_zones: Some(afkd_system::wallclock::zone_names()).filter(|names| !names.is_empty()),
     };
     let mut outcome = afkd_lang::load_v2(
@@ -116,7 +112,7 @@ fn load_v2(path: &Path, providers: &ProviderRegistry) -> LoadOutcome {
         },
     );
     let dir = path.parent().unwrap_or(Path::new(""));
-    for (manifest, install, names) in providers.ignored_value_manifests() {
+    for (manifest, install, names) in providers.plugins.ignored_value_manifests() {
         outcome
             .warnings
             .push(ignored_values(dir, &manifest, &install, &names));
@@ -190,6 +186,7 @@ mod tests {
 
     use super::*;
     use crate::host::{parse_tcp_endpoint, AuthPolicy};
+    use crate::plugins::Plugins;
     use crate::testconfig::write_tree;
     use crate::top::{parse_palette, resolve_target};
 
@@ -522,7 +519,7 @@ mod tests {
         ];
         all.extend_from_slice(files);
         let (dir, entry) = write_tree(&all);
-        let (plugins, faults) = ProviderRegistry::load_plugins_from(&dir.path().join("plugins"));
+        let (plugins, faults) = Plugins::load_from(&dir.path().join("plugins"));
         assert!(faults.is_empty(), "{faults:?}");
         (dir, entry, ProviderRegistry::with_plugins(plugins))
     }

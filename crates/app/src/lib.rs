@@ -84,14 +84,14 @@ pub use paths::{default_config_path, DefaultConfigPathError, Family};
 use paths::SKILLS_SUBDIR_LEAF;
 
 mod plugins;
-// The installed-plugin tier (ADR-0082). Only the registry's discovery constructors and
-// `installed_plugins` reach it; every build function takes a `&ProviderRegistry` instead,
-// so nothing on a build path ever walks the plugins root.
+// The installed-plugin tier (ADR-0082). Only the registry's discovery constructors, the
+// install verbs and `installed_plugins` walk it; every build function takes a
+// `&ProviderRegistry` instead, so nothing on a build path ever walks the plugins root.
 pub use plugins::{installed_plugins, PluginsReport};
 
+// Realistic proto 2 manifests (ADR-0083) for the tests of discovery, install and the load.
+#[cfg(test)]
 mod manifest_v2;
-// A proto 2 manifest's typed tables (ADR-0083), read by discovery into the schema a v2
-// config's checker reads.
 
 mod fetch;
 // The three source legs `install`/`update` resolve a plugin through (ADR-0082 §11) — a
@@ -191,6 +191,9 @@ mod host;
 
 mod top;
 pub use top::{run_top, trace_to_engine};
+
+/// The dial the one-shot CLI verbs below share: target, password redial, reader thread.
+mod client;
 
 /// The one-shot control client (ADR-0079 §2a): `afkd start|stop|restart|run <service>` and
 /// `afkd stop --abandon <service>`, sending one operator verb over the same control wire the dashboard uses.
@@ -678,7 +681,7 @@ fn collect_wiring_errors(
     // Hermetic itself: it reads the lowered config, the compiled-in embed, and the plugin
     // inventory the carried registry already holds — never the filesystem.
     warnings.extend(
-        collect_unbundled_skill_warnings(config, &providers.plugin_skill_names())
+        collect_unbundled_skill_warnings(config, &providers.plugins.skill_names())
             .into_iter()
             .map(|w| w.with_source_file(path.to_path_buf())),
     );
@@ -2231,7 +2234,7 @@ fn skill_prep_for(
     // amendment): the app owns the plugins root, the engine only learns that a name's
     // first segment maps to a directory.
     afkd_engine::skills::SkillPrep::new(roots, staging_subdirs)
-        .with_plugin_roots(providers.plugin_skill_roots())
+        .with_plugin_roots(providers.plugins.skill_roots())
         .with_bundled(bootstrap::embedded_skills())
 }
 

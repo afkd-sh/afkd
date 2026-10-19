@@ -273,13 +273,6 @@ pub(crate) const SKILLS_SUBDIR_LEAF: &str = "skills";
 /// discovery over an absent root yields no plugins and no fault.
 pub(crate) const PLUGINS_SUBDIR_LEAF: &str = "plugins";
 
-/// afkd's installed-plugin root, `<config dir>/plugins` (ADR-0082 §9), or `None` when
-/// no anchor resolves — which [`crate::plugins::Plugins::discover`] reads as "nothing
-/// installed", the same way skill resolution skips its root while absent.
-pub(crate) fn plugins_dir() -> Option<PathBuf> {
-    Some(config_dir()?.join(PLUGINS_SUBDIR_LEAF))
-}
-
 /// Resolve one of afkd's two directories (ADR-0075) — the **single** place any of
 /// the four environment variables is read.
 ///

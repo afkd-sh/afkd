@@ -66,7 +66,7 @@ use afkd_engine::sandbox::SandboxStack;
 use afkd_engine::sync::{lock, StopToken};
 use afkd_system::{ChildProcessGroups, SpawnSpec, SpawnStdio};
 
-use crate::plugintrigger::{frame_replies, ReplyLine};
+use crate::plugintrigger::{spawn_framer, ReplyLine};
 use crate::proto::MAX_LINE;
 use crate::DaemonLog;
 
@@ -135,13 +135,14 @@ impl Limits {
     }
 }
 
-/// Whole milliseconds out of one [`Limits::from_env`] variable, or the constant behind it.
+/// Whole milliseconds out of one [`Limits::from_env`] variable (or one of `afkd stop`'s two
+/// waits), or the constant behind it.
 ///
 /// Split out so the fallback is decidable without touching process-global environment,
 /// which every test in this binary shares. A malformed value takes the **same** arm an
 /// absent one does: refusing a daemon over a variable nobody was supposed to set would be
 /// the worse failure.
-fn millis_or(raw: Option<String>, fallback: Duration) -> Duration {
+pub(crate) fn millis_or(raw: Option<String>, fallback: Duration) -> Duration {
     raw.and_then(|raw| raw.parse::<u64>().ok())
         .map_or(fallback, Duration::from_millis)
 }
@@ -528,19 +529,11 @@ impl Supervision {
             self.groups.deregister(pgid);
             return Err("its stdin could not be opened".to_string());
         };
-        let stdout = child.stdout.take();
+        // Bounded at one, exactly as the trigger wire's is. Between the handshake and the
+        // drain thread below, that park is the only backpressure there is, and it lasts
+        // microseconds.
+        let (replies, framer) = spawn_framer(child.stdout.take());
         let stderr = child.stderr.take();
-
-        // Bounded at one, exactly as the trigger wire's is: a child that writes with no
-        // reply outstanding parks its framer instead of growing a buffer for the life of
-        // the daemon. Between the handshake and the drain thread below, that park is the
-        // only backpressure there is, and it lasts microseconds.
-        let (tx, replies) = mpsc::sync_channel::<ReplyLine>(1);
-        let framer = thread::spawn(move || {
-            if let Some(out) = stdout {
-                frame_replies(BufReader::new(out), &tx);
-            }
-        });
 
         if let Err(problem) = self.greet(&mut stdin, &replies) {
             drop(stdin);

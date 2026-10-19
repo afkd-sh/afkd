@@ -235,15 +235,8 @@ pub struct RunsReport {
 /// one extra line at the top — `render_status`'s `who` posture: the table itself is one
 /// document rendered one way on both transports.
 pub fn render_runs(rows: &[RunRow], now_ms: u64, endpoint: Option<&str>) -> RunsReport {
-    let table: Vec<[String; 5]> = rows.iter().map(|row| cells(row, now_ms)).collect();
-    let mut widths = HEADERS.map(UnicodeWidthStr::width);
-    for row in &table {
-        for (width, cell) in widths.iter_mut().zip(row) {
-            *width = (*width).max(cell.width());
-        }
-    }
-
-    let mut lines = Vec::with_capacity(table.len() + 2);
+    let body: Vec<[String; 5]> = rows.iter().map(|row| cells(row, now_ms)).collect();
+    let mut lines = Vec::with_capacity(body.len() + 2);
     if let Some(endpoint) = endpoint {
         let services: BTreeSet<&str> = rows.iter().map(|row| row.service.as_str()).collect();
         lines.push(format!(
@@ -254,9 +247,23 @@ pub fn render_runs(rows: &[RunRow], now_ms: u64, endpoint: Option<&str>) -> Runs
             plural(services.len()),
         ));
     }
-    lines.push(padded(&HEADERS.map(String::from), &widths));
-    lines.extend(table.iter().map(|row| padded(row, &widths)));
+    lines.extend(table(&HEADERS, &body));
     RunsReport { lines }
+}
+
+/// `headers` and `rows` as aligned lines, the header first — the table `afkd runs` and
+/// `afkd plugins` both print. Widths are measured in terminal cells (`unicode-width`), so a
+/// CJK or emoji-bearing cell does not shear the columns to its right.
+pub(crate) fn table(headers: &[&str; 5], rows: &[[String; 5]]) -> Vec<String> {
+    let mut widths = headers.map(UnicodeWidthStr::width);
+    for row in rows {
+        for (width, cell) in widths.iter_mut().zip(row) {
+            *width = (*width).max(cell.width());
+        }
+    }
+    std::iter::once(padded(&headers.map(String::from), &widths))
+        .chain(rows.iter().map(|row| padded(row, &widths)))
+        .collect()
 }
 
 /// One row's five cells, in [`HEADERS`] order.
@@ -295,7 +302,7 @@ fn padded(cells: &[String; 5], widths: &[usize; 5]) -> String {
 }
 
 /// The plural `s` for a count, so the wire header reads `1 run across 1 service`.
-fn plural(count: usize) -> &'static str {
+pub(crate) fn plural(count: usize) -> &'static str {
     if count == 1 {
         ""
     } else {

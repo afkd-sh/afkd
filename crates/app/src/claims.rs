@@ -32,6 +32,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use afkd_engine::claimjournal::ClaimJournal;
+use afkd_engine::sync::lock;
 use afkd_lang::fold_name;
 
 /// The process-wide claim journal a headless run installs (ADR-0059). Unset on the
@@ -86,16 +87,17 @@ impl FileClaimJournal {
         }
     }
 
-    /// Persist the live set to `path` atomically (temp + rename), best-effort.
+    /// Persist the live set to `path` as `{ "<owner>": ["<key>", …], … }`, atomically
+    /// (temp + rename) and best-effort. Pretty: an operator `cat`s claims.json to see who
+    /// holds what.
     fn flush(&self, live: &BTreeMap<String, BTreeSet<String>>) {
-        let json = serialize(live);
-        crate::atomic::write_atomic_json(&self.path, json.as_bytes());
+        crate::atomic::write_pretty_json(&self.path, live);
     }
 }
 
 impl ClaimJournal for FileClaimJournal {
     fn claim(&self, owner: &str, key: &str) {
-        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let mut inner = lock(&self.inner);
         inner
             .live
             .entry(fold_name(owner))
@@ -107,7 +109,7 @@ impl ClaimJournal for FileClaimJournal {
     }
 
     fn release(&self, owner: &str, key: &str) {
-        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let mut inner = lock(&self.inner);
         let owner = fold_name(owner);
         if let Some(keys) = inner.live.get_mut(&owner) {
             keys.remove(key);
@@ -129,7 +131,7 @@ impl ClaimJournal for FileClaimJournal {
     }
 
     fn abandon(&self, owner: &str, key: &str) {
-        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let mut inner = lock(&self.inner);
         // Both sets: `live` so the key persists into `claims.json` and is a victim
         // again after a restart, `victims` so THIS process's reaper sees it on the
         // next beat rather than the recovery waiting for one.
@@ -149,34 +151,13 @@ impl ClaimJournal for FileClaimJournal {
     }
 
     fn in_flight(&self, owner: &str) -> Vec<String> {
-        let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let inner = lock(&self.inner);
         inner
             .victims
             .get(&fold_name(owner))
             .map(|keys| keys.iter().cloned().collect())
             .unwrap_or_default()
     }
-}
-
-/// Serialize the journal map to `{ "<owner>": ["<key>", …], … }`.
-fn serialize(map: &BTreeMap<String, BTreeSet<String>>) -> String {
-    let obj: serde_json::Map<String, serde_json::Value> = map
-        .iter()
-        .map(|(owner, keys)| {
-            let arr: Vec<serde_json::Value> = keys
-                .iter()
-                .map(|k| serde_json::Value::from(k.clone()))
-                .collect();
-            (owner.clone(), serde_json::Value::from(arr))
-        })
-        .collect();
-    // Pretty-print: an operator `cat`s claims.json to see who holds what. Fall
-    // back to compact on the can't-happen serialize error (flush is best-effort),
-    // and end with a newline; `parse` reads via `from_str`, which ignores it.
-    let value = serde_json::Value::Object(obj);
-    let mut s = serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string());
-    s.push('\n');
-    s
 }
 
 /// Parse a journal map from JSON (`None` on any structural fault, treated as empty).
@@ -193,12 +174,6 @@ fn parse(s: &str) -> Option<BTreeMap<String, BTreeSet<String>>> {
         map.insert(owner.clone(), set);
     }
     Some(map)
-}
-
-/// The path the file journal persists to, `~/.local/state/afkd/claims.json` — a thin wrapper
-/// over [`crate::state_path`] so `run_headless` names it in one place.
-pub(crate) fn journal_path() -> Option<PathBuf> {
-    crate::state_path(crate::paths::CLAIM_JOURNAL_FILENAME).ok()
 }
 
 #[cfg(test)]
@@ -314,9 +289,12 @@ mod tests {
     }
 
     #[test]
-    fn serialize_is_pretty_and_round_trips() {
+    fn the_written_journal_is_pretty_and_round_trips() {
         // A realistic journal: >1 owner, an owner holding >1 key, and the `#`/`/`
         // chars the journal really stores inside key strings.
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let path = dir.path().join("claims.json");
+        let journal = FileClaimJournal::load(path.clone());
         let mut map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         map.insert(
             "svc".to_string(),
@@ -329,7 +307,13 @@ mod tests {
             ["widgets#7".to_string()].into_iter().collect(),
         );
 
-        let s = serialize(&map);
+        for (owner, keys) in &map {
+            for key in keys {
+                journal.claim(owner, key);
+            }
+        }
+
+        let s = std::fs::read_to_string(&path).expect("the journal persisted");
         assert!(s.ends_with('\n'), "claims.json ends with a newline");
         assert!(
             s.contains("\n  \""),

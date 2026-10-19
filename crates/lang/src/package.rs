@@ -52,7 +52,8 @@ use crate::resolve::is_reserved_word;
 use crate::suggest::nearest;
 
 /// What an installed plugin is, by its manifest's `shape` (§16).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum PluginShape {
     /// Provides kinds, actions or withables to the files that import it.
     Provider,

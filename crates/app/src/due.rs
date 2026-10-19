@@ -27,6 +27,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use afkd_engine::duejournal::DueJournal;
+use afkd_engine::sync::lock;
 
 /// The process-wide due journal a headless run installs. Unset on the hermetic
 /// `validate` / `doctor` build, so nothing is ever read or written there.
@@ -72,26 +73,23 @@ impl FileDueJournal {
             due: Mutex::new(due),
         };
         if pruned {
-            let due = journal
-                .due
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .clone();
+            let due = lock(&journal.due).clone();
             journal.flush(&due);
         }
         journal
     }
 
-    /// Persist the map to `path` atomically (temp + rename), best-effort.
+    /// Persist the map to `path` as `{ "<owner>": <epoch-ms>, … }`, atomically (temp +
+    /// rename) and best-effort. Pretty: an operator `cat`s due.json to see when each timer
+    /// is next due.
     fn flush(&self, due: &BTreeMap<String, u64>) {
-        let json = serialize(due);
-        crate::atomic::write_atomic_json(&self.path, json.as_bytes());
+        crate::atomic::write_pretty_json(&self.path, due);
     }
 }
 
 impl DueJournal for FileDueJournal {
     fn due_in(&self, owner: &str) -> Option<Duration> {
-        let due = self.due.lock().unwrap_or_else(|p| p.into_inner());
+        let due = lock(&self.due);
         let at_ms = *due.get(owner)?;
         // A passed instant is `ZERO`, never a negative gap: that is the trigger's
         // "one run fell due while afkd was down" signal.
@@ -101,7 +99,7 @@ impl DueJournal for FileDueJournal {
     }
 
     fn set_due_in(&self, owner: &str, gap: Duration) {
-        let mut due = self.due.lock().unwrap_or_else(|p| p.into_inner());
+        let mut due = lock(&self.due);
         let at_ms = crate::status::now_ms().saturating_add(gap.as_millis() as u64);
         due.insert(owner.to_string(), at_ms);
         let snapshot = due.clone();
@@ -110,7 +108,7 @@ impl DueJournal for FileDueJournal {
     }
 
     fn clear(&self, owner: &str) {
-        let mut due = self.due.lock().unwrap_or_else(|p| p.into_inner());
+        let mut due = lock(&self.due);
         if due.remove(owner).is_none() {
             // Nothing recorded for this owner: the overwhelmingly common case (every stop
             // of a `catch_up`-free service goes through here), so it must not write.
@@ -122,38 +120,11 @@ impl DueJournal for FileDueJournal {
     }
 }
 
-/// Serialize the journal map to `{ "<owner>": <epoch-ms>, … }`.
-fn serialize(due: &BTreeMap<String, u64>) -> String {
-    let obj: serde_json::Map<String, serde_json::Value> = due
-        .iter()
-        .map(|(owner, at_ms)| (owner.clone(), serde_json::Value::from(*at_ms)))
-        .collect();
-    // Pretty-print: an operator `cat`s due.json to see when each timer is next due. Fall
-    // back to compact on the can't-happen serialize error (the flush is best-effort), and
-    // end with a newline; `parse` reads via `from_str`, which ignores it.
-    let value = serde_json::Value::Object(obj);
-    let mut s = serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string());
-    s.push('\n');
-    s
-}
-
 /// Parse a journal map from JSON (`None` on any structural fault, treated as empty). A
 /// single non-numeric entry poisons the whole file rather than being skipped: a due
 /// instant we cannot read is not one we should guess at.
 fn parse(s: &str) -> Option<BTreeMap<String, u64>> {
-    let value: serde_json::Value = serde_json::from_str(s).ok()?;
-    let obj = value.as_object()?;
-    let mut due = BTreeMap::new();
-    for (owner, at_ms) in obj {
-        due.insert(owner.clone(), at_ms.as_u64()?);
-    }
-    Some(due)
-}
-
-/// The path the file journal persists to, `~/.local/state/afkd/due.json` — a thin wrapper
-/// over [`crate::state_path`] so `run_headless` names it in one place.
-pub(crate) fn journal_path() -> Option<PathBuf> {
-    crate::state_path(crate::paths::DUE_JOURNAL_FILENAME).ok()
+    serde_json::from_str(s).ok()
 }
 
 #[cfg(test)]

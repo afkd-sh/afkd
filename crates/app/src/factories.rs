@@ -14,7 +14,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -25,7 +25,7 @@ use afkd_engine::schedule::{
     DailySchedule, DayTarget, HourlySchedule, MonthlySchedule, Nth, OrdinalDay,
 };
 use afkd_engine::step::Body;
-use afkd_engine::sync::StopToken;
+use afkd_engine::sync::{lock, StopToken};
 use afkd_engine::trigger::{
     DailyTrigger, HourlyTrigger, IntervalTrigger, ManualTrigger, MonthlyTrigger, Trigger,
 };
@@ -36,16 +36,16 @@ use afkd_engine::webhooksource::{DeliveryOutcome, WebhookSource};
 use afkd_engine::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
 use afkd_forge::drive::{DisposeRunDir, UnitTrigger};
 use afkd_lang::{
-    daily_config, fswatch_config, hourly_config, instance_base, interval_config, manual_config,
-    monthly_config, webhook_config, Agent, Config, ConfigError, ConfigWarning, DayTargetToken,
-    EventKindToken, Finding, OrdinalDayToken, OrdinalToken, SettingsError, SettingsSchema,
+    daily_config, fswatch_config, hourly_config, interval_config, manual_config, monthly_config,
+    webhook_config, Agent, Config, ConfigError, ConfigWarning, DayTargetToken, EventKindToken,
+    Finding, OrdinalDayToken, OrdinalToken, PluginShape, SettingsError, SettingsSchema,
     SettingsTree,
 };
 use afkd_system::{ChildProcessGroups, LazyFsWatch, SystemClock, SystemWallClock, WebhookRegistry};
 
 use crate::companion::CompanionSpec;
 use crate::pluginaction;
-use crate::plugins::{ActionProvider, InstalledPlugin, PluginKind, Plugins, Shape};
+use crate::plugins::{PluginKind, Plugins};
 use crate::plugintrigger::{PluginSpine, PluginTrigger, PluginUnits};
 use crate::pluginworker::PluginWorker;
 use crate::{
@@ -259,7 +259,7 @@ pub(crate) enum WorkerProvision<'a> {
 pub struct ProviderRegistry {
     workers: HashMap<&'static str, WorkerFactory>,
     triggers: HashMap<&'static str, TriggerFactory>,
-    plugins: Plugins,
+    pub(crate) plugins: Plugins,
 }
 
 impl ProviderRegistry {
@@ -302,7 +302,7 @@ impl ProviderRegistry {
     /// The registry it returns holds every plugin that *did* load, so a config naming a
     /// good plugin's kind still validates beside a broken neighbour.
     pub fn installed() -> (Self, Vec<Finding>) {
-        let (plugins, faults) = Self::discover_plugins();
+        let (plugins, faults) = Plugins::discover();
         let findings = faults
             .into_iter()
             .map(|error| Finding {
@@ -320,24 +320,11 @@ impl ProviderRegistry {
     /// Mirrors the config loader's own `load_collecting`/`load` duality, so the "every
     /// fault vs. the first" choice lives at one place rather than at each discovery site.
     pub fn installed_strict() -> Result<Self, ConfigError> {
-        let (plugins, faults) = Self::discover_plugins();
+        let (plugins, faults) = Plugins::discover();
         match faults.into_iter().next() {
             Some(fault) => Err(fault),
             None => Ok(Self::with_plugins(plugins)),
         }
-    }
-
-    /// Discover the plugin tier alone, faults and all — the one walk the two constructors
-    /// above and `afkd plugins` share.
-    pub(crate) fn discover_plugins() -> (Plugins, Vec<ConfigError>) {
-        Plugins::discover()
-    }
-
-    /// [`Self::discover_plugins`] over an **explicit** root: what `afkd install` validates a
-    /// staged plugin through, so a staged manifest is refused in staging by exactly the
-    /// rules that would have refused it once placed.
-    pub(crate) fn load_plugins_from(root: &Path) -> (Plugins, Vec<ConfigError>) {
-        Plugins::load_from(root)
     }
 
     /// The provider for worker kind `kind` — a compiled-in factory, or an installed
@@ -366,20 +353,6 @@ impl ProviderRegistry {
         self
     }
 
-    /// The plugin declaration for trigger kind `kind`, if a plugin provides it — the seam
-    /// the dashboard reads a plugin kind through (ADR-0014 §7's data-not-downcast rule,
-    /// applied to the manifest).
-    pub(crate) fn plugin_trigger(&self, kind: &str) -> Option<&PluginKind> {
-        self.plugins.trigger(kind)
-    }
-
-    /// Every provider that declares actions or withables, keyed by install name —
-    /// the snapshot [`PluginCallAdapter`](crate::plugincall::PluginCallAdapter) is built
-    /// over.
-    pub(crate) fn plugin_action_providers(&self) -> &BTreeMap<String, ActionProvider> {
-        self.plugins.action_providers()
-    }
-
     /// The compiled-in worker kinds, sorted — the candidate set for a "did you mean …?"
     /// hint on an unknown worker kind. A plugin kind's typo is the checker's to hint at,
     /// in the plugin's own namespace.
@@ -394,48 +367,6 @@ impl ProviderRegistry {
         let mut kinds: Vec<&str> = self.triggers.keys().copied().collect();
         kinds.sort_unstable();
         kinds
-    }
-
-    /// The installed plugin a config names by its install name `install` — the seam a
-    /// companion resolves through, so a flat `webui/` answers to `@local/webui`. Reads the
-    /// **carried** tier, never the filesystem, so `validate` and `doctor` stay hermetic
-    /// (ADR-0082 §8).
-    pub(crate) fn installed_by_install_name(&self, install: &str) -> Option<&InstalledPlugin> {
-        self.plugins.installed_by_install_name(install)
-    }
-
-    /// Each installed plugin's name paired with the `skills` directory it supplies
-    /// (ADR-0082 amendment) — the plugin tier the skill wiring attaches to a
-    /// [`SkillPrep`](afkd_engine::skills::SkillPrep), so a config can name
-    /// `<plugin>/<skill>`. Reads the **carried** tier, never the filesystem: the walk that
-    /// found the plugins is the only thing that touched disk.
-    pub(crate) fn plugin_skill_roots(&self) -> Vec<(String, PathBuf)> {
-        self.plugins.skill_roots()
-    }
-
-    /// Every `<plugin>/<skill>` name the installed plugins supply — the set `validate`
-    /// raises no unbundled-skill note over. Carried-only like the rest, so `validate`
-    /// stays hermetic (ADR-0082 §8).
-    pub(crate) fn plugin_skill_names(&self) -> Vec<String> {
-        self.plugins.skill_names()
-    }
-
-    /// The installed plugins as a config language v2 load takes them (ADR-0083) — carried,
-    /// like every other plugin fact here, never rediscovered.
-    pub(crate) fn lang_plugins(&self) -> Vec<afkd_lang::InstalledPlugin> {
-        self.plugins.lang_installed()
-    }
-
-    /// The schemas of the installed plugins, keyed by the install names
-    /// [`Self::lang_plugins`] gives: what a v2 config's checker reads of them.
-    pub(crate) fn lang_schemas(&self) -> BTreeMap<String, afkd_lang::PluginSchema> {
-        self.plugins.lang_schemas()
-    }
-
-    /// Each installed plugin whose manifest still declares `[[value]]`s, which are not
-    /// read: what a v2 config load warns about ([`Plugins::ignored_value_manifests`]).
-    pub(crate) fn ignored_value_manifests(&self) -> Vec<(PathBuf, String, Vec<String>)> {
-        self.plugins.ignored_value_manifests()
     }
 }
 
@@ -526,8 +457,10 @@ pub(crate) fn companion_specs(providers: &ProviderRegistry, config: &Config) -> 
         .companions
         .iter()
         .filter_map(|companion| {
-            let installed = providers.installed_by_install_name(&companion.install)?;
-            if installed.shape != Shape::Companion {
+            let installed = providers
+                .plugins
+                .installed_by_install_name(&companion.install)?;
+            if installed.shape != PluginShape::Companion {
                 return None;
             }
             Some(CompanionSpec {
@@ -964,9 +897,7 @@ fn webhook_registries() -> &'static Mutex<HashMap<SocketAddr, Arc<WebhookRegistr
 /// that later dies, faults the services that depend on it, so the diagnostic is the
 /// supervisor's `crashed` reason.
 fn shared_webhook_registry(addr: SocketAddr) -> Arc<WebhookRegistry> {
-    let mut map = webhook_registries()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+    let mut map = lock(webhook_registries());
     Arc::clone(
         map.entry(addr)
             .or_insert_with(|| WebhookRegistry::new(addr)),
@@ -1090,19 +1021,6 @@ fn ordinal_days(ordinals: &[OrdinalDayToken]) -> Vec<OrdinalDay> {
             },
         })
         .collect()
-}
-
-/// The **process** string a claim is posted as — this daemon's pid, so it changes on
-/// every restart (a plugin trigger's `hello` hands it to its plugin as `owner`).
-pub(crate) fn claim_owner() -> String {
-    format!("afkd-{}", std::process::id())
-}
-
-/// The **configured** service a parked item is handed back to: `service_name` with its
-/// instance suffix stripped, so a pool copy and its base are one park owner (ADR-0047
-/// decision #8).
-pub(crate) fn park_service(service_name: &str) -> &str {
-    instance_base(service_name).unwrap_or(service_name)
 }
 
 /// Map a provider's [`SettingsError`] into the user-facing
@@ -1323,7 +1241,7 @@ mod tests {
             "name = \"notes\"\nversion = \"1.2.0\"\nproto = 2\nshape = \"conf-pack\"\n\
              source = \"https://github.com/example/afkd-notes\"\n",
         );
-        let (plugins, faults) = ProviderRegistry::load_plugins_from(root);
+        let (plugins, faults) = Plugins::load_from(root);
         assert!(faults.is_empty(), "{faults:?}");
         ProviderRegistry::with_plugins(plugins)
     }
@@ -1372,7 +1290,7 @@ mod tests {
             "name = \"@acme/bare\"\nversion = \"0.1.0\"\nproto = 2\nshape = \"companion\"\n\
              source = \"/srv/bare\"\nexec = \"bare\"\n",
         );
-        let (plugins, faults) = ProviderRegistry::load_plugins_from(root);
+        let (plugins, faults) = Plugins::load_from(root);
         assert!(faults.is_empty(), "{faults:?}");
         let providers = ProviderRegistry::with_plugins(plugins);
 
@@ -1501,7 +1419,7 @@ mod tests {
             .concat(),
         )
         .expect("manifest");
-        let (plugins, faults) = ProviderRegistry::load_plugins_from(root);
+        let (plugins, faults) = Plugins::load_from(root);
         assert!(faults.is_empty(), "{faults:?}");
         ProviderRegistry::with_plugins(plugins)
     }
@@ -1576,7 +1494,7 @@ mod tests {
         .expect("exec");
         std::fs::set_permissions(&exec, std::os::unix::fs::PermissionsExt::from_mode(0o755))
             .expect("chmod");
-        let (plugins, faults) = ProviderRegistry::load_plugins_from(tmp.path());
+        let (plugins, faults) = Plugins::load_from(tmp.path());
         assert!(faults.is_empty(), "{faults:?}");
         let providers = ProviderRegistry::with_plugins(plugins);
 
@@ -2090,7 +2008,8 @@ mod tests {
         let groups = ChildProcessGroups::new();
         let built = plugin_trigger_factory(
             providers
-                .plugin_trigger("@local/linear.linear")
+                .plugins
+                .trigger("@local/linear.linear")
                 .expect("the kind"),
             &scalars(&[
                 ("board", "https://example.invalid/b/abc/ship"),

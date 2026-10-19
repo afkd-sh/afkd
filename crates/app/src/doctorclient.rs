@@ -29,16 +29,13 @@
 //! carries no absolute stamp for a client to render an age from (see [`Meta::Doctor`]).
 
 use std::sync::mpsc;
-use std::thread;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::client;
 use crate::proto::{Command, Frame, Meta};
-use crate::top::{
-    attach, prompt_password, read_loop, resolve_target, write_frame, Attached, Target,
-};
-use crate::{default_config_path, ProbeFinding, ProbeOutcome, ReadinessReport};
+use crate::{ProbeFinding, ProbeOutcome, ReadinessReport};
 
 /// How long the daemon has to answer the query, from the moment it is written. Longer than
 /// the 5s its two read-only siblings pay, and deliberately **longer than the daemon's own
@@ -79,69 +76,19 @@ pub enum DoctorAnswer {
 /// `crates/cli/tests/e2e_doctor.rs` drives the whole thing against a real daemon over a real
 /// TCP bind.
 pub fn query_doctor(host: String) -> DoctorAnswer {
-    // Read afkd.conf best-effort for the client `top { }` password, exactly as `run_top` and
-    // `query_status` do: a load failure just means no stored credential, not a fatal. The
-    // configured `endpoint` cannot win here — `resolve_target` prefers the explicit target,
-    // and this command always has one.
-    let config = default_config_path().ok().and_then(crate::load_quiet);
-    let spec = resolve_target(Some(host), config.as_ref());
-    let Some(addr) = spec.addr else {
-        // Unreachable in practice: `resolve_target` yields `None` only with no target and no
-        // configured endpoint, and this command always carries one. Kept truthful rather than
-        // `expect`-ed, since a parser that let an empty target through would panic here.
+    // The configured `endpoint` cannot win here — `resolve_target` prefers the explicit
+    // target, and this command always has one — so `None` is unreachable in practice. Kept
+    // truthful rather than `expect`-ed, since a parser that let an empty target through would
+    // panic here.
+    let Some(mut target) = client::remote(Some(host)) else {
         return DoctorAnswer::Unanswered("no daemon to ask: name one with @host[:port]".into());
     };
-    let mut target = Target::Tcp {
-        addr,
-        password: spec.stored_password,
+    let frames = match client::ask(&mut target, Command::Doctor, "afkd-doctor-read") {
+        Ok(frames) => frames,
+        Err(message) => return DoctorAnswer::Unanswered(message),
     };
-
-    let attached = match attach(&target) {
-        Ok(attached) => attached,
-        // The endpoint is gated and this dial carried no password (ADR-0060 §6 amendment):
-        // prompt once and redial, the two-step `run_top` takes. An **empty** answer (an EOF on
-        // a scripted invocation, which reads back as `Ok("")`) must not be redialled with:
-        // that would send an empty password and report the daemon's generic reject instead of
-        // the missing-credential fault the operator actually has.
-        Err(err) if err.challenged => {
-            let entered = prompt_password().unwrap_or_default();
-            if entered.is_empty() {
-                return DoctorAnswer::Unanswered(format!(
-                    "{} requires a password - set it in the client's `top {{ password }}`",
-                    target.label()
-                ));
-            }
-            if let Target::Tcp { password, .. } = &mut target {
-                *password = Some(entered);
-            }
-            match attach(&target) {
-                Ok(attached) => attached,
-                Err(err) => return DoctorAnswer::Unanswered(err.message),
-            }
-        }
-        Err(err) => return DoctorAnswer::Unanswered(err.message),
-    };
-
-    let Attached {
-        reader,
-        mut write_half,
-        ..
-    } = attached;
-    if let Err(err) = write_frame(&mut write_half, &Frame::Command(Command::Doctor)) {
-        return DoctorAnswer::Unanswered(format!("cannot send the query: {err}"));
-    }
-    // The reader runs on its own thread over the client's one line reader, rather than a read
-    // timeout on the socket: a timeout mid-line would leave `read_line`'s partial bytes in an
-    // unspecified state, while `read_loop` already caps every line and skips malformed ones. It
-    // is detached and dies with this one-shot process.
-    let (frames_tx, frames_rx) = mpsc::channel::<Frame>();
-    thread::Builder::new()
-        .name("afkd-doctor-read".into())
-        .spawn(move || read_loop(reader, frames_tx))
-        .ok();
-
     let endpoint = target.label();
-    match drive(&frames_rx, ANSWER_WAIT, &endpoint) {
+    match drive(&frames, ANSWER_WAIT, &endpoint) {
         Ok(json) => DoctorAnswer::Report(from_document(&json)),
         Err(message) => DoctorAnswer::Unanswered(message),
     }
@@ -155,29 +102,15 @@ pub fn query_doctor(host: String) -> DoctorAnswer {
 /// apart from [`query_doctor`]'s socket work so it is drivable from a plain channel, which is
 /// how the timeout path is tested without a daemon.
 fn drive(frames: &mpsc::Receiver<Frame>, wait: Duration, endpoint: &str) -> Result<String, String> {
-    let deadline = std::time::Instant::now() + wait;
-    loop {
-        let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
-            return Err(silent(endpoint));
-        };
-        match frames.recv_timeout(remaining) {
-            Ok(Frame::Meta(Meta::Doctor { json })) => return Ok(json),
-            // The daemon considered the query and refused it — an unauthenticated endpoint, a
-            // pass already in flight, a config that no longer builds, its own deadline, or a
-            // report too large to frame. Its own text is what the operator reads.
-            Ok(Frame::Meta(Meta::Error { message })) => return Err(message),
-            Ok(_) => {}
-            // A silent daemon and one that closed the connection are the same verdict here: no
-            // answer came, and there is nothing to report about the host.
-            Err(_) => return Err(silent(endpoint)),
-        }
-    }
-}
-
-/// The diagnostic for a daemon that took the query and said nothing — which is also what an
-/// **older** daemon produces, having decoded the query to `Command::Unknown` and ignored it.
-fn silent(endpoint: &str) -> String {
-    format!("the daemon at {endpoint} did not answer")
+    client::await_frame(frames, wait, |frame| match frame {
+        Frame::Meta(Meta::Doctor { json }) => Some(Ok(json)),
+        // The daemon considered the query and refused it — an unauthenticated endpoint, a pass
+        // already in flight, a config that no longer builds, its own deadline, or a report too
+        // large to frame. Its own text is what the operator reads.
+        Frame::Meta(Meta::Error { message }) => Some(Err(message)),
+        _ => None,
+    })
+    .unwrap_or_else(|| Err(client::silent(endpoint)))
 }
 
 /// The report as the compact JSON document [`Meta::Doctor`] carries. An object rather than a

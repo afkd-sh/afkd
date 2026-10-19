@@ -3,6 +3,8 @@
 
 use std::path::Path;
 
+use serde::Serialize;
+
 /// Write `bytes` to `path` atomically (sibling temp file + rename), best-effort.
 ///
 /// The bytes land in `path.with_extension("json.tmp")` first, then rename over
@@ -14,6 +16,15 @@ pub(crate) fn write_atomic_json(path: &Path, bytes: &[u8]) {
     if std::fs::write(&tmp, bytes).is_ok() {
         let _ = std::fs::rename(&tmp, path);
     }
+}
+
+/// [`write_atomic_json`] of `value`, pretty-printed and ending in a newline: these are
+/// operator-`cat`ed files, and every reader parses them with `from_str`, which ignores the
+/// newline. Serializing a map with string keys cannot fail, so there is no error to drop.
+pub(crate) fn write_pretty_json(path: &Path, value: &impl Serialize) {
+    let mut json = serde_json::to_string_pretty(value).unwrap_or_default();
+    json.push('\n');
+    write_atomic_json(path, json.as_bytes());
 }
 
 #[cfg(test)]

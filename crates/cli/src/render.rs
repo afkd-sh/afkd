@@ -495,7 +495,7 @@ pub(crate) fn install_report_lines(report: &InstallReport) -> Vec<String> {
     lines
 }
 
-/// The shape word [`install_report_lines`] keys its second line on — `Shape`'s own
+/// The shape word [`install_report_lines`] keys its second line on — `PluginShape`'s own
 /// `Display`, which [`InstallReport::shape`] carries as a string across the crate boundary.
 const COMPANION_SHAPE: &str = "companion";
 

@@ -3,7 +3,7 @@
 //! way to send one but the dashboard's keymap.
 //!
 //! It is [`run_top`](crate::run_top)'s pre-flight without the TUI — the same
-//! [`resolve_target`] precedence, the same [`attach`], the same reader seam — followed by one
+//! [`client`](crate::client) dial, the same reader seam — followed by one
 //! command frame per addressed copy and a read to a verdict each. Three things make that read
 //! non-trivial, and each is a pure function below so the whole table is testable without a
 //! daemon:
@@ -32,16 +32,15 @@
 //! frame stream. A service with no copies is a family of one and takes exactly today's path.
 
 use std::sync::mpsc;
-use std::thread;
 use std::time::{Duration, Instant};
 
 use afkd_lang::instance_family;
 
+use crate::client;
+use crate::companion::millis_or;
 use crate::proto::{self, Event, Frame, Meta};
-use crate::top::{
-    attach, prompt_password, read_loop, resolve_target, write_frame, Attached, Target,
-};
-use crate::{default_config_path, socket_path, DefaultConfigPathError, Outcome};
+use crate::top::{write_frame, Attached, Target};
+use crate::{socket_path, DefaultConfigPathError, Outcome};
 
 /// One of the five operator verbs the CLI exposes (ADR-0079 §2a) — the wire's
 /// [`proto::Command`] operator subset minus `reload`, whose outcome carries no
@@ -156,13 +155,6 @@ impl Pre {
             "starting" | "armed" | "busy" | "queued" | "checking"
         )
     }
-
-    /// Whether the service was **force-abandoned** — poisoned, its leaked thread not yet
-    /// joined, so the daemon refuses to re-arm it. The bit is only meaningful on a
-    /// `crashed` entry, which is where the daemon sets it.
-    fn is_abandoned(&self) -> bool {
-        self.state == "crashed" && self.poisoned
-    }
 }
 
 /// Whether the daemon **must** say something promptly about this (verb, state) pair, or is
@@ -237,7 +229,9 @@ enum Deadline {
 /// its leaked thread joins (`supervisor.rs`'s `Start` guard), so that is exit 1, while
 /// stopping one is exit 0 (there is nothing running to stop).
 fn pre_report(verb: ControlVerb, pre: &Pre, service: &str) -> Option<Report> {
-    let abandoned = pre.is_abandoned();
+    // Force-abandoned: poisoned, its leaked thread not yet joined, so the daemon refuses to
+    // re-arm it. The bit is only meaningful on a `crashed` entry, which is where it is set.
+    let abandoned = pre.state == "crashed" && pre.poisoned;
     match verb {
         ControlVerb::Start if pre.is_live() => {
             Some(Report::ok(format!("{service}: already running")))
@@ -619,15 +613,6 @@ fn drive(
     }
 }
 
-/// One of the two waits, in milliseconds, from its test-only environment override — or
-/// `default` when it is unset or unparseable (a typo must not silently disarm a deadline).
-fn wait_from_env(key: &str, default: Duration) -> Duration {
-    std::env::var(key)
-        .ok()
-        .and_then(|raw| raw.parse::<u64>().ok())
-        .map_or(default, Duration::from_millis)
-}
-
 /// Send one operator verb to a daemon and report what it did (ADR-0079 §2a) — no terminal,
 /// no dashboard, one line per addressed copy on stdout (exit 0) or stderr (exit 1).
 ///
@@ -658,53 +643,19 @@ pub fn run_control(
     service: &str,
     target: Option<String>,
 ) -> Result<Outcome, DefaultConfigPathError> {
-    // Read afkd.conf best-effort for the client `top { }` defaults, exactly as `run_top`
-    // does: a load failure just means no configured endpoint/password, not a fatal.
-    let config = default_config_path().ok().and_then(crate::load_quiet);
-    let spec = resolve_target(target, config.as_ref());
-    let mut target = match spec.addr {
-        Some(addr) => Target::Tcp {
-            addr,
-            password: spec.stored_password,
-        },
+    let mut target = match client::remote(target) {
+        Some(target) => target,
         None => Target::Uds(socket_path()?),
     };
-
-    let attached = match attach(&target) {
-        Ok(attached) => attached,
-        // The endpoint is gated and this dial carried no password (§6 amendment): prompt
-        // once and redial, the two-step `run_top` takes. `prompt_password` is best-effort
-        // about the terminal, so a piped secret works — but an **empty** answer (an EOF on
-        // a scripted invocation, which reads back as `Ok("")`) must not be redialled with:
-        // that would send an empty password and report the daemon's generic reject instead
-        // of the missing-credential fault the operator actually has.
-        Err(err) if err.challenged => {
-            let entered = prompt_password().unwrap_or_default();
-            if entered.is_empty() {
-                eprintln!(
-                    "afkd {}: {} requires a password - set it in the client's `top {{ password }}`",
-                    verb.invocation(),
-                    target.label()
-                );
-                return Ok(Outcome::Failure);
-            }
-            if let Target::Tcp { password, .. } = &mut target {
-                *password = Some(entered);
-            }
-            match attach(&target) {
-                Ok(attached) => attached,
-                Err(err) => return Ok(refuse(verb, &err.message)),
-            }
-        }
-        Err(err) => return Ok(refuse(verb, &err.message)),
-    };
-
     let Attached {
         reader,
         mut write_half,
         services,
         ..
-    } = attached;
+    } = match client::dial(&mut target) {
+        Ok(attached) => attached,
+        Err(message) => return Ok(refuse(verb, &message)),
+    };
     // The operand names a service **and** every live copy of it. A family is anchored on its
     // copy 0 — the bare operand or `<operand>.0` — so an empty answer means "neither the
     // operand nor its copy 0 is in this snapshot", the unknown-name check this replaces,
@@ -741,22 +692,14 @@ pub fn run_control(
             return Ok(refuse(verb, &format!("cannot send the command: {err}")));
         }
     }
-    // The reader runs on its own thread over the client's one line reader, rather than a
-    // read timeout on the socket: a timeout mid-line would leave `read_line`'s partial bytes
-    // in an unspecified state, while `read_loop` already caps every line and skips malformed
-    // ones. It is detached and dies with this one-shot process.
-    let (frames_tx, frames_rx) = mpsc::channel::<Frame>();
-    thread::Builder::new()
-        .name("afkd-control-read".into())
-        .spawn(move || read_loop(reader, frames_tx))
-        .ok();
+    let frames = client::listen(reader, "afkd-control-read");
 
     let verdicts = drive_family(
         verb,
         &mut members,
-        &frames_rx,
-        wait_from_env(ACCEPT_WAIT_ENV, ACCEPT_WAIT),
-        wait_from_env(SETTLE_WAIT_ENV, SETTLE_WAIT),
+        &frames,
+        millis_or(std::env::var(ACCEPT_WAIT_ENV).ok(), ACCEPT_WAIT),
+        millis_or(std::env::var(SETTLE_WAIT_ENV).ok(), SETTLE_WAIT),
     );
     // In family order, whatever order the daemon answered in: successes to stdout, failures
     // to stderr, and the invocation fails if any copy's line is a failure.
@@ -1757,27 +1700,5 @@ mod tests {
             drive_family(ControlVerb::Stop, &mut m, &rx, FAST_ACCEPT, FAST_SETTLE),
             Verdicts::Whole(Report::fail("afkd stop: the daemon closed the connection")),
         );
-    }
-
-    #[test]
-    fn the_waits_read_their_test_only_overrides() {
-        // Driven against the **real** key names, so the two knobs `e2e_control.rs` sets are
-        // proven to be the ones `run_control` reads. Unset ⇒ the shipped default; a value ⇒
-        // that many milliseconds; garbage ⇒ the default again (a typo must never silently
-        // disarm a deadline). The two keys are distinct, so one cannot shadow the other.
-        assert_ne!(ACCEPT_WAIT_ENV, SETTLE_WAIT_ENV);
-        for (key, default) in [
-            (ACCEPT_WAIT_ENV, ACCEPT_WAIT),
-            (SETTLE_WAIT_ENV, SETTLE_WAIT),
-        ] {
-            assert_eq!(wait_from_env(key, default), default, "{key} unset");
-            // SAFETY: nothing else in this binary reads or writes these two keys — only
-            // `run_control`, which no unit test drives.
-            unsafe { std::env::set_var(key, "250") };
-            assert_eq!(wait_from_env(key, default), Duration::from_millis(250));
-            unsafe { std::env::set_var(key, "soon") };
-            assert_eq!(wait_from_env(key, default), default, "{key} misspelled");
-            unsafe { std::env::remove_var(key) };
-        }
     }
 }

@@ -49,7 +49,7 @@ use std::time::Duration;
 
 use afkd_engine::process::ProcessGroups;
 use afkd_engine::sandbox::SandboxStack;
-use afkd_lang::nearest_keyword;
+use afkd_lang::{nearest_keyword, PluginShape};
 use afkd_system::{ChildProcessGroups, SpawnSpec, SpawnStdio};
 
 use crate::factories::ProviderRegistry;
@@ -57,7 +57,7 @@ use crate::fetch::{fetch_into, FetchFault, PluginSource};
 use crate::paths::{anchor_unset, config_dir, Family, PLUGINS_SUBDIR_LEAF};
 use crate::pluginindex::{index_url, is_name, resolve, IndexFault};
 use crate::plugins::{
-    install_name, manifest_facts, same_plugin, InstalledPlugin, ManifestFacts, Shape,
+    install_name, manifest_facts, same_plugin, InstalledPlugin, ManifestFacts, Plugins,
     MANIFEST_FILENAME,
 };
 use crate::reconcile::{collect_reachable_refs, ReachableRefs};
@@ -619,7 +619,7 @@ pub fn uninstall_plugin(name: &str) -> Result<UninstallReport, PluginVerbError> 
     // …and the same question for the shape whose payload is config: does any file of the
     // config still import this conf pack? The other shapes' imports are not asked about
     // here.
-    if entry.shape == Shape::ConfPack {
+    if entry.shape == PluginShape::ConfPack {
         let imports = match crate::default_config_path() {
             Ok(path) => config_imports(
                 &install_name(&entry.name),
@@ -904,7 +904,7 @@ fn validate_staged(
             });
         }
     }
-    let (staged_plugins, faults) = ProviderRegistry::load_plugins_from(named);
+    let (staged_plugins, faults) = Plugins::load_from(named);
     if let Some(fault) = faults.into_iter().next() {
         return Err(match fault {
             afkd_lang::ConfigError::PluginManifest { path, problem } => {
@@ -1218,7 +1218,7 @@ fn config_holders(
     let Some(config) = config else {
         return Vec::new();
     };
-    let (plugins, _) = ProviderRegistry::load_plugins_from(plugins_root);
+    let (plugins, _) = Plugins::load_from(plugins_root);
     // The config's agents on one of the plugin's worker kinds, each with that kind.
     let workers: Vec<(&str, &str)> = config
         .agents
@@ -1302,10 +1302,7 @@ fn config_imports(pack: &str, config_path: &Path, providers: &ProviderRegistry) 
 /// this verb's business, and refusing to uninstall a good plugin because a *different* one
 /// is broken would be the wrong way round.
 fn installed_under(root: &Path) -> Vec<InstalledPlugin> {
-    ProviderRegistry::load_plugins_from(root)
-        .0
-        .installed()
-        .to_vec()
+    Plugins::load_from(root).0.installed().to_vec()
 }
 
 /// The installed plugin named `name`, or the fault that names the nearest spelling — the
@@ -1381,7 +1378,6 @@ fn write(path: &Path, body: &str) -> Result<(), PluginVerbError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plugins::Shape;
     use std::os::unix::fs::PermissionsExt;
     use std::time::Instant;
 
@@ -1591,7 +1587,7 @@ role = "worker"
             .parent()
             .and_then(Path::parent)
             .expect("the manifest sits under <root>/<name>/");
-        let (plugins, faults) = ProviderRegistry::load_plugins_from(root);
+        let (plugins, faults) = Plugins::load_from(root);
         assert!(faults.is_empty(), "{faults:?}");
         plugins
             .installed()
@@ -1834,7 +1830,7 @@ role = "worker"
             fs::write(&path, body).expect("write a tree file");
         }
         let plugins_root = root.path().join(PLUGINS_SUBDIR_LEAF);
-        let (plugins, faults) = ProviderRegistry::load_plugins_from(&plugins_root);
+        let (plugins, faults) = Plugins::load_from(&plugins_root);
         assert!(faults.is_empty(), "{faults:?}");
         let entry = root.path().join("daemon.afkd");
         (root, entry, ProviderRegistry::with_plugins(plugins))
@@ -2077,7 +2073,7 @@ quiet :: service(manual) {
                 name: "linear".into(),
                 version: "0.3.1".into(),
                 proto: crate::plugins::PROTO_V2,
-                shape: Shape::Provider,
+                shape: PluginShape::Provider,
                 source: "https://github.com/example/afkd-linear".into(),
                 kinds: vec!["service linear".into()],
                 skills: Vec::new(),
@@ -2090,7 +2086,7 @@ quiet :: service(manual) {
                 name: "notify".into(),
                 version: "1.0.0".into(),
                 proto: crate::plugins::PROTO_V2,
-                shape: Shape::Companion,
+                shape: PluginShape::Companion,
                 source: "/srv/plugins/notify".into(),
                 kinds: Vec::new(),
                 skills: Vec::new(),
@@ -2338,7 +2334,7 @@ quiet :: service(manual) {
         let (faults_root, faults) = {
             let staged = root.path().join("staged");
             plant_source(&staged, "linear", proto_1);
-            let (plugins, faults) = ProviderRegistry::load_plugins_from(&staged);
+            let (plugins, faults) = Plugins::load_from(&staged);
             assert!(plugins.is_empty(), "{:?}", plugins.installed());
             (staged, faults)
         };

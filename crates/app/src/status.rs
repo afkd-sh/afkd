@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use afkd_engine::sync::lock;
+
 /// Milliseconds since the Unix epoch, or 0 if the clock is before it (never, in
 /// practice). The one wall-clock read the snapshot needs; also the "now" the
 /// `afkd status` reader passes to [`render_status`] for relative ages.
@@ -127,9 +129,9 @@ impl StatusModel {
     }
 
     /// The status document as a value — the one place its shape is spelled. Both
-    /// spellings below render *this*: [`to_json`](Self::to_json) for the file and
-    /// [`to_compact_json`](Self::to_compact_json) for the wire, so the two transports
-    /// cannot describe a daemon differently.
+    /// spellings render *this*: pretty for the file ([`StatusHandle::flush`]) and compact
+    /// for the wire ([`StatusHandle::compact_json`]), so the two transports cannot describe
+    /// a daemon differently.
     fn to_value(&self) -> serde_json::Value {
         let services: Vec<serde_json::Value> = self
             .services
@@ -169,26 +171,6 @@ impl StatusModel {
             "services": services,
         })
     }
-
-    /// Serialize to the **on-disk** JSON document.
-    fn to_json(&self) -> String {
-        let value = self.to_value();
-        // Pretty-print: these are operator-`cat`ed diagnostic files. Fall back to
-        // compact on the can't-happen serialize error rather than panic — `flush`
-        // is best-effort. Trailing newline is the "text file ends in \n" nicety;
-        // readers use `from_str`, which ignores it.
-        let mut s = serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string());
-        s.push('\n');
-        s
-    }
-
-    /// Serialize to the **wire** JSON document (ADR-0079 §2b): the same value, compact and
-    /// with no trailing newline. Nothing reads it as a text file — it rides inside one
-    /// `Meta::Status` frame, which the codec caps at `MAX_LINE` — so the disk form's
-    /// indentation would be paid for on every service and bought nothing.
-    fn to_compact_json(&self) -> String {
-        self.to_value().to_string()
-    }
 }
 
 /// A live status handle a headless run holds: the snapshot model plus the file it
@@ -218,7 +200,7 @@ impl StatusHandle {
     /// Fold one change into the model, stamp `updated`, and rewrite the file.
     fn update(&self, f: impl FnOnce(&mut StatusModel)) {
         {
-            let mut model = self.model.lock().unwrap_or_else(|p| p.into_inner());
+            let mut model = lock(&self.model);
             f(&mut model);
             model.updated_ms = now_ms();
         }
@@ -227,20 +209,20 @@ impl StatusHandle {
 
     /// Write the current model to `path` atomically (temp file + rename), best-effort.
     fn flush(&self) {
-        let json = {
-            let model = self.model.lock().unwrap_or_else(|p| p.into_inner());
-            model.to_json()
-        };
-        crate::atomic::write_atomic_json(&self.path, json.as_bytes());
+        let value = lock(&self.model).to_value();
+        crate::atomic::write_pretty_json(&self.path, &value);
     }
 
     /// The current model as the **wire** status document (ADR-0079 §2b) — what the host
     /// answers a [`Command::Status`](crate::proto::Command::Status) query with. Takes the
     /// model lock, renders, releases: the caller frames and sends outside every lock it
     /// holds, exactly as the host's other fan-out seams do.
+    ///
+    /// Compact and with no trailing newline: nothing reads it as a text file — it rides
+    /// inside one `Meta::Status` frame, which the codec caps at `MAX_LINE` — so the disk
+    /// form's indentation would be paid for on every service and bought nothing.
     pub(crate) fn compact_json(&self) -> String {
-        let model = self.model.lock().unwrap_or_else(|p| p.into_inner());
-        model.to_compact_json()
+        lock(&self.model).to_value().to_string()
     }
 
     /// How long `service`'s last completed run took, in milliseconds — the `run 36s`
@@ -248,7 +230,7 @@ impl StatusHandle {
     /// started. A graceful quit orders a service that keeps no run records by it
     /// (ADR-0026's 2026-10-07 amendment).
     pub(crate) fn last_run_ms(&self, service: &str) -> Option<u64> {
-        let model = self.model.lock().unwrap_or_else(|p| p.into_inner());
+        let model = lock(&self.model);
         model
             .services
             .get(service)?

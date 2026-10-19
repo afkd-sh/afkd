@@ -25,6 +25,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use afkd_engine::sync::lock;
 use afkd_lang::ast::DefKind;
 use afkd_lang::consts::{Instance, ProcRef};
 use afkd_lang::ir;
@@ -59,7 +60,8 @@ pub(crate) struct ConfigOfRecord {
 ///
 /// Shared (`Arc`) between the reload path and the host's reporter, hence the interior
 /// mutability: the two write from different threads, and a stash the reporter could not
-/// reach would be a second orphan-truth.
+/// reach would be a second orphan-truth. Its lock is poison-tolerant ([`lock`]): a panic in
+/// one holder must not wedge the reload path.
 #[derive(Default)]
 pub(crate) struct OrphanStash(std::sync::Mutex<HashMap<String, EffectiveDef>>);
 
@@ -75,7 +77,7 @@ impl OrphanStash {
     /// A clone of the current stash, for a reader that must not hold the lock across its
     /// work — [`reconcile`] takes one at its top and computes from it.
     pub(crate) fn snapshot(&self) -> HashMap<String, EffectiveDef> {
-        self.lock().clone()
+        lock(&self.0).clone()
     }
 
     /// Install a freshly reconciled stash, replacing the contents wholesale.
@@ -86,18 +88,13 @@ impl OrphanStash {
     /// is already gone and nothing re-adds it, and the entry is pruned at the very next
     /// reload, by then out of `running`.
     pub(crate) fn install(&self, next: HashMap<String, EffectiveDef>) {
-        *self.lock() = next;
+        *lock(&self.0) = next;
     }
 
     /// Release `name`'s stash entry, reporting whether it was there — i.e. whether `name`
     /// was a live orphan.
     pub(crate) fn release(&self, name: &str) -> bool {
-        self.lock().remove(name).is_some()
-    }
-
-    /// Poison-tolerant lock: a panic in one holder must not wedge the reload path.
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, EffectiveDef>> {
-        self.0.lock().unwrap_or_else(|p| p.into_inner())
+        lock(&self.0).remove(name).is_some()
     }
 }
 

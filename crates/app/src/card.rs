@@ -37,6 +37,7 @@ use serde::{Deserialize, Serialize};
 
 use afkd_lang::{ConfigError, ConfigWarning, Finding};
 
+use crate::runs::plural;
 use crate::ValidationReport;
 
 /// One row of the unified findings card, worded once by the config core: the severity
@@ -404,15 +405,6 @@ pub fn invalid_verdict(
         };
         let warns = format!("{m_warn} warning{}", plural(m_warn));
         format!("✗ {subject}: invalid — {errs}{across}, {warns}")
-    }
-}
-
-/// The plural suffix for a count: `""` for one, `"s"` otherwise.
-fn plural(n: usize) -> &'static str {
-    if n == 1 {
-        ""
-    } else {
-        "s"
     }
 }
 

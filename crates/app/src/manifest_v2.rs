@@ -1,46 +1,9 @@
-//! The proto 2 plugin manifest (ADR-0083, lang-v2 §16.2-§16.4), as the app reads it: the
-//! format and its rules are [`afkd_lang::manifest`]'s, which reads the typed tables into
-//! the checker's [`PluginSchema`]. The app adds what only it needs: the header's
-//! [`Shape`], mapped onto the lang crate's.
-
-use afkd_lang::manifest;
-use afkd_lang::{PluginSchema, PluginShape};
-
-use crate::plugins::Shape;
-
-/// A proto 2 manifest, read.
-#[derive(Debug)]
-pub(crate) struct V2 {
-    /// What a v2 config's checker reads.
-    pub(crate) schema: PluginSchema,
-    /// What `afkd plugins` lists, each worded as a config writes it: `service kanban`,
-    /// `agent kanban.fast`, `action kanban.move_to`.
-    pub(crate) listing: Vec<String>,
-    /// The names of the `[[value]]` tables it still declares, which are not read: a
-    /// plugin exposes no values ([`manifest::Manifest::ignored_values`]).
-    pub(crate) ignored_values: Vec<String>,
-}
-
-/// Read the v2 tables of the manifest `text` of plugin `install` (`@scope/leaf`), whose
-/// header declares `shape`, or return the one-line problem that refuses it.
-pub(crate) fn read(text: &str, install: &str, shape: Shape) -> Result<V2, String> {
-    let shape = match shape {
-        Shape::Provider => PluginShape::Provider,
-        Shape::Companion => PluginShape::Companion,
-        Shape::ConfPack => PluginShape::ConfPack,
-    };
-    let read = manifest::read(text, install, shape)?;
-    Ok(V2 {
-        schema: read.schema,
-        listing: read.listing,
-        ignored_values: read.ignored_values,
-    })
-}
+//! The proto 2 plugin manifest fixtures the app's tests share: the format and its rules are
+//! [`afkd_lang::manifest`]'s, and these tests read realistic manifests through it.
 
 /// A realistic proto 2 provider manifest declaring `name`: [`tests::KANBAN`]'s tables under
 /// a provider header, shared by the tests of discovery, install and the v2 config load so
 /// they all read the one plugin.
-#[cfg(test)]
 pub(crate) fn kanban_fixture(name: &str) -> String {
     format!(
         "name = \"{name}\"\nversion = \"0.1.0\"\nproto = 2\nshape = \"provider\"\n\
@@ -49,7 +12,6 @@ pub(crate) fn kanban_fixture(name: &str) -> String {
     )
 }
 
-#[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
 
@@ -59,6 +21,9 @@ mod tests {
     };
     use afkd_lang::types::Type;
     use afkd_lang::{Entries, Float, Schema, Value, ValueType};
+
+    use afkd_lang::manifest::{self, read, Manifest};
+    use afkd_lang::{PluginSchema, PluginShape};
 
     use super::*;
 
@@ -245,21 +210,21 @@ name = "lock"
   default = "5m"
 "#;
 
-    fn kanban() -> V2 {
+    fn kanban() -> Manifest {
         read(
             &kanban_fixture("@acme/kanban"),
             "@acme/kanban",
-            Shape::Provider,
+            PluginShape::Provider,
         )
         .unwrap_or_else(|problem| panic!("the kanban manifest reads: {problem}"))
     }
 
     /// The problem `read` refuses `tables` with, under the provider header.
     fn problem(tables: &str) -> String {
-        problem_as(tables, "@acme/kanban", Shape::Provider)
+        problem_as(tables, "@acme/kanban", PluginShape::Provider)
     }
 
-    fn problem_as(tables: &str, install: &str, shape: Shape) -> String {
+    fn problem_as(tables: &str, install: &str, shape: PluginShape) -> String {
         match read(&format!("{HEADER}{tables}"), install, shape) {
             Ok(read) => panic!("{tables} was accepted: {:?}", read.schema),
             Err(problem) => problem,
@@ -272,7 +237,7 @@ name = "lock"
         let read = read(
             &format!("{HEADER}{tables}"),
             "@acme/kanban",
-            Shape::Provider,
+            PluginShape::Provider,
         )
         .unwrap_or_else(|problem| panic!("{tables} was refused: {problem}"));
         match read.schema.triggers[kind].settings.key(key).map(|k| &k.ty) {
@@ -526,7 +491,7 @@ name = "lock"
         let read = read(
             &format!("{HEADER}{}", kind("fast", "worker", "main = true\n")),
             "@local/kanban",
-            Shape::Provider,
+            PluginShape::Provider,
         )
         .expect("a main worker reads");
         assert_eq!(read.schema.main.as_deref(), Some("fast"));
@@ -544,7 +509,7 @@ name = "lock"
         let read = read(
             &format!("{HEADER}{tables}"),
             "@examples/web_ui",
-            Shape::Companion,
+            PluginShape::Companion,
         )
         .expect("a companion config reads");
         let config = read.schema.config.expect("the config schema");
@@ -556,7 +521,8 @@ name = "lock"
         assert!(read.listing.is_empty());
 
         // A companion with no `[config]` has no config schema.
-        let bare = super::read(HEADER, "@examples/web_ui", Shape::Companion).expect("reads");
+        let bare =
+            manifest::read(HEADER, "@examples/web_ui", PluginShape::Companion).expect("reads");
         assert_eq!(bare.schema.config, None);
     }
 
@@ -566,7 +532,7 @@ name = "lock"
             problem_as(
                 &kind("card", "trigger", ""),
                 "@acme/kanban",
-                Shape::Companion
+                PluginShape::Companion
             ),
             "declares kinds, actions, withables or handle types, but its shape is `companion`; \
              only a `provider` provides them"
@@ -575,7 +541,7 @@ name = "lock"
             problem_as(
                 &handle("Card", &[("title", "string")]),
                 "@examples/web_ui",
-                Shape::Companion
+                PluginShape::Companion
             ),
             "declares kinds, actions, withables or handle types, but its shape is `companion`; \
              only a `provider` provides them"
@@ -599,31 +565,31 @@ name = "lock"
                     action("move_to", ""),
                     value("name = \"me\"\ntype = \"string\"")
                 ),
-                Shape::Provider,
+                PluginShape::Provider,
                 vec!["me"],
             ),
             (
                 value("name = \"me\"\ntype = \"enum\""),
-                Shape::Provider,
+                PluginShape::Provider,
                 vec!["me"],
             ),
             (
                 value("name = \"true\"\ntype = \"bool\""),
-                Shape::Provider,
+                PluginShape::Provider,
                 vec!["true"],
             ),
             (
                 value("name = \"me\"\ntype = \"string\"") + &value("name = \"自分 ✓\""),
-                Shape::Provider,
+                PluginShape::Provider,
                 vec!["me", "自分 ✓"],
             ),
             // A conf-pack provides nothing a config reads, and still has the table named.
             (
                 value("name = \"me\"\ntype = \"string\""),
-                Shape::ConfPack,
+                PluginShape::ConfPack,
                 vec!["me"],
             ),
-            (value("name = \"me\""), Shape::Companion, vec!["me"]),
+            (value("name = \"me\""), PluginShape::Companion, vec!["me"]),
         ];
         for (tables, shape, names) in cases {
             let read = read(&format!("{HEADER}{tables}"), "@acme/kanban", shape)
@@ -677,7 +643,7 @@ name = "lock"
             ),
         ] {
             assert_eq!(
-                problem_as("", install, Shape::Provider),
+                problem_as("", install, PluginShape::Provider),
                 expected,
                 "{install}"
             );
@@ -777,7 +743,7 @@ name = "lock"
         let read = read(
             &format!("{HEADER}{worker}"),
             "@acme/kanban",
-            Shape::Provider,
+            PluginShape::Provider,
         )
         .expect("reserved-word settings on a worker read");
         assert_eq!(
@@ -785,7 +751,12 @@ name = "lock"
             ["sandbox", "env", "queue"]
         );
         let config = "[config]\n[[config.setting]]\nname = \"env\"\ntype = \"string\"\n";
-        assert!(super::read(&format!("{HEADER}{config}"), "@acme/web", Shape::Companion).is_ok());
+        assert!(manifest::read(
+            &format!("{HEADER}{config}"),
+            "@acme/web",
+            PluginShape::Companion
+        )
+        .is_ok());
     }
 
     #[test]
@@ -958,7 +929,7 @@ name = "lock"
         let read = read(
             &format!("{HEADER}{tables}"),
             "@acme/kanban",
-            Shape::Provider,
+            PluginShape::Provider,
         )
         .expect("float types read");
         assert_eq!(
@@ -1011,7 +982,7 @@ name = "lock"
                 )
             ),
             "@acme/kanban",
-            Shape::Provider,
+            PluginShape::Provider,
         )
         .expect("a handle type reads");
         let int = ValueType::Int {
@@ -1134,7 +1105,7 @@ name = "lock"
             let read = read(
                 &format!("{HEADER}{tables}"),
                 "@acme/kanban",
-                Shape::Provider,
+                PluginShape::Provider,
             );
             assert!(read.is_ok(), "{tables}: {read:?}");
         }
@@ -1367,7 +1338,7 @@ name = "lock"
             kanban_fixture("@acme/kanban"),
             "the fixture has the new shape"
         );
-        let read = read(&old, "@acme/kanban", Shape::Provider)
+        let read = read(&old, "@acme/kanban", PluginShape::Provider)
             .unwrap_or_else(|problem| panic!("the installed shape reads: {problem}"));
         assert_eq!(read.schema, kanban().schema);
         let on_claim = &read.schema.triggers["card"]

@@ -133,8 +133,8 @@ use afkd_forge::drive::{
 use afkd_forge::watch::{ClaimMemory, CommentWatcher, UnitWatcher, WatchSpec, WatchedComment};
 use afkd_lang::types::Type;
 use afkd_lang::{
-    DurationSpec, PluginSchema, SettingsEntry, SettingsError, SettingsTree, SettingsValue, Value,
-    ValueType,
+    instance_base, DurationSpec, PluginSchema, SettingsEntry, SettingsError, SettingsTree,
+    SettingsValue, Value, ValueType,
 };
 use afkd_system::{pump_to_sink, source_prefix, ChildProcessGroups, SpawnSpec, SpawnStdio};
 
@@ -442,9 +442,15 @@ impl PluginSpine {
             watch_interval: WATCH_INTERVAL,
             root: root.to_path_buf(),
             token: service_name.to_string(),
-            service: crate::factories::park_service(service_name).to_string(),
+            // The configured service a parked item is handed back to: a pool copy and its
+            // base are one park owner (ADR-0047 decision #8).
+            service: instance_base(service_name)
+                .unwrap_or(service_name)
+                .to_string(),
             roster: Arc::clone(roster),
-            owner: crate::factories::claim_owner(),
+            // The process a claim is posted as: this daemon's pid, so it changes on every
+            // restart.
+            owner: format!("afkd-{}", std::process::id()),
             sink,
             process_groups: Arc::clone(process_groups),
             call_deadline: CALL_DEADLINE,
@@ -691,7 +697,7 @@ enum ChildState {
 }
 
 /// Why a call to the child failed — the one distinction a failure's handling turns on.
-enum CallFailure {
+pub(crate) enum CallFailure {
     /// No reply inside the call deadline. Often a slow network rather than a broken
     /// plugin, so its child is restarted on a backoff.
     Missed(String),
@@ -702,7 +708,7 @@ enum CallFailure {
 
 impl CallFailure {
     /// The operator-facing clause, whichever failure it is.
-    fn reason(&self) -> &str {
+    pub(crate) fn reason(&self) -> &str {
         match self {
             Self::Missed(reason) | Self::Broken(reason) => reason,
         }
@@ -732,30 +738,66 @@ pub(crate) enum ReplyLine {
     OverCap,
 }
 
-/// A spawned, greeted plugin child: the write half of its wire, the framed lines its
-/// reader thread hands over, and everything shutdown needs.
+/// A spawned, greeted plugin child: the optional calls it listed, and its wire.
 struct LiveChild {
     /// The optional calls it listed at `hello`.
     calls: Calls,
-    stdin: std::process::ChildStdin,
-    /// The reader thread's framed lines, over a **bounded** channel: a child that writes
-    /// with no call outstanding parks its reader on the second line instead of growing a
-    /// buffer for the life of the arming (days, ADR-0082 §7).
-    replies: mpsc::Receiver<ReplyLine>,
-    pgid: afkd_system::Pid,
-    child: std::process::Child,
-    /// The stdout framer and the stderr pump, joined at shutdown.
-    readers: Vec<JoinHandle<()>>,
+    pipe: Pipe,
 }
 
-/// The sentence a child that spoke with no call outstanding is refused with. Shared with
-/// [`plugincall`](crate::plugincall): the one-in-one-out rule is one rule for every
-/// child afkd speaks this protocol to, and so is the sentence that reports breaking it.
-pub(crate) const OUT_OF_TURN: &str = "it wrote a line with no call outstanding";
+/// A spawned plugin child's wire: the write half, the framed lines its reader thread hands
+/// over, and everything teardown needs.
+///
+/// Shared with [`plugincall`](crate::plugincall), whose per-call child speaks the same
+/// one-in-one-out protocol: the exchange and the teardown are one rule for both, and only
+/// the spawn and the kill differ.
+pub(crate) struct Pipe {
+    pub(crate) stdin: std::process::ChildStdin,
+    /// The reader thread's framed lines, over a **bounded** channel ([`spawn_framer`]).
+    pub(crate) replies: mpsc::Receiver<ReplyLine>,
+    pub(crate) pgid: afkd_system::Pid,
+    pub(crate) child: std::process::Child,
+    /// The stdout framer and the stderr reader, joined at teardown.
+    pub(crate) readers: Vec<JoinHandle<()>>,
+    /// How long [`gone_note`](Self::gone_note) waits for a child whose stdout just closed to
+    /// be reaped, so a crash reports its exit status rather than "it closed its stdout".
+    pub(crate) reap_grace: Duration,
+}
+
+/// The framer thread over a child's stdout, and the bounded channel it hands lines over.
+///
+/// Bounded at one: a child that writes with no call outstanding parks its reader on the
+/// second line instead of growing a buffer for the life of the arming (days, ADR-0082 §7).
+/// Its blocked `send` returns `Err` when the receiver is dropped, so teardown still joins.
+pub(crate) fn spawn_framer(
+    stdout: Option<std::process::ChildStdout>,
+) -> (mpsc::Receiver<ReplyLine>, JoinHandle<()>) {
+    let (tx, replies) = mpsc::sync_channel::<ReplyLine>(1);
+    let framer = thread::spawn(move || {
+        if let Some(out) = stdout {
+            frame_replies(BufReader::new(out), &tx);
+        }
+    });
+    (replies, framer)
+}
+
+/// How a reaped plugin child ended, as the sentence that reports it.
+pub(crate) fn exit_sentence(status: std::process::ExitStatus) -> String {
+    match status.code() {
+        Some(code) => format!("it exited with status {code}"),
+        None => format!(
+            "it was killed by signal {}",
+            std::os::unix::process::ExitStatusExt::signal(&status).unwrap_or(0)
+        ),
+    }
+}
+
+/// The sentence a child that spoke with no call outstanding is refused with.
+const OUT_OF_TURN: &str = "it wrote a line with no call outstanding";
 
 /// What the pre-call drain found on the wire — the one-in-one-out rule, as a value.
 ///
-/// Split out of [`LiveChild::call`] so the rule is decidable without a child: the two
+/// Split out of [`Pipe::call`] so the rule is decidable without a child: the two
 /// failing arms are what keep a stray line from shifting every later reply by one, and
 /// that is worth pinning directly rather than only through a fixture whose two legal
 /// interleavings both end in a fault.
@@ -785,7 +827,7 @@ impl Precall {
     }
 }
 
-impl LiveChild {
+impl Pipe {
     /// Write one call line and read its reply, strictly one-in-one-out.
     ///
     /// The pre-call drain is the whole point: the child is long-lived, so "read the next
@@ -796,7 +838,12 @@ impl LiveChild {
     /// forbids. A line already waiting therefore ends the wire rather than being consumed.
     ///
     /// Only a reply that did not arrive in time is [`CallFailure::Missed`].
-    fn call(&mut self, call: &str, line: &str, deadline: Duration) -> Result<String, CallFailure> {
+    pub(crate) fn call(
+        &mut self,
+        call: &str,
+        line: &str,
+        deadline: Duration,
+    ) -> Result<String, CallFailure> {
         match Precall::of(self.replies.try_recv()) {
             Precall::Spoke => return Err(CallFailure::Broken(OUT_OF_TURN.to_string())),
             Precall::Gone => return Err(CallFailure::Broken(self.gone_note())),
@@ -821,21 +868,54 @@ impl LiveChild {
         }
     }
 
-    /// How a child whose stdout has closed ended — the operator's only clue about a
-    /// plugin that stopped talking. `try_wait` rather than `wait`: a child that closed
-    /// its stdout and stayed alive must not block the beat here.
+    /// How a child whose stdout has closed ended — the operator's only clue about a plugin
+    /// that stopped talking.
+    ///
+    /// Polled `try_wait` rather than `wait`: a child that closed its stdout and stayed alive
+    /// must not block the call. A child that *crashed* has often not been reaped yet at the
+    /// instant its stdout reaches EOF, which is what [`reap_grace`](Self::reap_grace) waits
+    /// out; a zero grace polls once.
     fn gone_note(&mut self) -> String {
+        let deadline = Instant::now() + self.reap_grace;
+        while matches!(self.child.try_wait(), Ok(None)) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
         match self.child.try_wait() {
-            Ok(Some(status)) => match status.code() {
-                Some(code) => format!("it exited with status {code}"),
-                None => format!(
-                    "it was killed by signal {}",
-                    std::os::unix::process::ExitStatusExt::signal(&status).unwrap_or(0)
-                ),
-            },
+            Ok(Some(status)) => exit_sentence(status),
             Ok(None) => "it closed its stdout without answering".to_string(),
             Err(err) => format!("it could not be reaped: {err}"),
         }
+    }
+
+    /// Take the child down: close its stdin so a cooperative plugin reads EOF and leaves,
+    /// `kill` its group for one that does not, join both readers, and deregister the group.
+    ///
+    /// The reap runs on its own thread *beside* the kill rather than after it. The
+    /// escalation ladder probes the group with signal 0 and an unreaped zombie still
+    /// answers it, so reaping afterwards would make every gap in the ladder time out in
+    /// full — seconds per arming for a child that had already exited.
+    pub(crate) fn end(self, groups: &ChildProcessGroups, kill: impl FnOnce(afkd_system::Pid)) {
+        let Self {
+            stdin,
+            replies,
+            pgid,
+            mut child,
+            readers,
+            reap_grace: _,
+        } = self;
+        drop(stdin);
+        let reaper = thread::spawn(move || {
+            let _ = child.wait();
+        });
+        kill(pgid);
+        let _ = reaper.join();
+        // Before the joins: the framer parks on a bounded `send`, and a dropped receiver
+        // is what unblocks it.
+        drop(replies);
+        for reader in readers {
+            let _ = reader.join();
+        }
+        groups.deregister(pgid);
     }
 }
 
@@ -973,18 +1053,8 @@ impl Wire {
             self.process_groups.deregister(pgid);
             return Err("its stdin could not be opened".to_string());
         };
-        let stdout = child.stdout.take();
+        let (replies, framer) = spawn_framer(child.stdout.take());
         let stderr = child.stderr.take();
-
-        // Bounded at one: the queue is what keeps an out-of-turn writer from growing a
-        // buffer for the life of an arming, and its blocked `send` returns `Err` when the
-        // receiver is dropped, so shutdown still joins.
-        let (tx, replies) = mpsc::sync_channel::<ReplyLine>(1);
-        let framer = thread::spawn(move || {
-            if let Some(out) = stdout {
-                frame_replies(BufReader::new(out), &tx);
-            }
-        });
         // Streamed, not accumulated: this child lives for the arming (days, ADR-0082 §7),
         // so the worker's `drain_capturing` — which keeps every byte — is the wrong shape
         // here. The tag carries no `[service] ` column because a `ServiceCtx` holds the
@@ -1006,11 +1076,15 @@ impl Wire {
         Ok(LiveChild {
             // Learned at `hello`, which has not happened yet.
             calls: Calls::default(),
-            stdin,
-            replies,
-            pgid,
-            child,
-            readers: vec![framer, diagnostics],
+            pipe: Pipe {
+                stdin,
+                replies,
+                pgid,
+                child,
+                readers: vec![framer, diagnostics],
+                // The beat must not wait on a child that stopped talking.
+                reap_grace: Duration::ZERO,
+            },
         })
     }
 
@@ -1028,7 +1102,7 @@ impl Wire {
             owner: &self.owner,
             settings: &self.settings,
         });
-        let reply = live.call(HELLO, &request, self.call_deadline)?;
+        let reply = live.pipe.call(HELLO, &request, self.call_deadline)?;
         let hello: HelloReply = serde_json::from_str(&reply).map_err(|err| {
             CallFailure::Broken(format!("it wrote a malformed `hello` reply: {err}"))
         })?;
@@ -1094,6 +1168,7 @@ impl Wire {
         let mut state = lock(&self.child);
         let answered = self
             .ensure_child(&mut state)?
+            .pipe
             .call(call, &line, self.call_deadline)
             .and_then(|reply| decode(&reply).map_err(CallFailure::Broken));
         match answered {
@@ -1188,35 +1263,11 @@ impl Wire {
         }
     }
 
-    /// Take one child down: close its stdin so a cooperative plugin reads EOF and leaves,
-    /// end the tracked group for one that does not, and join both readers.
-    ///
-    /// The reap runs on its own thread *beside* the group end rather than after it. The
-    /// escalation ladder probes the group with signal 0 and an unreaped zombie still
-    /// answers it, so reaping afterwards would make every gap in the ladder time out in
-    /// full — seconds per arming for a child that had already exited.
+    /// Take one child down, ending the tracked group by the service's token.
     fn end(&self, live: LiveChild) {
-        let LiveChild {
-            calls: _,
-            stdin,
-            replies,
-            pgid,
-            mut child,
-            readers,
-        } = live;
-        drop(stdin);
-        let reaper = thread::spawn(move || {
-            let _ = child.wait();
+        live.pipe.end(&self.process_groups, |_| {
+            self.process_groups.kill_group(&self.token)
         });
-        self.process_groups.kill_group(&self.token);
-        let _ = reaper.join();
-        // Before the joins: the framer parks on a bounded `send`, and a dropped receiver
-        // is what unblocks it.
-        drop(replies);
-        for reader in readers {
-            let _ = reader.join();
-        }
-        self.process_groups.deregister(pgid);
     }
 
     /// Plugin action `action` with `args`, as one `call` request (lang-v2 §13.8): bound and
