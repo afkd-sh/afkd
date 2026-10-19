@@ -151,9 +151,9 @@ fn parse(s: &str) -> Option<BTreeMap<String, u64>> {
 }
 
 /// The path the file journal persists to, `~/.local/state/afkd/due.json` — a thin wrapper
-/// over [`crate::due_journal_path`] so `run_headless` names it in one place.
+/// over [`crate::state_path`] so `run_headless` names it in one place.
 pub(crate) fn journal_path() -> Option<PathBuf> {
-    crate::due_journal_path().ok()
+    crate::state_path(crate::paths::DUE_JOURNAL_FILENAME).ok()
 }
 
 #[cfg(test)]

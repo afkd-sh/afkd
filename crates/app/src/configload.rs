@@ -189,7 +189,7 @@ mod tests {
     use afkd_tui::palette::Palette;
 
     use super::*;
-    use crate::host::{parse_tcp_endpoint, TcpAuth};
+    use crate::host::{parse_tcp_endpoint, AuthPolicy};
     use crate::testconfig::write_tree;
     use crate::top::{parse_palette, resolve_target};
 
@@ -339,12 +339,12 @@ mod tests {
             endpoint.listen,
             "127.0.0.1:8788".parse().expect("an address")
         );
-        assert!(matches!(&endpoint.auth, TcpAuth::Password(p) if &**p == "s3cret ✓"));
+        assert!(matches!(&endpoint.auth, AuthPolicy::Password(p) if &**p == "s3cret ✓"));
 
         let (_dir, entry, config) = daemon("  listen \"127.0.0.1:8788\"\n  password nil\n");
         let bind = config.bind.as_ref().expect("a bind block");
         let endpoint = parse_tcp_endpoint(bind, &entry).expect("the endpoint parses");
-        assert!(matches!(endpoint.auth, TcpAuth::Open));
+        assert!(matches!(endpoint.auth, AuthPolicy::Open));
         assert!(config.runs_dir.is_none());
     }
 

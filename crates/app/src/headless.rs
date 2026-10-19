@@ -43,7 +43,7 @@ use afkd_engine::queue::QueueRegistry;
 use afkd_engine::report::Reporter;
 use afkd_engine::sandbox::SandboxPolicy;
 use afkd_engine::supervisor::{Shutdown, SupervisedService, Supervisor};
-use afkd_engine::sync::StopToken;
+use afkd_engine::sync::{lock, StopToken};
 use afkd_lang::{Config, ConfigError, Service, StripSpans};
 use afkd_system::hostload::HostLoadSampler;
 use afkd_system::{
@@ -59,11 +59,9 @@ use crate::reconcile::{behaves_the_same, reconcile, ConfigOfRecord};
 use crate::runtimes::DaemonRunTimes;
 use crate::status::{StatusHandle, PARKED_STATE};
 use crate::{
-    build_first, build_reload, outcome_of, sandbox_registry, status_file_path, uses_in_sandbox,
-    DaemonLog, FirstBuild, InstanceLock, LogFormat, Outcome, ReloadBuild, DAILY_DISPLAY_NAME,
-    DAILY_KIND, FSWATCH_DISPLAY_NAME, FSWATCH_KIND, HOURLY_DISPLAY_NAME, HOURLY_KIND,
-    INTERVAL_DISPLAY_NAME, INTERVAL_KIND, MANUAL_DISPLAY_NAME, MANUAL_KIND, MONTHLY_DISPLAY_NAME,
-    MONTHLY_KIND, WEBHOOK_DISPLAY_NAME, WEBHOOK_KIND,
+    build_first, build_reload, sandbox_registry, status_file_path, uses_in_sandbox, DaemonLog,
+    FirstBuild, InstanceLock, LogFormat, Outcome, ReloadBuild, DAILY_KIND, FSWATCH_KIND,
+    HOURLY_KIND, INTERVAL_KIND, MANUAL_KIND, MONTHLY_KIND, WEBHOOK_KIND,
 };
 
 /// What woke the headless main loop: a config reload (SIGHUP) or the supervisor
@@ -94,7 +92,7 @@ pub fn run_headless(
     // coverage: Category-A effectful exclusion — this body needs a live supervisor
     // thread (`build_first` + `Supervisor::new` + `thread::spawn`/`join`) and real
     // process signals, so it is not hermetically testable. The liftable logic is in
-    // the shared `build_first`/`reconcile`/`outcome_of` seams (unit-tested); the
+    // the shared `build_first`/`reconcile` seams (unit-tested); the
     // `cli` e2e suite covers the headless run path end-to-end.
 
     // Open the daemon log (ADR-0065): rotate `<state dir>/daemon.log` to `daemon.log.old`
@@ -253,6 +251,14 @@ pub fn run_headless(
     // The bound socket's path, hoisted out of the match below: it is what every companion
     // is told, and the `None` arm is what makes "no socket, no companions" decidable.
     let mut bound_socket: Option<PathBuf> = None;
+    // The default `<state dir>/runs` base, read here so the host stays env-free: the disk a
+    // TCP client's on-attach run-tree backfill is served from (ADR-0068 decision 5's remote
+    // amendment), the corpus a `Command::Runs` query is answered off (ADR-0079 §2d), and the
+    // run times a graceful quit orders the services by (ADR-0026's 2026-10-07 amendment).
+    // Deliberately the *same* base the local client's own backfill and `afkd runs` read — a
+    // `runs_dir "…"` relocation degrades every one of those paths to "no runs found"
+    // identically, rather than making a remote tree richer than a local one.
+    let runs_base = crate::paths::state_dir().map(|state| state.join(crate::paths::RUNS_LEAF));
     let (observer, socket_host) =
         match crate::socket_path()
             .map_err(io::Error::other)
@@ -263,15 +269,7 @@ pub fn run_headless(
                     reload_trigger,
                     &seed,
                     tcp,
-                    // The disk a TCP client's on-attach run-tree backfill is served from
-                    // (ADR-0068 decision 5's remote amendment), and the corpus a
-                    // `Command::Runs` query is answered off (ADR-0079 §2d): the default
-                    // `<state dir>/runs` base, read in the caller so the host stays
-                    // env-free. Deliberately the *same* base the local client's own
-                    // backfill and `afkd runs` read — a `runs_dir "…"` relocation degrades
-                    // every one of those paths to "no runs found" identically, rather than
-                    // making a remote tree richer than a local one.
-                    crate::paths::state_dir().map(|state| state.join(crate::paths::RUNS_LEAF)),
+                    runs_base.clone(),
                     Some(Arc::clone(&daemon)),
                 )
                 .map(|host| (host, path))
@@ -378,7 +376,7 @@ pub fn run_headless(
     // config: the pass re-reads the file, which is what makes it answer for the host and the
     // config as they are *now* rather than as they were at boot.
     if let Some(host) = &socket_host {
-        host.set_lanes(Arc::clone(&queues) as Arc<dyn crate::host::QueueLanes>);
+        host.set_lanes(Arc::clone(&queues));
         host.set_config_path(config_path);
     }
     // …and the reporter the same registry, so an `afkd_queue` step applies a body-set width
@@ -386,7 +384,7 @@ pub fn run_headless(
     // above: inside it, the step would silently no-op on the UDS-bind failure path, which is
     // exactly the daemon this apply must survive. `set_status` sits unconditionally beside
     // its own host-gated twin for the same reason.
-    reporter.set_lanes(Arc::clone(&queues) as Arc<dyn crate::host::QueueLanes>);
+    reporter.set_lanes(Arc::clone(&queues));
 
     // The companion set (ADR-0082 §1/§7): one child per installed companion (lang-v2
     // §16.1), started **after** the socket is
@@ -444,7 +442,7 @@ pub fn run_headless(
         // `<state dir>/runs` base the socket host serves from, and the last run time the
         // status model holds.
         .with_run_times(Arc::new(DaemonRunTimes::new(
-            crate::paths::state_dir().map(|state| state.join(crate::paths::RUNS_LEAF)),
+            runs_base,
             Arc::clone(&reporter),
         )));
     let signals: Arc<dyn SignalSource + Send + Sync> =
@@ -594,17 +592,16 @@ pub fn run_headless(
     // services frozen mid-state with a live-looking pid. A clean shutdown records
     // `exited_ms` + reason so the file is self-describing; a crash (SIGKILL/panic) never
     // reaches this line and writes nothing, and the lock cross-check stays the backstop.
-    let reason = match shutdown {
-        Shutdown::Graceful => "graceful",
-        Shutdown::Forced => "forced",
-    };
-    reporter.mark_exited(reason);
-
+    //
     // Whether the drain was raised by `afkd_quit` (ADR-0049), a SIGINT/SIGTERM, or a
     // `systemctl stop`, it maps through the same graceful/forced outcome: `afkd_quit`
     // exits 0 (Graceful → Success), and the process manager (`Restart=always`) owns
     // the relaunch into the freshly-installed binary.
-    let outcome = outcome_of(shutdown);
+    let (reason, outcome) = match shutdown {
+        Shutdown::Graceful => ("graceful", Outcome::Success),
+        Shutdown::Forced => ("forced", Outcome::Interrupted),
+    };
+    reporter.mark_exited(reason);
 
     // Empty-cgroup guarantee (ADR-0058): strictly AFTER `handle.join()` — every drain
     // is complete and every run's process group already reaped — a `--managed` daemon
@@ -830,7 +827,15 @@ fn headless_reload(
             // re-binding it under live clients is a lifecycle change, not a field update
             // (ADR-0028 amendment). Say so rather than change nothing silently — before the
             // per-service details, because it is about the daemon, not about a service.
-            if bind_drifted(&cor.config, &new) {
+            //
+            // The drift is read **span-blind** — a block that only moved down a line is not
+            // a change, exactly as an `EffectiveDef` compares — and over the whole block, not
+            // its keys: `BindSetting.settings` is a vendor-blind `SettingsTree` the core
+            // interprets no key of (ADR-0060), so reading `listen`/`password` here would
+            // duplicate `host::parse_tcp_endpoint`'s schema in a second place for a strictly
+            // narrower notice. A changed `listen`, a changed, removed or `none`-flipped
+            // `password`, and the block appearing or disappearing all read the same.
+            if cor.config.bind.clone().stripped() != new.bind.clone().stripped() {
                 log_detail(BIND_RESTART_NOTICE);
             }
 
@@ -1092,21 +1097,6 @@ fn reassert_lanes(
 const BIND_RESTART_NOTICE: &str = "`bind` endpoint changed; the daemon keeps the endpoint \
                                    it bound at startup (restart afkd to apply)";
 
-/// Whether the `bind { … }` block drifted between two configs, **span-blind** — a block
-/// that only moved down a line is not a change, exactly as an [`EffectiveDef`] compares.
-///
-/// The whole block, not its keys: `BindSetting.settings` is a vendor-blind
-/// [`SettingsTree`](afkd_lang::SettingsTree) the core interprets no key of (ADR-0060),
-/// so reading `listen`/`password` here would duplicate `host::parse_tcp_endpoint`'s schema
-/// in a second place for a strictly narrower notice. A changed `listen`, a changed,
-/// removed or `none`-flipped `password`, and the block appearing or disappearing all read
-/// the same — which is what the reload has to say something about.
-///
-/// [`EffectiveDef`]: crate::reconcile::EffectiveDef
-fn bind_drifted(old: &Config, new: &Config) -> bool {
-    old.bind.clone().stripped() != new.bind.clone().stripped()
-}
-
 /// Render the one-line reload verdict summary that lands in the daemon log and the
 /// `afkd top` footer flash. Names the non-zero verdicts instead of one opaque total, so
 /// a pure metadata edit reads `Config reloaded · 1 changed` rather than one opaque count.
@@ -1227,7 +1217,6 @@ pub(crate) fn service_state(
         trigger_detail: trigger_detail(svc),
         trigger_fields: trigger_fields(svc),
         confined: uses_in_sandbox(config, svc, registry),
-        busy_ms: 0,
         group: svc.group.clone(),
         icon: svc.icon.clone(),
         // The service's own sentence, `""` when it names none — the info view's "no
@@ -1251,46 +1240,24 @@ pub(crate) fn service_state(
             .as_ref()
             .map(|q| q.priority.word().to_string())
             .unwrap_or_default(),
-        // The lane's **parallelism** deliberately does *not* cross here: this builder reads the
-        // config, and the wire field must carry the daemon's **live** lane width so a client
-        // attaching after a runtime `+`/`-` reads what the lane actually admits. The host
-        // stamps it off its registry on the way out (`host::stamp_parallelism`), which is why
-        // the config-derived number can never leak into it.
-        queue_parallelism: None,
-        // A boot/added service is never orphaned; the orphan bit is folded in later by
-        // `broadcast_reload_result` when a running service falls out of the config.
-        orphan: false,
-        // Likewise never stale at the seed; the stale bit is folded in later by
-        // `broadcast_reload_result` when a running service's definition drifts (ADR-0028).
-        stale: false,
-        // The next-run countdown is live state, not a config seed: the drive loop reports
-        // it once armed and the snapshot stamps it fresh (ADR-0070). The seed carries `None`.
-        next_ms: None,
-        // Idle-since is live state, not a config seed: the daemon stamps it fresh from its
-        // last-emit activity map and the snapshot crosses it. The seed carries `None`.
-        last_activity_ms: None,
-        // The state's age is live state, not a config seed: the host stamps the entry into
-        // its `state_entered_at` map (at boot for the seed, at each transition after) and the
-        // snapshot crosses it fresh. The seed carries `None`.
-        state_ms: None,
         // Poller-ness is a static property of the trigger kind (ADR-0070 §4b), so it is
         // decided here at the seed and rides the wire — the tui never learns a kind exists.
         is_poller: is_poller(&svc.trigger.kind, providers),
-        // Cumulative usage starts at zero and is folded onto the entry as agent runs
-        // finish (host `emit`); the snapshot then carries the running total.
-        tokens: 0,
-        cost: 0.0,
-        turns: 0,
-        // A boot/added service is never poisoned; the poison bit is folded onto the entry
-        // by the host's `service_abandoned` reporter when a service is force-abandoned.
-        poisoned: false,
-        // The run history is disk state, not a config seed: `SocketHost::start` stamps each
-        // entry from the service's own run dirs (`backfill::run_history_seed`) and the live
-        // run fold extends it from there. The seed carries zeros.
-        runs_total: 0,
-        run_failures_total: 0,
-        run_time_total_ms: 0,
-        ok_run_time_total_ms: 0,
+        // Every other field is live or disk state, not a config seed, so the seed carries its
+        // zero and the daemon folds the truth in later:
+        // - the lane's **parallelism** deliberately does *not* cross here: this builder reads
+        //   the config, and the wire field must carry the daemon's **live** lane width so a
+        //   client attaching after a runtime `+`/`-` reads what the lane actually admits. The
+        //   host stamps it off its registry on the way out (`host::stamp_parallelism`), which
+        //   is why the config-derived number can never leak into it;
+        // - the `orphan`/`stale` bits by `broadcast_reload_result` (ADR-0028), and `poisoned`
+        //   by the host's `service_abandoned` reporter;
+        // - the next-run countdown, idle-since and state age by the host's maps, stamped
+        //   fresh into the snapshot (ADR-0070);
+        // - cumulative usage by the host's `emit` as agent runs finish;
+        // - the run history by `SocketHost::start` from the service's own run dirs
+        //   (`backfill::run_history_seed`), extended by the live run fold.
+        ..ServiceState::default()
     }
 }
 
@@ -1371,25 +1338,20 @@ fn wire_drift(
 }
 
 /// The Title-Cased display noun for a compiled-in trigger `kind`, or `None` for a kind with
-/// no name of its own — a plugin kind among them. A built-in's name arrives by the
-/// crate-root const beside its kind.
+/// no name of its own — a plugin kind among them. The noun is what the operator reads, not
+/// the config word: `fswatch` is a grammar token, so its cell names what the service
+/// watches; `interval` reads `Every {every}` once it has a cadence ([`trigger_label`]); and
+/// `manual` is run by hand, with `t`.
 fn trigger_display_name(kind: &str) -> Option<&'static str> {
-    if kind == INTERVAL_KIND {
-        Some(INTERVAL_DISPLAY_NAME)
-    } else if kind == DAILY_KIND {
-        Some(DAILY_DISPLAY_NAME)
-    } else if kind == HOURLY_KIND {
-        Some(HOURLY_DISPLAY_NAME)
-    } else if kind == MONTHLY_KIND {
-        Some(MONTHLY_DISPLAY_NAME)
-    } else if kind == FSWATCH_KIND {
-        Some(FSWATCH_DISPLAY_NAME)
-    } else if kind == WEBHOOK_KIND {
-        Some(WEBHOOK_DISPLAY_NAME)
-    } else if kind == MANUAL_KIND {
-        Some(MANUAL_DISPLAY_NAME)
-    } else {
-        None
+    match kind {
+        INTERVAL_KIND => Some("Interval"),
+        DAILY_KIND => Some("Daily"),
+        HOURLY_KIND => Some("Hourly"),
+        MONTHLY_KIND => Some("Monthly"),
+        FSWATCH_KIND => Some("Filesystem"),
+        WEBHOOK_KIND => Some("Webhook"),
+        MANUAL_KIND => Some("Manual"),
+        _ => None,
     }
 }
 
@@ -1461,39 +1423,34 @@ fn trigger_label(service: &Service) -> String {
 /// `trigger_detail` degrades to the bare kind and `trigger_fields` yields nothing (the
 /// client's flat-line fallback).
 fn trigger_keys(kind: &str) -> &'static [(&'static str, bool)] {
-    if kind == INTERVAL_KIND {
-        &[("every", false), ("catch_up", false)]
-    } else if kind == DAILY_KIND {
-        &[
+    match kind {
+        INTERVAL_KIND => &[("every", false), ("catch_up", false)],
+        DAILY_KIND => &[
             ("at", true),
             ("days", true),
             ("timezone", false),
             ("catch_up", false),
-        ]
-    } else if kind == HOURLY_KIND {
-        &[
+        ],
+        HOURLY_KIND => &[
             ("at", true),
             ("between", true),
             ("days", true),
             ("timezone", false),
             ("catch_up", false),
-        ]
-    } else if kind == MONTHLY_KIND {
-        &[
+        ],
+        MONTHLY_KIND => &[
             ("day", true),
             ("at", true),
             ("timezone", false),
             ("catch_up", false),
-        ]
-    } else if kind == FSWATCH_KIND {
-        &[
+        ],
+        FSWATCH_KIND => &[
             ("paths", true),
             ("events", true),
             ("glob", true),
             ("debounce", false),
-        ]
-    } else {
-        &[]
+        ],
+        _ => &[],
     }
 }
 
@@ -1563,7 +1520,7 @@ impl InterruptInbox {
 
     /// Raise one interrupt of `kind`, waking a supervisor blocked in `next_interrupt`.
     pub(crate) fn raise(&self, kind: Interrupt) {
-        let mut pending = self.pending.lock().unwrap_or_else(|p| p.into_inner());
+        let mut pending = lock(&self.pending);
         pending.push_back(kind);
         self.woken.notify_one();
     }
@@ -1571,7 +1528,7 @@ impl InterruptInbox {
 
 impl SignalSource for InterruptInbox {
     fn next_interrupt(&self) -> Interrupt {
-        let mut pending = self.pending.lock().unwrap_or_else(|p| p.into_inner());
+        let mut pending = lock(&self.pending);
         loop {
             if let Some(kind) = pending.pop_front() {
                 return kind;
@@ -1614,10 +1571,12 @@ pub(crate) struct HeadlessReporter {
     status: OnceLock<Arc<StatusHandle>>,
     /// The daemon's live queue lanes, set once the boot build has minted them — what an
     /// `afkd_queue` step retunes (ADR-0052 §11). Held here rather than only on the socket
-    /// host because the step must apply on a daemon whose socket never bound; the
-    /// [`crate::host::QueueLanes`] impl owns the `0..=MAX_QUEUE_PARALLELISM` clamp, so
-    /// this reporter re-derives no bound of its own.
-    lanes: OnceLock<Arc<dyn crate::host::QueueLanes>>,
+    /// host because the step must apply on a daemon whose socket never bound;
+    /// [`crate::host::set_lane_parallelism`] owns the `0..=MAX_QUEUE_PARALLELISM` clamp, so
+    /// this reporter re-derives no bound of its own. An `afkd_queue` step is a no-op before
+    /// it is set — no body can run that early, since the build that mints the lanes
+    /// precedes the supervisor that runs one.
+    lanes: OnceLock<Arc<QueueRegistry>>,
     /// The daemon log (ADR-0065): daemon-level service lifecycle (armed/stopped/crashed/
     /// error) is recorded here as the reporter sees each event. Best-effort / possibly a
     /// no-op log, so this is a plain field, not gated on anything.
@@ -1655,7 +1614,8 @@ impl HeadlessReporter {
     /// in-memory half of a quit's run-time lookup ([`crate::runtimes::DaemonRunTimes`]).
     /// `None` before the status model is attached or before the service has run.
     pub(crate) fn last_run(&self, service: &str) -> Option<Duration> {
-        self.status()?
+        self.status
+            .get()?
             .last_run_ms(service)
             .map(Duration::from_millis)
     }
@@ -1665,44 +1625,26 @@ impl HeadlessReporter {
         let _ = self.status.set(status);
     }
 
-    /// The status handle, if attached (folds are no-ops before it is set / when absent).
-    fn status(&self) -> Option<&Arc<StatusHandle>> {
-        self.status.get()
-    }
-
     /// Attach the daemon's queue lanes once the boot build has minted them (idempotent).
-    pub(crate) fn set_lanes(&self, lanes: Arc<dyn crate::host::QueueLanes>) {
+    pub(crate) fn set_lanes(&self, lanes: Arc<QueueRegistry>) {
         let _ = self.lanes.set(lanes);
-    }
-
-    /// The lane registry, if attached (an `afkd_queue` step is a no-op before it is set —
-    /// no body can run that early, since the build that mints the lanes precedes the
-    /// supervisor that runs one).
-    fn lanes(&self) -> Option<&Arc<dyn crate::host::QueueLanes>> {
-        self.lanes.get()
     }
 
     /// A snapshot of the currently-running service names, for reload reconciliation.
     fn running_snapshot(&self) -> HashSet<String> {
-        self.running
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
+        lock(&self.running).clone()
     }
 
     /// Whether `name` is currently force-abandoned (poisoned): its thread is leaked, so it
     /// cannot adopt a staged recipe until that thread finishes. Read by the reload wording.
     fn is_poisoned(&self, name: &str) -> bool {
-        self.poisoned
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .contains(name)
+        lock(&self.poisoned).contains(name)
     }
 
     /// Stamp a clean exit into the status snapshot (ADR-0059) — no-op when the run has
     /// no status handle. Forwarded from `run_headless` after the supervisor drains.
     fn mark_exited(&self, reason: &str) {
-        if let Some(status) = self.status() {
+        if let Some(status) = self.status.get() {
             status.mark_exited(reason);
         }
     }
@@ -1712,7 +1654,7 @@ impl HeadlessReporter {
     /// Also the pool controller's mint half ([`crate::autoscale`]), which adds a service
     /// the config never named.
     pub(crate) fn seed_status(&self, name: &str) {
-        if let Some(status) = self.status() {
+        if let Some(status) = self.status.get() {
             status.seed_service(name);
         }
     }
@@ -1720,7 +1662,7 @@ impl HeadlessReporter {
     /// Remove a reload-dropped service from the status snapshot — no-op when the run has
     /// no status handle. Also the pool controller's retire half.
     pub(crate) fn drop_status(&self, name: &str) {
-        if let Some(status) = self.status() {
+        if let Some(status) = self.status.get() {
             status.remove_service(name);
         }
     }
@@ -1728,51 +1670,39 @@ impl HeadlessReporter {
 
 impl Reporter for HeadlessReporter {
     fn service_armed(&self, service: &str) {
-        self.running
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(service.to_string());
+        lock(&self.running).insert(service.to_string());
         self.daemon.service(service, "armed", None);
-        if let Some(status) = self.status() {
+        if let Some(status) = self.status.get() {
             status.armed(service);
         }
     }
 
     fn service_paused(&self, service: &str, paused: bool) {
         if paused {
-            self.running
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .remove(service);
+            lock(&self.running).remove(service);
             // The force-abandon reclaim, and the one place the poison lifts: a poisoned
             // service reaches this terminal-stop edge only when its abandoned thread finally
             // joins and `finish_stop` parks it `Stopped`. Un-poisoning here is what moves the
             // reload wording back to the ordinary line.
-            self.poisoned
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .remove(service);
+            lock(&self.poisoned).remove(service);
             // A `paused(true)` edge is a daemon-level stop of the service.
             self.daemon.service(service, "stopped", None);
         } else {
-            self.running
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .insert(service.to_string());
+            lock(&self.running).insert(service.to_string());
         }
-        if let Some(status) = self.status() {
+        if let Some(status) = self.status.get() {
             status.paused(service, paused);
         }
     }
 
     fn service_stopping(&self, service: &str) {
-        if let Some(status) = self.status() {
+        if let Some(status) = self.status.get() {
             status.stopping(service);
         }
     }
 
     fn queue_waiting(&self, service: &str, queue: &str) {
-        if let Some(status) = self.status() {
+        if let Some(status) = self.status.get() {
             status.queued(service, queue);
         }
         // The one per-run verb in the transcript, taken deliberately — see the
@@ -1781,7 +1711,7 @@ impl Reporter for HeadlessReporter {
     }
 
     fn check_started(&self, service: &str) {
-        if let Some(status) = self.status() {
+        if let Some(status) = self.status.get() {
             status.checking(service);
         }
         // No transcript line, deliberately — and unlike `queued`, which earns one because
@@ -1791,32 +1721,32 @@ impl Reporter for HeadlessReporter {
     }
 
     fn check_finished(&self, service: &str) {
-        if let Some(status) = self.status() {
+        if let Some(status) = self.status.get() {
             status.check_done(service);
         }
         // No transcript line, for the same reason as the open above.
     }
 
     fn run_started(&self, service: &str) {
-        if let Some(status) = self.status() {
+        if let Some(status) = self.status.get() {
             status.run_started(service);
         }
     }
 
     fn step_entered(&self, service: &str, breadcrumb: &str) {
-        if let Some(status) = self.status() {
+        if let Some(status) = self.status.get() {
             status.step_entered(service, breadcrumb);
         }
     }
 
     fn run_ok(&self, service: &str, elapsed: Duration) {
-        if let Some(status) = self.status() {
+        if let Some(status) = self.status.get() {
             status.run_ok(service, elapsed.as_millis() as u64);
         }
     }
 
     fn run_failed(&self, service: &str, reason: &str, elapsed: Duration) {
-        if let Some(status) = self.status() {
+        if let Some(status) = self.status.get() {
             status.run_failed(service, reason, elapsed.as_millis() as u64);
         }
     }
@@ -1828,25 +1758,22 @@ impl Reporter for HeadlessReporter {
         tokens: Option<u64>,
         cost: Option<f64>,
     ) {
-        if let Some(status) = self.status() {
+        if let Some(status) = self.status.get() {
             status.agent_finished(service, turns, tokens, cost);
         }
     }
 
     fn service_error(&self, service: &str, reason: &str) {
         self.daemon.service(service, "error", Some(reason));
-        if let Some(status) = self.status() {
+        if let Some(status) = self.status.get() {
             status.service_error(service, reason);
         }
     }
 
     fn service_crashed(&self, service: &str, reason: &str) {
-        self.running
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(service);
+        lock(&self.running).remove(service);
         self.daemon.service(service, "crashed", Some(reason));
-        if let Some(status) = self.status() {
+        if let Some(status) = self.status.get() {
             status.crashed(service, reason);
         }
     }
@@ -1857,15 +1784,12 @@ impl Reporter for HeadlessReporter {
         // (both fold to the coarse `crashed` status state, matching `BroadcastReporter`), and
         // the log is where an operator reconstructs what happened after the fact.
         self.daemon.service(service, "abandoned", Some(reason));
-        self.poisoned
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(service.to_string());
+        lock(&self.poisoned).insert(service.to_string());
         // Deliberately NOT removed from `running`, unlike `service_crashed`: the abandoned
         // thread really is still alive, so dropping the name would reclassify a
         // config-removed poisoned service from `orphaned` to `dropped` and hide a zombie
         // that may still be polling. The `poisoned` set carries the difference instead.
-        if let Some(status) = self.status() {
+        if let Some(status) = self.status.get() {
             status.crashed(service, reason);
         }
     }
@@ -1901,13 +1825,13 @@ impl Reporter for HeadlessReporter {
     fn queue_parallelism_requested(&self, service: &str, queue: &str, parallelism: usize) {
         // Retune the live lane, in memory and at once — the innermost reporter is where
         // the apply lives, so it happens on a socket-less daemon too (the UDS-bind failure
-        // path builds one). The `QueueLanes` impl owns the `0..=MAX_QUEUE_PARALLELISM`
+        // path builds one). `set_lane_parallelism` owns the `0..=MAX_QUEUE_PARALLELISM`
         // clamp and reads the width back off the slot, so what is logged is what the lane
         // *holds*, not what the body asked for.
-        let Some(lanes) = self.lanes() else {
+        let Some(lanes) = self.lanes.get() else {
             return;
         };
-        match lanes.set_parallelism(queue, parallelism as u32) {
+        match crate::host::set_lane_parallelism(lanes, queue, parallelism as u32) {
             Some(effective) => self
                 .daemon
                 .control_from_service(service, &crate::host::queue_width_label(queue, effective)),
@@ -2114,7 +2038,7 @@ mod tests {
             Arc::new(SignalListener::install().expect("install")),
             daemon,
         );
-        reporter.set_lanes(Arc::clone(queues) as Arc<dyn crate::host::QueueLanes>);
+        reporter.set_lanes(Arc::clone(queues));
         reporter
     }
 
@@ -4388,7 +4312,7 @@ mod tests {
             Some(Arc::clone(&daemon)),
         )
         .expect("the host binds");
-        host.set_lanes(Arc::clone(&queues) as Arc<dyn crate::host::QueueLanes>);
+        host.set_lanes(Arc::clone(&queues));
         // The reporter the supervisor is actually given: the broadcaster wrapping the
         // headless one, so the step's hop travels the production chain.
         let observer = host.reporter(

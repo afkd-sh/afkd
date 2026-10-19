@@ -19,7 +19,7 @@
 //! password"), so its `Hello` is welcomed with `auth: none` and any carried password is
 //! ignored; the TCP endpoint **requires** a password, checked server-side with a
 //! constant-time [`ct_eq`] against the configured secret (never a short-circuiting `==`,
-//! ADR-0055). Both transports feed the one [`handle_connection`] over a [`ServerStream`],
+//! ADR-0055). Both transports feed the one [`handle_connection`] over a [`ControlStream`],
 //! sharing a single client registry, control mux, and reload seam. TLS is out of scope for
 //! v1 (§6 — front a TCP endpoint with an SSH tunnel or TLS terminator on an untrusted
 //! network).
@@ -60,6 +60,7 @@ use afkd_engine::control::{
 use afkd_engine::log::{LogSink, LogStream as EngineLogStream};
 use afkd_engine::logclock::StampTime;
 use afkd_engine::logtext::sanitize_log_line;
+use afkd_engine::queue::QueueRegistry;
 use afkd_engine::report::Reporter;
 use afkd_engine::secret::ct_eq;
 use afkd_engine::sync::{lock, StopToken, STOP_POLL};
@@ -71,6 +72,7 @@ use afkd_lang::BindSetting;
 use afkd_system::clock::SystemClock;
 // The order rule the client's live fold uses, so the snapshot registry cannot drift from it.
 use afkd_tui::{config_order_rank, LOG_RING_CAPACITY};
+use serde::Serialize;
 
 use crate::backfill;
 use crate::endpoint::{with_default_port, DEFAULT_TOP_PORT};
@@ -108,129 +110,122 @@ const CONTROL_ACK_WAIT: Duration = Duration::from_secs(30);
 /// `SignalListener::request_reload`; a unit test hands in a trivial counter closure.
 pub(crate) type ReloadTrigger = Arc<dyn Fn() + Send + Sync>;
 
-/// The daemon's live **queue lanes**, as much of them as the host is allowed to touch: read
-/// one lane's parallelism, or set it and read back what the lane ended up holding
-/// (`None` from either when nothing has minted that lane).
-///
-/// A trait rather than a bare `Arc<QueueRegistry>` for the same reason [`ReloadTrigger`] is a
-/// closure: the host stays a pure relay that knows no engine mechanism, and its own tests can
-/// drive the mux with a stub. The **clamp** lives in the one implementation below, so no
-/// caller — and no second front-end — re-derives `0..=MAX_QUEUE_PARALLELISM` for itself.
-pub(crate) trait QueueLanes: Send + Sync {
-    /// How many runs the lane named `lane` admits at once, or `None` when there is no such lane.
-    fn parallelism(&self, lane: &str) -> Option<u32>;
-    /// Set the lane's parallelism (clamped into `0..=MAX_QUEUE_PARALLELISM`) and return the
-    /// value it now holds, or `None` when there is no such lane — which the caller answers as
-    /// a refusal rather than minting a phantom lane to widen.
-    fn set_parallelism(&self, lane: &str, want: u32) -> Option<u32>;
+/// How many runs the lane named `lane` admits at once, or `None` when nothing has minted
+/// that lane.
+fn lane_parallelism(lanes: &QueueRegistry, lane: &str) -> Option<u32> {
+    lanes.existing(lane).map(|slot| slot.parallelism() as u32)
 }
 
-impl QueueLanes for afkd_engine::queue::QueueRegistry {
-    fn parallelism(&self, lane: &str) -> Option<u32> {
-        self.existing(lane).map(|slot| slot.parallelism() as u32)
-    }
-
-    fn set_parallelism(&self, lane: &str, want: u32) -> Option<u32> {
-        let slot = self.existing(lane)?;
-        // The one place the bound is applied: the client sends an absolute target with no
-        // bound of its own (it may be showing a stale number, or none at all), so a request
-        // past the top settles on it rather than being refused. There is no floor here — `0`
-        // is a width, not silence (ADR-0079 §2h) — and what a lane does with a zero width is
-        // the slot's own business. Read back off the slot afterwards: the answer is what the
-        // lane *holds*, not what was asked for.
-        let want = (want as usize).min(afkd_lang::MAX_QUEUE_PARALLELISM);
-        slot.set_parallelism(want);
-        Some(slot.parallelism() as u32)
-    }
+/// Set the lane's parallelism (clamped into `0..=MAX_QUEUE_PARALLELISM`) and return the
+/// value it now holds, or `None` when there is no such lane — which the caller answers as
+/// a refusal rather than minting a phantom lane to widen. The **clamp** lives here, so no
+/// caller — and no second front-end — re-derives the bound for itself.
+pub(crate) fn set_lane_parallelism(lanes: &QueueRegistry, lane: &str, want: u32) -> Option<u32> {
+    let slot = lanes.existing(lane)?;
+    // The one place the bound is applied: the client sends an absolute target with no
+    // bound of its own (it may be showing a stale number, or none at all), so a request
+    // past the top settles on it rather than being refused. There is no floor here — `0`
+    // is a width, not silence (ADR-0079 §2h) — and what a lane does with a zero width is
+    // the slot's own business. Read back off the slot afterwards: the answer is what the
+    // lane *holds*, not what was asked for.
+    let want = (want as usize).min(afkd_lang::MAX_QUEUE_PARALLELISM);
+    slot.set_parallelism(want);
+    Some(slot.parallelism() as u32)
 }
 
-/// A live connection over either transport: a local unix-domain stream or a TCP one. The
-/// one [`handle_connection`] serves both by owning a `ServerStream` rather than a concrete
-/// socket, so the handshake / register / mux body is written once. Concrete enum (not a
-/// `dyn` object) so `try_clone` stays inherent — the writer thread needs an owned clone.
-enum ServerStream {
+/// A live connection over either transport: a local unix-domain stream or a TCP one. Both
+/// ends of the wire own one rather than a concrete socket: the host's one
+/// [`handle_connection`] serves both transports with it, so the handshake / register / mux
+/// body is written once, and the `afkd top` client ([`crate::top`]) and the one-shot control
+/// client ([`crate::control`]) dial through it. Concrete enum (not a `dyn` object) so
+/// `try_clone` and the read-timeout toggling stay inherent — the writer half needs an owned
+/// clone.
+#[derive(Debug)]
+pub(crate) enum ControlStream {
     Uds(UnixStream),
     Tcp(TcpStream),
 }
 
-impl ServerStream {
+impl ControlStream {
     /// Clone the underlying socket handle (same connection, independent fd) for the writer
-    /// thread — the reader half keeps the original.
-    fn try_clone(&self) -> io::Result<ServerStream> {
+    /// half — the reader keeps the original.
+    pub(crate) fn try_clone(&self) -> io::Result<ControlStream> {
         match self {
-            ServerStream::Uds(s) => s.try_clone().map(ServerStream::Uds),
-            ServerStream::Tcp(s) => s.try_clone().map(ServerStream::Tcp),
+            ControlStream::Uds(s) => s.try_clone().map(ControlStream::Uds),
+            ControlStream::Tcp(s) => s.try_clone().map(ControlStream::Tcp),
         }
     }
 
     /// Set (or clear, with `None`) the read timeout on this connection, on either transport.
-    /// Applied to the reader half to bound the pre-`Hello` handshake read, then cleared for
-    /// the streaming mux loop. Mirrors `top::ClientStream::set_read_timeout`.
-    fn set_read_timeout(&self, dur: Option<Duration>) -> io::Result<()> {
+    /// Applied to the reader half to bound the handshake read, then cleared for streaming.
+    pub(crate) fn set_read_timeout(&self, dur: Option<Duration>) -> io::Result<()> {
         match self {
-            ServerStream::Uds(s) => s.set_read_timeout(dur),
-            ServerStream::Tcp(s) => s.set_read_timeout(dur),
+            ControlStream::Uds(s) => s.set_read_timeout(dur),
+            ControlStream::Tcp(s) => s.set_read_timeout(dur),
         }
     }
 }
 
-impl Read for ServerStream {
+impl Read for ControlStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
-            ServerStream::Uds(s) => s.read(buf),
-            ServerStream::Tcp(s) => s.read(buf),
+            ControlStream::Uds(s) => s.read(buf),
+            ControlStream::Tcp(s) => s.read(buf),
         }
     }
 }
 
-impl Write for ServerStream {
+impl Write for ControlStream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         match self {
-            ServerStream::Uds(s) => s.write(buf),
-            ServerStream::Tcp(s) => s.write(buf),
+            ControlStream::Uds(s) => s.write(buf),
+            ControlStream::Tcp(s) => s.write(buf),
         }
     }
 
     fn flush(&mut self) -> io::Result<()> {
         match self {
-            ServerStream::Uds(s) => s.flush(),
-            ServerStream::Tcp(s) => s.flush(),
+            ControlStream::Uds(s) => s.flush(),
+            ControlStream::Tcp(s) => s.flush(),
         }
     }
 }
 
-/// A listener the [`accept_loop`] can accept a [`ServerStream`] from, generic over the
+/// A listener the [`accept_loop`] can accept a [`ControlStream`] from, generic over the
 /// transport so the stop-flag / `WouldBlock` / `STOP_POLL` body is identical for the UDS
 /// and TCP loops.
 trait AcceptStream {
-    /// Accept one connection (mapping it into a [`ServerStream`]), or the accept error.
-    fn accept_stream(&self) -> io::Result<ServerStream>;
+    /// Accept one connection (mapping it into a [`ControlStream`]), or the accept error.
+    fn accept_stream(&self) -> io::Result<ControlStream>;
 }
 
 impl AcceptStream for UnixListener {
-    fn accept_stream(&self) -> io::Result<ServerStream> {
-        self.accept().map(|(stream, _)| ServerStream::Uds(stream))
+    fn accept_stream(&self) -> io::Result<ControlStream> {
+        self.accept().map(|(stream, _)| ControlStream::Uds(stream))
     }
 }
 
 impl AcceptStream for TcpListener {
-    fn accept_stream(&self) -> io::Result<ServerStream> {
+    fn accept_stream(&self) -> io::Result<ControlStream> {
         self.accept().map(|(stream, _)| {
             // Arm TCP keepalive so a half-open client (a slept laptop, a dropped NAT
             // mapping) is eventually detected — the streaming loop clears its read
             // timeout, so without this a dead peer leaks its mux/writer thread forever.
             // Best-effort: a failed setsockopt must not refuse an otherwise-good client.
             let _ = crate::keepalive::arm_tcp_keepalive(&stream);
-            ServerStream::Tcp(stream)
+            ControlStream::Tcp(stream)
         })
     }
 }
 
 /// How a given accept loop authenticates its connections (§6): the UDS loop trusts the
 /// local per-home boundary and welcomes with `auth: none`; the TCP loop requires the
-/// configured shared secret, constant-time matched. Cloned per accepted connection.
-#[derive(Clone)]
-enum AuthPolicy {
+/// configured shared secret, constant-time matched, unless the bind opted out. Explicit
+/// rather than an `Option<Arc<str>>`, so "the operator opted out" can never be read as "the
+/// password was absent" — the two are the whole difference between §6's fail-closed default
+/// and its one deliberate escape hatch. Cloned per accepted connection.
+#[derive(Clone, Debug)]
+pub(crate) enum AuthPolicy {
     /// The local UDS trust boundary: no password, any carried one ignored.
     LocalTrust,
     /// A shared password gates TCP; the connection's `Hello` password must [`ct_eq`] this.
@@ -241,18 +236,6 @@ enum AuthPolicy {
     Open,
 }
 
-/// How a resolved [`TcpEndpoint`] authenticates. Explicit rather than an
-/// `Option<Arc<str>>`, so "the operator opted out" can never be read as "the password
-/// was absent" — the two are the whole difference between §6's fail-closed default and
-/// its one deliberate escape hatch.
-#[derive(Debug)]
-pub(crate) enum TcpAuth {
-    /// The shared secret every `Hello` must match (constant-time).
-    Password(Arc<str>),
-    /// The bind wrote `password none`: bind unauthenticated.
-    Open,
-}
-
 /// A resolved TCP endpoint the host binds when afkd.conf carries a `bind { listen … password
 /// … }` block (§5/§6): the parsed listen address and how it authenticates. Built by
 /// [`parse_tcp_endpoint`] in the wiring layer, so the config core stays address-blind.
@@ -260,8 +243,8 @@ pub(crate) enum TcpAuth {
 pub(crate) struct TcpEndpoint {
     /// The address to bind the TCP listener on.
     pub listen: SocketAddr,
-    /// The shared secret, or the explicit opt-out.
-    pub auth: TcpAuth,
+    /// The shared secret, or the explicit opt-out — never [`AuthPolicy::LocalTrust`].
+    pub auth: AuthPolicy,
 }
 
 /// Parse the opaque `bind { … }` block into a [`TcpEndpoint`], or a `path:line`-stamped
@@ -276,7 +259,7 @@ pub(crate) struct TcpEndpoint {
 /// Fail-closed, with **one** explicit escape hatch: a `bind` with no `listen`, an
 /// unparseable one, or a missing/empty `password` returns `Err` — the caller warns and
 /// stays UDS-only — unless the block wrote the bare-word `password none` sentinel
-/// (`BindSetting::password_none`, §6 amendment), which resolves to [`TcpAuth::Open`].
+/// (`BindSetting::password_none`, §6 amendment), which resolves to [`AuthPolicy::Open`].
 /// Only that deliberate spelling opens an unauthenticated endpoint; a typo, a
 /// half-written edit, or an `@`-reference that expands to `none` still fails closed.
 pub(crate) fn parse_tcp_endpoint(
@@ -284,14 +267,8 @@ pub(crate) fn parse_tcp_endpoint(
     config_path: &Path,
 ) -> Result<TcpEndpoint, String> {
     let settings = &bind.settings;
-    // A key's source line, falling back to the `bind` block line when the key is absent
-    // (`line_of` returns 0 for a missing key) so the stamp always points somewhere real.
     let stamp = |key: &str, problem: String| {
-        let line = match settings.line_of(key) {
-            0 => bind.line,
-            line => line,
-        };
-        format!("{}:{line}: {problem}", config_path.display())
+        crate::setting_stamp(config_path, settings, bind.line, key, problem)
     };
     let listen = settings.scalar("listen").map_err(|_| {
         stamp(
@@ -318,7 +295,7 @@ pub(crate) fn parse_tcp_endpoint(
     if bind.password_none {
         return Ok(TcpEndpoint {
             listen,
-            auth: TcpAuth::Open,
+            auth: AuthPolicy::Open,
         });
     }
     // Otherwise TCP requires a password (§6). An empty or absent one is fail-closed — no TCP.
@@ -332,7 +309,7 @@ pub(crate) fn parse_tcp_endpoint(
     }
     Ok(TcpEndpoint {
         listen,
-        auth: TcpAuth::Password(Arc::from(password)),
+        auth: AuthPolicy::Password(Arc::from(password)),
     })
 }
 
@@ -375,6 +352,12 @@ struct Client {
     id: u64,
     /// The bounded queue its dedicated writer thread drains to the socket.
     tx: SyncSender<Arc<str>>,
+}
+
+/// Frame `msg` as one pre-framed (`\n`-terminated) wire line, the form every client queue
+/// carries.
+fn framed<T: Serialize>(msg: &T) -> Arc<str> {
+    format!("{}\n", proto::to_line(msg)).into()
 }
 
 /// The shared registry: the attached clients plus the per-service seed the snapshot
@@ -475,13 +458,13 @@ struct Inner {
     /// the lock and **serialized outside it**, like every other I/O this registry hands
     /// out.
     status: Option<Arc<crate::status::StatusHandle>>,
-    /// The daemon's live queue lanes ([`QueueLanes`]), the registry a
+    /// The daemon's live queue lanes, the registry a
     /// [`Command::QueueParallelism`] moves and the attach snapshot reads each card's
     /// `queue_parallelism` off. Set by `run_headless` through [`SocketHost::set_lanes`] once
     /// the boot build has returned the retained registry; `None` until then and on every
     /// non-daemon path (unit tests, `validate`/`doctor`), which answers the command with the
     /// unknown-lane refusal and stamps no parallelism at all.
-    lanes: Option<Arc<dyn QueueLanes>>,
+    lanes: Option<Arc<QueueRegistry>>,
     /// The most recent host-load frame the sampler broadcast (ADR-0080), **already
     /// serialized** — the same `Arc<str>` line the fan-out sent, replayed onto the seed queue
     /// right after the attach `Snapshot` so a newly-attached client is seeded with the latest
@@ -519,6 +502,36 @@ struct Inner {
     doctor_running: Arc<AtomicBool>,
 }
 
+impl Inner {
+    /// Fan one pre-framed line out to every attached client, **pruning** any whose queue is
+    /// full or gone — the event rule: a lost event desyncs the client's fold, so the client
+    /// goes rather than the frame. Non-blocking under the lock (`try_send`).
+    fn broadcast(&mut self, line: &Arc<str>) {
+        self.clients.retain(|c| c.tx.try_send(line.clone()).is_ok());
+    }
+
+    /// Offer one line of `service`'s run output (a `log` or `trace` frame) to every attached
+    /// client, **retaining** them all — the lossy rule (ADR-0063 §3, ADR-0068 decision 4):
+    /// a full or gone client drops this frame but keeps its slot.
+    ///
+    /// Stamps the daemon's last-emit time for `service` first (the twin of the client's
+    /// `apply_log`/`apply_trace` activity stamp), so the attach snapshot's
+    /// `last_activity_ms` reflects this line even when no client is attached to receive the
+    /// frame — but only while a run is in flight (`run_started_at` holds the service).
+    /// `init`/`cleanup` and the boot lifecycle's sandbox narration emit no run-boundary
+    /// events, so they leave no entry there and their output does not re-anchor the column
+    /// on the daemon's boot.
+    fn offer_run_output(&mut self, service: &str, line: &Arc<str>) {
+        if self.run_started_at.contains_key(service) {
+            self.last_activity_at
+                .insert(service.to_string(), Instant::now());
+        }
+        for client in &self.clients {
+            let _ = client.tx.try_send(line.clone());
+        }
+    }
+}
+
 /// Stamp `state`'s `queue_parallelism` from the **live** lane, never from the config: a client
 /// attaching (or a card crossing) after a runtime `+`/`-` must read the runtime number.
 ///
@@ -532,8 +545,8 @@ struct Inner {
 /// registry never mints the empty name, so the lookup misses). Skipping it would let a card
 /// whose lane a reload *removed* — the `changed` merge writes the entry's fresh `queue` and
 /// nothing else — cross with the width its old lane happened to have.
-fn stamp_parallelism(lanes: Option<&Arc<dyn QueueLanes>>, state: &mut ServiceState) {
-    state.queue_parallelism = lanes.and_then(|lanes| lanes.parallelism(&state.queue));
+fn stamp_parallelism(lanes: Option<&Arc<QueueRegistry>>, state: &mut ServiceState) {
+    state.queue_parallelism = lanes.and_then(|lanes| lane_parallelism(lanes, &state.queue));
 }
 
 /// The registry behind an `Arc<Mutex<…>>`, shared by the [`SocketHost`], its accept
@@ -741,15 +754,11 @@ impl SocketHost {
                     let stop = Arc::clone(&stop);
                     let control = control.clone();
                     let reload = Arc::clone(&reload);
-                    let auth = match ep.auth {
-                        TcpAuth::Password(password) => AuthPolicy::Password(password),
-                        TcpAuth::Open => AuthPolicy::Open,
-                    };
                     // Say what was bound, and — for an open endpoint — that anyone who can
                     // reach the address can attach. The stderr line names a non-loopback
                     // address specifically: this is the layer that *has* the parsed
                     // `SocketAddr`, so the static config warning stays address-blind.
-                    let open = matches!(auth, AuthPolicy::Open);
+                    let open = matches!(ep.auth, AuthPolicy::Open);
                     if let Some(daemon) = &tcp_log {
                         daemon.tcp_bound(ep.listen, open);
                     }
@@ -771,7 +780,7 @@ impl SocketHost {
                         .spawn(move || {
                             accept_loop(
                                 tcp_listener,
-                                auth,
+                                ep.auth,
                                 &shared,
                                 &control,
                                 &reload,
@@ -841,25 +850,19 @@ impl SocketHost {
         message: String,
         warnings: Vec<String>,
     ) {
-        let line: Arc<str> = format!(
-            "{}\n",
-            proto::to_line(&Frame::Meta(Meta::Reloaded {
-                message,
-                outcome,
-                added: Vec::new(),
-                changed: Vec::new(),
-                orphaned: Vec::new(),
-                adopted: Vec::new(),
-                dropped: Vec::new(),
-                stale: Vec::new(),
-                order: Vec::new(),
-                warnings,
-            }))
-        )
-        .into();
-        lock(&self.shared)
-            .clients
-            .retain(|c| c.tx.try_send(line.clone()).is_ok());
+        let line = framed(&Frame::Meta(Meta::Reloaded {
+            message,
+            outcome,
+            added: Vec::new(),
+            changed: Vec::new(),
+            orphaned: Vec::new(),
+            adopted: Vec::new(),
+            dropped: Vec::new(),
+            stale: Vec::new(),
+            order: Vec::new(),
+            warnings,
+        }));
+        lock(&self.shared).broadcast(&line);
     }
 
     /// Broadcast one host-load reading to every attached client as a
@@ -879,22 +882,16 @@ impl SocketHost {
     /// with zero clients attached is a no-op — the sampler ticks regardless of who is
     /// watching, so the delta after a quiet stretch is still "now".
     pub(crate) fn broadcast_host_load(&self, load: afkd_system::hostload::HostLoad) {
-        let line: Arc<str> = format!(
-            "{}\n",
-            proto::to_line(&Frame::Meta(Meta::HostLoad {
-                cpu_pct: load.cpu_pct,
-                mem_used: load.mem_used,
-                mem_total: load.mem_total,
-                rx_bps: load.rx_bps,
-                tx_bps: load.tx_bps,
-            }))
-        )
-        .into();
+        let line = framed(&Frame::Meta(Meta::HostLoad {
+            cpu_pct: load.cpu_pct,
+            mem_used: load.mem_used,
+            mem_total: load.mem_total,
+            rx_bps: load.rx_bps,
+            tx_bps: load.tx_bps,
+        }));
         let mut inner = lock(&self.shared);
         inner.host_load = Some(Arc::clone(&line));
-        inner
-            .clients
-            .retain(|c| c.tx.try_send(line.clone()).is_ok());
+        inner.broadcast(&line);
     }
 
     /// Broadcast an **applied** reload's outcome plus its per-service reconcile
@@ -950,22 +947,18 @@ impl SocketHost {
         for svc in added.iter_mut().chain(changed.iter_mut()) {
             stamp_parallelism(lanes.as_ref(), svc);
         }
-        let line: Arc<str> = format!(
-            "{}\n",
-            proto::to_line(&Frame::Meta(Meta::Reloaded {
-                message,
-                outcome: ReloadOutcome::Applied,
-                added: added.clone(),
-                changed: changed.clone(),
-                orphaned: orphaned.clone(),
-                adopted: adopted.clone(),
-                dropped: dropped.clone(),
-                stale: stale.clone(),
-                order: order.clone(),
-                warnings,
-            }))
-        )
-        .into();
+        let line = framed(&Frame::Meta(Meta::Reloaded {
+            message,
+            outcome: ReloadOutcome::Applied,
+            added: added.clone(),
+            changed: changed.clone(),
+            orphaned: orphaned.clone(),
+            adopted: adopted.clone(),
+            dropped: dropped.clone(),
+            stale: stale.clone(),
+            order: order.clone(),
+            warnings,
+        }));
         let mut inner = lock(&self.shared);
         // Upsert each added service's full metadata so a late attach snapshots it
         // correctly: overwrite a pre-existing (husk) entry's fields on a name match,
@@ -1049,9 +1042,7 @@ impl SocketHost {
                 .services
                 .sort_by_key(|svc| config_order_rank(&order, &svc.name));
         }
-        inner
-            .clients
-            .retain(|c| c.tx.try_send(line.clone()).is_ok());
+        inner.broadcast(&line);
     }
 
     /// Broadcast a **minted** `instances auto` copy (ADR-0047): a [`Meta::Spawned`]
@@ -1065,14 +1056,10 @@ impl SocketHost {
         // The minted copy shares its base's lane, so it must cross with that lane's live
         // width — a pool copy arriving on a widened lane renders the widened number.
         stamp_parallelism(lock(&self.shared).lanes.clone().as_ref(), &mut service);
-        let line: Arc<str> = format!(
-            "{}\n",
-            proto::to_line(&Frame::Meta(Meta::Spawned {
-                service: Box::new(service.clone()),
-                order: order.clone(),
-            }))
-        )
-        .into();
+        let line = framed(&Frame::Meta(Meta::Spawned {
+            service: Box::new(service.clone()),
+            order: order.clone(),
+        }));
         let mut inner = lock(&self.shared);
         inner
             .state_entered_at
@@ -1086,9 +1073,7 @@ impl SocketHost {
                 .services
                 .sort_by_key(|svc| config_order_rank(&order, &svc.name));
         }
-        inner
-            .clients
-            .retain(|c| c.tx.try_send(line.clone()).is_ok());
+        inner.broadcast(&line);
     }
 
     /// Pull a **retired** `instances auto` copy's card (ADR-0047), through the same
@@ -1136,7 +1121,7 @@ impl SocketHost {
     /// [`install_log_broadcast`](Self::install_log_broadcast) and [`set_status`](Self::set_status):
     /// it is a collaborator only the daemon path has, and `start` already sits at clippy's
     /// argument threshold.
-    pub(crate) fn set_lanes(&self, lanes: Arc<dyn QueueLanes>) {
+    pub(crate) fn set_lanes(&self, lanes: Arc<QueueRegistry>) {
         lock(&self.shared).lanes = Some(lanes);
     }
 
@@ -1285,7 +1270,7 @@ impl BroadcastReporter {
         // route — `finish_stop`'s reclaim, once the abandoned thread finally joined. So a
         // reconnect after a reclaim reads a plain `stopped` entry, not a stale poison.
         let reclaim = matches!(&event, Event::ServicePaused { paused: true, .. });
-        let line: Arc<str> = format!("{}\n", proto::to_line(&Frame::Event(event))).into();
+        let line = framed(&Frame::Event(event));
         let mut inner = lock(&self.shared);
         if let Some(only_if) = only_if {
             // The compare, first thing under the lock the set below runs in: a service that
@@ -1339,43 +1324,16 @@ impl BroadcastReporter {
                         entry.poisoned = false;
                     }
                 }
+                // A husk names a service the boot seed never saw, so it has no config
+                // metadata, no run history (the boot scan never walked its dirs; the live fold
+                // below counts its runs from here on) and no stored `state_ms` (the stamp for
+                // this first state went into `state_entered_at` just above, and the snapshot
+                // crosses it).
                 None => inner.services.push(ServiceState {
                     name: service.to_string(),
                     state: state.to_string(),
-                    trigger_label: String::new(),
-                    trigger_detail: String::new(),
-                    trigger_fields: Vec::new(),
-                    confined: false,
-                    busy_ms: 0,
-                    group: String::new(),
-                    icon: String::new(),
-                    // A husk has no config metadata by construction — the name is one the
-                    // seed never saw — so it names no lane, no level on one, and no
-                    // sentence (which is the info view's "no `About` band" key).
-                    description: String::new(),
-                    queue: String::new(),
-                    queue_priority: String::new(),
-                    queue_parallelism: None,
-                    orphan: false,
-                    stale: false,
-                    next_ms: None,
-                    last_activity_ms: None,
-                    // The stamp for this first state went into `state_entered_at` just above
-                    // (the `None` find is a real change by construction); the snapshot crosses
-                    // it, so the stored entry keeps the seed's `None`.
-                    state_ms: None,
-                    is_poller: false,
-                    tokens: 0,
-                    cost: 0.0,
-                    turns: 0,
                     poisoned: poison,
-                    // A husk names a service the boot seed never saw, so the boot run-history
-                    // scan never walked its dirs either: it starts at zero and the live fold
-                    // below counts its completed runs from here on.
-                    runs_total: 0,
-                    run_failures_total: 0,
-                    run_time_total_ms: 0,
-                    ok_run_time_total_ms: 0,
+                    ..ServiceState::default()
                 }),
             }
             // Track the in-flight run's start so the snapshot can stamp its elapsed. A
@@ -1436,18 +1394,7 @@ impl BroadcastReporter {
             }
         }
         // Prune-on-failure: a full or disconnected client is dropped (best-effort).
-        inner
-            .clients
-            .retain(|c| c.tx.try_send(line.clone()).is_ok());
-    }
-
-    /// Pull `service`'s card from every attached client and from the seed registry: the
-    /// out-of-band twin of a reload's `dropped` verdict, broadcast when an orphan stops
-    /// (ADR-0028 amendment). The card work itself is [`drop_card`], shared with the pool
-    /// controller's retire ([`SocketHost::drop_service`]); the `OrphanStash` bookkeeping
-    /// that decides *whether* to drop stays in this caller, where it belongs.
-    fn broadcast_dropped(&self, service: &str) {
-        drop_card(&self.shared, service, "orphan stopped");
+        inner.broadcast(&line);
     }
 }
 
@@ -1501,7 +1448,7 @@ impl Reporter for BroadcastReporter {
         // stash cannot hold those names. Deliberately *after* `emit`, whose husk-append arm
         // would otherwise re-create the very registry entry the drop prunes.
         if paused && self.orphans.release(service) {
-            self.broadcast_dropped(service);
+            drop_card(&self.shared, service, "orphan stopped");
         }
     }
 
@@ -1709,7 +1656,7 @@ impl Reporter for BroadcastReporter {
         self.inner
             .queue_parallelism_requested(service, queue, parallelism);
         let lanes = lock(&self.shared).lanes.clone();
-        if let Some(effective) = lanes.and_then(|lanes| lanes.parallelism(queue)) {
+        if let Some(effective) = lanes.and_then(|lanes| lane_parallelism(&lanes, queue)) {
             broadcast_lane(&self.shared, queue, effective);
         }
     }
@@ -1720,12 +1667,10 @@ impl Reporter for BroadcastReporter {
         // after this seeds `Quitting` from the snapshot) and broadcast the announcement
         // once to every attached client, pruning any whose queue is full or gone — the same
         // best-effort fan-out `emit` uses.
-        let line: Arc<str> = format!("{}\n", proto::to_line(&Frame::Meta(Meta::Quitting))).into();
+        let line = framed(&Frame::Meta(Meta::Quitting));
         let mut inner = lock(&self.shared);
         inner.quitting_since = Some(Instant::now());
-        inner
-            .clients
-            .retain(|c| c.tx.try_send(line.clone()).is_ok());
+        inner.broadcast(&line);
     }
 
     fn service_next_run(&self, service: &str, remaining: Option<Duration>) {
@@ -1737,14 +1682,10 @@ impl Reporter for BroadcastReporter {
         // push the client's one-time snapshot stamp decays to `0s` and sticks. The frame is
         // additive over the durable map — a late attach still seeds fresh from the snapshot.
         let next_ms = remaining.map(|d| d.as_millis() as u64);
-        let line: Arc<str> = format!(
-            "{}\n",
-            proto::to_line(&Frame::Event(Event::ServiceNextRun {
-                service: service.to_string(),
-                next_ms,
-            }))
-        )
-        .into();
+        let line = framed(&Frame::Event(Event::ServiceNextRun {
+            service: service.to_string(),
+            next_ms,
+        }));
         let mut inner = lock(&self.shared);
         match remaining {
             Some(d) => {
@@ -1757,9 +1698,7 @@ impl Reporter for BroadcastReporter {
             }
         }
         // Best-effort fan-out + prune, the same posture every other broadcaster uses.
-        inner
-            .clients
-            .retain(|c| c.tx.try_send(line.clone()).is_ok());
+        inner.broadcast(&line);
     }
 }
 
@@ -1822,32 +1761,13 @@ impl BroadcastLogSink {
     fn broadcast(&self, stream: LogStream, chunk: &[u8], node: Option<u64>) {
         let text = String::from_utf8_lossy(chunk);
         let trimmed = text.trim_end_matches('\n').trim_end_matches('\r');
-        let line: Arc<str> = format!(
-            "{}\n",
-            proto::to_line(&Frame::Log(Log {
-                service: self.service.clone(),
-                stream,
-                line: trimmed.to_string(),
-                node,
-            }))
-        )
-        .into();
-        let mut inner = lock(&self.shared);
-        // Stamp the daemon's last-emit time for this service (the twin of the client's
-        // `apply_log` activity stamp), so the attach snapshot's `last_activity_ms` reflects
-        // this line even when no client is attached to receive the frame — but only while a
-        // run is in flight (`run_started_at` holds the service). `init`/`cleanup` and the
-        // boot lifecycle's sandbox narration emit no run-boundary events, so they leave no
-        // entry there and their output does not re-anchor the column on the daemon's boot.
-        if inner.run_started_at.contains_key(&self.service) {
-            inner
-                .last_activity_at
-                .insert(self.service.clone(), Instant::now());
-        }
-        for client in &inner.clients {
-            // Best-effort: a full or gone client drops this frame but keeps its slot.
-            let _ = client.tx.try_send(line.clone());
-        }
+        let line = framed(&Frame::Log(Log {
+            service: self.service.clone(),
+            stream,
+            line: trimmed.to_string(),
+            node,
+        }));
+        lock(&self.shared).offer_run_output(&self.service, &line);
     }
 
     /// Forward to the base sink byte-for-byte, then fan each physical line out as a `log`
@@ -1937,29 +1857,11 @@ impl TraceSink for BroadcastTraceSink {
         //    fan-out is purely additive.
         self.inner.emit(ev.clone());
         // 2. Fan the event out as a `trace` frame, tagged with this sink's service.
-        let line: Arc<str> = format!(
-            "{}\n",
-            proto::to_line(&Frame::Trace(Trace {
-                service: self.service.clone(),
-                event: trace_event_to_wire(ev),
-            }))
-        )
-        .into();
-        let mut inner = lock(&self.shared);
-        // Stamp the daemon's last-emit time for this service (the twin of the client's
-        // `apply_trace` activity stamp), so the attach snapshot's `last_activity_ms` reflects
-        // this event even when no client is attached to receive the frame — under the same
-        // in-flight gate the log sink applies, so an `init`/`cleanup` or boot-narration node
-        // is not mistaken for a run.
-        if inner.run_started_at.contains_key(&self.service) {
-            inner
-                .last_activity_at
-                .insert(self.service.clone(), Instant::now());
-        }
-        for client in &inner.clients {
-            // Best-effort: a full or gone client drops this frame but keeps its slot.
-            let _ = client.tx.try_send(line.clone());
-        }
+        let line = framed(&Frame::Trace(Trace {
+            service: self.service.clone(),
+            event: trace_event_to_wire(ev),
+        }));
+        lock(&self.shared).offer_run_output(&self.service, &line);
     }
 }
 
@@ -2190,7 +2092,7 @@ fn accept_loop<L: AcceptStream>(
 /// Serve one client: handshake, authenticate per the transport's [`AuthPolicy`], register +
 /// seed atomically, then mux its inbound commands into `control` until it disconnects.
 fn handle_connection(
-    stream: ServerStream,
+    stream: ControlStream,
     auth: AuthPolicy,
     shared: Shared,
     control: ControlSender,
@@ -2203,7 +2105,7 @@ fn handle_connection(
     // Only a **TCP** client is served the run-tree backfill (below): a UDS client shares the
     // daemon's filesystem and reads the very same run dirs itself, cheaper and off the wire.
     // Read before `stream` moves into the reader.
-    let remote = matches!(stream, ServerStream::Tcp(_));
+    let remote = matches!(stream, ControlStream::Tcp(_));
     let mut reader = BufReader::new(stream);
 
     // The daemon log (ADR-0065), cloned out of the registry once: client attach/detach,
@@ -2236,19 +2138,16 @@ fn handle_connection(
     let (their_proto, password) = match proto::from_line::<Handshake>(line.trim_end()) {
         Ok(Handshake::Hello { proto, password }) => (proto, password),
         _ => {
-            if let Some(daemon) = &daemon {
-                daemon.client(None, "refused", Some("expected a hello handshake"));
-            }
-            refuse(&mut write_half, "expected a hello handshake");
+            refuse(
+                &mut write_half,
+                daemon.as_deref(),
+                "expected a hello handshake",
+            );
             return;
         }
     };
     if let Err(err) = proto::check_proto(their_proto) {
-        let msg = err.to_string();
-        if let Some(daemon) = &daemon {
-            daemon.client(None, "refused", Some(&msg));
-        }
-        refuse(&mut write_half, &msg);
+        refuse(&mut write_half, daemon.as_deref(), &err.to_string());
         return;
     }
 
@@ -2258,10 +2157,11 @@ fn handle_connection(
     //    A *wrong* password is refused with one generic message — no missing-vs-wrong
     //    oracle — but a wholly **absent** one earns a `Challenge` instead, so a client that
     //    dialled first can prompt and redial rather than being told its (unsent) secret was
-    //    wrong. The challenge leaks nothing: the client already knew it sent nothing.
-    let auth_used = match &auth {
-        AuthPolicy::LocalTrust => Auth::None,
-        AuthPolicy::Open => Auth::Open,
+    //    wrong. The challenge leaks nothing: the client already knew it sent nothing. Each
+    //    arm pairs the welcome's `Auth` with its label for the attach record.
+    let (auth_used, auth_label) = match &auth {
+        AuthPolicy::LocalTrust => (Auth::None, "none"),
+        AuthPolicy::Open => (Auth::Open, "open"),
         AuthPolicy::Password(expected) => match &password {
             None => {
                 if let Some(daemon) = &daemon {
@@ -2271,31 +2171,24 @@ fn handle_connection(
                         Some("this endpoint requires a password"),
                     );
                 }
-                challenge(&mut write_half);
+                // Not a refusal: nothing was wrong with the client, it simply has a
+                // password to send and has not been asked yet (§6 amendment).
+                let _ = crate::top::write_frame(
+                    &mut write_half,
+                    &Handshake::Challenge {
+                        proto: PROTO_VERSION,
+                    },
+                );
                 return;
             }
-            Some(sent) => {
-                if ct_eq(sent.as_bytes(), expected.as_bytes()) {
-                    Auth::Password
-                } else {
-                    if let Some(daemon) = &daemon {
-                        daemon.client(None, "refused", Some("authentication failed"));
-                    }
-                    refuse(&mut write_half, "authentication failed");
-                    return;
-                }
+            Some(sent) if ct_eq(sent.as_bytes(), expected.as_bytes()) => {
+                (Auth::Password, "password")
+            }
+            Some(_) => {
+                refuse(&mut write_half, daemon.as_deref(), "authentication failed");
+                return;
             }
         },
-    };
-    // The auth label for the attach record, computed before `auth_used` moves into the
-    // `Welcome` frame below.
-    let auth_label = match auth_used {
-        Auth::None => "none",
-        Auth::Password => "password",
-        Auth::Open => "open",
-        // Unreachable in practice — the daemon computes `auth_used` locally from
-        // `AuthPolicy`, never from a decode — but the match must stay exhaustive.
-        Auth::Unknown => "unknown",
     };
     // …and, from the same value, whether this connection may ask for a readiness pass
     // (ADR-0079 §2f). Every other served query is a file or a memory read; that one **forks**,
@@ -2324,20 +2217,16 @@ fn handle_connection(
         .spawn(move || writer_loop(write_half, seed_rx, rx))
         .ok();
 
-    let welcome: Arc<str> = format!(
-        "{}\n",
-        proto::to_line(&Handshake::Welcome {
-            proto: PROTO_VERSION,
-            // Test-only seam (NOT a user feature): e2e spawns daemon + client from the same
-            // binary, so their baked versions always match and the skew display can't be
-            // exercised. AFKD_DAEMON_VERSION forces the daemon's reported version so a test can
-            // observe daemon≠client. Falls back to the compile-time version when unset.
-            daemon: std::env::var("AFKD_DAEMON_VERSION")
-                .unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_string()),
-            auth: auth_used,
-        })
-    )
-    .into();
+    let welcome = framed(&Handshake::Welcome {
+        proto: PROTO_VERSION,
+        // Test-only seam (NOT a user feature): e2e spawns daemon + client from the same
+        // binary, so their baked versions always match and the skew display can't be
+        // exercised. AFKD_DAEMON_VERSION forces the daemon's reported version so a test can
+        // observe daemon≠client. Falls back to the compile-time version when unset.
+        daemon: std::env::var("AFKD_DAEMON_VERSION")
+            .unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_string()),
+        auth: auth_used,
+    });
     if seed_tx.try_send(welcome).is_err() {
         return; // the writer already went away — abandon this connection
     }
@@ -2425,16 +2314,12 @@ fn handle_connection(
             .iter()
             .map(|s| (s.name.clone(), s.busy_ms != 0))
             .collect();
-        let snapshot: Arc<str> = format!(
-            "{}\n",
-            proto::to_line(&Frame::Meta(Meta::Snapshot {
-                services,
-                quitting_ms,
-                uptime_ms,
-                view
-            }))
-        )
-        .into();
+        let snapshot = framed(&Frame::Meta(Meta::Snapshot {
+            services,
+            quitting_ms,
+            uptime_ms,
+            view,
+        }));
         if seed_tx.try_send(snapshot).is_err() {
             return; // the writer already went away — do not register
         }
@@ -2567,14 +2452,7 @@ fn handle_connection(
                         // per service, by its stage, and the supervisor answers a refused
                         // verb itself (`Meta::ControlRefused`, below).
                         Command::Reload if lock(&shared).quitting_since.is_some() => {
-                            let refusal: Arc<str> = format!(
-                                "{}\n",
-                                proto::to_line(&Frame::Meta(Meta::Error {
-                                    message: DRAINING_REFUSAL.to_string(),
-                                }))
-                            )
-                            .into();
-                            let _ = reply_tx.try_send(refusal);
+                            let _ = reply_tx.try_send(error_answer(DRAINING_REFUSAL));
                         }
                         Command::Reload => reload(),
                         // A lane's parallelism (the dashboard's `+`/`-`): not a
@@ -2591,38 +2469,30 @@ fn handle_connection(
                             // (and the `notify_all` a widen wakes the line with) is never
                             // taken while the client registry is held.
                             let lanes = lock(&shared).lanes.clone();
-                            match lanes.and_then(|l| l.set_parallelism(&queue, parallelism)) {
+                            let effective =
+                                lanes.and_then(|l| set_lane_parallelism(&l, &queue, parallelism));
+                            match effective {
                                 Some(effective) => broadcast_lane(&shared, &queue, effective),
                                 None => {
-                                    let refusal: Arc<str> = format!(
-                                        "{}\n",
-                                        proto::to_line(&Frame::Meta(Meta::Error {
-                                            message: format!("Queue {queue} does not exist"),
-                                        }))
-                                    )
-                                    .into();
-                                    let _ = reply_tx.try_send(refusal);
+                                    let _ = reply_tx.try_send(error_answer(format!(
+                                        "Queue {queue} does not exist"
+                                    )));
                                 }
                             }
                         }
+                        // An operator verb: await the outcome so a `NoOp` — which emits no
+                        // event at all, and would otherwise leave a dashboard's optimistic
+                        // badge ticking forever and a scripted client waiting out its accept
+                        // deadline — is reported back to *this* client.
                         other => {
-                            if let Some(control_command) = to_service_control(other) {
-                                match awaited_service(&control_command).map(str::to_string) {
-                                    // An operator verb: await the outcome so a `NoOp` — which
-                                    // emits no event at all, and would otherwise leave a
-                                    // dashboard's optimistic badge ticking forever and a
-                                    // scripted client waiting out its accept deadline — is
-                                    // reported back to *this* client.
-                                    Some(service) => spawn_ack_watch(
-                                        control_command,
-                                        service,
-                                        &control,
-                                        &conn_stop,
-                                        reply_tx.clone(),
-                                    ),
-                                    // The engine-internal verbs have no client: fire and forget.
-                                    None => control.send(control_command),
-                                }
+                            if let Some((service, control_command)) = to_service_control(other) {
+                                spawn_ack_watch(
+                                    control_command,
+                                    service,
+                                    &control,
+                                    &conn_stop,
+                                    reply_tx.clone(),
+                                );
                             }
                         }
                     }
@@ -2663,7 +2533,7 @@ fn handle_connection(
 /// between them is what orders "backfilled content precedes live content" on the wire, even
 /// though the daemon registers the client *before* it reads the disk.
 fn writer_loop(
-    mut socket: ServerStream,
+    mut socket: ControlStream,
     seed_rx: std::sync::mpsc::Receiver<Arc<str>>,
     live_rx: std::sync::mpsc::Receiver<Arc<str>>,
 ) {
@@ -2703,16 +2573,10 @@ pub(crate) fn served_backfill_lines(
         let service_runs = runs_base.join(afkd_lang::name_segment(service));
         let window = crate::backfill::tree_backfill_window(&service_runs);
         for event in window.events {
-            lines.push(
-                format!(
-                    "{}\n",
-                    proto::to_line(&Frame::Backfill(Trace {
-                        service: service.clone(),
-                        event: trace_event_to_wire(event),
-                    }))
-                )
-                .into(),
-            );
+            lines.push(framed(&Frame::Backfill(Trace {
+                service: service.clone(),
+                event: trace_event_to_wire(event),
+            })));
         }
         // The log tail, after the tree burst and before the live stream — the wire twin of the
         // local path's post-tree log fold. The newest **real** run only (`window.dirs.last()`, the
@@ -2725,52 +2589,56 @@ pub(crate) fn served_backfill_lines(
             let tail = logfile::tail_run_log(&run_dir.join(RUN_LOG_FILE), LOG_RING_CAPACITY);
             let last_i = tail.len().saturating_sub(1);
             for (i, (stamp, line)) in tail.into_iter().enumerate() {
-                lines.push(
-                    format!(
-                        "{}\n",
-                        proto::to_line(&Frame::BackfillLog(BackfillLog {
-                            service: service.clone(),
-                            stamp: stamp_to_wire(stamp),
-                            line: sanitize_log_line(&line),
-                            busy: *busy,
-                            last: i == last_i,
-                        }))
-                    )
-                    .into(),
-                );
+                lines.push(framed(&Frame::BackfillLog(BackfillLog {
+                    service: service.clone(),
+                    stamp: stamp_to_wire(stamp),
+                    line: sanitize_log_line(&line),
+                    busy: *busy,
+                    last: i == last_i,
+                })));
             }
         }
     }
     lines
 }
 
-/// Write a `Reject` line to a refused connection (version skew, a malformed handshake, or a
-/// failed auth check), best-effort, then let the caller drop the stream to close it.
-fn refuse(stream: &mut ServerStream, message: &str) {
-    let line = format!(
-        "{}\n",
-        proto::to_line(&Handshake::Reject {
+/// Refuse a connection (version skew, a malformed handshake, or a failed auth check):
+/// record the refusal in the daemon log (ADR-0065), then write a `Reject` line,
+/// best-effort, and let the caller drop the stream to close it.
+fn refuse(stream: &mut ControlStream, daemon: Option<&DaemonLog>, message: &str) {
+    if let Some(daemon) = daemon {
+        daemon.client(None, "refused", Some(message));
+    }
+    let _ = crate::top::write_frame(
+        stream,
+        &Handshake::Reject {
             proto: PROTO_VERSION,
             message: message.to_string(),
-        })
+        },
     );
-    let _ = stream.write_all(line.as_bytes());
-    let _ = stream.flush();
 }
 
-/// Write a `Challenge` line to a password-less `Hello` on a gated endpoint (§6
-/// amendment), best-effort, then let the caller drop the stream to close it. The
-/// [`refuse`] sibling for the one case that is not a refusal: nothing was wrong with the
-/// client, it simply has a password to send and has not been asked yet.
-fn challenge(stream: &mut ServerStream) {
-    let line = format!(
-        "{}\n",
-        proto::to_line(&Handshake::Challenge {
-            proto: PROTO_VERSION,
-        })
-    );
-    let _ = stream.write_all(line.as_bytes());
-    let _ = stream.flush();
+/// A pre-framed [`Meta::Error`] carrying `message`: every refusal a served query or the mux
+/// answers its asker with.
+fn error_answer(message: impl Into<String>) -> Arc<str> {
+    framed(&Frame::Meta(Meta::Error {
+        message: message.into(),
+    }))
+}
+
+/// Frame `meta`, a served query's answer carrying a `document` of that many bytes,
+/// refusing — never truncating — a line over the codec's [`MAX_LINE`] frame cap. Measured on
+/// the **framed** line, escaping and all — that is what the client's capped `read_line` has to
+/// swallow — while the message names the document's own size (`what` names the document),
+/// which is the number an operator can act on.
+fn document_answer(meta: Meta, document: usize, what: &str) -> Arc<str> {
+    let line = framed(&Frame::Meta(meta));
+    if line.len() > MAX_LINE {
+        return error_answer(format!(
+            "the {what} is {document} bytes, over the wire's {MAX_LINE}-byte frame limit"
+        ));
+    }
+    line
 }
 
 /// The pre-framed answer to one [`Command::Status`] query (ADR-0079 §2b): the daemon's own
@@ -2786,31 +2654,17 @@ fn challenge(stream: &mut ServerStream) {
 /// The handle is cloned out under the registry lock and serialized **outside** it, the
 /// discipline this module's docs state for every I/O the registry hands out.
 fn status_answer(shared: &Shared) -> Arc<str> {
-    let framed = |meta| format!("{}\n", proto::to_line(&Frame::Meta(meta)));
     let Some(handle) = lock(shared).status.clone() else {
-        return framed(Meta::Error {
-            message: "this daemon has no status snapshot".to_string(),
-        })
-        .into();
+        return error_answer("this daemon has no status snapshot");
     };
     let json = handle.compact_json();
     let document = json.len();
-    // Measured on the **framed** line, escaping and all — that is what the client's capped
-    // `read_line` has to swallow — while the message names the document's own size, which is
-    // the number an operator can act on (fewer services, or a `top` on this daemon instead).
-    let line = framed(Meta::Status {
+    // An operator over the cap can act on fewer services, or a `top` on this daemon instead.
+    let status = Meta::Status {
         json,
         now_ms: crate::status::now_ms(),
-    });
-    if line.len() > MAX_LINE {
-        return framed(Meta::Error {
-            message: format!(
-                "the status document is {document} bytes, over the wire's {MAX_LINE}-byte frame limit"
-            ),
-        })
-        .into();
-    }
-    line.into()
+    };
+    document_answer(status, document, "status document")
 }
 
 /// The pre-framed answer to one [`Command::Runs`] query (ADR-0079 §2d): the newest
@@ -2828,36 +2682,20 @@ fn status_answer(shared: &Shared) -> Arc<str> {
 /// `runs_base` is cloned out under the registry lock and the disk walk happens **outside** it,
 /// the discipline this module's docs state for every I/O the registry hands out.
 fn runs_answer(shared: &Shared, service: Option<String>) -> Arc<str> {
-    let framed = |meta| format!("{}\n", proto::to_line(&Frame::Meta(meta)));
     let runs_base = lock(shared).runs_base.clone();
     let rows =
         match crate::runs::collect(runs_base.as_deref(), service.as_deref(), crate::RUNS_LIMIT) {
             Ok(rows) => rows,
-            Err(err) => {
-                return framed(Meta::Error {
-                    message: err.to_string(),
-                })
-                .into()
-            }
+            Err(err) => return error_answer(err.to_string()),
         };
     let json = crate::runs::to_document(&rows);
     let document = json.len();
-    // Measured on the **framed** line, escaping and all — that is what the client's capped
-    // `read_line` has to swallow — while the message names the document's own size, which is
-    // the number an operator can act on (name one service instead of listing them all).
-    let line = framed(Meta::Runs {
+    // An operator over the cap can name one service instead of listing them all.
+    let runs = Meta::Runs {
         json,
         now_ms: crate::status::now_ms(),
-    });
-    if line.len() > MAX_LINE {
-        return framed(Meta::Error {
-            message: format!(
-                "the run listing is {document} bytes, over the wire's {MAX_LINE}-byte frame limit"
-            ),
-        })
-        .into();
-    }
-    line.into()
+    };
+    document_answer(runs, document, "run listing")
 }
 
 /// How long the daemon gives its **own** readiness pass before it stops waiting and answers a
@@ -2897,33 +2735,24 @@ const DOCTOR_DEADLINE: Duration = Duration::from_secs(20);
 /// every other keep flowing, and the asking client is doing nothing but waiting for this
 /// answer.
 fn doctor_answer(shared: &Shared, gated: bool) -> Arc<str> {
-    let framed = |meta| format!("{}\n", proto::to_line(&Frame::Meta(meta)));
     if gated {
-        return framed(Meta::Error {
-            message: "this endpoint is unauthenticated (`password nil`), so it does not run \
-                      readiness passes - gate it with a `bind { password }`"
-                .to_string(),
-        })
-        .into();
+        return error_answer(
+            "this endpoint is unauthenticated (`password nil`), so it does not run \
+             readiness passes - gate it with a `bind { password }`",
+        );
     }
     let (config_path, running) = {
         let inner = lock(shared);
         (inner.config_path.clone(), Arc::clone(&inner.doctor_running))
     };
     let Some(path) = config_path else {
-        return framed(Meta::Error {
-            message: "this daemon has no config to check".to_string(),
-        })
-        .into();
+        return error_answer("this daemon has no config to check");
     };
     if running
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
     {
-        return framed(Meta::Error {
-            message: "a readiness pass is already running on this daemon".to_string(),
-        })
-        .into();
+        return error_answer("a readiness pass is already running on this daemon");
     }
     let (tx, rx) = sync_channel(1);
     let clear = Arc::clone(&running);
@@ -2948,10 +2777,7 @@ fn doctor_answer(shared: &Shared, gated: bool) -> Arc<str> {
         // No thread means no RAII clear will ever run, so release the guard here — the one
         // path on which a failed pass must not leave the daemon refusing every later query.
         running.store(false, Ordering::SeqCst);
-        return framed(Meta::Error {
-            message: "this daemon could not start a readiness pass".to_string(),
-        })
-        .into();
+        return error_answer("this daemon could not start a readiness pass");
     }
     pass_answer(rx.recv_timeout(DOCTOR_DEADLINE))
 }
@@ -2983,20 +2809,13 @@ fn pass_answer(
         std::sync::mpsc::RecvTimeoutError,
     >,
 ) -> Arc<str> {
-    let framed = |meta| format!("{}\n", proto::to_line(&Frame::Meta(meta)));
     match outcome {
         Ok(Ok(report)) => report_answer(&report),
-        Ok(Err(err)) => framed(Meta::Error {
-            message: err.to_string(),
-        })
-        .into(),
-        Err(_) => framed(Meta::Error {
-            message: format!(
-                "the readiness pass did not finish within {}s",
-                DOCTOR_DEADLINE.as_secs()
-            ),
-        })
-        .into(),
+        Ok(Err(err)) => error_answer(err.to_string()),
+        Err(_) => error_answer(format!(
+            "the readiness pass did not finish within {}s",
+            DOCTOR_DEADLINE.as_secs()
+        )),
     }
 }
 
@@ -3008,22 +2827,9 @@ fn pass_answer(
 /// client cannot decode. `pub(crate)` so the surface-parity assertion can drive the daemon's
 /// **real** framing rather than a hand-built line.
 pub(crate) fn report_answer(report: &crate::ReadinessReport) -> Arc<str> {
-    let framed = |meta| format!("{}\n", proto::to_line(&Frame::Meta(meta)));
     let json = crate::doctorclient::to_document(report);
     let document = json.len();
-    // Measured on the **framed** line, escaping and all — that is what the client's capped
-    // `read_line` has to swallow — while the message names the document's own size, which is
-    // the number an operator can act on.
-    let line = framed(Meta::Doctor { json });
-    if line.len() > MAX_LINE {
-        return framed(Meta::Error {
-            message: format!(
-                "the readiness report is {document} bytes, over the wire's {MAX_LINE}-byte frame limit"
-            ),
-        })
-        .into();
-    }
-    line.into()
+    document_answer(Meta::Doctor { json }, document, "readiness report")
 }
 
 /// The pre-framed answer to one [`Command::Validate`] query (ADR-0079 §2g): the findings card
@@ -3040,12 +2846,8 @@ pub(crate) fn report_answer(report: &crate::ReadinessReport) -> Arc<str> {
 /// The path is cloned out **under** the registry lock and the config walk happens outside it,
 /// the discipline this module's docs state for every I/O the registry hands out.
 fn validate_answer(shared: &Shared) -> Arc<str> {
-    let framed = |meta| format!("{}\n", proto::to_line(&Frame::Meta(meta)));
     let Some(path) = lock(shared).config_path.clone() else {
-        return framed(Meta::Error {
-            message: "this daemon has no config to check".to_string(),
-        })
-        .into();
+        return error_answer("this daemon has no config to check");
     };
     // The daemon answers through the **same** surface the CLI's local arm calls
     // (ADR-0082): discovery, validation and the manifest-fault splice all live in
@@ -3066,22 +2868,9 @@ fn validate_answer(shared: &Shared) -> Arc<str> {
 /// cannot decode. `pub(crate)` so the surface-parity assertion can drive the daemon's **real**
 /// framing rather than a hand-built line.
 pub(crate) fn card_answer(card: &crate::ValidateCard) -> Arc<str> {
-    let framed = |meta| format!("{}\n", proto::to_line(&Frame::Meta(meta)));
     let json = crate::card::to_document(card);
     let document = json.len();
-    // Measured on the **framed** line, escaping and all — that is what the client's capped
-    // `read_line` has to swallow — while the message names the document's own size, which is
-    // the number an operator can act on.
-    let line = framed(Meta::Validate { json });
-    if line.len() > MAX_LINE {
-        return framed(Meta::Error {
-            message: format!(
-                "the findings card is {document} bytes, over the wire's {MAX_LINE}-byte frame limit"
-            ),
-        })
-        .into();
-    }
-    line.into()
+    document_answer(Meta::Validate { json }, document, "findings card")
 }
 
 /// A stable, human-readable label for a control [`Command`], for the daemon log (ADR-0065).
@@ -3120,45 +2909,17 @@ pub(crate) fn queue_width_label(queue: &str, parallelism: u32) -> String {
 }
 
 /// Map an inbound wire [`Command`] to the engine's [`ServiceControl`] (§2 operator
-/// subset). An unknown command is `None` (ignored, the skew rule); `Start` carries no
-/// `recipe` (recipe-bearing arms stay daemon-internal, §2).
-fn to_service_control(command: Command) -> Option<ServiceControl> {
-    match command {
-        Command::Start { service } => Some(ServiceControl::Start {
-            name: service,
-            recipe: None,
-        }),
-        Command::Stop { service } => Some(ServiceControl::Stop(service)),
-        Command::Restart { service } => Some(ServiceControl::Restart { name: service }),
-        Command::Run { service } => Some(ServiceControl::Run { name: service }),
-        Command::Abandon { service } => Some(ServiceControl::Force(service)),
-        // Reload, the lane-parallelism verb and the four read-only queries are all intercepted
-        // by the mux before this maps (none is a `ServiceControl`: §2, ADR-0079
-        // §2b/§2d/§2f/§2g, and the lane verb names no service and carries no recipe); the arms
-        // keep the match total.
-        Command::Reload
-        | Command::Status
-        | Command::Runs { .. }
-        | Command::Doctor
-        | Command::Validate
-        | Command::QueueParallelism { .. } => None,
-        Command::Unknown => None,
-    }
-}
-
-/// The sentence a quitting daemon answers a refused command with, on every wire surface:
-/// a `reload`'s `Meta::Error` and a verb's `Meta::ControlRefused` (ADR-0026's 2026-10-07
-/// amendment). The CLI prints it as `afkd <verb>: The daemon is shutting down`.
-const DRAINING_REFUSAL: &str = "The daemon is shutting down";
-
-/// The service named by an **operator** command — every verb the wire carries for a human
-/// to send (`start`/`stop`/`restart`/`run`/`abandon`), each of which gets its outcome awaited
-/// so a [`LifecycleOutcome::NoOp`] is reported back to the client that issued it.
+/// subset), paired with the service it names. An unknown command is `None` (ignored, the
+/// skew rule); `Start` carries no `recipe` (recipe-bearing arms stay daemon-internal, §2).
 ///
-/// The set used to be the three *edge-minting* verbs alone (ADR-0026's optimistic badges),
-/// on the reasoning that a `Run`/`Abandon` no-op has no badge to revert and awaiting it could
-/// only revert an unrelated pending edge for the same service. That reasoning served the
-/// dashboard, which is no longer the only client: a **scripted** one
+/// Every verb this maps is an **operator** command — one the wire carries for a human to
+/// send (`start`/`stop`/`restart`/`run`/`abandon`) — and each gets its outcome awaited, so a
+/// [`LifecycleOutcome::NoOp`] is reported back to the client that issued it.
+///
+/// The awaited set used to be the three *edge-minting* verbs alone (ADR-0026's optimistic
+/// badges), on the reasoning that a `Run`/`Abandon` no-op has no badge to revert and awaiting
+/// it could only revert an unrelated pending edge for the same service. That reasoning served
+/// the dashboard, which is no longer the only client: a **scripted** one
 /// ([`run_control`](crate::run_control), ADR-0079's control verbs) has no optimistic badge at
 /// all and reads its whole verdict off this connection, so a declined `run` or `abandon` that
 /// sent no frame would sit out the client's accept wait and be reported a timeout — a command
@@ -3168,17 +2929,41 @@ const DRAINING_REFUSAL: &str = "The daemon is shutting down";
 /// already race it (an `x` whose late `ControlNoOp` lands after an `s` has overwritten the
 /// pending edge reverts the *start*'s badge), a verb on the frame would not disambiguate two
 /// invocations of the same verb anyway, and the flicker is transient — the other command's
-/// own settle edge restores the badge. `ServiceControl::Crashed` stays excluded: it is
-/// engine-internal and has no client to answer.
-fn awaited_service(control: &ServiceControl) -> Option<&str> {
-    match control {
-        ServiceControl::Start { name, .. } | ServiceControl::Restart { name } => Some(name),
-        ServiceControl::Stop(name) => Some(name),
-        ServiceControl::Run { name } => Some(name),
-        ServiceControl::Force(name) => Some(name),
-        _ => None,
-    }
+/// own settle edge restores the badge. `ServiceControl::Crashed` is never produced here: it
+/// is engine-internal and has no client to answer.
+fn to_service_control(command: Command) -> Option<(String, ServiceControl)> {
+    Some(match command {
+        Command::Start { service } => (
+            service.clone(),
+            ServiceControl::Start {
+                name: service,
+                recipe: None,
+            },
+        ),
+        Command::Stop { service } => (service.clone(), ServiceControl::Stop(service)),
+        Command::Restart { service } => {
+            (service.clone(), ServiceControl::Restart { name: service })
+        }
+        Command::Run { service } => (service.clone(), ServiceControl::Run { name: service }),
+        Command::Abandon { service } => (service.clone(), ServiceControl::Force(service)),
+        // Reload, the lane-parallelism verb and the four read-only queries are all intercepted
+        // by the mux before this maps (none is a `ServiceControl`: §2, ADR-0079
+        // §2b/§2d/§2f/§2g, and the lane verb names no service and carries no recipe); the arms
+        // keep the match total.
+        Command::Reload
+        | Command::Status
+        | Command::Runs { .. }
+        | Command::Doctor
+        | Command::Validate
+        | Command::QueueParallelism { .. }
+        | Command::Unknown => return None,
+    })
 }
+
+/// The sentence a quitting daemon answers a refused command with, on every wire surface:
+/// a `reload`'s `Meta::Error` and a verb's `Meta::ControlRefused` (ADR-0026's 2026-10-07
+/// amendment). The CLI prints it as `afkd <verb>: The daemon is shutting down`.
+const DRAINING_REFUSAL: &str = "The daemon is shutting down";
 
 /// Send one awaited command with a completion handle and watch its outcome on a detached
 /// thread, writing `Meta::ControlNoOp` back to the **issuing** client if the supervisor
@@ -3225,7 +3010,7 @@ fn spawn_ack_watch(
                 },
                 _ => return,
             };
-            let frame: Arc<str> = format!("{}\n", proto::to_line(&Frame::Meta(meta))).into();
+            let frame = framed(&Frame::Meta(meta));
             // `try_send` like every other write to a client queue: a full queue drops the
             // frame rather than back-pressuring.
             let _ = tx.try_send(frame);
@@ -3274,19 +3059,13 @@ fn carry_run_history(entry: &ServiceState, fresh: ServiceState) -> ServiceState 
 /// reload path runs, under the one lock that also fans the [`Meta::Dropped`] frame out —
 /// so a client attaching either side of the drop reads one consistent card set.
 fn drop_card(shared: &Shared, service: &str, reason: &str) {
-    let line: Arc<str> = format!(
-        "{}\n",
-        proto::to_line(&Frame::Meta(Meta::Dropped {
-            service: service.to_string(),
-        }))
-    )
-    .into();
+    let line = framed(&Frame::Meta(Meta::Dropped {
+        service: service.to_string(),
+    }));
     let daemon = {
         let mut inner = lock(shared);
         prune_service(&mut inner, service);
-        inner
-            .clients
-            .retain(|c| c.tx.try_send(line.clone()).is_ok());
+        inner.broadcast(&line);
         inner.daemon_log.clone()
     };
     // Narrated outside the registry lock, as every other daemon-log write from here is.
@@ -3300,17 +3079,11 @@ fn drop_card(shared: &Shared, service: &str, reason: &str) {
 /// so the **mux** (which holds a `Shared`, not the host) reaches the same one broadcaster.
 /// The [`drop_card`] arrangement exactly.
 fn broadcast_lane(shared: &Shared, queue: &str, parallelism: u32) {
-    let line: Arc<str> = format!(
-        "{}\n",
-        proto::to_line(&Frame::Meta(Meta::QueueParallelism {
-            queue: queue.to_string(),
-            parallelism,
-        }))
-    )
-    .into();
-    lock(shared)
-        .clients
-        .retain(|c| c.tx.try_send(line.clone()).is_ok());
+    let line = framed(&Frame::Meta(Meta::QueueParallelism {
+        queue: queue.to_string(),
+        parallelism,
+    }));
+    lock(shared).broadcast(&line);
 }
 
 #[cfg(test)]
@@ -3415,7 +3188,7 @@ mod tests {
         Receiver<ControlRequest>,
         tempfile::TempDir,
     ) {
-        started_tcp_auth(TcpAuth::Password(Arc::from(password)), seed, None)
+        started_tcp_auth(AuthPolicy::Password(Arc::from(password)), seed, None)
     }
 
     /// [`started_tcp`] with the daemon's `runs_base` set — the disk a TCP attach's run-tree
@@ -3431,7 +3204,7 @@ mod tests {
         tempfile::TempDir,
     ) {
         started_tcp_auth(
-            TcpAuth::Password(Arc::from(password)),
+            AuthPolicy::Password(Arc::from(password)),
             seed,
             Some(runs_base),
         )
@@ -3447,13 +3220,13 @@ mod tests {
         Receiver<ControlRequest>,
         tempfile::TempDir,
     ) {
-        started_tcp_auth(TcpAuth::Open, seed, None)
+        started_tcp_auth(AuthPolicy::Open, seed, None)
     }
 
     /// The shared body of [`started_tcp`]/[`started_tcp_open`], parameterised on how the
     /// TCP endpoint authenticates.
     fn started_tcp_auth(
-        auth: TcpAuth,
+        auth: AuthPolicy,
         seed: &[&str],
         runs_base: Option<PathBuf>,
     ) -> (
@@ -3518,27 +3291,27 @@ mod tests {
     /// A hand-rolled test client speaking the part-B codec over either transport (UDS or
     /// TCP), so one client drives both accept loops.
     struct TestClient {
-        reader: BufReader<ServerStream>,
-        writer: ServerStream,
+        reader: BufReader<ControlStream>,
+        writer: ControlStream,
     }
 
     impl TestClient {
         /// Connect to the host's UDS socket, with a read timeout so a stuck test fails fast
         /// rather than hanging.
         fn connect(path: &Path) -> Self {
-            Self::from_stream(ServerStream::Uds(UnixStream::connect(path).unwrap()))
+            Self::from_stream(ControlStream::Uds(UnixStream::connect(path).unwrap()))
         }
 
         /// Connect to the host's TCP endpoint (the port-0 bound address).
         fn connect_tcp(addr: SocketAddr) -> Self {
-            Self::from_stream(ServerStream::Tcp(TcpStream::connect(addr).unwrap()))
+            Self::from_stream(ControlStream::Tcp(TcpStream::connect(addr).unwrap()))
         }
 
         /// Wrap a connected stream with a bounded read timeout and a cloned write half.
-        fn from_stream(stream: ServerStream) -> Self {
+        fn from_stream(stream: ControlStream) -> Self {
             match &stream {
-                ServerStream::Uds(s) => s.set_read_timeout(Some(Duration::from_secs(2))).unwrap(),
-                ServerStream::Tcp(s) => s.set_read_timeout(Some(Duration::from_secs(2))).unwrap(),
+                ControlStream::Uds(s) => s.set_read_timeout(Some(Duration::from_secs(2))).unwrap(),
+                ControlStream::Tcp(s) => s.set_read_timeout(Some(Duration::from_secs(2))).unwrap(),
             }
             let writer = stream.try_clone().unwrap();
             Self {
@@ -7959,7 +7732,7 @@ mod tests {
         for (name, parallelism) in lanes {
             queues.slot(name).set_parallelism(*parallelism);
         }
-        host.set_lanes(Arc::clone(&queues) as Arc<dyn QueueLanes>);
+        host.set_lanes(Arc::clone(&queues));
         (host, path, queues, dir)
     }
 
@@ -8361,7 +8134,7 @@ mod tests {
             SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None, None, None).unwrap();
         let queues = afkd_engine::queue::QueueRegistry::new();
         queues.slot(lane).set_parallelism(3);
-        host.set_lanes(Arc::clone(&queues) as Arc<dyn QueueLanes>);
+        host.set_lanes(Arc::clone(&queues));
 
         let mut client = TestClient::connect(&path);
         client.hello(PROTO_VERSION);
@@ -8481,7 +8254,7 @@ mod tests {
         .unwrap();
         let queues = afkd_engine::queue::QueueRegistry::new();
         queues.slot(lane).set_parallelism(1);
-        host.set_lanes(Arc::clone(&queues) as Arc<dyn QueueLanes>);
+        host.set_lanes(Arc::clone(&queues));
 
         let mut client = TestClient::connect(&path);
         client.attach();
@@ -9769,7 +9542,7 @@ mod tests {
         let ep = parse_tcp_endpoint(&bind, Path::new("/tmp/afkd.conf"))
             .expect("a well-formed bind block parses");
         assert_eq!(ep.listen, "0.0.0.0:8787".parse().unwrap());
-        assert!(matches!(&ep.auth, TcpAuth::Password(p) if &**p == "s3cret"));
+        assert!(matches!(&ep.auth, AuthPolicy::Password(p) if &**p == "s3cret"));
     }
 
     #[test]
@@ -9804,14 +9577,14 @@ mod tests {
 
     #[test]
     fn parse_tcp_endpoint_opts_out_on_the_sentinel() {
-        // §6 amendment: the parse-time `password none` flag resolves to `TcpAuth::Open`,
+        // §6 amendment: the parse-time `password none` flag resolves to `AuthPolicy::Open`,
         // and the `listen` parse stays fault-first — an opted-out bind with an unparseable
         // address is still rejected, so the escape hatch widens the *auth* rule only.
         let bind = bind_block_open(&[("listen", "198.51.100.4:7777", 2)]);
         let ep = parse_tcp_endpoint(&bind, Path::new("/tmp/afkd.conf"))
             .expect("an opted-out bind block parses");
         assert_eq!(ep.listen, "198.51.100.4:7777".parse().unwrap());
-        assert!(matches!(ep.auth, TcpAuth::Open));
+        assert!(matches!(ep.auth, AuthPolicy::Open));
 
         let bind = bind_block_open(&[("listen", "not-an-address", 4)]);
         let err = parse_tcp_endpoint(&bind, Path::new("/tmp/afkd.conf"))
@@ -10010,7 +9783,7 @@ mod tests {
         let accepted = listener
             .accept_stream()
             .expect("accepts the loopback connection");
-        let ServerStream::Tcp(stream) = &accepted else {
+        let ControlStream::Tcp(stream) = &accepted else {
             panic!("a TCP listener yields a TCP stream");
         };
         let mut value: i32 = -1;
@@ -10045,7 +9818,7 @@ mod tests {
             .accept_stream()
             .expect("accepts the UDS connection");
         assert!(
-            matches!(accepted, ServerStream::Uds(_)),
+            matches!(accepted, ControlStream::Uds(_)),
             "a UDS listener yields a UDS stream, unarmed",
         );
     }
@@ -10053,7 +9826,7 @@ mod tests {
     /// test cross [`ACCEPT_RECOVERY_QUIET`] without a real socket or a wall-clock race.
     struct Step {
         pause: Duration,
-        result: io::Result<ServerStream>,
+        result: io::Result<ControlStream>,
     }
 
     /// A listener that pops scripted `accept` results off a queue, so an accept loop can be
@@ -10078,7 +9851,7 @@ mod tests {
     }
 
     impl AcceptStream for ScriptedListener {
-        fn accept_stream(&self) -> io::Result<ServerStream> {
+        fn accept_stream(&self) -> io::Result<ControlStream> {
             let Some(step) = lock(&self.script).pop_front() else {
                 return Err(io::Error::from_raw_os_error(libc::EBADF));
             };
@@ -10090,7 +9863,7 @@ mod tests {
     /// Driving the loop by reference, for the one test that reads the script back after it
     /// returns.
     impl AcceptStream for &ScriptedListener {
-        fn accept_stream(&self) -> io::Result<ServerStream> {
+        fn accept_stream(&self) -> io::Result<ControlStream> {
             (**self).accept_stream()
         }
     }
@@ -10115,7 +9888,7 @@ mod tests {
     fn accepted(server: UnixStream) -> Step {
         Step {
             pause: Duration::ZERO,
-            result: Ok(ServerStream::Uds(server)),
+            result: Ok(ControlStream::Uds(server)),
         }
     }
 

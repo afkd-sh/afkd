@@ -8680,7 +8680,7 @@ mod tests {
 
         // `run` and `force` at a **parked** service, which can take neither: both resolve `NoOp`
         // **immediately** and emit nothing. **Prompt** — and it is only the daemon's ack
-        // watch that carries that decline to the client (`host::awaited_service`), which is
+        // watch that carries that decline to the client (`host::to_service_control`), which is
         // why those two verbs are now awaited.
         for command in [
             ServiceControl::Run { name: name.into() },

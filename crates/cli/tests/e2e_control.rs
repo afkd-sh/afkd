@@ -339,7 +339,7 @@ develop :: service(interval) {
     drain(daemon);
 }
 
-/// The leg that proves the daemon-side widening (`host::awaited_service` now covers
+/// The leg that proves the daemon-side widening (`host::to_service_control` now awaits
 /// `run`/`abandon`): a run at a parked service is a supervisor no-op that emits **no event
 /// at all**. Without an ack for those two verbs nothing would carry that decline to the
 /// client, and a scripted `afkd run` would sit out its whole accept deadline and report a

@@ -943,7 +943,7 @@ fn is_false(b: &bool) -> bool {
 /// it. The `trigger_label`/`trigger_detail`/`confined` fields carry the app-side card
 /// seed verbatim and are `#[serde(default)]` so an older daemon's bare `{name,state}`
 /// snapshot still decodes (§3 forward-compat).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ServiceState {
     /// The service's name.
     pub name: String,

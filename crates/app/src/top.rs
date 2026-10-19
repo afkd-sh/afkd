@@ -56,68 +56,12 @@ use afkd_tui::{
 };
 
 use crate::endpoint::with_default_port;
+use crate::host::ControlStream;
 use crate::proto::{
     self, Command, Event, Frame, Handshake, LogStream, Meta, NodeKind, NodeStatus, OutSize,
     ServiceState, Trace, TraceEvent, TraceNode, TraceStamp, PROTO_VERSION,
 };
 use crate::{default_config_path, socket_path, DefaultConfigPathError, Outcome};
-
-/// A live client connection over either transport: the default local unix-domain socket or a
-/// configured TCP endpoint. The reader/writer/drive path owns a `ClientStream` rather than a
-/// concrete socket, so the handshake read-timeout toggling stays inherent (a boxed `dyn Read`
-/// would lose it) and no generics thread through the session loop. The mirror of
-/// [`crate::host`]'s `ServerStream`. `pub(crate)` because [`read_loop`] and [`Attached`] name
-/// it, and both are shared with the one-shot control client ([`crate::control`]).
-#[derive(Debug)]
-pub(crate) enum ClientStream {
-    Uds(UnixStream),
-    Tcp(TcpStream),
-}
-
-impl ClientStream {
-    /// Clone the underlying socket handle (same connection, independent fd): the write half
-    /// keeps a clone while the reader owns the original.
-    fn try_clone(&self) -> io::Result<ClientStream> {
-        match self {
-            ClientStream::Uds(s) => s.try_clone().map(ClientStream::Uds),
-            ClientStream::Tcp(s) => s.try_clone().map(ClientStream::Tcp),
-        }
-    }
-
-    /// Set (or clear, with `None`) the read timeout — applied for the pre-TUI handshake and
-    /// cleared for streaming, on either transport.
-    fn set_read_timeout(&self, dur: Option<Duration>) -> io::Result<()> {
-        match self {
-            ClientStream::Uds(s) => s.set_read_timeout(dur),
-            ClientStream::Tcp(s) => s.set_read_timeout(dur),
-        }
-    }
-}
-
-impl Read for ClientStream {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        match self {
-            ClientStream::Uds(s) => s.read(buf),
-            ClientStream::Tcp(s) => s.read(buf),
-        }
-    }
-}
-
-impl Write for ClientStream {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match self {
-            ClientStream::Uds(s) => s.write(buf),
-            ClientStream::Tcp(s) => s.write(buf),
-        }
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        match self {
-            ClientStream::Uds(s) => s.flush(),
-            ClientStream::Tcp(s) => s.flush(),
-        }
-    }
-}
 
 /// Where `afkd top` attaches: the default local UDS (path) or a TCP endpoint (address +
 /// the password to send). Resolved once by [`run_top`] from the `<ip:port>` arg / the
@@ -227,7 +171,7 @@ pub(crate) fn resolve_target(arg: Option<String>, config: Option<&Config>) -> Ta
 /// today's render — alongside a `<config>:<line>: …` message for the caller to print. A
 /// colour is not worth refusing to start over, and this whole config read is best-effort
 /// (`top` is not a config-run mode). The stamp falls back to the `top` block's own line
-/// when the key has none, the way `parse_tcp_endpoint`'s does.
+/// when the key has none ([`crate::setting_stamp`], shared with `parse_tcp_endpoint`).
 pub(crate) fn parse_palette(
     top: Option<&TopSetting>,
     colorterm: Option<&OsStr>,
@@ -238,11 +182,7 @@ pub(crate) fn parse_palette(
     };
     let settings = &top.settings;
     let stamp = |key: &str, problem: String| {
-        let line = match settings.line_of(key) {
-            0 => top.line,
-            line => line,
-        };
-        format!("{}:{line}: {problem}", config_path.display())
+        crate::setting_stamp(config_path, settings, top.line, key, problem)
     };
     // `scalar` already words the valueless and block-valued cases ("setting `color`
     // expects a single value"), so the two failure kinds stay distinguishable rather
@@ -284,8 +224,8 @@ const RECONNECT_INTERVAL: Duration = Duration::from_millis(500);
 /// which reads its `services` snapshot and then drives the same reader/write half.
 #[derive(Debug)]
 pub(crate) struct Attached {
-    pub(crate) reader: BufReader<ClientStream>,
-    pub(crate) write_half: ClientStream,
+    pub(crate) reader: BufReader<ControlStream>,
+    pub(crate) write_half: ControlStream,
     pub(crate) services: Vec<ServiceState>,
     /// How long the daemon had been draining at attach time (the snapshot's `quitting_ms`),
     /// `None` when it was not. Seeds the model into `Quitting` so a re-attach mid-drain
@@ -456,7 +396,7 @@ pub(crate) fn attach(target: &Target) -> Result<Attached, AttachError> {
     let (stream, password) = match target {
         Target::Uds(path) => {
             let stream = UnixStream::connect(path).map_err(|_| AttachError::unreachable(target))?;
-            (ClientStream::Uds(stream), None)
+            (ControlStream::Uds(stream), None)
         }
         Target::Tcp { addr, password } => {
             let stream = TcpStream::connect(addr).map_err(|_| AttachError::unreachable(target))?;
@@ -465,7 +405,7 @@ pub(crate) fn attach(target: &Target) -> Result<Attached, AttachError> {
             // "reconnecting" banner would never appear. Best-effort — a failed setsockopt
             // just leaves the connection at today's no-keepalive behaviour.
             let _ = crate::keepalive::arm_tcp_keepalive(&stream);
-            (ClientStream::Tcp(stream), password.clone())
+            (ControlStream::Tcp(stream), password.clone())
         }
     };
     // A short read timeout for the handshake only — a stuck daemon must not hang the
@@ -635,26 +575,7 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
     // Seed the dashboard from the snapshot, then enter the shell (RAII-restored on every
     // return/panic). A no-TTY `afkd top` refuses with a clear line rather than a silent
     // exit 1 — the dashboard needs a real terminal.
-    let mut model = seed_from_snapshot(
-        &first.services,
-        &first.daemon,
-        &target,
-        first.quitting_ms,
-        first.daemon_uptime_ms,
-        first.view.as_ref(),
-    );
-    // On a local attach, seed **every** service's run tree, activity peek, and log view
-    // from its latest persisted run on disk (ADR-0068/ADR-0063) — the durable files are the
-    // only source (no daemon ring), read on demand before any live frame folds. A TCP client
-    // has no filesystem path: the *daemon* serves it the tree half of this read instead, as a
-    // `Frame::Backfill` burst on the connection it just attached over, so nothing is read here.
-    if target.is_local() {
-        crate::backfill::backfill_latest_runs(
-            &mut model,
-            &first.services,
-            crate::paths::state_dir().as_deref(),
-        );
-    }
+    let mut model = attached_model(&first, &target);
     // The palette depth the same file asks for (`top { color … }`), read before the config
     // moves into the keymap below. A bad value is reported and falls back to today's
     // 16-colour render — the line lands on plain stderr *here*, ahead of the alternate
@@ -786,22 +707,8 @@ fn run_session(
                     // (ADR-0066 amendment), so the reconnected board keeps its expanded
                     // groups and open peeks; `last_view` re-baselines to it so the restore is
                     // not echoed straight back.
-                    *model = seed_from_snapshot(
-                        &attached.services,
-                        &attached.daemon,
-                        target,
-                        attached.quitting_ms,
-                        attached.daemon_uptime_ms,
-                        attached.view.as_ref(),
-                    );
+                    *model = attached_model(&attached, target);
                     last_view = model.view_state();
-                    if target.is_local() {
-                        crate::backfill::backfill_latest_runs(
-                            model,
-                            &attached.services,
-                            crate::paths::state_dir().as_deref(),
-                        );
-                    }
                     conn = attached;
                 }
             },
@@ -1101,6 +1008,30 @@ fn next_run_repaint(next_ms: Option<u64>) -> Repaint {
     }
 }
 
+/// One wire [`ServiceState`]'s card metadata as the [`ServiceEvent`] `$variant` (`Added` or
+/// `Changed`). The two variants carry the same fields, so the copy is written once for the
+/// three folds that cross a whole card: a pool's `Spawned`, and a reload's `added` and
+/// `changed`.
+macro_rules! card_event {
+    ($variant:ident, $svc:expr) => {{
+        let svc: ServiceState = $svc;
+        ServiceEvent::$variant {
+            service: svc.name,
+            trigger_label: svc.trigger_label,
+            trigger_detail: svc.trigger_detail,
+            trigger_fields: svc.trigger_fields,
+            confined: svc.confined,
+            group: svc.group,
+            icon: svc.icon,
+            description: svc.description,
+            queue: svc.queue,
+            queue_priority: svc.queue_priority,
+            queue_parallelism: svc.queue_parallelism,
+            is_poller: svc.is_poller,
+        }
+    }};
+}
+
 /// Fold one inbound wire [`Frame`] into the model. An `Event` maps to the shared
 /// [`ServiceEvent`] reducer (folds by name; unknown services ignored — §8), a `Log`
 /// routes through the reused `ChannelLogSink` (drained separately into the ring), a
@@ -1244,23 +1175,7 @@ where
         // schedule, and a footer message per mint would be noise.
         Frame::Meta(Meta::Spawned { service, order }) => {
             let now = Instant::now();
-            model.apply(
-                ServiceEvent::Added {
-                    service: service.name,
-                    trigger_label: service.trigger_label,
-                    trigger_detail: service.trigger_detail,
-                    trigger_fields: service.trigger_fields,
-                    confined: service.confined,
-                    group: service.group,
-                    icon: service.icon,
-                    description: service.description,
-                    queue: service.queue,
-                    queue_priority: service.queue_priority,
-                    queue_parallelism: service.queue_parallelism,
-                    is_poller: service.is_poller,
-                },
-                now,
-            );
+            model.apply(card_event!(Added, *service), now);
             model.apply_config_order(&order);
             Repaint::Now
         }
@@ -1295,42 +1210,10 @@ where
             // terminal truth, since a hot reload inserts parked and no `armed` `Event`
             // follows to move it — the operator's `s` is what arms the add.
             for svc in added {
-                model.apply(
-                    ServiceEvent::Added {
-                        service: svc.name,
-                        trigger_label: svc.trigger_label,
-                        trigger_detail: svc.trigger_detail,
-                        trigger_fields: svc.trigger_fields,
-                        confined: svc.confined,
-                        group: svc.group,
-                        icon: svc.icon,
-                        description: svc.description,
-                        queue: svc.queue,
-                        queue_priority: svc.queue_priority,
-                        queue_parallelism: svc.queue_parallelism,
-                        is_poller: svc.is_poller,
-                    },
-                    now,
-                );
+                model.apply(card_event!(Added, svc), now);
             }
             for svc in changed {
-                model.apply(
-                    ServiceEvent::Changed {
-                        service: svc.name,
-                        trigger_label: svc.trigger_label,
-                        trigger_detail: svc.trigger_detail,
-                        trigger_fields: svc.trigger_fields,
-                        confined: svc.confined,
-                        group: svc.group,
-                        icon: svc.icon,
-                        description: svc.description,
-                        queue: svc.queue,
-                        queue_priority: svc.queue_priority,
-                        queue_parallelism: svc.queue_parallelism,
-                        is_poller: svc.is_poller,
-                    },
-                    now,
-                );
+                model.apply(card_event!(Changed, svc), now);
             }
             for service in orphaned {
                 model.apply(ServiceEvent::Orphaned { service }, now);
@@ -1448,7 +1331,7 @@ fn read_capped_line<R: BufRead>(reader: &mut R, line: &mut String) -> io::Result
 /// it, skipping a lone malformed line (§3 skew rule) and exiting on EOF / read error or
 /// once the receiver is gone. Shared with [`crate::control`], whose one-shot driver reads its
 /// verdict off the same channel seam.
-pub(crate) fn read_loop(mut reader: BufReader<ClientStream>, frames: mpsc::Sender<Frame>) {
+pub(crate) fn read_loop(mut reader: BufReader<ControlStream>, frames: mpsc::Sender<Frame>) {
     loop {
         let mut line = String::new();
         match read_capped_line(&mut reader, &mut line) {
@@ -1658,14 +1541,8 @@ fn fanout_confirm(control: &Control, model: &DashboardModel) -> Option<(ConfirmV
         return None;
     };
     let targets: Vec<String> = batch
-        .into_iter()
-        .filter_map(|(command, _)| match command {
-            Command::Start { service }
-            | Command::Stop { service }
-            | Command::Run { service }
-            | Command::Restart { service } => Some(service),
-            _ => None,
-        })
+        .iter()
+        .filter_map(|(command, _)| command_service(command).map(str::to_string))
         .collect();
     if targets.len() <= 1 {
         return None;
@@ -2024,6 +1901,32 @@ fn dispatch_top_control(
         step: Step::Continue,
         redraw,
     }
+}
+
+/// The dashboard model a fresh attach starts from — the initial one and every reconnect:
+/// [`seed_from_snapshot`] over the attach, then, on a local attach, **every** service's run
+/// tree, activity peek, and log view from its latest persisted run on disk
+/// (ADR-0068/ADR-0063) — the durable files are the only source (no daemon ring), read on
+/// demand before any live frame folds. A TCP client has no filesystem path: the *daemon*
+/// serves it the tree half of this read instead, as a `Frame::Backfill` burst on the
+/// connection it just attached over, so nothing is read here.
+fn attached_model(attached: &Attached, target: &Target) -> DashboardModel {
+    let mut model = seed_from_snapshot(
+        &attached.services,
+        &attached.daemon,
+        target,
+        attached.quitting_ms,
+        attached.daemon_uptime_ms,
+        attached.view.as_ref(),
+    );
+    if target.is_local() {
+        crate::backfill::backfill_latest_runs(
+            &mut model,
+            &attached.services,
+            crate::paths::state_dir().as_deref(),
+        );
+    }
+    model
 }
 
 /// Seed the dashboard model from the attach snapshot (ADR-0060 §3): one card per
@@ -2475,7 +2378,7 @@ pub(crate) fn write_frame<W: Write, T: serde::Serialize>(w: &mut W, msg: &T) -> 
 /// [`ProtoError::Decode`](crate::proto::ProtoError::Decode)-adjacent error via a plain
 /// `io::Error`, so the handshake's caller reports a clear line either way.
 fn read_frame<T: serde::de::DeserializeOwned>(
-    reader: &mut BufReader<ClientStream>,
+    reader: &mut BufReader<ControlStream>,
 ) -> Result<T, io::Error> {
     let mut line = String::new();
     if read_capped_line(reader, &mut line)? == 0 {
@@ -7907,7 +7810,7 @@ mod tests {
 
     #[test]
     fn run_and_force_mint_no_optimistic_edge() {
-        // The premise the `awaited_service` widening rests on (ADR-0079 §2a): `[t]` and the
+        // The premise the awaited-verb widening rests on (ADR-0079 §2a): `[t]` and the
         // force confirm dispatch a command and fold **nothing** locally, so the
         // `Meta::ControlNoOp` they now earn has no edge of their own to revert. Asserted
         // beside `[s]`/`[x]`, whose edges are `Some`, so the test cannot pass by every arm
@@ -8584,7 +8487,7 @@ mod tests {
         std::sync::mpsc::Receiver<afkd_engine::control::ControlRequest>,
         tempfile::TempDir,
     ) {
-        started_tcp_host_auth(crate::host::TcpAuth::Password(Arc::from(password)))
+        started_tcp_host_auth(crate::host::AuthPolicy::Password(Arc::from(password)))
     }
 
     /// The [`started_tcp_host`] twin for an endpoint whose `bind` opted out with `password
@@ -8595,12 +8498,12 @@ mod tests {
         std::sync::mpsc::Receiver<afkd_engine::control::ControlRequest>,
         tempfile::TempDir,
     ) {
-        started_tcp_host_auth(crate::host::TcpAuth::Open)
+        started_tcp_host_auth(crate::host::AuthPolicy::Open)
     }
 
     /// The shared body of the two, parameterised on how the endpoint authenticates.
     fn started_tcp_host_auth(
-        auth: crate::host::TcpAuth,
+        auth: crate::host::AuthPolicy,
     ) -> (
         crate::host::SocketHost,
         String,
@@ -8745,7 +8648,7 @@ mod tests {
             password: Some("hunter2".into()),
         };
         let attached = attach(&target).expect("the right password attaches");
-        let ClientStream::Tcp(stream) = attached.reader.get_ref() else {
+        let ControlStream::Tcp(stream) = attached.reader.get_ref() else {
             panic!("a TCP target yields a TCP stream");
         };
         let mut value: i32 = -1;

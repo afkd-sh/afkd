@@ -48,7 +48,7 @@ use afkd_engine::readiness::HostRequirement;
 use afkd_engine::run_ref;
 use afkd_engine::sandbox::{SandboxPolicy, SandboxStack};
 use afkd_engine::step::Body;
-use afkd_engine::supervisor::{Shutdown, SupervisedService};
+use afkd_engine::supervisor::SupervisedService;
 use afkd_engine::worker::Worker;
 use afkd_lang::ir;
 use afkd_lang::{
@@ -309,43 +309,22 @@ const TEMP_RUNS_SUBDIR: &str = "afkd/runs";
 /// the built-in is wired uniformly through the registry — no special case).
 const INTERVAL_KIND: &str = "interval";
 
-/// [`INTERVAL_KIND`]'s display noun — the `Trigger` cell's name for a cadence-less
-/// interval (with an `every` the label reads `Every {every}`; see
-/// [`headless::trigger_label`](crate::headless)).
-const INTERVAL_DISPLAY_NAME: &str = "Interval";
-
 /// The built-in `daily` wall-clock trigger's kind (ADR-0016 §2). Core, not a
 /// vendor — registered next to [`INTERVAL_KIND`].
 const DAILY_KIND: &str = "daily";
-
-/// [`DAILY_KIND`]'s display noun — the stem the `Trigger` cell's `Daily at 02:00` /
-/// `Daily ×2` cadences are built on.
-const DAILY_DISPLAY_NAME: &str = "Daily";
 
 /// The built-in `hourly` wall-clock trigger's kind (ADR-0016 §2). Core, not a
 /// vendor — registered next to [`INTERVAL_KIND`].
 const HOURLY_KIND: &str = "hourly";
 
-/// [`HOURLY_KIND`]'s display noun — the stem of the `Trigger` cell's `Hourly at :15` /
-/// `Hourly ×2` cadences.
-const HOURLY_DISPLAY_NAME: &str = "Hourly";
-
 /// The built-in `monthly` wall-clock trigger's kind (ADR-0048). Core, not a
 /// vendor — registered next to [`INTERVAL_KIND`].
 const MONTHLY_KIND: &str = "monthly";
-
-/// [`MONTHLY_KIND`]'s display noun — the stem of the `Trigger` cell's `Monthly at 09:15`
-/// cadence, which is the widest label the vocabulary emits.
-const MONTHLY_DISPLAY_NAME: &str = "Monthly";
 
 /// The built-in `fswatch` filesystem trigger's kind (ADR-0016 §2/§6). Core, not a
 /// vendor — registered next to [`INTERVAL_KIND`]. The watch *library* lives only in
 /// `afkd-system`; this name matches the engine-native `FsWatch` seam.
 const FSWATCH_KIND: &str = "fswatch";
-
-/// [`FSWATCH_KIND`]'s display noun. `fswatch` is a grammar token; the operator reads
-/// what the service watches, not the config word.
-const FSWATCH_DISPLAY_NAME: &str = "Filesystem";
 
 /// The built-in `webhook` doorbell trigger's kind (ADR-0055): a service that runs when an
 /// authenticated inbound request for its secret `id` arrives. Core, not a vendor —
@@ -353,17 +332,11 @@ const FSWATCH_DISPLAY_NAME: &str = "Filesystem";
 /// (over its own accept loop); this name is the engine-native `webhook`.
 const WEBHOOK_KIND: &str = "webhook";
 
-/// [`WEBHOOK_KIND`]'s display noun.
-const WEBHOOK_DISPLAY_NAME: &str = "Webhook";
-
 /// The built-in `manual` trigger's kind: a service with **no native trigger source** that
 /// runs **only** on the operator's `t` key (no schedule, no poll). Core, not a vendor —
 /// registered next to [`INTERVAL_KIND`]. Its factory sets `built.manual`, which the
 /// run-naming layer reads to stamp the on-demand `-m` signal (ADR-0050 §6a).
 const MANUAL_KIND: &str = "manual";
-
-/// [`MANUAL_KIND`]'s display noun: the operator runs such a service by hand, with `t`.
-const MANUAL_DISPLAY_NAME: &str = "Manual";
 
 /// Load and validate the configuration rooted at `path` from the filesystem.
 ///
@@ -371,7 +344,7 @@ const MANUAL_DISPLAY_NAME: &str = "Manual";
 /// [`ConfigError::ReadMainConfig`] (ADR-0002/0003), not as a generic error.
 ///
 /// The run path's chokepoint (`cli::run_mode → load`): it pairs the shared
-/// [`load_returning`] body with [`emit_config_warnings`], so any non-fatal
+/// `configload::strict` body with [`emit_config_warnings`], so any non-fatal
 /// [`ConfigWarning`] the load raises is printed to stderr **here** as a plain
 /// per-warning line. The other surfaces load through the same body but choose their own
 /// presentation: both `validate` and `doctor` **return** their warnings for the CLI to
@@ -384,7 +357,7 @@ const MANUAL_DISPLAY_NAME: &str = "Manual";
 /// `providers` carries the installed plugins a config language v2 file's imports resolve
 /// against (ADR-0083); like every build function, the load never discovers them itself.
 pub fn load(path: impl AsRef<Path>, providers: &ProviderRegistry) -> Result<Config, ConfigError> {
-    let (config, warnings) = load_returning(path, providers)?;
+    let (config, warnings) = configload::strict(path.as_ref(), providers)?;
     emit_config_warnings(&warnings);
     Ok(config)
 }
@@ -397,25 +370,6 @@ pub(crate) fn load_quiet(path: impl AsRef<Path>) -> Option<Config> {
     configload::client(path.as_ref()).config
 }
 
-/// Load and validate the configuration at `path`, **returning** any non-fatal
-/// [`ConfigWarning`]s the load raised rather than emitting them.
-///
-/// The one load body [`load`], [`load_quiet`], [`load_and_build`] and [`build_reload`]
-/// share. [`load`] pairs it with [`emit_config_warnings`] (the run path's stderr
-/// behaviour); [`load_quiet`] drops the warnings; the diagnostics surfaces (`validate`, `doctor`) instead return their warnings so the
-/// CLI presents them once without a double print — `validate` cards them, `doctor`
-/// prints them ahead of the host section. Splitting emission from loading is what keeps
-/// a single load path while letting each surface choose how to surface a warning.
-///
-/// The read itself sits one layer down, in `configload`, so every caller of this body
-/// reads the config the same way.
-fn load_returning(
-    path: impl AsRef<Path>,
-    providers: &ProviderRegistry,
-) -> Result<(Config, Vec<ConfigWarning>), ConfigError> {
-    configload::strict(path.as_ref(), providers)
-}
-
 /// Emit each non-fatal [`ConfigWarning`] to stderr, one line apiece, using the same
 /// plain-`eprintln!` stderr idiom as the app's other operator notices (`notify`, a
 /// [`FirstBuild::Refused`] refusal). The canonical wording lives in the config layer
@@ -424,6 +378,24 @@ fn emit_config_warnings(warnings: &[ConfigWarning]) {
     for warning in warnings {
         eprintln!("{warning}");
     }
+}
+
+/// Stamp `problem` with the `path:line` of `key` in a wiring-layer block's `settings`,
+/// falling back to the block's own `block_line` when the key is absent (`line_of` returns
+/// 0 for a missing key), so the stamp always points somewhere real. The one stamp the
+/// opaque blocks the wiring layer reads (`bind`, `top`) share.
+pub(crate) fn setting_stamp(
+    config_path: &Path,
+    settings: &SettingsTree,
+    block_line: usize,
+    key: &str,
+    problem: String,
+) -> String {
+    let line = match settings.line_of(key) {
+        0 => block_line,
+        line => line,
+    };
+    format!("{}:{line}: {problem}", config_path.display())
 }
 
 /// Load and validate the configuration at `path` through **both** layers — the
@@ -581,12 +553,7 @@ pub fn validate_report_installed(path: impl AsRef<Path>) -> (ValidationReport, P
 /// Private to the crate: [`validate_report_installed`] is the one caller, which is what
 /// makes the ordering one decision rather than four.
 pub(crate) fn splice_manifest_faults(report: &mut ValidationReport, faults: Vec<Finding>) {
-    if faults.is_empty() {
-        return;
-    }
-    let mut errors = faults;
-    errors.append(&mut report.errors);
-    report.errors = errors;
+    report.errors.splice(0..0, faults);
 }
 
 /// Accumulate the **wiring-layer** faults of an otherwise-clean [`Config`]: the
@@ -628,21 +595,38 @@ fn collect_wiring_errors(
         Err(e) => errors.push(e),
     }
     // Each defined sandbox policy's load-time well-formedness (ADR-0011 §6).
-    let registry = sandbox_registry(&config.sandboxes);
-    let all_stack = SandboxStack(registry.iter().map(|(_, p)| p.clone()).collect());
-    if let Err(err) = afkd_sandbox::validate(&all_stack) {
-        errors.push(ConfigError::InvalidSetting {
-            kind: "sandbox".to_string(),
-            key: "sandbox".to_string(),
-            line: err.line(),
-            problem: err.message().to_string(),
-        });
+    if let Err(err) = checked_sandbox_registry(config) {
+        errors.push(err);
     }
     // The per-service trigger build — where a provider `InvalidSetting` (e.g. a
     // plugin kind missing a required setting) surfaces. Each service is independent, so
     // one bad trigger does not mask another.
     for service in &config.services {
-        match build_service_trigger(providers, config, &roster, service, &process_groups) {
+        // A minimal, never-emitting context: this pass constructs each trigger only to
+        // read its faults and warnings, never runs it.
+        let ctx = ServiceCtx {
+            root: service.root.clone(),
+            scratch_root: scratch_root(config, service),
+            service_name: service.name.clone(),
+            service_roster: Arc::clone(&roster),
+            sink: SupervisedService::stdio_sink(),
+            report: afkd_engine::report::ReportHandle::noop(),
+            // A default naming clock and no file-log tee (ADR-0050).
+            naming_clock: Arc::new(afkd_engine::logclock::EpochLogClock),
+            run_log: None,
+            trace_sink: None,
+            // Hermetic: a `webhook` trigger here uses a detached source and never binds a
+            // socket (ADR-0055) — the same never-run posture as `run_log: None`.
+            webhook_bind: false,
+            // No lane either: nothing here ever polls, claims or runs, so a claim-bearing
+            // trigger has nothing to serialize against.
+            queue: None,
+            // Built exactly as the run path builds it, so the trigger `validate` constructs
+            // is the one a run would; nothing here ever mints a dir under it.
+            ephemeral_scratch_root: (!service.persist_runs)
+                .then(|| ephemeral_scratch_root(&std::env::temp_dir(), service)),
+        };
+        match build_trigger(providers, service, &ctx, &process_groups) {
             Ok(built) => {
                 // Stamp each trigger warning with the root config `path` (the factory left
                 // `file` empty), exactly as the worker warnings are stamped above, so a
@@ -709,71 +693,43 @@ fn collect_wiring_errors(
     (findings, warnings)
 }
 
-/// Build **only** one service's trigger provider (the fault-bearing per-service wiring
-/// step, factored out of [`build_service`] so `validate`'s accumulating pass and the
-/// run path cannot drift): look the kind up (an unknown one is [`ConfigError::UnknownKind`])
-/// and construct it from its settings (a bad setting is [`ConfigError::InvalidSetting`]),
+/// Build one service's trigger provider over `ctx` — the fault-bearing per-service wiring
+/// step `validate`'s accumulating pass and the run path's [`build_service`] share, so the
+/// two cannot drift: look the kind up (an unknown one is [`ConfigError::UnknownKind`]) and
+/// construct it from its settings (a bad setting is [`ConfigError::InvalidSetting`]),
 /// **returning the whole [`BuiltTrigger`]** — its non-fatal [`ConfigWarning`]s (today a
 /// `monthly` overshoot, ADR-0048) with an empty `file` for the caller to stamp, plus its
-/// `provides_claim` capability flag the caller's keyless-gate check reads. Hermetic — a
-/// minimal, never-emitting context. `roster` is the caller's [`service_roster`], computed
-/// once per config, so a load does not pay one roster per service.
-fn build_service_trigger(
+/// `provides_claim` capability flag the keyless-gate check reads.
+fn build_trigger(
     providers: &ProviderRegistry,
-    config: &Config,
-    roster: &Arc<[String]>,
     service: &Service,
+    ctx: &ServiceCtx,
     process_groups: &Arc<ChildProcessGroups>,
 ) -> Result<BuiltTrigger, ConfigError> {
-    let kind = service.trigger.kind.clone();
+    let kind = &service.trigger.kind;
     let provision = providers
-        .trigger(&kind)
+        .trigger(kind)
         .ok_or_else(|| ConfigError::UnknownKind {
             role: "trigger".to_string(),
-            suggestion: afkd_lang::nearest_keyword(&kind, &providers.trigger_kinds())
+            suggestion: afkd_lang::nearest_keyword(kind, &providers.trigger_kinds())
                 .map(str::to_owned),
             kind: kind.clone(),
             line: service.trigger.line,
         })?;
-    let ctx = ServiceCtx {
-        root: service.root.clone(),
-        scratch_root: scratch_root(config, service),
-        service_name: service.name.clone(),
-        service_roster: Arc::clone(roster),
-        sink: SupervisedService::stdio_sink(),
-        report: afkd_engine::report::ReportHandle::noop(),
-        // The hermetic `validate`/`doctor` warning-collection path constructs the
-        // trigger only to read its warnings, never runs: a default naming clock and no
-        // file-log tee (ADR-0050).
-        naming_clock: Arc::new(afkd_engine::logclock::EpochLogClock),
-        run_log: None,
-        trace_sink: None,
-        // Hermetic: a `webhook` trigger here uses a detached source and never binds a
-        // socket (ADR-0055) — the same never-run posture as `run_log: None`.
-        webhook_bind: false,
-        // No lane either: nothing here ever polls, claims or runs, so a claim-bearing
-        // trigger has nothing to serialize against.
-        queue: None,
-        // Built exactly as the run path builds it, so the trigger `validate` constructs is
-        // the one a run would; nothing here ever mints a dir under it.
-        ephemeral_scratch_root: (!service.persist_runs)
-            .then(|| ephemeral_scratch_root(&std::env::temp_dir(), service)),
-    };
     match provision {
         TriggerProvision::Builtin(factory) => {
-            factory(&service.trigger.settings, &ctx, process_groups)
+            factory(&service.trigger.settings, ctx, process_groups)
         }
         // A plugin-provided kind validates its block against the manifest and constructs
         // its trigger without spawning anything (ADR-0082 §6): the child is started at the
         // first poll of an arming, so `doctor` — which builds through this same path —
         // stays hermetic, and a plugin that cannot run is the *drive*-time fault rather
-        // than a config error. Constructing it here and on the run path through one
-        // function is what keeps `validate` and the daemon from disagreeing.
+        // than a config error.
         TriggerProvision::Plugin(decl) => factories::plugin_trigger_factory(
             decl,
             &service.trigger.settings,
             &service_hooks(service),
-            &ctx,
+            ctx,
             process_groups,
         ),
     }
@@ -843,7 +799,7 @@ fn collect_claim_refs(
 }
 
 /// The shared front-half both [`validate`] and [`doctor`] drive: load the config
-/// (via [`load_returning`], **without** emitting warnings) and construct it through
+/// (via `configload::strict`, **without** emitting warnings) and construct it through
 /// `build_services`, returning the built services paired with the load's non-fatal
 /// [`ConfigWarning`]s (or the structured [`ConfigError`] the first failing layer
 /// raises).
@@ -875,7 +831,7 @@ fn load_and_build(
     // Load **without** emitting warnings: `validate` returns them for the CLI to card
     // and `doctor` emits them itself, so this shared front-half must not print (a
     // `load` here would double-print on both surfaces).
-    let (config, warnings) = load_returning(path, providers)?;
+    let (config, warnings) = configload::strict(path.as_ref(), providers)?;
     // A plain, unconfined chokepoint: construction never spawns, so no backend is
     // needed or probed (confiner selection is a RUN-time concern, ADR-0010/0011).
     let process_groups = ChildProcessGroups::new();
@@ -1169,12 +1125,10 @@ pub(crate) enum ReloadBuild {
 
 /// The reload-time message when a reload **newly requires** sandbox confinement that
 /// the running chokepoint was not started with (ADR-0028, Feedback #1).
-fn reload_needs_confiner_message() -> String {
+const RELOAD_NEEDS_CONFINER: &str =
     "this reload now requires sandbox confinement, but afkd was started without a \
      confiner installed; restart afkd to adopt it (a confiner cannot be hot-swapped \
-     onto a running supervisor - keeping the previous configuration)"
-        .to_string()
-}
+     onto a running supervisor - keeping the previous configuration)";
 
 /// Build a cold reload (ADR-0028): load the config at `path`, **reconcile its
 /// confinement need against the running chokepoint**, and — when honorable — construct
@@ -1198,7 +1152,7 @@ fn reload_needs_confiner_message() -> String {
 /// [`ChildProcessGroups::has_confiner`]:
 /// - `Refused(why)` → [`ReloadBuild::Refused`] (an unhonorable sandbox on this host).
 /// - `Confiner(_)` but the chokepoint has **no** confiner installed → refuse at reload
-///   time (a confiner cannot be hot-swapped, [`reload_needs_confiner_message`]).
+///   time (a confiner cannot be hot-swapped, [`RELOAD_NEEDS_CONFINER`]).
 /// - `Unconfined`, or `Confiner(_)` with a confiner installed → honorable; build.
 ///
 /// The freshly-selected confiner is inspected for presence only and dropped — every
@@ -1219,7 +1173,7 @@ pub(crate) fn build_reload(
     reporter: Option<Arc<dyn afkd_engine::report::Reporter>>,
     format: LogFormat,
 ) -> Result<ReloadBuild, ConfigError> {
-    let (config, warnings) = load_returning(path, providers)?;
+    let (config, warnings) = configload::strict(path.as_ref(), providers)?;
     emit_config_warnings(&warnings);
     match select_confiner(&config) {
         // An unhonorable sandbox on this host: refuse, keep last-good.
@@ -1227,7 +1181,7 @@ pub(crate) fn build_reload(
         // The reload now needs a confiner the running chokepoint was not started with:
         // refuse at reload time rather than half-apply (Feedback #1).
         ConfinerSelection::Confiner(_) if !process_groups.has_confiner() => {
-            Ok(ReloadBuild::Refused(reload_needs_confiner_message()))
+            Ok(ReloadBuild::Refused(RELOAD_NEEDS_CONFINER.to_string()))
         }
         // Honorable: unconfined (empty policy composes to identity on any chokepoint),
         // or confinement that the installed confiner can enforce. Build through the
@@ -1249,19 +1203,6 @@ pub(crate) fn build_reload(
                 warnings,
             })
         }
-    }
-}
-
-/// Map an engine [`Shutdown`] to the binary's [`Outcome`]. Kept separate so the
-/// exit-intent policy is unit-testable without spawning processes or signals.
-///
-/// A `Graceful` drain maps to `Success`, a `Forced` one to `Interrupted`. The
-/// `afkd_quit` step drains the daemon and exits through this same `Graceful →
-/// Success` path (exit 0); the process manager owns relaunch.
-pub(crate) fn outcome_of(shutdown: Shutdown) -> Outcome {
-    match shutdown {
-        Shutdown::Graceful => Outcome::Success,
-        Shutdown::Forced => Outcome::Interrupted,
     }
 }
 
@@ -1416,25 +1357,11 @@ fn build_selected(
     let (router, worker_requirements, _worker_warnings) =
         build_worker_router(providers, &agents, process_groups)?;
 
-    // Load-time well-formedness of every defined sandbox policy (ADR-0011 §6),
-    // HERMETICALLY (ADR-0010): `afkd_sandbox::validate` checks each policy's
-    // intent keys offline — no spawn, no probe — so a malformed policy (unknown key
-    // incl. the removed `enforcement`, bad `network`, non-string path) fails HERE
-    // with a source line, not at first spawn. ADR-0015: a policy is no longer
-    // attached per-service, so every *defined* sandbox is validated up front
-    // (whether or not an `in_sandbox` step uses it), as one stack of attachments.
-    // The name→policy registry, built ONCE here and reused for the whole-config
-    // validate stack below *and* threaded into every `build_service` — so the
-    // per-service walk resolves `in_sandbox` names against this shared registry
-    // instead of rebuilding it per service (O(services × sandboxes) → built once).
-    let registry = sandbox_registry(&config.sandboxes);
-    let all_stack = SandboxStack(registry.iter().map(|(_, p)| p.clone()).collect());
-    afkd_sandbox::validate(&all_stack).map_err(|err| ConfigError::InvalidSetting {
-        kind: "sandbox".to_string(),
-        key: "sandbox".to_string(),
-        line: err.line(),
-        problem: err.message().to_string(),
-    })?;
+    // The name→policy registry, validated and built ONCE here and threaded into every
+    // `build_service` — so the per-service walk resolves `in_sandbox` names against this
+    // shared registry instead of rebuilding it per service (O(services × sandboxes) →
+    // built once).
+    let registry = checked_sandbox_registry(config)?;
 
     let name_width = name_width(config);
 
@@ -1615,16 +1542,6 @@ fn build_service(
         format,
         stamp_clock,
     } = shared;
-    let kind = service.trigger.kind.clone();
-    let provision = providers
-        .trigger(&kind)
-        .ok_or_else(|| ConfigError::UnknownKind {
-            role: "trigger".to_string(),
-            suggestion: afkd_lang::nearest_keyword(&kind, &providers.trigger_kinds())
-                .map(str::to_owned),
-            kind: kind.clone(),
-            line: service.trigger.line,
-        })?;
     // The service's log sink (ADR-0027), minted ONCE here so the same `Arc` reaches
     // every consumer: the trigger (its drive-path diagnostics, e.g. a failed watch
     // arm), the command runner, and the supervisor's init/cleanup fault path. The
@@ -1843,20 +1760,7 @@ fn build_service(
     // overshoot is surfaced up-front by `validate_report`, so re-emitting it on run/
     // doctor would double-print — the same documented drop `build_services` applies to
     // the worker warnings.
-    let built = match provision {
-        TriggerProvision::Builtin(factory) => {
-            factory(&service.trigger.settings, &ctx, process_groups)?
-        }
-        // The same two arms `build_service_trigger` takes, so `validate`'s accumulating
-        // pass and the run path construct a plugin kind identically.
-        TriggerProvision::Plugin(decl) => factories::plugin_trigger_factory(
-            decl,
-            &service.trigger.settings,
-            &service_hooks(service),
-            &ctx,
-            process_groups,
-        )?,
-    };
+    let built = build_trigger(providers, service, &ctx, process_groups)?;
 
     // The named confinement policies the engine resolves `in_sandbox NAME` scopes
     // against (ADR-0015 §2) — the shared, prebuilt registry (one construction for
@@ -2005,30 +1909,24 @@ fn build_service(
         env: service.env.clone(),
     };
 
-    let runner = if built.prepares_scratch {
-        ServiceRunner::with_scratch_policy(
-            Arc::clone(router),
-            Arc::clone(process_groups),
-            &service.root,
-            def,
-            ScratchPolicy::CallerPrepared,
-            prefix,
-        )
+    let scratch = if built.prepares_scratch {
+        ScratchPolicy::CallerPrepared
     } else {
         // The keyless path (interval/daily/hourly/watch/monthly and the `manual` `t`): the
         // on-demand signal (ADR-0050 §6a) rides `built.manual` set by the `manual` factory,
         // so the naming layer emits `-m` for an on-demand run and nothing for the others.
-        ServiceRunner::with_scratch_policy(
-            Arc::clone(router),
-            Arc::clone(process_groups),
-            &service.root,
-            def,
-            ScratchPolicy::PerRunSubdir {
-                manual: built.manual,
-            },
-            prefix,
-        )
-    }
+        ScratchPolicy::PerRunSubdir {
+            manual: built.manual,
+        }
+    };
+    let runner = ServiceRunner::with_scratch_policy(
+        Arc::clone(router),
+        Arc::clone(process_groups),
+        &service.root,
+        def,
+        scratch,
+        prefix,
+    )
     .with_sandboxes(registry.to_vec())
     // Inject the skill-preparation config (ADR-0017 §4/§8 Revision §2): the search
     // roots + the providers' `kind → staging-subdir` declarations, the same way the
@@ -2337,6 +2235,27 @@ fn skill_prep_for(
         .with_bundled(bootstrap::embedded_skills())
 }
 
+/// The [`sandbox_registry`] for `config`, after the load-time well-formedness check of
+/// every defined sandbox policy (ADR-0011 §6), run HERMETICALLY (ADR-0010):
+/// `afkd_sandbox::validate` checks each policy's intent keys offline — no spawn, no
+/// probe — so a malformed policy (unknown key incl. the removed `enforcement`, bad
+/// `network`, non-string path) fails HERE with a source line, not at first spawn.
+/// ADR-0015: a policy is no longer attached per-service, so every *defined* sandbox is
+/// validated up front (whether or not an `in_sandbox` step uses it), as one stack of
+/// attachments. The one check both `validate`'s accumulating pass and the run path's
+/// build take.
+fn checked_sandbox_registry(config: &Config) -> Result<Vec<(String, SandboxPolicy)>, ConfigError> {
+    let registry = sandbox_registry(&config.sandboxes);
+    let all_stack = SandboxStack(registry.iter().map(|(_, p)| p.clone()).collect());
+    afkd_sandbox::validate(&all_stack).map_err(|err| ConfigError::InvalidSetting {
+        kind: "sandbox".to_string(),
+        key: "sandbox".to_string(),
+        line: err.line(),
+        problem: err.message().to_string(),
+    })?;
+    Ok(registry)
+}
+
 /// Assemble the **name → opaque policy** registry the engine resolves an
 /// `in_sandbox NAME` scope against (ADR-0015 §2) — **key-blind**: each entry pairs
 /// a top-level `sandbox` name with its policy tree moved whole into an opaque
@@ -2626,39 +2545,25 @@ fn read_lock_pid(lock_path: &Path) -> Option<u32> {
 
 /// The status-snapshot path, `~/.local/state/afkd/status.json` (ADR-0059/0075).
 pub fn status_file_path() -> Result<PathBuf, DefaultConfigPathError> {
-    Ok(state_dir_or_unset()?.join(paths::STATUS_FILENAME))
-}
-
-/// The claim-journal path, `~/.local/state/afkd/claims.json` (ADR-0059/0075).
-pub(crate) fn claim_journal_path() -> Result<PathBuf, DefaultConfigPathError> {
-    Ok(state_dir_or_unset()?.join(paths::CLAIM_JOURNAL_FILENAME))
-}
-
-/// The due-journal path, `~/.local/state/afkd/due.json` — the `catch_up` next-due record
-/// (ADR-0059/0075's state family, ADR-0016 §5 as amended).
-pub(crate) fn due_journal_path() -> Result<PathBuf, DefaultConfigPathError> {
-    Ok(state_dir_or_unset()?.join(paths::DUE_JOURNAL_FILENAME))
-}
-
-/// The codex session-map path, `~/.local/state/afkd/codex-sessions.json` (ADR-0067) —
-/// the codex worker's key → conversation-id map, resolved by its factory.
-pub(crate) fn codex_sessions_path() -> Result<PathBuf, DefaultConfigPathError> {
-    Ok(state_dir_or_unset()?.join(paths::CODEX_SESSIONS_FILENAME))
+    state_path(paths::STATUS_FILENAME)
 }
 
 /// The control-socket path, `~/.local/state/afkd/sock` (ADR-0060 §4, amended by
 /// ADR-0075). `pub` so the `afkd top` client card can resolve the same default local
 /// endpoint the daemon binds.
 pub fn socket_path() -> Result<PathBuf, DefaultConfigPathError> {
-    Ok(state_dir_or_unset()?.join(paths::SOCKET_FILENAME))
+    state_path(paths::SOCKET_FILENAME)
 }
 
-/// afkd's state directory, or the structured `HomeUnset` fault naming it — the shared
-/// `.ok_or(…)` the four state-file resolvers above would otherwise each repeat.
-fn state_dir_or_unset() -> Result<PathBuf, DefaultConfigPathError> {
-    paths::state_dir().ok_or(DefaultConfigPathError::HomeUnset {
-        family: paths::Family::State,
-    })
+/// The state file `leaf` under afkd's state directory (ADR-0059/0075) — the status
+/// snapshot, the socket, the claim and due journals, the codex session map — or the
+/// structured `HomeUnset` fault naming the state family.
+pub(crate) fn state_path(leaf: &str) -> Result<PathBuf, DefaultConfigPathError> {
+    paths::state_dir()
+        .map(|state| state.join(leaf))
+        .ok_or(DefaultConfigPathError::HomeUnset {
+            family: paths::Family::State,
+        })
 }
 
 // The surface-parity guardrails (see the module docs): peek↔tree label parity and
@@ -3688,14 +3593,6 @@ mod tests {
         assert_eq!(Outcome::Usage.exit_code(), 2);
         assert_eq!(Outcome::NotReady.exit_code(), 3);
         assert_eq!(Outcome::Interrupted.exit_code(), 130);
-    }
-
-    #[test]
-    fn shutdown_intent_maps_to_outcome() {
-        // The `afkd_quit` step drains the daemon and exits through the Graceful →
-        // Success (0) path; the process manager owns relaunch.
-        assert_eq!(outcome_of(Shutdown::Graceful), Outcome::Success);
-        assert_eq!(outcome_of(Shutdown::Forced), Outcome::Interrupted);
     }
 
     #[test]
@@ -5656,9 +5553,15 @@ from . import helper
         let resolved = vec![
             ("lock", acquire_state_leaf(paths::RUN_LOCK_FILENAME)),
             ("status.json", status_file_path().ok()),
-            ("claims.json", claim_journal_path().ok()),
-            ("due.json", due_journal_path().ok()),
-            ("codex-sessions.json", codex_sessions_path().ok()),
+            (
+                "claims.json",
+                state_path(paths::CLAIM_JOURNAL_FILENAME).ok(),
+            ),
+            ("due.json", state_path(paths::DUE_JOURNAL_FILENAME).ok()),
+            (
+                "codex-sessions.json",
+                state_path(paths::CODEX_SESSIONS_FILENAME).ok(),
+            ),
             ("sock", socket_path().ok()),
             ("daemon.log", acquire_state_leaf(paths::DAEMON_LOG_FILENAME)),
         ];
@@ -5692,9 +5595,15 @@ from . import helper
         let leaves = vec![
             ("lock", acquire_state_leaf(paths::RUN_LOCK_FILENAME)),
             ("status.json", status_file_path().ok()),
-            ("claims.json", claim_journal_path().ok()),
-            ("due.json", due_journal_path().ok()),
-            ("codex-sessions.json", codex_sessions_path().ok()),
+            (
+                "claims.json",
+                state_path(paths::CLAIM_JOURNAL_FILENAME).ok(),
+            ),
+            ("due.json", state_path(paths::DUE_JOURNAL_FILENAME).ok()),
+            (
+                "codex-sessions.json",
+                state_path(paths::CODEX_SESSIONS_FILENAME).ok(),
+            ),
             ("sock", socket_path().ok()),
             ("daemon.log", acquire_state_leaf(paths::DAEMON_LOG_FILENAME)),
         ];

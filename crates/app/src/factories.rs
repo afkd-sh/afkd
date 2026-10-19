@@ -710,7 +710,7 @@ fn codex_worker_factory(
     let worker = afkd_codex::build_worker(
         agents,
         Arc::clone(process_groups),
-        crate::codex_sessions_path().ok(),
+        crate::state_path(crate::paths::CODEX_SESSIONS_FILENAME).ok(),
     )
     .map_err(|e| invalid_setting(afkd_codex::WORKER_KIND, e))?;
     // Capture the requirement DATA here, at the construct boundary: the concrete

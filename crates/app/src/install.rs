@@ -1157,7 +1157,7 @@ fn config_at(
     if !path.is_file() {
         return (None, Vec::new());
     }
-    match crate::load_returning(path, providers) {
+    match crate::configload::strict(path, providers) {
         Ok((config, _)) => (Some(config), Vec::new()),
         Err(err) => (
             None,

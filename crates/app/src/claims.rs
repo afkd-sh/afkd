@@ -196,9 +196,9 @@ fn parse(s: &str) -> Option<BTreeMap<String, BTreeSet<String>>> {
 }
 
 /// The path the file journal persists to, `~/.local/state/afkd/claims.json` — a thin wrapper
-/// over [`crate::claim_journal_path`] so `run_headless` names it in one place.
+/// over [`crate::state_path`] so `run_headless` names it in one place.
 pub(crate) fn journal_path() -> Option<PathBuf> {
-    crate::claim_journal_path().ok()
+    crate::state_path(crate::paths::CLAIM_JOURNAL_FILENAME).ok()
 }
 
 #[cfg(test)]
