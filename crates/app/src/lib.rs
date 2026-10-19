@@ -9,7 +9,7 @@
 //! **`afkd-app` is the deliberate façade the binary talks to, and the one
 //! vendor-aware composition root** (ADR-0006 §6). It is the single place the CLI
 //! reaches the domain (the binary depends only on this crate and reaches config
-//! types through the [`afkd_config`] re-export), and the single place that
+//! types through the [`afkd_lang`] re-export), and the single place that
 //! names Claude: it holds the **provider registry** mapping a
 //! `worker_kind`/`trigger_kind` to its provider, validates every agent and
 //! trigger through that provider at wiring time (a bad vendor setting becomes a
@@ -41,10 +41,6 @@ use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use afkd_config::{
-    instance_base, name_segment, Agent, Config, ConfigError, ConfigWarning, Finding, LoadOutcome,
-    PoolSpec, Sandbox, Service, SettingsTree, SettingsValue,
-};
 use afkd_engine::active_runs::ActiveRuns;
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::queue::{Lane, QueueRegistry};
@@ -55,6 +51,10 @@ use afkd_engine::step::Body;
 use afkd_engine::supervisor::{Shutdown, SupervisedService};
 use afkd_engine::worker::Worker;
 use afkd_lang::ir;
+use afkd_lang::{
+    instance_base, name_segment, Agent, Config, ConfigError, ConfigWarning, Finding, LoadOutcome,
+    PoolSpec, Sandbox, Service, SettingsTree, SettingsValue,
+};
 use afkd_sandbox::Confiner;
 use afkd_system::service::ScratchPolicy;
 use afkd_system::{
@@ -252,8 +252,8 @@ mod logfile;
 
 pub mod proto;
 
-pub use afkd_config;
 pub use afkd_engine::worker;
+pub use afkd_lang;
 
 // The host-readiness report types (ADR-0014 §8) the CLI renders. Re-exported from
 // the system side so the binary reaches them through this one façade, the same way
@@ -427,8 +427,8 @@ fn emit_config_warnings(warnings: &[ConfigWarning]) {
 }
 
 /// Load and validate the configuration at `path` through **both** layers — the
-/// load-time check (`afkd-config`: lex → grammar → resolve includes →
-/// `validate`) and the wire-time construction (`build_services`: the worker
+/// load-time check ([`afkd_lang::load_v2`]: load → resolve → check → build →
+/// lower) and the wire-time construction (`build_services`: the worker
 /// router and per-service trigger providers, plus the hermetic sandbox-policy
 /// check) — then **discard** the built runtime and return.
 ///
@@ -730,7 +730,8 @@ fn build_service_trigger(
         .trigger(&kind)
         .ok_or_else(|| ConfigError::UnknownKind {
             role: "trigger".to_string(),
-            suggestion: afkd_config::nearest_keyword(&kind, &providers.trigger_kinds()),
+            suggestion: afkd_lang::nearest_keyword(&kind, &providers.trigger_kinds())
+                .map(str::to_owned),
             kind: kind.clone(),
             line: service.trigger.line,
         })?;
@@ -1619,7 +1620,8 @@ fn build_service(
         .trigger(&kind)
         .ok_or_else(|| ConfigError::UnknownKind {
             role: "trigger".to_string(),
-            suggestion: afkd_config::nearest_keyword(&kind, &providers.trigger_kinds()),
+            suggestion: afkd_lang::nearest_keyword(&kind, &providers.trigger_kinds())
+                .map(str::to_owned),
             kind: kind.clone(),
             line: service.trigger.line,
         })?;
@@ -2210,7 +2212,7 @@ fn runs_base(config: &Config, state: Option<&Path>, service_root: &Path) -> Path
 /// so a finished run's scratch dir — `run.log` included — persists on disk to be
 /// inspected, and the per-service segment keeps two services sharing a base from
 /// colliding on an identical run id (§6b). The segment is the service name encoded
-/// by [`afkd_config::name_segment`] (`::` → `.`), collisions included.
+/// by [`afkd_lang::name_segment`] (`::` → `.`), collisions included.
 ///
 /// A `persist_runs false` service mints its **live** scratch under
 /// [`ephemeral_scratch_root`] instead, and this stays the destination its *faulted* (or,
@@ -2223,7 +2225,7 @@ fn scratch_root(config: &Config, service: &Service) -> std::path::PathBuf {
 
 /// Every service this daemon runs, as a claim-bearing trigger needs to see them: the
 /// **fully-qualified** names with their instance suffixes stripped
-/// ([`afkd_config::instance_base`], the repo's one read-side naming rule), de-duplicated
+/// ([`afkd_lang::instance_base`], the repo's one read-side naming rule), de-duplicated
 /// and in config order — so a pool's base and its copies collapse to the one service they
 /// are (ADR-0047 decision #8).
 ///
@@ -2253,7 +2255,7 @@ fn service_roster(config: &Config) -> Vec<String> {
 /// A `runs_dir` directive does **not** enter here: it repoints the *persistent* base, and
 /// an opted-out service's live scratch is not persistent. `runs_dir` still governs where
 /// a kept opted-out run is relocated to, via [`scratch_root`]. The service segment is
-/// [`afkd_config::name_segment`]'s encoding, as on the persistent side.
+/// [`afkd_lang::name_segment`]'s encoding, as on the persistent side.
 fn ephemeral_scratch_root(temp: &Path, service: &Service) -> std::path::PathBuf {
     temp.join(TEMP_RUNS_SUBDIR)
         .join(name_segment(&service.name))
@@ -2673,7 +2675,7 @@ mod testconfig;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use afkd_config::QueuePriority;
+    use afkd_lang::QueuePriority;
 
     use crate::testconfig::{load_src, load_tree, write_tree};
 
@@ -2930,7 +2932,7 @@ mod tests {
             names,
             ["shard_worker.0", "shard_worker.1", "shard_worker.2"]
         );
-        let env = |svc: &afkd_config::Service, key: &str| svc.env.iter().any(|b| b.name == key);
+        let env = |svc: &afkd_lang::Service, key: &str| svc.env.iter().any(|b| b.name == key);
         for svc in &config.services {
             assert_eq!(svc.pool, None, "{}", svc.name);
             assert!(env(svc, "AFKD_INSTANCE") && env(svc, "AFKD_INSTANCE_COUNT"));
@@ -2985,14 +2987,14 @@ mod tests {
         // (or a dropped/added action line) reds here. `afkd validate` never reads a
         // `top.afkd`, so this is the file's only load.
         let path = format!("{EXAMPLES_ROOT}/tour/top.afkd");
-        let top = afkd_config::load_top(Path::new(&path), &|_| None)
+        let top = afkd_lang::load_top(Path::new(&path), &|_| None)
             .unwrap_or_else(|findings| panic!("top.afkd reads clean: {findings:?}"));
         assert!(
             top.top.is_none(),
             "the tour's client settings stay commented out"
         );
         assert_eq!(top.color_fault, None);
-        assert_eq!(top.keymap, afkd_config::Keymap::default());
+        assert_eq!(top.keymap, afkd_lang::Keymap::default());
     }
 
     #[test]
@@ -3625,7 +3627,7 @@ mod tests {
                 scratch_root(&central, relocated),
                 std::path::Path::new(&format!("/central/selfdev.develop.{i}")),
             );
-            let instance = svc.env.iter().find(|b| b.name == afkd_config::ENV_INSTANCE);
+            let instance = svc.env.iter().find(|b| b.name == afkd_lang::ENV_INSTANCE);
             assert_eq!(
                 instance.map(|b| b.value.as_str()),
                 Some(&*i.to_string()),
@@ -6935,7 +6937,7 @@ role = "worker"
     /// internal session-key template it lowers to.
     #[test]
     fn a_per_claim_session_under_a_keyless_trigger_names_the_v2_session() {
-        use afkd_config::SettingsEntry;
+        use afkd_lang::SettingsEntry;
 
         let agent = Agent {
             name: "reviewer".to_string(),

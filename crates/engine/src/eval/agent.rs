@@ -517,7 +517,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
-    use afkd_config::Agent;
+    use afkd_lang::Agent;
 
     use super::*;
     use crate::eval::fixture::{ctx, traced_ctx, Parts};

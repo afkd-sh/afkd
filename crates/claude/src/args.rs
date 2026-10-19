@@ -400,7 +400,7 @@ mod tests {
 
     /// (c) A call-site override of just `disallowed_tools` replaces that value
     /// while every other worker key is kept — the ADR-0007 §5 recursive `worker`
-    /// merge lives in `crates/config`; here we assert the resulting claude-side
+    /// merge lives in `crates/lang`; here we assert the resulting claude-side
     /// config (an overridden `disallowed_tools`, original `tools`/`allowed_tools`)
     /// emits the merged values.
     #[test]

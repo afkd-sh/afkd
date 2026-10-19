@@ -46,7 +46,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use afkd_config::{Agent, SettingsError};
+use afkd_lang::{Agent, SettingsError};
 use afkd_system::ChildProcessGroups;
 
 pub use settings::{settings_keys, CodexAgentConfig, DURATION_KEYS};
@@ -103,7 +103,7 @@ pub fn skill_staging_subdir() -> &'static std::path::Path {
 /// the afkd home's `codex-sessions.json` — `None` on a home-less build, which
 /// degrades to "every conversation cold-starts" (see [`store`]).
 ///
-/// Unlike the claude provider this returns no [`afkd_config::ConfigWarning`]s: the
+/// Unlike the claude provider this returns no [`afkd_lang::ConfigWarning`]s: the
 /// only warning-class setting there is an unrecognized `model`, and codex forwards a
 /// model name with no recognition list at all.
 pub fn build_worker(

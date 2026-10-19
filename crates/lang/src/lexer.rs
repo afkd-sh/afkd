@@ -1389,6 +1389,21 @@ fn canonical(parts: &[(&str, DurationUnit)]) -> Option<String> {
     Some(text)
 }
 
+/// `text` as one duration literal and nothing else, in milliseconds: the one reader a
+/// plugin manifest's default and a lowered settings scalar both go through.
+pub(crate) fn duration_ms(text: &str) -> Option<i64> {
+    let lexed = lex(text);
+    match (lexed.diagnostics.is_empty(), lexed.tokens.as_slice()) {
+        (true, [one, eof]) if eof.kind == TokenKind::Eof => match one.kind {
+            TokenKind::Duration { value, unit } => {
+                i64::try_from(value.checked_mul(unit.millis())?).ok()
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Appends literal text, merging it into a preceding text segment.
 fn push_text(out: &mut Vec<Segment>, text: &str) {
     if text.is_empty() {

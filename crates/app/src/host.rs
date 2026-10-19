@@ -54,7 +54,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use afkd_config::BindSetting;
 use afkd_engine::control::{
     AckWaiter, ControlRequest, ControlScope, ControlSender, LifecycleOutcome, ServiceControl,
 };
@@ -68,6 +67,7 @@ use afkd_engine::trace::{
     NodeKind as EngineNodeKind, NodeStatus as EngineNodeStatus, OutSize as EngineOutSize,
     TraceEvent as EngineTraceEvent, TraceNode as EngineTraceNode, TraceSink,
 };
+use afkd_lang::BindSetting;
 use afkd_system::clock::SystemClock;
 // The order rule the client's live fold uses, so the snapshot registry cannot drift from it.
 use afkd_tui::{config_order_rank, LOG_RING_CAPACITY};
@@ -138,7 +138,7 @@ impl QueueLanes for afkd_engine::queue::QueueRegistry {
         // is a width, not silence (ADR-0079 §2h) — and what a lane does with a zero width is
         // the slot's own business. Read back off the slot afterwards: the answer is what the
         // lane *holds*, not what was asked for.
-        let want = (want as usize).min(afkd_config::MAX_QUEUE_PARALLELISM);
+        let want = (want as usize).min(afkd_lang::MAX_QUEUE_PARALLELISM);
         slot.set_parallelism(want);
         Some(slot.parallelism() as u32)
     }
@@ -570,9 +570,9 @@ fn boot_activity_seed(
     seed.iter()
         .filter_map(|s| {
             // The registry name stays qualified (`ns::name`); only the lookup path is encoded,
-            // so this lands on the exact dir `scratch_root` wrote (`afkd_config::name_segment`)
+            // so this lands on the exact dir `scratch_root` wrote (`afkd_lang::name_segment`)
             // — the same derivation the backfill reader uses.
-            let service_runs = runs_base.join(afkd_config::name_segment(&s.name));
+            let service_runs = runs_base.join(afkd_lang::name_segment(&s.name));
             let run_dir = backfill::newest_recorded_run_dir(&service_runs)?;
             let age = backfill::recorded_activity_age(&run_dir)?;
             Some((s.name.clone(), boot.checked_sub(age).unwrap_or(boot)))
@@ -2699,8 +2699,8 @@ pub(crate) fn served_backfill_lines(
     let mut lines = Vec::new();
     for (service, busy) in services {
         // The wire name stays qualified (`ns::name`); only the lookup path is encoded, so the
-        // read lands on the exact dir `scratch_root` writes (`afkd_config::name_segment`).
-        let service_runs = runs_base.join(afkd_config::name_segment(service));
+        // read lands on the exact dir `scratch_root` writes (`afkd_lang::name_segment`).
+        let service_runs = runs_base.join(afkd_lang::name_segment(service));
         let window = crate::backfill::tree_backfill_window(&service_runs);
         for event in window.events {
             lines.push(
@@ -2979,7 +2979,7 @@ impl Drop for ClearOnDrop {
 ///   finishes, so concurrent queries keep being refused — which is the honest state.
 fn pass_answer(
     outcome: Result<
-        Result<crate::ReadinessReport, afkd_config::ConfigError>,
+        Result<crate::ReadinessReport, afkd_lang::ConfigError>,
         std::sync::mpsc::RecvTimeoutError,
     >,
 ) -> Arc<str> {
@@ -3487,8 +3487,8 @@ mod tests {
     /// A `BindSetting` whose block carries the given scalar entries (`listen`/`password`),
     /// each stamped with a source line — for the `parse_tcp_endpoint` unit tests. The
     /// bare-word `password none` sentinel is off; [`bind_block_open`] is its twin.
-    fn bind_block(entries: &[(&str, &str, usize)]) -> afkd_config::BindSetting {
-        use afkd_config::{SettingsEntry, SettingsTree, SettingsValue};
+    fn bind_block(entries: &[(&str, &str, usize)]) -> afkd_lang::BindSetting {
+        use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
         let entries = entries
             .iter()
             .map(|(key, value, line)| SettingsEntry {
@@ -3498,7 +3498,7 @@ mod tests {
                 block: None,
             })
             .collect();
-        afkd_config::BindSetting {
+        afkd_lang::BindSetting {
             settings: SettingsTree::from_entries(entries),
             password_none: false,
             line: 1,
@@ -3508,8 +3508,8 @@ mod tests {
     /// [`bind_block`] with the bare-word `password none` sentinel set — the shape the
     /// grammar produces for `bind { listen "…"; password none }`: the flag on, and **no**
     /// `password` entry in the tree at all.
-    fn bind_block_open(entries: &[(&str, &str, usize)]) -> afkd_config::BindSetting {
-        afkd_config::BindSetting {
+    fn bind_block_open(entries: &[(&str, &str, usize)]) -> afkd_lang::BindSetting {
+        afkd_lang::BindSetting {
             password_none: true,
             ..bind_block(entries)
         }
@@ -7978,7 +7978,7 @@ mod tests {
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
         let handle = std::thread::spawn(move || {
             let stop = StopToken::new();
-            let guard = slot.acquire(afkd_config::QueuePriority::Normal, &stop);
+            let guard = slot.acquire(afkd_lang::QueuePriority::Normal, &stop);
             assert!(
                 guard.is_some(),
                 "`{name}` was granted the lane, not cut short"
@@ -8142,7 +8142,7 @@ mod tests {
         let mut client = TestClient::connect(&path);
         client.attach();
 
-        let max = afkd_config::MAX_QUEUE_PARALLELISM as u32;
+        let max = afkd_lang::MAX_QUEUE_PARALLELISM as u32;
         for (asked, want) in [(0, 0), (max + 1, max), (u32::MAX, max), (max, max), (1, 1)] {
             client.send(&Frame::Command(Command::QueueParallelism {
                 queue: lane.into(),

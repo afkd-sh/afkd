@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use afkd_config::nearest_keyword;
+use afkd_lang::nearest_keyword;
 
 use crate::fetch::{PluginSource, CONNECT_TIMEOUT, FETCH_TIMEOUT};
 
@@ -243,7 +243,7 @@ fn lookup(url: &str, index: &Index, name: &str) -> Result<String, IndexFault> {
     Err(IndexFault::NoSuchPlugin {
         url: url.to_string(),
         name: name.to_string(),
-        hint: nearest_keyword(name, &listed),
+        hint: nearest_keyword(name, &listed).map(str::to_owned),
     })
 }
 

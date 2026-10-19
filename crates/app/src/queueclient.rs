@@ -34,7 +34,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use afkd_config::fold_name;
+use afkd_lang::fold_name;
 use unicode_width::UnicodeWidthStr;
 
 use crate::control::Report;

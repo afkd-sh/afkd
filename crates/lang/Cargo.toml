@@ -5,14 +5,16 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "The afkd language, a hybrid scripting language (docs/lang-v2.md): the lexer, parser, package loader, name resolver, constant evaluator, type checker and settings schema checks, the plugin manifest reader, the IR of a checked program, diagnostics, a highlighter, and the doc-fence frames a browser checks an example with."
+description = "The afkd language, a hybrid scripting language (docs/lang-v2.md): the lexer, parser, package loader, name resolver, constant evaluator, type checker and settings schema checks, the plugin manifest reader, the IR of a checked program, diagnostics, a highlighter, the doc-fence frames a browser checks an example with, and the runtime config model a checked program lowers onto, with the lowering and the load that drives it all."
 
 [lints]
 workspace = true
 
 [dependencies]
+afkd-lang-derive.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+thiserror.workspace = true
 # A plugin's `afkd-plugin.toml`, read by `manifest`; the read half only (root Cargo.toml).
 toml.workspace = true
 unicode-width = "0.2"

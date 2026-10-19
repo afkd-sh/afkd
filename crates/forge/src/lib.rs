@@ -1,7 +1,7 @@
 //! afkd **unit-drive base layer**: the vendor-blind spine a plugin trigger runs on
 //! (ADR-0082 §4).
 //!
-//! Every slice here depends only on `afkd_config`/`afkd_engine` + std and names no
+//! Every slice here depends only on `afkd_lang`/`afkd_engine` + std and names no
 //! vendor concept:
 //!
 //! - the **unit-drive spine** ([`drive`]): the whole poll → claim → attempt →

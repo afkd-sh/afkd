@@ -24,7 +24,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use afkd_config::{Agent, EnvBinding, Workflow};
 use afkd_engine::action::{NoPluginCalls, PluginCalls};
 use afkd_engine::active_runs::ActiveRuns;
 use afkd_engine::context::{RunContext, RunToken, ENV_SCRATCH_DIR};
@@ -39,6 +38,7 @@ use afkd_engine::signal::Signal;
 use afkd_engine::skills::SkillPrep;
 use afkd_engine::step::{Body, RunFacts, StepsRunner};
 use afkd_engine::worker::Worker;
+use afkd_lang::{Agent, EnvBinding, Workflow};
 
 use crate::clock::SystemClock;
 use crate::command::ShellCommandRunner;
@@ -562,17 +562,17 @@ impl ServiceRunner {
         // `env { AFKD_SCRATCH_DIR "…" }` binding therefore cannot repoint `@{run:…}`.
         let context = ctx.run_context_map();
         for value in ctx.extra_env.values_mut() {
-            if afkd_config::has_context_ref(value) {
-                *value = afkd_config::bind_run_context(value, &context)?;
+            if afkd_lang::has_context_ref(value) {
+                *value = afkd_lang::bind_run_context(value, &context)?;
             }
         }
         // …and the same for `work_dir`, which is both the spawn cwd and the anchor every
         // relative step path resolves against, so a literal here would misdirect the
         // whole run rather than one step.
         let raw_working_dir = ctx.working_dir.to_string_lossy().into_owned();
-        if afkd_config::has_context_ref(&raw_working_dir) {
+        if afkd_lang::has_context_ref(&raw_working_dir) {
             ctx.working_dir =
-                PathBuf::from(afkd_config::bind_run_context(&raw_working_dir, &context)?);
+                PathBuf::from(afkd_lang::bind_run_context(&raw_working_dir, &context)?);
         }
         Ok(ctx)
     }
@@ -853,11 +853,11 @@ impl StepsRunner for ServiceRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use afkd_config::SettingsTree;
     use afkd_engine::testutil::{
         call_stmt, code_body, send_stmt, shell_body, shell_stmt, worktree_stmt,
     };
     use afkd_engine::worker::{MockWorker, RunOutcome};
+    use afkd_lang::SettingsTree;
     use std::time::Duration;
     use tempfile::TempDir;
 
@@ -2704,7 +2704,7 @@ mod tests {
     }
 
     /// The v2 `daemon.afkd` `src`: loaded, checked, built and lowered for real.
-    fn v2_config(src: &str) -> afkd_config::Config {
+    fn v2_config(src: &str) -> afkd_lang::Config {
         let conf = TempDir::new().unwrap();
         std::fs::write(conf.path().join("daemon.afkd"), src).unwrap();
         let env = |_: &str| None;
@@ -2728,11 +2728,11 @@ mod tests {
                 .collect();
             panic!("the program did not build:\n{rendered}")
         });
-        afkd_config::lower(&ir).unwrap()
+        afkd_lang::lower(&ir).unwrap()
     }
 
     /// A runner over service `site` of the lowered `config`, run in `work`.
-    fn site_runner(work: &TempDir, config: &afkd_config::Config) -> ServiceRunner {
+    fn site_runner(work: &TempDir, config: &afkd_lang::Config) -> ServiceRunner {
         let site = config.services.iter().find(|s| s.name == "site").unwrap();
         ServiceRunner::new(
             Arc::new(MockWorker::new()),

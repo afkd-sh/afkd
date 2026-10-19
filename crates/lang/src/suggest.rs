@@ -1,9 +1,9 @@
-//! "Did you mean …?" for unknown names: the flat path of `afkd-config`'s `suggest`,
-//! ported here because v2 does not depend on the v1 crate (lang-v2 §21.3).
+//! "Did you mean …?" for unknown names: the crate's one suggestion helper, which the
+//! root re-exports as `nearest_keyword` for the wiring layer's kinds, keys and names.
 //!
-//! v2 names have no `::` segments, so only the flat Levenshtein distance is kept, and
-//! one rule is added in front of it: a candidate that differs only in case wins
-//! outright, since §2.4 makes `repo` for `REPO` the likeliest slip of all.
+//! v2 names have no `::` segments, so the distance is the flat Levenshtein one, with
+//! one rule in front of it: a candidate that differs only in case wins outright, since
+//! §2.4 makes `repo` for `REPO` the likeliest slip of all.
 //!
 //! Beside it sit the habits other languages leave: `null` and `None`, `True` and `yes`,
 //! each with the hint naming its v2 form, and the short quote of source a hint echoes.
@@ -15,7 +15,7 @@ const MAX_DISTANCE: usize = 2;
 /// by Levenshtein distance when that distance is at most two and less than the
 /// input's length, so a short input needs a tight match. Ties go to the earliest
 /// candidate.
-pub(crate) fn nearest<'c>(input: &str, candidates: &[&'c str]) -> Option<&'c str> {
+pub fn nearest<'c>(input: &str, candidates: &[&'c str]) -> Option<&'c str> {
     if input.is_empty() {
         return None;
     }
@@ -152,6 +152,13 @@ mod tests {
         assert_eq!(snippet("[\n  1,\n]"), "…");
         let long = "é".repeat(61);
         assert_eq!(snippet(&long), format!("{}…", "é".repeat(60)));
+    }
+
+    #[test]
+    fn a_two_edit_typo_in_a_long_key_is_suggested() {
+        const KEYS: &[&str] = &["model", "effort", "permission_mode", "timeout"];
+        assert_eq!(nearest("permision_mod", KEYS), Some("permission_mode"));
+        assert_eq!(nearest("efort", KEYS), Some("effort"));
     }
 
     #[test]

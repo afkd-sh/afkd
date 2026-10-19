@@ -2,8 +2,8 @@
 //! and layout core** plus a thin **effectful terminal shell**.
 //!
 //! The crate is a backend-layer leaf in the one-way dependency DAG —
-//! `afkd-tui → {afkd-engine, afkd-config, ratatui}`. Nothing in
-//! engine/system/config/sandbox depends on it; only `afkd-app` does (the attach
+//! `afkd-tui → {afkd-engine, afkd-lang, ratatui}`. Nothing in
+//! engine/system/lang/sandbox depends on it; only `afkd-app` does (the attach
 //! wiring). The split is strict:
 //!
 //! - **Pure core** — [`model`], [`layout`],

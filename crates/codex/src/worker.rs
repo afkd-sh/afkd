@@ -590,9 +590,9 @@ impl CodexWorker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use afkd_config::{SettingsEntry, SettingsTree, SettingsValue};
     use afkd_engine::sandbox::{LaunchPlan, SandboxPolicy, SandboxStack};
     use afkd_engine::testutil::RecordingSink;
+    use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
     use afkd_sandbox::{ConfinementError, Confiner, FsMode, ResolvedPolicy};
     use std::sync::Mutex;
 

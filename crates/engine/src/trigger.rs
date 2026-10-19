@@ -12,7 +12,7 @@
 
 use std::time::Duration;
 
-use afkd_config::DurationSpec;
+use afkd_lang::DurationSpec;
 
 use crate::clock::{Clock, WaitOutcome};
 use crate::context::RunContext;

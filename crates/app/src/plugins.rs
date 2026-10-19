@@ -40,7 +40,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 use unicode_width::UnicodeWidthStr;
 
-use afkd_config::ConfigError;
+use afkd_lang::ConfigError;
 
 use crate::manifest_v2;
 

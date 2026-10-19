@@ -1,7 +1,7 @@
 //! Loading a config language v2 tree (ADR-0083, lang-v2 §21.3) into the one
 //! [`LoadOutcome`] every surface renders.
 //!
-//! [`load_v2`] runs `afkd_lang`'s pipeline over the entry file (load, resolve, check,
+//! [`load_v2`] runs the language's pipeline over the entry file (load, resolve, check,
 //! then build) and [`lower`](crate::lower()) over the result, turning each diagnostic into
 //! a [`Finding`] or [`ConfigWarning`] that carries its §18.1 rendering, since the source
 //! text it is rendered against is gone once the load returns. [`load_top`] reads the
@@ -21,17 +21,16 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use afkd_lang::{
-    CheckOptions, Diagnostic, FileDiagnostic, FileId, InstalledPlugin, LoadOptions, LoadedFile,
-    Program, ResolveOptions, Schemas, Severity, SourceFile, Span,
-};
-
 use crate::error::ConfigError;
 use crate::keymap::Keymap;
 use crate::lower::{lower, lower_top, LowerError};
 use crate::model::TopSetting;
 use crate::report::{Finding, ImportEdge, LoadOutcome};
 use crate::warning::ConfigWarning;
+use crate::{
+    CheckOptions, Diagnostic, FileDiagnostic, FileId, InstalledPlugin, LoadOptions, LoadedFile,
+    Program, ResolveOptions, Schemas, Severity, SourceFile, Span,
+};
 
 /// The extension every config file ends in (lang-v2 §2.1).
 const AFKD_EXT: &str = "afkd";
@@ -56,6 +55,35 @@ pub struct V2Options<'a> {
 /// [`ConfigError::ReadMainConfig`], and one whose name does not end in `.afkd` (§2.1),
 /// a v1 `afkd.conf` among them, is [`ConfigError::NotAfkdFile`]. Either is the load's one
 /// finding, with `stopped_early` set and no files or imports.
+///
+/// ```
+/// use afkd_lang::{load_v2, PluginSchema, Schemas, V2Options};
+///
+/// struct NoPlugins;
+/// impl Schemas for NoPlugins {
+///     fn plugin(&self, _: &str) -> Option<&PluginSchema> {
+///         None
+///     }
+///     fn has_skill(&self, _: &str) -> bool {
+///         true
+///     }
+/// }
+///
+/// let dir = tempfile::tempdir().unwrap();
+/// let entry = dir.path().join("daemon.afkd");
+/// std::fs::write(&entry, r#"import "core"; import "core:manual"
+///
+/// hello :: service(manual) {
+///   on_run(run: core.Run) {
+///     $ echo hello
+///   }
+/// }
+/// "#).unwrap();
+/// let env = |_: &str| None;
+/// let outcome = load_v2(&entry, &V2Options { installed: &[], schemas: &NoPlugins, env: &env });
+/// assert!(outcome.errors.is_empty());
+/// assert_eq!(outcome.config.unwrap().services.len(), 1);
+/// ```
 pub fn load_v2(entry: &Path, opts: &V2Options) -> LoadOutcome {
     let refusal = if !entry.is_file() {
         Some(ConfigError::ReadMainConfig {
@@ -81,18 +109,18 @@ pub fn load_v2(entry: &Path, opts: &V2Options) -> LoadOutcome {
     let load = LoadOptions {
         installed: opts.installed,
     };
-    let program = afkd_lang::load(entry, &load);
+    let program = crate::load(entry, &load);
     let resolve = ResolveOptions {
         installed: opts.installed,
         env: opts.env,
     };
-    let resolved = afkd_lang::resolve(&program, &resolve);
+    let resolved = crate::resolve(&program, &resolve);
     let check = CheckOptions {
         installed: opts.installed,
         schemas: opts.schemas,
         env: opts.env,
     };
-    let checked = afkd_lang::check(&program, &resolved, &check);
+    let checked = crate::check(&program, &resolved, &check);
 
     let mut diagnostics: Vec<&FileDiagnostic> = program
         .diagnostics
@@ -118,7 +146,7 @@ pub fn load_v2(entry: &Path, opts: &V2Options) -> LoadOutcome {
         outcome.errors = errors.iter().map(|d| paths.error(d)).collect();
         return outcome;
     }
-    match afkd_lang::build(&program, &resolved, &checked, &check) {
+    match crate::build(&program, &resolved, &checked, &check) {
         Ok(ir) => match lower(&ir) {
             Ok(config) => outcome.config = Some(config),
             Err(errors) => {
@@ -154,10 +182,10 @@ pub fn load_top(
     path: &Path,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<TopConf, Vec<Finding>> {
-    let Some(file) = afkd_lang::load_settings(path, &path.display().to_string()) else {
+    let Some(file) = crate::load_settings(path, &path.display().to_string()) else {
         return Ok(TopConf::default());
     };
-    let read = afkd_lang::top_settings(&file, env).map_err(|diagnostics| {
+    let read = crate::top_settings(&file, env).map_err(|diagnostics| {
         diagnostics
             .iter()
             .map(|d| Finding {

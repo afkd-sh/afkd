@@ -7862,7 +7862,7 @@ mod tests {
     #[test]
     fn a_namespace_derived_group_renders_as_a_dashboard_header() {
         // ADR-0072 step 5: a service's namespace is derived into `Service.group`
-        // at config lowering (see `afkd-config`'s `a_services_namespace_becomes_its_group`),
+        // at config lowering (see `afkd-lang`'s `a_services_namespace_becomes_its_group`),
         // then flows through the proto snapshot to `CardModel.group` unchanged. This asserts
         // the render end: a `group == "ops"` folds into a `VisibleRow::Group { name: "ops" }`
         // header with the two namespaced services nested under it — the derived value renders
@@ -8562,7 +8562,7 @@ mod tests {
             None,
             NodeKind::Tool,
             "Bash",
-            "cargo test -p afkd-config",
+            "cargo test -p afkd-lang",
         );
         // Both nodes belong to **one** run (the guard runs under the tool's run), so the tree
         // holds a single root — N parentless nodes would be N runs, which the peek no longer
@@ -8581,7 +8581,7 @@ mod tests {
 
         let g = treeview::kind_glyph;
         let expected = vec![
-            format!("{} Bash cargo test -p afkd-config", g(NodeKind::Tool)),
+            format!("{} Bash cargo test -p afkd-lang", g(NodeKind::Tool)),
             format!("{} test -f blocked", g(NodeKind::Guard)),
         ];
         assert_eq!(

@@ -44,10 +44,10 @@ use std::time::Duration;
 
 use afkd_app::bwrap_available;
 use afkd_bwrap::BwrapConfiner;
-use afkd_config::{SettingsEntry, SettingsTree, SettingsValue};
 use afkd_engine::context::RunToken;
 use afkd_engine::sandbox::{SandboxPolicy, SandboxStack};
 use afkd_engine::worktree::Worktrees;
+use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
 use afkd_system::{ChildProcessGroups, GitWorktrees, SpawnSpec, SpawnStdio};
 
 /// A scalar settings value, the shape a `sandbox` body parses to.

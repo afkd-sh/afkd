@@ -40,7 +40,6 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use afkd_config::{Config, TopSetting};
 use afkd_engine::log::{LogSink, LogStream as EngineLogStream};
 use afkd_engine::logclock::StampTime;
 use afkd_engine::trace::{
@@ -48,6 +47,7 @@ use afkd_engine::trace::{
     TraceEvent as EngineTraceEvent, TraceNode as EngineTraceNode,
 };
 use afkd_engine::wallclock::WallClock;
+use afkd_lang::{Config, TopSetting};
 use afkd_system::{SystemLogClock, SystemWallClock};
 use afkd_tui::palette::{self, Palette};
 use afkd_tui::{
@@ -5510,7 +5510,7 @@ mod tests {
         // Render both through the pure layout: the poller's `Next` is the bare countdown
         // (same form as a scheduler), the scheduler's is blank — the whole chain
         // (wire → seed → render).
-        let keymap = afkd_config::Keymap::default();
+        let keymap = afkd_lang::Keymap::default();
         let view = afkd_tui::list_view(&model, model.started, afkd_tui::Keys::from(&keymap));
         let cell = |name: &str| {
             view.rows
@@ -5763,7 +5763,7 @@ mod tests {
 
         // Rendered, five seconds into this client's life: the header reads the drain's age,
         // and the daemon's 12h uptime appears nowhere on it.
-        let keymap = afkd_config::Keymap::default();
+        let keymap = afkd_lang::Keymap::default();
         let view = afkd_tui::list_view(
             &model,
             since + Duration::from_secs(5),
@@ -6271,7 +6271,7 @@ mod tests {
     /// order — everything up to the first category seam, keys only (a poisoned card's `✕`
     /// recovery line rides there too, but it is a `Note`, not a cell).
     fn footer_action_cells(model: &DashboardModel) -> Vec<(String, String, bool)> {
-        let keymap = afkd_config::Keymap::default();
+        let keymap = afkd_lang::Keymap::default();
         afkd_tui::list_view(model, model.started, afkd_tui::Keys::from(&keymap))
             .footer
             .into_iter()
@@ -8255,7 +8255,7 @@ mod tests {
     /// A `Config` carrying a `top { endpoint … password … }` block, for the resolution
     /// tests. Either scalar may be omitted (`None`).
     fn config_with_top(endpoint: Option<&str>, password: Option<&str>) -> Config {
-        use afkd_config::{SettingsEntry, SettingsTree, SettingsValue, TopSetting};
+        use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue, TopSetting};
         let mut entries = Vec::new();
         if let Some(endpoint) = endpoint {
             entries.push(SettingsEntry {
@@ -8342,7 +8342,7 @@ mod tests {
     /// line 0 (the "no line recorded" case) exercises the stamp's fallback. Modelled on
     /// `host::tests::bind_block`.
     fn top_block(entries: &[(&str, &str, usize)]) -> TopSetting {
-        use afkd_config::{SettingsEntry, SettingsTree, SettingsValue};
+        use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
         let entries = entries
             .iter()
             .map(|(key, value, line)| SettingsEntry {
@@ -8362,7 +8362,7 @@ mod tests {
     /// `top { endpoint "…"; color }` parses to, and the case `SettingsTree::scalar`
     /// words as "expects a single value".
     fn top_block_valueless_color() -> TopSetting {
-        use afkd_config::{SettingsEntry, SettingsTree};
+        use afkd_lang::{SettingsEntry, SettingsTree};
         TopSetting {
             settings: SettingsTree::from_entries(vec![SettingsEntry {
                 key: "color".into(),
@@ -8541,7 +8541,7 @@ mod tests {
         // they *agree* over one shared fixture list rather than pinning two hand-written
         // expected strings — a second, divergent default would have to be introduced and
         // kept equal to escape this.
-        use afkd_config::{BindSetting, SettingsEntry, SettingsTree, SettingsValue};
+        use afkd_lang::{BindSetting, SettingsEntry, SettingsTree, SettingsValue};
         for addr in [
             "0.0.0.0",
             "::",

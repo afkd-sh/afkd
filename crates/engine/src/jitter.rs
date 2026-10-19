@@ -1,7 +1,7 @@
 //! The runtime entropy source for [`DurationSpec`] ranges (jittered intervals).
 //!
 //! A [`DurationSpec::sample`] is a pure `u64 → Duration` map; this module owns the
-//! one place a concrete `u64` is drawn, so `afkd-config` and `validate` stay free
+//! one place a concrete `u64` is drawn, so `afkd-lang` and `validate` stay free
 //! of any RNG. Every consumer that turns a range into a wait — the built-in
 //! interval trigger and the vendor poll loops — routes through [`sample`], so
 //! repeating timers de-correlate: three `instances` of a service are threads in
@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use afkd_config::DurationSpec;
+use afkd_lang::DurationSpec;
 
 /// The splitmix64 gamma (the golden-ratio odd constant): every `fetch_add` steps
 /// the shared state by a full period, so successive draws don't collide.

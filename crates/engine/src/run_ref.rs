@@ -2,7 +2,7 @@
 //! (ADR-0064).
 //!
 //! `@{run:KEY}` is a **second reserved namespace** beside `@{env:NAME}`
-//! (ADR-0056), but a two-layer one. The config core (`afkd-config`'s const pass)
+//! (ADR-0056), but a two-layer one. The config core (`afkd-lang`'s const pass)
 //! leaves it intact — it is vendor-blind (ADR-0006) and cannot tell an `on_claim`
 //! comment from an `on_done` one, so it neither resolves nor faults on a `run:`
 //! reference. This module is the **downstream** half both a vendor settings parser
@@ -27,12 +27,12 @@ use crate::narrate;
 use crate::step::RunFacts;
 
 /// The **run-context** keys a `@{run:KEY}` reference may name at a late-binding position
-/// — re-exported from its single home in `afkd-config` (`scratch_dir`, `name`). This is
+/// — re-exported from its single home in `afkd-lang` (`scratch_dir`, `name`). This is
 /// the set the config load-time gate accepts in every config-owned value that late-binds,
 /// and the set [`render_context`] renders live from a run's scratch dir throughout
 /// `init`/`run`/`cleanup`. `name` is shared with the post-run [`KEYS`] fact set (below)
 /// and renders identically.
-pub use afkd_config::CONTEXT_KEYS;
+pub use afkd_lang::CONTEXT_KEYS;
 
 /// The run facts a `@{run:KEY}` reference may name — the single source of truth the
 /// legality check, the substitution, and each vendor's "valid: …" fault message all

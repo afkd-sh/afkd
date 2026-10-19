@@ -1320,7 +1320,7 @@ fn namespaced_service_writes_and_reads_one_segment() {
     // Writer side: the exact composition `scratch_root` performs, minus its env read.
     let home = tempfile::tempdir().expect("tempdir");
     let written = crate::runs_base(&config, Some(home.path()), &svc.root)
-        .join(afkd_config::name_segment(&svc.name));
+        .join(afkd_lang::name_segment(&svc.name));
     assert_eq!(
         written,
         home.path().join(RUNS_LEAF).join("lunchbox.deploy_2"),
@@ -2316,7 +2316,7 @@ pub(crate) fn reload_fixture(outcome: ReloadOutcome) -> (Frame, String) {
 /// written out by hand: a weak webhook id in a file under a wide-unicode directory, and a
 /// suggestion-less unknown model — the one shape whose line has no `→` fix column.
 pub(crate) fn reload_warnings() -> Vec<String> {
-    use afkd_config::ConfigWarning;
+    use afkd_lang::ConfigWarning;
     use std::path::PathBuf;
     [
         ConfigWarning::WeakWebhookId {
@@ -2879,7 +2879,7 @@ fn the_report_the_daemon_frames_is_the_report_the_client_renders() {
 /// Shared with [`crate::card`]'s and [`crate::validateclient`]'s tests, so the document's own
 /// field-level assertions and this cross-surface one cannot drift onto two different cards.
 pub(crate) fn validation_fixture() -> crate::ValidateCard {
-    use afkd_config::{ConfigError, ConfigWarning, Finding};
+    use afkd_lang::{ConfigError, ConfigWarning, Finding};
 
     // A long, wide package directory: the row it produces is the one whose `loc` measures
     // differently in cells than in chars.

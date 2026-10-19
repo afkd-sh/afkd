@@ -6,8 +6,9 @@
 
 use std::fs;
 
-use afkd_config::{load_v2, ConfigError, ConfigWarning, ImportEdge, LoadOutcome, V2Options};
-use afkd_lang::{PluginSchema, Schemas};
+use afkd_lang::{
+    load_v2, ConfigError, ConfigWarning, ImportEdge, LoadOutcome, PluginSchema, Schemas, V2Options,
+};
 
 /// No plugin is installed; every skill resolves.
 struct NoPlugins;

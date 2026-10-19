@@ -407,7 +407,7 @@ fn feature_rows() -> Vec<(String, BTreeSet<String>)> {
             "schema::AGENT_KINDS".to_string(),
             words(&schema::AGENT_KINDS),
         ),
-        // `crates/config/src/keymap.rs` — the scope block names a `keys { … }` body resolves
+        // `crates/lang/src/keymap.rs` — the scope block names a `keys { … }` body resolves
         // (`scope_from_dsl`) plus the two `output` sub-blocks (`sub_scope_from_dsl`). An
         // unrecognized one is a load error, so these are an allowlist exactly like a
         // schema's keys are. `keymap.rs` keeps them private, and lang-v2 §17.2 leaves them
@@ -418,7 +418,7 @@ fn feature_rows() -> Vec<(String, BTreeSet<String>)> {
                 "global", "overview", "queues", "output", "tree", "log", "info", "confirm",
             ]),
         ),
-        // `crates/config/src/keymap.rs` `DEFAULT_KEYS` — the legal action names, deduped
+        // `crates/lang/src/keymap.rs` `DEFAULT_KEYS` — the legal action names, deduped
         // across scopes. The chord *values* (`esc`, `g`, `ctrl-u`) are not keys and live in
         // `NON_KEY_TOKENS`.
         (
@@ -638,7 +638,7 @@ const NON_KEY_TOKENS: &[&str] = &[
     // Stock chord letters that are also duration units.
     "s",
     "h",
-    // Named keys a `keys` chord may use (`crates/config/src/keymap.rs`
+    // Named keys a `keys` chord may use (`crates/lang/src/keymap.rs`
     // `NamedKey::from_token`); `up`/`down` are also action names, so the inventory carries
     // them. A `ctrl-u` spelling never reaches the token scan: `is_lower_ident` rejects a `-`.
     "enter",
@@ -1074,7 +1074,7 @@ fn validate_files(files: &[(&str, &str)]) -> (bool, String) {
     (out.status.code() == Some(0), combined)
 }
 
-/// Read `text` as a `top.afkd` with `afkd_config::load_top` — what `afkd top` reads, since
+/// Read `text` as a `top.afkd` with `afkd_lang::load_top` — what `afkd top` reads, since
 /// `afkd validate` never reads the client file — answering every `env.get(name)` with the
 /// placeholder. A `color` that would be set aside is a failure too: a manual's fence must
 /// not need the fallback.
@@ -1082,7 +1082,7 @@ fn read_top(text: &str) -> Result<(), String> {
     let dir = tempfile::TempDir::new().expect("tempdir");
     let path = dir.path().join("top.afkd");
     std::fs::write(&path, text).expect("write top.afkd");
-    match afkd_config::load_top(&path, &|_| Some(PLACEHOLDER.to_string())) {
+    match afkd_lang::load_top(&path, &|_| Some(PLACEHOLDER.to_string())) {
         Ok(top) => top.color_fault.map_or(Ok(()), Err),
         Err(findings) => Err(findings
             .iter()

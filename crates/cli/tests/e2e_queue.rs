@@ -534,7 +534,7 @@ fn a_bad_width_refuses_before_anything_dials() {
     let expected = format!(
         "afkd: queue parallelism must be a whole number from 0 to {max}: \
          afkd queue NAME [0-{max}]",
-        max = afkd_app::afkd_config::MAX_QUEUE_PARALLELISM
+        max = afkd_app::afkd_lang::MAX_QUEUE_PARALLELISM
     );
     // `0` is **not** in this list: it is a width now (ADR-0079 §2h), and its exit-0 arm is
     // driven below, after the attach count has been read. `33` — one past the band's top — is,

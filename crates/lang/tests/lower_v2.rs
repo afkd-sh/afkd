@@ -8,19 +8,19 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use afkd_config::{
-    lower, semantically_eq, Companion, Config, QueuePriority, SettingsValue, StripSpans,
-};
 use afkd_lang::ir::{Arg, Callee, Expr, SettingValue, StmtKind};
 use afkd_lang::schema::{
     hook_params, run_params, CallSchema, HandleSchema, Key, KindSchema, ParamSchema, ParamType,
     PluginSchema, Schema, Schemas, SlotSig, Timing, ValueType,
 };
 use afkd_lang::types::Type;
-use afkd_lang::{CheckOptions, InstalledPlugin, LoadOptions, PluginShape, ResolveOptions};
+use afkd_lang::{
+    lower, semantically_eq, CheckOptions, Companion, Config, InstalledPlugin, LoadOptions,
+    PluginShape, QueuePriority, ResolveOptions, SettingsValue, StripSpans,
+};
 
-/// §20.5's v2 half, the fixture the lang crate type-checks: one copy of it.
-const BEFORE_AFTER_V2: &str = include_str!("../../lang/tests/fixtures/before_after.afkd");
+/// §20.5's v2 half, the fixture `tests/fixtures.rs` type-checks: one copy of it.
+const BEFORE_AFTER_V2: &str = include_str!("fixtures/before_after.afkd");
 const WIDE_V2: &str = include_str!("fixtures/wide_v2.afkd");
 
 /// The plugins these tests install: `@test/kanban`, a tracker whose main trigger kind

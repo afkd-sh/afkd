@@ -16,7 +16,6 @@ workspace = true
 testutil = []
 
 [dependencies]
-afkd-config.workspace = true
 afkd-lang.workspace = true
 thiserror.workspace = true
 

@@ -20,7 +20,7 @@
 
 use std::time::Duration;
 
-use afkd_config_derive::StripSpans;
+use afkd_lang_derive::StripSpans;
 
 use crate::duration::{parse_duration, parse_duration_spec, DurationSpec};
 use crate::suggest;
@@ -493,7 +493,7 @@ impl SettingsTree {
 /// `yes`/`true`/`1`/`on` ⇒ `true`; `no`/`false`/`0`/`off` ⇒ `false`; any other
 /// token ⇒ `None` (a "not a boolean" load error at the grammar, [`Self::bool`]
 /// at read time). Deliberately small and case-sensitive — the DSL's tokens are
-/// lowercase bare words, matching `parse_duration`'s strictness.
+/// lowercase bare words, as strict as the duration literals `parse_duration` reads.
 ///
 /// [`Self::bool`]: SettingsTree::bool
 pub(crate) fn parse_bool(s: &str) -> Option<bool> {

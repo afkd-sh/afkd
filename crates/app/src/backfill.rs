@@ -209,8 +209,8 @@ pub(crate) fn backfill_latest_runs(
     for svc in services {
         let busy = svc.busy_ms != 0;
         // The wire name stays qualified (`ns::name`); only the lookup path is encoded, so the
-        // reader lands on the exact dir `scratch_root` writes (`afkd_config::name_segment`).
-        let service_runs = runs_base.join(afkd_config::name_segment(&svc.name));
+        // reader lands on the exact dir `scratch_root` writes (`afkd_lang::name_segment`).
+        let service_runs = runs_base.join(afkd_lang::name_segment(&svc.name));
         // Trace → the run tree (which feeds the activity peek transitively), reusing the
         // offline reader and the live fold — for **every** service, busy included. A busy
         // service's in-progress run dir is the newest, so a client attaching mid-run
@@ -465,7 +465,7 @@ pub(crate) fn run_listing(service_runs: &Path, n: usize) -> Vec<RunEntry> {
 /// `<state dir>/runs/`, name-sorted so a listing over the whole corpus is deterministic.
 ///
 /// These are **on-disk segments** (`afkd.discuss.1`), not registry names: `name_segment` is
-/// deliberately not reversible (`afkd_config::namespace`), and this reader has no config to
+/// deliberately not reversible (`afkd_lang::namespace`), and this reader has no config to
 /// consult anyway — which is what lets it name a pool copy no config lists. Best-effort: an
 /// unreadable base yields nothing, and a stray file is not a service.
 pub(crate) fn service_segments(runs_base: &Path) -> Vec<String> {
@@ -546,9 +546,9 @@ pub(crate) fn run_history_seed(
     seed.iter()
         .filter_map(|s| {
             // The registry name stays qualified (`ns::name`); only the lookup path is encoded,
-            // so this lands on the exact dir `scratch_root` wrote (`afkd_config::name_segment`)
+            // so this lands on the exact dir `scratch_root` wrote (`afkd_lang::name_segment`)
             // — the same derivation both backfill readers and the activity seed use.
-            let service_runs = runs_base.join(afkd_config::name_segment(&s.name));
+            let service_runs = runs_base.join(afkd_lang::name_segment(&s.name));
             let mut history = RunHistory::default();
             for dir in recent_run_dirs(&service_runs, usize::MAX) {
                 let Some((succeeded, elapsed_ms)) = run_verdict(&dir) else {
@@ -952,7 +952,7 @@ mod tests {
         // independent of the monotonic clock's boot slack), and (a) assert the rendered cell
         // reads a coarse minute-band token, not `0s`, driven off the wire value the daemon
         // derives from exactly that age.
-        use afkd_config::Keymap;
+        use afkd_lang::Keymap;
         use afkd_tui::{list_view, Keys};
 
         let home = tempfile::tempdir().expect("tempdir");
@@ -1009,7 +1009,7 @@ mod tests {
         //       mtime's ~90s and not the replayed folds' `0s`. That is the arm the deleted
         //       fallback got wrong: it reported a minted-but-empty arming
         //       dir's mtime as activity.
-        use afkd_config::Keymap;
+        use afkd_lang::Keymap;
         use afkd_tui::{list_view, Keys};
 
         let home = tempfile::tempdir().expect("tempdir");
@@ -1065,7 +1065,7 @@ mod tests {
         // `None` → the layout renders a blank `Liveness` cell (idle + no run). A **busy**
         // service with no trace on disk (ran but nothing persisted yet) likewise degrades
         // to empty without faulting.
-        use afkd_config::Keymap;
+        use afkd_lang::Keymap;
         use afkd_tui::{list_view, Keys};
 
         let home = tempfile::tempdir().expect("tempdir");

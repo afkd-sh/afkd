@@ -25,13 +25,12 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use afkd_config::{
-    Agent, Config, RunsDirSetting, Sandbox, Service, SettingsSchema, StripSpans, Workflow,
-};
 use afkd_lang::ast::DefKind;
 use afkd_lang::consts::{Instance, ProcRef};
 use afkd_lang::ir;
-use afkd_lang::Value;
+use afkd_lang::{
+    Agent, Config, RunsDirSetting, Sandbox, Service, SettingsSchema, StripSpans, Value, Workflow,
+};
 
 /// The app-held **config-of-record** (ADR-0028): the last-good [`Config`] plus the
 /// shared orphan stash. Held by [`crate::run_headless`] for the length of the run; swapped on a
@@ -620,7 +619,7 @@ pub(crate) struct Reconcile {
 /// info view renders the trigger's raw settings) and never reaches a provider.
 fn canonical(config: &Config, schema: &dyn SettingsSchema) -> Config {
     let mut out = config.clone().stripped();
-    afkd_config::canonicalize_durations(&mut out, schema);
+    afkd_lang::canonicalize_durations(&mut out, schema);
     out
 }
 

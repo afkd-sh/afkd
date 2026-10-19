@@ -87,9 +87,10 @@ fn canonicalize_tree(tree: &mut SettingsTree, keys: &[&str]) {
 
 /// The canonical spelling of a duration: whole milliseconds.
 ///
-/// [`parse_duration`] accepts only whole `ms`/`s`/`m`/`h`, so `as_millis` is injective over
-/// its entire image — two scalars canonicalize equal **iff** their durations are equal. That
-/// is the only property needed, since the result is compared and never re-parsed.
+/// [`parse_duration`] reads a duration literal, whole milliseconds at the finest, so
+/// `as_millis` is exact and injective over its entire image — two scalars canonicalize
+/// equal **iff** their durations are equal. That is the only property needed, since the
+/// result is compared and never re-parsed.
 fn canonical_duration(dur: Duration) -> String {
     format!("{}ms", dur.as_millis())
 }

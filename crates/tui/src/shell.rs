@@ -19,8 +19,8 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use afkd_config::{KeyChord, KeyToken, Keymap, NamedKey, Scope};
 use afkd_engine::logclock::{LogClock, StampTime};
+use afkd_lang::{KeyChord, KeyToken, Keymap, NamedKey, Scope};
 // `CellWidth` is a trait: it must be in scope for `cell.cell_width()`. The buffer `Cell` is
 // deliberately **not** imported — `ratatui::widgets::Cell` already owns that name below.
 use ratatui::buffer::{CellDiffOption, CellWidth};
@@ -327,7 +327,7 @@ pub struct Shell {
     /// a literal `KeyCode`, and every key glyph a footer/help overlay shows is derived from
     /// this same table through [`Keys`] — so what is advertised and what is obeyed can never
     /// disagree. Set once at [`enter`](Shell::enter) from the loaded
-    /// [`Config`](afkd_config::Config); a config with no `keys { }` block yields
+    /// [`Config`](afkd_lang::Config); a config with no `keys { }` block yields
     /// [`Keymap::default`], so both stay byte-identical to the hardcoded tables. Held on
     /// `Shell` (like `palette`/`clock`) so every [`poll_control`](Shell::poll_control) call
     /// site stays unchanged.
@@ -4592,21 +4592,21 @@ mod tests {
         // the `group_collapse_all` binding).
         assert_eq!(
             chord_of(key(' ')),
-            Some(afkd_config::KeyChord {
+            Some(afkd_lang::KeyChord {
                 ctrl: false,
                 key: KeyToken::Named(NamedKey::Space),
             })
         );
         assert_eq!(
             chord_of(key('H')),
-            Some(afkd_config::KeyChord {
+            Some(afkd_lang::KeyChord {
                 ctrl: false,
                 key: KeyToken::Char('H'),
             })
         );
         assert_eq!(
             chord_of(ctrl('u')),
-            Some(afkd_config::KeyChord {
+            Some(afkd_lang::KeyChord {
                 ctrl: true,
                 key: KeyToken::Char('u'),
             })

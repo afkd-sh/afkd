@@ -1,6 +1,6 @@
-//! `#[derive(StripSpans)]` — the by-construction span walk for `afkd-config`.
+//! `#[derive(StripSpans)]` — the by-construction span walk for `afkd-lang`.
 //!
-//! [`afkd_config::StripSpans`](../afkd_config/trait.StripSpans.html) reduces a model
+//! [`afkd_lang::StripSpans`](../afkd_lang/trait.StripSpans.html) reduces a model
 //! value to its canonical semantic form: every source-span field zeroed, everything
 //! else recursed into. Hand-writing that walk (one `impl` per reachable type) made the
 //! *exhaustiveness contract* — "every field of every reachable type is visited" — a
@@ -24,9 +24,9 @@
 //! keep it). Enums are walked with a `match` over every variant and no `_` arm, so a new
 //! span-carrying variant breaks the build the same way a new field does.
 //!
-//! This crate handles only the struct/enum shapes present in `config`'s model. The
-//! genuinely non-mechanical impls (those that *sort* a list or reach through opaque
-//! accessors) stay hand-written in `afkd-config`'s `semantic` module.
+//! This crate handles only the struct/enum shapes present in `afkd-lang`'s runtime
+//! model. The genuinely non-mechanical impls (those that *sort* a list or reach through
+//! opaque accessors) stay hand-written in `afkd-lang`'s `semantic` module.
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;

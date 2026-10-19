@@ -17,7 +17,6 @@ mod cases;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use afkd_config::Config;
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::eval::Interpreter;
 use afkd_engine::log::{LogSink, LogStream};
@@ -28,6 +27,7 @@ use afkd_engine::step::Body;
 use afkd_engine::testutil::{MockWorktrees, RecordingWorker};
 use afkd_lang::fence::{build_tree, Plugins, DOC_HOME, ENTRY_FILE};
 use afkd_lang::ir;
+use afkd_lang::Config;
 
 use afkd_system::clock::SystemClock;
 use afkd_system::command::ShellCommandRunner;
@@ -82,7 +82,7 @@ fn outcome(case: &Case, plugins: &Plugins) -> Result<Vec<u8>, Vec<String>> {
     // No error was found, every one being a miss, so the tree built.
     let program = built.expect("a tree with no error builds");
     let service = runnable(case, &program)?;
-    let config = afkd_config::lower(&program).map_err(|errors| {
+    let config = afkd_lang::lower(&program).map_err(|errors| {
         errors
             .iter()
             .map(|error| format!("{}: does not lower: {error}", case.shown))

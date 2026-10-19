@@ -11,9 +11,8 @@ description = "afkd orchestration: config loading, the service plan, the run-mod
 workspace = true
 
 [dependencies]
-afkd-config.workspace = true
-# Config language v2 (ADR-0083): the app implements its plugin `Schemas` seam and hands
-# it the installed plugins; the pipeline itself is driven through `afkd-config`.
+# The afkd language (ADR-0083): the app implements its plugin `Schemas` seam, hands it the
+# installed plugins and drives the load through `afkd_lang::load_v2`.
 afkd-lang.workspace = true
 afkd-engine.workspace = true
 afkd-sandbox.workspace = true

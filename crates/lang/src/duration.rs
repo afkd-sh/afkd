@@ -14,6 +14,8 @@
 
 use std::time::Duration;
 
+use crate::lexer::duration_ms;
+
 /// A duration operand: either a fixed [`Duration`] or a `[lo, hi]` range sampled
 /// per read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,8 +43,8 @@ impl Default for DurationSpec {
 impl DurationSpec {
     /// Draw a concrete duration for one read. A [`Self::Fixed`] returns itself; a
     /// [`Self::Range`] maps `entropy` uniformly onto `[lo, hi]` inclusive. The
-    /// `as_millis() as u64` truncation is safe because [`parse_duration`]'s
-    /// `checked_mul` keeps every parseable duration well within `u64` millis.
+    /// `as_millis() as u64` truncation is safe because [`parse_duration`] reads a
+    /// duration literal, which is at most `i64::MAX` milliseconds.
     pub fn sample(&self, entropy: u64) -> Duration {
         match self {
             Self::Fixed(d) => *d,
@@ -69,26 +71,17 @@ impl DurationSpec {
     }
 }
 
-/// Parse a duration value: a glued `<dur>..<dur>` range, else a plain `<dur>`.
-///
-/// Parse a duration like `1s`, `10m`, `1h`.
+/// Parse one duration, `30m` or `500ms`, as the language's own lexer reads a duration
+/// literal ([`duration_ms`]): the text the lowering writes a duration value as. Anything
+/// that is not exactly one literal, or one too large for `i64` milliseconds, is `None`.
 pub(crate) fn parse_duration(s: &str) -> Option<Duration> {
-    let (num, unit) = s.split_at(s.find(|c: char| !c.is_ascii_digit())?);
-    let n: u64 = num.parse().ok()?;
-    // `ms` is the only sub-second unit (the `fswatch` debounce, ADR-0016 §3 `500ms`);
-    // `s`/`m`/`h` stay whole-second. Checked before `m` so `ms` is not read as `m`.
-    // `checked_mul` keeps an absurd-but-parseable count (e.g. `10000000000000000h`) from
-    // overflowing the second total — an un-representable duration reads as invalid
-    // (`None`), never a debug panic or a silently-wrapped tiny duration in release.
-    Some(match unit {
-        "ms" => Duration::from_millis(n),
-        "s" => Duration::from_secs(n),
-        "m" => Duration::from_secs(n.checked_mul(60)?),
-        "h" => Duration::from_secs(n.checked_mul(3600)?),
-        _ => return None,
-    })
+    duration_ms(s)
+        .and_then(|ms| u64::try_from(ms).ok())
+        .map(Duration::from_millis)
 }
 
+/// Parse a duration value: a glued `<dur>..<dur>` range, else a plain `<dur>`.
+///
 /// Both ends of a range are parsed by [`parse_duration`]; either side unparseable
 /// (including a stray third `.` as in `2m...3m`) yields `None`, exactly as a plain
 /// duration typo does. Parsing is **lenient on ordering** — `3m..2m` parses to a
@@ -109,6 +102,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+    use crate::Value;
 
     #[test]
     fn parses_a_plain_duration_as_fixed() {
@@ -240,8 +234,53 @@ mod tests {
         );
     }
 
+    /// The lowering writes a duration value as `Value::Duration(ms).to_string()` and a
+    /// settings reader reads it back with [`parse_duration`]: both ends of that trip
+    /// agree on every value, sub-second, wide and at the `i64` edge.
+    #[test]
+    fn a_lowered_duration_reads_back_as_itself() {
+        for ms in [
+            0,
+            1,
+            999,
+            1_500,
+            90 * 60_000,
+            36 * 3_600_000,
+            7 * 86_400_000 + 1,
+            i64::MAX,
+        ] {
+            let text = Value::Duration(ms).to_string();
+            assert_eq!(
+                parse_duration(&text),
+                Some(Duration::from_millis(ms.unsigned_abs())),
+                "{ms}ms written as `{text}`"
+            );
+        }
+    }
+
+    /// The reader is the language's literal grammar, so every literal a config may
+    /// write reads, and nothing past one literal does.
+    #[test]
+    fn the_literal_grammar_is_the_language_s() {
+        assert_eq!(parse_duration("1h30m"), Some(Duration::from_secs(90 * 60)));
+        assert_eq!(parse_duration("1d"), Some(Duration::from_secs(86_400)));
+        assert_eq!(parse_duration("1_000ms"), Some(Duration::from_secs(1)));
+        for bad in [
+            "", "5", "m", "-5m", "30m1h", "1h 30m", "5m5m", "1m~3m", "日本", "5ｍ",
+        ] {
+            assert_eq!(parse_duration(bad), None, "{bad:?}");
+        }
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig { cases: crate::DEFAULT_PROPTEST_CASES, max_shrink_iters: 2000, ..ProptestConfig::default() })]
+
+        /// The trip of [`a_lowered_duration_reads_back_as_itself`] over arbitrary values.
+        #[test]
+        fn every_lowered_duration_reads_back(ms in 0..=i64::MAX / 2) {
+            let text = Value::Duration(ms).to_string();
+            prop_assert_eq!(parse_duration(&text), Some(Duration::from_millis(ms.unsigned_abs())));
+        }
 
         /// A well-formed `N{unit}` duration parses to the expected number of seconds.
         /// `n` is bounded so `n * 3600` cannot overflow.

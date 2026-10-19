@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use afkd_config::Config;
+use afkd_lang::Config;
 
 use crate::configload;
 use crate::factories::ProviderRegistry;

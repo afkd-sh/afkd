@@ -31,7 +31,7 @@ pub mod worker;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use afkd_config::{Agent, ConfigWarning, SettingsError};
+use afkd_lang::{Agent, ConfigWarning, SettingsError};
 use afkd_system::ChildProcessGroups;
 
 pub use settings::{settings_keys, ClaudeAgentConfig, DURATION_KEYS};

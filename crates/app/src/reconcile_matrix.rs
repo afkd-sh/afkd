@@ -25,8 +25,8 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use afkd_config::Config;
 use afkd_lang::ir;
+use afkd_lang::Config;
 
 use super::{effective_def, ConfigOfRecord, Reconcile};
 use crate::factories::BuiltinSchema;

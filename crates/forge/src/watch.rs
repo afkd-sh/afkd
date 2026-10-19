@@ -35,12 +35,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use afkd_config::DurationSpec;
 use afkd_engine::inbox::{Inbox, InboxSource, QueueInbox};
 use afkd_engine::jitter;
 use afkd_engine::run::RunGate;
 use afkd_engine::sync::StopToken;
 use afkd_engine::trigger::{wait_or_poke, RunWait};
+use afkd_lang::DurationSpec;
 
 use crate::claim::is_claim;
 use crate::feedback::{render_feedback_section, FeedbackItem};

@@ -7,7 +7,7 @@
 //! [`Reporter`](afkd_engine::report::Reporter) /
 //! [`ServiceControl`](afkd_engine::control::ServiceControl) live in [`crate::host`];
 //! the client that consumes these frames lives in [`crate::top`]; the `bind`/`top`
-//! config blocks live in `afkd-config`. Keeping every one of them out of *this*
+//! config blocks live in `afkd-lang`. Keeping every one of them out of *this*
 //! module is what lets the engine stay serializer-free (ADR-0059) and keeps the wire
 //! contract round-trip-tested in one place.
 //!
@@ -2516,7 +2516,7 @@ mod tests {
             (Some(0), r#""queue_parallelism":0"#),
             (Some(3), r#""queue_parallelism":3"#),
             (
-                Some(afkd_config::MAX_QUEUE_PARALLELISM as u32),
+                Some(afkd_lang::MAX_QUEUE_PARALLELISM as u32),
                 r#""queue_parallelism":32"#,
             ),
         ] {

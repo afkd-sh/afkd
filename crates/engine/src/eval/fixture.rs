@@ -5,7 +5,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use afkd_config::{Agent, Workflow};
+use afkd_lang::{Agent, Workflow};
 
 use super::Interpreter;
 use crate::context::{RunContext, RunToken};

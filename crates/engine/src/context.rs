@@ -75,9 +75,9 @@ impl std::fmt::Display for RunToken {
 /// supervisor for **every** trigger kind (ADR-0050 §5), so a prompt or `run_cmd`
 /// body's `$AFKD_SCRATCH_DIR` (shell-expanded, not by afkd) can anchor a path at the
 /// run's scratch dir regardless of how the run ran. Re-exported from its single home
-/// in `afkd-config` (beside [`afkd_config::CONTEXT_KEYS`]) — the config `validate` pass
+/// in `afkd-lang` (beside [`afkd_lang::CONTEXT_KEYS`]) — the config `validate` pass
 /// and this crate read the one definition, so they cannot disagree.
-pub use afkd_config::ENV_SCRATCH_DIR;
+pub use afkd_lang::ENV_SCRATCH_DIR;
 
 /// The small context every step threads through: where the steps run, the
 /// per-run scratch directory, the run's token, and environment values added to
@@ -525,7 +525,7 @@ impl RunContext {
         }
     }
 
-    /// The run **context** as a `key → value` map ([`afkd_config::CONTEXT_KEYS`]:
+    /// The run **context** as a `key → value` map ([`afkd_lang::CONTEXT_KEYS`]:
     /// `scratch_dir`, `name`) — the **one** builder every late-bind surface derives its
     /// bind map from (the sandbox composer's policy paths, the runner's `work_dir`/`env`
     /// baseline), so `scratch_dir` and `name` can never disagree. The loop over the key set lives in
@@ -661,7 +661,7 @@ mod tests {
         let c = ctx()
             .with_report(rec.handle("svc"))
             .with_stop(StopToken::new())
-            .with_pushed_sandbox(SandboxPolicy::new(afkd_config::SettingsTree::default()));
+            .with_pushed_sandbox(SandboxPolicy::new(afkd_lang::SettingsTree::default()));
         c.report.run_started();
         assert_eq!(rec.snapshot(), vec!["run_started:svc".to_string()]);
     }
@@ -689,7 +689,7 @@ mod tests {
             ))
             .with_node(7)
             .with_stop(StopToken::new())
-            .with_pushed_sandbox(SandboxPolicy::new(afkd_config::SettingsTree::default()));
+            .with_pushed_sandbox(SandboxPolicy::new(afkd_lang::SettingsTree::default()));
         assert_eq!(
             c.trace_node,
             Some(7),
@@ -749,7 +749,7 @@ mod tests {
             .with_control(ControlHandle::new(sender))
             .with_service("svc")
             .with_stop(StopToken::new())
-            .with_pushed_sandbox(SandboxPolicy::new(afkd_config::SettingsTree::default()));
+            .with_pushed_sandbox(SandboxPolicy::new(afkd_lang::SettingsTree::default()));
 
         assert_eq!(c.service.as_deref(), Some("svc"));
         c.control.send(ServiceControl::Restart {

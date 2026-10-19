@@ -3,7 +3,7 @@
 //! grammar spells the same config, so the providers read a lowered settings tree exactly
 //! as they read a parsed one: a list of one item is a scalar and of more a list, a
 //! duration is its largest whole unit (`30m`), and a jitter range is `lo..hi`. Code
-//! (proc bodies and the service slots) is carried whole as [`afkd_lang::ir::Code`], which
+//! (proc bodies and the service slots) is carried whole as [`ir::Code`], which
 //! the engine's v2 evaluator runs. [`lower_top`] lowers the client's `top.afkd` (§17.2) the
 //! same way, onto the client's [`TopSetting`] and [`Keymap`].
 //!
@@ -41,9 +41,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use afkd_lang::ir::{self, Kind};
-use afkd_lang::Value;
-
+use crate::ir::{self, Kind};
 use crate::keymap::{lower_keymap, Keymap};
 use crate::model::{
     instance_name, Agent, BindSetting, Companion, Config, EnvBinding, KeysSetting, PoolSpec, Queue,
@@ -52,6 +50,7 @@ use crate::model::{
 };
 use crate::report::Finding;
 use crate::settings::{SettingsEntry, SettingsTree, SettingsValue};
+use crate::Value;
 
 /// A checked v2 program that today's model cannot hold, and where.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +77,8 @@ impl std::error::Error for LowerError {}
 /// them rather than as a field of theirs.
 pub(crate) struct Located<T> {
     /// The file the definition is written in.
+    // Read by the keymap lowering only, which the wasm build never reaches (keymap.rs).
+    #[cfg_attr(target_family = "wasm", expect(dead_code))]
     pub file: PathBuf,
     /// The lowered definition.
     pub item: T,
@@ -155,11 +156,11 @@ enum RawInstances {
 /// is the total count.
 const ENV_INSTANCE_COUNT: &str = "AFKD_INSTANCE_COUNT";
 
-/// Lowers `program`, which `afkd_lang::build` built, onto the runtime model. `Err`
+/// Lowers `program`, which `crate::build` built, onto the runtime model. `Err`
 /// holds every construct the model cannot hold, not only the first.
 pub fn lower(program: &ir::Program) -> Result<Config, Vec<LowerError>> {
     let mut lowering = Lowering::default();
-    let reserved: Vec<String> = afkd_lang::schema::service_reserved()
+    let reserved: Vec<String> = crate::schema::service_reserved()
         .names()
         .into_iter()
         .map(str::to_string)
@@ -300,6 +301,8 @@ fn lower_companion(companion: &ir::Companion) -> Companion {
 /// keymap refuses (an unknown scope, action or chord, a collision), in the keymap's own
 /// words.
 #[derive(Debug, Default)]
+// `lower_top` and its faults are the loader's alone, and the wasm build has no loader.
+#[cfg_attr(target_family = "wasm", expect(dead_code))]
 pub(crate) struct TopFaults {
     pub(crate) lower: Vec<LowerError>,
     pub(crate) keys: Vec<Finding>,
@@ -308,6 +311,8 @@ pub(crate) struct TopFaults {
 /// Lowers `top.afkd`'s settings (§17.2), read from `file`, onto the client's model:
 /// `endpoint`, `password` and `color` as the client [`TopSetting`] (`None` when none is
 /// written), and `keys` merged onto the default [`Keymap`] by the one keymap lowering.
+// Called by the loader alone, which the wasm build compiles out.
+#[cfg_attr(target_family = "wasm", expect(dead_code))]
 pub(crate) fn lower_top(
     settings: &ir::Settings,
     file: &Path,

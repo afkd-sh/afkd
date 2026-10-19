@@ -1,5 +1,5 @@
 //! The one place the app loads a config (ADR-0083, lang-v2 §21.3): the entry file loads
-//! through config language v2 ([`afkd_config::load_v2`]) into the [`LoadOutcome`] /
+//! through config language v2 ([`afkd_lang::load_v2`]) into the [`LoadOutcome`] /
 //! [`Config`] / [`ConfigError`] that daemon start, reload, `validate`, `doctor` and the
 //! client verbs read. An entry that is missing, or whose name does not end in `.afkd`, is
 //! the load's one error.
@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use afkd_config::{Config, ConfigError, ConfigWarning, Finding, LoadOutcome};
+use afkd_lang::{Config, ConfigError, ConfigWarning, Finding, LoadOutcome};
 
 use crate::factories::ProviderRegistry;
 
@@ -63,7 +63,7 @@ pub(crate) fn client(path: &Path) -> ClientRead {
 /// [`client`], reading `env.get(name)` from `env`.
 fn client_in(path: &Path, env: &dyn Fn(&str) -> Option<String>) -> ClientRead {
     let top_file = path.with_file_name(TOP_FILE);
-    match afkd_config::load_top(&top_file, env) {
+    match afkd_lang::load_top(&top_file, env) {
         Ok(read) => ClientRead {
             config: Some(Config {
                 top: read.top,
@@ -107,9 +107,9 @@ fn load_v2(path: &Path, providers: &ProviderRegistry) -> LoadOutcome {
         plugin_skills: providers.plugin_skill_names(),
         time_zones: Some(afkd_system::wallclock::zone_names()).filter(|names| !names.is_empty()),
     };
-    let mut outcome = afkd_config::load_v2(
+    let mut outcome = afkd_lang::load_v2(
         path,
-        &afkd_config::V2Options {
+        &afkd_lang::V2Options {
             installed: &installed,
             schemas: &schemas,
             env: &process_env,
@@ -185,7 +185,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::ffi::OsStr;
 
-    use afkd_config::{KeyChord, KeyToken, Keymap, Scope};
+    use afkd_lang::{KeyChord, KeyToken, Keymap, Scope};
     use afkd_tui::palette::Palette;
 
     use super::*;

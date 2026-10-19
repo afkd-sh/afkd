@@ -1653,7 +1653,7 @@ pub(crate) struct NextCell {
 }
 
 /// The default service icon when a card carries none — 🔹 (U+1F539). Mirrors the config
-/// layer's `DEFAULT_ICON` in `afkd-config`'s `validate` (no shared low-level crate makes
+/// layer's `DEFAULT_ICON` in `afkd-lang`'s `validate` (no shared low-level crate makes
 /// one worth a dependency; the 📜/📦 group glyphs above are likewise duplicated as
 /// literals). An empty `card.icon` funnels through here at the single measure/render
 /// point, so an older daemon's blank wire value (`#[serde(default)]` ⇒ `""`) and a bare
@@ -1784,7 +1784,7 @@ pub(crate) fn reconcile_marker(orphan: bool, stale: bool) -> &'static str {
 /// `Failures` row is the truth, and its icon is never resized).
 ///
 /// A card counts as default-iconed when its `icon` is empty **or** the literal 🔹: the config
-/// layer resolves an omitted `icon` to the `DEFAULT_ICON` string (`afkd-config`'s `validate`),
+/// layer resolves an omitted `icon` to the `DEFAULT_ICON` string (`afkd-lang`'s `validate`),
 /// so a current daemon sends 🔹 verbatim on the wire, while an older daemon's blank value
 /// (`#[serde(default)]` ⇒ `""`) still funnels through the same fallback. Both must flip.
 pub(crate) fn card_icon(card: &crate::model::CardModel) -> &str {
@@ -5688,7 +5688,7 @@ mod tests {
                 "{arm}: and drops only its own cell: {gone:?}"
             );
         }
-        let legend = |keymap: &afkd_config::Keymap| {
+        let legend = |keymap: &afkd_lang::Keymap| {
             crate::legend::render_text(&crate::help::help_lines(
                 &crate::model::ViewMode::List,
                 true,
@@ -5767,7 +5767,7 @@ mod tests {
             keymap_of("keys { overview { queue_widen [ \"W\" ]; queue_narrow [ \"N\" ] } }");
         let unbound = keymap_of("keys { overview { queue_widen [ ]; queue_narrow [ ] } }");
         for (what, keymap) in [
-            ("stock", afkd_config::Keymap::default()),
+            ("stock", afkd_lang::Keymap::default()),
             ("rebound", rebound),
             ("unbound", unbound),
         ] {
@@ -9828,7 +9828,7 @@ mod tests {
         // right-flushed after it and the ST glyph surviving on the last column.
         use crate::tracetree::NodeStatus;
         use unicode_width::UnicodeWidthStr;
-        let mut m = peeked_service_detail("Bash", "cargo test -p afkd-config --all-features");
+        let mut m = peeked_service_detail("Bash", "cargo test -p afkd-lang --all-features");
         m.set_list_content_width(14); // a tight budget forces truncation
         let v = list_view_stock(&m, Instant::now());
         let peeks: Vec<_> = v

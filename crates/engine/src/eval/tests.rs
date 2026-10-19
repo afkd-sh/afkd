@@ -14,14 +14,15 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use afkd_config::{Config, Queue};
 use afkd_lang::ir::{self, Callee};
 use afkd_lang::schema::{
     hook_params, run_params, CallSchema, HandleSchema, Key, KindSchema, ParamSchema, ParamType,
     PluginSchema, Schema, Schemas, SlotSig, Timing, ValueType,
 };
 use afkd_lang::types::Type;
-use afkd_lang::{CheckOptions, InstalledPlugin, LoadOptions, PluginShape, ResolveOptions, Value};
+use afkd_lang::{
+    CheckOptions, Config, InstalledPlugin, LoadOptions, PluginShape, Queue, ResolveOptions, Value,
+};
 
 use crate::action::{ActionEnd, ActionHandle, PluginActions, PluginCalls, PluginScope, PostRun};
 use crate::clock::{Clock, WaitOutcome};
@@ -234,7 +235,7 @@ fn lowered(dir: &Path, files: &[(&str, &str)]) -> Result<Config, String> {
             .map(|d| d.diagnostic.render(program.source(d.file)))
             .collect::<String>()
     })?;
-    afkd_config::lower(&ir).map_err(|errors| errors.iter().map(|e| format!("{e}\n")).collect())
+    afkd_lang::lower(&ir).map_err(|errors| errors.iter().map(|e| format!("{e}\n")).collect())
 }
 
 /// `daemon.afkd` holding service `site`, whose `on_run` is `body`, then `rest`, with
@@ -484,7 +485,7 @@ impl Harness {
     }
 
     #[track_caller]
-    fn service(&self, name: &str) -> &afkd_config::Service {
+    fn service(&self, name: &str) -> &afkd_lang::Service {
         self.config
             .services
             .iter()
@@ -2841,7 +2842,7 @@ fn a_sandbox_omitting_scratch_still_binds_it() {
         .policy()
         .list("read_write")
         .iter()
-        .map(|raw| afkd_config::bind_run_context(raw, &ctx.run_context_map()).unwrap())
+        .map(|raw| afkd_lang::bind_run_context(raw, &ctx.run_context_map()).unwrap())
         .collect();
     assert_eq!(binds, ["/scratch/rün 1 ✓"]);
 }

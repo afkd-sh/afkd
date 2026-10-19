@@ -250,7 +250,7 @@ fn queue_mode(
 ) -> Result<Outcome> {
     let parallelism = match parallelism {
         Some(word) => {
-            let max = afkd_app::afkd_config::MAX_QUEUE_PARALLELISM as u32;
+            let max = afkd_app::afkd_lang::MAX_QUEUE_PARALLELISM as u32;
             match word.parse::<u32>() {
                 Ok(width) if (0..=max).contains(&width) => Some(width),
                 _ => {

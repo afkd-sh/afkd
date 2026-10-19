@@ -11,5 +11,5 @@ description = "afkd vendor-blind sandbox policy algebra (ADR-0011): the canonica
 workspace = true
 
 [dependencies]
-afkd-config.workspace = true
+afkd-lang.workspace = true
 afkd-engine.workspace = true

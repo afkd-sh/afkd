@@ -9,8 +9,8 @@
 //! [`check`] runs the language's own pipeline over a block (load, resolve, check, and
 //! build when that is clean) with every file held in memory ([`Tree::Memory`]), so it
 //! touches no file system and runs in a browser. It is a subset of `afkd validate`:
-//! afkd-config's lowering, the app's wiring checks and the `keys` of a `top.afkd` are
-//! not in this crate, so a block they would refuse can check clean here. Every block the
+//! the lowering, the app's wiring checks and the `keys` of a `top.afkd` are not run
+//! here, so a block they would refuse can still check clean. Every block the
 //! docs ship validates, so for those the two agree, and the manuals test holds that.
 
 mod scan;

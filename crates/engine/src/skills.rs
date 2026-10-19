@@ -58,7 +58,7 @@
 //! tree), which is silent.
 //!
 //! The shape mirrors the established ownership: `skills` is a typed core
-//! [`Agent`](afkd_config::Agent) fact (like `timeout`), the resolution is pure
+//! [`Agent`](afkd_lang::Agent) fact (like `timeout`), the resolution is pure
 //! logic the engine owns, and the staged plugin dir flows to the provider on the
 //! unchanged [`WorkerTask`](crate::worker::WorkerTask).
 

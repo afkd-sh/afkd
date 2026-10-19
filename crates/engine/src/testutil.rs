@@ -57,10 +57,9 @@ use crate::wallclock::{CivilTime, WallClock, Weekday};
 use crate::webhooksource::{DeliveryOutcome, WebhookRequest, WebhookSource};
 use crate::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
 use crate::worktree::{Worktree, WorktreeError, Worktrees};
-use afkd_config::{Agent, SettingsTree};
 use afkd_lang::ast::DefKind;
 use afkd_lang::ir;
-use afkd_lang::Value;
+use afkd_lang::{Agent, SettingsTree, Value};
 use std::time::Duration as Dur;
 
 /// The backstop every barrier below blocks under. It is **not** a timing assumption:

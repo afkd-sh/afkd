@@ -33,7 +33,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use afkd_config::SettingsTree;
+use afkd_lang::SettingsTree;
 
 /// The **structural** spawn directories a confinement backend must bind even
 /// though the policy never names them (ADR-0008 §4).
@@ -122,7 +122,7 @@ impl SpawnDirs {
 /// One sandbox **attachment**, opaque carriage of a `sandbox` body (ADR-0011 §7).
 ///
 /// Built by the wiring layer from a service's (or, later, an agent/call-site's)
-/// resolved `sandbox` (a named top-level [`afkd_config::Sandbox`]'s policy tree,
+/// resolved `sandbox` (a named top-level [`afkd_lang::Sandbox`]'s policy tree,
 /// or an inline anonymous one — ADR-0011 §3), and assembled into a
 /// [`SandboxStack`] threaded through the run's structural context to the
 /// chokepoint exactly like `working_dir`. The engine never interprets it; the

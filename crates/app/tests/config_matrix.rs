@@ -11,7 +11,7 @@
 
 use std::path::Path;
 
-use afkd_app::afkd_config::ConfigError;
+use afkd_app::afkd_lang::ConfigError;
 use afkd_app::{load, plan_run, service_plan, validate, ProviderRegistry, RunPlan};
 
 /// Write `main` as `daemon.afkd` (plus any `(relative path, body)` package files) into a

@@ -2,9 +2,8 @@
 resolver = "2"
 members = [
     # core: pure logic, vendor-blind
-    "crates/config",   # DSL: lex -> grammar -> resolve -> validate
-    "crates/config-derive", # proc-macro: derive StripSpans over the config model
-    "crates/lang",     # config language v2 (docs/lang-v2.md): lexer to checked IR, lowered onto the config model by afkd-config; unwired until ADR-0083 step 15
+    "crates/lang",     # the afkd language (docs/lang-v2.md): lexer to checked IR, the runtime config model it lowers onto, and the load
+    "crates/lang-derive", # proc-macro: derive StripSpans over the runtime config model
     "crates/engine",   # step interpreter, triggers, supervisor
     "crates/sandbox",  # ResolvedPolicy algebra + Confiner port (ADR-0011)
 
@@ -31,7 +30,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.371"
+version = "0.2.372"
 edition = "2021"
 license = "MIT"
 homepage = "https://afkd.sh"
@@ -47,9 +46,8 @@ unreachable_pub = "warn"
 
 [workspace.dependencies]
 # core
-afkd-config = { path = "crates/config" }
-afkd-config-derive = { path = "crates/config-derive" }
 afkd-lang = { path = "crates/lang" }
+afkd-lang-derive = { path = "crates/lang-derive" }
 afkd-engine = { path = "crates/engine" }
 afkd-sandbox = { path = "crates/sandbox" }
 

@@ -22,7 +22,7 @@
 //!
 //! **Owner keys are folded.** The top-level key is the trigger's owner — a service name —
 //! and a name's identity ignores case, so the file side folds it
-//! ([`afkd_config::fold_name`]). Renaming `service afkd::develop` to `Afkd::Develop` then
+//! ([`afkd_lang::fold_name`]). Renaming `service afkd::develop` to `Afkd::Develop` then
 //! reads the same journal back rather than orphaning every in-flight unit into an entry no
 //! reaper can reach. The engine keeps handing the authored spelling; only the persisted key
 //! folds.
@@ -31,8 +31,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use afkd_config::fold_name;
 use afkd_engine::claimjournal::ClaimJournal;
+use afkd_lang::fold_name;
 
 /// The process-wide claim journal a headless run installs (ADR-0059). Unset on the
 /// hermetic `validate` / `doctor` build, so it never journals or reaps.

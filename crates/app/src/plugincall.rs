@@ -484,13 +484,12 @@ impl Live {
 mod tests {
     use std::os::unix::fs::PermissionsExt;
 
-    use afkd_config::{SettingsEntry, SettingsTree, SettingsValue};
     use afkd_engine::context::RunToken;
     use afkd_engine::log::CapturedOutput;
     use afkd_engine::process::ProcessGroups;
     use afkd_engine::sandbox::{SandboxPolicy, SandboxStack};
     use afkd_engine::testutil::RecordingSink;
-    use afkd_lang::Entries;
+    use afkd_lang::{Entries, SettingsEntry, SettingsTree, SettingsValue};
 
     use crate::factories::ProviderRegistry;
     use crate::plugins::Plugins;

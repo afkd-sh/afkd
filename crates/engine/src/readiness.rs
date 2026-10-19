@@ -147,7 +147,7 @@ pub trait DeclaresHostNeeds {
 mod tests {
     use super::*;
     use crate::sandbox::{SandboxPolicy, SandboxStack};
-    use afkd_config::SettingsTree;
+    use afkd_lang::SettingsTree;
 
     /// A construct that declares one executable requirement. A construct with no
     /// host dependency declares nothing by **not implementing** this trait at all

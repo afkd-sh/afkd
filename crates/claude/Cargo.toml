@@ -11,7 +11,7 @@ description = "afkd Claude worker provider: the real engine::Worker that spawns 
 workspace = true
 
 [dependencies]
-afkd-config.workspace = true
+afkd-lang.workspace = true
 afkd-engine.workspace = true
 afkd-system.workspace = true
 serde = { version = "1", features = ["derive"] }

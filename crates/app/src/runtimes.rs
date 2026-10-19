@@ -9,8 +9,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use afkd_config::name_segment;
 use afkd_engine::quit::RunTimes;
+use afkd_lang::name_segment;
 
 use crate::backfill::run_listing;
 use crate::headless::HeadlessReporter;

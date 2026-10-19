@@ -29,6 +29,10 @@
 //! why `queues` may bind the `h`/`l` that `overview` already spends on
 //! `group_collapse`/`group_expand` (see [`Ctx::Queues`]).
 
+// The lowering half, `lower_keymap` and what it calls, is reached from `lower_top` alone,
+// which the loader calls; the wasm build has no loader, so there it is dead.
+#![cfg_attr(target_family = "wasm", expect(dead_code))]
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
@@ -274,11 +278,11 @@ fn parse_key_token(s: &str) -> Result<KeyToken, ChordError> {
     }
 }
 
-/// The single source of truth for three things: the seeded [`Keymap::default`], the
-/// legal action allowlist (a `(scope, action)` not here is
-/// [`ConfigError::KeyUnknownAction`]), and the scope/sub-scope shape. Each row is
-/// `(scope, action, binding)`, the binding a whitespace-separated run of alternative
-/// atoms (`q ctrl-c` = either fires).
+/// The stock-default keymap, verbatim from the card's deliverable table. The single
+/// source of truth for three things: the seeded [`Keymap::default`], the legal
+/// action allowlist (a `(scope, action)` not here is [`ConfigError::KeyUnknownAction`]),
+/// and the scope/sub-scope shape. Each row is `(scope, action, binding)`, the binding
+/// a whitespace-separated run of alternative atoms (`q ctrl-c` = either fires).
 ///
 /// Parsing this table cannot fail (a debug assert in [`Keymap::default`] guards it),
 /// so `Default` is infallible.

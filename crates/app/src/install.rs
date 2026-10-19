@@ -47,9 +47,9 @@ use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::Duration;
 
-use afkd_config::nearest_keyword;
 use afkd_engine::process::ProcessGroups;
 use afkd_engine::sandbox::SandboxStack;
+use afkd_lang::nearest_keyword;
 use afkd_system::{ChildProcessGroups, SpawnSpec, SpawnStdio};
 
 use crate::factories::ProviderRegistry;
@@ -503,7 +503,7 @@ fn advance_one(
     entry: &InstalledPlugin,
     plugins_root: &Path,
     config_dir: &Path,
-    config: Option<&afkd_config::Config>,
+    config: Option<&afkd_lang::Config>,
     groups: &Arc<ChildProcessGroups>,
     progress: &dyn Fn(InstallProgress),
 ) -> UpdateOutcome {
@@ -907,7 +907,7 @@ fn validate_staged(
     let (staged_plugins, faults) = ProviderRegistry::load_plugins_from(named);
     if let Some(fault) = faults.into_iter().next() {
         return Err(match fault {
-            afkd_config::ConfigError::PluginManifest { path, problem } => {
+            afkd_lang::ConfigError::PluginManifest { path, problem } => {
                 PluginVerbError::Manifest { path, problem }
             }
             other => PluginVerbError::Manifest {
@@ -1135,7 +1135,7 @@ fn lexically_normal(path: &Path) -> PathBuf {
 /// not be nagged. A config that exists and does **not** load yields no holders *and* a
 /// warning, and the verb proceeds: a refusal derived from a config nobody can read would be
 /// unfalsifiable.
-fn config_of_record() -> (Option<afkd_config::Config>, Vec<String>) {
+fn config_of_record() -> (Option<afkd_lang::Config>, Vec<String>) {
     match crate::default_config_path() {
         // The installed tier, faults and all: a v2 config's plugin imports resolve against
         // it, and a broken neighbour is not this verb's business.
@@ -1151,7 +1151,7 @@ fn config_of_record() -> (Option<afkd_config::Config>, Vec<String>) {
 fn config_at(
     path: &Path,
     providers: &ProviderRegistry,
-) -> (Option<afkd_config::Config>, Vec<String>) {
+) -> (Option<afkd_lang::Config>, Vec<String>) {
     // An absent config is no holders and no warning: a fresh host installing its first
     // plugin must not be nagged about a file it has not written yet.
     if !path.is_file() {
@@ -1213,7 +1213,7 @@ impl Holder {
 fn config_holders(
     plugin: &str,
     plugins_root: &Path,
-    config: Option<&afkd_config::Config>,
+    config: Option<&afkd_lang::Config>,
 ) -> Vec<String> {
     let Some(config) = config else {
         return Vec::new();
@@ -1270,7 +1270,7 @@ fn config_holders(
 /// install name, `@scope/name`), empty when none does — [`config_holders`]'s sibling for a
 /// shape whose payload is config rather than kinds.
 ///
-/// Read off [`LoadOutcome::imports`](afkd_config::LoadOutcome), so an import inside a
+/// Read off [`LoadOutcome::imports`](afkd_lang::LoadOutcome), so an import inside a
 /// package file the entry imports — or inside another pack — names that file, not the entry
 /// that led there.
 ///
@@ -1325,7 +1325,7 @@ fn find_installed<'a>(
                 name: name.to_string(),
                 hint: match names.contains(&local.as_str()) {
                     true => Some(local),
-                    false => nearest_keyword(name, &names),
+                    false => nearest_keyword(name, &names).map(str::to_owned),
                 },
             }
         })
@@ -2343,7 +2343,7 @@ quiet :: service(manual) {
             (staged, faults)
         };
         match faults.as_slice() {
-            [afkd_config::ConfigError::PluginManifest { path, problem }] => {
+            [afkd_lang::ConfigError::PluginManifest { path, problem }] => {
                 assert_eq!(path, &faults_root.join("linear").join(MANIFEST_FILENAME));
                 assert_eq!(problem, want);
             }

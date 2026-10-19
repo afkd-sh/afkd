@@ -11,7 +11,7 @@ description = "afkd Codex worker provider: the engine::Worker that spawns `codex
 workspace = true
 
 [dependencies]
-afkd-config.workspace = true
+afkd-lang.workspace = true
 afkd-engine.workspace = true
 afkd-system.workspace = true
 serde = { version = "1", features = ["derive"] }

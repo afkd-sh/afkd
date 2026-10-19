@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use afkd_config_derive::StripSpans;
+use afkd_lang_derive::StripSpans;
 
 use crate::keymap::Keymap;
 use crate::settings::SettingsTree;
@@ -110,6 +110,8 @@ pub struct TopSetting {
 /// carries the block body verbatim, and [`crate::keymap::lower_keymap`] interprets it
 /// (resolving scopes/actions/chords and validating collisions) at `validate` time.
 #[derive(Debug, Clone, PartialEq, Eq)]
+// Built by `lower_top` alone, which only the loader calls, and the wasm build has no loader.
+#[cfg_attr(target_family = "wasm", expect(dead_code))]
 pub(crate) struct KeysSetting {
     /// The block body, opaque to the grammar and interpreted by the keymap lowering.
     pub settings: SettingsTree,
@@ -148,7 +150,7 @@ pub struct Workflow {
     /// The proc's code: its parameters, file, line and statements. Shared behind an
     /// `Arc` because it is cloned with every model clone (a reload diff, an instance copy)
     /// and is never mutated after lowering.
-    pub code: Arc<afkd_lang::ir::Code>,
+    pub code: Arc<crate::ir::Code>,
 }
 
 /// Which per-service lifecycle verb a `daemon.*` service action sends (ADR-0052 §3).
@@ -308,7 +310,7 @@ pub struct Service {
     ///
     /// The supervisor runs it before the drive loop and gates the loop on its
     /// success (`engine`'s `run_service_lifecycle`, ADR-0012 Slice B).
-    pub init: Option<Arc<afkd_lang::ir::Code>>,
+    pub init: Option<Arc<crate::ir::Code>>,
     /// The body run **on each trigger run** — the per-run body. Declared with the
     /// preferred key `run` (deprecated alias: `on_trigger`, which still loads with a
     /// warning; `on_trigger` was itself the earlier rename of `steps`, and `steps`
@@ -319,7 +321,7 @@ pub struct Service {
     /// (deprecated aliases: `on_trigger`, and before it `steps`). Its runtime
     /// behavior is unchanged — it is still the body the supervisor interprets on
     /// every run.
-    pub on_trigger: Option<Arc<afkd_lang::ir::Code>>,
+    pub on_trigger: Option<Arc<crate::ir::Code>>,
     /// The body run **once at service stop**, on every exit path (ADR-0012 §2/§5).
     /// `None` by default.
     ///
@@ -332,7 +334,7 @@ pub struct Service {
     ///
     /// The supervisor runs it on every exit path, including a graceful drain under
     /// the run `StopToken` (`engine`'s `run_service_lifecycle`, ADR-0012 Slices B/C).
-    pub cleanup: Option<Arc<afkd_lang::ir::Code>>,
+    pub cleanup: Option<Arc<crate::ir::Code>>,
     /// The trigger's **hook slots** a v2 service fills (`on_claim`, `on_done`, `on_park`,
     /// `on_fail`, lang-v2 §13.8), in source order: bodies the trigger runs around a claim
     /// rather than the supervisor around the service. Empty for every v1 service and every
@@ -354,7 +356,10 @@ pub struct Service {
     /// The service's `afkd top` icon, rendered as `<icon> <name>` in the service cell.
     /// Defaults to 🔹 (U+1F539) when the service names none. Unlike [`Self::group`] this
     /// is **cosmetic, not identity** — a recoloured running service is the same
-    /// definition, not a stale one, so [`crate::semantic::StripSpans`] zeroes it.
+    /// definition, not a stale one, so [`crate::semantic::StripSpans`] zeroes it. It is
+    /// therefore invisible to the reconcile verdict entirely, never an orphan+re-add and
+    /// never a drift: a recolour rides the *reload's* own wire-metadata diff, which
+    /// repaints the card without restaging anything.
     pub icon: String,
     /// The service's own sentence — what it exists *for*, rendered as the `About` band at
     /// the top of its `afkd top` info page. Empty when the service names no
@@ -383,7 +388,7 @@ impl Service {
     /// Every body the service carries: `init`, `on_trigger`, `cleanup` and each hook's, in
     /// that order, the slots not written left out — the one walk for what an agent, skill
     /// or sandbox a body names must be built or seen for.
-    pub fn bodies(&self) -> impl Iterator<Item = &afkd_lang::ir::Code> {
+    pub fn bodies(&self) -> impl Iterator<Item = &crate::ir::Code> {
         [&self.init, &self.on_trigger, &self.cleanup]
             .into_iter()
             .chain(self.hooks.iter().map(|hook| &hook.body))
@@ -406,7 +411,7 @@ pub struct TriggerHook {
     pub name: String,
     /// The code the trigger runs at the slot's moment; `None` when the slot holds no
     /// statements.
-    pub body: Option<Arc<afkd_lang::ir::Code>>,
+    pub body: Option<Arc<crate::ir::Code>>,
 }
 
 /// How a service's copies are sized (`instances`) — the one shape that survives
@@ -581,7 +586,7 @@ pub struct Companion {
     pub install: String,
     /// What its file sets, key by key; empty with no file, or with no config schema.
     #[strip_spans(keep)]
-    pub settings: Vec<(String, afkd_lang::ir::SettingValue)>,
+    pub settings: Vec<(String, crate::ir::SettingValue)>,
 }
 
 /// The inclusive upper bound on a lane's parallelism (`capacity`). Public because the
@@ -790,7 +795,7 @@ pub struct Agent {
     /// order, with no line — what its worker sends the plugin as JSON, as a
     /// [`Companion`]'s settings are. Excludes `timeout` and `skills`; empty for a
     /// compiled-in kind and every v1 agent.
-    pub plugin_settings: Vec<(String, afkd_lang::ir::SettingValue)>,
+    pub plugin_settings: Vec<(String, crate::ir::SettingValue)>,
 }
 
 #[cfg(test)]

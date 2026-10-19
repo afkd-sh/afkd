@@ -192,10 +192,9 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use afkd_config::{Agent, Queue, Workflow};
 use afkd_lang::ast::{AssignOp, DefKind};
 use afkd_lang::ir::{self, Arg, Iter, Part, StmtKind};
-use afkd_lang::Value;
+use afkd_lang::{Agent, Queue, Value, Workflow};
 
 use crate::action::{NoPluginCalls, PluginCalls};
 use crate::clock::Clock;

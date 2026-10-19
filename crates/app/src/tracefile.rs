@@ -119,7 +119,7 @@ fn events_from_body(body: &str) -> Vec<TraceEvent> {
 /// [`crate::runs_base`], so the resolution is deterministically testable.
 ///
 /// The service is named as the user knows it, so its segment is encoded by
-/// [`afkd_config::name_segment`] (`afkd::prune_runs` → `afkd.prune_runs`) to reach the dir the
+/// [`afkd_lang::name_segment`] (`afkd::prune_runs` → `afkd.prune_runs`) to reach the dir the
 /// writer minted. Only the part before the **last** `/` is encoded — a blanket replace would
 /// mangle an absolute path that legitimately contains `::`, which the file/dir branches above
 /// must keep resolving verbatim.
@@ -133,8 +133,8 @@ fn resolve_target(arg: &str, state: Option<&Path>) -> Result<PathBuf, TraceReadE
     }
     let state = state.ok_or(TraceReadError::HomeUnset)?;
     let qualified = match arg.rsplit_once('/') {
-        Some((service, run)) => Path::new(&afkd_config::name_segment(service)).join(run),
-        None => PathBuf::from(afkd_config::name_segment(arg)),
+        Some((service, run)) => Path::new(&afkd_lang::name_segment(service)).join(run),
+        None => PathBuf::from(afkd_lang::name_segment(arg)),
     };
     let path = state.join(RUNS_LEAF).join(qualified).join(TRACE_FILE);
     if path.is_file() {

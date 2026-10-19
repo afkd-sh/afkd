@@ -17,7 +17,7 @@
 //! it renders **dim**, not absent ([`Keys::hint_gated`]), because the glyph exists and only
 //! this instant's state withholds it.
 
-use afkd_config::{KeyChord, KeyToken, Keymap, NamedKey, Scope};
+use afkd_lang::{KeyChord, KeyToken, Keymap, NamedKey, Scope};
 
 use crate::legend::Hint;
 
@@ -32,7 +32,7 @@ pub type Action = (Scope, &'static str);
 /// silently render no hint at all.
 pub(crate) mod act {
     use super::Action;
-    use afkd_config::Scope;
+    use afkd_lang::Scope;
 
     /// Quit the dashboard (`q`).
     pub(crate) const QUIT: Action = (Scope::Global, "quit");
@@ -214,7 +214,7 @@ pub(crate) mod act {
 /// grammar admits only the lowercase spelling ([`ConfigError::KeyCtrlUppercase`] refuses
 /// `ctrl-U`), so `Ctrl+R` can only ever have come from `ctrl-r`.
 ///
-/// [`ConfigError::KeyCtrlUppercase`]: afkd_config::ConfigError::KeyCtrlUppercase
+/// [`ConfigError::KeyCtrlUppercase`]: afkd_lang::ConfigError::KeyCtrlUppercase
 fn glyph(chord: KeyChord) -> String {
     let key = match chord.key {
         KeyToken::Named(named) => named_glyph(named).to_string(),
@@ -419,7 +419,7 @@ pub(crate) mod testkit {
 
     use super::{act, Keys};
     use crate::legend::Hint;
-    use afkd_config::Keymap;
+    use afkd_lang::Keymap;
 
     /// The characters [`total_rebind`] draws its unique bindings from: `a-z` minus `o`/`r`,
     /// plus `A-Z`, plus the ten digits (60 for 51 actions — headroom on purpose, so the next
@@ -435,13 +435,13 @@ pub(crate) mod testkit {
 
     /// Build a lowered keymap from a client file holding `src` — the seam the rebind tests
     /// drive display (and, in `shell`, dispatch) through. `src` is written as a `top.afkd`
-    /// and read through [`afkd_config::load_top`], exactly as `afkd top` reads one (lang-v2
+    /// and read through [`afkd_lang::load_top`], exactly as `afkd top` reads one (lang-v2
     /// §17.2). A file with no `keys { }` block yields [`Keymap::default`].
     pub(crate) fn keymap_of(src: &str) -> Keymap {
         let dir = tempfile::TempDir::new().expect("tempdir for a top.afkd");
         let path = dir.path().join("top.afkd");
         std::fs::write(&path, src).expect("write top.afkd");
-        afkd_config::load_top(&path, &|_| None)
+        afkd_lang::load_top(&path, &|_| None)
             .unwrap_or_else(|findings| panic!("`{src}` should load: {findings:?}"))
             .keymap
     }
@@ -470,7 +470,7 @@ pub(crate) mod testkit {
     /// `panic!`s at the `pool.next()` below rather than failing an assertion.
     fn total_rebind_source() -> String {
         let mut pool = POOL.chars();
-        let mut per_scope: Vec<(afkd_config::Scope, Vec<String>)> = Vec::new();
+        let mut per_scope: Vec<(afkd_lang::Scope, Vec<String>)> = Vec::new();
         for &(scope, action) in act::ALL {
             let key = pool
                 .next()
@@ -496,14 +496,14 @@ pub(crate) mod testkit {
              info {{\n{}\n}}\n\
              confirm {{\n{}\n}}\n\
              }}\n",
-            body(afkd_config::Scope::Global),
-            body(afkd_config::Scope::Overview),
-            body(afkd_config::Scope::Queues),
-            body(afkd_config::Scope::Output),
-            body(afkd_config::Scope::OutputTree),
-            body(afkd_config::Scope::OutputLog),
-            body(afkd_config::Scope::Info),
-            body(afkd_config::Scope::Confirm),
+            body(afkd_lang::Scope::Global),
+            body(afkd_lang::Scope::Overview),
+            body(afkd_lang::Scope::Queues),
+            body(afkd_lang::Scope::Output),
+            body(afkd_lang::Scope::OutputTree),
+            body(afkd_lang::Scope::OutputLog),
+            body(afkd_lang::Scope::Info),
+            body(afkd_lang::Scope::Confirm),
         )
     }
 

@@ -14,7 +14,7 @@
 //! `disallowed_tools`/`permission_mode` are simply not codex keys and fall out as
 //! unknown settings with a "did you mean …?" hint.
 
-use afkd_config::{Agent, SettingsError, SettingsTree};
+use afkd_lang::{Agent, SettingsError, SettingsTree};
 
 /// The reasoning-effort levels the `codex` CLI accepts (`model_reasoning_effort`,
 /// read from its published config schema for 0.147.0).
@@ -79,7 +79,7 @@ pub struct CodexAgentConfig {
 /// Validate `agent`'s settings into a [`CodexAgentConfig`], or report the first bad
 /// setting as a [`SettingsError`] (key + source line + plain problem).
 ///
-/// Unlike the claude provider this raises no [`afkd_config::ConfigWarning`]: the only
+/// Unlike the claude provider this raises no [`afkd_lang::ConfigWarning`]: the only
 /// warning-class setting there is an unrecognized `model`, and codex forwards a model
 /// name with no recognition list at all.
 pub fn validate(agent: &Agent) -> Result<CodexAgentConfig, SettingsError> {
@@ -120,7 +120,7 @@ fn validate_member(
 mod tests {
     use super::*;
 
-    use afkd_config::{SettingsEntry, SettingsValue};
+    use afkd_lang::{SettingsEntry, SettingsValue};
     use std::time::Duration;
 
     fn agent_with(entries: Vec<SettingsEntry>) -> Agent {

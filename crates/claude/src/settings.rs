@@ -14,7 +14,7 @@
 
 use std::path::PathBuf;
 
-use afkd_config::{Agent, ConfigWarning, SettingsError, SettingsTree};
+use afkd_lang::{Agent, ConfigWarning, SettingsError, SettingsTree};
 
 /// The effort levels the `claude` CLI accepts (`--effort`, verified v2.1.168).
 pub(crate) const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
@@ -206,16 +206,18 @@ pub fn validate(agent: &Agent) -> Result<(ClaudeAgentConfig, Vec<ConfigWarning>)
 }
 
 /// The "did you mean …?" hint for an unrecognized model. First a typo-distance match
-/// via [`afkd_config::nearest_keyword`] (catches `opsu → opus`); on `None`, the first
+/// via [`afkd_lang::nearest_keyword`] (catches `opsu → opus`); on `None`, the first
 /// [`KNOWN_MODELS`] entry that *contains* the unknown token (catches `opus-4-8 →
 /// claude-opus-4-8`, whose edit distance is far beyond the typo bound).
 fn suggest_model(unknown: &str) -> Option<String> {
-    afkd_config::nearest_keyword(unknown, KNOWN_MODELS).or_else(|| {
-        KNOWN_MODELS
-            .iter()
-            .find(|model| model.contains(unknown))
-            .map(|model| (*model).to_string())
-    })
+    afkd_lang::nearest_keyword(unknown, KNOWN_MODELS)
+        .or_else(|| {
+            KNOWN_MODELS
+                .iter()
+                .copied()
+                .find(|model| model.contains(unknown))
+        })
+        .map(str::to_owned)
 }
 
 /// Read an optional scalar setting and require it (when present) to be one of
@@ -241,7 +243,7 @@ fn validate_member(
 mod tests {
     use super::*;
 
-    use afkd_config::{SettingsEntry, SettingsValue};
+    use afkd_lang::{SettingsEntry, SettingsValue};
     use std::time::Duration;
 
     fn agent_with(entries: Vec<SettingsEntry>) -> Agent {

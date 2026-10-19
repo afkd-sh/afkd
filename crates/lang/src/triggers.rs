@@ -724,7 +724,7 @@ fn suggest_day_token(tok: &str) -> Option<String> {
     // Every hyphenated token is reachable structurally above, so the fallback only has
     // to cover the one bare word in the vocabulary (`lst` ⇒ `last`). Handing `nearest`
     // the ordinal words here would let it suggest a bare `first`, which is no token.
-    .or_else(|| suggest::nearest(&norm, &["last"]))
+    .or_else(|| suggest::nearest(&norm, &["last"]).map(str::to_owned))
 }
 
 /// The ordinal word `part` spells outright: itself, or its numeral form (`1st` ⇒
@@ -761,10 +761,7 @@ fn class_word(part: &str) -> Option<&'static str> {
 /// The canonical ordinal word `part` most likely means — [`ordinal_word`] widened by a
 /// near typo (`frist` ⇒ `first`). `None` when it is not ordinal-shaped at all.
 fn ordinal_like(part: &str) -> Option<&'static str> {
-    ordinal_word(part).or_else(|| {
-        let near = suggest::nearest(part, ORDINAL_TOKENS)?;
-        ORDINAL_TOKENS.iter().find(|o| **o == near).copied()
-    })
+    ordinal_word(part).or_else(|| suggest::nearest(part, ORDINAL_TOKENS))
 }
 
 /// The canonical weekday abbreviation — or class word — `part` most likely means:
@@ -779,8 +776,7 @@ fn weekday_like(part: &str) -> Option<&'static str> {
             .chain(DAY_CLASS_TOKENS)
             .copied()
             .collect();
-        let near = suggest::nearest(part, &candidates)?;
-        candidates.into_iter().find(|w| *w == near)
+        suggest::nearest(part, &candidates)
     })
 }
 

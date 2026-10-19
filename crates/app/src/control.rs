@@ -35,7 +35,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use afkd_config::instance_family;
+use afkd_lang::instance_family;
 
 use crate::proto::{self, Event, Frame, Meta};
 use crate::top::{

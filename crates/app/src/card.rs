@@ -17,7 +17,7 @@
 //! §2g) sends nothing else — the daemon composes the card off **its own** config here, the
 //! client renders it through the one renderer a local `validate` uses, and byte-identity is
 //! structural rather than asserted. Shipping the config core's
-//! [`ConfigError`](afkd_config::ConfigError) instead would mean deriving `Serialize` across a
+//! [`ConfigError`](afkd_lang::ConfigError) instead would mean deriving `Serialize` across a
 //! crate that deliberately carries none, for a wire concern (`proto::NodeStatus`' reason,
 //! applied one crate down).
 //!
@@ -35,7 +35,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use afkd_config::{ConfigError, ConfigWarning, Finding};
+use afkd_lang::{ConfigError, ConfigWarning, Finding};
 
 use crate::ValidationReport;
 
@@ -44,7 +44,7 @@ use crate::ValidationReport;
 /// the fault has no one-line fix).
 ///
 /// The wire form too (ADR-0079 §2g): a row is already free of config types, so a remote
-/// `validate` ships these rather than a serialized [`ConfigError`](afkd_config::ConfigError).
+/// `validate` ships these rather than a serialized [`ConfigError`](afkd_lang::ConfigError).
 /// The sort key is deliberately **not** a field — it orders the vector inside [`card_rows`]
 /// and nothing downstream reads it, so a served card arrives in the order the daemon already
 /// sorted it into.
@@ -491,7 +491,7 @@ pub(crate) fn from_document(json: &str) -> Option<ValidateCard> {
 mod tests {
     use super::*;
     use crate::parity::validation_fixture;
-    use afkd_config::ConfigError;
+    use afkd_lang::ConfigError;
 
     /// One error [`Finding`] located in `file` — the shape the collecting load produces.
     fn err_finding(file: &str, error: ConfigError) -> Finding {

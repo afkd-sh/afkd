@@ -773,8 +773,8 @@ fn group_present(pgid: Pid) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use afkd_config::{SettingsEntry, SettingsTree, SettingsValue};
     use afkd_engine::sandbox::SandboxPolicy;
+    use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
     use afkd_sandbox::{ConfinementError, ResolvedPolicy};
     use std::sync::Mutex as StdMutex;
     use std::thread;

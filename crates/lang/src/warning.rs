@@ -182,10 +182,9 @@ pub enum ConfigWarning {
         /// ([`Self::with_source_file`]).
         file: PathBuf,
     },
-    /// A warning the config language v2 pipeline (`afkd_lang`, ADR-0083) reports: an
-    /// unimported package, an unresolved skill, a weak secret (lang-v2 §18.3). Carried
-    /// already rendered, like [`ConfigError::Lang`](crate::ConfigError::Lang), and
-    /// displayed as its §18.1 headline.
+    /// A warning the language pipeline (ADR-0083) reports: an unimported package, an
+    /// unresolved skill, a weak secret (lang-v2 §18.3). Carried already rendered, like
+    /// [`ConfigError::Lang`](crate::ConfigError::Lang), and displayed as its §18.1 headline.
     Lang {
         /// The file the warning is about, as read.
         file: PathBuf,
@@ -431,9 +430,12 @@ fn last_tokens(tokens: &[String]) -> Vec<String> {
 }
 
 impl std::fmt::Display for ConfigWarning {
-    /// The `  → …` tail is elided when the fix is empty (an
-    /// [`ConfigWarning::UnknownModel`] with no near match). The `⚠` glyph is the
-    /// rendering layer's to prepend; the wording is here.
+    /// The canonical one-line message every presentation layer prints: the
+    /// `<file>:<line>  <body>  → <fix>` shape the aligned card renders in columns,
+    /// composed from the same [`ConfigWarning::card_body`]/[`ConfigWarning::card_fix`]
+    /// the card reads — so the two surfaces cannot drift. The `  → …` tail is elided
+    /// when the fix is empty (an [`ConfigWarning::UnknownModel`] with no near match).
+    /// The `⚠` glyph is the rendering layer's to prepend; the wording is here.
     ///
     /// A [`ConfigWarning::Lang`] is the exception: it displays as its §18.1 headline,
     /// `file:line:col: warning: message`, v2's one wording.
@@ -948,8 +950,10 @@ mod tests {
     /// period, and carries no contraction — the guard that keeps the next variant from
     /// drifting back. The exact wording of each variant stays the pinned tests' job.
     ///
-    /// The fix may be empty (a suggestion-less `UnknownModel`), and is held to the same
-    /// line shape when it is not.
+    /// The card body is additionally a single trimmed non-empty line: it is a column in
+    /// an aligned card, so a newline or an edge space breaks the layout. The fix may be
+    /// empty (a suggestion-less `UnknownModel`), and is held to the same line shape when
+    /// it is not.
     #[test]
     fn every_warning_variant_words_its_card_to_the_prose_convention() {
         let mut seen = std::collections::BTreeSet::new();

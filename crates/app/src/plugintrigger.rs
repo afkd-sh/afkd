@@ -116,7 +116,6 @@ use std::time::{Duration, Instant};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use afkd_config::{DurationSpec, SettingsEntry, SettingsError, SettingsTree, SettingsValue};
 use afkd_engine::action::{ActionEnd, ActionHandle, PluginActions, PluginScope};
 use afkd_engine::clock::Clock;
 use afkd_engine::context::RunContext;
@@ -132,14 +131,16 @@ use afkd_forge::drive::{
     ClaimFault, Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger,
 };
 use afkd_forge::watch::{ClaimMemory, CommentWatcher, UnitWatcher, WatchSpec, WatchedComment};
+use afkd_lang::types::Type;
+use afkd_lang::{
+    DurationSpec, PluginSchema, SettingsEntry, SettingsError, SettingsTree, SettingsValue, Value,
+    ValueType,
+};
 use afkd_system::{pump_to_sink, source_prefix, ChildProcessGroups, SpawnSpec, SpawnStdio};
 
 use crate::pluginaction::{CallReply, ScopeRequest, ENTER, EXIT};
 use crate::plugins::PluginKind;
 use crate::proto::MAX_LINE;
-
-use afkd_lang::types::Type;
-use afkd_lang::{PluginSchema, Value, ValueType};
 
 /// The three calls every plugin answers (ADR-0082 §6).
 const HELLO: &str = "hello";
@@ -2334,14 +2335,13 @@ mod tests {
     use std::sync::atomic::AtomicBool;
     use std::time::Instant;
 
-    use afkd_config::{SettingsEntry, SettingsValue};
     use afkd_engine::claimjournal::ClaimJournal as _;
     use afkd_engine::context::RunContext;
     use afkd_engine::queue::{Lane, QueueSlot};
     use afkd_engine::testutil::{
         shell_body, shell_line, FakeClock, RecordingReporter, RecordingSink, ScriptRunner, Tick,
     };
-    use afkd_lang::Entries;
+    use afkd_lang::{Entries, SettingsEntry, SettingsValue};
 
     use crate::plugins::Plugins;
 

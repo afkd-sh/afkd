@@ -13,8 +13,8 @@
 //! Every tree here is assembled in memory; nothing touches disk.
 
 use afkd_bwrap::BwrapConfiner;
-use afkd_config::{SettingsEntry, SettingsTree, SettingsValue};
 use afkd_engine::sandbox::{SandboxPolicy, SandboxStack, SpawnDirs};
+use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
 use afkd_sandbox::{compose, validate, Confiner};
 
 /// A scalar settings value.

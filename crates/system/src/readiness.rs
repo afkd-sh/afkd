@@ -460,9 +460,9 @@ fn is_executable_file(path: &std::path::Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use afkd_config::{SettingsEntry, SettingsTree, SettingsValue};
     use afkd_engine::sandbox::{ConfinementError, LaunchPlan};
     use afkd_engine::sandbox::{SandboxPolicy, SandboxStack};
+    use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
     use afkd_sandbox::ResolvedPolicy;
 
     /// A single-element stack setting `network none` — composes to a real policy.

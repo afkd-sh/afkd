@@ -57,7 +57,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::ThreadId;
 
-use afkd_config::QueuePriority;
+use afkd_lang::QueuePriority;
 
 use crate::context::RunContext;
 use crate::report::ReportHandle;
@@ -416,7 +416,7 @@ impl Drop for QueueGuard<'_> {
 }
 
 /// One service's **place on a lane**: the shared slot plus the level that service waits
-/// at — the runtime twin of [`afkd_config::QueueRef`].
+/// at — the runtime twin of [`afkd_lang::QueueRef`].
 ///
 /// The value that threads a lane through every seam that used to carry a bare
 /// `Arc<QueueSlot>` ([`SupervisedService::queue`](crate::SupervisedService::queue), the
@@ -491,7 +491,7 @@ pub struct QueueRegistry {
     slots: Mutex<HashMap<String, Arc<QueueSlot>>>,
     /// The lanes the last [`apply_parallelism`](Self::apply_parallelism) declared, which
     /// `daemon.reset_capacity` restores a lane's width from. Empty until the first apply.
-    declared: Mutex<Vec<afkd_config::Queue>>,
+    declared: Mutex<Vec<afkd_lang::Queue>>,
 }
 
 impl QueueRegistry {
@@ -536,7 +536,7 @@ impl QueueRegistry {
     /// alone, since nothing references it any more. The list itself is kept as the
     /// [`declared`](Self::declared) lanes, so a run reads the widths of the config that is
     /// live now rather than the one its service was built under.
-    pub fn apply_parallelism(&self, queues: &[afkd_config::Queue]) {
+    pub fn apply_parallelism(&self, queues: &[afkd_lang::Queue]) {
         *lock(&self.declared) = queues.to_vec();
         // The slots are collected under the registry lock and retuned with it dropped:
         // `set_parallelism` notifies waiters, and a notice must never run under a lock a
@@ -560,7 +560,7 @@ impl QueueRegistry {
 
     /// The lanes the last [`apply_parallelism`](Self::apply_parallelism) declared, empty
     /// before any apply. A clone, so no caller holds the registry's lock across a run.
-    pub fn declared(&self) -> Vec<afkd_config::Queue> {
+    pub fn declared(&self) -> Vec<afkd_lang::Queue> {
         lock(&self.declared).clone()
     }
 }
@@ -788,8 +788,8 @@ mod tests {
     }
 
     /// A declared lane, as `validate` hands it to the registry.
-    fn declared(name: &str, parallelism: usize) -> afkd_config::Queue {
-        afkd_config::Queue {
+    fn declared(name: &str, parallelism: usize) -> afkd_lang::Queue {
+        afkd_lang::Queue {
             name: name.to_string(),
             namespace: String::new(),
             parallelism,

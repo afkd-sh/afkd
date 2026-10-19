@@ -589,12 +589,12 @@ impl CommandRunner for ShellCommandRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use afkd_config::{SettingsEntry, SettingsTree, SettingsValue};
     use afkd_engine::command::ShellCommand;
     use afkd_engine::context::RunToken;
     use afkd_engine::process::ProcessGroups;
     use afkd_engine::sandbox::{LaunchPlan, SandboxPolicy, SandboxStack};
     use afkd_engine::testutil::RecordingSink;
+    use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
     use afkd_sandbox::{ConfinementError, Confiner, ResolvedPolicy};
     use nix::sys::signal::{killpg, Signal};
     use nix::sys::wait::waitpid;

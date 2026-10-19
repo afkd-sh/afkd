@@ -25,7 +25,7 @@ use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
 
-use afkd_config::{fold_name, instance_family};
+use afkd_lang::{fold_name, instance_family};
 
 use crate::active_runs::ActiveRuns;
 use crate::clock::Clock;
@@ -2308,9 +2308,8 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
     use std::sync::Mutex;
 
-    use afkd_config::DurationSpec;
     use afkd_lang::ir;
-    use afkd_lang::Value;
+    use afkd_lang::{DurationSpec, Value};
 
     use crate::context::{RunContext, RunToken};
     use crate::duejournal::DueTracker;
@@ -2550,9 +2549,7 @@ mod tests {
     /// confined). The policy body is opaque to the engine, so its contents do not
     /// matter — only that the stack is the service's and reaches the lifecycle run.
     fn confined_stack() -> SandboxStack {
-        SandboxStack(vec![SandboxPolicy::new(
-            afkd_config::SettingsTree::default(),
-        )])
+        SandboxStack(vec![SandboxPolicy::new(afkd_lang::SettingsTree::default())])
     }
 
     /// Build a service whose `init`/`on_trigger`/`cleanup` are recorded in order
@@ -3007,7 +3004,7 @@ mod tests {
     use crate::clock::{Clock, WaitOutcome};
     use crate::testutil::{MockCommands, MockFs, MockWorktrees};
     use crate::worker::MockWorker;
-    use afkd_config::{Agent, Workflow};
+    use afkd_lang::{Agent, Workflow};
 
     /// A [`Clock`] that delegates to a [`FakeClock`] and records the resolved
     /// [`WaitOutcome`] of every `wait` — so a Slice-C test can prove a cleanup
@@ -10764,12 +10761,8 @@ mod tests {
 
     /// `daemon.<verb>(<target>)` naming the service `target`, with `wait` left to the
     /// default when `None`.
-    fn lifecycle(
-        action: afkd_config::LifecycleAction,
-        target: &str,
-        wait: Option<bool>,
-    ) -> ir::Stmt {
-        use afkd_config::LifecycleAction::{Restart, Start, Stop, Trigger};
+    fn lifecycle(action: afkd_lang::LifecycleAction, target: &str, wait: Option<bool>) -> ir::Stmt {
+        use afkd_lang::LifecycleAction::{Restart, Start, Stop, Trigger};
         let verb = match action {
             Start => "start",
             Stop => "stop",
@@ -10844,8 +10837,8 @@ mod tests {
             InterpRunner::with_fs(RecordingClock::new(Vec::new()), StdArc::clone(&fs)),
             vec![Tick::UntilStop],
             code_body(vec![
-                lifecycle(afkd_config::LifecycleAction::Stop, "db", None),
-                lifecycle(afkd_config::LifecycleAction::Start, "db2", None),
+                lifecycle(afkd_lang::LifecycleAction::Stop, "db", None),
+                lifecycle(afkd_lang::LifecycleAction::Start, "db2", None),
             ]),
             Body::default(),
         );
@@ -10906,7 +10899,7 @@ mod tests {
             InterpRunner::with_fs(RecordingClock::new(Vec::new()), StdArc::clone(&fs)),
             vec![Tick::UntilStop],
             code_body(vec![
-                lifecycle(afkd_config::LifecycleAction::Stop, "db", Some(false)),
+                lifecycle(afkd_lang::LifecycleAction::Stop, "db", Some(false)),
                 marker("driver-after"),
             ]),
             Body::default(),
@@ -10954,10 +10947,10 @@ mod tests {
             InterpRunner::with_fs(RecordingClock::new(Vec::new()), StdArc::clone(&fs)),
             vec![Tick::UntilStop],
             code_body(vec![
-                lifecycle(afkd_config::LifecycleAction::Stop, "db", None),
+                lifecycle(afkd_lang::LifecycleAction::Stop, "db", None),
                 // `driver` naming itself: the default resolves to `wait false`, so this
                 // enqueues its own stop and returns rather than waiting on its own join.
-                lifecycle(afkd_config::LifecycleAction::Stop, "driver", None),
+                lifecycle(afkd_lang::LifecycleAction::Stop, "driver", None),
                 marker("driver-after"),
             ]),
             Body::default(),
@@ -10997,7 +10990,7 @@ mod tests {
             InterpRunner::with_fs(RecordingClock::new(Vec::new()), StdArc::clone(&fs)),
             vec![Tick::UntilStop],
             code_body(vec![
-                lifecycle(afkd_config::LifecycleAction::Stop, "db", None),
+                lifecycle(afkd_lang::LifecycleAction::Stop, "db", None),
                 marker("driver-after"),
             ]),
             Body::default(),
@@ -12339,7 +12332,7 @@ mod tests {
         loop {
             let stop = StopToken::new();
             stop.stop();
-            if let Some(guard) = slot.acquire(afkd_config::QueuePriority::Normal, &stop) {
+            if let Some(guard) = slot.acquire(afkd_lang::QueuePriority::Normal, &stop) {
                 return guard;
             }
             assert!(

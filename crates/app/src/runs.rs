@@ -16,7 +16,7 @@
 //!   backfill, the boot activity seed and the info view's run counters run on. There is no
 //!   parallel walk, so `runs`, `trace` and the dashboard cannot disagree about what a run is.
 //! - **The `SERVICE` column is the on-disk segment**, not the `ns::name` an operator types.
-//!   `name_segment` is deliberately not reversible (`afkd_config::namespace`: a namespaced
+//!   `name_segment` is deliberately not reversible (`afkd_lang::namespace`: a namespaced
 //!   `a::b` and a flat service literally named `a.b` collapse onto one directory), so decoding
 //!   would invent a name. It costs nothing: `name_segment` is idempotent, so the printed
 //!   `<service>/<run>` pair is an `afkd trace` argument as-is — and it is the only spelling that
@@ -145,7 +145,7 @@ impl std::error::Error for RunsError {}
 /// caller, the convention [`crate::runs_base`] and `tracefile::resolve_target` already set — so
 /// the whole reason table below is testable against a temp corpus with no daemon and no home.
 ///
-/// `service` is named as the operator knows it and encoded through `afkd_config::name_segment`
+/// `service` is named as the operator knows it and encoded through `afkd_lang::name_segment`
 /// before the lookup, so `lunchbox::develop` and `lunchbox.develop` are one query (the
 /// encoding is idempotent). Ordering is grouped: services by their newest listed run, newest
 /// first, ties broken by segment name; rows within a service newest first.
@@ -177,7 +177,7 @@ pub(crate) fn collect(
         });
         return Ok(groups.concat());
     };
-    let segment = afkd_config::name_segment(service);
+    let segment = afkd_lang::name_segment(service);
     let dir = base.join(&segment);
     if !dir.is_dir() {
         return Err(RunsError::NoSuchService {
@@ -446,7 +446,7 @@ mod tests {
         let rows = collect(Some(&base(&home)), None, RUNS_LIMIT).expect("the corpus lists");
         for row in &rows {
             assert_eq!(
-                afkd_config::name_segment(&row.service),
+                afkd_lang::name_segment(&row.service),
                 row.service,
                 "the printed service is not a segment: {row:?}",
             );

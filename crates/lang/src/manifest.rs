@@ -70,7 +70,7 @@ use serde::Deserialize;
 
 use crate::consts::Value;
 use crate::float::Float;
-use crate::lexer::{is_identifier, lex, Keyword, TokenKind};
+use crate::lexer::{duration_ms, is_identifier, Keyword};
 use crate::naming::Case;
 use crate::package::PluginShape;
 use crate::resolve::is_reserved_word;
@@ -1005,18 +1005,4 @@ fn default_value(default: &toml::Value, ty: &ValueType) -> Option<Value> {
         ),
         _ => return None,
     })
-}
-
-/// `text` as one v2 duration literal, in milliseconds, read by the language's own lexer.
-fn duration_ms(text: &str) -> Option<i64> {
-    let lexed = lex(text);
-    match (lexed.diagnostics.is_empty(), lexed.tokens.as_slice()) {
-        (true, [one, eof]) if eof.kind == TokenKind::Eof => match one.kind {
-            TokenKind::Duration { value, unit } => {
-                i64::try_from(value.checked_mul(unit.millis())?).ok()
-            }
-            _ => None,
-        },
-        _ => None,
-    }
 }

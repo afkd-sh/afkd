@@ -19,7 +19,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use afkd_app::afkd_config::{Config, ConfigError, Sandbox, SettingsValue};
+use afkd_app::afkd_lang::{Config, ConfigError, Sandbox, SettingsValue};
 use afkd_app::{load, service_plan, validate, validate_report, ProviderRegistry};
 
 /// The three breadth families every positive case is tagged with.

@@ -18,12 +18,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use afkd_config::{
-    daily_config, fswatch_config, hourly_config, instance_base, interval_config, manual_config,
-    monthly_config, webhook_config, Agent, Config, ConfigError, ConfigWarning, DayTargetToken,
-    EventKindToken, Finding, OrdinalDayToken, OrdinalToken, SettingsError, SettingsSchema,
-    SettingsTree,
-};
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::fswatch::EventKind;
 use afkd_engine::readiness::HostRequirement;
@@ -41,6 +35,12 @@ use afkd_engine::webhook::WebhookTrigger;
 use afkd_engine::webhooksource::{DeliveryOutcome, WebhookSource};
 use afkd_engine::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
 use afkd_forge::drive::{DisposeRunDir, UnitTrigger};
+use afkd_lang::{
+    daily_config, fswatch_config, hourly_config, instance_base, interval_config, manual_config,
+    monthly_config, webhook_config, Agent, Config, ConfigError, ConfigWarning, DayTargetToken,
+    EventKindToken, Finding, OrdinalDayToken, OrdinalToken, SettingsError, SettingsSchema,
+    SettingsTree,
+};
 use afkd_system::{ChildProcessGroups, LazyFsWatch, SystemClock, SystemWallClock, WebhookRegistry};
 
 use crate::companion::CompanionSpec;
@@ -453,8 +453,8 @@ fn manifest_path_of(error: &ConfigError) -> PathBuf {
 /// omitted, and `every_registered_kind_declares_its_duration_keys` is what keeps the two
 /// tables in step.
 const TRIGGER_DURATION_KEYS: &[(&str, &[&str])] = &[
-    (INTERVAL_KIND, afkd_config::INTERVAL_DURATION_KEYS),
-    (FSWATCH_KIND, afkd_config::FSWATCH_DURATION_KEYS),
+    (INTERVAL_KIND, afkd_lang::INTERVAL_DURATION_KEYS),
+    (FSWATCH_KIND, afkd_lang::FSWATCH_DURATION_KEYS),
     // The four wall-clock/inbound built-ins carry times of day, weekday tokens, a listen
     // address and a secret id — no duration among them.
     (DAILY_KIND, &[]),
@@ -1170,7 +1170,8 @@ pub(crate) fn build_worker_router(
             .worker(&kind)
             .ok_or_else(|| ConfigError::UnknownKind {
                 role: "worker".to_string(),
-                suggestion: afkd_config::nearest_keyword(&kind, &providers.worker_kinds()),
+                suggestion: afkd_lang::nearest_keyword(&kind, &providers.worker_kinds())
+                    .map(str::to_owned),
                 kind: kind.clone(),
                 line: group.first().map_or(0, |a| a.line),
             })?;
@@ -1215,8 +1216,8 @@ pub(crate) fn build_worker_router(
 mod tests {
     use std::time::Duration;
 
-    use afkd_config::Companion;
     use afkd_lang::ir::SettingValue;
+    use afkd_lang::Companion;
 
     use super::*;
 
@@ -1678,7 +1679,7 @@ mod tests {
     /// A settings tree whose entries carry whitespace-split flag-lists, for driving a
     /// trigger factory directly (`"1 last"` ⇒ the two-token `day` list).
     fn settings(entries: &[(&str, &str)]) -> SettingsTree {
-        use afkd_config::{SettingsEntry, SettingsValue};
+        use afkd_lang::{SettingsEntry, SettingsValue};
         SettingsTree::from_entries(
             entries
                 .iter()
@@ -1860,7 +1861,7 @@ mod tests {
     /// A settings tree whose entries carry **scalar** values (not the `settings` helper's
     /// whitespace lists), for driving the webhook factory whose `id`/`listen` are scalars.
     fn scalar_settings(entries: &[(&str, &str)]) -> SettingsTree {
-        use afkd_config::{SettingsEntry, SettingsValue};
+        use afkd_lang::{SettingsEntry, SettingsValue};
         SettingsTree::from_entries(
             entries
                 .iter()
@@ -2034,12 +2035,12 @@ mod tests {
         // `queued` state are the proof the slot really reached it. The plugin's executable
         // is never written, so a beat that skipped the lane would fault on the missing
         // binary instead of waiting.
-        use afkd_config::{SettingsEntry, SettingsValue};
         use afkd_engine::queue::QueueSlot;
         use afkd_engine::sync::StopToken;
         use afkd_engine::testutil::{
             FakeClock, RecordingReporter, RecordingSink, ScriptRunner, Tick,
         };
+        use afkd_lang::{SettingsEntry, SettingsValue};
 
         let slot = QueueSlot::new("ops::heavy");
         let capture = RecordingSink::shared();
@@ -2138,8 +2139,8 @@ mod tests {
 
     #[test]
     fn watch_glob_runs_on_a_direct_child_of_an_absolute_paths_root() {
-        use afkd_config::{SettingsEntry, SettingsValue};
         use afkd_engine::sync::StopToken;
+        use afkd_lang::{SettingsEntry, SettingsValue};
         use std::os::unix::fs::PermissionsExt;
 
         // The self-update bug, end to end: a service with the DEFAULT root `.` (what
@@ -2251,7 +2252,7 @@ mod tests {
     /// and a short `debounce` so the poll below stays tight. Scalar/list values (not the
     /// `settings` helper's whitespace lists) so `debounce` reads as a duration.
     fn watch_settings(paths: &[&std::path::Path], glob: Option<&str>) -> SettingsTree {
-        use afkd_config::{SettingsEntry, SettingsValue};
+        use afkd_lang::{SettingsEntry, SettingsValue};
         let mut entries = vec![
             SettingsEntry {
                 key: "paths".to_string(),

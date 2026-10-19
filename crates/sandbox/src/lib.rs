@@ -9,7 +9,7 @@
 //! - **key-aware** — it interprets the intent keys `network`, `read_only`,
 //!   `read_write` (and rejects anything else, including `enforcement`, which
 //!   ADR-0011 §5 removed from the DSL). `config`/`engine` stay key-blind: they carry
-//!   an opaque [`afkd_config::SettingsTree`] / [`SandboxStack`] and read nothing.
+//!   an opaque [`afkd_lang::SettingsTree`] / [`SandboxStack`] and read nothing.
 //! - **tool-blind** — it names **no** isolation backend. Mechanism backends (one
 //!   per platform launcher) implement [`Confiner`] and translate an
 //!   *already-composed, already-validated* [`ResolvedPolicy`] into their launcher.
@@ -46,8 +46,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use afkd_config::{SettingsTree, SettingsValue};
 use afkd_engine::sandbox::{SandboxStack, SpawnDirs};
+use afkd_lang::{SettingsTree, SettingsValue};
 
 // Re-export the OS-free confinement data types the port deals in, so a backend
 // depending on `afkd-sandbox` gets them (and the [`Confiner`] port) from one place.
@@ -76,7 +76,7 @@ const REPEATABLE_KEYS: &[&str] = &[KEY_READ_ONLY, KEY_READ_WRITE];
 /// This crate's full sandbox-policy vocabulary — the sorted [`ALLOWED_KEYS`] (the
 /// `network`/`read_only`/`read_write` intent keys). The sandbox block is parsed by
 /// the config layer's *generic* settings tree, so the authority for these keys lives
-/// here, not in `afkd-config`; tooling reads this to prove the grammar highlights every
+/// here, not in `afkd-lang`; tooling reads this to prove the grammar highlights every
 /// policy key (the VS Code grammar drift guard).
 pub fn settings_keys() -> Vec<&'static str> {
     let mut keys = ALLOWED_KEYS.to_vec();
@@ -354,7 +354,7 @@ pub fn validate(stack: &SandboxStack) -> Result<(), PolicyError> {
 /// the run paths were checked against a stand-in context (ADR-0014 §7).
 ///
 /// Deliberately **key-blind**: it scans every value in each attachment's settings tree
-/// with [`afkd_config::has_context_ref`] and names no intent key, so it cannot fall out
+/// with [`afkd_lang::has_context_ref`] and names no intent key, so it cannot fall out
 /// of step with which keys may carry a deferred path. It also reads the **declaration**,
 /// not a composed grant — a reference the meet later eliminates was still named, and the
 /// answer stays independent of any [`SpawnDirs`] the caller would have to invent.
@@ -373,9 +373,9 @@ pub fn names_run_path(stack: &SandboxStack) -> bool {
 fn tree_names_run_path(tree: &SettingsTree) -> bool {
     tree.entries().iter().any(|entry| {
         let in_value = match &entry.value {
-            Some(SettingsValue::Scalar(s)) => afkd_config::has_context_ref(s),
+            Some(SettingsValue::Scalar(s)) => afkd_lang::has_context_ref(s),
             Some(SettingsValue::List(values)) => {
-                values.iter().any(|v| afkd_config::has_context_ref(v))
+                values.iter().any(|v| afkd_lang::has_context_ref(v))
             }
             None => false,
         };
@@ -589,7 +589,7 @@ fn is_prefix_of(prefix: &Path, path: &Path) -> bool {
 /// (and empty-`context`) case is byte-for-byte unchanged. Ancestor-before-descendant
 /// order is re-established by the `BTreeMap` on re-insert.
 ///
-/// The interpolation itself is [`afkd_config::bind_run_context`] — the **one**
+/// The interpolation itself is [`afkd_lang::bind_run_context`] — the **one**
 /// implementation, shared with the interpreter's step operands and the runner's
 /// `work_dir`/`env` binding, so the composer and those surfaces cannot drift on what a
 /// deferred reference resolves to. The map is built from the run's `RunContext`, not its
@@ -607,12 +607,12 @@ fn resolve_deferred_context_paths(
     // Collect the deferred keys first so we can mutate the map without iterating it.
     let deferred: Vec<PathBuf> = fs
         .keys()
-        .filter(|p| afkd_config::has_context_ref(&p.to_string_lossy()))
+        .filter(|p| afkd_lang::has_context_ref(&p.to_string_lossy()))
         .cloned()
         .collect();
     for key in deferred {
         let literal = key.to_string_lossy();
-        let resolved = afkd_config::bind_run_context(&literal, context)
+        let resolved = afkd_lang::bind_run_context(&literal, context)
             .map_err(|msg| PolicyError::new(format!("sandbox path: {msg}"), 0))?;
         if let Some(mode) = fs.remove(&key) {
             fs.insert(PathBuf::from(resolved), mode);
@@ -664,8 +664,8 @@ mod tests {
     //! (ADR-0015 §2). Trees are assembled directly — this crate parses no tokens.
 
     use super::*;
-    use afkd_config::{SettingsEntry, SettingsTree, SettingsValue};
     use afkd_engine::sandbox::SandboxPolicy;
+    use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
 
     /// Build a sandbox attachment from `(key, value)` entries at the given lines.
     fn attach(entries: Vec<(&str, SettingsValue, usize)>) -> SandboxPolicy {

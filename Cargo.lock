@@ -10,10 +10,9 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "afkd"
-version = "0.2.371"
+version = "0.2.372"
 dependencies = [
  "afkd-app",
- "afkd-config",
  "afkd-engine",
  "afkd-forge",
  "afkd-lang",
@@ -32,12 +31,11 @@ dependencies = [
 
 [[package]]
 name = "afkd-app"
-version = "0.2.371"
+version = "0.2.372"
 dependencies = [
  "afkd-bwrap",
  "afkd-claude",
  "afkd-codex",
- "afkd-config",
  "afkd-engine",
  "afkd-forge",
  "afkd-lang",
@@ -60,17 +58,17 @@ dependencies = [
 
 [[package]]
 name = "afkd-bwrap"
-version = "0.2.371"
+version = "0.2.372"
 dependencies = [
  "afkd-sandbox",
 ]
 
 [[package]]
 name = "afkd-claude"
-version = "0.2.371"
+version = "0.2.372"
 dependencies = [
- "afkd-config",
  "afkd-engine",
+ "afkd-lang",
  "afkd-sandbox",
  "afkd-system",
  "serde",
@@ -81,10 +79,10 @@ dependencies = [
 
 [[package]]
 name = "afkd-codex"
-version = "0.2.371"
+version = "0.2.372"
 dependencies = [
- "afkd-config",
  "afkd-engine",
+ "afkd-lang",
  "afkd-sandbox",
  "afkd-system",
  "serde",
@@ -93,30 +91,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "afkd-config"
-version = "0.2.371"
-dependencies = [
- "afkd-config-derive",
- "afkd-lang",
- "proptest",
- "tempfile",
- "thiserror 2.0.20",
-]
-
-[[package]]
-name = "afkd-config-derive"
-version = "0.2.371"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.4",
-]
-
-[[package]]
 name = "afkd-engine"
-version = "0.2.371"
+version = "0.2.372"
 dependencies = [
- "afkd-config",
  "afkd-lang",
  "tempfile",
  "thiserror 2.0.20",
@@ -124,9 +101,8 @@ dependencies = [
 
 [[package]]
 name = "afkd-forge"
-version = "0.2.371"
+version = "0.2.372"
 dependencies = [
- "afkd-config",
  "afkd-engine",
  "afkd-lang",
  "serde_json",
@@ -135,30 +111,40 @@ dependencies = [
 
 [[package]]
 name = "afkd-lang"
-version = "0.2.371"
+version = "0.2.372"
 dependencies = [
+ "afkd-lang-derive",
  "libc",
  "proptest",
  "serde",
  "serde_json",
  "tempfile",
+ "thiserror 2.0.20",
  "toml",
  "unicode-width",
 ]
 
 [[package]]
-name = "afkd-sandbox"
-version = "0.2.371"
+name = "afkd-lang-derive"
+version = "0.2.372"
 dependencies = [
- "afkd-config",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.4",
+]
+
+[[package]]
+name = "afkd-sandbox"
+version = "0.2.372"
+dependencies = [
  "afkd-engine",
+ "afkd-lang",
 ]
 
 [[package]]
 name = "afkd-system"
-version = "0.2.371"
+version = "0.2.372"
 dependencies = [
- "afkd-config",
  "afkd-engine",
  "afkd-lang",
  "afkd-sandbox",
@@ -171,10 +157,10 @@ dependencies = [
 
 [[package]]
 name = "afkd-tui"
-version = "0.2.371"
+version = "0.2.372"
 dependencies = [
- "afkd-config",
  "afkd-engine",
+ "afkd-lang",
  "ratatui",
  "tempfile",
  "unicode-width",
@@ -2815,7 +2801,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.2.371"
+version = "0.2.372"
 dependencies = [
  "tempfile",
 ]

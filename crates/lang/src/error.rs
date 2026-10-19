@@ -183,9 +183,9 @@ pub enum ConfigError {
         line: usize,
     },
 
-    /// A fault the config language v2 pipeline (`afkd_lang`, ADR-0083) reports: a
-    /// load, name, type or schema error, or a construct the runtime model cannot hold
-    /// (lang-v2 §18). Carried **already rendered** — the §18.1 block and its JSON object —
+    /// A fault the language pipeline (ADR-0083) reports: a load, name, type or schema
+    /// error, or a construct the runtime model cannot hold (lang-v2 §18). Carried
+    /// **already rendered** — the §18.1 block and its JSON object —
     /// because the source text a v2 diagnostic is rendered against lives in the loaded
     /// program, which is gone once the load returns. `Display` is the §18.1 headline,
     /// `file:line:col: error: message`, the one line a run-path or reload narration has

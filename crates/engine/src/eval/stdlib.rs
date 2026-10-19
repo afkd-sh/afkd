@@ -7,10 +7,9 @@ use std::collections::BTreeMap;
 use std::io;
 use std::time::Duration;
 
-use afkd_config::{LifecycleAction, MAX_QUEUE_PARALLELISM};
 use afkd_lang::ast::DefKind;
 use afkd_lang::ir::{Arg, DefRef};
-use afkd_lang::Float;
+use afkd_lang::{Float, LifecycleAction, MAX_QUEUE_PARALLELISM};
 
 use super::frame::Frame;
 use super::leaves::{control_of, targets_self};

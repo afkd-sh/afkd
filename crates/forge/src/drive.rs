@@ -21,7 +21,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use afkd_config::DurationSpec;
 use afkd_engine::action::ActionHandle;
 use afkd_engine::claimjournal::ClaimTracker;
 use afkd_engine::clock::{Clock, WaitOutcome};
@@ -36,6 +35,7 @@ use afkd_engine::signal::Signal;
 use afkd_engine::step::{RunFacts, StepsRunner};
 use afkd_engine::sync::StopToken;
 use afkd_engine::trigger::{drive_poll_loop, DriveOutcome, PollBeat, Trigger};
+use afkd_lang::DurationSpec;
 
 use crate::brief;
 use crate::claim::CLAIM_RENEW;
@@ -1448,7 +1448,6 @@ mod tests {
     use super::*;
     use crate::claim::{claim_renewal_text, is_claim};
     use crate::{lock, ISSUE_DIR, NUMBER_FILE, RUN_LOG_FILE, TASK_FILE};
-    use afkd_config::QueuePriority;
     use afkd_engine::claimjournal::ClaimJournal;
     use afkd_engine::control::ControlHandle;
     use afkd_engine::payload::Item;
@@ -1456,6 +1455,7 @@ mod tests {
     use afkd_engine::supervisor::ReportingRunner;
     use afkd_engine::testutil::{FakeClock, RecordingReporter, RecordingSink, ScriptRunner, Tick};
     use afkd_engine::trace::TraceHandle;
+    use afkd_lang::QueuePriority;
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Condvar, Mutex};

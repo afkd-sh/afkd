@@ -34,7 +34,7 @@ use crate::model::{Pane, ViewMode};
 /// row glyph means — so it is a [`Hint::Note`], aligned in the key column but never
 /// whitened, and a blank [`Hint::bare`] separates the pressable rows from those markers.
 ///
-/// Every key glyph comes from the effective [`Keymap`](afkd_config::Keymap) through
+/// Every key glyph comes from the effective [`Keymap`](afkd_lang::Keymap) through
 /// [`Keys`] (keybindings slice 3). Only the composition (the `/` joiner, the two-space
 /// movement gap) and the labels stay literal, so a rebind is reflected here and in the
 /// footer at once. An unbound action drops its row. No label names a key in prose — the 🕸️

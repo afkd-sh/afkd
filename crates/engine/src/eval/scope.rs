@@ -253,7 +253,7 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    use afkd_config::{SettingsEntry, SettingsTree, SettingsValue};
+    use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
 
     use super::*;
     use crate::command::{CommandRunner, CommandStatus};

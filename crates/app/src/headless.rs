@@ -35,7 +35,6 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
-use afkd_config::{Config, ConfigError, Service, StripSpans};
 use afkd_engine::active_runs::ActiveRuns;
 use afkd_engine::clock::{Clock, WaitOutcome};
 use afkd_engine::control::{control_channel, ControlSender, ServiceControl, QUIT_REFUSAL};
@@ -45,6 +44,7 @@ use afkd_engine::report::Reporter;
 use afkd_engine::sandbox::SandboxPolicy;
 use afkd_engine::supervisor::{Shutdown, SupervisedService, Supervisor};
 use afkd_engine::sync::StopToken;
+use afkd_lang::{Config, ConfigError, Service, StripSpans};
 use afkd_system::hostload::HostLoadSampler;
 use afkd_system::{
     ChildProcessGroups, SignalListener, SignalObserver, SystemClock, SystemLogClock,
@@ -1056,7 +1056,7 @@ fn headless_reload(
 /// the verdicts do not count") still name each lane and its widths.
 fn reassert_lanes(
     queues: &QueueRegistry,
-    declared: &[afkd_config::Queue],
+    declared: &[afkd_lang::Queue],
     host: Option<&SocketHost>,
     log_detail: impl Fn(&str),
 ) -> usize {
@@ -1096,7 +1096,7 @@ const BIND_RESTART_NOTICE: &str = "`bind` endpoint changed; the daemon keeps the
 /// that only moved down a line is not a change, exactly as an [`EffectiveDef`] compares.
 ///
 /// The whole block, not its keys: `BindSetting.settings` is a vendor-blind
-/// [`SettingsTree`](afkd_config::SettingsTree) the core interprets no key of (ADR-0060),
+/// [`SettingsTree`](afkd_lang::SettingsTree) the core interprets no key of (ADR-0060),
 /// so reading `listen`/`password` here would duplicate `host::parse_tcp_endpoint`'s schema
 /// in a second place for a strictly narrower notice. A changed `listen`, a changed,
 /// removed or `none`-flipped `password`, and the block appearing or disappearing all read
@@ -1500,7 +1500,7 @@ fn trigger_keys(kind: &str) -> &'static [(&'static str, bool)] {
 /// The **structured** info-view trigger config (ADR-0034 §5, ADR-0060 §3): each present
 /// setting as an ordered `(key, value)` sub-field, raw values echoed from the settings tree
 /// (durations/times read exactly as written — `30s`, `09:00`). Keys are spelled as v2 writes
-/// them ([`afkd_config::v2_trigger_key`]: fswatch's `match`, not its lowered `glob`), though
+/// them ([`afkd_lang::v2_trigger_key`]: fswatch's `match`, not its lowered `glob`), though
 /// the settings are read by the lowered key. List-valued keys are
 /// space-joined; scalar keys are echoed verbatim. Only keys actually set appear, in
 /// [`trigger_keys`] display order; a kind outside the expansion set yields an empty vec (the
@@ -1522,7 +1522,7 @@ fn trigger_fields(service: &Service) -> Vec<(String, String)> {
                 _ => continue,
             }
         };
-        let key = afkd_config::v2_trigger_key(&service.trigger.kind, key);
+        let key = afkd_lang::v2_trigger_key(&service.trigger.kind, key);
         fields.push((key.to_string(), value));
     }
     fields
@@ -2133,7 +2133,7 @@ mod tests {
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
         let handle = thread::spawn(move || {
             let stop = StopToken::new();
-            let guard = slot.acquire(afkd_config::QueuePriority::Normal, &stop);
+            let guard = slot.acquire(afkd_lang::QueuePriority::Normal, &stop);
             assert!(
                 guard.is_some(),
                 "`{name}` was granted the lane, not cut short"
@@ -2227,7 +2227,7 @@ mod tests {
             thread::spawn(move || {
                 let stop = StopToken::new();
                 let guard = slot
-                    .acquire(afkd_config::QueuePriority::Normal, &stop)
+                    .acquire(afkd_lang::QueuePriority::Normal, &stop)
                     .expect("the two-wide lane admits the release body");
                 reporter.queue_parallelism_requested("媒体::release", "heavy", 1);
                 let _ = narrowed_tx.send(());

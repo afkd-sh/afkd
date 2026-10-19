@@ -27,10 +27,10 @@
 //! `enforcement` is gone: there is no `best_effort` opt-out. If **any** service
 //! declares a (non-empty) sandbox and **no** backend is available on this
 //! platform, the run is **refused** — never run unconfined. The refusal is a
-//! *liveness* error, not a [`afkd_config::ConfigError`] (the config is
+//! *liveness* error, not a [`afkd_lang::ConfigError`] (the config is
 //! well-formed; the platform simply cannot enforce it — the line ADR-0010 draws).
 
-use afkd_config::Config;
+use afkd_lang::Config;
 use afkd_sandbox::Confiner;
 
 use crate::{sandbox_registry, uses_in_sandbox};
@@ -44,7 +44,7 @@ const BWRAP: &str = "bwrap";
 /// honored on this platform (ADR-0011 §5 fail-closed). This is a *liveness*
 /// refusal — the config is well-formed (it validated through `build_services`);
 /// the platform simply cannot enforce the declared sandbox. It is therefore
-/// **not** a [`afkd_config::ConfigError`] (that would couple config
+/// **not** a [`afkd_lang::ConfigError`] (that would couple config
 /// well-formedness to platform availability, the exact line ADR-0010 draws): the
 /// caller renders it to stderr and exits failure, refusing to run unconfined.
 #[derive(Debug, Clone, PartialEq, Eq)]

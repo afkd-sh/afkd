@@ -3,10 +3,9 @@
 
 use std::fs;
 
-use afkd_lang::{PluginSchema, Schemas};
-
+use crate::loader::{load_v2, V2Options};
 use crate::model::Config;
-use crate::v2::{load_v2, V2Options};
+use crate::{PluginSchema, Schemas};
 
 /// No plugin is installed; every skill resolves.
 struct NoPlugins;

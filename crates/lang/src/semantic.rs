@@ -40,7 +40,7 @@
 //! `strip_spans` call the field's scalar type does not implement, so **the crate does
 //! not build** until it is classified; a new enum variant is forced into a `_`-less
 //! `match` the same way. The derive replaces the old hand-written no-`..` destructure —
-//! see [`afkd_config_derive`] for the codegen and its guarantee.
+//! see [`afkd_lang_derive`] for the codegen and its guarantee.
 //!
 //! The three impls that remain **hand-written below** are the genuinely non-mechanical
 //! ones: [`Service`] and [`Agent`] *sort* an order-insensitive list (env bindings,
@@ -146,17 +146,22 @@ impl StripSpans for Service {
             // service's qualified identity (`ns::name`). Re-namespacing changes the
             // qualified name, so the reconcile sees an orphan + a fresh add — not a
             // same-named service diverging — meaning `group` can never differ across a
-            // reconcile.
+            // reconcile. Kept non-span (never zeroed) per the card, but inert for
+            // stale-marking.
             group: _,
             // A span-equivalent: unlike the namespace, `icon` is **cosmetic, not identity**. A
             // recoloured running service is the same definition, not a stale one, so it is
             // zeroed — which makes a recolour invisible to the reconcile verdict altogether,
-            // never an orphan+re-add and never a drift.
+            // never an orphan+re-add and never a drift. The reload's own wire-metadata diff
+            // (`headless::wire_drift`, over `wire_meta`) is what carries the new glyph to the
+            // card, and it is a second question the reload asks precisely because this one
+            // cannot answer it.
             icon,
             // A span-equivalent for the same reason `icon` is: a `description` is prose
             // about the service, not part of what it does. A re-worded running service is
             // the same definition, not a stale one, so it is zeroed here and the reconcile
-            // verdict never sees it.
+            // verdict never sees it. The new sentence reaches the card through the
+            // reload's own wire-metadata diff, exactly like a recolour.
             description,
             // Not a span: `instances 3 → auto` (or back) is a real definition change —
             // the copies stop being materialized at load and start being minted at run
@@ -208,7 +213,7 @@ impl StripSpans for Agent {
     }
 }
 
-impl StripSpans for Arc<afkd_lang::ir::Code> {
+impl StripSpans for Arc<crate::ir::Code> {
     fn strip_spans(&mut self) {
         // The IR's lines and file are spans like every other: a comment or a reflow
         // in a v2 file must not restart the service running it. The `Arc` is
@@ -241,7 +246,7 @@ mod tests {
     // The derive macro (macro namespace) alongside the trait `super::*` brings in (type
     // namespace) — the two share the name `StripSpans` but not the namespace. Used by
     // the by-construction fixtures in `derive_walks_a_field_with_no_hand_written_line`.
-    use afkd_config_derive::StripSpans;
+    use afkd_lang_derive::StripSpans;
 
     use super::*;
     use crate::model::Config;

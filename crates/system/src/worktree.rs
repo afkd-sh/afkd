@@ -77,7 +77,7 @@ pub struct GitWorktrees {
     /// (`.afkd/runs/<service>`) and the service-qualified lifecycle token.
     ///
     /// **Invariant: already encoded, never a raw qualified name.** `set_namespace`
-    /// runs the name through [`afkd_config::name_segment`] on the way in, so a
+    /// runs the name through [`afkd_lang::name_segment`] on the way in, so a
     /// namespaced `lunchbox::develop` is held (and formatted) as the single segment
     /// `lunchbox.develop` — git's `check-ref-format` forbids `:` in a ref, so the raw
     /// spelling could not name a branch at all.
@@ -121,11 +121,11 @@ impl GitWorktrees {
     /// Encodes here rather than at either formatter, so the field's ref-safety
     /// invariant holds for every present and future reader of it — and so a direct
     /// caller cannot hand the adapter a `::` name it could never turn into a branch.
-    /// [`afkd_config::name_segment`] is idempotent, so an already-encoded segment is
+    /// [`afkd_lang::name_segment`] is idempotent, so an already-encoded segment is
     /// passed through untouched — and it **lowercases**, since a name's identity ignores
     /// case: a PascalCase rename keeps cutting branches under the prefix it already had.
     pub(crate) fn set_namespace(&mut self, namespace: Option<String>) {
-        self.namespace = namespace.map(|ns| afkd_config::name_segment(&ns));
+        self.namespace = namespace.map(|ns| afkd_lang::name_segment(&ns));
     }
 
     /// Emit one tagged narration line for a real git command into the per-service
@@ -143,7 +143,7 @@ impl GitWorktrees {
     /// The per-run branch name derived from a run token, qualified by the owning
     /// service when a [`Self::namespace`] is set: `afkd/run/<service>/<token>`, or the
     /// un-namespaced `afkd/run/<token>` (unit-test default). The `<service>` is the
-    /// service's qualified name **encoded** by [`afkd_config::name_segment`] (`::` →
+    /// service's qualified name **encoded** by [`afkd_lang::name_segment`] (`::` →
     /// `.`, because `git check-ref-format` forbids `:` in a ref) — one flat segment at
     /// any namespace depth — and the `<token>` never contains a `/`, so the branch
     /// still round-trips unambiguously to its `<service>/<token>` scratch/dir leaf.
@@ -725,9 +725,9 @@ mod tests {
         std::fs::write(dir.path().join("selfdev").join("selfdev.afkd"), src)
             .expect("write the package");
         let env = |_: &str| None;
-        let outcome = afkd_config::load_v2(
+        let outcome = afkd_lang::load_v2(
             &dir.path().join("daemon.afkd"),
-            &afkd_config::V2Options {
+            &afkd_lang::V2Options {
                 installed: &[],
                 schemas: &NoPlugins,
                 env: &env,
@@ -794,10 +794,7 @@ bosse :: service(interval) {
         let raw = token.as_str().to_string();
         // Every branch any of these copies would cut is one `check-ref-format` accepts.
         for name in develop.iter().chain(bosse) {
-            assert_check_ref_format(&format!(
-                "afkd/run/{}/{raw}",
-                afkd_config::name_segment(name)
-            ));
+            assert_check_ref_format(&format!("afkd/run/{}/{raw}", afkd_lang::name_segment(name)));
         }
 
         let repo = init_repo();

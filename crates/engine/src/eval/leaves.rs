@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use afkd_config::{instance_base, LifecycleAction};
+use afkd_lang::{instance_base, LifecycleAction};
 
 use super::node::{Flow, Node};
 use super::Interpreter;

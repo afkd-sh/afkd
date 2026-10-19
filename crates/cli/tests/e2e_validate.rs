@@ -146,7 +146,7 @@ fn every_shipped_example_passes_the_real_validate_binary() {
         read.extend(checked_files(entry, &stdout));
         let top = entry.with_file_name("top.afkd");
         if top.exists() {
-            afkd_config::load_top(&top, &|_| None).unwrap_or_else(|findings| {
+            afkd_lang::load_top(&top, &|_| None).unwrap_or_else(|findings| {
                 panic!(
                     "examples/{} does not read clean: {findings:?}",
                     relative(&top)

@@ -474,10 +474,10 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
 
-    use afkd_config::{SettingsEntry, SettingsTree, SettingsValue};
     use afkd_engine::log::CapturedOutput;
     use afkd_engine::process::ProcessGroups;
     use afkd_engine::testutil::RecordingSink;
+    use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
 
     use crate::plugins::Plugins;
 

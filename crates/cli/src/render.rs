@@ -2,7 +2,7 @@
 //! the pre-config load banner, the generic unexpected-error path, and the run-mode
 //! lines. All styling lives here; `afkd-app` stays free of terminal concerns.
 
-use afkd_app::afkd_config::{ConfigError, ConfigWarning, Finding};
+use afkd_app::afkd_lang::{ConfigError, ConfigWarning, Finding};
 use afkd_app::{
     BootstrapError, CardLine, CardRow, DefaultConfigPathError, FmtFault, InstallReport,
     PluginUpdate, PluginVerbError, PluginsReport, ProbeFinding, ProbeOutcome, ReadinessReport,
@@ -630,7 +630,7 @@ pub(crate) fn queue_usage() {
 /// **interpolated** from `MAX_QUEUE_PARALLELISM`, never restated, so it cannot drift from the
 /// band the config layer and the daemon enforce.
 pub(crate) fn queue_usage_line() -> String {
-    let max = afkd_app::afkd_config::MAX_QUEUE_PARALLELISM;
+    let max = afkd_app::afkd_lang::MAX_QUEUE_PARALLELISM;
     format!(
         "afkd: queue parallelism must be a whole number from 0 to {max}: \
          afkd queue NAME [0-{max}]"
@@ -1816,7 +1816,7 @@ mod tests {
         // **rebuilt** from `MAX_QUEUE_PARALLELISM` rather than restated, so a bound changed in
         // one constant cannot leave the CLI refusing by the old number. A hard-coded `32`
         // here would not catch that, so the expectation is composed the same way.
-        let max = afkd_app::afkd_config::MAX_QUEUE_PARALLELISM;
+        let max = afkd_app::afkd_lang::MAX_QUEUE_PARALLELISM;
         assert_eq!(
             queue_usage_line(),
             format!(

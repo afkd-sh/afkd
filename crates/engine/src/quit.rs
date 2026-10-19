@@ -17,7 +17,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use afkd_config::{fold_name, instance_base};
+use afkd_lang::{fold_name, instance_base};
 
 /// Where a quit reads the run times it orders services by. Satisfied by the daemon over
 /// what it already has; the [`NoRunTimes`] default knows nothing, so every service lands

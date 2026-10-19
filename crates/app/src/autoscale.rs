@@ -45,16 +45,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
-use afkd_config::{
-    instance_base, instance_name, instance_split, Config, PoolSpec, Service, ENV_INSTANCE,
-    MAX_INSTANCES,
-};
 use afkd_engine::active_runs::ActiveRuns;
 use afkd_engine::clock::{Clock, WaitOutcome};
 use afkd_engine::control::{ControlSender, ServiceControl};
 use afkd_engine::queue::QueueRegistry;
 use afkd_engine::report::Reporter;
 use afkd_engine::sync::StopToken;
+use afkd_lang::{
+    instance_base, instance_name, instance_split, Config, PoolSpec, Service, ENV_INSTANCE,
+    MAX_INSTANCES,
+};
 use afkd_system::ChildProcessGroups;
 
 use crate::factories::ProviderRegistry;

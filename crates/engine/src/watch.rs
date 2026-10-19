@@ -62,7 +62,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use afkd_config::glob_matches;
+use afkd_lang::glob_matches;
 
 use crate::clock::{Clock, WaitOutcome};
 use crate::context::RunContext;

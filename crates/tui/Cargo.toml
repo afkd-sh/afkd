@@ -12,7 +12,7 @@ workspace = true
 
 [dependencies]
 afkd-engine.workspace = true
-afkd-config.workspace = true
+afkd-lang.workspace = true
 # The backend is reached only through `ratatui::crossterm::`, so crossterm is a
 # transitive dep: `ratatui-crossterm`'s default `crossterm_0_29` feature picks it.
 ratatui = "0.30"

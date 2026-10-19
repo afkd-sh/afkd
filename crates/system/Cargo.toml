@@ -11,7 +11,7 @@ description = "afkd generic effectful adapters: the real command/filesystem/git-
 workspace = true
 
 [dependencies]
-afkd-config.workspace = true
+afkd-lang.workspace = true
 afkd-engine.workspace = true
 afkd-sandbox.workspace = true
 jiff = "0.2.29"
@@ -21,5 +21,4 @@ signal-hook = "0.4"
 
 [dev-dependencies]
 afkd-engine = { workspace = true, features = ["testutil"] }
-afkd-lang.workspace = true
 tempfile = "3"
