@@ -1,12 +1,11 @@
-//! Dependency-free RFC-3339 / ISO-8601 decoding: the one timestamp reader the
-//! forge clients share, so a comment/review watermark reads the same instant
-//! whichever forge reported it.
+//! Dependency-free RFC-3339 / ISO-8601 decoding: the timestamp reader the plugin
+//! trigger decodes a comment's `at` with.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Parse an RFC-3339 / ISO-8601 timestamp into a [`SystemTime`], dependency-free.
 ///
-/// Handles the forms a forge emits: `2026-06-27T12:34:56Z`, a numeric offset
+/// Handles the forms an upstream emits: `2026-06-27T12:34:56Z`, a numeric offset
 /// `…+02:00`/`…-05:00`, and fractional seconds `…12:34:56.789Z`. Returns `None`
 /// for anything it cannot read, so a malformed timestamp degrades to a default
 /// rather than panicking. Only times at or after the Unix epoch are represented.
@@ -82,9 +81,7 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    //! The three groups the vendor clients each carried a copy of, folded here with
-    //! the function they prove. They were assertion-for-assertion identical across
-    //! the three (only comment density differed), so this is the richest copy.
+    //! The decoder's forms, offsets and malformed inputs.
 
     use super::*;
 

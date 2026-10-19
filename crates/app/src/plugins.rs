@@ -28,7 +28,7 @@
 //! manifest, and nothing writes one that is already installed.
 //!
 //! [`load_from`](Plugins::load_from) is **pure over a path**: it takes the root to walk, and
-//! names no vendor and no environment variable. [`Plugins::discover`] is the one-line wrapper that resolves the
+//! names no plugin and no environment variable. [`Plugins::discover`] is the one-line wrapper that resolves the
 //! real root through [`paths::plugins_dir`](crate::paths::plugins_dir), and only the
 //! registry's discovery constructors reach it.
 

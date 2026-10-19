@@ -1,9 +1,11 @@
 //!
-//! The four trackers afkd once built in are plugins now, and the rule for that
-//! move is that the core does not name them or describe their logic — not in code, not
-//! in comments, not in tests, fixtures or tools. A test that needs an arbitrary tracker
-//! word uses a made-up one (`kanban`); a comment that explained a decision by pointing
-//! at one vendor explains the behaviour instead.
+//! Two groups of plugins moved out to the afkd-plugins repository: the four trackers
+//! afkd once built in, and the `@afkd/` dashboard companion first written here (its
+//! name is `web-` joined to `top`, never spelled whole in this file). The rule
+//! for that move is that the core does not name them or describe their logic — not in
+//! code, not in comments, not in tests, fixtures or tools. A test that needs an
+//! arbitrary plugin word uses a made-up one (`kanban`); a comment that explained a
+//! decision by pointing at one of them explains the behaviour instead.
 //!
 //! The walk covers every file `git ls-files` lists, so a new crate, tool or fixture is
 //! in scope the day it is tracked. What is exempt, and why:
@@ -25,17 +27,19 @@ use std::process::Command;
 const REPO_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
 // Each name is built from two halves: this file is walked like every other and exempts
-// nothing of its own, so it must not spell what it forbids.
-const NAME_HALVES: [[&str; 2]; 4] = [
+// nothing of its own, so it must not spell what it forbids. The four trackers first —
+// `names()[3]` is the hosting word — then the dashboard companion's install leaf.
+const NAME_HALVES: [[&str; 2]; 5] = [
     ["tre", "llo"],
     ["gi", "tea"],
     ["git", "lab"],
     ["git", "hub"],
+    ["web-", "top"],
 ];
 
 /// Path prefixes the walk skips.
 const EXEMPT_PREFIXES: &[&str] = &[
-    "docs/",    // the manuals and ADRs, which may show how to set a tracker plugin up
+    "docs/",    // the manuals and ADRs, which may show how to set a moved plugin up
     "web/",     // the site's sources, which publish those manuals
     ".github/", // the CI workflows, whose context syntax spells the hosting word
 ];
@@ -57,8 +61,8 @@ const HOST_FORMS: &[&str] = &[
     "GitHub Actions",
 ];
 
-/// The four names, joined from their [`NAME_HALVES`].
-fn names() -> [String; 4] {
+/// The five names, joined from their [`NAME_HALVES`].
+fn names() -> [String; 5] {
     NAME_HALVES.map(|halves| halves.concat())
 }
 
@@ -75,9 +79,9 @@ fn is_word_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
-/// Every line of `text` naming a tracker as a whole word, with its 1-based number and
-/// its trimmed text. ASCII lower-casing keeps every byte offset, so the host forms can
-/// be blanked in place and a boundary read off the neighbouring bytes.
+/// Every line of `text` naming a moved plugin as a whole word, with its 1-based number
+/// and its trimmed text. ASCII lower-casing keeps every byte offset, so the host forms
+/// can be blanked in place and a boundary read off the neighbouring bytes.
 fn mentions(text: &str) -> Vec<(usize, String)> {
     let names = names();
     text.lines()
@@ -102,7 +106,7 @@ fn mentions(text: &str) -> Vec<(usize, String)> {
 }
 
 #[test]
-fn no_tracker_name_outside_docs_and_site() {
+fn no_moved_plugin_name_outside_docs_and_site() {
     let root = Path::new(REPO_ROOT);
     let output = Command::new("git")
         .arg("-C")
@@ -147,9 +151,10 @@ fn no_tracker_name_outside_docs_and_site() {
     );
     assert!(
         hits.is_empty(),
-        "tracker names outside docs/ and web/ (the trackers are plugins; the core names \
-         none of them):\n{}\n\nReword each one vendor-neutral. If it is where afkd is \
-         hosted, extend HOST_FORMS in crates/cli/tests/no_tracker_names.rs instead.",
+        "names of plugins afkd no longer ships, outside docs/ and web/ (they live in \
+         afkd-plugins; the core names none of them):\n{}\n\nReword each one neutral. If \
+         it is where afkd is hosted, extend HOST_FORMS in \
+         crates/cli/tests/no_moved_plugin_names.rs instead.",
         hits.join("\n")
     );
 }
@@ -214,6 +219,21 @@ fn a_name_inside_an_identifier_is_not_a_word() {
 }
 
 #[test]
+fn the_install_form_of_every_name_is_a_mention() {
+    // How an operator installs a plugin, and how a fixture would name one: the scope
+    // prefix ends in `/`, so the name after it is a whole word, for the hyphenated one too.
+    for name in names() {
+        for hit in [
+            format!("afkd install @afkd/{name}"),
+            format!("  \"@afkd/{name}\" = {{ version = \"1\" }}"),
+            format!("plugins/@afkd/{name}/afkd-plugin.toml"),
+        ] {
+            assert_eq!(mentions(&hit), vec![(1, hit.trim().to_string())], "{hit}");
+        }
+    }
+}
+
+#[test]
 fn only_the_docs_the_site_the_ci_and_the_scanner_are_exempt() {
     for path in [
         "docs/x.md",
@@ -226,7 +246,7 @@ fn only_the_docs_the_site_the_ci_and_the_scanner_are_exempt() {
     }
     for path in [
         "crates/tui/README.md",
-        "crates/cli/tests/no_tracker_names.rs",
+        "crates/cli/tests/no_moved_plugin_names.rs",
         "examples/docs/x.conf",
     ] {
         assert!(!exempt(path), "{path}");

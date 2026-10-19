@@ -11,7 +11,7 @@ use crate::package::{InstalledPlugin, PluginShape};
 use crate::schema::{PluginSchema, Schemas};
 
 /// The tracker plugin the manuals' tracker fences import, as its leaf's two halves:
-/// `no_tracker_names.rs` walks this crate too, and nothing here may spell the name.
+/// `no_moved_plugin_names.rs` walks this crate too, and nothing here may spell the name.
 const TRACKER_LEAF: [&str; 2] = ["tre", "llo"];
 
 /// The manifest the manuals' tracker fences are checked against: a transcription of the

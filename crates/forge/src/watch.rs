@@ -9,7 +9,7 @@
 //! invisible to the run it is about. On a unit whose terminal lifecycle closes it,
 //! it is invisible for good.
 //!
-//! This module closes that window. A vendor opens a [`UnitWatcher`] over its claimed
+//! This module closes that window. A units half opens a [`UnitWatcher`] over its claimed
 //! unit; [`run_watch`] drives it on a timer for the extent of one attempt and pushes
 //! what it reports into the run's [`Inbox`], where the worker provider delivers it
 //! into the live conversation.
@@ -43,10 +43,10 @@ use afkd_engine::trigger::{wait_or_poke, RunWait};
 use afkd_lang::DurationSpec;
 
 use crate::claim::is_claim;
+use crate::drive::Diagnostics;
 use crate::feedback::{render_feedback_section, FeedbackItem};
-use crate::Diagnostics;
 
-/// A vendor's live view of one claimed unit, polled while its run is in flight.
+/// A units half's live view of one claimed unit, polled while its run is in flight.
 ///
 /// Implementations own a **cursor** (the newest thing they have already reported) and
 /// are responsible for never reporting the same thing twice: the spine polls on a
@@ -61,7 +61,7 @@ pub trait UnitWatcher: Send {
     /// tick of a quiet unit gives.
     ///
     /// Network failures are the implementation's to swallow: a watch that cannot
-    /// reach the forge reports nothing and is tried again next tick. A run must never
+    /// reach the upstream reports nothing and is tried again next tick. A run must never
     /// fail because the thing watching it did.
     fn poll(&mut self) -> Vec<String>;
 
@@ -133,13 +133,13 @@ impl Watch {
 
     /// Poll **now** rather than at the next tick — the doorbell path.
     ///
-    /// The mechanism: A forge trigger's [`run_now`](afkd_engine::trigger::Trigger::run_now)
+    /// The mechanism: the plugin trigger's [`run_now`](afkd_engine::trigger::Trigger::run_now)
     /// — what an inbound `webhook`, an `afkd_trigger` step, and the operator's `[t]`
     /// key all resolve to — already wakes an *idle* trigger to poll at once. On a
     /// **busy** one that call could previously do nothing but queue one follow-up run
     /// behind the run in flight. Routing it here as well means the same doorbell also
     /// re-reads the unit the run is working on, so a comment posted through a
-    /// webhook-backed forge reaches the agent in the time the HTTP request takes
+    /// webhook-backed upstream reaches the agent in the time the HTTP request takes
     /// rather than at the end of the watch interval.
     ///
     /// No payload is read and no new trust surface opens: the delivery says only
@@ -158,7 +158,7 @@ impl Watch {
     /// Stop the polling thread and wait for it to leave. Idempotent, and safe to call
     /// on a watch whose thread has already ended.
     ///
-    /// The plain teardown, kept for the path that cannot ask anything of the forge: a
+    /// The plain teardown, kept for the path that cannot ask anything of the upstream: a
     /// run that panicked. Every ordinary path takes
     /// [`end_with_sweep`](Self::end_with_sweep) instead.
     pub fn end(mut self) {
@@ -171,7 +171,7 @@ impl Watch {
     ///
     /// The read happens **after** the join, so it cannot race the polling thread and
     /// cannot be raced by it: what it finds is by construction what arrived too late
-    /// for any agent. A sweep that cannot reach the forge reports nothing —
+    /// for any agent. A sweep that cannot reach the upstream reports nothing —
     /// [`CommentWatcher::poll`] swallows a failed fetch by contract — so a flaky
     /// network ends the run exactly as it did before the sweep existed, rather than
     /// holding a claim open.
@@ -206,7 +206,7 @@ pub struct WatchPoke {
 }
 
 impl WatchPoke {
-    /// Wake the watch: poll now rather than at the next tick. See [`Watch::poke`].
+    /// Wake the watch: poll now rather than at the next tick. See [`Watch::poke_handle`].
     pub fn poke(&self) {
         self.gate.request();
     }
@@ -275,7 +275,7 @@ pub fn run_watch(
     }
 }
 
-/// One comment as the watch sees it: the vendor-neutral shape every upstream's own
+/// One comment as the watch sees it: the neutral shape every upstream's own
 /// comment maps onto at the fetch site.
 ///
 /// An id may be a number or an opaque string, and an author's identity key may differ
@@ -283,14 +283,14 @@ pub fn run_watch(
 /// `String` id and separates the **identity** key from the **display** handle.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WatchedComment {
-    /// The comment's stable identity, however the vendor spells it. The watch's
+    /// The comment's stable identity, however the upstream spells it. The watch's
     /// cursor is a set of these.
     pub id: String,
     /// Who wrote it, as an **identity key** — the value that equals the claim
     /// identity when afkd wrote it. Never shown.
     pub author: String,
     /// Who wrote it, as a **display handle** — what the brief attributes the comment
-    /// to. Equal to `author` on the forges whose login is both.
+    /// to. Equal to `author` on an upstream whose login is both.
     pub author_name: String,
     /// The body, verbatim.
     pub body: String,
@@ -298,14 +298,14 @@ pub struct WatchedComment {
     pub at: SystemTime,
 }
 
-/// Fetch the unit's current comments. `None` is a failure to reach the forge — never
+/// Fetch the unit's current comments. `None` is a failure to reach the upstream — never
 /// an empty thread — so the watch can tell "nothing new" from "could not look" and
 /// hold its cursor rather than lose a message.
 pub type FetchComments = Box<dyn FnMut() -> Option<Vec<WatchedComment>> + Send>;
 
 /// The shared [`UnitWatcher`]: re-read a unit's comments, deliver what is new, and
-/// record it in the attempt's brief. Every forge vendor's watch is this, plus a
-/// closure that fetches and maps its own comment type.
+/// record it in the attempt's brief. The plugin trigger's watch is this, plus a
+/// closure that fetches and maps the plugin's comments.
 ///
 /// **The cursor is the set of comment ids seen, not a timestamp watermark.** The two
 /// differ exactly where it matters: afkd's own comments move a watermark forward, so
@@ -324,8 +324,8 @@ pub struct CommentWatcher {
     /// What the **claim** remembers: the cursor this watcher advances, and everything
     /// already delivered on the unit.
     memory: ClaimMemory,
-    /// The sentence that heads a delivered message, naming the unit in the vendor's
-    /// own words ("this issue", "this card", "this pull request").
+    /// The sentence that heads a delivered message, naming the unit ("this work
+    /// item").
     noun: &'static str,
 }
 
@@ -360,11 +360,11 @@ pub struct ClaimMemory {
     pub cursor: Arc<Mutex<WatchCursor>>,
 }
 
-/// Everything a [`CommentWatcher`] needs that is *not* vendor-specific, bundled
-/// because these five travel together through every vendor's `watch_unit` and
+/// Everything a [`CommentWatcher`] needs that is *not* the upstream's own, bundled
+/// because these five travel together through a units half's `watch_unit` and
 /// pushed four of them past clippy's argument-count line individually.
 ///
-/// The split is the same one the module draws everywhere else: the vendor supplies
+/// The split is the same one the module draws everywhere else: the units half supplies
 /// the fetch (its client, its locator, its comment type), the spine supplies this.
 pub struct WatchSpec<'a> {
     /// The claim identity. afkd's own comments are never delivered back to it: an
@@ -377,8 +377,8 @@ pub struct WatchSpec<'a> {
     /// one per **claim**, so a retry attempt can recover what an earlier one was told
     /// and cannot be told it a second time (see [`CommentWatcher::new`]).
     pub memory: ClaimMemory,
-    /// How a delivered message names the unit ("this issue", "this card", …). The
-    /// vendors whose one module serves two triggers pass their own.
+    /// How a delivered message names the unit; the plugin trigger passes its neutral
+    /// noun ("this work item").
     pub noun: &'static str,
 }
 
@@ -447,10 +447,10 @@ impl CommentWatcher {
     /// [`sweep`](UnitWatcher::sweep), which differ only in the `when` their header
     /// says the comments arrived.
     fn read(&mut self, when: &str) -> Vec<String> {
-        // A forge that cannot be reached this tick says nothing and holds its cursor:
+        // An upstream that cannot be reached this tick says nothing and holds its cursor:
         // the run continues, and the next tick tries again. Never a fault — a run must
         // not fail because the thing watching it did. The same swallow is what makes a
-        // sweep that cannot reach the forge end the run as it did before.
+        // sweep that cannot reach the upstream end the run as it did before.
         let Some(comments) = (self.fetch)() else {
             return Vec::new();
         };
@@ -671,7 +671,7 @@ mod tests {
     }
 
     /// The run's stop reaches the watch too: a daemon shutting down mid-run does not
-    /// leave a poller talking to the forge.
+    /// leave a poller talking to the upstream.
     #[test]
     fn stopping_the_run_stops_the_watch() {
         let (watcher, calls) = scripted(vec![]);
@@ -777,9 +777,9 @@ mod tests {
 
     // --- The run-end sweep ---
 
-    /// A live comment thread standing in for the forge: what a fetch would return, plus
-    /// the two things a sweep test has to read off it — how many times it was fetched,
-    /// and whether the forge is reachable at all.
+    /// A live comment thread standing in for the upstream: what a fetch would return,
+    /// plus the two things a sweep test has to read off it — how many times it was
+    /// fetched, and whether the upstream is reachable at all.
     #[derive(Default)]
     struct Thread {
         comments: Mutex<Vec<WatchedComment>>,
@@ -940,13 +940,13 @@ mod tests {
 
         stop.stop();
         assert_eq!(watch.end_with_sweep(&stop), Unheard::none());
-        assert_eq!(thread.fetches(), 0, "no board call on the way down");
+        assert_eq!(thread.fetches(), 0, "no upstream call on the way down");
     }
 
-    /// A sweep that cannot reach the forge ends the run exactly as it did before the
-    /// sweep existed — no fault, no round. And it holds its cursor: the comment it
-    /// could not read is still news to the claim's next watcher, which is what keeps
-    /// this assertion from passing vacuously.
+    /// A sweep that cannot reach the upstream ends the run exactly as it did before
+    /// the sweep existed — no fault, no round. And it holds its cursor: the comment
+    /// it could not read is still news to the claim's next watcher, which is what
+    /// keeps this assertion from passing vacuously.
     #[test]
     fn a_sweep_that_cannot_reach_the_forge_reports_nothing() {
         let thread = Thread::claimed();
@@ -1041,7 +1041,7 @@ mod tests {
         thread.say(
             "c3",
             "rival-bot",
-            &crate::claim::claim_text("rival-bot"),
+            &format!("{} owner=rival-bot", crate::claim::CLAIM_MARKER),
             250,
         );
         let memory = ClaimMemory::default();

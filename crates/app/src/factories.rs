@@ -2,8 +2,8 @@
 //! the vendor-blind worker router, and the per-vendor factory functions that
 //! validate a service's settings and construct its worker/trigger.
 //!
-//! This is the one place in the system that names Claude and Codex; `config` and
-//! `engine` never learn a vendor exists, and an issue tracker arrives as an installed
+//! This is the one place in the system that names Claude and Codex; `lang` and
+//! `engine` never learn a vendor exists, and an upstream integration arrives as an installed
 //! plugin rather than a factory here (ADR-0082's 2026-09-26 amendment). The crate root
 //! reaches this concern through a small `pub(crate)` seam — [`ProviderRegistry`]
 //! (built once and looked up per service), the factory I/O types [`ServiceCtx`] /
@@ -87,6 +87,9 @@ type BuiltRouter = (
 pub(crate) type TriggerFactory =
     fn(&SettingsTree, &ServiceCtx, &Arc<ChildProcessGroups>) -> Result<BuiltTrigger, ConfigError>;
 
+/// A constructed trigger plus how its runner should obtain each run's scratch
+/// directory — the provider declares whether it prepares scratch itself (the
+/// plugin trigger does; the interval trigger does not).
 pub(crate) struct BuiltTrigger {
     // `Arc<dyn Trigger + Send + Sync>` (not `Box`) so the supervisor can retain the
     // recipe and re-arm the service on a fresh thread after a control Stop/Start
@@ -96,7 +99,7 @@ pub(crate) struct BuiltTrigger {
     /// Whether this is the `manual` (operator-`t`-only) trigger (ADR-0050 §6a): the pure
     /// naming-layer signal the wiring hands the keyless [`ScratchPolicy::PerRunSubdir`] so
     /// an on-demand run's run id carries `-m` in the attempt slot. Only
-    /// [`manual_trigger_factory`] sets `true`; every scheduled/vendor trigger leaves it
+    /// [`manual_trigger_factory`] sets `true`; every scheduled/plugin trigger leaves it
     /// `false`. The claim/dedup path is untouched.
     pub(crate) manual: bool,
     /// Whether this trigger **claims a unit** and so exports a `@{run:thread}` onto the
@@ -143,17 +146,17 @@ pub(crate) struct ServiceCtx {
     /// every attached `afkd top` client; the no-op handle on the hermetic
     /// `validate`/`doctor` build, which binds no reporter.
     pub(crate) report: afkd_engine::report::ReportHandle,
-    /// The civil-time clock a vendor `CallerPrepared` trigger mints its per-run dir
+    /// The civil-time clock the plugin trigger (`CallerPrepared`) mints its per-run dir
     /// names against (ADR-0050 §5): the same shared [`SystemLogClock`] the sink stamps
-    /// with, so a run's dir name and its log stamps read one instant. The vendor
-    /// triggers take the engine's `Arc<dyn LogClock>` (staying hermetic — they name no
+    /// with, so a run's dir name and its log stamps read one instant. The plugin
+    /// trigger takes the engine's `Arc<dyn LogClock>` (staying hermetic — it names no
     /// tz library).
     pub(crate) naming_clock: Arc<dyn afkd_engine::logclock::LogClock>,
-    /// The per-run file-log tee (ADR-0050 §4) a vendor `CallerPrepared` trigger installs
+    /// The per-run file-log tee (ADR-0050 §4) the plugin trigger (`CallerPrepared`) installs
     /// each run's `run.log` into. `Some` on the run path, `None` on the
     /// `validate`/`doctor` build (which never runs).
     pub(crate) run_log: Option<Arc<afkd_engine::log::RunFileTee>>,
-    /// The per-run trace sink (ADR-0068) a vendor `CallerPrepared` trigger arms each run's
+    /// The per-run trace sink (ADR-0068) the plugin trigger (`CallerPrepared`) arms each run's
     /// `trace.jsonl` on, beside its `run.log`. The **same** `Arc<JsonlTraceSink>` the
     /// service's `TraceHandle` fans events to, so whichever seam runs arms/clears one sink.
     /// `Some` on the run path, `None` on the `validate`/`doctor` build (which never runs).
@@ -164,10 +167,11 @@ pub(crate) struct ServiceCtx {
     /// warnings and must never bind a socket (a detached source is used instead).
     pub(crate) webhook_bind: bool,
     /// The `queue NAME { priority … }` lane this service joined (ADR-0009), `None` when
-    /// it named none. Read only by the seven **claim-bearing** trigger factories —
-    /// exactly as `webhook_bind` is read only by one — because a forge beat claims a unit
-    /// remotely before it reaches the runner and so has to hold the lane from above the
-    /// poll. That is also why the level has to reach here and not only the
+    /// it named none. Read only by the plugin trigger factory, the one **claim-bearing**
+    /// trigger — exactly as `webhook_bind` is read only by one — because a plugin
+    /// trigger's beat claims a unit remotely before it reaches the runner and so has to
+    /// hold the lane from above the poll. That is also why the level has to reach here
+    /// and not only the
     /// `QueuedRunner`: for a poller, the pre-poll acquire is the one that decides its
     /// place in the line. The keyless triggers keep gating through the `QueuedRunner`
     /// alone. `None` on the hermetic `validate`/`doctor` build, like `run_log`/
@@ -194,8 +198,8 @@ pub(crate) fn unit_ephemeral_scratch(root: Option<PathBuf>) -> Option<(PathBuf, 
 }
 
 /// The claim-journal binding for `ctx`'s service (ADR-0059), or `None` off the
-/// headless run path (where no journal is installed). The forge trigger factories hand
-/// this to each trigger so it records/releases/reaps its claimed units.
+/// headless run path (where no journal is installed). The plugin trigger factory hands
+/// this to its trigger so it records/releases/reaps its claimed units.
 fn claim_tracker(ctx: &ServiceCtx) -> Option<afkd_engine::claimjournal::ClaimTracker> {
     crate::claims::current_claim_journal().map(|journal| {
         afkd_engine::claimjournal::ClaimTracker::new(journal, ctx.service_name.clone())
@@ -244,7 +248,7 @@ pub(crate) enum WorkerProvision<'a> {
 }
 
 /// The `kind → provider` map. The only vendor-aware place in the system;
-/// `config` and `engine` never learn a vendor exists.
+/// `lang` and `engine` never learn a vendor exists.
 ///
 /// It carries **two** tiers since ADR-0082: the compiled-in factories, and whatever is
 /// installed under `<config dir>/plugins`. The plugin tier is an owned [`Plugins`] value
@@ -259,8 +263,9 @@ pub struct ProviderRegistry {
 }
 
 impl ProviderRegistry {
-    /// The compiled-in registry: the seven vendor-blind triggers and the two workers, and
-    /// **no** plugins. A tracker is not added here: it is a plugin an operator installs.
+    /// The compiled-in registry: the seven keyless triggers and the two workers, and
+    /// **no** plugins. An upstream integration is not added here: it is a plugin an
+    /// operator installs.
     pub fn builtin() -> Self {
         let mut workers: HashMap<&'static str, WorkerFactory> = HashMap::new();
         workers.insert(afkd_claude::WORKER_KIND, claude_worker_factory);
@@ -1236,10 +1241,11 @@ mod tests {
         }
     }
 
-    /// The compiled-in registry is exactly the vendor-blind kinds and the two workers: an
-    /// issue tracker is an installed plugin (ADR-0082), never a factory compiled in here.
+    /// The compiled-in registry is exactly the keyless kinds and the two workers: an
+    /// upstream integration is an installed plugin (ADR-0082), never a factory compiled
+    /// in here.
     #[test]
-    fn the_builtin_registry_carries_only_the_vendor_blind_kinds() {
+    fn the_builtin_registry_carries_only_the_keyless_kinds() {
         let providers = ProviderRegistry::builtin();
         assert_eq!(
             providers.trigger_kinds(),
@@ -1249,7 +1255,7 @@ mod tests {
     }
 
     /// **No silent widening.** The duration-key tables and the registry are two lists of the
-    /// same kinds, so a vendor registered without answering "which of your keys is a
+    /// same kinds, so a kind registered without answering "which of your keys is a
     /// duration?" would silently fall through [`lookup`]'s `&[]` and keep the byte-compare —
     /// invisibly. Set equality in both directions: a new kind cannot skip declaring, and a
     /// removed one cannot leave a row behind.

@@ -13,8 +13,8 @@ members = [
     # backends: implement a core seam for one mechanism
     "crates/bwrap",    # Confiner impl for bubblewrap
 
-    # vendor base: shared forge scaffold
-    "crates/forge",    # vendor-blind drive scaffold for the forge triplet
+    # plugin spine: the unit-drive base a plugin trigger runs on
+    "crates/forge",    # poll → claim → attempt spine a plugin trigger runs on
 
     # vendor workers: implement engine::Worker
     "crates/claude",   # spawns `claude`
@@ -30,7 +30,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.372"
+version = "0.2.373"
 edition = "2021"
 license = "MIT"
 homepage = "https://afkd.sh"
@@ -57,7 +57,7 @@ afkd-system = { path = "crates/system" }
 # backends
 afkd-bwrap = { path = "crates/bwrap" }
 
-# vendor base
+# plugin spine
 afkd-forge = { path = "crates/forge" }
 
 # vendor workers
@@ -80,9 +80,7 @@ uuid = { version = "1", features = ["v5"] }
 # writes one, so the writer half is left out — `parse` + `serde` only. The first format in
 # this workspace afkd does not own, and the one place a third-party parser is trusted.
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
-# The one-shot HTTP client, shared by the forge spine's pooled JSON drive and the plugin
-# tarball fetch (ADR-0082 §11). Promoted to the workspace so two crates cannot pin the
-# transport independently.
+# The one-shot HTTP client of the plugin tarball fetch (ADR-0082 §11).
 ureq = "3"
 
 # The compiler's per-declaration and per-diagnostic work is mostly std collections and

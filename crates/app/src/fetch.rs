@@ -10,12 +10,8 @@
 //! tempdir with no verb around them.
 //!
 //! **This module owns afkd's only anonymous binary download and its only `git` spawn
-//! outside a worktree.** The HTTP call lives here rather than in `afkd_forge`'s `http`
-//! because that module is a JSON-API scaffold — a shared pooled agent keyed for
-//! long-lived polling, per-vendor error vocabularies, a URI-eliding mapper protecting
-//! credentials — and a one-shot anonymous GET is not that shape. The `git` spawn goes
-//! through [`ChildProcessGroups`], the ADR-0008 §7 chokepoint, like every other child
-//! this product starts.
+//! outside a worktree.** The `git` spawn goes through [`ChildProcessGroups`], the
+//! ADR-0008 §7 chokepoint, like every other child this product starts.
 //!
 //! **An archive is untrusted input.** A tar member may name an absolute path or climb out
 //! of the directory it is unpacked into, so every entry is checked *before* it is written

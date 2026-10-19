@@ -5,10 +5,9 @@
 //! ordered by whoever collected them.
 
 /// One piece of human feedback delivered to the brief: the commenter's name
-/// alongside what they said. The forges each parse an author at the filter site
-/// (`login` / `username`) and used to discard it, leaving the agent an
-/// undifferentiated stream; carrying it here is what lets a brief read as a thread
-/// with speakers. `author` is a display handle, not an identity key — nothing
+/// alongside what they said. Carrying the author is what lets a brief read as a
+/// thread with speakers rather than an undifferentiated stream. `author` is a display
+/// handle, not an identity key — nothing
 /// routes or gates on it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FeedbackItem {
@@ -54,7 +53,7 @@ mod tests {
     }
 
     /// Two speakers in a disagreeing thread: each line is attributed, and the slice
-    /// order (oldest-first, as the vendors sort it) is the rendered order.
+    /// order (oldest-first, as the upstream sorts it) is the rendered order.
     #[test]
     fn two_commenters_each_get_their_own_attributed_line() {
         let s = render_feedback_section(

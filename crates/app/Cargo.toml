@@ -19,7 +19,7 @@ afkd-sandbox.workspace = true
 afkd-system.workspace = true
 afkd-claude.workspace = true
 afkd-codex.workspace = true
-# The vendor-blind unit-drive spine (ADR-0082 §4): a plugin trigger is a `ForgeUnits`
+# The unit-drive spine (ADR-0082 §4): a plugin trigger is a `ForgeUnits`
 # half over `UnitTrigger`, so the lane acquire, the claim journal, the run-id mint,
 # the attempt bound and the framed scratch write are the spine's own, not a copy
 # written for the plugin.
@@ -35,8 +35,7 @@ serde_json = "1"
 # is read at discovery and never written, so this is the read half of `toml` only.
 toml.workspace = true
 # The tarball leg of `afkd install` (ADR-0082 §11): one anonymous GET, whose streamed body
-# is capped and piped straight through the two decoders below. The same client the forge
-# spine drives, pinned once in the workspace.
+# is capped and piped straight through the two decoders below. Pinned in the workspace.
 ureq.workspace = true
 # The `.tar.gz` a forge's archive endpoint serves, unpacked **in process**: the entry guard
 # that refuses an absolute or `..`-bearing member is afkd's own, not a trust in the host's

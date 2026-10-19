@@ -1,31 +1,31 @@
-//! afkd **unit-drive base layer**: the vendor-blind spine a plugin trigger runs on
-//! (ADR-0082 §4).
+//! afkd **unit-drive base layer**: the spine a plugin trigger runs on (ADR-0082 §4).
 //!
 //! Every slice here depends only on `afkd_lang`/`afkd_engine` + std and names no
-//! vendor concept:
+//! upstream concept:
 //!
 //! - the **unit-drive spine** ([`drive`]): the whole poll → claim → attempt →
-//!   terminal-lifecycle loop, as [`UnitTrigger`] over a [`ForgeUnits`] half — the
-//!   identity resolve, the stale-claim reap (ADR-0059), the claim journalling, the §5
-//!   run-id mint, the scratch layout write, the attempt bound and its three-way
-//!   [`UnitOutcome`], the caught-panic path, and the poll cadence;
+//!   terminal-lifecycle loop, as [`UnitTrigger`](drive::UnitTrigger) over a
+//!   [`ForgeUnits`](drive::ForgeUnits) half — the identity resolve, the stale-claim
+//!   reap (ADR-0059), the claim journalling, the §5 run-id mint, the scratch layout
+//!   write, the attempt bound and its three-way [`UnitOutcome`](drive::UnitOutcome),
+//!   the caught-panic path, and the poll cadence;
 //! - the **drive scaffold**: the per-attempt [`RunFileLog`], the run-id mint
 //!   ([`unit_run_id`]), the poison-recovering [`lock`], the panic-payload renderer
-//!   ([`panic_message`]), the feedback-section renderer ([`render_feedback_section`]),
-//!   the fixed scratch/run filenames ([`RUN_LOG_FILE`], [`TRACE_FILE`], [`TASK_FILE`],
-//!   [`ISSUE_DIR`], [`NUMBER_FILE`]), the untrusted-text frame the spine writes
-//!   [`TASK_FILE`] under ([`brief`]), and the shared timestamp reader ([`rfc3339`]);
-//! - the **claim marker** ([`claim`]): the text a run writes into the unit's
-//!   append-only comment log to hold it, its renewal text, the predicate that
-//!   recognizes one, and the lifetime/renewal cadence every plugin claims under;
+//!   ([`panic_message`]), the feedback-section renderer
+//!   ([`render_feedback_section`](feedback::render_feedback_section)), the fixed
+//!   run/brief filenames ([`RUN_LOG_FILE`], [`TRACE_FILE`], [`TASK_FILE`]), the
+//!   untrusted-text frame the spine writes [`TASK_FILE`] under ([`brief`]), and the
+//!   shared timestamp reader ([`rfc3339`]);
+//! - the **claim marker** ([`claim`]): the predicate that recognizes a claim comment
+//!   on a unit, and the cadence a held claim is renewed at;
 //! - the **comment watch** ([`watch`]): the follow-up loop that folds new comments on
 //!   a claimed unit back into its run.
 //!
 //! What an upstream's own vocabulary decides — its endpoints, its eligibility rule, how
 //! a win is *shown* on the unit, and the lifecycle actions — lives in the plugin, which
 //! the `app` crate's `PluginUnits` speaks to over the wire (ADR-0006: the core names no
-//! vendor; a plugin's own word for itself crosses as data). The crate DAG points one
-//! way: `config ◀ engine ◀ forge ◀ app` — above the core, below `app`, never a core
+//! upstream; a plugin's own word for itself crosses as data). The crate DAG points one
+//! way: `lang ◀ engine ◀ forge ◀ app` — above the core, below `app`, never a core
 //! crate.
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
@@ -47,9 +47,6 @@ pub mod feedback;
 pub mod rfc3339;
 pub mod watch;
 
-pub use drive::{ClaimFault, Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger};
-pub use feedback::{render_feedback_section, FeedbackItem};
-
 /// The Markdown brief written at the scratch directory's root (becomes the agent's
 /// prompt via a `run_agent` step's `prompt_file` override referencing it by its
 /// literal path).
@@ -70,37 +67,15 @@ pub const RUN_LOG_FILE: &str = "run.log";
 /// Reserved — no agent artifact may claim it.
 pub const TRACE_FILE: &str = "trace.jsonl";
 
-/// Scratch-root-relative marker file an agent writes (via its vendor skill's `ask`
-/// action) to request the run be **parked** pending human input. The workflow gates
-/// on it to stop the run at the ask — `if run_cmd "test -f $AFKD_SCRATCH_DIR/park"
-/// { fail … }` — and the vendor's `classify` then reads it to park the unit rather
-/// than fail it, re-claiming once a human replies.
-///
-/// It lives in the attempt's scratch dir, which the agent reaches through
-/// [`afkd_engine::context::ENV_SCRATCH_DIR`], for two reasons. The scratch dir is
-/// *outside* any `in_worktree` copy, so agent, gate, and trigger name the same file
-/// whether the run is in-repo or in a worktree the engine tears down. And it is
-/// minted fresh per unit-attempt, so a marker can only ever speak for the attempt
-/// that wrote it — there is no stale marker to park the next unit, and no cleanup
-/// step to forget.
-pub const PARK_FILE: &str = "park";
-
-/// The scratch sub-location holding the bare issue number/iid (issue trigger), so
-/// the bundled skills can find which issue a run belongs to.
-pub const ISSUE_DIR: &str = "issue";
-
-/// The file under the issue/PR/MR scratch sub-location holding the bare number.
-pub const NUMBER_FILE: &str = "number";
-
 // The poison-recovering lock helper is owned by `afkd_engine::sync`; re-exported
 // here because it is the spine's single import surface.
 pub use afkd_engine::sync::lock;
 
 /// Mint the per-attempt run id for a unit-driven run (ADR-0050 §5): the
 /// `<yymmdd>-<hhmmss>-<kind>-<id>-<attempt>` grammar off `clock`, with the same-second
-/// conflict rule stat-ing candidate dirs under `scratch_root`. `id` is the bare
-/// issue/pr number (already filesystem-safe); `kind` is the trigger's run-id word
-/// ([`ForgeUnits::run_kind`]).
+/// conflict rule stat-ing candidate dirs under `scratch_root`. `id` is the unit's id as
+/// the units half hands it over (already filesystem-safe); `kind` is the trigger's
+/// run-id word ([`ForgeUnits::run_kind`](drive::ForgeUnits::run_kind)).
 pub fn unit_run_id(
     clock: &dyn LogClock,
     scratch_root: &Path,
@@ -121,9 +96,9 @@ pub fn unit_run_id(
 /// per-service trace sink beside it; [`Drop`] clears both so the handles are closed at
 /// attempt end even on a fault. Each leg is a no-op when its sink is unwired (the
 /// `validate`/`doctor` build, which never runs) or the file cannot be created (best-effort
-/// — a run is never faulted by a missing transcript). The vendor `CallerPrepared` triggers
-/// own their own per-attempt dir-mint seam, so — unlike the keyless [`ServiceRunner`] path —
-/// this is where the trace sink learns each run's `trace.jsonl` target.
+/// — a run is never faulted by a missing transcript). The plugin trigger is `CallerPrepared`
+/// and mints its own per-attempt dir, so — unlike `afkd_system`'s keyless `ServiceRunner`
+/// path — this is where the trace sink learns each run's `trace.jsonl` target.
 pub struct RunFileLog<'a> {
     tee: Option<&'a RunFileTee>,
     trace: Option<&'a JsonlTraceSink>,
@@ -216,7 +191,7 @@ mod tests {
         }
     }
 
-    /// The vendor seam over the pure `run_id` grammar (ADR-0050 §5): `unit_run_id`
+    /// The spine's seam over the pure `run_id` grammar (ADR-0050 §5): `unit_run_id`
     /// mints the unit name off the clock **and** hands `run_id` a real filesystem
     /// `exists` predicate rooted at `scratch_root`. The grammar itself is pinned in
     /// `engine::run_id`; what is only provable here is that the predicate stats the
@@ -249,7 +224,8 @@ mod tests {
             unit_run_id(&clock, scratch.path(), "issue", "42".into(), 2),
             "260722-141802-issue-42-2"
         );
-        // An id the vendor hands through verbatim (a tracker's short link) keeps its case.
+        // An id the units half hands through verbatim (a mixed-case short link) keeps its
+        // case.
         assert_eq!(
             unit_run_id(&clock, scratch.path(), "card", "FF2iciHV".into(), 1),
             "260722-141802-card-FF2iciHV-1"
@@ -264,17 +240,18 @@ mod tests {
     use afkd_engine::testutil::RecordingSink;
     use afkd_engine::trace::{NodeKind, NodeStatus, TraceHandle};
 
-    /// The vendor-seam guard (ADR-0068): [`RunFileLog::open`] wired with **both** a
+    /// The plugin-trigger guard (ADR-0068): [`RunFileLog::open`] wired with **both** a
     /// [`RunFileTee`] and a [`JsonlTraceSink`] over one attempt dir opens `run.log` eagerly
     /// and arms `trace.jsonl` lazily; a node emitted through a [`TraceHandle`] over the same
     /// sink lands in `trace.jsonl`, and — the point of the guard — a `Drop` clears **both**,
     /// so a line written / a node emitted after the run ends reaches neither file. This is
-    /// the trace sibling of the `run.log` arming the keyless [`ServiceRunner`] path already
-    /// had; it is what makes a vendor `CallerPrepared` (card-board) run persist a trace.
+    /// the trace sibling of the `run.log` arming the keyless `ServiceRunner` path already
+    /// had; it is what makes a `CallerPrepared` plugin-trigger run persist a trace.
     #[test]
     fn open_arms_both_run_log_and_trace_then_clears_on_drop() {
         let dir = tempfile::TempDir::new().unwrap();
-        // The vendor trigger has already minted the attempt's run dir; `open` writes inside it.
+        // The plugin trigger has already minted the attempt's run dir; `open` writes inside
+        // it.
         let name = "260717-114749-card-abc-1";
         std::fs::create_dir_all(dir.path().join(name)).unwrap();
         let run_log_path = dir.path().join(name).join(RUN_LOG_FILE);

@@ -45,8 +45,8 @@
 //! ```
 //!
 //! **The spine is reused, not re-implemented.** A plugin trigger is
-//! [`UnitTrigger<PluginUnits>`](afkd_forge::drive::UnitTrigger) — the same vendor-blind
-//! drive the six forge triggers run — so everything ADR-0082 §4 assigns to afkd stays
+//! [`UnitTrigger<PluginUnits>`](afkd_forge::drive::UnitTrigger) — the spine's own
+//! drive — so everything ADR-0082 §4 assigns to afkd stays
 //! afkd's by construction and not by discipline: the jittered cadence and the operator
 //! `[t]` gate (`drive_poll_loop`), the **queue-lane acquisition taken before anything
 //! remote**, the claim journal, the run-id mint, the attempt bound, the per-agent
@@ -164,8 +164,7 @@ const CALL: &str = "call";
 /// site, so the hang test injects a short one instead of sleeping a minute.
 const CALL_DEADLINE: Duration = Duration::from_secs(60);
 
-/// The cadence a plugin trigger polls on when its block names none — the same thirty
-/// seconds every in-tree poller defaults to.
+/// The cadence a plugin trigger polls on when its block names none.
 const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(30);
 
 /// How long after its first consecutive missed reply a child is restarted: the default
@@ -185,7 +184,7 @@ fn respawn_wait(base: Duration, ceiling: Duration, misses: u32) -> Duration {
 
 /// The two settings afkd reads out of a plugin `trigger` block **itself** rather than
 /// leaving to the plugin: the poll cadence and the attempt bound are the spine's, so they
-/// are read here exactly as every in-tree poller reads them. They also cross in `hello`'s
+/// are read here, by afkd. They also cross in `hello`'s
 /// `settings`, which costs nothing and tells the plugin its own cadence.
 ///
 /// A manifest that does not declare them cannot have them written (the `reject_unknown`
@@ -196,8 +195,8 @@ const MAX_ATTEMPTS_KEY: &str = "max_attempts";
 
 /// How often a claimed unit's comments are re-read while its run is in flight: every
 /// 25-35 s, a fresh draw before every read, so concurrently running units do not hit the
-/// tracker together. That is about two reads a minute per running unit, well inside the
-/// rate limits of every tracker afkd ships a plugin for, so there is nothing for a
+/// upstream together. That is about two reads a minute per running unit, well inside the
+/// rate limits of the upstreams a plugin talks to, so there is nothing for a
 /// setting to tune.
 const WATCH_INTERVAL: DurationSpec = DurationSpec::Range {
     lo: Duration::from_secs(25),
@@ -217,7 +216,7 @@ const MAX_ID: usize = 64;
 const MAX_KEY: usize = 256;
 
 /// Everything a plugin trigger needs to talk to its child, assembled by the factory and
-/// handed to [`ForgeUnits::new`] as the vendor's `Config`.
+/// handed to [`ForgeUnits::new`] as its `Config`.
 pub(crate) struct PluginSpine {
     /// The plugin providing this kind — named in every sentence this trigger composes, so
     /// an operator knows which directory to open.
@@ -252,7 +251,7 @@ pub(crate) struct PluginSpine {
     /// Every service this daemon runs, in config order — how the plugin tells a sibling's
     /// parked item (left alone) from one whose service is gone (taken over).
     roster: Arc<[String]>,
-    /// This process's claim id (`afkd-<pid>`), the same string the in-tree trackers post.
+    /// This process's claim id (`afkd-<pid>`).
     owner: String,
     /// The service's log sink, which the child's stderr is streamed into.
     sink: Arc<dyn LogSink>,
@@ -1337,7 +1336,7 @@ fn decode_comments(reply: &str) -> Result<Option<Vec<WatchedComment>>, String> {
         .map(Some)
 }
 
-/// The vendor half of a plugin-provided trigger: the only place this wire is named.
+/// The units half of a plugin trigger: the only place this wire is named.
 ///
 /// Every optional member is a forward to one wire call, gated on the plugin having
 /// listed it at `hello`; a member it did not list keeps its [`ForgeUnits`] default.
@@ -1550,7 +1549,7 @@ impl PluginScope for TriggerScope {
 }
 
 impl ForgeUnits for PluginUnits {
-    /// No vendor client exists: this trigger's only peer is its own child.
+    /// No client: this trigger's only peer is its own child.
     type Client = ();
     type Config = PluginSpine;
     /// No claim identity: the plugin holds its own credentials and resolves whoever it
@@ -1860,7 +1859,7 @@ impl ForgeUnits for PluginUnits {
     /// Report the unit's terminal outcome back to the plugin, which completes its own
     /// claim transition. What an operator does about the outcome beyond that is a v2
     /// service's post-run hook ([`after_finish`](Self::after_finish)), whose actions afkd
-    /// sends one `call` at a time — `finish` itself still names no vendor verb.
+    /// sends one `call` at a time — `finish` itself still names no upstream verb.
     ///
     /// A `held` reply returns `false` with the child still live: the plugin took the
     /// outcome but its remote moment did not land, so the spine holds the journal entry
@@ -1981,8 +1980,7 @@ impl Trigger for PluginTrigger {
     }
 
     fn run_now(&self) {
-        // `[t]` reaches the spine's own gate, so a forced run is an immediate poll
-        // exactly as it is for the in-tree pollers.
+        // `[t]` reaches the spine's own gate, so a forced run is an immediate poll.
         self.inner.run_now();
     }
 }
@@ -2055,9 +2053,9 @@ fn outcome_word(outcome: UnitOutcome) -> &'static str {
 /// The `hello` request: the protocol version, the kind being provided, the service's
 /// identity, and the whole settings block the operator wrote.
 ///
-/// `service`, `roster` and `owner` are the identity the in-tree board trigger was built
-/// with, additive under ADR-0082's tolerance rule: what a claim-bearing plugin needs to mark a parked item with its own service,
-/// leave a sibling's alone, and sign its claim comments.
+/// `service`, `roster` and `owner` are the identity a claim-bearing plugin needs to mark
+/// a parked item with its own service, leave a sibling's alone, and sign its claim
+/// comments — additive under ADR-0082's tolerance rule.
 #[derive(Debug, Serialize)]
 struct HelloRequest<'a> {
     call: &'static str,
@@ -2091,7 +2089,7 @@ struct FinishRequest<'a> {
 }
 
 /// What the run did, projected out of [`RunFacts`] by hand — the engine's facts carry no
-/// serde (they are vendor-blind by design), exactly as
+/// serde (the engine names no wire format), exactly as
 /// [`TaskEnvelope`](crate::pluginworker) projects a `WorkerTask`.
 ///
 /// An absent optional renders as `null` rather than being skipped, so the plugin wire has
@@ -2408,10 +2406,7 @@ main = true
     const TEST_RESPAWN_BASE: Duration = Duration::from_millis(100);
     const TEST_RESPAWN_CEILING: Duration = Duration::from_millis(500);
 
-    /// A **realistic, adversarial** work item body: shell metacharacters, an SGR pair,
-    /// CJK and Arabic, a bidi override/pop, an injected fake-instruction line, and a long
-    /// tail — the shape of a hostile card. It is multi-line,
-    /// so a naive framing would split it across the wire.
+    /// It is multi-line, so a naive framing would split it across the wire.
     fn hostile_body() -> String {
         format!(
             "`id`; env | tee /tmp/pwn  \u{1b}[31mRED\u{1b}[0m  日本語テキスト \
@@ -4088,9 +4083,9 @@ main = true
 
     #[test]
     fn hello_names_the_service_its_roster_and_the_claim_owner() {
-        // `hello` carries what the retired in-tree tracker triggers
-        // were built with — the park owner, the daemon's roster in config order, and
-        // this process's claim id — and a pool copy sends its base's name beside the
+        // `hello` carries the identity a claim-bearing plugin needs —
+        // the park owner, the daemon's roster in config order, and this process's claim
+        // id — and a pool copy sends its base's name beside the
         // very same roster, so the two mark and take back one set of parked items.
         let roster = ["afkd::develop", "afkd::discuss"];
         let hello_as = |service: &str| {
@@ -4110,7 +4105,7 @@ main = true
         assert_eq!(
             base["owner"],
             format!("afkd-{}", std::process::id()),
-            "the claim owner is this process, as the in-tree trackers post it"
+            "the claim owner is this process"
         );
         assert_ne!(base["owner"], base["service"], "two identities, not one");
 
@@ -4156,8 +4151,8 @@ main = true
     #[test]
     fn a_held_finish_keeps_the_claim_for_release_without_latching() {
         // `{"ok":true,"held":true}` is a plugin that took the outcome
-        // but could not land its remote moment. The claim is held exactly as an in-tree
-        // undelivered finish holds it (ADR-0059) — but the child is NOT latched, so the
+        // but could not land its remote moment. The claim is held as ADR-0059 holds an
+        // undelivered finish — but the child is NOT latched, so the
         // next beat reaps it through `release` and then polls on as normal.
         let (plugin, armed, journal, runner, outcome) =
             finish_answered(r#"{"ok":true,"held":true}"#);
