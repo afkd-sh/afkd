@@ -489,6 +489,9 @@ impl From<Arc<QueueSlot>> for Lane {
 #[derive(Debug, Default)]
 pub struct QueueRegistry {
     slots: Mutex<HashMap<String, Arc<QueueSlot>>>,
+    /// The lanes the last [`apply_parallelism`](Self::apply_parallelism) declared, which
+    /// `daemon.reset_capacity` restores a lane's width from. Empty until the first apply.
+    declared: Mutex<Vec<afkd_config::Queue>>,
 }
 
 impl QueueRegistry {
@@ -530,8 +533,11 @@ impl QueueRegistry {
     /// inside a build, which may be for a reload that is later refused or that fails to
     /// load. Because it writes **every** declared lane, a reload that drops a
     /// `parallelism 2` puts that lane back to 1; a lane no longer declared at all is left
-    /// alone, since nothing references it any more.
+    /// alone, since nothing references it any more. The list itself is kept as the
+    /// [`declared`](Self::declared) lanes, so a run reads the widths of the config that is
+    /// live now rather than the one its service was built under.
     pub fn apply_parallelism(&self, queues: &[afkd_config::Queue]) {
+        *lock(&self.declared) = queues.to_vec();
         // The slots are collected under the registry lock and retuned with it dropped:
         // `set_parallelism` notifies waiters, and a notice must never run under a lock a
         // waking thread might want.
@@ -550,6 +556,12 @@ impl QueueRegistry {
         for (slot, parallelism) in slots {
             slot.set_parallelism(parallelism);
         }
+    }
+
+    /// The lanes the last [`apply_parallelism`](Self::apply_parallelism) declared, empty
+    /// before any apply. A clone, so no caller holds the registry's lock across a run.
+    pub fn declared(&self) -> Vec<afkd_config::Queue> {
+        lock(&self.declared).clone()
     }
 }
 
@@ -2110,6 +2122,33 @@ mod tests {
         // …including onto a lane the registry mints for the first time already paused.
         registry.apply_parallelism(&[declared("ops::媒体-cold", 0)]);
         assert_eq!(registry.slot("ops::媒体-cold").parallelism(), 0);
+    }
+
+    #[test]
+    fn apply_parallelism_records_the_declared_lanes() {
+        // `daemon.reset_capacity` restores from this list, so it must be the config that
+        // is live now: each apply replaces it whole, and a lane a reload drops is gone.
+        let registry = QueueRegistry::new();
+        assert!(
+            registry.declared().is_empty(),
+            "nothing is declared before an apply"
+        );
+
+        registry.apply_parallelism(&[declared("heavy", 3), declared("ops::媒体-gpu", 2)]);
+        let widths = |registry: &QueueRegistry| -> Vec<(String, usize)> {
+            registry
+                .declared()
+                .into_iter()
+                .map(|q| (q.name, q.parallelism))
+                .collect()
+        };
+        assert_eq!(
+            widths(&registry),
+            [("heavy".to_string(), 3), ("ops::媒体-gpu".to_string(), 2)]
+        );
+
+        registry.apply_parallelism(&[declared("heavy", 1)]);
+        assert_eq!(widths(&registry), [("heavy".to_string(), 1)]);
     }
 
     #[test]

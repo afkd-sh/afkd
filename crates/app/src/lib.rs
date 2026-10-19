@@ -2059,6 +2059,10 @@ fn build_service(
     // (resolution finds nothing, stages nothing). Reuses the `skill_prep` built above
     // for the ADR-0044 executable collection — one construction, two consumers.
     .with_skill_prep(skill_prep)
+    // Hand `daemon.reset_capacity` the same lane registry the boot and every accepted
+    // reload apply the declared widths to, so a reload's new capacity is the one a reset
+    // restores.
+    .with_queues(Arc::clone(queues))
     // Inject the seam a plugin action no trigger child serves runs through (lang-v2
     // §16.3), beside the skill config and for the same reason: the plugins root is the
     // wiring's knowledge, not the engine's. It spawns nothing until such a call actually

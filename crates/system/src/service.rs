@@ -32,6 +32,7 @@ use afkd_engine::eval::Interpreter;
 use afkd_engine::filesystem::FileSystem;
 use afkd_engine::log::{JsonlTraceSink, RunFileTee};
 use afkd_engine::logclock::LogClock;
+use afkd_engine::queue::QueueRegistry;
 use afkd_engine::run_id::{run_id, RunKind};
 use afkd_engine::sandbox::SandboxPolicy;
 use afkd_engine::signal::Signal;
@@ -155,6 +156,12 @@ pub struct ServiceRunner {
     /// handed to every run's interpreter. Empty by default (no roots/kinds) ⇒
     /// skill staging is a no-op, so a config that names no skills is unaffected.
     skill_prep: SkillPrep,
+    /// The process-wide lane registry `daemon.reset_capacity` reads a lane's declared
+    /// capacity from (lang-v2 §11.3). Read **per run**, not snapshotted: the boot apply and
+    /// every accepted reload write the declared lanes onto it, and a reload that only edits
+    /// a lane's width leaves a running service's runner in place. Empty by default, so a
+    /// runner built without it (the `validate`/`doctor` build, tests) declares no lane.
+    queues: Arc<QueueRegistry>,
     /// The seam a plugin action no trigger child serves runs through, one child per call
     /// (lang-v2 §16.3). Injected by the wiring, which is where the plugins root and the
     /// manifests are known; the default [`NoPluginCalls`] faults every call, so a runner
@@ -274,6 +281,7 @@ impl ServiceRunner {
             sandboxes: Vec::new(),
             service_env,
             skill_prep: SkillPrep::default(),
+            queues: QueueRegistry::new(),
             plugin_calls: Arc::new(NoPluginCalls),
             worker_capture: None,
             narration: None,
@@ -300,6 +308,14 @@ impl ServiceRunner {
     /// skill staging is a no-op.
     pub fn with_skill_prep(mut self, skill_prep: SkillPrep) -> Self {
         self.skill_prep = skill_prep;
+        self
+    }
+
+    /// Set the lane registry `daemon.reset_capacity` restores a declared capacity from
+    /// (lang-v2 §11.3). The wiring passes the process-wide registry, and each run reads the
+    /// lanes it last applied; left empty otherwise, where every lane reads as undeclared.
+    pub fn with_queues(mut self, queues: Arc<QueueRegistry>) -> Self {
+        self.queues = queues;
         self
     }
 
@@ -741,6 +757,7 @@ impl StepsRunner for ServiceRunner {
             // SIGKILL its child group (ADR-0026); the guard deregisters on the way out, but a
             // wedge never drops it — leaving the token for Force, by design.
             let _active_run = self.install_active_run(&ctx);
+            let declared = self.queues.declared();
             Interpreter::new(
                 &*self.worker,
                 &self.commands,
@@ -753,6 +770,7 @@ impl StepsRunner for ServiceRunner {
                 &self.sandboxes,
                 &self.skill_prep,
             )
+            .with_queues(&declared)
             .with_plugin_calls(&*self.plugin_calls)
             .run(&self.on_trigger, &ctx)
         };
@@ -809,6 +827,7 @@ impl StepsRunner for ServiceRunner {
             // resolve and SIGKILL its child group (ADR-0026), the same as an `on_trigger` run;
             // the guard deregisters on the way out, but a wedge never drops it.
             let _active_run = self.install_active_run(&ctx);
+            let declared = self.queues.declared();
             Interpreter::new(
                 &*self.worker,
                 &self.commands,
@@ -821,6 +840,7 @@ impl StepsRunner for ServiceRunner {
                 &self.sandboxes,
                 &self.skill_prep,
             )
+            .with_queues(&declared)
             .with_plugin_calls(&*self.plugin_calls)
             .run(body, &ctx)
             .outcome
@@ -2678,9 +2698,13 @@ mod tests {
         }
     }
 
-    /// A runner over service `site` of the v2 `daemon.afkd` `src`: loaded, checked,
-    /// built and lowered for real, run in `work`.
+    /// A runner over service `site` of the v2 `daemon.afkd` `src`, run in `work`.
     fn v2_runner(work: &TempDir, src: &str) -> ServiceRunner {
+        site_runner(work, &v2_config(src))
+    }
+
+    /// The v2 `daemon.afkd` `src`: loaded, checked, built and lowered for real.
+    fn v2_config(src: &str) -> afkd_config::Config {
         let conf = TempDir::new().unwrap();
         std::fs::write(conf.path().join("daemon.afkd"), src).unwrap();
         let env = |_: &str| None;
@@ -2704,7 +2728,11 @@ mod tests {
                 .collect();
             panic!("the program did not build:\n{rendered}")
         });
-        let config = afkd_config::lower(&ir).unwrap();
+        afkd_config::lower(&ir).unwrap()
+    }
+
+    /// A runner over service `site` of the lowered `config`, run in `work`.
+    fn site_runner(work: &TempDir, config: &afkd_config::Config) -> ServiceRunner {
         let site = config.services.iter().find(|s| s.name == "site").unwrap();
         ServiceRunner::new(
             Arc::new(MockWorker::new()),
@@ -2860,6 +2888,133 @@ mod tests {
             "`run.log` names the reason: {log}"
         );
         assert!(console.contains(&line), "the console names it: {console:?}");
+    }
+
+    /// `daemon.afkd` declaring the lane `heavy` at `capacity`, whose service `site` widens
+    /// it to 5 and resets it, failing on a reset error.
+    fn resetting_site(capacity: usize) -> String {
+        format!(
+            "import \"core\"; import \"core:daemon\"; import \"core:manual\"\n\n\
+             heavy :: queue {{ capacity {capacity} }}\n\n\
+             site :: service(manual) {{\n  queue heavy\n\n  on_run(run: core.Run) {{\n    \
+             _ = daemon.set_capacity(heavy, 5)\n    \
+             r := daemon.reset_capacity(heavy)\n    \
+             if r != nil {{\n      fail(r.message)\n    }}\n  }}\n}}\n"
+        )
+    }
+
+    #[test]
+    fn reset_capacity_restores_the_declared_capacity_on_both_entries() {
+        use afkd_engine::testutil::{RecordingReporter, RecordingSink};
+
+        let config = v2_config(&resetting_site(2));
+        let queues = QueueRegistry::new();
+        let wired = |work: &TempDir, narration: &Arc<RecordingSink>, trace: &Arc<_>| {
+            site_runner(work, &config)
+                .with_queues(Arc::clone(&queues))
+                .with_naming_clock(fixed_clock())
+                .with_narration(Some(afkd_engine::log::CapturedOutput {
+                    sink: Arc::clone(narration) as Arc<dyn afkd_engine::log::LogSink>,
+                    prefix: Arc::from(&b"[site] "[..]),
+                    node: None,
+                }))
+                .with_trace_sink(Some(Arc::clone(trace)))
+        };
+        let based = |work: &TempDir, trace: &Arc<JsonlTraceSink>, rec: &Arc<RecordingReporter>| {
+            let handle = afkd_engine::trace::TraceHandle::new(
+                Arc::clone(trace) as Arc<dyn afkd_engine::trace::TraceSink>,
+                "site",
+                fixed_clock(),
+            );
+            base_in(work)
+                .with_trace(handle)
+                .with_report(rec.handle("site"))
+        };
+        let lane_lines = |narration: &RecordingSink| -> Vec<String> {
+            narration
+                .trimmed()
+                .into_iter()
+                .filter(|l| l.contains("afkd_queue"))
+                .collect()
+        };
+        let requests = |rec: &RecordingReporter| -> Vec<String> {
+            rec.snapshot()
+                .into_iter()
+                .filter(|e| e.starts_with("queue_parallelism_requested:"))
+                .collect()
+        };
+        let widened_then_reset = |declared: usize| {
+            vec![
+                "[site] [OK] afkd_queue heavy (parallelism 5)".to_string(),
+                format!("[site] [OK] afkd_queue heavy (parallelism {declared})"),
+            ]
+        };
+
+        // The run entry. The boot apply lands after the build, as `build_first` orders it.
+        let work = TempDir::new().unwrap();
+        let narration = RecordingSink::shared();
+        let trace = Arc::new(JsonlTraceSink::new());
+        let rec = RecordingReporter::shared();
+        let runner = wired(&work, &narration, &trace);
+        queues.apply_parallelism(&config.queues);
+        assert_eq!(
+            runner.run_once(&based(&work, &trace, &rec)),
+            Signal::Proceed
+        );
+        assert_eq!(lane_lines(&narration), widened_then_reset(2));
+        assert_eq!(
+            requests(&rec),
+            [
+                "queue_parallelism_requested:site:heavy:5",
+                "queue_parallelism_requested:site:heavy:2",
+            ]
+        );
+        let written = std::fs::read_to_string(
+            work.path()
+                .join(format!("scratch/{FIXED_NAME}/{TRACE_FILE}")),
+        )
+        .unwrap();
+        let lanes: Vec<&str> = written
+            .lines()
+            .filter(|l| l.contains("\"ev\":\"opened\""))
+            .filter(|l| l.contains("\"kind\":\"lifecycle\""))
+            .filter(|l| l.contains("\"label\":\"afkd_queue heavy\""))
+            .collect();
+        assert_eq!(lanes.len(), 2, "{written}");
+        assert!(
+            lanes[1].contains("\"detail\":\"parallelism 2\""),
+            "{written}"
+        );
+
+        // The `init`/`cleanup` entry runs the same code through its own interpreter.
+        let site = config.services.iter().find(|s| s.name == "site").unwrap();
+        let body = Body::new(site.on_trigger.clone());
+        let work = TempDir::new().unwrap();
+        let narration = RecordingSink::shared();
+        let rec = RecordingReporter::shared();
+        let runner = wired(&work, &narration, &trace);
+        assert_eq!(
+            runner.run_body(&based(&work, &trace, &rec), &body),
+            Signal::Proceed
+        );
+        assert_eq!(lane_lines(&narration), widened_then_reset(2));
+        assert_eq!(
+            requests(&rec).last().map(String::as_str),
+            Some("queue_parallelism_requested:site:heavy:2")
+        );
+
+        // A reload that only edits the width keeps this runner; its next run restores the
+        // reload's capacity, not the one it was built under.
+        queues.apply_parallelism(&v2_config(&resetting_site(3)).queues);
+        let narration_before = lane_lines(&narration).len();
+        assert_eq!(
+            runner.run_once(&based(&work, &trace, &rec)),
+            Signal::Proceed
+        );
+        assert_eq!(
+            lane_lines(&narration)[narration_before..],
+            widened_then_reset(3)
+        );
     }
 
     /// Strings a shell would split, expand or run, for the `$` command forms to pass

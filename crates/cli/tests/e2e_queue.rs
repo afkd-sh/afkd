@@ -1118,3 +1118,99 @@ sidecar :: service(manual) {
         "a cut wait faulted its service; log=\n{transcript}"
     );
 }
+
+// --- `daemon.reset_capacity`: code puts the declared width back --------------------------
+
+/// A run that widens its lane from code and then resets it leaves the lane at the **declared**
+/// width, on a running daemon: the reset finds the lane the config declares (it used to answer
+/// `no queue ops.heavy is declared` for every lane, since the daemon's runner was never handed
+/// the declared queues), narrates the same `afkd_queue` line and node `set_capacity` does, and
+/// the daemon applies it.
+///
+/// The declared width is read back three ways, because each is a different surface: the
+/// daemon's own control record, `afkd queue` off the live lane, and the run's `run.log` and
+/// `trace.jsonl`. The widen to 4 comes first in every one of them, so a reset that silently
+/// did nothing would read `4`.
+#[test]
+fn a_body_reset_restores_the_declared_width_on_a_running_daemon() {
+    let (dir, daemon) = daemon_with(
+        r#"resetter :: service(manual) {
+  queue ops.heavy
+
+  on_run(run: core.Run) {
+    _ = daemon.set_capacity(ops.heavy, 4)
+    r := daemon.reset_capacity(ops.heavy)
+    if r != nil {
+      fail(r.message)
+    }
+  }
+}
+"#,
+        &[("ops", ops(2))],
+    );
+    assert!(
+        wait_for_log(dir.path(), "loaded:"),
+        "the daemon never finished loading; log=\n{}",
+        log(dir.path())
+    );
+
+    let (code, _, err) = afkd(dir.path(), &["run", "resetter"]);
+    assert_eq!(code, Some(0), "the run was accepted; stderr=\n{err}");
+    let widened = format!("control from service resetter: queue {LANE} parallelism 4");
+    let reset = format!("control from service resetter: queue {LANE} parallelism 2");
+    assert!(
+        wait_for_log(dir.path(), &reset),
+        "the daemon never applied the reset; log=\n{}",
+        log(dir.path())
+    );
+    let transcript = log(dir.path());
+    assert!(
+        transcript.find(&widened) < transcript.find(&reset),
+        "the widen is recorded before the reset; log=\n{transcript}"
+    );
+
+    let (code, out, err) = afkd(dir.path(), &["queue", LANE]);
+    assert_eq!(code, Some(0), "stderr=\n{err}");
+    assert_eq!(out, "2", "the lane is back at its declared width");
+
+    // The run's own record. Polled: the run's files close a moment after the daemon applies
+    // the reset it reported.
+    let narrated = |width: u32| format!("[OK] afkd_queue {LANE} (parallelism {width})");
+    let deadline = std::time::Instant::now() + BUDGET;
+    let run_log = loop {
+        let found = run_logs(dir.path(), "resetter")
+            .into_iter()
+            .map(|p| std::fs::read_to_string(p).unwrap_or_default())
+            .find(|body| body.contains(&narrated(2)));
+        if let Some(body) = found {
+            break body;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no run.log narrates the reset; log=\n{}",
+            log(dir.path())
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(
+        run_log.find(&narrated(4)) < run_log.find(&narrated(2)),
+        "the run narrates the widen, then the reset; run.log=\n{run_log}"
+    );
+    assert!(
+        !run_log.contains("[ERR]") && !run_log.contains("[fail]"),
+        "the reset faulted the run; run.log=\n{run_log}"
+    );
+    let traces: Vec<String> = run_traces(dir.path(), "resetter")
+        .into_iter()
+        .map(|p| std::fs::read_to_string(p).unwrap_or_default())
+        .collect();
+    assert!(
+        traces.iter().any(|trace| trace.lines().any(|l| {
+            l.contains(&format!("\"label\":\"afkd_queue {LANE}\""))
+                && l.contains("\"detail\":\"parallelism 2\"")
+        })),
+        "the reset opened no `afkd_queue` node; traces=\n{traces:?}"
+    );
+
+    drain(daemon);
+}
