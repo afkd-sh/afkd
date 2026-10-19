@@ -1,9 +1,0 @@
-import "core"
-
-import "@test/legacy" // error: plugin "@test/legacy" has no proto 2 manifest // note: a v2 config reads a plugin's kinds and actions from its proto 2 manifest // hint: `afkd update @test/legacy` once its author ships one
-
-inbox :: service(legacy) {
-  on_run(run: core.Run) {
-    $ make
-  }
-}

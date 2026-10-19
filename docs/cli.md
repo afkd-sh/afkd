@@ -644,29 +644,27 @@ that directory already holds skills. Takes no arguments.
 
 ### `afkd plugins` — what is installed
 
-A trigger or worker kind, a command a `run_plugin` step invokes, or a
-[skill](configuration.md#skills), can come from a plugin installed beside your config
-rather than from the binary; see
+A service or agent kind, an action, or a [skill](configuration.md#skills), can come
+from a plugin installed beside your config rather than from the binary; see
 [Writing an afkd plugin](plugins.md) for the author's side of one. This lists what is
 there:
 
 ```text
 afkd: 4 plugins installed
-NAME           VERSION  SHAPE      SUPPLIES                                                           SOURCE
-@local/inbox   0.3.1    conf-pack  skill triage                                                       https://github.com/example/afkd-inbox
-@local/linear  0.3.1    provider   trigger linear, worker linear-bot, command comment, skill triage   https://github.com/example/afkd-linear
-@local/notes   1.2.0    conf-pack  —                                                                  https://github.com/example/afkd-notes
-@local/web     1.0.0    companion  —                                                                  /home/you/src/afkd-web
+NAME           VERSION  SHAPE      SUPPLIES                                                               SOURCE
+@local/inbox   0.3.1    conf-pack  skill triage                                                           https://github.com/example/afkd-inbox
+@local/linear  0.3.1    provider   service linear, agent linear.bot, action linear.comment, skill triage  https://github.com/example/afkd-linear
+@local/notes   1.2.0    conf-pack  —                                                                      https://github.com/example/afkd-notes
+@local/web     1.0.0    companion  —                                                                      /home/you/src/afkd-web
 ```
 
-The `SHAPE` column is what a plugin *is*: a **provider** supplies trigger or worker kinds,
-a **companion** a program the daemon runs alongside itself, and a **conf pack** nothing
-but config files. The `SUPPLIES` column is what it actually carries — its kinds, then
-any commands and skills it ships. Only a provider fills it with a kind or a command, but
-**any** shape may fill it with a skill, since a skill is data. A plugin that supplies none
-of the three prints `—`. A [proto 2](plugins.md#manifest-v2) provider's cell reads as a
-v2 config writes each thing: `service kanban, service kanban.pr, agent kanban.fast,
-action kanban.move_to`.
+The `SHAPE` column is what a plugin *is*: a **provider** supplies kinds and actions, a
+**companion** a program the daemon runs alongside itself, and a **conf pack** nothing
+but config files. The `SUPPLIES` column is what it actually carries — its kinds and
+actions, then any skills it ships, each as a config writes it: `service kanban, service
+kanban.pr, agent kanban.fast, action kanban.move_to`. Only a provider fills it with a
+kind or an action, but **any** shape may fill it with a skill, since a skill is data. A
+plugin that supplies none of them prints `—`.
 
 With nothing installed it says so and exits `0`:
 
@@ -680,7 +678,7 @@ cannot read, parse or believe is named on stderr and exits `1`, because a config
 whose meaning depends on what is installed must never quietly mean something else:
 
 ```text
-afkd plugins: /home/you/.config/afkd/plugins/@local/zed/afkd-plugin.toml: declares plugin protocol 3; this afkd speaks 1 and 2
+afkd plugins: /home/you/.config/afkd/plugins/@local/zed/afkd-plugin.toml: declares plugin protocol 3; this afkd requires manifest v2 (proto = 2)
 ```
 
 Takes no arguments, and no `@host` target — it answers for the machine it runs on.

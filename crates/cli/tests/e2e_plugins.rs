@@ -225,32 +225,46 @@ fn a_companion_files_unknown_key_reads_exactly_like_a_services() {
 fn a_malformed_manifest_is_the_same_named_fault_in_validate_doctor_and_a_run() {
     // One broken manifest, three invocations, the same
     // sentence — so an operator cannot fix it on one surface and be surprised by another.
-    let dir = dir_with_config(&trigger_config("  api_key \"k\"\n  team    \"media\""));
-    install(
-        dir.path(),
-        "@local/linear",
-        &manifest().replace("proto = 2", "proto = 3"),
-    );
-    let path = manifest_path(dir.path(), "@local/linear");
-
-    for args in [
-        &["validate"][..],
-        &["doctor"][..],
-        // The run path's own up-front gate, which renders the identical card and never
-        // starts the supervisor.
-        &[][..],
+    // Twice over: a proto 1 manifest, untyped `[[trigger]]` lists and a nested
+    // `[[trigger.block]]` lifecycle vocabulary, is refused exactly as a protocol from the
+    // future is, by the one sentence naming manifest v2.
+    let proto_1 = "name = \"linear\"\nversion = \"0.2.0\"\nproto = 1\nshape = \"provider\"\n\
+                   source = \"https://github.com/example/afkd-linear\"\nexec = \"afkd-linear\"\n\
+                   \n[[trigger]]\nkind = \"linear\"\n\
+                   settings = [\"api_key\", \"team\", \"on_done\"]\n\
+                   required = [\"api_key\", \"team\"]\n\
+                   \n[[trigger.block]]\npath = \"on_done\"\n\
+                   settings = [\"add_label\", \"comment\"]\nrepeatable = [\"add_label\"]\n\
+                   \n[[command]]\nverb = \"comment\"\nsettings = [\"body\"]\n";
+    for (proto, text) in [
+        (1, proto_1.to_string()),
+        (3, manifest().replace("proto = 2", "proto = 3")),
     ] {
-        let (out, err, code) = run(dir.path(), args);
-        let card = format!("{out}{err}");
-        assert_eq!(code, Some(1), "afkd {args:?}: {card}");
-        assert!(
-            card.contains("declares plugin protocol 3; this afkd speaks 1 and 2"),
-            "afkd {args:?} does not name the skew: {card}"
-        );
-        assert!(
-            card.contains(&path.display().to_string()),
-            "afkd {args:?} does not locate the fault at the manifest: {card}"
-        );
+        let dir = dir_with_config(&trigger_config("  api_key \"k\"\n  team    \"media\""));
+        install(dir.path(), "@local/linear", &text);
+        let path = manifest_path(dir.path(), "@local/linear");
+        let skew =
+            format!("declares plugin protocol {proto}; this afkd requires manifest v2 (proto = 2)");
+
+        for args in [
+            &["validate"][..],
+            &["doctor"][..],
+            // The run path's own up-front gate, which renders the identical card and never
+            // starts the supervisor.
+            &[][..],
+        ] {
+            let (out, err, code) = run(dir.path(), args);
+            let card = format!("{out}{err}");
+            assert_eq!(code, Some(1), "proto {proto}, afkd {args:?}: {card}");
+            assert!(
+                card.contains(&skew),
+                "proto {proto}, afkd {args:?} does not name the skew: {card}"
+            );
+            assert!(
+                card.contains(&path.display().to_string()),
+                "proto {proto}, afkd {args:?} does not locate the fault at the manifest: {card}"
+            );
+        }
     }
 }
 

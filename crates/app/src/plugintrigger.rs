@@ -7,17 +7,16 @@
 //! stdin/stdout:
 //!
 //! ```text
-//! → {"call":"hello","proto":1,"kind":"linear","service":"triage",
+//! → {"call":"hello","proto":2,"kind":"linear","service":"triage",
 //!      "roster":["triage","review"],"owner":"afkd-4242",
 //!      "settings":{"api_key":"…","team":"ENG"}}
-//! ← {"ok":true,"proto":1,"calls":["release","renew","comments"]}   (`calls` optional)
-//! ← {"ok":true,"proto":2,"calls":[…]}
+//! ← {"ok":true,"proto":2,"calls":["release","renew","comments"]}   (`calls` optional)
 //!
 //! → {"call":"poll"}                                   (once a beat, on afkd's cadence)
 //! ← {"fire":false}                                                     … nothing to do
 //! ← {"fire":true}                                         … a bare scheduler: run now
 //! ← {"fire":true,"unit":{"id":"ENG-421","key":"linear:ENG-421",
-//!      "fields":{"title":"Flaky login test","labels":["bug"]},   (`fields`, proto 2)
+//!      "fields":{"title":"Flaky login test","labels":["bug"]},
 //!      "thread":"linear:ENG-421","seen":["c1"],"self":"afkd-bot",
 //!      "env":{"LINEAR_ISSUE":"ENG-421"},
 //!      "files":[{"path":"task.md","text":"<the issue body>"}]}}
@@ -33,11 +32,11 @@
 //! → {"call":"classify","key":"…","scratch":"…","outcome":"clean"}
 //!                                             ← {"outcome":"clean"|"park"|"failed"}
 //!
-//! → {"call":"call","action":"move_to",          (proto 2: its service's plugin action)
+//! → {"call":"call","action":"move_to",                 (its service's plugin action)
 //!      "args":{"card":{"id":"ENG-421","key":"linear:ENG-421"},"list":"In Progress","at":"top"}}
 //! ← {"ok":true}                           or {"ok":false,"error":"no such list"}
 //!
-//! → {"call":"enter","withable":"lock",       (proto 2: its service's plugin withable)
+//! → {"call":"enter","withable":"lock",              (its service's plugin withable)
 //!      "args":{"card":{"id":"ENG-421","key":"linear:ENG-421"},"ttl":300000}}
 //! ← {"ok":true}                           or {"ok":false,"error":"ENG-421 is locked"}
 //! → {"call":"exit","withable":"lock",              (after the block, however it ended)
@@ -71,8 +70,8 @@
 //! The calls share the one child and its lock, so a `renew` from the renewal thread and a
 //! `comments` from the watch thread queue on the pipe behind whatever the lane is asking.
 //!
-//! **A proto 2 kind's hooks are afkd's to run** (lang-v2 §13.8, ADR-0083). A v2 service
-//! fills its kind's hook slots with code: `on_claim` runs after the claim and before the
+//! **A kind's hooks are afkd's to run** (lang-v2 §13.8, ADR-0083). A service fills its
+//! kind's hook slots with code: `on_claim` runs after the claim and before the
 //! first attempt, passed the item and no run, since none exists yet, and `on_done`,
 //! `on_park` or `on_fail` — the one the outcome picks — after the plugin's own `finish`,
 //! whatever its verdict. Each action of this plugin that an
@@ -117,7 +116,7 @@ use std::time::{Duration, Instant};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use afkd_config::{DurationSpec, SettingsError, SettingsTree};
+use afkd_config::{DurationSpec, SettingsEntry, SettingsError, SettingsTree, SettingsValue};
 use afkd_engine::action::{ActionEnd, ActionHandle, PluginActions, PluginScope};
 use afkd_engine::clock::Clock;
 use afkd_engine::context::RunContext;
@@ -204,9 +203,6 @@ const WATCH_INTERVAL: DurationSpec = DurationSpec::Range {
     hi: Duration::from_secs(35),
 };
 
-/// The run-id word a trigger kind that declares no `run_kind` stamps (ADR-0050 §5).
-const DEFAULT_RUN_KIND: &str = "unit";
-
 /// How a message the watch delivers names the unit: a plugin's unit may be anything, so
 /// the neutral noun.
 const WATCH_NOUN: &str = "this work item";
@@ -234,8 +230,8 @@ pub(crate) struct PluginSpine {
     proto: u32,
     /// The program to spawn, already resolved against the plugin's directory.
     exec: PathBuf,
-    /// The validated `trigger <kind> { … }` block, lowered to JSON once at construction —
-    /// the same lowering the worker protocol sends beside its task.
+    /// The service's trigger settings, lowered to JSON once at construction
+    /// ([`settings_json`]).
     settings: serde_json::Value,
     /// The jittered interval between polls, from the block's `poll_interval`.
     poll_interval: DurationSpec,
@@ -244,8 +240,6 @@ pub(crate) struct PluginSpine {
     /// How often a claimed unit's comments are re-read mid-run ([`WATCH_INTERVAL`] in
     /// production).
     watch_interval: DurationSpec,
-    /// The run-id word, from the manifest's `run_kind` (else [`DEFAULT_RUN_KIND`]).
-    run_kind: String,
     /// The service root the child runs in — the same working directory its runs use.
     root: PathBuf,
     /// The process-group token the child is spawned under: the service's own name, so a
@@ -269,10 +263,10 @@ pub(crate) struct PluginSpine {
     respawn_base: Duration,
     /// The longest restart wait ([`RESPAWN_CEILING`] in production).
     respawn_ceiling: Duration,
-    /// The plugin's typed schema — the actions a hook reaches — for a proto 2 kind; `None` for a proto 1 one, which has no hooks.
-    schema: Option<Arc<PluginSchema>>,
+    /// The plugin's typed schema: the actions a hook reaches.
+    schema: Arc<PluginSchema>,
     /// Whether the kind's schema says it claims work, so its slots are passed the claimed
-    /// item (lang-v2 §12.6); `false` for a proto 1 kind, which has no schema.
+    /// item (lang-v2 §12.6).
     claims: bool,
     /// The handle type a claiming kind's item is, which a unit's `fields` are typed
     /// against; `None` for a kind that claims nothing.
@@ -304,8 +298,8 @@ impl ItemType {
     }
 }
 
-/// A v2 service's trigger hooks (lang-v2 §13.8): each the body afkd runs at its moment,
-/// empty when the service fills no such slot — and for every v1 service.
+/// A service's trigger hooks (lang-v2 §13.8): each the body afkd runs at its moment,
+/// empty when the service fills no such slot.
 #[derive(Debug, Clone, Default)]
 struct Hooks {
     on_claim: Body,
@@ -342,10 +336,82 @@ impl Hooks {
     }
 }
 
+/// Lower the service's trigger settings to the JSON object `hello` carries.
+///
+/// The checker typed the block against the manifest, and lowering hands it on as a
+/// settings tree, so values cross exactly as the tree spells them — no duration parsing,
+/// no coercion; the plugin owns the meaning of its own keys. The five shapes a tree
+/// entry, `KEY value? block?`, takes map like this:
+///
+/// | Settings tree | JSON |
+/// |---|---|
+/// | `team "ENG"` | `"team": "ENG"` |
+/// | `skills a b` | `"skills": ["a","b"]` |
+/// | `verbose` | `"verbose": true` |
+/// | `retry { times 3 }` | `"retry": {"times":"3"}` |
+/// | `move_to "Done" { at top }` | `"move_to": {"@value":"Done","at":"top"}` |
+///
+/// The `move_to` row's `@value` cannot collide with a sibling key: a settings key is a
+/// bare word, and `@` is the const sigil (ADR-0051), so no config can write one.
+///
+/// A key in `repeatable`, the kind's `list`-typed settings, is always an array, at any
+/// count — a plugin reading `label` must not get a string when the operator wrote one and
+/// an array when they wrote two. Only the kind's own keys are typed lists, so a level
+/// below the root has none.
+fn settings_json(repeatable: &[String], tree: &SettingsTree) -> serde_json::Value {
+    serde_json::Value::Object(tree_json(repeatable, tree))
+}
+
+/// One level of the tree as a JSON object, each key in `repeatable` an array — the **one**
+/// place the array rule lives.
+fn tree_json(
+    repeatable: &[String],
+    tree: &SettingsTree,
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut object = serde_json::Map::new();
+    for entry in tree.entries() {
+        let value = entry_json(entry);
+        if repeatable.contains(&entry.key) {
+            match object.get_mut(&entry.key) {
+                Some(serde_json::Value::Array(held)) => held.push(value),
+                // First occurrence: open the array the key always is.
+                _ => {
+                    object.insert(entry.key.clone(), serde_json::Value::Array(vec![value]));
+                }
+            }
+        } else {
+            // A key that is no list is written once — the checker refused a second — so
+            // a plain insert is total.
+            object.insert(entry.key.clone(), value);
+        }
+    }
+    object
+}
+
+/// One `KEY value? block?` entry as JSON (the table on [`settings_json`]).
+fn entry_json(entry: &SettingsEntry) -> serde_json::Value {
+    let inline = |value: &SettingsValue| match value {
+        SettingsValue::Scalar(atom) => serde_json::Value::String(atom.clone()),
+        SettingsValue::List(atoms) => atoms.iter().map(|a| a.as_str()).collect(),
+    };
+    match (&entry.value, &entry.block) {
+        (Some(value), None) => inline(value),
+        (None, None) => serde_json::Value::Bool(true),
+        (value, Some(block)) => {
+            let mut nested = serde_json::Map::new();
+            if let Some(value) = value {
+                nested.insert("@value".to_string(), inline(value));
+            }
+            nested.extend(tree_json(&[], block));
+            serde_json::Value::Object(nested)
+        }
+    }
+}
+
 impl PluginSpine {
     /// Read `settings` for the two reserved keys and assemble the spine for
-    /// `decl`. The block itself has already been validated against the manifest by
-    /// [`validate_plugin_settings`](crate::factories); this only reads what afkd owns.
+    /// `decl`. The checker has already typed the block against the manifest; this only
+    /// reads what afkd owns.
     ///
     /// `service_name` is the real name (a pool copy's `.1` included) and `roster` the
     /// daemon's [`service_roster`](crate::service_roster); the park owner is derived here.
@@ -367,17 +433,13 @@ impl PluginSpine {
             kind: decl.kind.clone(),
             proto: decl.proto,
             exec: decl.exec.clone(),
-            settings: crate::pluginworker::settings_json(decl, settings),
+            settings: settings_json(&decl.repeatable, settings),
             poll_interval: settings.opt_duration_spec(
                 POLL_INTERVAL_KEY,
                 DurationSpec::Fixed(DEFAULT_POLL_INTERVAL),
             )?,
             max_attempts: settings.opt_u32(MAX_ATTEMPTS_KEY, 1)?,
             watch_interval: WATCH_INTERVAL,
-            run_kind: decl
-                .run_kind
-                .clone()
-                .unwrap_or_else(|| DEFAULT_RUN_KIND.to_string()),
             root: root.to_path_buf(),
             token: service_name.to_string(),
             service: crate::factories::park_service(service_name).to_string(),
@@ -388,16 +450,13 @@ impl PluginSpine {
             call_deadline: CALL_DEADLINE,
             respawn_base: RESPAWN_BASE,
             respawn_ceiling: RESPAWN_CEILING,
-            schema: decl.schema.clone(),
+            schema: Arc::clone(&decl.schema),
             claims: decl
                 .schema
-                .as_ref()
-                .and_then(|schema| schema.triggers.get(&decl.kind))
+                .triggers
+                .get(&decl.kind)
                 .is_some_and(|kind| kind.claims),
-            item: decl
-                .schema
-                .as_ref()
-                .and_then(|schema| ItemType::of(schema, &decl.kind)),
+            item: ItemType::of(&decl.schema, &decl.kind),
             hooks: Hooks::of(hooks),
         })
     }
@@ -814,8 +873,8 @@ struct Wire {
     /// rather than interleave; it is also what makes the `&self` trait methods able to
     /// write.
     child: Mutex<ChildState>,
-    /// The plugin's typed schema, for a proto 2 kind: the actions a hook's code reaches.
-    schema: Option<Arc<PluginSchema>>,
+    /// The plugin's typed schema: the actions a hook's code reaches.
+    schema: Arc<PluginSchema>,
 }
 
 impl Wire {
@@ -1180,7 +1239,7 @@ impl Wire {
             args: crate::pluginaction::call_args(
                 &self.install,
                 &self.plugin,
-                self.schema.as_deref(),
+                Some(&self.schema),
                 action,
                 args,
             )?,
@@ -1283,8 +1342,6 @@ fn decode_comments(reply: &str) -> Result<Option<Vec<WatchedComment>>, String> {
 /// listed it at `hello`; a member it did not list keeps its [`ForgeUnits`] default.
 pub(crate) struct PluginUnits {
     wire: Arc<Wire>,
-    /// The run-id word, from the manifest's `run_kind`.
-    run_kind: String,
     /// The service's trigger hooks, which afkd runs around the plugin's own claim and
     /// `finish`.
     hooks: Hooks,
@@ -1456,7 +1513,7 @@ impl PluginActions for TriggerActions {
         let args = crate::pluginaction::scope_args(
             install,
             &self.wire.plugin,
-            self.wire.schema.as_deref(),
+            Some(&self.wire.schema),
             withable,
             args,
         )?;
@@ -1503,9 +1560,8 @@ impl ForgeUnits for PluginUnits {
     /// The operator-facing problem clause. `Display` is all the spine needs of it.
     type Error = String;
 
-    /// The fallback run-id word. The spine reads [`run_kind`](Self::run_kind) instead,
-    /// which carries the manifest's per-kind word.
-    const RUN_KIND: &'static str = DEFAULT_RUN_KIND;
+    /// The run-id word every plugin trigger kind's runs stamp (ADR-0050 §5).
+    const RUN_KIND: &'static str = "unit";
     const VENDOR: &'static str = "plugin";
 
     fn new(_client: (), cfg: &PluginSpine) -> Self {
@@ -1529,19 +1585,13 @@ impl ForgeUnits for PluginUnits {
                 respawn_ceiling: cfg.respawn_ceiling,
                 misses: AtomicU32::new(0),
                 child: Mutex::new(ChildState::NotStarted),
-                schema: cfg.schema.clone(),
+                schema: Arc::clone(&cfg.schema),
             }),
-            run_kind: cfg.run_kind.clone(),
             hooks: cfg.hooks.clone(),
             claims: cfg.claims,
             item: cfg.item.clone(),
             bare: AtomicU64::new(1),
         }
-    }
-
-    /// The manifest's `run_kind`, else [`DEFAULT_RUN_KIND`].
-    fn run_kind(&self) -> &str {
-        &self.run_kind
     }
 
     /// The cadences and the attempt bound are afkd's, read off the block by the factory.
@@ -2293,26 +2343,50 @@ mod tests {
     };
     use afkd_lang::Entries;
 
-    use crate::plugins::{Builtins, Plugins};
+    use crate::plugins::Plugins;
 
     /// A manifest declaring the `linear` **trigger** kind, whose `exec` is `bot` — the
-    /// script each test writes into the same directory. Its vocabulary carries both
-    /// reserved keys, so a block may write them. It ends inside the `[[trigger]]` table, so
-    /// [`Plugin::by_call`]'s `manifest_extra` lines land in it.
+    /// script each test writes into the same directory. It claims nothing, so its runs
+    /// are passed no item, and its settings carry both of afkd's reserved keys, so a block
+    /// may write them.
     const MANIFEST: &str = r#"
 name = "linear"
 version = "0.3.1"
-proto = 1
+proto = 2
 shape = "provider"
 source = "https://github.com/example/afkd-linear"
 exec = "bot"
 
-[[trigger]]
-kind = "linear"
-settings = ["api_key", "team", "label", "poll_interval", "max_attempts"]
-required = ["api_key", "team"]
-repeatable = ["label"]
-durations = ["poll_interval"]
+[[kind]]
+name = "linear"
+role = "trigger"
+main = true
+
+  [[kind.setting]]
+  name = "api_key"
+  type = "string"
+  required = true
+
+  [[kind.setting]]
+  name = "team"
+  type = "string"
+  required = true
+
+  [[kind.setting]]
+  name = "label"
+  type = "list[string]"
+
+  [[kind.setting]]
+  name = "poll_interval"
+  type = "duration"
+
+  [[kind.setting]]
+  name = "max_attempts"
+  type = "int"
+
+  [[kind.slot]]
+  name = "on_run"
+  param = [ { name = "run", type = "afkd.Run" } ]
 "#;
 
     /// How long any test waits for a drive to return before calling it hung. Generous
@@ -2390,21 +2464,19 @@ durations = ["poll_interval"]
         }
 
         /// Plant the plugin that answers **by call**: its `hello` lists `calls` as the
-        /// optional calls it answers (and is the first cut's bare `{"ok":true,"proto":1}`
+        /// optional calls it answers (and is the first cut's bare `{"ok":true,"proto":2}`
         /// when `calls` is empty), and every other call `name` gets the n-th entry of its
         /// `replies` row on its n-th arrival, the **last** one past that. A call with no
         /// row gets the neutral answer: idle for `poll`, released for `release`, an empty
         /// thread for `comments`, afkd's own verdict for `classify`, `ok` for the rest.
         ///
-        /// A `hello` row overrides the built reply. `manifest_extra` is appended to the
-        /// manifest's `[[trigger]]` table. Every request is logged exactly as
+        /// A `hello` row overrides the built reply. Every request is logged exactly as
         /// [`scripted`](Self::scripted) logs it.
-        fn by_call(calls: &[&str], replies: &[(&str, &[&str])], manifest_extra: &str) -> Self {
+        fn by_call(calls: &[&str], replies: &[(&str, &[&str])]) -> Self {
             let tmp = tempfile::tempdir().expect("tempdir");
             let log = tmp.path().join("calls.jsonl");
             let body = by_call_script(&call_arms(calls, replies, &log), &log);
-            let manifest = format!("{MANIFEST}{manifest_extra}\n");
-            Self::planted_with(tmp, log, &body, &manifest)
+            Self::planted(tmp, log, &body)
         }
 
         /// The proto 2 `@acme/kanban` of the manifest fixture, answering by call as
@@ -2557,21 +2629,15 @@ durations = ["poll_interval"]
         }
     }
 
-    /// The `linear` trigger declaration discovered under `root`.
+    /// The `linear` trigger declaration discovered under `root`, registered as the flat
+    /// plugin's `@local/linear.linear`.
     fn declared(root: &std::path::Path) -> PluginKind {
-        discovered(root, "linear")
+        discovered(root, "@local/linear.linear")
     }
 
     /// Trigger kind `kind` as discovery registers it under `root`.
     fn discovered(root: &std::path::Path, kind: &str) -> PluginKind {
-        let builtin = crate::factories::ProviderRegistry::builtin();
-        let (plugins, faults) = Plugins::load_from(
-            root,
-            Builtins {
-                triggers: &builtin.trigger_kinds(),
-                workers: &builtin.worker_kinds(),
-            },
-        );
+        let (plugins, faults) = Plugins::load_from(root);
         assert!(faults.is_empty(), "fixture manifest is broken: {faults:?}");
         plugins
             .trigger(kind)
@@ -2609,15 +2675,15 @@ durations = ["poll_interval"]
     }
 
     /// The `case` arms a by-call plugin answers with: its `hello` lists `calls` (and is
-    /// the first cut's bare `{"ok":true,"proto":1}` when `calls` is empty), every other
+    /// the first cut's bare `{"ok":true,"proto":2}` when `calls` is empty), every other
     /// call `name` gets the n-th entry of its `replies` row on its n-th arrival and the
     /// **last** one past that, and a call with no row gets the neutral answer — see
     /// [`Plugin::by_call`]. A [`HANG`] entry records the pid beside `log` and sleeps.
     fn call_arms(calls: &[&str], replies: &[(&str, &[&str])], log: &Path) -> String {
         let hello = if calls.is_empty() {
-            r#"{"ok":true,"proto":1}"#.to_string()
+            r#"{"ok":true,"proto":2}"#.to_string()
         } else {
-            serde_json::json!({"ok": true, "proto": 1, "calls": calls}).to_string()
+            serde_json::json!({"ok": true, "proto": 2, "calls": calls}).to_string()
         };
         let mut rows: Vec<(&str, Vec<String>)> = vec![("hello", vec![hello])];
         for (call, answers) in replies {
@@ -3015,6 +3081,66 @@ durations = ["poll_interval"]
         .to_string()
     }
 
+    #[test]
+    fn a_kinds_settings_cross_hello_as_written() {
+        // Every row of `settings_json`'s table, over realistic values: a multi-byte scalar,
+        // a duration spelled as written, a `list` key at one entry and at two (an array
+        // either way), a valueless flag, a block, and a value with a block. Below the root
+        // no key is a `list`, so a nested `label` is a plain string.
+        let tree = SettingsTree::from_entries(vec![
+            scalar("team", "準備 — ready"),
+            scalar("poll_interval", "30s"),
+            scalar("label", "bug"),
+            entry("verbose", None, None),
+            entry(
+                "retry",
+                None,
+                Some(SettingsTree::from_entries(vec![
+                    scalar("times", "3"),
+                    scalar("label", "flaky"),
+                ])),
+            ),
+            entry(
+                "move_to",
+                Some(SettingsValue::Scalar("Done — 完了".into())),
+                Some(SettingsTree::from_entries(vec![scalar("at", "top")])),
+            ),
+            entry(
+                "skills",
+                Some(SettingsValue::List(vec![
+                    "triage".into(),
+                    "ドキュメント".into(),
+                ])),
+                None,
+            ),
+        ]);
+        let repeatable = ["label".to_string()];
+        assert_eq!(
+            settings_json(&repeatable, &tree),
+            serde_json::json!({
+                "team": "準備 — ready",
+                "poll_interval": "30s",
+                "label": ["bug"],
+                "verbose": true,
+                "retry": {"times": "3", "label": "flaky"},
+                "move_to": {"@value": "Done — 完了", "at": "top"},
+                "skills": ["triage", "ドキュメント"],
+            })
+        );
+        let mut two = tree.entries().to_vec();
+        two.push(scalar("label", "ops"));
+        assert_eq!(
+            settings_json(&repeatable, &SettingsTree::from_entries(two))["label"],
+            serde_json::json!(["bug", "ops"]),
+            "a second entry joins the array the first opened"
+        );
+        assert_eq!(
+            settings_json(&repeatable, &SettingsTree::from_entries(Vec::new())),
+            serde_json::json!({}),
+            "an empty block is an empty object"
+        );
+    }
+
     /// The settings block every test arms with unless it is testing the block itself.
     fn credentials() -> Vec<SettingsEntry> {
         vec![scalar("api_key", "lin_api_abc123"), scalar("team", "media")]
@@ -3027,7 +3153,7 @@ durations = ["poll_interval"]
         // `finish` reports the outcome back. The negative control sits in the same test:
         // the identical fixture answering `fire:false` runs nothing at all.
         let plugin = Plugin::scripted(&[
-            r#"{"ok":true,"proto":1}"#,
+            r#"{"ok":true,"proto":2}"#,
             &unit_reply("Ship the thing.\n\n- and the other thing"),
             r#"{"ok":true}"#,
         ]);
@@ -3047,9 +3173,9 @@ durations = ["poll_interval"]
         assert_eq!(outcome, DriveOutcome::Drained);
 
         // The handshake: the version, the kind being provided, and the operator's whole
-        // block — a repeated key as an array, exactly as the worker wire lowers it.
+        // block — a `list` key as an array, as `settings_json` lowers it.
         let hello = plugin.call("hello");
-        assert_eq!(hello["proto"], 1);
+        assert_eq!(hello["proto"], 2);
         assert_eq!(hello["kind"], "linear");
         assert_eq!(
             hello["settings"],
@@ -3076,7 +3202,7 @@ durations = ["poll_interval"]
 
         // The negative control: the same fixture that answers `fire:false` claims
         // nothing, runs nothing, and never reaches `finish`.
-        let idle = Plugin::scripted(&[r#"{"ok":true,"proto":1}"#, r#"{"fire":false}"#]);
+        let idle = Plugin::scripted(&[r#"{"ok":true,"proto":2}"#, r#"{"fire":false}"#]);
         let armed = Armed::new(&idle, credentials());
         let runner = Arc::new(ScriptRunner::proceeding());
         let clock = Arc::new(FakeClock::interrupting([Tick::Elapsed]));
@@ -3099,7 +3225,7 @@ durations = ["poll_interval"]
         // plugin, including the two counts the run did NOT confirm — `null`, never `0`,
         // which a plugin billing on `turns` depends on.
         let plugin = Plugin::scripted(&[
-            r#"{"ok":true,"proto":1}"#,
+            r#"{"ok":true,"proto":2}"#,
             &unit_reply("Ship it."),
             r#"{"ok":true}"#,
         ]);
@@ -3147,7 +3273,7 @@ durations = ["poll_interval"]
         // is `failed` at the top level and `fault` in the facts, carrying the reason out
         // of the payload rather than flattening it into the tag.
         let plugin = Plugin::scripted(&[
-            r#"{"ok":true,"proto":1}"#,
+            r#"{"ok":true,"proto":2}"#,
             &unit_reply("Ship it."),
             r#"{"ok":true}"#,
         ]);
@@ -3185,7 +3311,7 @@ durations = ["poll_interval"]
         // `poll_interval` is what the loop waits, not the thirty-second default. The
         // first beat is deliberately immediate (the interval is the gap *between*
         // checks), so the assertion is on the second wait.
-        let plugin = Plugin::scripted(&[r#"{"ok":true,"proto":1}"#, r#"{"fire":false}"#]);
+        let plugin = Plugin::scripted(&[r#"{"ok":true,"proto":2}"#, r#"{"fire":false}"#]);
         let mut settings = credentials();
         settings.push(scalar("poll_interval", "2m"));
         let armed = Armed::new(&plugin, settings);
@@ -3202,7 +3328,7 @@ durations = ["poll_interval"]
         );
 
         // The control: the same fixture with no `poll_interval` waits the default.
-        let bare = Plugin::scripted(&[r#"{"ok":true,"proto":1}"#, r#"{"fire":false}"#]);
+        let bare = Plugin::scripted(&[r#"{"ok":true,"proto":2}"#, r#"{"fire":false}"#]);
         let armed = Armed::new(&bare, credentials());
         let clock = Arc::new(FakeClock::interrupting([Tick::Elapsed]));
         assert_eq!(
@@ -3217,7 +3343,7 @@ durations = ["poll_interval"]
         // `[t]` reaches the spine's gate, so a forced run is an immediate poll.
         // Non-vacuous by construction: the first beat is always immediate, so this parks
         // the *second* on a wait that never elapses — only the run can end it.
-        let plugin = Plugin::scripted(&[r#"{"ok":true,"proto":1}"#, r#"{"fire":false}"#]);
+        let plugin = Plugin::scripted(&[r#"{"ok":true,"proto":2}"#, r#"{"fire":false}"#]);
         let mut settings = credentials();
         settings.push(scalar("poll_interval", "2m"));
         let armed = Armed::new(&plugin, settings);
@@ -3283,7 +3409,7 @@ durations = ["poll_interval"]
         // run carries no unit environment, its scratch dir holds no plugin file, and
         // `finish` is still sent so the plugin closes its own loop.
         let plugin = Plugin::scripted(&[
-            r#"{"ok":true,"proto":1}"#,
+            r#"{"ok":true,"proto":2}"#,
             r#"{"fire":true}"#,
             r#"{"ok":true}"#,
         ]);
@@ -3318,7 +3444,7 @@ durations = ["poll_interval"]
         // The synthesised claim is per run, not constant: two bare runs must not
         // resume one ADR-0067 conversation.
         let again = Plugin::scripted(&[
-            r#"{"ok":true,"proto":1}"#,
+            r#"{"ok":true,"proto":2}"#,
             r#"{"fire":true}"#,
             r#"{"ok":true}"#,
             r#"{"fire":true}"#,
@@ -3334,8 +3460,7 @@ durations = ["poll_interval"]
         let claims: Vec<Option<String>> = runner.seen().into_iter().map(|c| c.claim).collect();
         assert_eq!(claims.len(), 2, "two beats, two runs");
         assert_ne!(claims[0], claims[1], "each bare run gets its own claim");
-        // A proto 1 kind has no schema to say it claims work, so its runs are passed no
-        // item.
+        // A kind that claims nothing passes its runs no item.
         assert!(runner.seen().iter().all(|c| c.payload.is_none()));
     }
 
@@ -3347,7 +3472,7 @@ durations = ["poll_interval"]
         // frame cannot silently unframe a plugin's work item.
         let body = hostile_body();
         let plugin = Plugin::scripted(&[
-            r#"{"ok":true,"proto":1}"#,
+            r#"{"ok":true,"proto":2}"#,
             &unit_reply(&body),
             r#"{"ok":true}"#,
         ]);
@@ -3402,7 +3527,7 @@ durations = ["poll_interval"]
                 "unit": {"id": "ENG-421", "files": [{"path": path, "text": "x"}]},
             })
             .to_string();
-            let plugin = Plugin::scripted(&[r#"{"ok":true,"proto":1}"#, &reply]);
+            let plugin = Plugin::scripted(&[r#"{"ok":true,"proto":2}"#, &reply]);
             let armed = Armed::new(&plugin, credentials());
             let runner = Arc::new(ScriptRunner::proceeding());
             let clock = Arc::new(FakeClock::interrupting([Tick::Elapsed]));
@@ -3437,7 +3562,7 @@ durations = ["poll_interval"]
             ),
         ] {
             let reply = serde_json::json!({"fire": true, "unit": unit}).to_string();
-            let plugin = Plugin::scripted(&[r#"{"ok":true,"proto":1}"#, &reply]);
+            let plugin = Plugin::scripted(&[r#"{"ok":true,"proto":2}"#, &reply]);
             let armed = Armed::new(&plugin, credentials());
             let runner = Arc::new(ScriptRunner::proceeding());
             let clock = Arc::new(FakeClock::interrupting([Tick::Elapsed]));
@@ -3500,7 +3625,7 @@ durations = ["poll_interval"]
         // The positive control: the identical fixture on a free lane does spawn and poll.
         let free = Plugin::raw(
             "#!/bin/sh\nprintf 'ran\\n' > <CALLS>\nwhile IFS= read -r r; do\n\
-             \x20 printf '%s\\n' '{\"ok\":true,\"proto\":1}'\ndone\n",
+             \x20 printf '%s\\n' '{\"ok\":true,\"proto\":2}'\ndone\n",
         );
         let armed = Armed::with_queue(
             &free,
@@ -3525,17 +3650,17 @@ durations = ["poll_interval"]
             ("missing", Plugin::without_executable(), "could not be run"),
             (
                 "malformed-poll",
-                Plugin::scripted(&[r#"{"ok":true,"proto":1}"#, "not json at all"]),
+                Plugin::scripted(&[r#"{"ok":true,"proto":2}"#, "not json at all"]),
                 "wrote a malformed `poll` reply",
             ),
             (
                 "skew",
                 Plugin::scripted(&[r#"{"ok":true,"proto":99}"#]),
-                "answered `hello` with plugin protocol 99; this afkd speaks 1",
+                "answered `hello` with plugin protocol 99; this afkd speaks 2",
             ),
             (
                 "refused",
-                Plugin::scripted(&[r#"{"ok":false,"proto":1}"#]),
+                Plugin::scripted(&[r#"{"ok":false,"proto":2}"#]),
                 "refused the `hello` handshake",
             ),
         ];
@@ -3570,7 +3695,7 @@ durations = ["poll_interval"]
         // and re-ran the handshake behind the operator's back.
         let plugin = Plugin::raw(
             "#!/bin/sh\nread -r request\nprintf '%s\\n' \"$request\" >> <CALLS>\n\
-             printf '%s\\n' '{\"ok\":true,\"proto\":1}'\nexit 3\n",
+             printf '%s\\n' '{\"ok\":true,\"proto\":2}'\nexit 3\n",
         );
         let armed = Armed::new(&plugin, credentials());
         let runner = Arc::new(ScriptRunner::proceeding());
@@ -3777,7 +3902,7 @@ durations = ["poll_interval"]
     fn a_late_hello_on_a_restart_is_a_miss_not_a_crash() {
         // A restarted child whose `hello` times out is a miss like any call's: it backs
         // off one step further rather than faulting, and the child after it is greeted.
-        const GREETED: &str = r#"{"ok":true,"proto":1}"#;
+        const GREETED: &str = r#"{"ok":true,"proto":2}"#;
         let plugin = Plugin::respawning(
             &[],
             &[
@@ -3819,7 +3944,7 @@ durations = ["poll_interval"]
              \x20 printf '%s\\n' \"$request\" >> <CALLS>\n\
              \x20 i=$((i+1))\n\
              \x20 case $i in\n\
-             \x20   1) printf '%s\\n' '{\"ok\":true,\"proto\":1}' ;;\n\
+             \x20   1) printf '%s\\n' '{\"ok\":true,\"proto\":2}' ;;\n\
              \x20   2) printf '%s\\n' '{\"fire\":true,\"unit\":{\"id\":\"ENG-421\"}}' ;;\n\
              \x20   *) exit 7 ;;\n\
              \x20 esac\ndone\n",
@@ -3869,7 +3994,7 @@ durations = ["poll_interval"]
         // The control, over the identical shape: a plugin that *does* acknowledge the
         // `finish` drains clean and its claim is released.
         let ok = Plugin::scripted(&[
-            r#"{"ok":true,"proto":1}"#,
+            r#"{"ok":true,"proto":2}"#,
             r#"{"fire":true,"unit":{"id":"ENG-421"}}"#,
             r#"{"ok":true}"#,
             r#"{"fire":false}"#,
@@ -3969,7 +4094,7 @@ durations = ["poll_interval"]
         // very same roster, so the two mark and take back one set of parked items.
         let roster = ["afkd::develop", "afkd::discuss"];
         let hello_as = |service: &str| {
-            let plugin = Plugin::by_call(&[], &[], "");
+            let plugin = Plugin::by_call(&[], &[]);
             let armed = Armed::named(&plugin, credentials(), service, &roster);
             let runner = Arc::new(ScriptRunner::proceeding());
             assert_eq!(
@@ -4019,7 +4144,6 @@ durations = ["poll_interval"]
                 ("finish", &[reply]),
                 ("release", &[r#"{"released":true}"#]),
             ],
-            "",
         );
         let journal = Arc::new(RecordingJournal::default());
         let armed = Armed::journalled(&plugin, credentials(), &journal);
@@ -4214,7 +4338,7 @@ durations = ["poll_interval"]
              \x20 printf '%s\\n' \"$request\" >> <CALLS>\n\
              \x20 i=$((i+1))\n\
              \x20 case $i in\n\
-             \x20   1) printf '%s\\n' '{\"ok\":true,\"proto\":1}' ;;\n\
+             \x20   1) printf '%s\\n' '{\"ok\":true,\"proto\":2}' ;;\n\
              \x20   2) printf '%s\\n%s\\n' '{\"fire\":false}' '{\"fire\":false}' ;;\n\
              \x20   *) printf '%s\\n' '{\"fire\":false}' ;;\n\
              \x20 esac\ndone\n",
@@ -4242,7 +4366,7 @@ durations = ["poll_interval"]
              \x20 printf '%s\\n%s\\n' 'RuntimeError: 認証に失敗しました' 'twice, even' 1>&2\n\
              \x20 i=$((i+1))\n\
              \x20 case $i in\n\
-             \x20   1) printf '%s\\n' '{\"ok\":true,\"proto\":1}' ;;\n\
+             \x20   1) printf '%s\\n' '{\"ok\":true,\"proto\":2}' ;;\n\
              \x20   *) printf '%s\\n' '{\"fire\":false}' ;;\n\
              \x20 esac\ndone\n",
         );
@@ -4275,7 +4399,7 @@ durations = ["poll_interval"]
              \x20 printf '%s\\n' \"$request\" >> <CALLS>\n\
              \x20 i=$((i+1))\n\
              \x20 case $i in\n\
-             \x20   1) printf '%s\\n' '{\"ok\":true,\"proto\":1}' ;;\n\
+             \x20   1) printf '%s\\n' '{\"ok\":true,\"proto\":2}' ;;\n\
              \x20   *) printf '%s\\n' '{\"fire\":false}' ;;\n\
              \x20 esac\ndone\n",
         );
@@ -4342,7 +4466,7 @@ durations = ["poll_interval"]
         // fault rather than an unbounded read, and the workflow never runs.
         let plugin = Plugin::raw(
             "#!/bin/sh\nread -r request\nprintf '%s\\n' \"$request\" >> <CALLS>\n\
-             printf '%s\\n' '{\"ok\":true,\"proto\":1}'\n\
+             printf '%s\\n' '{\"ok\":true,\"proto\":2}'\n\
              read -r request\nprintf '%s\\n' \"$request\" >> <CALLS>\n\
              printf '{\"fire\":true,\"unit\":{\"id\":\"ENG-421\"},\"pad\":\"'\n\
              i=0\nwhile [ $i -lt 4096 ]; do \
@@ -4643,7 +4767,7 @@ durations = ["poll_interval"]
             (r#"{"released":false}"#, false, true),
             (r#"{"released":null}"#, false, false),
         ] {
-            let plugin = Plugin::by_call(&["release"], &[("release", &[answer])], "");
+            let plugin = Plugin::by_call(&["release"], &[("release", &[answer])]);
             let journal = Arc::new(RecordingJournal::default());
             journal.abandon("cards", leftover);
             let armed = Armed::journalled(&plugin, credentials(), &journal);
@@ -4678,7 +4802,7 @@ durations = ["poll_interval"]
 
         // The control, over the same fixture listing no calls: nothing crosses but the
         // first cut's two calls, and the key is dropped with the standing diagnostic.
-        let plugin = Plugin::by_call(&[], &[], "");
+        let plugin = Plugin::by_call(&[], &[]);
         let journal = Arc::new(RecordingJournal::default());
         journal.abandon("cards", leftover);
         let armed = Armed::journalled(&plugin, credentials(), &journal);
@@ -4704,7 +4828,7 @@ durations = ["poll_interval"]
         // gives the unit straight back with `release` instead of running it into a
         // shutdown — nothing runs, nothing is minted, and the journal never records a
         // claim the plugin has already let go of.
-        let plugin = Plugin::by_call(&["release"], &[("poll", &[&unit_reply("Ship it.")])], "");
+        let plugin = Plugin::by_call(&["release"], &[("poll", &[&unit_reply("Ship it.")])]);
         let journal = Arc::new(RecordingJournal::default());
         let armed = Armed::journalled(&plugin, credentials(), &journal);
         let stopped = StopToken::new();
@@ -4726,7 +4850,7 @@ durations = ["poll_interval"]
 
         // The control: without `release` listed, the unit is returned as today and the
         // plugin hears nothing after its `poll`.
-        let plugin = Plugin::by_call(&[], &[("poll", &[&unit_reply("Ship it.")])], "");
+        let plugin = Plugin::by_call(&[], &[("poll", &[&unit_reply("Ship it.")])]);
         let armed = Armed::new(&plugin, credentials());
         let polled = armed
             .trigger
@@ -4746,11 +4870,7 @@ durations = ["poll_interval"]
         // The spine's renewal reaches the plugin as `renew`, counted from 1 and strictly
         // increasing, while the run is still in flight. The run is held until two renewals
         // have crossed, so the observable is waited on, never slept for.
-        let plugin = Plugin::by_call(
-            &["renew"],
-            &[("poll", &[&unit_reply("Ship it."), IDLE])],
-            "",
-        );
+        let plugin = Plugin::by_call(&["renew"], &[("poll", &[&unit_reply("Ship it."), IDLE])]);
         let armed = Armed::full(
             &plugin,
             credentials(),
@@ -4783,7 +4903,7 @@ durations = ["poll_interval"]
 
         // The control: the same run outliving many intervals sends no `renew` to a plugin
         // that did not list it.
-        let plugin = Plugin::by_call(&[], &[("poll", &[&unit_reply("Ship it."), IDLE])], "");
+        let plugin = Plugin::by_call(&[], &[("poll", &[&unit_reply("Ship it."), IDLE])]);
         let armed = Armed::full(
             &plugin,
             credentials(),
@@ -4845,7 +4965,6 @@ durations = ["poll_interval"]
                 ("poll", &[&watched_unit(), IDLE]),
                 ("comments", &[&watched_thread()]),
             ],
-            "",
         );
         let armed = Armed::new(&plugin, credentials());
         let runner =
@@ -4896,7 +5015,7 @@ durations = ["poll_interval"]
 
         // The control: the spine always asks for a watch, but a plugin that did not list
         // `comments` gets none — no fetch crosses, and the run is the one round it was.
-        let plugin = Plugin::by_call(&[], &[("poll", &[&watched_unit(), IDLE])], "");
+        let plugin = Plugin::by_call(&[], &[("poll", &[&watched_unit(), IDLE])]);
         let armed = Armed::new(&plugin, credentials());
         let started = Instant::now();
         let runner = Arc::new(
@@ -4915,7 +5034,7 @@ durations = ["poll_interval"]
     fn a_claiming_block_that_says_nothing_about_comments_is_watched_every_25_to_35_s() {
         // The block writes only the plugin's own keys, yet the spine asks for a watch at
         // 25-35 s, and each read draws its wait afresh inside that range.
-        let plugin = Plugin::by_call(&["comments"], &[], "");
+        let plugin = Plugin::by_call(&["comments"], &[]);
         let root = plugin.tmp.path().join("work");
         let spine = PluginSpine::new(
             &plugin.decl,
@@ -4951,7 +5070,7 @@ durations = ["poll_interval"]
         // No comment key is written. A plugin listing `comments` is still read while its
         // unit runs — at the seam's 50 ms here, 25-35 s in production — and once more
         // after the last agent stops.
-        let plugin = Plugin::by_call(&["comments"], &[("poll", &[&watched_unit(), IDLE])], "");
+        let plugin = Plugin::by_call(&["comments"], &[("poll", &[&watched_unit(), IDLE])]);
         let armed = Armed::new(&plugin, credentials());
         let log = plugin.calls.clone();
         let runner = Arc::new(
@@ -4980,7 +5099,7 @@ durations = ["poll_interval"]
 
         // An hour between reads: nothing can fire while the run is in flight, so the one
         // read that crosses is the sweep after the run, before the unit's `finish`.
-        let plugin = Plugin::by_call(&["comments"], &[("poll", &[&watched_unit(), IDLE])], "");
+        let plugin = Plugin::by_call(&["comments"], &[("poll", &[&watched_unit(), IDLE])]);
         let armed = Armed::watching(
             &plugin,
             credentials(),
@@ -5015,7 +5134,6 @@ durations = ["poll_interval"]
         let plugin = Plugin::by_call(
             &["attempt_failed"],
             &[("poll", &[&unit_reply("Ship it."), IDLE])],
-            "",
         );
         let mut settings = credentials();
         settings.push(scalar("max_attempts", "2"));
@@ -5050,7 +5168,7 @@ durations = ["poll_interval"]
         assert_eq!(plugin.call("finish")["outcome"], "failed");
 
         // The control: none crosses to a plugin that did not list it.
-        let plugin = Plugin::by_call(&[], &[("poll", &[&unit_reply("Ship it."), IDLE])], "");
+        let plugin = Plugin::by_call(&[], &[("poll", &[&unit_reply("Ship it."), IDLE])]);
         let armed = Armed::new(&plugin, settings);
         let runner = Arc::new(ContextRunner::new(vec![faulted_with("boom")]));
         assert_eq!(
@@ -5104,7 +5222,6 @@ durations = ["poll_interval"]
                 ("poll", &[&unit_reply("# 課題\n\nShip it.\n"), IDLE]),
                 ("classify", &[r#"{"outcome":"park"}"#]),
             ],
-            "",
         );
         let armed = Armed::ephemeral(&plugin, credentials());
         let temp = Armed::temp_base(&plugin);
@@ -5150,7 +5267,7 @@ durations = ["poll_interval"]
 
     #[test]
     fn a_clean_plugin_attempt_under_persist_runs_false_leaves_nothing() {
-        let plugin = Plugin::by_call(&[], &[("poll", &[&unit_reply("Ship it."), IDLE])], "");
+        let plugin = Plugin::by_call(&[], &[("poll", &[&unit_reply("Ship it."), IDLE])]);
         let armed = Armed::ephemeral(&plugin, credentials());
         let temp = Armed::temp_base(&plugin);
         let runner = Arc::new(ContextRunner::new(vec![proceeded()]));
@@ -5182,7 +5299,6 @@ durations = ["poll_interval"]
                 ("poll", &[&unit_reply("Ship it."), IDLE]),
                 ("classify", &[r#"{"outcome":"park"}"#]),
             ],
-            "",
         );
         let armed = Armed::new(&plugin, credentials());
         let runner = Arc::new(ContextRunner::new(vec![proceeded()]));
@@ -5202,7 +5318,7 @@ durations = ["poll_interval"]
         assert_eq!(plugin.call("finish")["outcome"], "park");
 
         // The control: without `classify` listed, afkd's own verdict stands.
-        let plugin = Plugin::by_call(&[], &[("poll", &[&unit_reply("Ship it."), IDLE])], "");
+        let plugin = Plugin::by_call(&[], &[("poll", &[&unit_reply("Ship it."), IDLE])]);
         let armed = Armed::new(&plugin, credentials());
         let runner = Arc::new(ContextRunner::new(vec![proceeded()]));
         assert_eq!(
@@ -5211,39 +5327,6 @@ durations = ["poll_interval"]
         );
         assert_eq!(plugin.call_names(), ["hello", "poll", "finish"]);
         assert_eq!(plugin.call("finish")["outcome"], "clean");
-    }
-
-    #[test]
-    fn the_run_id_carries_the_manifests_run_kind() {
-        let body = hostile_body();
-        for (extra, word) in [("run_kind = \"ticket\"", "ticket"), ("", "unit")] {
-            let plugin = Plugin::by_call(&[], &[("poll", &[&unit_reply(&body), IDLE])], extra);
-            assert_eq!(
-                plugin.decl.run_kind.as_deref(),
-                (!extra.is_empty()).then_some(word)
-            );
-            let armed = Armed::new(&plugin, credentials());
-            let runner = Arc::new(ContextRunner::new(vec![proceeded()]));
-            assert_eq!(
-                drive_context(&armed.trigger, &runner, &one_beat()),
-                DriveOutcome::Drained
-            );
-            let dir = armed.run_dir();
-            let name = dir
-                .file_name()
-                .expect("the attempt dir has a name")
-                .to_string_lossy()
-                .into_owned();
-            assert!(
-                name.ends_with(&format!("-{word}-ENG-421-1")),
-                "{word}: the minted name is {name}"
-            );
-            assert_eq!(plugin.call("finish")["facts"]["run_name"], name.as_str());
-            assert_eq!(
-                std::fs::read_to_string(dir.join("task.md")).expect("the brief"),
-                afkd_forge::brief::framed("plugin", word, "linear:ENG-421", &body)
-            );
-        }
     }
 
     #[test]
@@ -5265,7 +5348,7 @@ durations = ["poll_interval"]
             if let Some(claim) = claim {
                 unit["unit"]["thread"] = claim.into();
             }
-            let plugin = Plugin::by_call(&[], &[("poll", &[&unit.to_string(), IDLE])], "");
+            let plugin = Plugin::by_call(&[], &[("poll", &[&unit.to_string(), IDLE])]);
             let armed = Armed::new(&plugin, credentials());
             let runner = Arc::new(ContextRunner::new(vec![proceeded()]));
             assert_eq!(
@@ -5298,7 +5381,7 @@ durations = ["poll_interval"]
             let reply =
                 serde_json::json!({"fire": true, "unit": {"id": "ENG-421", "thread": claim}})
                     .to_string();
-            let plugin = Plugin::by_call(&[], &[("poll", &[&reply])], "");
+            let plugin = Plugin::by_call(&[], &[("poll", &[&reply])]);
             let armed = Armed::new(&plugin, credentials());
             let runner = Arc::new(ScriptRunner::proceeding());
             let reason = faulted(drive_bounded(
@@ -5324,7 +5407,6 @@ durations = ["poll_interval"]
                 ("poll", &[&unit_reply("Ship it.")]),
                 ("classify", &[r#"{"outcome":"maybe"}"#]),
             ],
-            "",
         );
         let armed = Armed::new(&plugin, credentials());
         let runner = Arc::new(ContextRunner::new(vec![proceeded()]));
@@ -5378,7 +5460,7 @@ durations = ["poll_interval"]
         // call is armed at once — a leftover journal key, a 20 ms renewal, a mid-run watch,
         // a faulting attempt and a unit naming its own `thread`, seen and self — and a plugin
         // that listed nothing at `hello` is still asked exactly the first cut's three calls.
-        let plugin = Plugin::by_call(&[], &[("poll", &[&watched_unit(), IDLE])], "");
+        let plugin = Plugin::by_call(&[], &[("poll", &[&watched_unit(), IDLE])]);
         let journal = Arc::new(RecordingJournal::default());
         journal.abandon("cards", "linear:ENG-7");
         let mut settings = credentials();
@@ -5921,9 +6003,9 @@ durations = ["poll_interval"]
             assert!(armed.run_dirs().is_empty(), "{fields}: nothing was minted");
         }
 
-        // A proto 1 plugin's kind has no handle to type a field against.
+        // A kind that claims nothing has no handle to type a field against.
         let reply = r#"{"fire":true,"unit":{"id":"ENG-421","fields":{"title":"x"}}}"#;
-        let plugin = Plugin::scripted(&[r#"{"ok":true,"proto":1}"#, reply]);
+        let plugin = Plugin::scripted(&[r#"{"ok":true,"proto":2}"#, reply]);
         let armed = Armed::new(&plugin, credentials());
         let runner = Arc::new(ScriptRunner::proceeding());
         let clock = Arc::new(FakeClock::interrupting([Tick::Elapsed]));

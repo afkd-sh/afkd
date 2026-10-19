@@ -609,8 +609,9 @@ mod tests {
             .map(|line| {
                 err_finding(
                     root,
-                    ConfigError::UnknownPlugin {
-                        name: format!("媒体-{line}"),
+                    ConfigError::UnknownKind {
+                        role: "trigger".into(),
+                        kind: format!("媒体-{line}"),
                         line,
                         suggestion: None,
                     },
@@ -694,13 +695,16 @@ mod tests {
                     manifest,
                     ConfigError::PluginManifest {
                         path: manifest.into(),
-                        problem: "declares plugin protocol 4; this afkd speaks 1".into(),
+                        problem:
+                            "declares plugin protocol 4; this afkd requires manifest v2 (proto = 2)"
+                                .into(),
                     },
                 ),
                 err_finding(
                     "/home/ops/.config/afkd/conf.d/媒体.conf",
-                    ConfigError::UnknownPlugin {
-                        name: "媒体-ingest".into(),
+                    ConfigError::UnknownKind {
+                        role: "trigger".into(),
+                        kind: "媒体-ingest".into(),
                         line: 9,
                         suggestion: None,
                     },
@@ -752,10 +756,11 @@ mod tests {
             &[
                 err_finding(
                     root,
-                    ConfigError::UnknownPlugin {
-                        name: "媒体-ingest".into(),
+                    ConfigError::UnknownKind {
+                        role: "trigger".into(),
+                        kind: "媒体-ingest".into(),
                         line: 9,
-                        suggestion: None,
+                        suggestion: Some("interval".into()),
                     },
                 ),
                 err_finding(root, ConfigError::ReadMainConfig { path: root.into() }),
@@ -777,10 +782,11 @@ mod tests {
         assert_eq!(located["severity"], "error");
         assert_eq!(
             located["message"],
-            ConfigError::UnknownPlugin {
-                name: "媒体-ingest".into(),
+            ConfigError::UnknownKind {
+                role: "trigger".into(),
+                kind: "媒体-ingest".into(),
                 line: 9,
-                suggestion: None,
+                suggestion: Some("interval".into()),
             }
             .card_message()
         );
@@ -795,8 +801,9 @@ mod tests {
     fn verdict_subject_prefers_the_root_else_the_first_include() {
         // The root is the subject iff it has ≥1 error, else the first (source-order)
         // error-bearing file; `k` counts the distinct error-bearing files.
-        let triggerless = |name: &str| ConfigError::UnknownPlugin {
-            name: name.into(),
+        let triggerless = |name: &str| ConfigError::UnknownKind {
+            role: "trigger".into(),
+            kind: name.into(),
             line: 1,
             suggestion: None,
         };

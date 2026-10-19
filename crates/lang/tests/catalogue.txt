@@ -660,11 +660,6 @@ import "core:git"
        ^^^^^^^^^^
   note: the plugin import is here (daemon.afkd:1)
   hint: import one of them under another name: import "core:git" as std_git or import "@test/git" as test_git
-daemon.afkd:1:1: error: plugin "@test/git" has no proto 2 manifest
-import "@test/git"
-^^^^^^^^^^^^^^^^^^
-  note: a v2 config reads a plugin's kinds and actions from its proto 2 manifest
-  hint: `afkd update @test/git` once its author ships one
 == resolve/std_imported_twice ==
 daemon.afkd:2:8: error: "core:fs" is imported twice in this file
 import "core:fs"
@@ -1933,12 +1928,6 @@ daemon.afkd:3:11: error: session per_claim needs a trigger that claims work
           ^^^^^^^^^
   note: agent "groomer" is used by service "nightly" (daemon.afkd:6), and service(daily) claims nothing
   hint: drop session per_claim, or use the agent only under a claiming trigger
-== settings/plugin_without_a_manifest ==
-daemon.afkd:1:1: error: plugin "@acme/legacy" has no proto 2 manifest
-import "@acme/legacy"
-^^^^^^^^^^^^^^^^^^^^^
-  note: a v2 config reads a plugin's kinds and actions from its proto 2 manifest
-  hint: `afkd update @acme/legacy` once its author ships one
 == settings/plugin_setting_without_a_file ==
 daemon.afkd:1:1: error: missing required setting "token" for plugin @examples/web_ui, which has no config file
 LABEL :: "日本"

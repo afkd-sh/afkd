@@ -346,8 +346,6 @@ pub fn stand_ins(plugins_md: &str, web_ui_manifest: &str) -> Result<Vec<StandIn>
 #[derive(Deserialize)]
 struct Header {
     shape: String,
-    #[serde(default)]
-    proto: Option<i64>,
 }
 
 /// `manifest`'s header.
@@ -407,10 +405,8 @@ pub struct Plugins {
 }
 
 impl Plugins {
-    /// `stand_ins` installed beside the binary's `bundled` skills. A stand-in whose
-    /// header says a `proto` below 2 gets no schema, as discovery reads one: a proto 1
-    /// manifest declares none, so importing it is the checker's error. `Err` names a
-    /// manifest whose header does not read, or one [`manifest::read`] refuses.
+    /// `stand_ins` installed beside the binary's `bundled` skills. `Err` names a manifest
+    /// [`manifest::read`] refuses.
     pub fn new(stand_ins: &[StandIn], bundled: &[&str]) -> Result<Self, String> {
         let mut plugins = Self {
             installed: Vec::new(),
@@ -420,10 +416,6 @@ impl Plugins {
         };
         for stand_in in stand_ins {
             let refused = |problem| format!("the stand-in {} {problem}", stand_in.install);
-            let legacy = header(&stand_in.manifest)
-                .map_err(refused)?
-                .proto
-                .is_some_and(|proto| proto < 2);
             plugins.installed.push(InstalledPlugin {
                 name: stand_in.install.clone(),
                 dir: format!("{}/{}", super::PLUGINS_DIR, stand_in.install).into(),
@@ -435,9 +427,6 @@ impl Plugins {
                     .iter()
                     .map(|skill| format!("{}/{skill}", stand_in.install)),
             );
-            if legacy {
-                continue;
-            }
             let read = manifest::read(&stand_in.manifest, &stand_in.install, stand_in.shape)
                 .map_err(refused)?;
             plugins

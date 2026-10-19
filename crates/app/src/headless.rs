@@ -52,7 +52,7 @@ use afkd_system::{
 
 use crate::autoscale::{Autoscale, IDLE_COOL_DOWN};
 use crate::companion::{Companions, Limits};
-use crate::factories::{companion_specs, ProviderRegistry};
+use crate::factories::{companion_specs, BuiltinSchema, ProviderRegistry};
 use crate::host::SocketHost;
 use crate::proto::{ReloadOutcome, ServiceState};
 use crate::reconcile::{behaves_the_same, reconcile, ConfigOfRecord};
@@ -388,8 +388,8 @@ pub fn run_headless(
     // its own host-gated twin for the same reason.
     reporter.set_lanes(Arc::clone(&queues) as Arc<dyn crate::host::QueueLanes>);
 
-    // The companion set (ADR-0082 §1/§7): one child per `plugin NAME { … }` block, or per
-    // installed companion under a v2 config (lang-v2 §16.1), started **after** the socket is
+    // The companion set (ADR-0082 §1/§7): one child per installed companion (lang-v2
+    // §16.1), started **after** the socket is
     // bound — a companion's whole purpose is that socket — and before the supervisor runs.
     // It sits here rather than lower because `attach_build` below moves `providers` into an
     // `Arc`, and this is the last point it is borrowable.
@@ -728,8 +728,8 @@ fn headless_reload(
         );
     }
     // The reload's own plugin discovery (ADR-0082 §9: at load and at reload only), walked
-    // **once** and shared with the two `behaves_the_same`/`reconcile` schema reads below,
-    // so a reload does not stat the plugins root three times. A manifest fault takes the
+    // **once** and shared with the build and the drift check below, so a reload does not
+    // stat the plugins root more than once. A manifest fault takes the
     // exact branch a `ConfigError` from the config file takes — refused, last-good kept —
     // so a mistyped manifest cannot tear down a healthy graph.
     let providers = match ProviderRegistry::installed_strict() {
@@ -742,7 +742,10 @@ fn headless_reload(
             );
         }
     };
-    let schema = providers.schema();
+    // The duration keys the two `behaves_the_same`/`reconcile` reads canonicalize by: the
+    // compiled-in kinds'. A plugin kind's settings are typed by the checker, so a
+    // respelled duration lowers identically and needs no table.
+    let schema = BuiltinSchema;
     let build = build_reload(
         &providers,
         config_path,
@@ -790,8 +793,7 @@ fn headless_reload(
 
             // No-op: this reload changes nothing *for anyone*, which is two questions, not
             // one. Does the config still **behave** the same — a comment or a reflow, judged
-            // span-blind and duration-blind through the registry's own schema (built-in
-            // tables plus every installed plugin kind's duration keys) — **and** does
+            // span-blind and duration-blind through the built-in schema — **and** does
             // every card still **render** the same? The two come apart precisely where the
             // behavioural projection is blind: `StripSpans` zeroes `icon`, and the schema
             // canonicalizes `every 1m` written `every 60s`. Both are the same instruction to
@@ -832,13 +834,11 @@ fn headless_reload(
                 log_detail(BIND_RESTART_NOTICE);
             }
 
-            // The companion set, reconciled to the new config: a block (or a v2 install)
-            // that arrived starts a child, one that left stops its child, and one whose
-            // settings changed **by value** restarts it. Deliberately not ADR-0028's
-            // restart-to-adopt exception — that rule protects a running service's in-flight
-            // work, and a companion has none. A reload whose staged tree names an uninstalled
-            // plugin never reaches here: `build_selected`'s `validate_plugin_blocks` already
-            // refused it and the live companions are untouched.
+            // The companion set, reconciled to the new config: an install that arrived
+            // starts a child, one that left stops its child, and one whose settings changed
+            // **by value** restarts it. Deliberately not ADR-0028's restart-to-adopt
+            // exception — that rule protects a running service's in-flight work, and a
+            // companion has none.
             if let Some(companions) = companions {
                 let moved = companions.reconcile(companion_specs(&providers, &new));
                 for name in &moved.started {
@@ -1223,9 +1223,9 @@ pub(crate) fn service_state(
             PARKED_STATE
         }
         .to_string(),
-        trigger_label: trigger_label(svc, providers),
-        trigger_detail: trigger_detail(svc, providers),
-        trigger_fields: trigger_fields(svc, providers),
+        trigger_label: trigger_label(svc),
+        trigger_detail: trigger_detail(svc),
+        trigger_fields: trigger_fields(svc),
         confined: uses_in_sandbox(config, svc, registry),
         busy_ms: 0,
         group: svc.group.clone(),
@@ -1370,14 +1370,10 @@ fn wire_drift(
         .collect()
 }
 
-/// The Title-Cased display noun for a registered trigger `kind`, or `None` for a kind with
-/// no name of its own. A built-in's name arrives by the crate-root const beside its kind; a
-/// plugin kind's noun is its manifest's `display_name`, so a new plugin carries its own
-/// name through rather than needing a table here to be edited in step.
-fn trigger_display_name<'a>(kind: &str, providers: &'a ProviderRegistry) -> Option<&'a str> {
-    if let Some(decl) = providers.plugin_trigger(kind) {
-        return decl.display_name.as_deref();
-    }
+/// The Title-Cased display noun for a compiled-in trigger `kind`, or `None` for a kind with
+/// no name of its own — a plugin kind among them. A built-in's name arrives by the
+/// crate-root const beside its kind.
+fn trigger_display_name(kind: &str) -> Option<&'static str> {
     if kind == INTERVAL_KIND {
         Some(INTERVAL_DISPLAY_NAME)
     } else if kind == DAILY_KIND {
@@ -1428,10 +1424,10 @@ fn capitalize_first(s: &str) -> String {
 /// This vocabulary diverges from [`trigger_detail`]'s on purpose — the info view's `Kind`
 /// row still reads the config word `daily`. The detail page is where the operator reads the
 /// *configuration*; this cell is where they read the *cadence*.
-fn trigger_label(service: &Service, providers: &ProviderRegistry) -> String {
+fn trigger_label(service: &Service) -> String {
     let kind = &service.trigger.kind;
     let settings = &service.trigger.settings;
-    let Some(name) = trigger_display_name(kind, providers) else {
+    let Some(name) = trigger_display_name(kind) else {
         return capitalize_first(kind);
     };
     if kind == INTERVAL_KIND {
@@ -1461,23 +1457,10 @@ fn trigger_label(service: &Service, providers: &ProviderRegistry) -> String {
 /// The per-kind ordered `(key, is_list)` settings table both trigger projections read —
 /// the flat [`trigger_detail`] line and the structured [`trigger_fields`] list — so the two
 /// can never name a different key set. In display order per kind; an empty table ⇒ the
-/// bare-kind fallback (a plugin kind with no `info_keys`, `manual`, unknown): no expandable
-/// settings, so `trigger_detail` degrades to the bare kind and `trigger_fields` yields
-/// nothing (the client's flat-line fallback). A plugin kind's table is its manifest's `info_keys`, a `repeatable` key
-/// reading as a list.
-fn trigger_keys<'a>(kind: &str, providers: &'a ProviderRegistry) -> Vec<(&'a str, bool)> {
-    if let Some(decl) = providers.plugin_trigger(kind) {
-        return decl
-            .info_keys
-            .iter()
-            .map(|(key, is_list)| (key.as_str(), *is_list))
-            .collect();
-    }
-    builtin_trigger_keys(kind).to_vec()
-}
-
-/// [`trigger_keys`] for a compiled-in kind.
-fn builtin_trigger_keys(kind: &str) -> &'static [(&'static str, bool)] {
+/// bare-kind fallback (a plugin kind, `manual`, unknown): no expandable settings, so
+/// `trigger_detail` degrades to the bare kind and `trigger_fields` yields nothing (the
+/// client's flat-line fallback).
+fn trigger_keys(kind: &str) -> &'static [(&'static str, bool)] {
     if kind == INTERVAL_KIND {
         &[("every", false), ("catch_up", false)]
     } else if kind == DAILY_KIND {
@@ -1523,10 +1506,10 @@ fn builtin_trigger_keys(kind: &str) -> &'static [(&'static str, bool)] {
 /// [`trigger_keys`] display order; a kind outside the expansion set yields an empty vec (the
 /// client falls back to the flat [`trigger_detail`] line). Formatted app-side so the settings
 /// tree never enters the pure core (the ADR-0030/ADR-0024 boundary).
-fn trigger_fields(service: &Service, providers: &ProviderRegistry) -> Vec<(String, String)> {
+fn trigger_fields(service: &Service) -> Vec<(String, String)> {
     let settings = &service.trigger.settings;
     let mut fields = Vec::new();
-    for (key, is_list) in trigger_keys(&service.trigger.kind, providers) {
+    for &(key, is_list) in trigger_keys(&service.trigger.kind) {
         let value = if is_list {
             let items = settings.list(key);
             if items.is_empty() {
@@ -1550,9 +1533,9 @@ fn trigger_fields(service: &Service, providers: &ProviderRegistry) -> Vec<(Strin
 /// [`trigger_keys`] table [`trigger_fields`] structures, so the flat line and the structured
 /// sub-fields can never disagree (the flat line is the older-daemon fallback for free). A
 /// kind outside the expansion set degrades to the bare kind.
-fn trigger_detail(service: &Service, providers: &ProviderRegistry) -> String {
+fn trigger_detail(service: &Service) -> String {
     let mut detail = service.trigger.kind.clone();
-    for (key, value) in trigger_fields(service, providers) {
+    for (key, value) in trigger_fields(service) {
         detail.push_str(&format!(" · {key} {value}"));
     }
     detail
@@ -1942,7 +1925,6 @@ impl Reporter for HeadlessReporter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::factories::BuiltinSchema;
     use afkd_engine::sync::StopToken;
     use afkd_engine::testutil::RecordingReporter;
 
@@ -2329,7 +2311,7 @@ mod tests {
     fn detail_of(kind: &str, settings: &str) -> String {
         let config = load_src(&trigger_src(kind, settings));
         let svc = config.services.iter().find(|s| s.name == "s").unwrap();
-        trigger_detail(svc, &ProviderRegistry::builtin())
+        trigger_detail(svc)
     }
 
     /// Build a one-service config of `kind` with `settings` and return that service's
@@ -2337,7 +2319,7 @@ mod tests {
     fn label_of(kind: &str, settings: &str) -> String {
         let config = load_src(&trigger_src(kind, settings));
         let svc = config.services.iter().find(|s| s.name == "s").unwrap();
-        trigger_label(svc, &ProviderRegistry::builtin())
+        trigger_label(svc)
     }
 
     #[test]
@@ -2386,7 +2368,7 @@ mod tests {
                match [ "**/*.{md,rs}" ]; debounce 2s"#,
         ));
         let svc = config.services.iter().find(|s| s.name == "s").unwrap();
-        let fields = trigger_fields(svc, &ProviderRegistry::builtin());
+        let fields = trigger_fields(svc);
         // Each config key is its own structured `(key, value)` — no ` · ` inside a value.
         assert_eq!(
             fields,
@@ -2404,7 +2386,7 @@ mod tests {
         for (key, value) in &fields {
             expected.push_str(&format!(" · {key} {value}"));
         }
-        assert_eq!(trigger_detail(svc, &ProviderRegistry::builtin()), expected);
+        assert_eq!(trigger_detail(svc), expected);
     }
 
     #[test]
@@ -2457,7 +2439,7 @@ mod tests {
                timezone "Africa/Nairobi"; catch_up true"#,
         ));
         let svc = config.services.iter().find(|s| s.name == "s").unwrap();
-        let fields = trigger_fields(svc, &ProviderRegistry::builtin());
+        let fields = trigger_fields(svc);
         assert_eq!(
             fields.last(),
             Some(&("catch_up".to_string(), "true".to_string())),
@@ -2467,7 +2449,7 @@ mod tests {
         for (key, value) in &fields {
             expected.push_str(&format!(" · {key} {value}"));
         }
-        assert_eq!(trigger_detail(svc, &ProviderRegistry::builtin()), expected);
+        assert_eq!(trigger_detail(svc), expected);
     }
 
     #[test]
@@ -2485,27 +2467,24 @@ mod tests {
         assert_eq!(label_of("manual", ""), "Manual");
     }
 
-    /// A registry holding two installed trigger kinds under `root`: `helpdesk`, which
-    /// names its dashboard noun and info-view rows, and `ops_feed`, which names neither.
+    /// A registry holding two installed trigger kinds under `root`: `helpdesk`'s main kind
+    /// and `ops_feed`'s, registered as `@local/helpdesk.helpdesk` and
+    /// `@local/ops_feed.ops_feed`.
     fn presenting_registry(root: &std::path::Path) -> ProviderRegistry {
-        for (name, extra) in [
-            (
-                "helpdesk",
-                "repeatable = [\"label\"]\ndisplay_name = \"Help Desk (東京)\"\n\
-                 info_keys = [\"queue\", \"label\", \"poll_interval\"]\n",
-            ),
-            ("ops_feed", ""),
-        ] {
+        for name in ["helpdesk", "ops_feed"] {
             let dir = root.join(name);
             std::fs::create_dir_all(&dir).expect("mk the plugin dir");
             std::fs::write(
                 dir.join(crate::plugins::MANIFEST_FILENAME),
                 format!(
-                    "name = \"{name}\"\nversion = \"0.1.0\"\nproto = 1\nshape = \"provider\"\n\
+                    "name = \"{name}\"\nversion = \"0.1.0\"\nproto = 2\nshape = \"provider\"\n\
                      source = \"https://example.com/{name}\"\nexec = \"bot\"\n\n\
-                     [[trigger]]\nkind = \"{name}\"\n\
-                     settings = [\"api_key\", \"queue\", \"label\", \"poll_interval\"]\n\
-                     durations = [\"poll_interval\"]\n{extra}"
+                     [[kind]]\nname = \"{name}\"\nrole = \"trigger\"\nmain = true\n\
+                     [[kind.setting]]\nname = \"board\"\ntype = \"string\"\n\
+                     [[kind.setting]]\nname = \"label\"\ntype = \"list[string]\"\n\
+                     [[kind.setting]]\nname = \"poll_interval\"\ntype = \"duration\"\n\
+                     [[kind.slot]]\nname = \"on_run\"\n\
+                     param = [ {{ name = \"run\", type = \"afkd.Run\" }} ]\n"
                 ),
             )
             .expect("manifest");
@@ -2526,11 +2505,15 @@ mod tests {
         // since the `~` sigil was dropped), over one registry that carries both tiers.
         let tmp = tempfile::tempdir().expect("tempdir");
         let providers = presenting_registry(tmp.path());
-        for kind in ["helpdesk", "ops_feed"] {
+        for kind in ["@local/helpdesk.helpdesk", "@local/ops_feed.ops_feed"] {
             assert!(is_poller(kind, &providers), "{kind} is a poller");
         }
         assert!(
-            !is_poller("helpdesk", &ProviderRegistry::builtin()),
+            !is_poller("helpdesk", &providers),
+            "a plugin kind is spelled `<install>.<kind>`, never bare"
+        );
+        assert!(
+            !is_poller("@local/helpdesk.helpdesk", &ProviderRegistry::builtin()),
             "a kind no installed plugin provides is not a poller"
         );
         for kind in [
@@ -3182,7 +3165,7 @@ mod tests {
         let mut config = load_src(&trigger_src("manual", ""));
         let svc = config.services.iter_mut().find(|s| s.name == "s").unwrap();
         svc.trigger.kind = kind.to_string();
-        trigger_label(svc, &ProviderRegistry::builtin())
+        trigger_label(svc)
     }
 
     #[test]

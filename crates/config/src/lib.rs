@@ -71,7 +71,7 @@ mod triggers;
 mod v2;
 mod warning;
 
-pub use canon::{canonicalize_durations, canonicalize_tree, SettingsSchema};
+pub use canon::{canonicalize_durations, SettingsSchema};
 pub use duration::DurationSpec;
 pub use env::{bind_run_context, has_context_ref, CONTEXT_KEYS, ENV_SCRATCH_DIR};
 pub use error::ConfigError;
@@ -80,9 +80,9 @@ pub use keymap::{KeyChord, KeyToken, Keymap, NamedKey, Scope};
 pub use lower::{lower, v2_trigger_key, LowerError};
 pub use model::{
     instance_base, instance_family, instance_name, instance_split, Agent, BindSetting, Companion,
-    Config, EnvBinding, LifecycleAction, PluginBlock, PoolSpec, Queue, QueuePriority, QueueRef,
-    RunsDirSetting, Sandbox, Service, TopSetting, Trigger, TriggerHook, Workflow, ENV_INSTANCE,
-    HOOK_SLOTS, MAX_INSTANCES, MAX_QUEUE_PARALLELISM,
+    Config, EnvBinding, LifecycleAction, PoolSpec, Queue, QueuePriority, QueueRef, RunsDirSetting,
+    Sandbox, Service, TopSetting, Trigger, TriggerHook, Workflow, ENV_INSTANCE, HOOK_SLOTS,
+    MAX_INSTANCES, MAX_QUEUE_PARALLELISM,
 };
 pub use namespace::{fold_name, name_segment};
 pub use report::{Finding, ImportEdge, LoadOutcome};

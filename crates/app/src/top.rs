@@ -571,11 +571,11 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
     // reconnect paths end-to-end (a headless daemon + a PTY-driven `afkd top`), and the
     // client↔server password wire path is proven by the `host` two-sided integration tests.
     //
-    // Read the client defaults best-effort (§7): a v1 afkd.conf's `top { }`/`keys { }`, or
-    // the `top.afkd` beside a v2 entry file, read whether or not a `daemon.afkd` sits beside
-    // it (lang-v2 §17.2's client machine). A load failure just means no configured
-    // endpoint/password, not a fatal — `top` is not a config-run mode. What a v2 `top.afkd`
-    // could not give is said here, on plain stderr, before any alternate screen.
+    // Read the client defaults best-effort (§7): the `top.afkd` beside the entry file, read
+    // whether or not a `daemon.afkd` sits beside it (lang-v2 §17.2's client machine). A load
+    // failure just means no configured endpoint/password, not a fatal — `top` is not a
+    // config-run mode. What `top.afkd` could not give is said here, on plain stderr, before
+    // any alternate screen.
     let client = default_config_path()
         .ok()
         .map(|path| crate::configload::client(&path));

@@ -5,7 +5,7 @@
 //! duration is its largest whole unit (`30m`), and a jitter range is `lo..hi`. Code
 //! (proc bodies and the service slots) is carried whole as [`afkd_lang::ir::Code`], which
 //! the engine's v2 evaluator runs. [`lower_top`] lowers the client's `top.afkd` (§17.2) the
-//! same way, onto the `top`/`keys` settings a v1 config carries.
+//! same way, onto the client's [`TopSetting`] and [`Keymap`].
 //!
 //! Decisions the spec leaves to the lowering:
 //! - **Identities are names.** A definition is named by its v2 identity (`afkd.develop`,
@@ -297,17 +297,17 @@ fn lower_companion(companion: &ir::Companion) -> Companion {
 }
 
 /// What [`lower_top`] refused: a value the model cannot hold, or a `keys` binding the
-/// keymap refuses (an unknown scope, action or chord, a collision), in v1's own words.
+/// keymap refuses (an unknown scope, action or chord, a collision), in the keymap's own
+/// words.
 #[derive(Debug, Default)]
 pub(crate) struct TopFaults {
     pub(crate) lower: Vec<LowerError>,
     pub(crate) keys: Vec<Finding>,
 }
 
-/// Lowers `top.afkd`'s settings (§17.2), read from `file`, onto what a v1 config's `top`
-/// and `keys` blocks lower to: `endpoint`, `password` and `color` as the client
-/// [`TopSetting`] (`None` when none is written), and `keys` merged onto the default
-/// [`Keymap`] by the one keymap lowering v1 uses.
+/// Lowers `top.afkd`'s settings (§17.2), read from `file`, onto the client's model:
+/// `endpoint`, `password` and `color` as the client [`TopSetting`] (`None` when none is
+/// written), and `keys` merged onto the default [`Keymap`] by the one keymap lowering.
 pub(crate) fn lower_top(
     settings: &ir::Settings,
     file: &Path,
@@ -347,8 +347,8 @@ pub(crate) fn lower_top(
         lower: lowering.errors,
         keys: Vec::new(),
     };
-    // A steal across blocks is a warning v1 raises between two `keys` blocks; `top.afkd`
-    // has one, so there is nothing to carry.
+    // A steal across blocks is a warning the keymap lowering raises between two `keys`
+    // blocks; `top.afkd` has one, so there is nothing to carry.
     let keymap = lower_keymap(&blocks, &mut faults.keys, &mut Vec::new());
     if faults.lower.is_empty() && faults.keys.is_empty() {
         Ok((top, keymap))

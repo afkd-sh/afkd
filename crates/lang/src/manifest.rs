@@ -1,9 +1,8 @@
 //! The proto 2 plugin manifest (ADR-0083, lang-v2 §16.2-§16.4): what a plugin provides to a
 //! v2 config, read into [`PluginSchema`], the checker's schema interface.
 //!
-//! A proto 2 manifest keeps the proto 1 header (`name`, `version`, `proto`, `shape`,
-//! `source`, `exec`, `build`), which the app's plugin discovery reads, and replaces the
-//! untyped `[[trigger]]`/`[[worker]]`/`[[command]]` lists with typed tables, read here:
+//! The header (`name`, `version`, `proto`, `shape`, `source`, `exec`, `build`) is the app's
+//! plugin discovery's to read; the typed tables are read here:
 //!
 //! - `[[handle]]`: a handle type (lang-v2 §5.9), `name` and its read-only `[[handle.field]]`s,
 //!   each a `name` and a `type`. Every handle also has the fields `id` and `key`, strings:
@@ -82,8 +81,7 @@ use crate::schema::{
 use crate::types::{worker_type, Type, AGENT_TYPES};
 
 /// The v2 tables of a manifest, read from the same text as its header. Unknown fields are
-/// tolerated, as in the header's `Manifest`: the proto 1 tables are refused by the caller,
-/// by name.
+/// tolerated, as in the header's `Manifest`.
 #[derive(Debug, Deserialize)]
 struct ManifestV2 {
     #[serde(default)]

@@ -35,17 +35,8 @@ pub struct Config {
     /// carries no property — it exists so an undefined reference faults at load and so
     /// the name resolves through namespaces (ADR-0072/0073).
     pub queues: Vec<Queue>,
-    /// The `plugin NAME { … }` blocks configuring the installed **companion**
-    /// plugins the daemon runs alongside itself (ADR-0082 §1), in encounter order.
-    /// The body is a vendor-blind [`SettingsTree`] — config-core recognises no key
-    /// inside one and does not know what is installed, exactly as it stores a
-    /// [`Sandbox`]'s policy; the app layer resolves the name against the plugin tier
-    /// and judges the keys against the manifest's `[config]` vocabulary.
-    pub plugins: Vec<PluginBlock>,
-    /// The installed **companion** plugins a **v2** config runs (lang-v2 §16.1/§16.4),
-    /// by install name: every one installed, whether or not a file configures it.
-    /// Always empty for a v1 config, whose companions are its [`plugins`](Self::plugins)
-    /// blocks.
+    /// The installed **companion** plugins the config runs (lang-v2 §16.1/§16.4), by
+    /// install name: every one installed, whether or not a file configures it.
     pub companions: Vec<Companion>,
     /// The process-global root under which every service's run tree lives,
     /// declared by the top-level `runs_dir <path>` directive; `None` (the
@@ -591,48 +582,6 @@ pub struct Companion {
     /// What its file sets, key by key; empty with no file, or with no config schema.
     #[strip_spans(keep)]
     pub settings: Vec<(String, afkd_lang::ir::SettingValue)>,
-}
-
-/// A `plugin NAME { … }` block: the settings one installed **companion** plugin is
-/// configured with (ADR-0082 §1) — a top-level directive, not a definition kind.
-///
-/// A companion is a program the daemon runs alongside itself for as long as it runs
-/// (a web UI on a port, a notifier), so — like everything else afkd runs — it is
-/// configured from the `.conf`. The body is a vendor-blind [`SettingsTree`], stored
-/// exactly as a [`Sandbox`]'s policy is: config-core recognises **no** key inside
-/// one, because the vocabulary is the plugin's own and is declared in its manifest's
-/// `[config]` table. The app layer resolves [`name`](Self::name) against what is
-/// installed and validates the body against that vocabulary.
-///
-/// The name is **opaque to the grammar** — whatever string the plugins tier accepts
-/// is what a block may name — so a scoped `@scope/leaf` name needs nothing here: it
-/// lexes as one word and is never read as a const reference.
-#[derive(Debug, Clone, PartialEq, Eq, StripSpans)]
-pub struct PluginBlock {
-    /// The installed plugin this block configures, verbatim as it was written
-    /// (bare or quoted).
-    #[strip_spans(keep)]
-    pub name: String,
-    /// ADR-0072 §1: the namespace split off a bare `ns::name`; empty for a bare or
-    /// quoted name. A plugin name holds no `::` in practice — it is a directory name
-    /// — but the split is carried like every other definition's so the two can never
-    /// disagree.
-    // Kept, not a span: a pure function of the kept `name` — identity, like it.
-    #[strip_spans(keep)]
-    pub namespace: String,
-    /// Source line of the `plugin` keyword (for diagnostics).
-    #[strip_spans(span)]
-    pub line: usize,
-    /// The **actual source file** the block was written in, like a [`Sandbox`]'s.
-    #[strip_spans(span)]
-    pub file: PathBuf,
-    /// The settings the companion is configured with, opaque to the core.
-    pub settings: SettingsTree,
-    /// The block's **merged order** — a load-time span (mirroring `file`) the const
-    /// pass reads so a `@CONST` in the body can be told from a `const` declared later
-    /// in merged order (ADR-0051).
-    #[strip_spans(span)]
-    pub order: usize,
 }
 
 /// The inclusive upper bound on a lane's parallelism (`capacity`). Public because the

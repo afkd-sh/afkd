@@ -982,7 +982,7 @@ fn read_dir_names(dir: &Path) -> Vec<String> {
 #[test]
 fn a_broken_manifest_aborts_and_places_nothing() {
     // Each must name the manifest path AND the problem.
-    let cases: [(&str, String, &str); 3] = [
+    let cases: [(&str, String, &str); 4] = [
         (
             "unparsable",
             "name = \"linear\"\nversion = 0.3.1\nproto = 2\n".to_string(),
@@ -992,6 +992,11 @@ fn a_broken_manifest_aborts_and_places_nothing() {
             "skewed",
             manifest().replace("proto = 2", "proto = 3"),
             "plugin protocol 3",
+        ),
+        (
+            "v1",
+            manifest().replace("proto = 2", "proto = 1"),
+            "declares plugin protocol 1; this afkd requires manifest v2",
         ),
         (
             "reserved",

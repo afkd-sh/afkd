@@ -2,19 +2,15 @@
 //! **data**.
 //!
 //! One directory per plugin, each holding an [`MANIFEST_FILENAME`] manifest that declares
-//! who the plugin is, what shape it has, and — for a provider — which trigger/worker kinds
-//! it supplies, with the settings vocabulary, duration-typed keys and host requirements of
-//! each. [`ProviderRegistry`](crate::factories::ProviderRegistry) folds those kinds in
-//! beside its compiled-in ones, so a config naming a plugin kind resolves.
+//! who the plugin is, what shape it has, and — for a provider — which kinds, actions and
+//! withables it supplies. [`ProviderRegistry`](crate::factories::ProviderRegistry) looks a
+//! plugin kind up beside its compiled-in ones, so a config naming one resolves.
 //!
-//! **Two manifest protocols.** A `proto = 1` manifest declares the untyped
-//! `[[trigger]]`/`[[worker]]`/`[[command]]` lists above, which a v1 config reads. A
-//! `proto = 2` manifest declares typed `[[kind]]`/`[[action]]`/`[[withable]]` tables
-//! instead, read by [`crate::manifest_v2`] into the schema a v2 config's checker
-//! reads ([`Plugins::lang_schemas`]). Its trigger kinds are registered under
-//! `<install>.<kind>` (`@acme/kanban.card`), the spelling a lowered v2 service names and no
-//! v1 config writes. A proto 2 companion's typed `[config]` still folds into the v1
-//! `plugin NAME { … }` vocabulary, so a v1 config runs it.
+//! **Manifest v2.** A manifest declares `proto = 2` and typed
+//! `[[kind]]`/`[[action]]`/`[[withable]]` tables, read by [`crate::manifest_v2`] into the
+//! schema a config's checker reads ([`Plugins::lang_schemas`]); any other `proto` is
+//! refused. A provider's trigger and worker kinds are registered under `<install>.<kind>`
+//! (`@acme/kanban.card`), the spelling a lowered service or agent names.
 //!
 //! **Unscoped plugins live under `@local`.** `afkd install` places a manifest named `inbox`
 //! at `plugins/@local/inbox/`, listed as `@local/inbox` ([`install_name`]); discovery
@@ -31,9 +27,8 @@
 //! placed — so `update` can re-resolve where the plugin came from. Nothing else writes a
 //! manifest, and nothing writes one that is already installed.
 //!
-//! [`load_from`](Plugins::load_from) is **pure over a path**: it takes the root to walk and
-//! the built-in vocabulary to refuse collisions against, and names no vendor and no
-//! environment variable. [`Plugins::discover`] is the one-line wrapper that resolves the
+//! [`load_from`](Plugins::load_from) is **pure over a path**: it takes the root to walk, and
+//! names no vendor and no environment variable. [`Plugins::discover`] is the one-line wrapper that resolves the
 //! real root through [`paths::plugins_dir`](crate::paths::plugins_dir), and only the
 //! registry's discovery constructors reach it.
 
@@ -46,28 +41,23 @@ use serde::Deserialize;
 use unicode_width::UnicodeWidthStr;
 
 use afkd_config::ConfigError;
-use afkd_engine::readiness::HostRequirement;
 
 use crate::manifest_v2;
 
-/// The plugin protocol versions this build speaks (ADR-0082 §6), each covering a
-/// manifest's format and the wire its program speaks. Their **own** integers, deliberately
-/// not the control wire's: the two evolve for different reasons, and a plugin author reads
-/// these. Proto 1 is the untyped manifest a v1 config reads; proto 2 the typed one of
-/// config language v2 (ADR-0083), whose trigger wire is proto 1's plus the `call` request
-/// a hook's plugin actions send and the `values` its `hello` reply supplies.
-pub(crate) const PROTO_V1: u32 = 1;
-/// See [`PROTO_V1`].
+/// The plugin protocol this build speaks (ADR-0082 §6), covering a manifest's format and
+/// the wire its program speaks: manifest v2, the typed manifest of config language v2
+/// (ADR-0083). Its **own** integer, deliberately not the control wire's: the two evolve
+/// for different reasons, and a plugin author reads this one.
 pub(crate) const PROTO_V2: u32 = 2;
 
 /// Whether this build speaks plugin protocol `proto`.
 pub(crate) fn speaks(proto: u32) -> bool {
-    matches!(proto, PROTO_V1 | PROTO_V2)
+    proto == PROTO_V2
 }
 
 /// The refusal of a manifest declaring a protocol this build does not speak.
 fn unspoken(proto: u32) -> String {
-    format!("declares plugin protocol {proto}; this afkd speaks {PROTO_V1} and {PROTO_V2}")
+    format!("declares plugin protocol {proto}; this afkd requires manifest v2 (proto = {PROTO_V2})")
 }
 
 /// The manifest file every installed plugin's directory must hold (ADR-0082 §9). A
@@ -85,7 +75,7 @@ const SKILLS_SUBDIR: &str = "skills";
 const SKILL_MANIFEST_FILENAME: &str = "SKILL.md";
 
 /// What an installed plugin *is* (ADR-0082 §8). Only a `provider` may declare kinds, and
-/// only a `companion` may declare a `[config]` vocabulary; a `conf-pack` is listed and
+/// only a `companion` may declare a `[config]` table; a `conf-pack` is listed and
 /// otherwise inert in this slice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -93,9 +83,8 @@ pub(crate) enum Shape {
     /// Supplies trigger and/or worker kinds — the shape this slice resolves.
     Provider,
     /// A program the daemon runs **alongside itself** for as long as it runs — a web UI
-    /// on a port, a notifier, an exporter. Like everything else afkd runs it is
-    /// configured from the `.conf`, by a `plugin NAME { … }` block whose vocabulary the
-    /// manifest's `[config]` table declares.
+    /// on a port, a notifier, an exporter. It runs whenever it is installed, configured by
+    /// `plugins/@scope/name.afkd`, whose settings the manifest's `[config]` table types.
     Companion,
     /// Supplies configuration fragments.
     ConfPack,
@@ -143,167 +132,17 @@ struct Manifest {
     /// rule above, which would accept any shape at all.
     #[serde(default)]
     build: Option<String>,
-    /// The `[config]` table a **companion** declares its own settings vocabulary in —
-    /// shape-conditional like `exec`, and for the same reason: only a companion has a
-    /// `plugin NAME { … }` block to be configured by, so a `provider` or a `conf-pack`
-    /// carrying one is a contradiction rather than a harmless extra key. Absent means
-    /// "takes no settings", so a companion's block may still be written, but only empty.
-    #[serde(default)]
-    config: Option<ConfigDecl>,
-    #[serde(default)]
-    trigger: Vec<KindDecl>,
-    #[serde(default)]
-    worker: Vec<KindDecl>,
-    /// The `[[command]]` tables: the verbs a `run_plugin NAME VERB` step may name
-    /// (ADR-0082, amending §3). Shape-conditional like `exec` and `[config]`: only a
-    /// `provider` supplies a command, because a companion is already reachable over
-    /// the control socket and a conf pack runs nothing.
-    #[serde(default)]
-    command: Vec<CommandDecl>,
 }
 
-/// One `[[command]]` table: a verb a `run_plugin NAME VERB { … }` step may name, and the
-/// vocabulary of the prop bag it takes (ADR-0082, amending §3).
-///
-/// It carries the three lists a [`KindDecl`] carries, plus `[[command.block]]` for the
-/// nested levels — and deliberately **not** `durations` or `requires`: a step bag is
-/// lowered to one JSON call and never compared across a reload (which is what `durations`
-/// is for), and the host tools a *kind* needs are already probed through the kind that
-/// declares them.
-#[derive(Debug, Deserialize)]
-struct CommandDecl {
-    /// The verb as a config writes it (`run_plugin linear comment`).
-    verb: String,
-    /// Every setting the verb's prop bag may carry.
-    #[serde(default)]
-    settings: Vec<String>,
-    /// The settings the bag must carry.
-    #[serde(default)]
-    required: Vec<String>,
-    /// The settings that may be written more than once (read as a sequence).
-    #[serde(default)]
-    repeatable: Vec<String>,
-    /// The `[[command.block]]` tables: the vocabulary of every **nested** block the bag
-    /// may carry, read by the same resolver a kind's `[[block]]` goes through.
-    #[serde(default)]
-    block: Vec<BlockDecl>,
-}
-
-/// The `[config]` table: a companion's own settings vocabulary, declared with exactly the
-/// four keys a `[[trigger]]`/`[[worker]]` kind declares and read by the same code — one
-/// vocabulary for both, so a companion's block faults byte-identically to a provider's.
-#[derive(Debug, Default, Deserialize)]
-struct ConfigDecl {
-    /// Every setting the `plugin` block may carry.
-    #[serde(default)]
-    settings: Vec<String>,
-    /// The settings the block must carry.
-    #[serde(default)]
-    required: Vec<String>,
-    /// The settings that may be written more than once (read as a sequence).
-    #[serde(default)]
-    repeatable: Vec<String>,
-    /// The settings that hold a duration, so the reload comparison compares `1m` against
-    /// `60s` by value rather than by spelling. Stored before anything reads it: the
-    /// change that makes the daemon run a companion needs it to decide whether a block changed.
-    #[serde(default)]
-    durations: Vec<String>,
-    /// The `[[config.block]]` tables: the vocabulary of every **nested** block the
-    /// `plugin` block may carry, read by the same code a kind's is.
-    #[serde(default)]
-    block: Vec<BlockDecl>,
-}
-
-/// One `[[trigger]]`/`[[worker]]` table: a kind and everything the four in-tree readers
-/// need to treat it exactly as they treat a compiled-in one.
-#[derive(Debug, Deserialize)]
-struct KindDecl {
-    kind: String,
-    /// Every setting the kind's block may carry — the `allowed` half of
-    /// [`SettingsTree::reject_unknown`](afkd_config::SettingsTree::reject_unknown).
-    #[serde(default)]
-    settings: Vec<String>,
-    /// The settings the block must carry.
-    #[serde(default)]
-    required: Vec<String>,
-    /// The settings that may be written more than once (read as a sequence).
-    #[serde(default)]
-    repeatable: Vec<String>,
-    /// The settings that hold a duration, so a reload compares `1m` against `60s` by
-    /// value rather than by spelling (ADR-0028 amendment).
-    #[serde(default)]
-    durations: Vec<String>,
-    /// The host tools the kind needs at run time, which `doctor` probes.
-    #[serde(default)]
-    requires: Vec<RequirementDecl>,
-    /// The `[[trigger.block]]`/`[[worker.block]]` tables: the vocabulary of every
-    /// **nested** block the kind's block may carry, one table per dotted path.
-    #[serde(default)]
-    block: Vec<BlockDecl>,
-    /// The word a trigger kind's run ids carry (`…-<run_kind>-<id>-<attempt>`,
-    /// ADR-0050 §5). Trigger only; absent means `unit`.
-    #[serde(default)]
-    run_kind: Option<String>,
-    /// The noun the dashboard labels a trigger kind's services with. Trigger only;
-    /// absent falls back to the capitalized kind.
-    #[serde(default)]
-    display_name: Option<String>,
-    /// The settings the info view shows for a trigger kind's services, in order.
-    /// Trigger only; empty shows none.
-    #[serde(default)]
-    info_keys: Vec<String>,
-}
-
-/// One `[[trigger.block]]`/`[[worker.block]]`/`[[config.block]]` table: the vocabulary of
-/// one **nested** block, named by a dotted `path` into the settings tree of the kind (or
-/// the companion) declaring it.
-///
-/// A dotted path rather than TOML nesting (`[[trigger.block.block]]`): the tables are then
-/// order-free, flat to read, and each one is independently checkable. Depth is bounded by
-/// the DSL's own nesting cap, so a path deeper than a config could ever write is a dead
-/// table, not a fault.
-///
-/// It carries the three lists a kind carries, and deliberately **not** `durations`:
-/// `canonicalize_tree` canonicalizes top-level entries only, because a nested key of the
-/// same spelling is a different key — and built-ins behave the same way, so a nested
-/// `durations` for plugins alone would be a divergence rather than a fix.
-#[derive(Debug, Deserialize)]
-struct BlockDecl {
-    /// The dotted path this vocabulary governs — `on_done`, `on_done.move_to`. Its first
-    /// segment is a key of the declaring kind's own `settings`, and every later segment a
-    /// key of the `settings` of the `[[block]]` declaring its parent path.
-    path: String,
-    /// Every setting the nested block may carry.
-    #[serde(default)]
-    settings: Vec<String>,
-    /// The settings the nested block must carry — binding only when the block is written.
-    #[serde(default)]
-    required: Vec<String>,
-    /// The settings that may be written more than once (read as a sequence).
-    #[serde(default)]
-    repeatable: Vec<String>,
-}
-
-/// One `[[trigger.requires]]` table: a program that must resolve on `PATH` and run.
-#[derive(Debug, Deserialize)]
-struct RequirementDecl {
-    executable: String,
-    /// The benign, idempotent arguments the probe spawns it with. Empty runs the bare
-    /// program, exactly as [`HostRequirement::Executable`] documents.
-    #[serde(default)]
-    probe_args: Vec<String>,
-}
-
-/// A validated settings-vocabulary declaration — a provider's kind, or a companion's own
-/// `[config]` table: what the registry, the settings validator, the schema and `doctor`
-/// each read. One record for both, so `allowed()`/`required()`/`repeatable()` serve a
-/// `plugin` block exactly as they serve a `trigger`/`worker` one.
+/// A provider's trigger or worker kind: what the registry builds a service's trigger, or a
+/// plugin agent, from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PluginKind {
     /// The plugin that provides it — named in every message about this kind, so an
     /// operator knows which directory to look in.
     pub(crate) plugin: String,
-    /// The kind as a config writes it (`trigger linear { … }`).
+    /// The kind as its manifest names it (`card`), the leaf of the `<install>.<kind>` it
+    /// is registered under.
     pub(crate) kind: String,
     /// The plugin protocol its manifest declares, which its program's `hello` speaks.
     pub(crate) proto: u32,
@@ -314,35 +153,15 @@ pub(crate) struct PluginKind {
     /// plugin whose executable is not built yet still resolves and fails at *use*, where
     /// the operator can see why.
     pub(crate) exec: PathBuf,
-    settings: Vec<String>,
-    required: Vec<String>,
-    repeatable: Vec<String>,
-    /// The duration-typed keys, owned — [`RegistrySchema`](crate::factories::RegistrySchema)
-    /// precomputes its borrowed view of these.
-    pub(crate) durations: Vec<String>,
-    /// The host requirements this kind declares, already lowered to the engine's carriage
-    /// so the build folds them in without re-reading the manifest.
-    pub(crate) requires: Vec<HostRequirement>,
-    /// The vocabulary of every **nested** block, keyed by its dotted path — the resolved
-    /// `[[block]]` tables. A `BTreeMap` so equality and iteration stay deterministic, and
-    /// empty for a manifest that declares none, which is exactly "every nested block is
-    /// refused".
-    blocks: BTreeMap<String, BlockVocab>,
-    /// A trigger kind's run-id word, validated as a run-id component; `None` for
-    /// every other record, and for a trigger kind that declares none.
-    pub(crate) run_kind: Option<String>,
-    /// A trigger kind's dashboard noun; `None` falls back to the capitalized kind.
-    pub(crate) display_name: Option<String>,
-    /// A trigger kind's info-view rows, in declaration order, each beside whether the
-    /// key is `repeatable` — resolved once here, so the dashboard renders a list key as
-    /// a list without re-reading the vocabulary.
-    pub(crate) info_keys: Vec<(String, bool)>,
-    /// The typed schema of the plugin that provides it — `Some` **iff** its manifest is
-    /// proto 2, whose trigger hooks call the actions and read the values it declares.
-    pub(crate) schema: Option<Arc<afkd_lang::PluginSchema>>,
+    /// The `list`-typed settings, each an array on the wire at any count — a list of one
+    /// is still a list.
+    pub(crate) repeatable: Vec<String>,
+    /// The typed schema of the plugin that provides it, whose trigger hooks call the
+    /// actions and whose agents read the settings it declares.
+    pub(crate) schema: Arc<afkd_lang::PluginSchema>,
 }
 
-/// A proto 2 provider whose actions code may call (lang-v2 §16.3), or whose withables it
+/// A provider whose actions code may call (lang-v2 §16.3), or whose withables it
 /// may enter (§15.2): what a child started for one call or one scope needs, beside a
 /// trigger child's.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -362,146 +181,12 @@ pub(crate) struct ActionProvider {
     pub(crate) schema: Arc<afkd_lang::PluginSchema>,
 }
 
-/// One resolved [`BlockDecl`]: what a nested block at one path may carry. Owned, because
-/// [`PluginKind`] is what outlives the manifest text.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct BlockVocab {
-    settings: Vec<String>,
-    required: Vec<String>,
-    repeatable: Vec<String>,
-}
-
-/// The vocabulary governing **one level** of a settings tree: the kind's own three lists
-/// at the root, a `[[block]]` table's below it.
-///
-/// Borrowed and uniform, so validation and lowering each have exactly one code path for
-/// level 0 and level N — which is what makes a `repeatable` key an array at *every* depth
-/// by construction rather than by a second copy of the rule.
-#[derive(Debug, Default, Clone, Copy)]
-pub(crate) struct Vocab<'a> {
-    settings: &'a [String],
-    required: &'a [String],
-    repeatable: &'a [String],
-}
-
-impl<'a> Vocab<'a> {
-    /// The `allowed` argument for
-    /// [`reject_unknown`](afkd_config::SettingsTree::reject_unknown).
-    pub(crate) fn allowed(&self) -> Vec<&'a str> {
-        self.settings.iter().map(String::as_str).collect()
-    }
-
-    /// The `repeatable` argument for
-    /// [`reject_unknown`](afkd_config::SettingsTree::reject_unknown), and the keys
-    /// lowering opens an array for.
-    pub(crate) fn repeatable(&self) -> Vec<&'a str> {
-        self.repeatable.iter().map(String::as_str).collect()
-    }
-
-    /// The settings a block at this level must carry.
-    pub(crate) fn required(&self) -> impl Iterator<Item = &'a str> {
-        self.required.iter().map(String::as_str)
-    }
-}
-
-/// The path of `key` written inside the block at `parent` — the **one** spelling both
-/// consumers use, so validation and lowering can never look a level up under different
-/// names and silently disagree about its cardinality.
-pub(crate) fn child_path(parent: &str, key: &str) -> String {
-    if parent.is_empty() {
-        key.to_string()
-    } else {
-        format!("{parent}.{key}")
-    }
-}
-
 impl PluginKind {
-    /// The vocabulary governing the block at `path`, or `None` when the manifest declares
-    /// none — and that `None` **is** the "no `[[block]]` declared here" fault, for a
-    /// nested path, which is what turns a pass-through into a diagnostic.
-    ///
-    /// The empty path is the kind's own three lists, so level 0 is reached through the
-    /// same lookup as level N and neither consumer carries a special case for the root.
-    pub(crate) fn vocab_at(&self, path: &str) -> Option<Vocab<'_>> {
-        if path.is_empty() {
-            return Some(self.root());
-        }
-        self.blocks.get(path).map(|block| Vocab {
-            settings: &block.settings,
-            required: &block.required,
-            repeatable: &block.repeatable,
-        })
-    }
-
-    /// The kind's own vocabulary: [`Self::vocab_at`] at the root, which is total.
-    ///
-    /// The three flat lists are read **only** through this, so the level a config's
-    /// `trigger linear { … }` block sits at is reached by the same lookup as every level
-    /// below it — there is no second reading of the same fields to drift from it.
-    pub(crate) fn root(&self) -> Vocab<'_> {
-        Vocab {
-            settings: &self.settings,
-            required: &self.required,
-            repeatable: &self.repeatable,
-        }
-    }
-
-    /// A companion carrying no settings at all, for a fixture that needs an
-    /// [`InstalledPlugin`] to *be* a companion without saying anything about its
-    /// vocabulary — the shape half of the `config.is_some() == (shape == Companion)`
-    /// invariant, spelled once so no fixture hand-rolls a `PluginKind`.
-    #[cfg(test)]
-    pub(crate) fn companion_stub(name: &str) -> Self {
-        PluginKind::companion(
-            name,
-            PROTO_V1,
-            Path::new(""),
-            &ConfigDecl::default(),
-            BTreeMap::new(),
-        )
-    }
-
-    /// The companion's own vocabulary, lowered from its manifest's `[config]` table
-    /// (ADR-0082 §1) — the same record a kind lowers to, so the one
-    /// [`validate_plugin_settings`](crate::factories) judges both.
-    ///
-    /// `kind` is the plugin's **name**: a companion has no kind, and the name is what
-    /// every fault about its block should say. `exec` is the resolved program, carried
-    /// for the change that makes the daemon spawn it; nothing runs it here.
-    fn companion(
-        name: &str,
-        proto: u32,
-        exec: &Path,
-        decl: &ConfigDecl,
-        blocks: BTreeMap<String, BlockVocab>,
-    ) -> Self {
-        PluginKind {
-            plugin: name.to_string(),
-            kind: name.to_string(),
-            proto,
-            exec: exec.to_path_buf(),
-            settings: decl.settings.clone(),
-            required: decl.required.clone(),
-            repeatable: decl.repeatable.clone(),
-            durations: decl.durations.clone(),
-            // A companion declares no host requirements: `[config]` has no `requires`
-            // twin, so `doctor` does not probe a companion's tools (a later change).
-            requires: Vec::new(),
-            blocks,
-            run_kind: None,
-            display_name: None,
-            info_keys: Vec::new(),
-            schema: None,
-        }
-    }
-
-    /// Trigger kind — or, when `worker`, worker kind — `kind` of proto 2 plugin `name`,
-    /// read off its typed `schema`: every key afkd checks it against (§13.8's claim keys or
-    /// §9.1's common agent keys included) but its hook slots, which are code rather than
-    /// settings, a `list` key repeatable and a `duration` one a duration. It declares no
-    /// nested block and no host requirement, and a v2 config's checker has already typed
-    /// its block.
-    fn v2_kind(
+    /// Trigger kind — or, when `worker`, worker kind — `kind` of plugin `name`, read off
+    /// its typed `schema`: a `list`-typed key (§13.8's claim keys or §9.1's common agent
+    /// keys included) is repeatable, and a hook slot, which is code rather than a
+    /// setting, is not a key at all. A config's checker has already typed its block.
+    fn of(
         name: &str,
         kind: &str,
         exec: &Path,
@@ -511,33 +196,19 @@ impl PluginKind {
     ) -> Self {
         use afkd_lang::ValueType;
         let checked = afkd_lang::schema::plugin_kind(decl, worker);
-        let keys: Vec<_> = checked
-            .settings
-            .keys
-            .iter()
-            .filter(|key| !matches!(key.ty, ValueType::Slot(_)))
-            .collect();
-        let names = |pick: fn(&afkd_lang::schema::Key) -> bool| {
-            keys.iter()
-                .filter(|key| pick(key))
-                .map(|key| key.name.clone())
-                .collect()
-        };
         PluginKind {
             plugin: name.to_string(),
             kind: kind.to_string(),
             proto: PROTO_V2,
             exec: exec.to_path_buf(),
-            settings: names(|_| true),
-            required: names(|key| key.required),
-            repeatable: names(|key| matches!(key.ty, ValueType::List(_))),
-            durations: names(|key| matches!(key.ty, ValueType::Duration)),
-            requires: Vec::new(),
-            blocks: BTreeMap::new(),
-            run_kind: None,
-            display_name: None,
-            info_keys: Vec::new(),
-            schema: Some(Arc::clone(schema)),
+            repeatable: checked
+                .settings
+                .keys
+                .iter()
+                .filter(|key| matches!(key.ty, ValueType::List(_)))
+                .map(|key| key.name.clone())
+                .collect(),
+            schema: Arc::clone(schema),
         }
     }
 }
@@ -553,10 +224,9 @@ pub(crate) struct InstalledPlugin {
     pub(crate) shape: Shape,
     /// Where it was installed from — a git URL, or a local path.
     pub(crate) source: String,
-    /// What it provides, already worded, in declaration order; empty for a shape that
-    /// provides none. Proto 1 words its kinds as a v1 config does (`trigger linear`,
-    /// `worker linear`), proto 2 everything as a v2 config does (`service kanban`,
-    /// `agent kanban.fast`, `action kanban.move_to`).
+    /// What it provides, already worded as a config writes it, in declaration order
+    /// (`service kanban`, `agent kanban.fast`, `action kanban.move_to`); empty for a shape
+    /// that provides none.
     pub(crate) kinds: Vec<String>,
     /// The skills it supplies (ADR-0082 amendment), each the **leaf** name of a directory
     /// under its `skills/` holding a `SKILL.md`, sorted; empty for the common case of a
@@ -565,22 +235,21 @@ pub(crate) struct InstalledPlugin {
     /// between two plugins is structural. Every shape may supply skills: a skill is data,
     /// so the shape rules that gate `exec` do not apply.
     pub(crate) skills: Vec<String>,
-    /// The vocabulary its `plugin NAME { … }` block is judged against — `Some` **iff**
-    /// the shape is [`Shape::Companion`], and then possibly empty (a companion with no
-    /// `[config]` table takes an empty block and nothing else). That invariant is what
-    /// lets the block check read "not a companion" off this one field.
-    pub(crate) config: Option<PluginKind>,
+    /// The program a provider or a companion *is*: the manifest's `exec`, joined onto
+    /// [`dir`](Self::dir) and never executed by discovery. `None` **iff** the shape is
+    /// [`Shape::ConfPack`], which ships no executable.
+    pub(crate) exec: Option<PathBuf>,
     /// The plugin's own directory under the plugins root — where discovery found it, so
     /// it is **carried** rather than re-derived from the environment (the registry's
     /// posture everywhere else). It is the working directory a companion's child runs in;
-    /// `config.exec`'s parent is *not* it, because a manifest may write `exec = "bin/web"`.
+    /// `exec`'s parent is *not* it, because a manifest may write `exec = "bin/web"`.
     pub(crate) dir: PathBuf,
-    /// What a v2 config's checker reads of it — `Some` **iff** its manifest is proto 2.
-    pub(crate) schema: Option<afkd_lang::PluginSchema>,
-    /// The `[[value]]`s its proto 2 manifest still declares, by name, which are not read:
-    /// a plugin exposes no values. Install refuses a plugin that has any
-    /// ([`values_refusal`]), and a v2 config load warns that they are ignored
-    /// ([`Plugins::ignored_value_manifests`]). Empty for proto 1.
+    /// What a config's checker reads of it.
+    pub(crate) schema: afkd_lang::PluginSchema,
+    /// The `[[value]]`s its manifest still declares, by name, which are not read: a
+    /// plugin exposes no values. Install refuses a plugin that has any
+    /// ([`values_refusal`]), and a config load warns that they are ignored
+    /// ([`Plugins::ignored_value_manifests`]).
     pub(crate) ignored_values: Vec<String>,
 }
 
@@ -592,25 +261,13 @@ pub(crate) struct InstalledPlugin {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct Plugins {
     installed: Vec<InstalledPlugin>,
+    /// The providers' trigger kinds, keyed `<install>.<kind>`.
     triggers: BTreeMap<String, PluginKind>,
-    /// The proto 2 plugins' trigger kinds, keyed `<install>.<kind>` — apart from
-    /// `triggers`, whose v1 vocabulary (the listing, the collision refusal, the schema a
-    /// v1 config is checked against) they are not part of.
-    v2_triggers: BTreeMap<String, PluginKind>,
+    /// The providers' worker kinds, keyed `<install>.<kind>` — `triggers`' twin.
     workers: BTreeMap<String, PluginKind>,
-    /// The proto 2 plugins' worker kinds, keyed `<install>.<kind>` — `v2_triggers`' twin,
-    /// apart from `workers` for the same reason.
-    v2_workers: BTreeMap<String, PluginKind>,
-    /// The proto 2 providers that declare actions, keyed by install name: what a plugin
-    /// action outside its service's own trigger child starts a child of.
-    v2_actions: BTreeMap<String, ActionProvider>,
-}
-
-/// The compiled-in kind vocabulary a manifest may not shadow, passed **in** so this module
-/// names no vendor and the registry stays the one place that does.
-pub(crate) struct Builtins<'a> {
-    pub(crate) triggers: &'a [&'a str],
-    pub(crate) workers: &'a [&'a str],
+    /// The providers that declare actions or withables, keyed by install name: what a
+    /// plugin action outside its service's own trigger child starts a child of.
+    actions: BTreeMap<String, ActionProvider>,
 }
 
 impl Plugins {
@@ -638,21 +295,21 @@ impl Plugins {
     /// refuses. The top level is deliberately **not** held to it: a flat `plugins/.hidden/`
     /// declaring `name = ".hidden"` has always loaded, and tightening that is a separate
     /// question from scoping.
-    pub(crate) fn load_from(root: &Path, builtins: Builtins<'_>) -> (Self, Vec<ConfigError>) {
+    pub(crate) fn load_from(root: &Path) -> (Self, Vec<ConfigError>) {
         let mut plugins = Plugins::default();
         let mut faults: Vec<ConfigError> = Vec::new();
 
         for dir in sorted_dirs(root) {
             let leaf = file_name_of(&dir);
             if leaf.starts_with('@') {
-                plugins.load_scope(&dir, &leaf, &builtins, &mut faults);
+                plugins.load_scope(&dir, &leaf, &mut faults);
                 continue;
             }
             let manifest_path = dir.join(MANIFEST_FILENAME);
             if !manifest_path.is_file() {
                 continue;
             }
-            match plugins.load_one(&dir, &manifest_path, &leaf, &builtins) {
+            match plugins.load_one(&dir, &manifest_path, &leaf) {
                 Ok(()) => {}
                 Err(problem) => faults.push(ConfigError::PluginManifest {
                     path: manifest_path,
@@ -669,13 +326,7 @@ impl Plugins {
     /// The scope's own fault, if it has one, is pushed **before** the plugins inside it,
     /// so the fault order stays the path order. A broken plugin in a scope does not stop
     /// the others, on `load_from`'s collect-every-fault terms.
-    fn load_scope(
-        &mut self,
-        dir: &Path,
-        scope: &str,
-        builtins: &Builtins<'_>,
-        faults: &mut Vec<ConfigError>,
-    ) {
+    fn load_scope(&mut self, dir: &Path, scope: &str, faults: &mut Vec<ConfigError>) {
         // The one mistake §9 will *not* pass over in silence: a manifest directly inside a
         // scope is a plugin placed where a scope goes, and the editor-backup rule is about
         // a directory holding **no** manifest at all.
@@ -697,7 +348,7 @@ impl Plugins {
             }
             let expected = format!("{scope}/{}", file_name_of(&inner));
             let loaded = if is_plugin_name(&expected) {
-                self.load_one(&inner, &manifest_path, &expected, builtins)
+                self.load_one(&inner, &manifest_path, &expected)
             } else {
                 Err(format!(
                     "lives at `{expected}` under the plugins root, which is not a usable \
@@ -719,13 +370,13 @@ impl Plugins {
     ///
     /// `expected` is the name that directory *is* — its path under the plugins root, which
     /// the caller composes because only the walk knows whether `dir` sits in a scope.
-    fn load_one(
-        &mut self,
-        dir: &Path,
-        manifest_path: &Path,
-        expected: &str,
-        builtins: &Builtins<'_>,
-    ) -> Result<(), String> {
+    ///
+    /// Past the header's own rules, the typed tables are read by [`manifest_v2::read`]. A
+    /// config's checker reaches the kinds through [`Self::lang_schemas`], in the plugin's
+    /// own namespace, and a provider's trigger and worker kinds are registered under
+    /// `<install>.<kind>` for the lowered service and agent to run — so there is no
+    /// cross-plugin kind collision to refuse, and two plugins may share a leaf.
+    fn load_one(&mut self, dir: &Path, manifest_path: &Path, expected: &str) -> Result<(), String> {
         let text = std::fs::read_to_string(manifest_path)
             .map_err(|err| format!("could not be read: {err}"))?;
         // `toml`'s own complaint carries the line and column of the offending span, and
@@ -785,105 +436,35 @@ impl Plugins {
             (_, Some(exec)) => Some(dir.join(exec)),
         };
 
-        if manifest.proto == PROTO_V2 {
-            return self.load_v2(dir, manifest, &text, expected, exec);
-        }
-
-        let declares_kinds = !manifest.trigger.is_empty() || !manifest.worker.is_empty();
-        if declares_kinds && manifest.shape != Shape::Provider {
-            return Err(format!(
-                "declares kinds, but its shape is `{}`; only a `provider` provides kinds",
-                manifest.shape
-            ));
-        }
-        // The same rule for `[[command]]`, and for the same reason: a `run_plugin` step
-        // dispatches to a per-invocation child, which a conf pack has not got and a
-        // companion does not need — it is already a control-socket client.
-        if !manifest.command.is_empty() && manifest.shape != Shape::Provider {
-            return Err(format!(
-                "declares commands, but its shape is `{}`; only a `provider` supplies \
-                 a command",
-                manifest.shape
-            ));
-        }
-
-        // What the shape says about a `[config]` table, exactly as the `exec` rule above
-        // says what it says about an executable: a `plugin NAME { … }` block says "run
-        // this, with these settings", so only the one shape the daemon runs has anywhere
-        // to be configured. A provider's settings are per *use* and live in the
-        // `trigger`/`worker` block that names its kind; a conf pack has no settings at all.
-        let config = match (manifest.shape, &manifest.config) {
-            (Shape::Companion, decl) => {
-                // A companion's own vocabulary is cross-checked exactly as a kind's is —
-                // and for the sharper reason that `reject_unknown`'s subset
-                // `debug_assert` would otherwise fire at the first config that used it.
-                // A companion with no table lowers to four empty lists, so any key in
-                // its block is the ordinary unknown-setting fault and only an empty
-                // block passes.
-                let empty = ConfigDecl::default();
-                let decl = decl.as_ref().unwrap_or(&empty);
-                for (label, keys) in [
-                    ("required", &decl.required),
-                    ("repeatable", &decl.repeatable),
-                    ("durations", &decl.durations),
-                ] {
-                    if let Some(stray) = stray_setting(keys, &decl.settings) {
-                        return Err(format!(
-                            "declares `[config]` with `{label}` key `{stray}`, \
-                             which is not one of its `settings`"
-                        ));
-                    }
-                }
-                // And its `[[config.block]]` tables, through the same resolver a kind's
-                // go through — one nested vocabulary for both shapes.
-                let blocks = check_blocks(&decl.block, &decl.settings)
-                    .map_err(|problem| format!("declares `[config]` with {problem}"))?;
-                // Every companion has an `exec` — the shape rule above already refused
-                // one without — so this `else` cannot be taken. It is spelled as that
-                // same refusal rather than an `expect`, because this crate carries no
-                // panic path (`clippy::expect_used` is denied).
-                let Some(exec) = exec.as_ref() else {
-                    return Err(format!(
-                        "declares no `exec`; a `{}` is an executable, and only a \
-                         `conf-pack` ships none",
-                        manifest.shape
-                    ));
-                };
-                Some(PluginKind::companion(
-                    expected, PROTO_V1, exec, decl, blocks,
-                ))
+        let install = install_name(expected);
+        let read = manifest_v2::read(&text, &install, manifest.shape)?;
+        if let (Shape::Provider, Some(exec)) = (manifest.shape, exec.as_ref()) {
+            let schema = Arc::new(read.schema.clone());
+            for (kind, decl) in &schema.triggers {
+                self.triggers.insert(
+                    format!("{install}.{kind}"),
+                    PluginKind::of(expected, kind, exec, decl, &schema, false),
+                );
             }
-            (_, None) => None,
-            (shape, Some(_)) => {
-                return Err(format!(
-                    "declares a `[config]` table, but its shape is `{shape}`; only a \
-                     `companion` is configured by a `plugin` block"
-                ))
+            for (kind, decl) in &schema.workers {
+                self.workers.insert(
+                    format!("{install}.{kind}"),
+                    PluginKind::of(expected, kind, exec, decl, &schema, true),
+                );
             }
-        };
-
-        // Validate both kind lists **before** inserting either, so a manifest whose second
-        // declaration is bad contributes nothing at all rather than half of itself. Only a
-        // shape with an `exec` reaches the check at all: a kind names the program it
-        // spawns, and the one shape without an executable is the one the check above has
-        // already refused for declaring kinds, so both lists are empty by construction.
-        let (triggers, workers, commands) = match &exec {
-            Some(exec) => (
-                self.check_kinds(expected, &manifest.trigger, "trigger", builtins, exec)?,
-                self.check_kinds(expected, &manifest.worker, "worker", builtins, exec)?,
-                check_commands(expected, &manifest.command, exec)?,
-            ),
-            None => (Vec::new(), Vec::new(), Vec::new()),
-        };
-
-        let kinds = triggers
-            .iter()
-            .map(|decl| format!("trigger {}", decl.kind))
-            .chain(workers.iter().map(|decl| format!("worker {}", decl.kind)))
-            // A command is listed beside the kinds, worded as a config reaches it, so
-            // `afkd plugins` shows the whole surface a provider offers.
-            .chain(commands.iter().map(|decl| format!("command {}", decl.kind)))
-            .collect();
+            if !(schema.actions.is_empty() && schema.withables.is_empty()) {
+                self.actions.insert(
+                    install.clone(),
+                    ActionProvider {
+                        plugin: expected.to_string(),
+                        install: install.clone(),
+                        exec: exec.clone(),
+                        proto: PROTO_V2,
+                        schema,
+                    },
+                );
+            }
+        }
         // The skills it supplies (ADR-0082 amendment), read off the **tree**: a skill
         // directory is already self-describing through its `SKILL.md`, so a second
         // declaration in the manifest would be a source of truth that can disagree with
@@ -896,262 +477,32 @@ impl Plugins {
             proto: manifest.proto,
             shape: manifest.shape,
             source: manifest.source.into_inner(),
-            kinds,
-            skills,
-            config,
-            dir: dir.to_path_buf(),
-            schema: None,
-            ignored_values: Vec::new(),
-        });
-        for decl in triggers {
-            self.triggers.insert(decl.kind.clone(), decl);
-        }
-        for decl in workers {
-            self.workers.insert(decl.kind.clone(), decl);
-        }
-        Ok(())
-    }
-
-    /// The rest of [`Self::load_one`] for a proto 2 manifest, its header already held to
-    /// the rules every manifest shares: its typed tables read by [`manifest_v2::read`].
-    ///
-    /// A v2 config's checker reaches its kinds through [`Self::lang_schemas`], in the
-    /// plugin's own namespace, and a provider's trigger and worker kinds are registered
-    /// under `<install>.<kind>` for the lowered service and agent to run — so there is no
-    /// cross-plugin kind collision to refuse, and two plugins may share a leaf.
-    fn load_v2(
-        &mut self,
-        dir: &Path,
-        manifest: Manifest,
-        text: &str,
-        name: &str,
-        exec: Option<PathBuf>,
-    ) -> Result<(), String> {
-        // A proto 1 table in a proto 2 manifest is a half-converted one, refused by name
-        // rather than tolerated as an unknown field and silently providing nothing.
-        let v1_config = manifest.config.as_ref().is_some_and(|c| {
-            !(c.settings.is_empty()
-                && c.required.is_empty()
-                && c.repeatable.is_empty()
-                && c.durations.is_empty()
-                && c.block.is_empty())
-        });
-        for (table, stale) in [
-            ("[[trigger]]", !manifest.trigger.is_empty()),
-            ("[[worker]]", !manifest.worker.is_empty()),
-            ("[[command]]", !manifest.command.is_empty()),
-            ("`[config]` list", v1_config),
-        ] {
-            if stale {
-                return Err(format!(
-                    "declares a {table}, the proto 1 spelling; a proto 2 manifest declares \
-                     `[[kind]]`, `[[action]]` and `[[config.setting]]` tables"
-                ));
-            }
-        }
-        let install = install_name(name);
-        let read = manifest_v2::read(text, &install, manifest.shape)?;
-        if let (Shape::Provider, Some(exec)) = (manifest.shape, exec.as_ref()) {
-            let schema = Arc::new(read.schema.clone());
-            for (kind, decl) in &schema.triggers {
-                self.v2_triggers.insert(
-                    format!("{install}.{kind}"),
-                    PluginKind::v2_kind(name, kind, exec, decl, &schema, false),
-                );
-            }
-            for (kind, decl) in &schema.workers {
-                self.v2_workers.insert(
-                    format!("{install}.{kind}"),
-                    PluginKind::v2_kind(name, kind, exec, decl, &schema, true),
-                );
-            }
-            if !(schema.actions.is_empty() && schema.withables.is_empty()) {
-                self.v2_actions.insert(
-                    install.clone(),
-                    ActionProvider {
-                        plugin: name.to_string(),
-                        install: install.clone(),
-                        exec: exec.clone(),
-                        proto: PROTO_V2,
-                        schema,
-                    },
-                );
-            }
-        }
-        let config = match (read.config_vocab, exec.as_ref()) {
-            (Some(vocab), Some(exec)) => {
-                let decl = ConfigDecl {
-                    settings: vocab.settings,
-                    required: vocab.required,
-                    repeatable: vocab.repeatable,
-                    durations: vocab.durations,
-                    block: Vec::new(),
-                };
-                Some(PluginKind::companion(
-                    name,
-                    PROTO_V2,
-                    exec,
-                    &decl,
-                    BTreeMap::new(),
-                ))
-            }
-            _ => None,
-        };
-        self.installed.push(InstalledPlugin {
-            name: name.to_string(),
-            version: manifest.version,
-            proto: PROTO_V2,
-            shape: manifest.shape,
-            source: manifest.source.into_inner(),
             kinds: read.listing,
-            skills: skills_in(&dir.join(SKILLS_SUBDIR)),
-            config,
+            skills,
+            exec,
             dir: dir.to_path_buf(),
-            schema: Some(read.schema),
+            schema: read.schema,
             ignored_values: read.ignored_values,
         });
         Ok(())
     }
 
-    /// Validate one manifest's `role` declarations against the built-in vocabulary, what
-    /// is already loaded, and the manifest's own self-coherence — returning the lowered
-    /// [`PluginKind`]s, or the one-line problem that refuses the whole manifest. `name` is
-    /// the plugin's, as it is installed.
-    fn check_kinds(
-        &self,
-        name: &str,
-        decls: &[KindDecl],
-        role: &str,
-        builtins: &Builtins<'_>,
-        exec: &Path,
-    ) -> Result<Vec<PluginKind>, String> {
-        let (builtin_kinds, loaded) = match role {
-            "trigger" => (builtins.triggers, &self.triggers),
-            _ => (builtins.workers, &self.workers),
-        };
-        let mut out: Vec<PluginKind> = Vec::with_capacity(decls.len());
-        for decl in decls {
-            if decl.kind.trim().is_empty() {
-                return Err(format!("declares a {role} with an empty `kind`"));
-            }
-            // A plugin may never shadow a built-in: a config that means `trigger interval`
-            // must always get afkd's own, whatever is installed.
-            if builtin_kinds.contains(&decl.kind.as_str()) {
-                return Err(format!(
-                    "declares {role} kind `{}`, which is built in",
-                    decl.kind
-                ));
-            }
-            if let Some(other) = loaded.get(&decl.kind) {
-                return Err(format!(
-                    "declares {role} kind `{}`, which plugin `{}` already provides",
-                    decl.kind, other.plugin
-                ));
-            }
-            if let Some(twin) = out.iter().find(|held| held.kind == decl.kind) {
-                return Err(format!("declares {role} kind `{}` twice", twin.kind));
-            }
-            // `required`/`repeatable`/`durations` name keys the block may carry, so a name
-            // outside `settings` is either a typo or a key nobody allows — and a
-            // `repeatable` outside `settings` would trip `reject_unknown`'s own
-            // subset `debug_assert` at the first config that used the kind.
-            for (label, keys) in [
-                ("required", &decl.required),
-                ("repeatable", &decl.repeatable),
-                ("durations", &decl.durations),
-            ] {
-                if let Some(stray) = stray_setting(keys, &decl.settings) {
-                    return Err(format!(
-                        "declares {role} kind `{}` with `{label}` key `{stray}`, \
-                         which is not one of its `settings`",
-                        decl.kind
-                    ));
-                }
-            }
-            // The nested vocabulary, resolved against the kind's own `settings`. After
-            // this every `[[block]]` names a level a config could actually write, and
-            // every level a config writes has exactly one vocabulary.
-            let blocks = check_blocks(&decl.block, &decl.settings).map_err(|problem| {
-                format!("declares {role} kind `{}` with {problem}", decl.kind)
-            })?;
-            check_presentation(decl, role).map_err(|problem| {
-                format!("declares {role} kind `{}` with {problem}", decl.kind)
-            })?;
-            out.push(PluginKind {
-                plugin: name.to_string(),
-                kind: decl.kind.clone(),
-                proto: PROTO_V1,
-                exec: exec.to_path_buf(),
-                settings: decl.settings.clone(),
-                required: decl.required.clone(),
-                repeatable: decl.repeatable.clone(),
-                durations: decl.durations.clone(),
-                requires: decl
-                    .requires
-                    .iter()
-                    .map(|req| HostRequirement::Executable {
-                        program: req.executable.clone(),
-                        probe_args: req.probe_args.clone(),
-                    })
-                    .collect(),
-                blocks,
-                run_kind: decl.run_kind.clone(),
-                display_name: decl.display_name.clone(),
-                info_keys: decl
-                    .info_keys
-                    .iter()
-                    .map(|key| (key.clone(), decl.repeatable.contains(key)))
-                    .collect(),
-                schema: None,
-            });
-        }
-        Ok(out)
-    }
-
-    /// The plugin-provided trigger kind `kind`, if one provides it: a proto 1 kind by its
-    /// name, a proto 2 one as `<install>.<kind>`.
+    /// The plugin-provided trigger kind `kind`, spelled `<install>.<kind>`, if one
+    /// provides it.
     pub(crate) fn trigger(&self, kind: &str) -> Option<&PluginKind> {
-        self.triggers
-            .get(kind)
-            .or_else(|| self.v2_triggers.get(kind))
+        self.triggers.get(kind)
     }
 
-    /// The plugin-provided worker kind `kind`, if one provides it: a proto 1 kind by its
-    /// name, a proto 2 one as `<install>.<kind>`.
+    /// The plugin-provided worker kind `kind`, spelled `<install>.<kind>`, if one provides
+    /// it.
     pub(crate) fn worker(&self, kind: &str) -> Option<&PluginKind> {
-        self.workers.get(kind).or_else(|| self.v2_workers.get(kind))
+        self.workers.get(kind)
     }
 
-    /// Every proto 2 provider that declares actions or withables, keyed by install name —
-    /// the table the per-call adapter is built over.
+    /// Every provider that declares actions or withables, keyed by install name — the
+    /// table the per-call adapter is built over.
     pub(crate) fn action_providers(&self) -> &BTreeMap<String, ActionProvider> {
-        &self.v2_actions
-    }
-
-    /// Every plugin-provided trigger kind, sorted (the map is a `BTreeMap`).
-    pub(crate) fn trigger_kinds(&self) -> impl Iterator<Item = &str> {
-        self.triggers.keys().map(String::as_str)
-    }
-
-    /// Every plugin-provided worker kind, sorted.
-    pub(crate) fn worker_kinds(&self) -> impl Iterator<Item = &str> {
-        self.workers.keys().map(String::as_str)
-    }
-
-    /// Every plugin-provided **trigger** declaration — the walk
-    /// [`RegistrySchema`](crate::factories::RegistrySchema) precomputes its borrowed
-    /// duration view from.
-    pub(crate) fn trigger_declarations(&self) -> impl Iterator<Item = (&str, &PluginKind)> {
-        self.triggers
-            .iter()
-            .map(|(kind, decl)| (kind.as_str(), decl))
-    }
-
-    /// Every plugin-provided **worker** declaration, [`Self::trigger_declarations`]'s twin.
-    pub(crate) fn worker_declarations(&self) -> impl Iterator<Item = (&str, &PluginKind)> {
-        self.workers
-            .iter()
-            .map(|(kind, decl)| (kind.as_str(), decl))
+        &self.actions
     }
 
     /// The installed plugins, in discovery (sorted-directory) order.
@@ -1159,27 +510,13 @@ impl Plugins {
         &self.installed
     }
 
-    /// The installed plugin named `name`, if one is. **Byte-exact**, like everything else
-    /// about a plugin name: the name *is* the directory name, so `WebUI` and `webui` are
-    /// two different plugins.
-    pub(crate) fn installed_by_name(&self, name: &str) -> Option<&InstalledPlugin> {
-        self.installed.iter().find(|p| p.name == name)
-    }
-
-    /// The installed plugin a v2 config names `install`, if one is — by its install name as
+    /// The installed plugin a config names `install`, if one is — by its install name as
     /// [`Self::lang_installed`] gives it, so a flat `webui/` answers to `@local/webui`. The
-    /// inverse of `lang_installed`, and the lookup every v2 name goes through:
-    /// [`Self::installed_by_name`] is the v1 `plugin` block's byte-exact directory lookup.
+    /// inverse of `lang_installed`, and the lookup every plugin name goes through.
     pub(crate) fn installed_by_install_name(&self, install: &str) -> Option<&InstalledPlugin> {
         self.installed
             .iter()
             .find(|p| install_name(&p.name) == install)
-    }
-
-    /// Every installed plugin's name, in discovery order — the candidate set for a
-    /// "did you mean …?" hint on a `plugin` block naming nothing installed.
-    pub(crate) fn installed_names(&self) -> Vec<&str> {
-        self.installed.iter().map(|p| p.name.as_str()).collect()
     }
 
     /// Each installed plugin's name paired with the `skills` directory it supplies
@@ -1226,13 +563,12 @@ impl Plugins {
             .collect()
     }
 
-    /// The schema of every installed proto 2 plugin, keyed by its install name as
-    /// [`Self::lang_installed`] gives it: what a v2 config's checker reads. A proto 1
-    /// plugin has none.
+    /// The schema of every installed plugin, keyed by its install name as
+    /// [`Self::lang_installed`] gives it: what a config's checker reads.
     pub(crate) fn lang_schemas(&self) -> BTreeMap<String, afkd_lang::PluginSchema> {
         self.installed
             .iter()
-            .filter_map(|p| Some((install_name(&p.name), p.schema.clone()?)))
+            .map(|p| (install_name(&p.name), p.schema.clone()))
             .collect()
     }
 
@@ -1262,9 +598,9 @@ impl Plugins {
     /// Load the plugins installed under **this host's** config directory. The one place
     /// this module reads an anchor, reached only from the registry's discovery
     /// constructors; an unresolvable anchor is "nothing installed", like an absent root.
-    pub(crate) fn discover(builtins: Builtins<'_>) -> (Self, Vec<ConfigError>) {
+    pub(crate) fn discover() -> (Self, Vec<ConfigError>) {
         match crate::paths::plugins_dir() {
-            Some(root) => Plugins::load_from(&root, builtins),
+            Some(root) => Plugins::load_from(&root),
             None => (Plugins::default(), Vec::new()),
         }
     }
@@ -1276,8 +612,8 @@ impl Plugins {
 /// staged tree, and where do I put it?" — two questions over the same file, so they share
 /// the one [`Manifest`] parser rather than growing a second schema that could drift from
 /// it. Everything here is the manifest **as written**: nothing is joined onto a directory
-/// and nothing is checked against the built-in vocabulary, because at peek time the tree is
-/// still in staging under whatever name the fetch produced.
+/// and no typed table is read, because at peek time the tree is still in staging under
+/// whatever name the fetch produced.
 #[derive(Debug)]
 pub(crate) struct ManifestFacts {
     /// The plugin's name as the manifest declares it; [`install_name`] is the directory it
@@ -1285,9 +621,9 @@ pub(crate) struct ManifestFacts {
     pub(crate) name: String,
     /// The version `update` compares to decide whether there is anything to advance.
     pub(crate) version: String,
-    /// What the plugin is — a `companion` is what the daemon runs from a `plugin` block,
-    /// a `provider` supplies trigger/worker kinds, and a `conf-pack` is config fragments
-    /// with no process at all.
+    /// What the plugin is — a `companion` is what the daemon runs alongside itself, a
+    /// `provider` supplies kinds and actions, and a `conf-pack` is config fragments with no
+    /// process at all.
     pub(crate) shape: Shape,
     /// The program, relative to the plugin's own directory — `None` for a `conf-pack`,
     /// whose payload is config fragments. Carried as the manifest writes it: whether the
@@ -1308,7 +644,7 @@ pub(crate) struct ManifestFacts {
 ///
 /// Only the manifest's **own** coherence is judged here (it parses, and it speaks this
 /// build's protocol). Everything that needs the tree in its final shape — the name/directory
-/// agreement, the kind vocabulary, the settings cross-checks — is [`Plugins::load_from`]'s,
+/// agreement, the typed tables and their cross-checks — is [`Plugins::load_from`]'s,
 /// which install runs over the staged tree before placing it.
 pub(crate) fn manifest_facts(path: &Path) -> Result<ManifestFacts, String> {
     let text = std::fs::read_to_string(path).map_err(|err| format!("could not be read: {err}"))?;
@@ -1449,297 +785,6 @@ fn file_name_of(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default()
-}
-
-/// The first of `keys` that is not also in `settings`, if any — the one subset rule a
-/// `[[trigger]]`/`[[worker]]` kind and a companion's `[config]` table are both held to.
-///
-/// Shared rather than duplicated because `required`/`repeatable`/`durations` name keys the
-/// block may carry, so a name outside `settings` is either a typo or a key nobody allows —
-/// and a `repeatable` outside `settings` would trip
-/// [`SettingsTree::reject_unknown`](afkd_config::SettingsTree::reject_unknown)'s own subset
-/// `debug_assert` at the first config that used it. It returns the stray key rather than a
-/// sentence: the two callers name what they are declaring differently (a `trigger` kind,
-/// versus the `[config]` table), and a shared prefix would read wrong on one of them.
-fn stray_setting<'a>(keys: &'a [String], settings: &[String]) -> Option<&'a String> {
-    keys.iter().find(|key| !settings.contains(key))
-}
-
-/// The longest `run_kind` a trigger kind may declare: it is one word of every run
-/// name the kind mints, not an id, so it is held well under the unit id's own bound.
-const MAX_RUN_KIND: usize = 32;
-
-/// The widest `display_name` a trigger kind may declare, in terminal columns: it is one
-/// dashboard cell.
-const MAX_DISPLAY_NAME: usize = 32;
-
-/// Check a kind's three presentation keys (`run_kind`, `display_name`, `info_keys`),
-/// returning the clause its caller hangs off `` declares {role} kind `{kind}` with ``.
-///
-/// All three describe how a *trigger's* runs and services look, so a worker declaring
-/// any of them is refused rather than silently ignored. `run_kind` becomes a run-id
-/// component, so it takes the unit id's alphabet; `display_name` is a dashboard cell, so
-/// it is one printable line of bounded width; and an `info_keys` entry names a setting
-/// the block may carry — [`stray_setting`]'s rule — once.
-fn check_presentation(decl: &KindDecl, role: &str) -> Result<(), String> {
-    if role != "trigger" {
-        for (label, declared) in [
-            ("run_kind", decl.run_kind.is_some()),
-            ("display_name", decl.display_name.is_some()),
-            ("info_keys", !decl.info_keys.is_empty()),
-        ] {
-            if declared {
-                return Err(format!("`{label}`, which only a trigger kind carries"));
-            }
-        }
-        return Ok(());
-    }
-    if let Some(word) = &decl.run_kind {
-        if word.is_empty() || word.len() > MAX_RUN_KIND {
-            return Err(format!(
-                "a `run_kind` that is empty or longer than {MAX_RUN_KIND} characters"
-            ));
-        }
-        if !word
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-        {
-            return Err(format!(
-                "`run_kind` `{}`, which is not a run-id component (`A-Z a-z 0-9 . _ -`)",
-                word.escape_debug()
-            ));
-        }
-    }
-    if let Some(name) = &decl.display_name {
-        if name.trim().is_empty() {
-            return Err("a blank `display_name`".to_string());
-        }
-        if name.chars().any(char::is_control) {
-            return Err(format!(
-                "`display_name` `{}`, which carries a control character",
-                name.escape_debug()
-            ));
-        }
-        if name.width() > MAX_DISPLAY_NAME {
-            return Err(format!(
-                "`display_name` `{name}`, which is wider than {MAX_DISPLAY_NAME} columns"
-            ));
-        }
-    }
-    if let Some(stray) = stray_setting(&decl.info_keys, &decl.settings) {
-        return Err(format!(
-            "`info_keys` key `{stray}`, which is not one of its `settings`"
-        ));
-    }
-    for (i, key) in decl.info_keys.iter().enumerate() {
-        if decl.info_keys[..i].contains(key) {
-            return Err(format!("`info_keys` key `{key}` listed twice"));
-        }
-    }
-    Ok(())
-}
-
-/// Why a manifest's `[[block]]` tables do not resolve, as the structured fact rather than
-/// a sentence — exactly as [`stray_setting`] returns the stray key rather than a sentence,
-/// and for the same reason: the two callers name what they are declaring differently (a
-/// `trigger` kind, versus the `[config]` table), so only the prefix differs.
-#[derive(Debug, PartialEq, Eq)]
-enum BlockProblem {
-    /// A `[[block]]` with no `path` at all: there is no level it could govern.
-    EmptyPath,
-    /// Two tables for one path. One vocabulary per path — a silent last-wins here would
-    /// be the very cardinality hole this declaration exists to close, one layer up.
-    Duplicate(String),
-    /// A segment of `path` that is not in the `settings` of whatever declares it: the
-    /// kind's own lists when `parent` is empty, else the `[[block]]` for `parent`.
-    StraySegment {
-        path: String,
-        segment: String,
-        parent: String,
-    },
-    /// A path whose parent path has no `[[block]]`, so there is nothing to hang it off.
-    UndeclaredParent { path: String, parent: String },
-    /// A `required`/`repeatable` key outside the block's own `settings` — [`stray_setting`]'s
-    /// rule, applied one level down.
-    StrayKey {
-        path: String,
-        label: &'static str,
-        key: String,
-    },
-}
-
-impl fmt::Display for BlockProblem {
-    /// The clause a caller hangs off its own prefix — a kind's `` declares {role} kind
-    /// `{kind}` with `` or the companion's `` declares `[config]` with `` — so one rule is
-    /// worded once and both surfaces read alike.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            BlockProblem::EmptyPath => write!(f, "a `[[block]]` carrying an empty `path`"),
-            BlockProblem::Duplicate(path) => {
-                write!(f, "two `[[block]]` tables for path `{path}`")
-            }
-            BlockProblem::StraySegment {
-                path,
-                segment,
-                parent,
-            } if parent.is_empty() => write!(
-                f,
-                "`[[block]]` path `{path}`, whose segment `{segment}` is not one of its \
-                 `settings`"
-            ),
-            BlockProblem::StraySegment {
-                path,
-                segment,
-                parent,
-            } => write!(
-                f,
-                "`[[block]]` path `{path}`, whose segment `{segment}` is not one of the \
-                 `settings` of `[[block]]` path `{parent}`"
-            ),
-            BlockProblem::UndeclaredParent { path, parent } => write!(
-                f,
-                "`[[block]]` path `{path}`, whose parent path `{parent}` has no `[[block]]`"
-            ),
-            BlockProblem::StrayKey { path, label, key } => write!(
-                f,
-                "`[[block]]` path `{path}` carrying `{label}` key `{key}`, which is not \
-                 one of its `settings`"
-            ),
-        }
-    }
-}
-
-/// Resolve one declaration's `[[block]]` tables against the `settings` of the kind (or
-/// companion) that declares them — the nested twin of [`stray_setting`], shared by the
-/// `[[trigger]]`/`[[worker]]` path and the `[config]` one.
-///
-/// **Two passes**, which is what makes the tables order-free: the first builds the map and
-/// judges each table on its own (an empty or duplicate `path`, a `required`/`repeatable`
-/// key outside its own `settings`); the second resolves every path against the map, so
-/// `on_done.move_to` may be written above `on_done`.
-fn check_blocks(
-    decls: &[BlockDecl],
-    settings: &[String],
-) -> Result<BTreeMap<String, BlockVocab>, BlockProblem> {
-    let mut blocks: BTreeMap<String, BlockVocab> = BTreeMap::new();
-    for decl in decls {
-        if decl.path.trim().is_empty() {
-            return Err(BlockProblem::EmptyPath);
-        }
-        for (label, keys) in [
-            ("required", &decl.required),
-            ("repeatable", &decl.repeatable),
-        ] {
-            if let Some(stray) = stray_setting(keys, &decl.settings) {
-                return Err(BlockProblem::StrayKey {
-                    path: decl.path.clone(),
-                    label,
-                    key: stray.clone(),
-                });
-            }
-        }
-        let vocab = BlockVocab {
-            settings: decl.settings.clone(),
-            required: decl.required.clone(),
-            repeatable: decl.repeatable.clone(),
-        };
-        if blocks.insert(decl.path.clone(), vocab).is_some() {
-            return Err(BlockProblem::Duplicate(decl.path.clone()));
-        }
-    }
-    // Every path must land somewhere a config could write: its first segment in the
-    // declaring kind's own `settings`, and each later one in the `settings` of the block
-    // declared for its parent path. A path that resolves nowhere is a table no config can
-    // ever reach, which is the `stray_setting` fault one level down.
-    for path in blocks.keys() {
-        let mut parent = String::new();
-        for segment in path.split('.') {
-            let allowed = match parent.as_str() {
-                "" => settings,
-                parent => match blocks.get(parent) {
-                    Some(block) => &block.settings,
-                    None => {
-                        return Err(BlockProblem::UndeclaredParent {
-                            path: path.clone(),
-                            parent: parent.to_string(),
-                        })
-                    }
-                },
-            };
-            if !allowed.iter().any(|key| key == segment) {
-                return Err(BlockProblem::StraySegment {
-                    path: path.clone(),
-                    segment: segment.to_string(),
-                    parent,
-                });
-            }
-            parent = child_path(&parent, segment);
-        }
-    }
-    Ok(blocks)
-}
-
-/// Validate one manifest's `[[command]]` tables and lower them to [`PluginKind`]s —
-/// or the one-line problem that refuses the whole manifest (ADR-0082, amending §3).
-///
-/// A free function, not a `Plugins` method like [`Plugins::check_kinds`], because a verb
-/// is namespaced by its plugin: there is no cross-plugin collision to consult the loaded
-/// set about, and no built-in vocabulary to shadow. Two plugins may both declare
-/// `comment`, and a verb spelled like a step keyword is fine too — `run_plugin linear
-/// break` names the plugin, so nothing is ambiguous.
-///
-/// The lowering reuses [`PluginKind`] verbatim, with `kind = verb`: the record already
-/// carries exactly the four things a bag needs judging against, so
-/// [`validate_plugin_settings`](crate::factories) judges a command bag with no second
-/// validator. `durations`/`requires` are left empty — a `[[command]]` declares neither.
-fn check_commands(
-    name: &str,
-    commands: &[CommandDecl],
-    exec: &Path,
-) -> Result<Vec<PluginKind>, String> {
-    let mut out: Vec<PluginKind> = Vec::with_capacity(commands.len());
-    for decl in commands {
-        if decl.verb.trim().is_empty() {
-            return Err("declares a command with an empty `verb`".to_string());
-        }
-        if let Some(twin) = out.iter().find(|held| held.kind == decl.verb) {
-            return Err(format!("declares command `{}` twice", twin.kind));
-        }
-        // The same subset rule a kind is held to: a `required`/`repeatable` key outside
-        // `settings` is a typo or a key nobody allows, and a stray `repeatable` would
-        // trip `reject_unknown`'s own subset `debug_assert` at the first config using it.
-        for (label, keys) in [
-            ("required", &decl.required),
-            ("repeatable", &decl.repeatable),
-        ] {
-            if let Some(stray) = stray_setting(keys, &decl.settings) {
-                return Err(format!(
-                    "declares command `{}` with `{label}` key `{stray}`, \
-                     which is not one of its `settings`",
-                    decl.verb
-                ));
-            }
-        }
-        let blocks = check_blocks(&decl.block, &decl.settings)
-            .map_err(|problem| format!("declares command `{}` with {problem}", decl.verb))?;
-        out.push(PluginKind {
-            plugin: name.to_string(),
-            kind: decl.verb.clone(),
-            proto: PROTO_V1,
-            exec: exec.to_path_buf(),
-            settings: decl.settings.clone(),
-            required: decl.required.clone(),
-            repeatable: decl.repeatable.clone(),
-            durations: Vec::new(),
-            requires: Vec::new(),
-            blocks,
-            run_kind: None,
-            display_name: None,
-            info_keys: Vec::new(),
-            schema: None,
-        });
-    }
-    Ok(out)
 }
 
 /// Fold a multi-line complaint onto one line, so it fits the single-line column contract
@@ -1890,19 +935,6 @@ fn padded(cells: &[String; 5], widths: &[usize; 5]) -> String {
 mod tests {
     use super::*;
 
-    /// The built-in vocabulary the real registry carries, spelled out here so this
-    /// module's tests stay pure over a path: `load_from` takes the collision set as an
-    /// argument precisely so nothing here has to build a `ProviderRegistry`.
-    const BUILTIN_TRIGGERS: &[&str] = &["interval", "fswatch", "webhook"];
-    const BUILTIN_WORKERS: &[&str] = &["claude", "codex"];
-
-    fn builtins() -> Builtins<'static> {
-        Builtins {
-            triggers: BUILTIN_TRIGGERS,
-            workers: BUILTIN_WORKERS,
-        }
-    }
-
     /// Plant `<root>/<dir>/afkd-plugin.toml` with `body`. `dir` is the directory name, so a
     /// test can deliberately make it disagree with the manifest's `name`.
     fn plant(root: &Path, dir: &str, body: &str) {
@@ -1929,75 +961,109 @@ mod tests {
         )
     }
 
-    /// A realistic provider manifest: a forge-shaped trigger with a required credential, a
-    /// repeatable filter, a duration-typed poll interval, a host tool and a two-level
-    /// nested lifecycle vocabulary, plus a worker kind — the shape a real out-of-tree
-    /// provider would ship, not a one-key placeholder.
+    /// A realistic provider manifest: a forge-shaped main trigger with two required
+    /// credentials, a `list` filter and a duration-typed poll interval, plus a worker kind
+    /// with a duration of its own — the shape a real out-of-tree provider would ship, not a
+    /// one-key placeholder.
     fn linear_manifest() -> String {
         r#"
 name = "linear"
 version = "0.3.1"
-proto = 1
+proto = 2
 shape = "provider"
 source = "https://github.com/example/afkd-linear"
 exec = "afkd-linear"
 build = "cargo build --release"
 
-[[trigger]]
-kind = "linear"
-settings = ["api_key", "team", "poll_interval", "label", "on_done"]
-required = ["api_key", "team"]
-repeatable = ["label"]
-durations = ["poll_interval"]
-[[trigger.requires]]
-executable = "linear-cli"
-probe_args = ["--version"]
+[[kind]]
+name = "linear"
+role = "trigger"
+main = true
 
-[[trigger.block]]
-path = "on_done"
-settings = ["add_label", "comment", "move_to"]
-required = ["comment"]
-repeatable = ["add_label"]
+  [[kind.setting]]
+  name = "api_key"
+  type = "string"
+  required = true
 
-[[trigger.block]]
-path = "on_done.move_to"
-settings = ["at"]
+  [[kind.setting]]
+  name = "team"
+  type = "string"
+  required = true
 
-[[worker]]
-kind = "linear-bot"
-settings = ["model", "think_time"]
-durations = ["think_time"]
-[[worker.requires]]
-executable = "linear-bot"
-probe_args = ["--version"]
+  [[kind.setting]]
+  name = "label"
+  type = "list[string]"
+
+  [[kind.setting]]
+  name = "poll_interval"
+  type = "duration"
+
+  [[kind.slot]]
+  name = "on_run"
+  param = [ { name = "run", type = "afkd.Run" } ]
+
+[[kind]]
+name = "bot"
+role = "worker"
+
+  [[kind.setting]]
+  name = "model"
+  type = "string"
+
+  [[kind.setting]]
+  name = "think_time"
+  type = "duration"
 "#
         .to_string()
     }
 
-    /// A realistic companion manifest: a web UI with a required port, a repeatable
-    /// allow-list, a duration-typed refresh and a plain count — the shape a real
-    /// out-of-tree companion would ship, not a one-key placeholder.
+    /// A realistic companion manifest: a web UI with a required port, a plain count, a
+    /// duration-typed refresh and a `list` allow-list — the shape a real out-of-tree
+    /// companion would ship, not a one-key placeholder.
     fn companion_manifest() -> String {
         r#"
 name = "webui"
 version = "0.1.0"
-proto = 1
+proto = 2
 shape = "companion"
 source = "https://github.com/example/afkd-webui"
 exec = "webui"
 
 [config]
-settings = ["port", "log_lines", "refresh", "allow"]
-required = ["port"]
-repeatable = ["allow"]
-durations = ["refresh"]
+
+  [[config.setting]]
+  name = "port"
+  type = "int"
+  required = true
+
+  [[config.setting]]
+  name = "log_lines"
+  type = "int"
+
+  [[config.setting]]
+  name = "refresh"
+  type = "duration"
+
+  [[config.setting]]
+  name = "allow"
+  type = "list[string]"
 "#
         .trim_start()
         .to_string()
     }
 
     fn load(root: &Path) -> (Plugins, Vec<ConfigError>) {
-        Plugins::load_from(root, builtins())
+        Plugins::load_from(root)
+    }
+
+    /// Every installed plugin's name, in discovery order — what a fault test's message
+    /// shows when the set is not the expected one.
+    fn names(plugins: &Plugins) -> Vec<&str> {
+        plugins
+            .installed()
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect()
     }
 
     /// The problem sentence of the single fault `load` raised, or a panic naming what it
@@ -2021,71 +1087,74 @@ durations = ["refresh"]
 
     #[test]
     fn a_valid_provider_manifest_is_discovered() {
-        // Every field the four in-tree readers consume lands: the vocabulary, the
-        // cardinality, the duration keys and the host requirement — for BOTH roles.
         let tmp = tempfile::tempdir().expect("tempdir");
-        plant(tmp.path(), "linear", &linear_manifest());
+        plant(
+            tmp.path(),
+            "@acme/kanban",
+            &crate::manifest_v2::kanban_fixture("@acme/kanban"),
+        );
         let (plugins, faults) = load(tmp.path());
         assert!(faults.is_empty(), "{faults:?}");
 
-        let trigger = plugins
-            .trigger("linear")
-            .expect("the trigger kind resolves");
-        assert_eq!(trigger.plugin, "linear");
+        let kanban = plugins
+            .installed_by_install_name("@acme/kanban")
+            .expect("listed");
+        assert_eq!(kanban.proto, PROTO_V2);
         assert_eq!(
-            trigger.root().allowed(),
-            ["api_key", "team", "poll_interval", "label", "on_done"]
+            kanban.kinds,
+            [
+                "service kanban",
+                "service kanban.pr",
+                "agent kanban.fast",
+                "action kanban.move_to",
+                "withable kanban.lock",
+            ]
         );
-        assert_eq!(trigger.root().repeatable(), ["label"]);
+        assert!(kanban.ignored_values.is_empty());
+        let exec = tmp.path().join("@acme/kanban/afkd-kanban");
+        assert_eq!(kanban.exec.as_ref(), Some(&exec));
+        let schema = &kanban.schema;
+        assert_eq!(schema.main.as_deref(), Some("card"));
+        // Its kinds live in its own namespace: a trigger kind is reached as the
+        // `<install>.<kind>` a lowered service names, a worker kind as the one a lowered
+        // agent names, never bare.
+        assert!(plugins.trigger("card").is_none() && plugins.worker("fast").is_none());
+        let card = plugins
+            .trigger("@acme/kanban.card")
+            .expect("the main trigger kind, by install");
         assert_eq!(
-            trigger.root().required().collect::<Vec<_>>(),
-            ["api_key", "team"]
+            (card.plugin.as_str(), card.kind.as_str(), card.proto),
+            ("@acme/kanban", "card", PROTO_V2)
         );
-        assert_eq!(trigger.durations, ["poll_interval"]);
-        assert_eq!(
-            trigger.requires,
-            vec![HostRequirement::Executable {
-                program: "linear-cli".to_string(),
-                probe_args: vec!["--version".to_string()],
-            }]
+        assert_eq!(card.exec, exec);
+        assert_eq!(&*card.schema, schema);
+        // The one `list`-typed key is repeatable on the wire; a hook slot is code, not a
+        // setting, and is no key at all.
+        assert_eq!(card.repeatable, ["labels"]);
+        for hook in ["on_claim", "on_done", "on_park", "on_fail"] {
+            assert!(!card.repeatable.iter().any(|key| key == hook));
+        }
+        assert!(plugins.trigger("@acme/kanban.pr").is_some());
+        assert!(
+            plugins.trigger("@acme/kanban.fast").is_none(),
+            "a worker is no trigger"
         );
 
-        let worker = plugins
-            .worker("linear-bot")
-            .expect("the worker kind resolves");
-        assert_eq!(worker.durations, ["think_time"]);
-        assert_eq!(worker.root().allowed(), ["model", "think_time"]);
-
-        // …and the nested vocabulary lands too, at both levels: one `[[trigger.block]]`
-        // per dotted path, each carrying its own three lists.
-        let on_done = trigger
-            .vocab_at("on_done")
-            .expect("the declared lifecycle block resolves");
-        assert_eq!(on_done.allowed(), ["add_label", "comment", "move_to"]);
-        assert_eq!(on_done.repeatable(), ["add_label"]);
-        assert_eq!(on_done.required().collect::<Vec<_>>(), ["comment"]);
+        let fast = plugins
+            .worker("@acme/kanban.fast")
+            .expect("the worker kind, by install");
         assert_eq!(
-            trigger
-                .vocab_at("on_done.move_to")
-                .expect("the second level resolves")
-                .allowed(),
-            ["at"]
+            (fast.plugin.as_str(), fast.kind.as_str(), fast.proto),
+            ("@acme/kanban", "fast", PROTO_V2)
+        );
+        assert_eq!(fast.exec, exec);
+        assert!(
+            Arc::ptr_eq(&fast.schema, &card.schema),
+            "one schema, shared"
         );
         assert!(
-            trigger.vocab_at("on_done.move_to.at").is_none(),
-            "a path nobody declared has no vocabulary — which IS the fault a config \
-             writing a block there gets"
-        );
-        assert!(
-            trigger.vocab_at("label").is_none(),
-            "a settings key with no `[[block]]` takes no block"
-        );
-
-        assert_eq!(plugins.trigger_kinds().collect::<Vec<_>>(), ["linear"]);
-        assert_eq!(plugins.worker_kinds().collect::<Vec<_>>(), ["linear-bot"]);
-        assert_eq!(
-            plugins.installed()[0].kinds,
-            ["trigger linear", "worker linear-bot"]
+            plugins.worker("@acme/kanban.card").is_none(),
+            "a trigger is no worker"
         );
     }
 
@@ -2147,7 +1216,7 @@ durations = ["refresh"]
         plant(
             tmp.path(),
             "linear",
-            "name = \"linear\"\nproto = 1\nshape = \"provider\"\nsource = \"/src\"\n\
+            "name = \"linear\"\nproto = 2\nshape = \"provider\"\nsource = \"/src\"\n\
              exec = \"afkd-linear\"\n",
         );
         let (_plugins, faults) = load(tmp.path());
@@ -2159,133 +1228,9 @@ durations = ["refresh"]
     }
 
     #[test]
-    fn a_proto_2_provider_is_discovered_with_its_schema_and_registers_its_kinds_by_install() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        plant(
-            tmp.path(),
-            "@acme/kanban",
-            &crate::manifest_v2::kanban_fixture("@acme/kanban"),
-        );
-        let (plugins, faults) = load(tmp.path());
-        assert!(faults.is_empty(), "{faults:?}");
-
-        let kanban = plugins.installed_by_name("@acme/kanban").expect("listed");
-        assert_eq!(kanban.proto, PROTO_V2);
-        assert_eq!(
-            kanban.kinds,
-            [
-                "service kanban",
-                "service kanban.pr",
-                "agent kanban.fast",
-                "action kanban.move_to",
-                "withable kanban.lock",
-            ]
-        );
-        assert!(kanban.ignored_values.is_empty());
-        let schema = kanban
-            .schema
-            .as_ref()
-            .expect("a proto 2 manifest has a schema");
-        assert_eq!(schema.main.as_deref(), Some("card"));
-        // Its kinds live in its own namespace, never in the v1 registry: a trigger kind is
-        // reached as the `<install>.<kind>` a lowered v2 service names, a worker kind as the
-        // one a lowered v2 agent names, never bare.
-        assert!(plugins.trigger("card").is_none() && plugins.worker("fast").is_none());
-        assert_eq!(
-            plugins.trigger_kinds().count(),
-            0,
-            "nothing in the v1 listing"
-        );
-        let card = plugins
-            .trigger("@acme/kanban.card")
-            .expect("the main trigger kind, by install");
-        assert_eq!(
-            (card.plugin.as_str(), card.kind.as_str(), card.proto),
-            ("@acme/kanban", "card", PROTO_V2)
-        );
-        assert_eq!(card.exec, tmp.path().join("@acme/kanban/afkd-kanban"));
-        assert_eq!(card.schema.as_deref(), Some(schema));
-        let allowed = card.root().allowed();
-        for key in ["board", "labels", "limits", "poll_interval", "max_attempts"] {
-            assert!(allowed.contains(&key), "{key} in {allowed:?}");
-        }
-        for hook in ["on_claim", "on_done", "on_park", "on_fail"] {
-            assert!(
-                !allowed.contains(&hook),
-                "a hook slot is code, not a setting"
-            );
-        }
-        assert_eq!(card.root().repeatable(), ["labels"]);
-        assert_eq!(card.root().required().collect::<Vec<_>>(), ["board"]);
-        assert!(plugins.trigger("@acme/kanban.pr").is_some());
-        assert!(
-            plugins.trigger("@acme/kanban.fast").is_none(),
-            "a worker is no trigger"
-        );
-
-        assert_eq!(
-            plugins.worker_kinds().count(),
-            0,
-            "nothing in the v1 listing"
-        );
-        let fast = plugins
-            .worker("@acme/kanban.fast")
-            .expect("the worker kind, by install");
-        assert_eq!(
-            (fast.plugin.as_str(), fast.kind.as_str(), fast.proto),
-            ("@acme/kanban", "fast", PROTO_V2)
-        );
-        assert_eq!(fast.exec, tmp.path().join("@acme/kanban/afkd-kanban"));
-        assert_eq!(fast.schema.as_deref(), Some(schema));
-        // Its own key and afkd's common agent keys, as the checker judges its block.
-        let allowed = fast.root().allowed();
-        for key in ["tier", "timeout", "skills", "session"] {
-            assert!(allowed.contains(&key), "{key} in {allowed:?}");
-        }
-        assert!(
-            plugins.worker("@acme/kanban.card").is_none(),
-            "a trigger is no worker"
-        );
-    }
-
-    #[test]
-    fn a_proto_2_manifest_carrying_proto_1_tables_is_refused() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let v2 = crate::manifest_v2::kanban_fixture("@acme/kanban");
-        plant(
-            tmp.path(),
-            "@acme/kanban",
-            &format!("{v2}\n[[trigger]]\nkind = \"card\"\n"),
-        );
-        let (plugins, faults) = load(tmp.path());
-        assert!(plugins.is_empty());
-        assert_eq!(
-            one_problem(&faults),
-            "declares a [[trigger]], the proto 1 spelling; a proto 2 manifest declares \
-             `[[kind]]`, `[[action]]` and `[[config.setting]]` tables"
-        );
-
-        let tmp = tempfile::tempdir().expect("tempdir");
-        plant(
-            tmp.path(),
-            "@examples/web_ui",
-            &companion_manifest()
-                .replace("name = \"webui\"", "name = \"@examples/web_ui\"")
-                .replace("proto = 1", "proto = 2"),
-        );
-        let (_, faults) = load(tmp.path());
-        assert_eq!(
-            one_problem(&faults),
-            "declares a `[config]` list, the proto 1 spelling; a proto 2 manifest declares \
-             `[[kind]]`, `[[action]]` and `[[config.setting]]` tables"
-        );
-    }
-
-    #[test]
-    fn a_proto_2_companion_config_folds_into_the_v1_block_vocabulary() {
-        // A v1 `plugin NAME { … }` block still runs a proto 2 companion: its typed settings
-        // lower to the four lists, a `list[…]` one repeatable and a `duration` one compared
-        // by value.
+    fn a_proto_2_companion_carries_its_exec_and_typed_config() {
+        // A companion's settings are typed by its manifest's `[config]`, a wide-glyph
+        // default among them, and what a config's checker reads is that schema.
         let tmp = tempfile::tempdir().expect("tempdir");
         plant(
             tmp.path(),
@@ -2300,26 +1245,23 @@ durations = ["refresh"]
         let (plugins, faults) = load(tmp.path());
         assert!(faults.is_empty(), "{faults:?}");
         let web = plugins
-            .installed_by_name("@examples/web_ui")
+            .installed_by_install_name("@examples/web_ui")
             .expect("listed");
-        let config = web
-            .config
-            .as_ref()
-            .expect("a companion has a block vocabulary");
-        let root = config.root();
-        assert_eq!(root.allowed(), ["port", "allow", "refresh", "title"]);
-        assert_eq!(root.required().collect::<Vec<_>>(), ["port"]);
-        assert_eq!(root.repeatable(), ["allow"]);
-        assert_eq!(config.durations, ["refresh"]);
         assert_eq!(
-            config.proto, PROTO_V2,
+            web.proto, PROTO_V2,
             "its `hello` speaks its manifest's proto"
         );
-        assert_eq!(config.exec, tmp.path().join("@examples/web_ui/web_ui"));
-        // …and the same settings, typed, are what a v2 config's checker reads.
+        assert_eq!(
+            web.exec.as_ref(),
+            Some(&tmp.path().join("@examples/web_ui/web_ui"))
+        );
         let schema = plugins.lang_schemas();
         let typed = schema["@examples/web_ui"].config.as_ref().expect("typed");
         assert_eq!(typed.names(), ["port", "allow", "refresh", "title"]);
+        assert_eq!(
+            typed.key("title").and_then(|key| key.default.clone()),
+            Some(afkd_lang::Value::Str("監視 — afkd".into()))
+        );
     }
 
     #[test]
@@ -2331,36 +1273,25 @@ durations = ["refresh"]
             "@local/kanban",
             &crate::manifest_v2::kanban_fixture("kanban"),
         );
-        // A proto 1 one there too: its kinds and commands carry the name it is installed
-        // under, which is what `update`'s holder check and `run_plugin` look them up by.
-        plant(tmp.path(), "@local/linear", &linear_manifest());
-        // A flat proto 1 plugin placed before `@local` existed.
+        // A flat plugin placed before `@local` existed.
         plant(tmp.path(), "webui", &companion_manifest());
         let (plugins, faults) = load(tmp.path());
         assert!(faults.is_empty(), "{faults:?}");
-        assert_eq!(
-            plugins.installed_names(),
-            ["@local/kanban", "@local/linear", "webui"]
-        );
-        assert_eq!(
-            plugins.trigger("linear").map(|k| k.plugin.as_str()),
-            Some("@local/linear")
-        );
+        assert_eq!(names(&plugins), ["@local/kanban", "webui"]);
         assert_eq!(
             plugins
-                .installed_by_name("webui")
-                .and_then(|p| p.config.as_ref())
-                .map(|c| c.plugin.as_str()),
-            Some("webui")
+                .trigger("@local/kanban.card")
+                .map(|k| k.plugin.as_str()),
+            Some("@local/kanban")
         );
         let lang: Vec<String> = plugins
             .lang_installed()
             .into_iter()
             .map(|p| p.name)
             .collect();
-        assert_eq!(lang, ["@local/kanban", "@local/linear", "@local/webui"]);
+        assert_eq!(lang, ["@local/kanban", "@local/webui"]);
         // …and every name `lang_installed` gives resolves back through the install-name
-        // lookup, the flat directory included; its directory name is the v1 lookup's alone.
+        // lookup, the flat directory included.
         for install in &lang {
             assert!(
                 plugins.installed_by_install_name(install).is_some(),
@@ -2380,10 +1311,10 @@ durations = ["refresh"]
             Some("@local/kanban")
         );
         assert!(plugins.installed_by_install_name("webui").is_none());
-        // Only the proto 2 plugin has a schema for a v2 config.
+        // Every plugin has a schema for a config's checker.
         assert_eq!(
             plugins.lang_schemas().keys().collect::<Vec<_>>(),
-            ["@local/kanban"]
+            ["@local/kanban", "@local/webui"]
         );
     }
 
@@ -2464,462 +1395,66 @@ durations = ["refresh"]
         }
     }
 
+    /// A proto 1 manifest — untyped `[[trigger]]` lists, a nested `[[trigger.block]]`
+    /// lifecycle vocabulary, a `[[command]]` and a companion-style `[config]` list — is
+    /// refused at discovery with one sentence naming manifest v2, and so is any other
+    /// protocol this build does not speak. Both integers are named, so an operator can
+    /// tell "upgrade afkd" from "upgrade the plugin".
     #[test]
-    fn a_proto_skew_is_a_named_fault() {
-        // Both integers, so an operator can tell "upgrade afkd" from "upgrade the plugin".
-        let tmp = tempfile::tempdir().expect("tempdir");
-        plant(
-            tmp.path(),
-            "linear",
-            &linear_manifest().replace("proto = 1", "proto = 3"),
-        );
-        let (plugins, faults) = load(tmp.path());
-        assert!(plugins.is_empty());
-        assert_eq!(
-            one_problem(&faults),
-            "declares plugin protocol 3; this afkd speaks 1 and 2"
-        );
-    }
+    fn a_proto_1_manifest_is_refused_naming_manifest_v2() {
+        let proto_1 = r#"
+name = "linear"
+version = "0.2.0"
+proto = 1
+shape = "provider"
+source = "https://github.com/example/afkd-linear"
+exec = "afkd-linear"
 
-    #[test]
-    fn a_manifest_naming_a_builtin_trigger_kind_is_refused() {
-        // A config that means `trigger interval` must never silently get someone else's.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        plant(
-            tmp.path(),
-            "linear",
-            &linear_manifest().replace("kind = \"linear\"", "kind = \"interval\""),
-        );
-        let (plugins, faults) = load(tmp.path());
-        assert!(plugins.trigger("interval").is_none());
-        assert_eq!(
-            one_problem(&faults),
-            "declares trigger kind `interval`, which is built in"
-        );
-    }
+[[trigger]]
+kind = "linear"
+settings = ["api_key", "team", "label", "on_done"]
+required = ["api_key", "team"]
+repeatable = ["label"]
 
-    #[test]
-    fn a_manifest_naming_a_builtin_worker_kind_is_refused() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        plant(
-            tmp.path(),
-            "linear",
-            &linear_manifest().replace("kind = \"linear-bot\"", "kind = \"claude\""),
-        );
-        let (plugins, faults) = load(tmp.path());
-        assert!(plugins.worker("claude").is_none());
-        assert_eq!(
-            one_problem(&faults),
-            "declares worker kind `claude`, which is built in"
-        );
-        assert!(
-            plugins.trigger("linear").is_none(),
-            "a manifest is all-or-nothing: its good half must not land either"
-        );
-    }
+[[trigger.block]]
+path = "on_done"
+settings = ["add_label", "comment"]
+repeatable = ["add_label"]
 
-    #[test]
-    fn two_plugins_declaring_one_kind_are_refused() {
-        // Same hazard as a built-in collision — a config whose meaning depends on what is
-        // installed — so the same answer, and the message names the plugin that won.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        plant(tmp.path(), "linear", &linear_manifest());
-        plant(
-            tmp.path(),
-            "zed",
-            &linear_manifest()
-                .replace("name = \"linear\"", "name = \"zed\"")
-                .replace("kind = \"linear-bot\"", "kind = \"zed-bot\""),
-        );
-        let (plugins, faults) = load(tmp.path());
-        assert_eq!(
-            one_problem(&faults),
-            "declares trigger kind `linear`, which plugin `linear` already provides"
-        );
-        assert_eq!(
-            plugins.trigger("linear").map(|d| d.plugin.as_str()),
-            Some("linear"),
-            "the first loaded keeps the kind — discovery walks in sorted order"
-        );
-    }
+[[command]]
+verb = "comment"
+settings = ["body"]
+required = ["body"]
 
-    #[test]
-    fn a_required_or_duration_key_outside_settings_is_refused() {
-        // Three keys, one rule. `repeatable` is the sharp one: a repeatable key outside
-        // `allowed` trips `reject_unknown`'s own subset `debug_assert` at the first config
-        // that used the kind, so refusing here is what keeps that assert unreachable.
-        for (label, line) in [
-            ("required", "required = [\"api_key\", \"team\", \"secret\"]"),
-            ("repeatable", "repeatable = [\"secret\"]"),
-            ("durations", "durations = [\"secret\"]"),
+[config]
+settings = ["port"]
+"#;
+        for (manifest, proto) in [
+            (proto_1.to_string(), 1),
+            (linear_manifest().replace("proto = 2", "proto = 3"), 3),
         ] {
             let tmp = tempfile::tempdir().expect("tempdir");
-            let body = match label {
-                "required" => linear_manifest().replace("required = [\"api_key\", \"team\"]", line),
-                "repeatable" => linear_manifest().replace("repeatable = [\"label\"]", line),
-                _ => linear_manifest().replace("durations = [\"poll_interval\"]", line),
-            };
-            plant(tmp.path(), "linear", &body);
+            plant(tmp.path(), "linear", &manifest);
+            plant_skill(tmp.path(), "linear", "triage", &skill_body("triage"));
             let (plugins, faults) = load(tmp.path());
-            assert!(plugins.is_empty(), "{label}: the manifest must not load");
             assert_eq!(
                 one_problem(&faults),
                 format!(
-                    "declares trigger kind `linear` with `{label}` key `secret`, \
-                     which is not one of its `settings`"
+                    "declares plugin protocol {proto}; this afkd requires manifest v2 \
+                     (proto = 2)"
                 )
             );
-        }
-    }
-
-    #[test]
-    fn a_block_path_that_does_not_resolve_is_refused() {
-        // A `[[block]]` names a level a config could actually write, so every segment has
-        // to land: the first in the kind's own `settings`, each later one in the
-        // `settings` of the block declaring its parent. A path that resolves nowhere is a
-        // table no config can reach — the `stray_setting` rule, one level down.
-        for (case, from, to, problem) in [
-            (
-                "a first segment outside the kind's settings",
-                "path = \"on_done\"\nsettings = [\"add_label\", \"comment\", \"move_to\"]",
-                "path = \"on_dane\"\nsettings = [\"add_label\", \"comment\", \"move_to\"]",
-                "`[[block]]` path `on_dane`, whose segment `on_dane` is not one of its \
-                 `settings`",
-            ),
-            (
-                "a second segment outside its parent block's settings",
-                "path = \"on_done.move_to\"",
-                "path = \"on_done.move_two\"",
-                "`[[block]]` path `on_done.move_two`, whose segment `move_two` is not one \
-                 of the `settings` of `[[block]]` path `on_done`",
-            ),
-            (
-                // `label` IS one of the kind's settings, so the first segment resolves —
-                // what is missing is a `[[block]]` to hang the second one off.
-                "a parent path with no table of its own",
-                "path = \"on_done.move_to\"",
-                "path = \"label.at\"",
-                "`[[block]]` path `label.at`, whose parent path `label` has no `[[block]]`",
-            ),
-        ] {
-            let tmp = tempfile::tempdir().expect("tempdir");
-            plant(tmp.path(), "linear", &linear_manifest().replace(from, to));
-            let (plugins, faults) = load(tmp.path());
-            assert!(plugins.is_empty(), "{case}: the manifest must not load");
             assert_eq!(
-                one_problem(&faults),
-                format!("declares trigger kind `linear` with {problem}"),
-                "{case}"
+                fault_path(&faults[0]),
+                tmp.path().join("linear").join(MANIFEST_FILENAME)
+            );
+            assert!(plugins.is_empty(), "proto {proto}: {:?}", names(&plugins));
+            assert!(
+                plugins.trigger("linear").is_none()
+                    && plugins.trigger("@local/linear.linear").is_none(),
+                "proto {proto}: no kind is provided"
             );
         }
-    }
-
-    #[test]
-    fn two_block_tables_for_one_path_are_refused() {
-        // One vocabulary per path. A silent last-wins here would be exactly the
-        // cardinality hole the nested declaration exists to close, one layer up.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        plant(
-            tmp.path(),
-            "linear",
-            &linear_manifest().replace(
-                "[[trigger.block]]\npath = \"on_done.move_to\"\nsettings = [\"at\"]",
-                "[[trigger.block]]\npath = \"on_done\"\nsettings = [\"comment\"]",
-            ),
-        );
-        let (plugins, faults) = load(tmp.path());
-        assert!(plugins.is_empty(), "the manifest must not load");
-        assert_eq!(
-            one_problem(&faults),
-            "declares trigger kind `linear` with two `[[block]]` tables for path `on_done`"
-        );
-    }
-
-    #[test]
-    fn a_block_required_or_repeatable_key_outside_its_settings_is_refused() {
-        // `stray_setting`'s rule, applied to a block's own lists — and `repeatable` is the
-        // sharp one here for the same reason it is at the top level: a repeatable key
-        // outside `allowed` trips `reject_unknown`'s subset `debug_assert` at the first
-        // config that wrote the block.
-        for (label, line) in [
-            ("required", "required = [\"secret\"]"),
-            ("repeatable", "repeatable = [\"secret\"]"),
-        ] {
-            let tmp = tempfile::tempdir().expect("tempdir");
-            let body = match label {
-                "required" => linear_manifest().replace("required = [\"comment\"]", line),
-                _ => linear_manifest().replace("repeatable = [\"add_label\"]", line),
-            };
-            plant(tmp.path(), "linear", &body);
-            let (plugins, faults) = load(tmp.path());
-            assert!(plugins.is_empty(), "{label}: the manifest must not load");
-            assert_eq!(
-                one_problem(&faults),
-                format!(
-                    "declares trigger kind `linear` with `[[block]]` path `on_done` \
-                     carrying `{label}` key `secret`, which is not one of its `settings`"
-                )
-            );
-        }
-    }
-
-    /// [`linear_manifest`] with `trigger` appended to its `[[trigger]]` table and `worker`
-    /// to its `[[worker]]` one.
-    fn presented_manifest(trigger: &str, worker: &str) -> String {
-        linear_manifest()
-            .replacen(
-                "durations = [\"poll_interval\"]\n",
-                &format!("durations = [\"poll_interval\"]\n{trigger}"),
-                1,
-            )
-            .replacen(
-                "durations = [\"think_time\"]\n",
-                &format!("durations = [\"think_time\"]\n{worker}"),
-                1,
-            )
-    }
-
-    #[test]
-    fn a_trigger_kinds_presentation_keys_lower_onto_its_record() {
-        // `run_kind`, `display_name` and `info_keys` ride the trigger kind's record as
-        // written, each `info_keys` entry resolved against `repeatable` once, here — and a
-        // manifest naming none of them lowers to none.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        plant(
-            tmp.path(),
-            "linear",
-            &presented_manifest(
-                "run_kind = \"ticket\"\ndisplay_name = \"Linear — 東京\"\n\
-                 info_keys = [\"team\", \"label\", \"poll_interval\"]\n",
-                "",
-            ),
-        );
-        let (plugins, faults) = load(tmp.path());
-        assert!(faults.is_empty(), "{faults:?}");
-        let trigger = plugins.trigger("linear").expect("the trigger kind");
-        assert_eq!(trigger.run_kind.as_deref(), Some("ticket"));
-        assert_eq!(trigger.display_name.as_deref(), Some("Linear — 東京"));
-        assert_eq!(
-            trigger.info_keys,
-            [
-                ("team".to_string(), false),
-                ("label".to_string(), true),
-                ("poll_interval".to_string(), false),
-            ]
-        );
-        let worker = plugins.worker("linear-bot").expect("the worker kind");
-        assert_eq!(
-            (
-                worker.run_kind.as_ref(),
-                worker.display_name.as_ref(),
-                worker.info_keys.len()
-            ),
-            (None, None, 0)
-        );
-
-        let tmp = tempfile::tempdir().expect("tempdir");
-        plant(tmp.path(), "linear", &linear_manifest());
-        let (plugins, _) = load(tmp.path());
-        let bare = plugins.trigger("linear").expect("the trigger kind");
-        assert_eq!(
-            (
-                bare.run_kind.as_ref(),
-                bare.display_name.as_ref(),
-                bare.info_keys.len()
-            ),
-            (None, None, 0)
-        );
-    }
-
-    #[test]
-    fn a_bad_presentation_key_is_refused() {
-        // Each rule is a one-line manifest fault naming the kind: the three keys are a
-        // trigger's alone, `run_kind` is a run-id component, `display_name` is one
-        // printable dashboard cell, and `info_keys` names each of its `settings` once.
-        let long = "t".repeat(33);
-        let wide = "東".repeat(17);
-        let cases: Vec<(String, String, String)> = vec![
-            (
-                String::new(),
-                "run_kind = \"job\"\n".to_string(),
-                "declares worker kind `linear-bot` with `run_kind`, which only a trigger kind \
-                 carries"
-                    .to_string(),
-            ),
-            (
-                String::new(),
-                "display_name = \"Bot\"\n".to_string(),
-                "declares worker kind `linear-bot` with `display_name`, which only a trigger \
-                 kind carries"
-                    .to_string(),
-            ),
-            (
-                String::new(),
-                "info_keys = [\"model\"]\n".to_string(),
-                "declares worker kind `linear-bot` with `info_keys`, which only a trigger kind \
-                 carries"
-                    .to_string(),
-            ),
-            (
-                "run_kind = \"\"\n".to_string(),
-                String::new(),
-                "declares trigger kind `linear` with a `run_kind` that is empty or longer than \
-                 32 characters"
-                    .to_string(),
-            ),
-            (
-                format!("run_kind = \"{long}\"\n"),
-                String::new(),
-                "declares trigger kind `linear` with a `run_kind` that is empty or longer than \
-                 32 characters"
-                    .to_string(),
-            ),
-            (
-                "run_kind = \"my/ticket\"\n".to_string(),
-                String::new(),
-                "declares trigger kind `linear` with `run_kind` `my/ticket`, which is not a \
-                 run-id component (`A-Z a-z 0-9 . _ -`)"
-                    .to_string(),
-            ),
-            (
-                "display_name = \"   \"\n".to_string(),
-                String::new(),
-                "declares trigger kind `linear` with a blank `display_name`".to_string(),
-            ),
-            (
-                "display_name = \"Line\\nar\"\n".to_string(),
-                String::new(),
-                "declares trigger kind `linear` with `display_name` `Line\\nar`, which carries \
-                 a control character"
-                    .to_string(),
-            ),
-            (
-                format!("display_name = \"{wide}\"\n"),
-                String::new(),
-                format!(
-                    "declares trigger kind `linear` with `display_name` `{wide}`, which is \
-                     wider than 32 columns"
-                ),
-            ),
-            (
-                "info_keys = [\"team\", \"secret\"]\n".to_string(),
-                String::new(),
-                "declares trigger kind `linear` with `info_keys` key `secret`, which is not \
-                 one of its `settings`"
-                    .to_string(),
-            ),
-            (
-                "info_keys = [\"team\", \"label\", \"team\"]\n".to_string(),
-                String::new(),
-                "declares trigger kind `linear` with `info_keys` key `team` listed twice"
-                    .to_string(),
-            ),
-        ];
-        for (trigger, worker, expected) in cases {
-            let tmp = tempfile::tempdir().expect("tempdir");
-            plant(tmp.path(), "linear", &presented_manifest(&trigger, &worker));
-            let (plugins, faults) = load(tmp.path());
-            assert!(plugins.is_empty(), "{expected}: the manifest must not load");
-            assert_eq!(one_problem(&faults), expected);
-        }
-    }
-
-    #[test]
-    fn a_block_table_with_an_empty_path_is_refused() {
-        // There is no level an empty path could govern — and the root is the kind's own
-        // three lists, never a `[[block]]`.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        plant(
-            tmp.path(),
-            "linear",
-            &linear_manifest().replace("path = \"on_done\"\n", "path = \"  \"\n"),
-        );
-        let (plugins, faults) = load(tmp.path());
-        assert!(plugins.is_empty(), "the manifest must not load");
-        assert_eq!(
-            one_problem(&faults),
-            "declares trigger kind `linear` with a `[[block]]` carrying an empty `path`"
-        );
-    }
-
-    #[test]
-    fn block_tables_are_order_free() {
-        // The positive control for the two-pass resolver, and the whole reason the paths
-        // are dotted rather than TOML-nested: `on_done.move_to` declared ABOVE `on_done`
-        // loads clean and resolves to the same two levels.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let manifest = linear_manifest();
-        let deep = "[[trigger.block]]\npath = \"on_done.move_to\"\nsettings = [\"at\"]\n";
-        let shallow = "[[trigger.block]]\npath = \"on_done\"\nsettings = \
-                       [\"add_label\", \"comment\", \"move_to\"]\nrequired = \
-                       [\"comment\"]\nrepeatable = [\"add_label\"]\n";
-        assert!(
-            manifest.contains(deep) && manifest.contains(shallow),
-            "the fixture's two block tables moved; this test swaps them"
-        );
-        let swapped = manifest
-            .replace(shallow, "\u{0}")
-            .replace(deep, shallow)
-            .replace("\u{0}", deep);
-        plant(tmp.path(), "linear", &swapped);
-        let (plugins, faults) = load(tmp.path());
-        assert!(faults.is_empty(), "{faults:?}");
-        let trigger = plugins.trigger("linear").expect("the kind resolves");
-        assert_eq!(
-            trigger
-                .vocab_at("on_done")
-                .expect("the shallow path resolves")
-                .allowed(),
-            ["add_label", "comment", "move_to"]
-        );
-        assert_eq!(
-            trigger
-                .vocab_at("on_done.move_to")
-                .expect("the deep path resolves")
-                .allowed(),
-            ["at"]
-        );
-    }
-
-    #[test]
-    fn a_companion_config_block_table_is_held_to_the_same_rules() {
-        // `[[config.block]]` exists and goes through the same resolver a kind's does —
-        // one nested vocabulary for both shapes, with only the prefix differing.
-        let nested = "\n[[config.block]]\npath = \"tls\"\nsettings = [\"cert\", \"key\"]\n";
-
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let good = companion_manifest()
-            .replace(
-                "settings = [\"port\", \"log_lines\", \"refresh\", \"allow\"]",
-                "settings = [\"port\", \"log_lines\", \"refresh\", \"allow\", \"tls\"]",
-            )
-            .to_string()
-            + nested;
-        plant(tmp.path(), "webui", &good);
-        let (plugins, faults) = load(tmp.path());
-        assert!(faults.is_empty(), "{faults:?}");
-        let decl = plugins.installed()[0]
-            .config
-            .as_ref()
-            .expect("the companion carries its vocabulary");
-        assert_eq!(
-            decl.vocab_at("tls")
-                .expect("the declared block resolves")
-                .allowed(),
-            ["cert", "key"]
-        );
-
-        // …and the same table with a path outside `settings` is the same class of fault,
-        // worded with the `[config]` prefix rather than a kind's.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        plant(tmp.path(), "webui", &(companion_manifest() + nested));
-        let (plugins, faults) = load(tmp.path());
-        assert!(plugins.is_empty(), "the manifest must not load");
-        assert_eq!(
-            one_problem(&faults),
-            "declares `[config]` with `[[block]]` path `tls`, whose segment `tls` is not \
-             one of its `settings`"
-        );
     }
 
     #[test]
@@ -2990,32 +1525,24 @@ durations = ["refresh"]
         plant(
             tmp.path(),
             "@testplugs/linear",
-            &linear_manifest().replace("name = \"linear\"", "name = \"@testplugs/linear\""),
+            &linear_manifest().replacen("name = \"linear\"", "name = \"@testplugs/linear\"", 1),
         );
         let (plugins, faults) = load(tmp.path());
         assert!(faults.is_empty(), "{faults:?}");
 
         let installed = plugins
-            .installed_by_name("@testplugs/linear")
+            .installed_by_install_name("@testplugs/linear")
             .expect("the scoped name resolves");
         assert_eq!(installed.version, "0.3.1");
         assert_eq!(installed.shape, Shape::Provider);
         assert_eq!(installed.dir, tmp.path().join("@testplugs").join("linear"));
-        // A scope is provenance and nothing else: the kind vocabulary is unscoped, so the
-        // config still writes `trigger linear`.
-        let trigger = plugins.trigger("linear").expect("the kind resolves");
+        // Its kinds are registered under its scoped install name.
+        let trigger = plugins
+            .trigger("@testplugs/linear.linear")
+            .expect("the kind resolves");
         assert_eq!(trigger.plugin, "@testplugs/linear");
-        assert_eq!(
-            trigger.root().allowed(),
-            ["api_key", "team", "poll_interval", "label", "on_done"]
-        );
-        assert_eq!(
-            trigger.requires,
-            vec![HostRequirement::Executable {
-                program: "linear-cli".to_string(),
-                probe_args: vec!["--version".to_string()],
-            }]
-        );
+        assert_eq!(trigger.repeatable, ["label"]);
+        assert!(plugins.trigger("@local/linear.linear").is_none());
     }
 
     #[test]
@@ -3046,7 +1573,7 @@ durations = ["refresh"]
         plant(
             tmp.path(),
             "@testplugs/linear",
-            &linear_manifest().replace("name = \"linear\"", "name = \"@testplugs/linear\""),
+            &linear_manifest().replacen("name = \"linear\"", "name = \"@testplugs/linear\"", 1),
         );
         let (plugins, faults) = load(tmp.path());
         assert_eq!(
@@ -3059,9 +1586,11 @@ durations = ["refresh"]
             tmp.path().join("@testplugs").join(MANIFEST_FILENAME)
         );
         assert!(
-            plugins.installed_by_name("@testplugs/linear").is_some(),
+            plugins
+                .installed_by_install_name("@testplugs/linear")
+                .is_some(),
             "the scope's good plugin still loads: {:?}",
-            plugins.installed_names()
+            names(&plugins)
         );
     }
 
@@ -3078,11 +1607,7 @@ durations = ["refresh"]
                 &companion_manifest().replace("name = \"webui\"", &format!("name = \"{path}\"")),
             );
             let (plugins, faults) = load(tmp.path());
-            assert!(
-                plugins.is_empty(),
-                "{path}: {:?}",
-                plugins.installed_names()
-            );
+            assert!(plugins.is_empty(), "{path}: {:?}", names(&plugins));
             assert_eq!(
                 one_problem(&faults),
                 format!(
@@ -3105,7 +1630,7 @@ durations = ["refresh"]
             .expect("a manifest-less directory in a scope");
         plant(tmp.path(), "@a/b/c", &companion_manifest());
         let (plugins, faults) = load(tmp.path());
-        assert!(plugins.is_empty(), "{:?}", plugins.installed_names());
+        assert!(plugins.is_empty(), "{:?}", names(&plugins));
         assert!(faults.is_empty(), "{faults:?}");
     }
 
@@ -3147,25 +1672,27 @@ durations = ["refresh"]
         // Collect-all, not first-fault: an operator fixes three manifests in one pass, and
         // a good plugin beside three broken ones still resolves its kind.
         let tmp = tempfile::tempdir().expect("tempdir");
-        plant(tmp.path(), "aa-broken", "this is not toml at all {{{");
+        plant(tmp.path(), "aa_broken", "this is not toml at all {{{");
         plant(
             tmp.path(),
-            "bb-skewed",
+            "bb_skewed",
             &linear_manifest()
-                .replace("name = \"linear\"", "name = \"bb-skewed\"")
-                .replace("proto = 1", "proto = 9"),
+                .replacen("name = \"linear\"", "name = \"bb_skewed\"", 1)
+                .replace("proto = 2", "proto = 9"),
         );
+        // A typed table the manifest reader refuses: a trigger kind redeclaring a key every
+        // service has.
         plant(
             tmp.path(),
-            "cc-shadow",
+            "cc_reserved",
             &linear_manifest()
-                .replace("name = \"linear\"", "name = \"cc-shadow\"")
-                .replace("kind = \"linear\"", "kind = \"webhook\""),
+                .replacen("name = \"linear\"", "name = \"cc_reserved\"", 1)
+                .replace("name = \"api_key\"", "name = \"work_dir\""),
         );
         plant(tmp.path(), "linear", &linear_manifest());
         let (plugins, faults) = load(tmp.path());
         assert_eq!(faults.len(), 3, "{faults:?}");
-        assert!(plugins.trigger("linear").is_some());
+        assert!(plugins.trigger("@local/linear.linear").is_some());
         assert_eq!(plugins.installed().len(), 1);
         // Sorted-directory order, so two hosts report the same faults in the same order.
         let paths: Vec<String> = faults
@@ -3179,26 +1706,42 @@ durations = ["refresh"]
                 other => panic!("unexpected fault: {other:?}"),
             })
             .collect();
-        assert_eq!(paths, ["aa-broken", "bb-skewed", "cc-shadow"]);
+        assert_eq!(paths, ["aa_broken", "bb_skewed", "cc_reserved"]);
+        assert!(
+            faults[2].to_string().contains("`work_dir`"),
+            "the third is refused for its table: {}",
+            faults[2]
+        );
     }
 
     #[test]
     fn a_manifest_with_unknown_fields_still_loads() {
         // ADR-0082 §6: unknown fields on a known message are ignored, so `proto` stays the
-        // one version gate and a newer plugin's extra key is not read as a skew.
+        // one version gate and a newer plugin's extra key is not read as a skew. Unknown
+        // tables are tolerated on the same terms — even ones spelled like an older
+        // manifest's, which provide nothing.
         let tmp = tempfile::tempdir().expect("tempdir");
+        let manifest = linear_manifest().replacen(
+            "\n[[kind]]",
+            "homepage = \"https://example.invalid\"\nfuture_knob = true\n\n[[kind]]",
+            1,
+        );
         plant(
             tmp.path(),
             "linear",
             &format!(
-                "{}\nhomepage = \"https://example.invalid\"\n[[trigger]]\nkind = \"linear-pr\"\n\
-                 settings = [\"repo\"]\nfuture_knob = true\n",
-                linear_manifest()
+                "{manifest}\n[[trigger]]\nkind = \"linear-pr\"\nsettings = [\"repo\"]\n\
+                 \n[[command]]\nverb = \"comment\"\n"
             ),
         );
         let (plugins, faults) = load(tmp.path());
         assert!(faults.is_empty(), "{faults:?}");
-        assert!(plugins.trigger("linear-pr").is_some());
+        assert_eq!(
+            plugins.installed()[0].kinds,
+            ["service linear", "agent linear.bot"]
+        );
+        assert!(plugins.trigger("linear-pr").is_none());
+        assert!(plugins.trigger("@local/linear.linear-pr").is_none());
     }
 
     #[test]
@@ -3209,10 +1752,11 @@ durations = ["refresh"]
         plant(tmp.path(), "webui", &companion_manifest());
         let (plugins, faults) = load(tmp.path());
         assert!(faults.is_empty(), "{faults:?}");
-        assert_eq!(plugins.installed()[0].shape, Shape::Companion);
-        assert_eq!(plugins.installed()[0].shape.to_string(), "companion");
-        assert!(plugins.installed()[0].kinds.is_empty());
-        assert_eq!(plugins.trigger_kinds().count(), 0);
+        let webui = &plugins.installed()[0];
+        assert_eq!(webui.shape, Shape::Companion);
+        assert_eq!(webui.shape.to_string(), "companion");
+        assert!(webui.kinds.is_empty());
+        assert!(webui.schema.triggers.is_empty() && webui.schema.workers.is_empty());
     }
 
     /// ADR-0069: the retired `front-end` spelling is **refused**, not aliased — the same
@@ -3239,118 +1783,11 @@ durations = ["refresh"]
         assert!(load(tmp.path()).1.is_empty());
     }
 
-    /// A companion declares its own settings vocabulary in `[config]`, and the four
-    /// keys read back through the **same** accessors a provider's kind does.
+    /// `exec` is `Some` **iff** the shape ships an executable, across all three shapes —
+    /// and a companion with no `[config]` table has no config schema, so its `hello`
+    /// settings are `{}`.
     #[test]
-    fn a_companion_declares_its_settings_vocabulary_in_config() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        plant(tmp.path(), "webui", &companion_manifest());
-        let (plugins, faults) = load(tmp.path());
-        assert!(faults.is_empty(), "{faults:?}");
-        let decl = plugins.installed()[0]
-            .config
-            .as_ref()
-            .expect("a companion carries its vocabulary");
-        assert_eq!(
-            decl.root().allowed(),
-            ["port", "log_lines", "refresh", "allow"]
-        );
-        assert_eq!(decl.root().required().collect::<Vec<_>>(), ["port"]);
-        assert_eq!(decl.root().repeatable(), ["allow"]);
-        assert_eq!(decl.durations, ["refresh"]);
-        // The companion is named rather than kinded, so every fault about its block says
-        // which plugin it is about.
-        assert_eq!(decl.plugin, "webui");
-        assert_eq!(decl.kind, "webui");
-        // The resolved program, joined onto the plugin's own directory and never run.
-        assert_eq!(decl.exec, tmp.path().join("webui").join("webui"));
-        // A companion declares no host requirements — `[config]` has no `requires` twin.
-        assert!(decl.requires.is_empty());
-    }
-
-    /// A `[config]` table on either non-companion shape is refused, each naming the shape
-    /// it actually is — the shape-conditional `exec` rule's twin.
-    #[test]
-    fn a_config_table_on_a_provider_or_a_conf_pack_is_refused() {
-        for (shape, body) in [
-            ("provider", linear_manifest()),
-            (
-                "conf-pack",
-                "name = \"notes\"\nversion = \"1.2.0\"\nproto = 1\nshape = \"conf-pack\"\n\
-                 source = \"https://github.com/example/afkd-notes\"\n"
-                    .to_string(),
-            ),
-        ] {
-            let tmp = tempfile::tempdir().expect("tempdir");
-            let dir = match shape {
-                "provider" => "linear",
-                _ => "notes",
-            };
-            plant(
-                tmp.path(),
-                dir,
-                &format!("{body}\n[config]\nsettings = [\"port\"]\n"),
-            );
-            let (plugins, faults) = load(tmp.path());
-            let problem = one_problem(&faults);
-            assert_eq!(
-                problem,
-                format!(
-                    "declares a `[config]` table, but its shape is `{shape}`; only a \
-                     `companion` is configured by a `plugin` block"
-                ),
-                "{shape}"
-            );
-            assert!(
-                plugins.is_empty(),
-                "{shape}: the manifest contributes nothing"
-            );
-        }
-    }
-
-    /// A `repeatable` (or `required`, or `durations`) key outside `settings` is a **load
-    /// fault**, not a `debug_assert` at the first config that used the plugin — the same
-    /// rule, through the same helper, a kind's table is held to.
-    #[test]
-    fn a_stray_config_key_outside_settings_is_refused_rather_than_debug_asserted() {
-        for (label, line) in [
-            ("required", "required = [\"prot\"]"),
-            ("repeatable", "repeatable = [\"alow\"]"),
-            ("durations", "durations = [\"refrsh\"]"),
-        ] {
-            let tmp = tempfile::tempdir().expect("tempdir");
-            plant(
-                tmp.path(),
-                "webui",
-                &format!(
-                    "name = \"webui\"\nversion = \"0.1.0\"\nproto = 1\n\
-                     shape = \"companion\"\nsource = \"/srv/webui\"\nexec = \"webui\"\n\
-                     \n[config]\nsettings = [\"port\"]\n{line}\n"
-                ),
-            );
-            let (plugins, faults) = load(tmp.path());
-            let problem = one_problem(&faults);
-            assert!(
-                problem.starts_with(&format!("declares `[config]` with `{label}` key `")),
-                "{label}: {problem}"
-            );
-            assert!(
-                problem.ends_with("which is not one of its `settings`"),
-                "{label}: {problem}"
-            );
-            // The point of refusing at load: the plugin contributes nothing, so
-            // `reject_unknown`'s own subset `debug_assert` is never reached.
-            assert!(plugins.is_empty(), "{label}");
-        }
-    }
-
-    /// A companion without a `[config]` table takes **no** settings: it still carries a
-    /// vocabulary (four empty lists), so only an empty `plugin` block passes.
-    ///
-    /// It also pins the invariant the block check reads: `config.is_some()` **iff** the
-    /// shape is `Companion`, across all three shapes.
-    #[test]
-    fn a_companion_without_a_config_table_takes_an_empty_block() {
+    fn exec_is_some_iff_the_shape_ships_an_executable() {
         let tmp = tempfile::tempdir().expect("tempdir");
         plant(
             tmp.path(),
@@ -3361,52 +1798,22 @@ durations = ["refresh"]
                 .expect("the header half"),
         );
         plant(tmp.path(), "linear", &linear_manifest());
-        plant(
-            tmp.path(),
-            "notes",
-            "name = \"notes\"\nversion = \"1.2.0\"\nproto = 1\nshape = \"conf-pack\"\n\
-             source = \"https://github.com/example/afkd-notes\"\n",
-        );
+        plant(tmp.path(), "notes", &notes_pack_manifest());
         let (plugins, faults) = load(tmp.path());
         assert!(faults.is_empty(), "{faults:?}");
+        assert_eq!(plugins.installed().len(), 3);
         for installed in plugins.installed() {
             assert_eq!(
-                installed.config.is_some(),
-                installed.shape == Shape::Companion,
-                "`config` is Some iff the shape is a companion: {installed:?}"
+                installed.exec.is_some(),
+                installed.shape != Shape::ConfPack,
+                "`exec` is Some iff the shape is not a conf pack: {installed:?}"
             );
         }
-        let decl = plugins
-            .installed_by_name("webui")
-            .and_then(|p| p.config.as_ref())
-            .expect("a table-less companion still carries a vocabulary");
-        assert!(
-            decl.root().allowed().is_empty(),
-            "{:?}",
-            decl.root().allowed()
-        );
-        assert_eq!(decl.root().required().count(), 0);
-        assert!(decl.root().repeatable().is_empty());
-        assert!(decl.durations.is_empty());
-    }
-
-    /// The two name accessors the `plugin` block check resolves through: **byte-exact**,
-    /// because a plugin name is a directory name.
-    #[test]
-    fn installed_lookup_is_byte_exact_and_lists_every_name() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        plant(tmp.path(), "webui", &companion_manifest());
-        plant(tmp.path(), "linear", &linear_manifest());
-        let (plugins, faults) = load(tmp.path());
-        assert!(faults.is_empty(), "{faults:?}");
-        assert!(plugins.installed_by_name("webui").is_some());
-        assert!(
-            plugins.installed_by_name("WebUI").is_none(),
-            "a plugin name is a directory name, so it never case-folds"
-        );
-        assert!(plugins.installed_by_name("nosuch").is_none());
-        // Discovery (sorted-directory) order, so the hint's candidate set is stable.
-        assert_eq!(plugins.installed_names(), ["linear", "webui"]);
+        let webui = plugins
+            .installed_by_install_name("@local/webui")
+            .expect("the table-less companion loads");
+        assert_eq!(webui.exec.as_ref(), Some(&tmp.path().join("webui/webui")));
+        assert!(webui.schema.config.is_none(), "{:?}", webui.schema.config);
     }
 
     #[test]
@@ -3454,7 +1861,7 @@ durations = ["refresh"]
         assert!(faults.is_empty(), "{faults:?}");
         let skills_of = |name: &str| {
             plugins
-                .installed_by_name(name)
+                .installed_by_install_name(&install_name(name))
                 .unwrap_or_else(|| panic!("{name} resolves"))
                 .skills
                 .clone()
@@ -3519,7 +1926,7 @@ durations = ["refresh"]
         );
         assert_eq!(
             plugins
-                .installed_by_name("linear")
+                .installed_by_install_name("@local/linear")
                 .expect("linear resolves")
                 .skills,
             ["triage"]
@@ -3534,37 +1941,19 @@ durations = ["refresh"]
         plant(
             tmp.path(),
             "linear",
-            &linear_manifest().replace("proto = 1", "proto = 3"),
+            &linear_manifest().replace("proto = 2", "proto = 3"),
         );
         plant_skill(tmp.path(), "linear", "triage", &skill_body("triage"));
 
         let (plugins, faults) = load(tmp.path());
         assert_eq!(
             one_problem(&faults),
-            "declares plugin protocol 3; this afkd speaks 1 and 2"
+            "declares plugin protocol 3; this afkd requires manifest v2 (proto = 2)"
         );
-        assert!(plugins.installed_by_name("linear").is_none());
+        assert!(plugins.installed_by_install_name("@local/linear").is_none());
         assert!(
             plugins.skill_names().is_empty() && plugins.skill_roots().is_empty(),
             "a refused plugin supplies nothing a config can name"
-        );
-    }
-
-    #[test]
-    fn a_non_provider_shape_may_not_declare_kinds() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        plant(
-            tmp.path(),
-            "web",
-            &linear_manifest()
-                .replace("name = \"linear\"", "name = \"web\"")
-                .replace("shape = \"provider\"", "shape = \"companion\""),
-        );
-        let (plugins, faults) = load(tmp.path());
-        assert!(plugins.is_empty());
-        assert_eq!(
-            one_problem(&faults),
-            "declares kinds, but its shape is `companion`; only a `provider` provides kinds"
         );
     }
 
@@ -3575,7 +1964,7 @@ durations = ["refresh"]
         r#"# afkd-notes — a working recipe for a note-taking board.
 name = "notes"
 version = "1.2.0"
-proto = 1
+proto = 2
 shape = "conf-pack"
 source = "https://github.com/example/afkd-notes"
 # A field this afkd does not know. Tolerated on purpose (ADR-0082 §6).
@@ -3606,8 +1995,7 @@ homepage = "https://example.com/afkd-notes"
         assert_eq!(installed.shape, Shape::ConfPack);
         assert_eq!(installed.version, "1.2.0");
         assert!(installed.kinds.is_empty(), "{:?}", installed.kinds);
-        assert_eq!(plugins.trigger_kinds().count(), 0);
-        assert_eq!(plugins.worker_kinds().count(), 0);
+        assert_eq!(installed.exec, None);
     }
 
     #[test]
@@ -3643,28 +2031,27 @@ homepage = "https://example.com/afkd-notes"
     #[test]
     fn a_conf_pack_that_declares_kinds_is_refused() {
         // The shape/kinds rule, reached for the third shape now that a manifest with no
-        // `exec` parses at all. Both roles, because a pack could declare either.
-        for role in ["trigger", "worker"] {
-            let tmp = tempfile::tempdir().expect("tempdir");
-            plant(
-                tmp.path(),
-                "notes",
-                &format!(
-                    "{}\n[[{role}]]\nkind = \"notes\"\nsettings = [\"board\"]\n",
-                    notes_pack_manifest()
-                ),
-            );
-            let (plugins, faults) = load(tmp.path());
-            assert!(plugins.is_empty(), "{role}: the manifest must not load");
-            assert_eq!(
-                one_problem(&faults),
-                "declares kinds, but its shape is `conf-pack`; only a `provider` provides kinds"
-            );
-            assert!(
-                plugins.trigger("notes").is_none() && plugins.worker("notes").is_none(),
-                "{role}: the refused kind must not reach either vocabulary"
-            );
-        }
+        // `exec` parses at all.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(
+            tmp.path(),
+            "notes",
+            &format!(
+                "{}\n[[kind]]\nname = \"notes\"\nrole = \"trigger\"\n",
+                notes_pack_manifest()
+            ),
+        );
+        let (plugins, faults) = load(tmp.path());
+        assert!(plugins.is_empty(), "the manifest must not load");
+        assert_eq!(
+            one_problem(&faults),
+            "declares kinds, actions, withables or handle types, but its shape is \
+             `conf-pack`; only a `provider` provides them"
+        );
+        assert!(
+            plugins.trigger("@local/notes.notes").is_none(),
+            "the refused kind must not reach the registry"
+        );
     }
 
     #[test]
@@ -3678,7 +2065,7 @@ homepage = "https://example.com/afkd-notes"
                 tmp.path(),
                 dir,
                 &format!(
-                    "name = \"{dir}\"\nversion = \"1.0.0\"\nproto = 1\nshape = \"{shape}\"\n\
+                    "name = \"{dir}\"\nversion = \"1.0.0\"\nproto = 2\nshape = \"{shape}\"\n\
                      source = \"/home/u/src/afkd-{dir}\"\n"
                 ),
             );
@@ -3706,39 +2093,39 @@ homepage = "https://example.com/afkd-notes"
 
     #[test]
     fn the_listing_renders_realistic_rows() {
-        // The adversarial fixture: a CJK name (two terminal cells per glyph), a 40-column
-        // name, a plugin supplying nothing at all, a multi-kind row, a row mixing kinds
-        // with a skill, and a conf-pack whose only supply is skills. Padding by `len()`
-        // rather than by terminal cells shears every column right of the CJK row — which a
-        // `foo`/`bar` fixture would never catch.
+        // The adversarial fixture: CJK cells (two terminal cells per glyph) in a skill name
+        // and a source path — a plugin's leaf is an ASCII identifier, so its NAME cell
+        // cannot carry them — a 40-column name, a plugin supplying nothing at all, a
+        // multi-kind row, a row mixing kinds with a skill, and a conf-pack whose only
+        // supply is skills. Padding by `len()` rather than by terminal cells shears every
+        // column right of the CJK cells — which a `foo`/`bar` fixture would never catch.
         let tmp = tempfile::tempdir().expect("tempdir");
         plant(
             tmp.path(),
-            "媒体",
+            "media",
             &linear_manifest()
-                .replace("name = \"linear\"", "name = \"媒体\"")
-                .replace("kind = \"linear\"", "kind = \"媒体-cards\"")
-                .replace("kind = \"linear-bot\"", "kind = \"媒体-bot\""),
+                .replacen("name = \"linear\"", "name = \"media\"", 1)
+                .replace(
+                    "https://github.com/example/afkd-linear",
+                    "/home/u/src/媒体-linear",
+                ),
         );
-        let long = "afkd-plugin-with-a-very-long-name-here-x";
+        let long = "afkd_plugin_with_a_very_long_name_here_x";
         assert_eq!(long.len(), 40);
         plant(
             tmp.path(),
             long,
-            &linear_manifest()
-                .replace("name = \"linear\"", &format!("name = \"{long}\""))
-                .replace("kind = \"linear\"", "kind = \"long-cards\"")
-                .replace("kind = \"linear-bot\"", "kind = \"long-bot\""),
+            &linear_manifest().replacen("name = \"linear\"", &format!("name = \"{long}\""), 1),
         );
         plant(
             tmp.path(),
             "web",
-            "name = \"web\"\nversion = \"1.0.0\"\nproto = 1\nshape = \"companion\"\n\
+            "name = \"web\"\nversion = \"1.0.0\"\nproto = 2\nshape = \"companion\"\n\
              source = \"/home/u/src/afkd-web\"\nexec = \"afkd-web\"\n",
         );
         // A skill beside the kinds, on the row whose glyphs are two cells wide: the cell
         // is one string, so a mis-measured skill shears the SOURCE column after it.
-        plant_skill(tmp.path(), "媒体", "媒体-tour", &skill_body("媒体-tour"));
+        plant_skill(tmp.path(), "media", "媒体-tour", &skill_body("媒体-tour"));
         // A conf-pack ships no executable and no kind, so skills are its whole supply —
         // the shape that proves the column is no longer provider-only.
         plant(tmp.path(), "notes", &notes_pack_manifest());
@@ -3785,8 +2172,16 @@ homepage = "https://example.com/afkd-notes"
                 long,
                 "0.3.1",
                 "provider",
-                "trigger long-cards, worker long-bot",
+                "service afkd_plugin_with_a_very_long_name_here_x, \
+                 agent afkd_plugin_with_a_very_long_name_here_x.bot",
                 "https://github.com/example/afkd-linear",
+            ],
+            [
+                "media",
+                "0.3.1",
+                "provider",
+                "service media, agent media.bot, skill 媒体-tour",
+                "/home/u/src/媒体-linear",
             ],
             [
                 "notes",
@@ -3801,13 +2196,6 @@ homepage = "https://example.com/afkd-notes"
                 "companion",
                 NO_SUPPLIES,
                 "/home/u/src/afkd-web",
-            ],
-            [
-                "媒体",
-                "0.3.1",
-                "provider",
-                "trigger 媒体-cards, worker 媒体-bot, skill 媒体-tour",
-                "https://github.com/example/afkd-linear",
             ],
         ];
         for (row, cells) in report.lines[2..].iter().zip(rows) {
@@ -3830,7 +2218,7 @@ homepage = "https://example.com/afkd-notes"
             report
                 .lines
                 .iter()
-                .any(|l| l.contains("trigger 媒体-cards, worker 媒体-bot, skill 媒体-tour")),
+                .any(|l| l.contains("service media, agent media.bot, skill 媒体-tour")),
             "{:?}",
             report.lines
         );
@@ -3861,8 +2249,8 @@ homepage = "https://example.com/afkd-notes"
             tmp.path(),
             "zed",
             &linear_manifest()
-                .replace("name = \"linear\"", "name = \"zed\"")
-                .replace("proto = 1", "proto = 7"),
+                .replacen("name = \"linear\"", "name = \"zed\"", 1)
+                .replace("proto = 2", "proto = 7"),
         );
         let (plugins, faults) = load(tmp.path());
         let report = render_plugins(&plugins, &faults);
@@ -3870,7 +2258,7 @@ homepage = "https://example.com/afkd-notes"
         assert_eq!(
             report.faults,
             vec![format!(
-                "{}: declares plugin protocol 7; this afkd speaks 1 and 2",
+                "{}: declares plugin protocol 7; this afkd requires manifest v2 (proto = 2)",
                 tmp.path().join("zed").join(MANIFEST_FILENAME).display()
             )]
         );

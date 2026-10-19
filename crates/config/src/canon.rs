@@ -69,12 +69,7 @@ pub fn canonicalize_durations(cfg: &mut Config, schema: &dyn SettingsSchema) {
 /// A list, a bare flag, a block, or a scalar that is not a duration is left byte-for-byte
 /// alone: the tree is still the one the provider will read, so a malformed `every "soon"`
 /// surfaces the user's own spelling in the provider's `SettingsError`.
-///
-/// Public for `afkd_app`'s companion reconcile, which canonicalizes a `plugin` block's tree
-/// against the manifest's own `durations` list before comparing two blocks by value.
-/// [`canonicalize_durations`] cannot do that for it: a companion has no kind, so there is
-/// nothing to key a [`SettingsSchema`] lookup on.
-pub fn canonicalize_tree(tree: &mut SettingsTree, keys: &[&str]) {
+fn canonicalize_tree(tree: &mut SettingsTree, keys: &[&str]) {
     if keys.is_empty() {
         return;
     }

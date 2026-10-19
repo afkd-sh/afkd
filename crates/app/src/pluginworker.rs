@@ -8,11 +8,12 @@
 //! stderr into the service log, and map the envelope onto [`RunOutcome`].
 //!
 //! ```text
-//! → {"call":"run","proto":1,"task":{…},"settings":{…}}
-//! ← {"outcome":"finished","proto":1,"turns":3,"cost":0.125,"tokens":45012}
+//! → {"call":"run","proto":2,"task":{…},"settings":{…}}
+//! ← {"outcome":"finished","proto":2,"turns":3,"cost":0.125,"tokens":45012,
+//!      "text":"LGTM","fields":{"score":4}}
 //! ```
 //!
-//! **Proto 2** (lang-v2 §9.3) keeps that exchange and adds to it, nothing else:
+//! Its two halves (lang-v2 §9.3):
 //!
 //! - the request's `settings` are the agent's own keys typed as an action's arguments
 //!   are, each manifest default filled in, and afkd's common agent keys (`timeout`,
@@ -22,10 +23,6 @@
 //!   holding the manifest's `[[kind.reply]]` fields. Each declared field is read as its
 //!   declared type: one left out reads as its type's zero, one of the wrong type is a
 //!   malformed envelope, and an undeclared member is ignored.
-//!
-//! ```text
-//! ← {"outcome":"finished","proto":2,"text":"LGTM","fields":{"score":4}}
-//! ```
 //!
 //! A reply's `ok`, `duration` and `error` stay afkd's, as they are for the compiled-in
 //! kinds: `ok` is "it finished", `duration` the span afkd measured, and `error` afkd's own
@@ -68,7 +65,6 @@ use std::thread;
 
 use serde::{Deserialize, Serialize};
 
-use afkd_config::{SettingsTree, SettingsValue};
 use afkd_engine::log::LogStream;
 use afkd_engine::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
 use afkd_lang::schema::ValueType;
@@ -76,7 +72,7 @@ use afkd_lang::{Entries, Float, Value};
 use afkd_system::{drain_capturing, source_prefix, ChildProcessGroups, SpawnSpec, SpawnStdio};
 
 use crate::pluginaction;
-use crate::plugins::{self, PluginKind};
+use crate::plugins::PluginKind;
 use crate::proto::MAX_LINE;
 
 /// The one call this protocol makes. A worker child is task-scoped, so there is no
@@ -97,8 +93,7 @@ pub(crate) struct PluginWorker {
     /// The plugin protocol its manifest declares, which the request and the envelope
     /// speak.
     proto: u32,
-    /// The reply fields beyond the core ones a proto 2 manifest declares for the kind, by
-    /// name; empty for proto 1, whose envelope carries none.
+    /// The reply fields beyond the core ones the manifest declares for the kind, by name.
     reply: BTreeMap<String, ValueType>,
     /// The program to spawn, already resolved against the plugin's directory.
     exec: PathBuf,
@@ -118,8 +113,8 @@ impl PluginWorker {
     ) -> Self {
         let reply = decl
             .schema
-            .as_ref()
-            .and_then(|schema| schema.workers.get(&decl.kind))
+            .workers
+            .get(&decl.kind)
             .map(|kind| kind.reply.clone())
             .unwrap_or_default();
         Self {
@@ -321,15 +316,12 @@ impl Worker for PluginWorker {
             // — the envelope-verification rule `RunOutcome::Finished`'s own doc states, so
             // a plugin that reports no cost shows no cost rather than zero. The
             // protocol carries no conversation id, so a plugin kind's reply reads its
-            // `session` empty; proto 1 carries no final text either.
+            // `session` empty.
             "finished" => Ok(RunOutcome::Finished {
                 turns: envelope.turns,
                 cost: envelope.cost,
                 tokens: envelope.tokens,
-                text: match self.proto {
-                    plugins::PROTO_V1 => String::new(),
-                    _ => envelope.text,
-                },
+                text: envelope.text,
                 session: None,
                 fields: self.reply_fields(&envelope.fields)?,
             }),
@@ -422,8 +414,8 @@ struct TaskEnvelope<'a> {
 
 impl<'a> TaskEnvelope<'a> {
     /// The crossing fields of `task`, run by worker kind `kind` as its manifest names it:
-    /// the task's own `worker_kind` is afkd's routing key, `<install>.<kind>` for proto 2,
-    /// which is no name of the plugin's (for proto 1 the two are the same).
+    /// the task's own `worker_kind` is afkd's routing key, `<install>.<kind>`, which is no
+    /// name of the plugin's.
     fn of(task: &'a WorkerTask, kind: &'a str) -> Self {
         let path = |p: &std::path::Path| p.to_string_lossy().into_owned();
         Self {
@@ -467,106 +459,13 @@ struct OutcomeEnvelope {
     /// The total tokens consumed, when the plugin reported it.
     #[serde(default)]
     tokens: Option<u64>,
-    /// Proto 2: the agent's final message — the reply's `text`; empty when left out.
+    /// The agent's final message — the reply's `text`; empty when left out.
     #[serde(default)]
     text: String,
-    /// Proto 2: the manifest-declared reply fields, read by
+    /// The manifest-declared reply fields, read by
     /// [`PluginWorker::reply_fields`].
     #[serde(default)]
     fields: serde_json::Map<String, serde_json::Value>,
-}
-
-/// Lower one agent's validated settings block to the JSON object that crosses the wire.
-///
-/// The manifest declares a **vocabulary, not types**, so values cross exactly as written
-/// — no duration parsing, no coercion; the plugin owns the meaning of its own keys. The
-/// five shapes ADR-0007 §3's `KEY value? block?` grammar allows map like this:
-///
-/// | Config | JSON |
-/// |---|---|
-/// | `model "fast"` | `"model": "fast"` |
-/// | `skills a b` | `"skills": ["a","b"]` |
-/// | `verbose` | `"verbose": true` |
-/// | `retry { times 3 }` | `"retry": {"times":"3"}` |
-/// | `move_to "Done" { at top }` | `"move_to": {"@value":"Done","at":"top"}` |
-/// | `on_done { add_label "a"; add_label "b" }` | `"on_done": {"add_label":["a","b"]}` |
-///
-/// The `move_to` row's `@value` cannot collide with a sibling key: a settings key is a
-/// bare word, and `@` is the const sigil (ADR-0051), so no config can write one.
-///
-/// A key the manifest declared **`repeatable`** is always an array, at any count — a
-/// plugin reading `label` must not get a string when the operator wrote one and an array
-/// when they wrote two. That holds at **any depth**: the manifest declares its nested
-/// vocabulary by dotted path, and each level is lowered by the vocabulary declared for it,
-/// so the last row's two labels are two elements rather than a last-wins overwrite.
-pub(crate) fn settings_json(decl: &PluginKind, tree: &SettingsTree) -> serde_json::Value {
-    serde_json::Value::Object(tree_json(decl, tree, ""))
-}
-
-/// One level of the tree as a JSON object: the entries at `path`, with the cardinality the
-/// manifest declared for `path`.
-///
-/// The **one** place the array rule lives, which is what makes it hold at every depth
-/// rather than at the top alone. A level the manifest declares no vocabulary for lowers
-/// with an empty one — unreachable after validation, which refuses an undeclared nested
-/// block, and total here rather than a panic.
-fn tree_json(
-    decl: &PluginKind,
-    tree: &SettingsTree,
-    path: &str,
-) -> serde_json::Map<String, serde_json::Value> {
-    let vocab = decl.vocab_at(path).unwrap_or_default();
-    let repeatable = vocab.repeatable();
-    let mut object = serde_json::Map::new();
-    for entry in tree.entries() {
-        let value = entry_json(decl, entry, path);
-        if repeatable.contains(&entry.key.as_str()) {
-            match object.get_mut(&entry.key) {
-                Some(serde_json::Value::Array(held)) => held.push(value),
-                // First occurrence: open the array `reject_unknown` promised this key is.
-                _ => {
-                    object.insert(entry.key.clone(), serde_json::Value::Array(vec![value]));
-                }
-            }
-        } else {
-            // Non-repeatable keys are single by construction — `reject_unknown` refused a
-            // second one before this worker was ever built — so a plain insert is total.
-            object.insert(entry.key.clone(), value);
-        }
-    }
-    object
-}
-
-/// One `KEY value? block?` statement as JSON (the table on [`settings_json`]), written at
-/// `path` — so its block, if it carries one, is lowered by the vocabulary declared for
-/// **that** key's own path.
-fn entry_json(
-    decl: &PluginKind,
-    entry: &afkd_config::SettingsEntry,
-    path: &str,
-) -> serde_json::Value {
-    let inline = |value: &SettingsValue| match value {
-        SettingsValue::Scalar(atom) => serde_json::Value::String(atom.clone()),
-        SettingsValue::List(atoms) => atoms.iter().map(|a| a.as_str()).collect(),
-    };
-    match (&entry.value, &entry.block) {
-        (Some(value), None) => inline(value),
-        (None, None) => serde_json::Value::Bool(true),
-        (value, Some(block)) => {
-            let mut nested = serde_json::Map::new();
-            if let Some(value) = value {
-                nested.insert("@value".to_string(), inline(value));
-            }
-            // `@value` is a lowering artefact, not a setting, so it is never a path
-            // segment: the block below is reached as `<path>.<key>`.
-            nested.extend(tree_json(
-                decl,
-                block,
-                &plugins::child_path(path, &entry.key),
-            ));
-            serde_json::Value::Object(nested)
-        }
-    }
 }
 
 #[cfg(test)]
@@ -575,43 +474,47 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
 
-    use afkd_config::SettingsEntry;
+    use afkd_config::{SettingsEntry, SettingsTree, SettingsValue};
     use afkd_engine::log::CapturedOutput;
     use afkd_engine::process::ProcessGroups;
     use afkd_engine::testutil::RecordingSink;
 
-    use crate::plugins::{Builtins, Plugins};
+    use crate::plugins::Plugins;
 
     /// Plant a deliberately-broken `linear` plugin under a fresh root and return its
     /// declaration — the per-shape half of the failure-matrix table below.
     type PlantFn = dyn Fn(&std::path::Path) -> PluginKind;
 
-    /// A manifest declaring the `linear-bot` worker kind whose `exec` is `bot` — the
-    /// script each test writes into the same directory.
+    /// A manifest declaring the `bot` worker kind — a string, a duration and a `list` key,
+    /// and no reply fields — whose `exec` is `bot`, the script each test writes into the
+    /// same directory.
     const MANIFEST: &str = r#"
 name = "linear"
 version = "0.3.1"
-proto = 1
+proto = 2
 shape = "provider"
 source = "https://github.com/example/afkd-linear"
 exec = "bot"
 
-[[worker]]
-kind = "linear-bot"
-settings = ["model", "think_time", "label"]
-repeatable = ["label"]
-durations = ["think_time"]
+[[kind]]
+name = "bot"
+role = "worker"
 
-[[worker.block]]
-path = "label"
-settings = ["times", "at", "note", "retry"]
-repeatable = ["note"]
+  [[kind.setting]]
+  name = "model"
+  type = "string"
 
-[[worker.block]]
-path = "label.retry"
-settings = ["attempt"]
-repeatable = ["attempt"]
+  [[kind.setting]]
+  name = "think_time"
+  type = "duration"
+
+  [[kind.setting]]
+  name = "label"
+  type = "list[string]"
 "#;
+
+    /// The routing key a lowered agent names [`MANIFEST`]'s kind by.
+    const ROUTED: &str = "@local/linear.bot";
 
     /// A **realistic, adversarial** task: a multi-line unicode prompt carrying shell
     /// metacharacters, a working dir whose name has a space, two granted dirs with a
@@ -623,7 +526,7 @@ repeatable = ["attempt"]
         std::fs::create_dir_all(&work).expect("mk the working dir");
         let mut task = WorkerTask::new(
             "bot",
-            "linear-bot",
+            ROUTED,
             "デプロイ done\n  - touched `src/{a,b}.rs`\n  - 2 tests added",
             &work,
         )
@@ -659,20 +562,13 @@ repeatable = ["attempt"]
         kind_from(tmp)
     }
 
-    /// The `linear-bot` declaration discovered under `root` — the real discovery walk, so
-    /// `exec` is resolved exactly as production resolves it.
+    /// The `bot` declaration discovered under `root` — the real discovery walk, so `exec`
+    /// is resolved exactly as production resolves it.
     fn kind_from(root: &std::path::Path) -> PluginKind {
-        let builtin = crate::factories::ProviderRegistry::builtin();
-        let (plugins, faults) = Plugins::load_from(
-            root,
-            Builtins {
-                triggers: &builtin.trigger_kinds(),
-                workers: &builtin.worker_kinds(),
-            },
-        );
+        let (plugins, faults) = Plugins::load_from(root);
         assert!(faults.is_empty(), "fixture manifest is broken: {faults:?}");
         plugins
-            .worker("linear-bot")
+            .worker(ROUTED)
             .expect("the manifest declares it")
             .clone()
     }
@@ -695,7 +591,7 @@ repeatable = ["attempt"]
         let tmp = tempfile::tempdir().expect("tempdir");
         let decl = plugin_dir(
             tmp.path(),
-            &answering(r#"{"outcome":"finished","proto":1,"turns":3,"cost":0.125,"tokens":45012}"#),
+            &answering(r#"{"outcome":"finished","proto":2,"turns":3,"cost":0.125,"tokens":45012}"#),
         );
         let outcome = worker(&decl)
             .run(&adversarial_task(tmp.path()))
@@ -721,7 +617,7 @@ repeatable = ["attempt"]
         let tmp = tempfile::tempdir().expect("tempdir");
         let bare = plugin_dir(
             tmp.path(),
-            &answering(r#"{"outcome":"finished","proto":1}"#),
+            &answering(r#"{"outcome":"finished","proto":2}"#),
         );
         assert_eq!(
             worker(&bare)
@@ -734,7 +630,7 @@ repeatable = ["attempt"]
         let partial = tempfile::tempdir().expect("tempdir");
         let decl = plugin_dir(
             partial.path(),
-            &answering(r#"{"outcome":"finished","proto":1,"tokens":45012}"#),
+            &answering(r#"{"outcome":"finished","proto":2,"tokens":45012}"#),
         );
         assert_eq!(
             worker(&decl)
@@ -767,7 +663,7 @@ repeatable = ["attempt"]
             std::fs::create_dir_all(&root).expect("mk a root per tag");
             let decl = plugin_dir(
                 &root,
-                &answering(&format!(r#"{{"outcome":"{tag}","proto":1}}"#)),
+                &answering(&format!(r#"{{"outcome":"{tag}","proto":2}}"#)),
             );
             assert_eq!(
                 worker(&decl)
@@ -789,7 +685,7 @@ repeatable = ["attempt"]
         let decl = plugin_dir(
             tmp.path(),
             &format!(
-                "#!/bin/sh\nhead -n 1 > '{}'\nprintf '%s\\n' '{{\"outcome\":\"finished\",\"proto\":1}}'\n",
+                "#!/bin/sh\nhead -n 1 > '{}'\nprintf '%s\\n' '{{\"outcome\":\"finished\",\"proto\":2}}'\n",
                 seen.display()
             ),
         );
@@ -806,10 +702,11 @@ repeatable = ["attempt"]
         );
         let request: serde_json::Value = serde_json::from_str(&line).expect("valid JSON");
         assert_eq!(request["call"], "run");
-        assert_eq!(request["proto"], 1);
+        assert_eq!(request["proto"], 2);
         let sent = &request["task"];
         assert_eq!(sent["agent_name"], "bot");
-        assert_eq!(sent["worker_kind"], "linear-bot");
+        // The kind as the manifest names it, never afkd's routing key.
+        assert_eq!(sent["worker_kind"], "bot");
         assert_eq!(
             sent["prompt"], "デプロイ done\n  - touched `src/{a,b}.rs`\n  - 2 tests added",
             "the multi-line unicode prompt crosses verbatim"
@@ -876,11 +773,11 @@ repeatable = ["attempt"]
         let decl = plugin_dir(
             tmp.path(),
             &format!(
-                "#!/bin/sh\nhead -n 1 > '{}'\nprintf '%s\\n' '{{\"outcome\":\"finished\",\"proto\":1}}'\n",
+                "#!/bin/sh\nhead -n 1 > '{}'\nprintf '%s\\n' '{{\"outcome\":\"finished\",\"proto\":2}}'\n",
                 seen.display()
             ),
         );
-        let task = WorkerTask::new("bot", "linear-bot", "", tmp.path());
+        let task = WorkerTask::new("bot", ROUTED, "", tmp.path());
         assert_eq!(
             worker(&decl).run(&task).expect("the plugin answers"),
             RunOutcome::finished()
@@ -930,7 +827,7 @@ repeatable = ["attempt"]
             (
                 "not-executable",
                 Box::new(|root| {
-                    let decl = plugin_dir(root, &answering(r#"{"outcome":"finished","proto":1}"#));
+                    let decl = plugin_dir(root, &answering(r#"{"outcome":"finished","proto":2}"#));
                     std::fs::set_permissions(&decl.exec, std::fs::Permissions::from_mode(0o644))
                         .expect("chmod 644");
                     decl
@@ -950,7 +847,7 @@ repeatable = ["attempt"]
             (
                 "unknown-tag",
                 Box::new(|root| {
-                    plugin_dir(root, &answering(r#"{"outcome":"ascended","proto":1}"#))
+                    plugin_dir(root, &answering(r#"{"outcome":"ascended","proto":2}"#))
                 }),
                 "reported an unknown outcome `ascended`",
             ),
@@ -959,7 +856,7 @@ repeatable = ["attempt"]
                 Box::new(|root| {
                     plugin_dir(root, &answering(r#"{"outcome":"finished","proto":99}"#))
                 }),
-                "answered with plugin protocol 99; this afkd speaks 1",
+                "answered with plugin protocol 99; this afkd speaks 2",
             ),
         ];
 
@@ -972,7 +869,7 @@ repeatable = ["attempt"]
                 Err(WorkerError::Unavailable(sentence)) => {
                     assert!(
                         sentence.contains("plugin `linear`")
-                            && sentence.contains("worker kind `linear-bot`"),
+                            && sentence.contains("worker kind `bot`"),
                         "{name} does not name the kind and the plugin: {sentence}"
                     );
                     assert!(
@@ -1025,7 +922,7 @@ repeatable = ["attempt"]
             "#!/bin/sh\n\
              printf '%s\\n' 'Traceback (most recent call last):' \
              '  File \"bot.py\", line 12, in poll' '  RuntimeError: 認証に失敗しました' 1>&2\n\
-             printf '%s\\n' '{\"outcome\":\"finished\",\"proto\":1}'\n",
+             printf '%s\\n' '{\"outcome\":\"finished\",\"proto\":2}'\n",
         );
         let sink = Arc::new(RecordingSink::new());
         let task = adversarial_task(tmp.path()).with_log_capture(Some(CapturedOutput {
@@ -1082,7 +979,7 @@ repeatable = ["attempt"]
         let tmp = tempfile::tempdir().expect("tempdir");
         let decl = plugin_dir(
             tmp.path(),
-            &answering(r#"{"outcome":"finished","proto":1}"#),
+            &answering(r#"{"outcome":"finished","proto":2}"#),
         );
         let seen = Arc::new(Mutex::new(Vec::new()));
         let groups = ChildProcessGroups::with_confiner(Box::new(Recorder(Arc::clone(&seen))));
@@ -1177,7 +1074,7 @@ repeatable = ["attempt"]
         let tmp = tempfile::tempdir().expect("tempdir");
         let decl = plugin_dir(
             tmp.path(),
-            "#!/bin/sh\nprintf '%s\\n' '{\"outcome\":\"finished\",\"proto\":1,\"turns\":3}'\n\
+            "#!/bin/sh\nprintf '%s\\n' '{\"outcome\":\"finished\",\"proto\":2,\"turns\":3}'\n\
              i=0\nwhile [ $i -lt 500 ]; do echo \"trailing chatter line $i\"; i=$((i+1)); done\n",
         );
         assert_eq!(
@@ -1204,7 +1101,7 @@ repeatable = ["attempt"]
         let decl = plugin_dir(
             tmp.path(),
             // One JSON object whose `pad` string runs to ~1 MiB, all on one line.
-            "#!/bin/sh\nprintf '{\"outcome\":\"finished\",\"proto\":1,\"pad\":\"'\n\
+            "#!/bin/sh\nprintf '{\"outcome\":\"finished\",\"proto\":2,\"pad\":\"'\n\
              i=0\nwhile [ $i -lt 16384 ]; do printf 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'; \
              i=$((i+1)); done\nprintf '\"}\\n'\n",
         );
@@ -1218,210 +1115,21 @@ repeatable = ["attempt"]
     }
 
     #[test]
-    fn an_agents_settings_cross_as_written() {
-        // The manifest declares a vocabulary, not types: every shape of ADR-0007 §3's
-        // `KEY value? block?` lowers predictably, values cross verbatim (`30s` is not
-        // parsed into anything), and a declared-`repeatable` key is an array at any
-        // count — including one.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let decl = plugin_dir(
-            tmp.path(),
-            &answering(r#"{"outcome":"finished","proto":1}"#),
-        );
-        let tree = SettingsTree::from_entries(vec![
-            entry(
-                "model",
-                Some(SettingsValue::Scalar("fast".to_string())),
-                None,
-            ),
-            entry(
-                "think_time",
-                Some(SettingsValue::Scalar("30s".to_string())),
-                None,
-            ),
-            entry(
-                "label",
-                Some(SettingsValue::Scalar("bug".to_string())),
-                None,
-            ),
-            entry(
-                "label",
-                Some(SettingsValue::Scalar("ops".to_string())),
-                None,
-            ),
-        ]);
-        assert_eq!(
-            settings_json(&decl, &tree),
-            serde_json::json!({
-                "model": "fast",
-                "think_time": "30s",
-                "label": ["bug", "ops"],
-            })
-        );
-
-        // A single occurrence of the same repeatable key is STILL an array.
-        let one = SettingsTree::from_entries(vec![entry(
-            "label",
-            Some(SettingsValue::Scalar("bug".to_string())),
-            None,
-        )]);
-        assert_eq!(
-            settings_json(&decl, &one),
-            serde_json::json!({"label": ["bug"]})
-        );
-
-        // The three shapes a scalar does not cover: a list, a bare flag, a nested block,
-        // and a value beside a block.
-        let shapes = SettingsTree::from_entries(vec![
-            entry(
-                "model",
-                Some(SettingsValue::List(vec![
-                    "opus".to_string(),
-                    "デプロイ".to_string(),
-                ])),
-                None,
-            ),
-            entry("think_time", None, None),
-            entry(
-                "label",
-                None,
-                Some(SettingsTree::from_entries(vec![entry(
-                    "times",
-                    Some(SettingsValue::Scalar("3".to_string())),
-                    None,
-                )])),
-            ),
-            entry(
-                "label",
-                Some(SettingsValue::Scalar("Done".to_string())),
-                Some(SettingsTree::from_entries(vec![entry(
-                    "at",
-                    Some(SettingsValue::Scalar("top".to_string())),
-                    None,
-                )])),
-            ),
-        ]);
-        assert_eq!(
-            settings_json(&decl, &shapes),
-            serde_json::json!({
-                "model": ["opus", "デプロイ"],
-                "think_time": true,
-                "label": [{"times": "3"}, {"@value": "Done", "at": "top"}],
-            })
-        );
-    }
-
-    #[test]
-    fn a_repeat_inside_a_nested_block_is_an_array_at_every_depth() {
-        // The cardinality rule is per **path**: the manifest declares `label` repeatable
-        // at the root, `note` in the `label` block and `attempt` in `label.retry`, so each
-        // is an array wherever it is written. Without the nested declarations a second
-        // `note` overwrites the first in silence — one action simply gone, with no fault
-        // and no warning.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let decl = plugin_dir(
-            tmp.path(),
-            &answering(r#"{"outcome":"finished","proto":1}"#),
-        );
-        // `label { note …; note …; retry { attempt … } }`, written twice — three levels,
-        // a repeat at each of the two inner ones, and a wide-glyph value that must cross
-        // verbatim however deep it sits.
-        let lifecycle = |first: &str, second: &str, attempt: &str| {
-            entry(
-                "label",
-                None,
-                Some(SettingsTree::from_entries(vec![
-                    entry("note", Some(SettingsValue::Scalar(first.to_string())), None),
-                    entry(
-                        "note",
-                        Some(SettingsValue::Scalar(second.to_string())),
-                        None,
-                    ),
-                    entry(
-                        "retry",
-                        None,
-                        Some(SettingsTree::from_entries(vec![entry(
-                            "attempt",
-                            Some(SettingsValue::Scalar(attempt.to_string())),
-                            None,
-                        )])),
-                    ),
-                ])),
-            )
-        };
-        let tree = SettingsTree::from_entries(vec![
-            lifecycle("shipped", "reviewed", "1"),
-            lifecycle("デプロイ 済み", "", "2"),
-        ]);
-        assert_eq!(
-            settings_json(&decl, &tree),
-            serde_json::json!({
-                "label": [
-                    // Two `note`s survive where a last-wins insert kept one…
-                    {"note": ["shipped", "reviewed"], "retry": {"attempt": ["1"]}},
-                    // …and an empty value is a value, not an absence.
-                    {"note": ["デプロイ 済み", ""], "retry": {"attempt": ["2"]}},
-                ],
-            }),
-            "a repeatable key is an array at depth 2 and at depth 3"
-        );
-
-        // A **single** occurrence three levels down is still an array — the top-level
-        // promise, kept at every depth, so a plugin never has to accept two shapes.
-        let once = SettingsTree::from_entries(vec![entry(
-            "label",
-            None,
-            Some(SettingsTree::from_entries(vec![
-                entry(
-                    "note",
-                    Some(SettingsValue::Scalar("only".to_string())),
-                    None,
-                ),
-                entry(
-                    "retry",
-                    Some(SettingsValue::Scalar("Done".to_string())),
-                    Some(SettingsTree::from_entries(vec![entry(
-                        "attempt",
-                        Some(SettingsValue::Scalar("1".to_string())),
-                        None,
-                    )])),
-                ),
-            ])),
-        )]);
-        assert_eq!(
-            settings_json(&decl, &once),
-            serde_json::json!({
-                "label": [{
-                    "note": ["only"],
-                    // A value beside a block is still `@value`, and it is not a path
-                    // segment: `attempt` is read against `label.retry`, as written.
-                    "retry": {"@value": "Done", "attempt": ["1"]},
-                }],
-            })
-        );
-    }
-
-    #[test]
     fn an_agents_settings_reach_the_plugin_beside_the_task() {
-        // The whole point of lowering them: a manifest that declares a vocabulary and an
-        // operator who writes it get it delivered, rather than validated and discarded.
+        // The agent's settings, as the wiring typed them, ride beside the task verbatim.
         let tmp = tempfile::tempdir().expect("tempdir");
         let seen = tmp.path().join("request.json");
         let decl = plugin_dir(
             tmp.path(),
             &format!(
-                "#!/bin/sh\nhead -n 1 > '{}'\nprintf '%s\\n' '{{\"outcome\":\"finished\",\"proto\":1}}'\n",
+                "#!/bin/sh\nhead -n 1 > '{}'\nprintf '%s\\n' '{{\"outcome\":\"finished\",\"proto\":2}}'\n",
                 seen.display()
             ),
         );
-        let tree = SettingsTree::from_entries(vec![entry(
-            "model",
-            Some(SettingsValue::Scalar("fast".to_string())),
-            None,
-        )]);
+        let settings = serde_json::json!({"model": "fast — 速い", "label": ["ünï"]});
         let worker = PluginWorker::new(
             &decl,
-            BTreeMap::from([("bot".to_string(), settings_json(&decl, &tree))]),
+            BTreeMap::from([("bot".to_string(), settings.clone())]),
             ChildProcessGroups::new(),
         );
         assert_eq!(
@@ -1433,7 +1141,7 @@ repeatable = ["attempt"]
         let request: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&seen).expect("captured"))
                 .expect("valid JSON");
-        assert_eq!(request["settings"], serde_json::json!({"model": "fast"}));
+        assert_eq!(request["settings"], settings);
     }
 
     /// A proto 2 manifest whose main kind `echoer` is a worker replying six fields beyond
@@ -1493,14 +1201,7 @@ main = true
         let exec = dir.join("bot");
         std::fs::write(&exec, body).expect("write the plugin executable");
         std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-        let builtin = crate::factories::ProviderRegistry::builtin();
-        let (plugins, faults) = Plugins::load_from(
-            root,
-            Builtins {
-                triggers: &builtin.trigger_kinds(),
-                workers: &builtin.worker_kinds(),
-            },
-        );
+        let (plugins, faults) = Plugins::load_from(root);
         assert!(faults.is_empty(), "fixture manifest is broken: {faults:?}");
         plugins
             .worker("@test/echoer.echoer")
@@ -1600,23 +1301,6 @@ main = true
     }
 
     #[test]
-    fn a_proto_1_envelope_carries_no_text_and_no_fields() {
-        // Proto 2 adds to the wire; it does not reach back into proto 1, where `text` and
-        // `fields` are unknown members the tolerance rule ignores.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let decl = plugin_dir(
-            tmp.path(),
-            &answering(r#"{"outcome":"finished","proto":1,"text":"hello","fields":{"score":4}}"#),
-        );
-        assert_eq!(
-            worker(&decl)
-                .run(&adversarial_task(tmp.path()))
-                .expect("the plugin answers"),
-            RunOutcome::finished()
-        );
-    }
-
-    #[test]
     fn a_reply_field_of_the_wrong_type_is_a_malformed_envelope_naming_it() {
         // Never a silent coercion: a string where an int belongs, a fraction, an int out
         // of an int's range, a list holding a non-string, a negative duration, a bool
@@ -1710,17 +1394,16 @@ main = true
     #[test]
     fn a_send_that_did_not_finish_reads_every_declared_field_at_its_zero() {
         // What the engine reads for a failed send's extra fields: every one the manifest
-        // declares, at its type's zero — and nothing for a proto 1 kind, which declares
-        // none.
+        // declares, at its type's zero — and nothing for a kind that declares none.
         let tmp = tempfile::tempdir().expect("tempdir");
         let decl = v2_plugin_dir(tmp.path(), &answering("{}"));
         assert_eq!(
             worker(&decl).blank_reply_fields("@test/echoer.echoer"),
             v2_fields(&[])
         );
-        let v1 = tempfile::tempdir().expect("tempdir");
-        let decl = plugin_dir(v1.path(), &answering("{}"));
-        assert!(worker(&decl).blank_reply_fields("linear-bot").is_empty());
+        let bare = tempfile::tempdir().expect("tempdir");
+        let decl = plugin_dir(bare.path(), &answering("{}"));
+        assert!(worker(&decl).blank_reply_fields(ROUTED).is_empty());
     }
 
     /// One `KEY value? block?` settings statement, at line 0.

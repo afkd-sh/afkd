@@ -81,41 +81,6 @@ pub enum ConfigError {
         suggestion: Option<String>,
     },
 
-    /// A `plugin NAME { … }` block named a plugin that is not installed (ADR-0082 §1).
-    ///
-    /// Raised by the wiring layer, not the grammar, for exactly the reason
-    /// [`Self::UnknownKind`] is: the core stores the block's name as an opaque string
-    /// and only the vendor-aware app knows what is under the plugins root. The
-    /// suggestion is drawn from the **installed** names alone — a companion is
-    /// configured by what is on this host, so naming a compiled-in kind would be a
-    /// worse hint than none.
-    #[error("unknown plugin: {name} (line {line})")]
-    UnknownPlugin {
-        /// The plugin the block named, verbatim.
-        name: String,
-        /// Line the `plugin` keyword appears on.
-        line: usize,
-        /// The nearest **installed** plugin name, when `name` is a plausible typo.
-        suggestion: Option<String>,
-    },
-
-    /// A `plugin NAME { … }` block named an installed plugin that is not a
-    /// **companion** (ADR-0082 §1).
-    ///
-    /// A `plugin` block says "run this, with these settings", so it belongs to the one
-    /// shape the daemon runs. A provider's settings are per *use* — two services may
-    /// drive the same kind with different ones — and live in the `trigger`/`worker`
-    /// block that names its kind; a conf pack's fragments are reached by an `include`.
-    #[error("plugin {name} is a {shape}; only a companion takes a `plugin` block (line {line})")]
-    PluginNotCompanion {
-        /// The plugin the block named, verbatim.
-        name: String,
-        /// The shape it actually is (`provider` / `conf-pack`), as the manifest spells it.
-        shape: String,
-        /// Line the `plugin` keyword appears on.
-        line: usize,
-    },
-
     /// A vendor setting failed its provider's validation at wiring time.
     ///
     /// Vendor settings live in a generic settings tree the core never interprets
@@ -253,8 +218,7 @@ impl ConfigError {
     /// the layer that computed this value).
     pub fn suggestion(&self) -> Option<&str> {
         match self {
-            ConfigError::UnknownKind { suggestion, .. }
-            | ConfigError::UnknownPlugin { suggestion, .. } => suggestion.as_deref(),
+            ConfigError::UnknownKind { suggestion, .. } => suggestion.as_deref(),
             _ => None,
         }
     }
@@ -281,8 +245,6 @@ impl ConfigError {
             | ConfigError::NotAfkdFile { .. }
             | ConfigError::PluginManifest { .. } => None,
             ConfigError::UnknownKind { line, .. }
-            | ConfigError::UnknownPlugin { line, .. }
-            | ConfigError::PluginNotCompanion { line, .. }
             | ConfigError::InvalidSetting { line, .. }
             | ConfigError::KeyUnknownScope { line, .. }
             | ConfigError::KeyUnknownAction { line, .. }
@@ -313,10 +275,6 @@ impl ConfigError {
             }
             ConfigError::UnknownKind { role, kind, .. } => {
                 format!("Unknown {role} kind `{kind}`")
-            }
-            ConfigError::UnknownPlugin { name, .. } => format!("Unknown plugin `{name}`"),
-            ConfigError::PluginNotCompanion { name, shape, .. } => {
-                format!("`{name}` is a {shape}; only a companion takes a `plugin` block")
             }
             ConfigError::InvalidSetting {
                 kind, key, problem, ..
@@ -367,26 +325,6 @@ impl ConfigError {
             ConfigError::UnknownKind { .. } => did_you_mean(),
             // The provider's own suggestion is already folded into `problem`.
             ConfigError::InvalidSetting { .. } => String::new(),
-            // Fold the nearest-installed hint with the
-            // base note, which is the actionable half — the plugin has to be installed
-            // before any block may configure it.
-            ConfigError::UnknownPlugin { name, .. } => {
-                let hint = did_you_mean();
-                let base = format!("No plugin named `{name}` is installed");
-                if hint.is_empty() {
-                    base
-                } else {
-                    format!("{hint} ({base})")
-                }
-            }
-            // Shape-conditional, because the two non-companion shapes are configured in
-            // two different places and neither is a `plugin` block.
-            ConfigError::PluginNotCompanion { shape, .. } => match shape.as_str() {
-                "conf-pack" => "A conf pack's fragments are read by an `include` line".to_string(),
-                _ => "A provider's settings go in the `trigger`/`worker` block that names \
-                      its kind"
-                    .to_string(),
-            },
             ConfigError::KeyUnknownScope { .. } => {
                 "Valid scopes: global, overview, output, info, confirm".to_string()
             }
@@ -515,8 +453,6 @@ mod tests {
             ConfigError::NotAfkdFile { .. } => "NotAfkdFile",
             ConfigError::PluginManifest { .. } => "PluginManifest",
             ConfigError::UnknownKind { .. } => "UnknownKind",
-            ConfigError::UnknownPlugin { .. } => "UnknownPlugin",
-            ConfigError::PluginNotCompanion { .. } => "PluginNotCompanion",
             ConfigError::InvalidSetting { .. } => "InvalidSetting",
             ConfigError::KeyUnknownScope { .. } => "KeyUnknownScope",
             ConfigError::KeyUnknownAction { .. } => "KeyUnknownAction",
@@ -529,18 +465,17 @@ mod tests {
     }
 
     /// The number of [`ConfigError`] variants [`specimens`] must witness.
-    const VARIANT_COUNT: usize = 14;
+    const VARIANT_COUNT: usize = 12;
 
     /// The three **path-located** variants: [`ConfigError::line`] answers `None` and a
     /// [`Finding`](crate::Finding) renders their location as the bare path.
     const PATH_LOCATED: [&str; 3] = ["ReadMainConfig", "NotAfkdFile", "PluginManifest"];
 
     /// One specimen per [`ConfigError`] variant, plus a second wherever an arm
-    /// **branches internally** and words each branch differently: each plugin shape,
-    /// and every suggestion-carrying variant both with and without a candidate.
+    /// **branches internally** and words each branch differently: every
+    /// suggestion-carrying variant both with and without a candidate.
     ///
-    /// The data is realistic rather than `foo`/`bar` — a scoped plugin name, a
-    /// non-ASCII name, values carrying spaces — so a wording that mangles its
+    /// The data is realistic rather than `foo`/`bar` — a non-ASCII name, values carrying spaces — so a wording that mangles its
     /// operand shows up in the assertions below.
     fn specimens() -> Vec<ConfigError> {
         vec![
@@ -553,38 +488,13 @@ mod tests {
             },
             ConfigError::PluginManifest {
                 path: "/home/ops/.config/afkd/plugins/媒体-linear/afkd-plugin.toml".into(),
-                problem: "declares plugin protocol 2; this afkd speaks 1".into(),
+                problem: "declares plugin protocol 3; this afkd requires manifest v2 (proto = 2)".into(),
             },
             ConfigError::UnknownKind {
                 role: "trigger".into(),
                 kind: "intreval".into(),
                 line: 12,
                 suggestion: Some("interval".into()),
-            },
-            // Both suggestion branches of the plugin block's unknown-name fault, and a
-            // scoped name — the shape a scoped name has — so a wording
-            // that shears `@`/`/` off the operand shows up here.
-            ConfigError::UnknownPlugin {
-                name: "@testplugs/媒体-webui".into(),
-                line: 21,
-                suggestion: Some("@testplugs/媒体-webgui".into()),
-            },
-            ConfigError::UnknownPlugin {
-                name: "媒体".into(),
-                line: 21,
-                suggestion: None,
-            },
-            // Both shapes a `plugin` block may not name, each worded to where its
-            // settings actually go.
-            ConfigError::PluginNotCompanion {
-                name: "媒体-linear".into(),
-                shape: "provider".into(),
-                line: 21,
-            },
-            ConfigError::PluginNotCompanion {
-                name: "媒体-house-style".into(),
-                shape: "conf-pack".into(),
-                line: 21,
             },
             ConfigError::UnknownKind {
                 role: "worker".into(),

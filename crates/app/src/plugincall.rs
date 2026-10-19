@@ -525,14 +525,7 @@ mod tests {
         std::fs::write(&exec, body).expect("write the plugin executable");
         std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).expect("chmod");
 
-        let builtin = ProviderRegistry::builtin();
-        let (plugins, faults) = Plugins::load_from(
-            tmp,
-            crate::plugins::Builtins {
-                triggers: &builtin.trigger_kinds(),
-                workers: &builtin.worker_kinds(),
-            },
-        );
+        let (plugins, faults) = Plugins::load_from(tmp);
         assert!(faults.is_empty(), "fixture manifest is broken: {faults:?}");
         ProviderRegistry::with_plugins(plugins)
     }

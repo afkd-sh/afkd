@@ -1,21 +1,20 @@
-//! The **companion supervisor** (ADR-0082 §1/§7): the daemon runs one child per
-//! `plugin NAME { … }` block of a v1 config, or per installed companion under a v2 config,
-//! keeps it alive, tells it where the control socket is, and ends it on the way down.
+//! The **companion supervisor** (ADR-0082 §1/§7): the daemon runs one child per installed
+//! companion, keeps it alive, tells it where the control socket is, and ends it on the way
+//! down.
 //!
-//! Under a v1 config, installing a companion does not run it; naming it in the config does.
-//! That is the whole trust boundary (§12): a companion is trusted exactly as the config that
-//! names it is, and nothing afkd places on disk is ever a silent code-execution channel.
-//! Under a v2 config installing it is the opt-in (lang-v2 §16.1): the boundary is the config
-//! directory the operator installed it into, whose `plugins/@scope/name.afkd` configures it.
+//! Installing a companion is the opt-in (lang-v2 §16.1). That is the whole trust boundary
+//! (§12): the config directory the operator installed it into, whose
+//! `plugins/@scope/name.afkd` configures it, and nothing afkd places on disk outside it is
+//! ever a silent code-execution channel.
 //!
 //! One line in, one line out, in the framing §6 already fixes — newline-delimited JSON,
 //! [`MAX_LINE`] capped, unknown fields ignored, `proto` equality:
 //!
 //! ```text
-//! → {"call":"hello","proto":1,"name":"webui",
+//! → {"call":"hello","proto":2,"name":"@acme/webui",
 //!    "socket":"/home/you/.local/state/afkd/sock",
-//!    "settings":{"port":"8770"}}
-//! ← {"ok":true,"proto":1}
+//!    "settings":{"port":8770}}
+//! ← {"ok":true,"proto":2}
 //! ```
 //!
 //! Then afkd says nothing more, ever. **The child's work is on the control socket**, where
@@ -34,7 +33,7 @@
 //! resets once it has stayed up for [`Limits::survival`]; a child that will not stay up is
 //! **parked** after [`FAILURE_BOUND`] consecutive failures with one line naming it, rather
 //! than restarted forever. A reload re-arms a parked companion for free, because a reload
-//! restarts the companions whose block changed — deliberately **not** ADR-0028's
+//! restarts the companions whose settings changed — deliberately **not** ADR-0028's
 //! restart-to-adopt exception, which exists to protect a running service's in-flight work:
 //! a companion has none, its state is a page a browser will re-fetch.
 //!
@@ -42,7 +41,7 @@
 //! listener and its streams; after [`Limits::stdin_grace`] the tracked group is ended with
 //! `kill_group_now`, and `kill_all` at process exit stays the backstop it already is. The
 //! grace is **per companion, serially**: N companions cost up to N × grace on a drain,
-//! which is acceptable at today's N (one block is the realistic case) and simpler than a
+//! which is acceptable at today's N (one companion is the realistic case) and simpler than a
 //! join-all fan-out.
 //!
 //! **The lock is never held across a join.** [`Companions::stop_all`] takes the entries out
@@ -198,13 +197,11 @@ impl Restarts {
 /// by [`companion_specs`](crate::factories::companion_specs).
 ///
 /// [`PartialEq`] is the reload's whole diff: two specs compare equal exactly when nothing
-/// about the child would change, and `settings` is compared **by value** (its duration
-/// scalars are canonicalized before it is lowered), so `refresh 1m` against `refresh 60s`
-/// is not a change.
+/// about the child would change, and `settings` is compared **by value** (a duration is
+/// typed, its milliseconds), so `refresh 1m` against `refresh 60s` is not a change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CompanionSpec {
-    /// The plugin's name, as the `plugin NAME { … }` block writes it, or a v2 companion's
-    /// install name, `@scope/name`.
+    /// The companion's install name, `@scope/name`.
     pub(crate) name: String,
     /// The program to spawn — the manifest's `exec`, already joined onto the plugin's own
     /// directory by discovery.
@@ -213,23 +210,22 @@ pub(crate) struct CompanionSpec {
     pub(crate) dir: PathBuf,
     /// The plugin protocol its manifest declares, which `hello` speaks.
     pub(crate) proto: u32,
-    /// The block's tree, lowered the same way a provider's settings are; for a v2
-    /// companion, its `plugins/@scope/name.afkd` typed by its manifest, defaults filled.
+    /// Its `plugins/@scope/name.afkd`, typed by its manifest, defaults filled.
     pub(crate) settings: serde_json::Value,
 }
 
 /// What one [`Companions::reconcile`] did, for the reload's per-companion detail lines.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Reconciled {
-    /// Companions a block newly names.
+    /// Companions newly installed.
     pub(crate) started: Vec<String>,
-    /// Companions whose block left the config.
+    /// Companions no longer installed.
     pub(crate) stopped: Vec<String>,
-    /// Companions whose block changed by value.
+    /// Companions whose settings changed by value.
     pub(crate) restarted: Vec<String>,
 }
 
-/// The running companion set: one supervision thread per configured `plugin` block.
+/// The running companion set: one supervision thread per installed companion.
 pub(crate) struct Companions {
     /// The control socket the daemon just bound, handed to every child as data.
     socket: PathBuf,
@@ -611,10 +607,10 @@ impl Supervision {
     }
 
     /// The `hello` call: the protocol version, the plugin's own name, the socket the daemon
-    /// bound, and the block's settings.
+    /// bound, and its settings.
     ///
     /// Every failure here is a **start** failure. A `proto` disagreement names **both**
-    /// versions, because "this afkd speaks 1" is the half of the sentence that tells the
+    /// versions, because "this afkd speaks 2" is the half of the sentence that tells the
     /// author which build to target.
     fn greet(
         &self,
@@ -713,7 +709,7 @@ mod tests {
             name: name.to_string(),
             exec: PathBuf::from("/plugins").join(name).join("bin/run"),
             dir: PathBuf::from("/plugins").join(name),
-            proto: crate::plugins::PROTO_V1,
+            proto: crate::plugins::PROTO_V2,
             settings,
         }
     }
@@ -806,12 +802,12 @@ mod tests {
     }
 
     /// The by-value rule, at the level [`diff`] decides on: two specs whose settings differ
-    /// only in a duration's spelling are **equal**, because `companion_specs` canonicalized
-    /// the tree before lowering it. A different value is not.
+    /// only in a duration's spelling are **equal**, because `companion_specs` types a
+    /// duration as its milliseconds. A different value is not.
     #[test]
     fn specs_compare_by_value_not_by_spelling() {
-        // What `canonicalize_tree` produces for `refresh 1m` and for `refresh 60s` alike.
-        let canonical = serde_json::json!({"refresh": "60000ms", "port": "8770"});
+        // What `companion_specs` types `refresh 1m` and `refresh 60s` as alike.
+        let canonical = serde_json::json!({"refresh": 60_000, "port": 8770});
         assert_eq!(
             spec("webui", canonical.clone()),
             spec("webui", canonical.clone()),
@@ -821,7 +817,7 @@ mod tests {
             spec("webui", canonical),
             spec(
                 "webui",
-                serde_json::json!({"refresh": "60000ms", "port": "8771"})
+                serde_json::json!({"refresh": 60_000, "port": 8771})
             ),
             "a changed value is a changed companion"
         );
@@ -857,8 +853,8 @@ mod tests {
         ];
 
         let out = diff(&held, &wanted);
-        assert_eq!(out.started, ["metrics"], "only the new block starts");
-        assert_eq!(out.stopped, ["legacy"], "only the removed block stops");
+        assert_eq!(out.started, ["metrics"], "only the new install starts");
+        assert_eq!(out.stopped, ["legacy"], "only the removed install stops");
         assert_eq!(
             out.restarted,
             ["webui"],
@@ -868,7 +864,7 @@ mod tests {
 
     /// An empty config against a live set is every companion stopping, and an empty live set
     /// against a config is every one starting: the two edges the reload has to get right so
-    /// a block deleted wholesale is not mistaken for "nothing changed".
+    /// a companion set removed wholesale is not mistaken for "nothing changed".
     #[test]
     fn diff_handles_the_empty_edges_on_both_sides() {
         let one = spec("webui", serde_json::json!({"port": "8770"}));

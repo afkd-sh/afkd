@@ -155,9 +155,7 @@ fn ignored_values(dir: &Path, manifest: &Path, install: &str, names: &[String]) 
 
 /// The app's answer to config language v2's plugin and skill questions (§16.3, §9.1).
 ///
-/// A plugin's schema is its proto 2 manifest's, as discovery read it. A proto 1 manifest
-/// declares none, so importing a proto 1 provider is the checker's error, and a proto 1
-/// companion has no config schema. A skill resolves when the binary bundles it or an
+/// A plugin's schema is its manifest's, as discovery read it. A skill resolves when the binary bundles it or an
 /// installed plugin supplies it as `<plugin>/<skill>`, the two sources `validate` can
 /// prove without touching disk. A `timezone` is judged against the zone database the
 /// wall clock resolves it in; a host with no database (no tzdata) lists no zone, and then
@@ -509,23 +507,18 @@ mod tests {
         assert!(quit_on(&config.keymap, 'q'));
     }
 
-    /// A config tree with the proto 2 `@acme/kanban` provider, the proto 2
-    /// `@examples/web_ui` companion and the proto 1 `@local/legacy` provider installed
-    /// under its `plugins/`, and the registry discovery builds over them — the path daemon
+    /// A config tree with the `@acme/kanban` provider and the `@examples/web_ui` companion
+    /// installed under its `plugins/`, and the registry discovery builds over them — the path daemon
     /// start, reload and `validate` all take.
     fn installed_tree(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf, ProviderRegistry) {
         let web_ui = "name = \"@examples/web_ui\"\nversion = \"0.2.0\"\nproto = 2\n\
                       shape = \"companion\"\nsource = \"/src/web_ui\"\nexec = \"web_ui\"\n\
                       [[config.setting]]\nname = \"port\"\ntype = \"int\"\ndefault = 8770\n\
                       [[config.setting]]\nname = \"token\"\ntype = \"string\"\nrequired = true\n";
-        let legacy = "name = \"legacy\"\nversion = \"0.3.1\"\nproto = 1\nshape = \"provider\"\n\
-                      source = \"/src/legacy\"\nexec = \"afkd-legacy\"\n\
-                      [[trigger]]\nkind = \"legacy\"\nsettings = [\"team\"]\n";
         let kanban = crate::manifest_v2::kanban_fixture("@acme/kanban");
         let mut all: Vec<(&str, &str)> = vec![
             ("plugins/@acme/kanban/afkd-plugin.toml", &kanban),
             ("plugins/@examples/web_ui/afkd-plugin.toml", web_ui),
-            ("plugins/@local/legacy/afkd-plugin.toml", legacy),
         ];
         all.extend_from_slice(files);
         let (dir, entry) = write_tree(&all);
@@ -556,8 +549,8 @@ mod tests {
         // key, a jitter range on a key that takes none, a hook the manifest runs before the
         // run naming a run (the item the manifest's own handle type), and a companion's
         // config file against its typed `[config]`. Then the import
-        // rules: a file that does not import the plugin, a plugin that is not installed,
-        // and a proto 1 provider, reported once at its import.
+        // rules: a file that does not import the plugin, and a plugin that is not
+        // installed, reported once at its import.
         let (_dir, entry, providers) = installed_tree(&[
             ("daemon.afkd", "\n\nimport \"board\"\n"),
             (
@@ -584,17 +577,10 @@ develop :: service(kanban) {
                 r##"import "core"
 
 import "@acme/absent"
-import "@local/legacy"
 
 stray :: service(kanban.pr) {
   repo "acme/web"
   on_run(run: core.Run, pr: kanban.Pull_Request) {
-    $ make
-  }
-}
-
-old :: service(legacy) {
-  on_run(run: core.Run) {
     $ make
   }
 }
@@ -632,16 +618,11 @@ board/elsewhere.afkd:3:8: error: plugin "@acme/absent" is not installed
 import "@acme/absent"
        ^^^^^^^^^^^^^^
   hint: `afkd plugins` lists what is installed; `afkd install <source>` adds a plugin
-board/elsewhere.afkd:4:1: error: plugin "@local/legacy" has no proto 2 manifest
-import "@local/legacy"
-^^^^^^^^^^^^^^^^^^^^^^
-  note: a v2 config reads a plugin's kinds and actions from its proto 2 manifest
-  hint: `afkd update @local/legacy` once its author ships one
-board/elsewhere.afkd:6:18: error: unknown service kind "kanban.pr"
+board/elsewhere.afkd:5:18: error: unknown service kind "kanban.pr"
 stray :: service(kanban.pr) {
                  ^^^^^^^^^
   hint: no plugin named kanban is imported in this file: add import "@acme/kanban"
-board/elsewhere.afkd:8:29: error: unknown type "kanban.Pull_Request"
+board/elsewhere.afkd:7:29: error: unknown type "kanban.Pull_Request"
   on_run(run: core.Run, pr: kanban.Pull_Request) {
                             ^^^^^^^^^^^^^^^^^^^
   hint: no plugin named kanban is imported in this file: add import "@acme/kanban"
@@ -704,7 +685,6 @@ reviews :: service(kanban.pr) {
             "marks no main service kind",
             "unknown service kind",
             "is the main kind of plugin",
-            "has no proto 2 manifest",
             "expected int",
         ] {
             assert!(!rendered.contains(absent), "`{absent}` in:\n{rendered}");

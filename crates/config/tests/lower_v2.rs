@@ -838,7 +838,6 @@ fn every_installed_companion_lowers_with_its_file_by_value() {
             },
         ]
     );
-    assert!(config.plugins.is_empty(), "no v1 block stands in for one");
 
     // A comment and a respelled duration move nothing; a changed value does.
     let commented = with_companions(

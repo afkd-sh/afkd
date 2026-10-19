@@ -347,7 +347,8 @@ fn a_remote_validate_carries_the_daemons_own_plugin_manifest_fault() {
     assert!(
         first.contains(" ✗ ")
             && first.contains("afkd-plugin.toml")
-            && first.contains("declares plugin protocol 4; this afkd speaks 1"),
+            && first
+                .contains("declares plugin protocol 4; this afkd requires manifest v2 (proto = 2)"),
         "the manifest row leads the findings; stderr=\n{local_err}"
     );
     let consequence = local_err

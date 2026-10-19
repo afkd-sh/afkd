@@ -307,20 +307,6 @@ pub enum PluginVerbError {
         /// The one-line problem.
         problem: String,
     },
-    /// A kind the staged plugin declares is already provided by a plugin that is installed.
-    /// Refused in staging by the same rule discovery would have refused it by once placed.
-    #[error(
-        "it declares {role} kind `{kind}`, which plugin `{other}` already provides; \
-         uninstall that one first, or ask this plugin's author to rename the kind"
-    )]
-    KindCollision {
-        /// `trigger` or `worker`.
-        role: String,
-        /// The kind both declare.
-        kind: String,
-        /// The plugin that already provides it.
-        other: String,
-    },
     /// The manifest's declared `build` line ran and failed. Its whole captured output is
     /// carried: an install that says only "the build failed" has thrown away the one thing
     /// the operator needs.
@@ -444,23 +430,13 @@ pub fn install_plugin(
         });
     }
 
-    let prepared = prepare(
-        &root,
-        &facts,
-        &place,
-        &recorded,
-        &stage,
-        &plugins_root,
-        None,
-        &groups,
-        progress,
-    )?;
+    let prepared = prepare(&root, &facts, &place, &recorded, &stage, &groups, progress)?;
     mkdir_parent(&live)?;
     rename(&prepared, &live)?;
 
     // Nothing is placed on `PATH`, for any shape (ADR-0082 §10): a companion is run by the
-    // daemon once a `plugin` block names it, which is what keeps the install path from ever
-    // being a silent code-execution channel (§12).
+    // daemon, which is what keeps the install path from ever being a silent code-execution
+    // channel (§12).
     Ok(InstallReport {
         name: place,
         version: facts.version,
@@ -588,8 +564,6 @@ fn advance(
         &entry.name,
         &recorded,
         &stage,
-        plugins_root,
-        Some(&entry.name),
         groups,
         progress,
     )?;
@@ -872,17 +846,12 @@ fn fetch_and_peek(
 /// stranger's build line run on this host — and discovery deliberately does not check that
 /// `exec` exists (ADR-0082 §8), so nothing about validating first depends on the build
 /// having happened.
-// The staged tree, its facts, place and source, the two roots, the swap target, the spawn
-// chokepoint and the progress observer — each one concern, none a data clump worth a struct.
-#[allow(clippy::too_many_arguments)]
 fn prepare(
     root: &Path,
     facts: &ManifestFacts,
     place: &str,
     recorded: &str,
     stage: &StagingDir,
-    plugins_root: &Path,
-    replacing: Option<&str>,
     groups: &Arc<ChildProcessGroups>,
     progress: &dyn Fn(InstallProgress),
 ) -> Result<PathBuf, PluginVerbError> {
@@ -892,7 +861,7 @@ fn prepare(
     rename(root, &staged)?;
 
     record_source(&staged.join(MANIFEST_FILENAME), facts, recorded)?;
-    validate_staged(&named, &staged, facts, plugins_root, replacing)?;
+    validate_staged(&named, &staged, facts)?;
 
     // No `build` line ⇒ nothing is compiled and nothing about a toolchain is even looked
     // at, so a scripting plugin installs on a host with no compiler (ADR-0082 §10).
@@ -906,8 +875,7 @@ fn prepare(
 }
 
 /// Hold the staged plugin against the rules a placed one is held against — discovery's
-/// own [`Plugins::load_from`](crate::plugins::Plugins), over the one-entry `named/` root —
-/// and against the kinds already-installed plugins provide.
+/// own [`Plugins::load_from`](crate::plugins::Plugins), over the one-entry `named/` root.
 ///
 /// Going through discovery rather than re-checking by hand is the point: a manifest that
 /// installs is a manifest that resolves, because the same code said so.
@@ -915,8 +883,6 @@ fn validate_staged(
     named: &Path,
     staged: &Path,
     facts: &ManifestFacts,
-    plugins_root: &Path,
-    replacing: Option<&str>,
 ) -> Result<(), PluginVerbError> {
     let manifest_path = staged.join(MANIFEST_FILENAME);
     // `exec` is relative to the plugin's own directory (ADR-0082 §8). Discovery *tolerates*
@@ -966,31 +932,6 @@ fn validate_staged(
         });
     }
 
-    // A kind may be provided by one plugin at a time. `replacing` is the plugin being
-    // advanced, whose own kinds are about to be withdrawn — so it never collides with
-    // itself.
-    let (installed, _) = ProviderRegistry::load_plugins_from(plugins_root);
-    for (role, kinds) in [
-        (
-            "trigger",
-            staged_plugins.trigger_kinds().collect::<Vec<_>>(),
-        ),
-        ("worker", staged_plugins.worker_kinds().collect::<Vec<_>>()),
-    ] {
-        for kind in kinds {
-            let held = match role {
-                "trigger" => installed.trigger(kind),
-                _ => installed.worker(kind),
-            };
-            if let Some(other) = held.filter(|decl| Some(decl.plugin.as_str()) != replacing) {
-                return Err(PluginVerbError::KindCollision {
-                    role: role.to_string(),
-                    kind: kind.to_string(),
-                    other: other.plugin.clone(),
-                });
-            }
-        }
-    }
     Ok(())
 }
 
@@ -1259,8 +1200,8 @@ impl Holder {
 /// Every sentence naming a service that holds one of `plugin`'s kinds, empty when none does.
 ///
 /// Each kind the config names is looked up the way the build looks it up —
-/// [`Plugins::trigger`](crate::plugins::Plugins::trigger) and its worker twin, a proto 1
-/// kind by its bare name and a proto 2 one as the lowered `<install>.<kind>` — and held when
+/// [`Plugins::trigger`](crate::plugins::Plugins::trigger) and its worker twin, as the
+/// lowered `<install>.<kind>` — and held when
 /// the declaration that answers belongs to `plugin`. So the check reads structure and not
 /// the `"trigger linear"` strings `afkd plugins` displays, and a same-named kind under
 /// another install is a different kind. The sentence names the manifest's own kind, which
@@ -1440,21 +1381,21 @@ fn write(path: &Path, body: &str) -> Result<(), PluginVerbError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plugins::{PluginKind, Shape};
+    use crate::plugins::Shape;
     use std::os::unix::fs::PermissionsExt;
     use std::time::Instant;
 
     /// A realistic provider manifest, written the way a real out-of-tree plugin ships one:
     /// comments, a key order nothing sorts, an unknown top-level field the schema
-    /// deliberately tolerates, a duration-typed setting, a host requirement, and a worker
-    /// kind beside the trigger. `build` and `shape` are parameters because the cases below
-    /// turn exactly those two.
+    /// deliberately tolerates, a duration-typed setting, and a worker kind beside the
+    /// trigger. `build` and `shape` are parameters because the cases below turn exactly
+    /// those two.
     fn linear_manifest(version: &str, build: Option<&str>, shape: &str) -> String {
         format!(
             r#"# afkd-linear — the Linear board as a trigger.
 name = "linear"
 version = "{version}"
-proto = 1
+proto = 2
 shape = "{shape}"
 # Rewritten by `afkd install` to whatever it actually resolved:
 source = "https://github.com/example/afkd-linear"
@@ -1463,19 +1404,40 @@ exec = "afkd-linear"
 # A field this afkd does not know. Tolerated on purpose (ADR-0082 §6).
 homepage = "https://example.com/afkd-linear"
 
-[[trigger]]
-kind = "linear"
-settings = ["api_key", "team", "poll_interval", "label"]
-required = ["api_key", "team"]
-repeatable = ["label"]
-durations = ["poll_interval"]
-[[trigger.requires]]
-executable = "linear-cli"
-probe_args = ["--version"]
+[[kind]]
+role = "trigger"
+name = "linear"
+main = true
 
-[[worker]]
-kind = "linear-bot"
-settings = ["model"]
+  [[kind.setting]]
+  type = "string"
+  name = "api_key"
+  required = true
+
+  [[kind.setting]]
+  name = "team"
+  required = true
+  type = "string"
+
+  [[kind.setting]]
+  name = "poll_interval"
+  type = "duration"
+
+  [[kind.setting]]
+  name = "label"
+  type = "list[string]"
+
+  [[kind.slot]]
+  name = "on_run"
+  param = [ {{ name = "run", type = "afkd.Run" }} ]
+
+[[kind]]
+name = "bot"
+role = "worker"
+
+  [[kind.setting]]
+  name = "model"
+  type = "string"
 "#,
             build_line = match build {
                 Some(line) => format!("build = \"{line}\"\n"),
@@ -1504,7 +1466,6 @@ settings = ["model"]
     fn prepare_fixture(
         work_root: &Path,
         fixture: &Path,
-        plugins_root: &Path,
     ) -> (StagingDir, Result<PathBuf, PluginVerbError>) {
         let config_dir = work_root.join("config");
         let groups = ChildProcessGroups::new();
@@ -1519,8 +1480,6 @@ settings = ["model"]
                 &install_name(&facts.name),
                 &recorded,
                 &stage,
-                plugins_root,
-                None,
                 &groups,
                 &|_| {},
             )
@@ -1546,9 +1505,8 @@ settings = ["model"]
             "checkout",
             &linear_manifest("0.3.1", None, "provider"),
         );
-        let plugins_root = root.path().join("config").join("plugins");
 
-        let (stage, prepared) = prepare_fixture(root.path(), &fixture, &plugins_root);
+        let (stage, prepared) = prepare_fixture(root.path(), &fixture);
         let prepared = prepared.expect("a good plugin prepares");
 
         // The prepared tree is named for the manifest, not for the source directory —
@@ -1572,7 +1530,7 @@ settings = ["model"]
     #[test]
     fn the_source_splice_preserves_comments_unknown_fields_and_key_order() {
         // The realistic-input rule: the manifest carries a comment above the spliced key,
-        // an unknown top-level field, a `[[trigger]]` table after it, and a multi-byte
+        // an unknown top-level field, a `[[kind]]` table after it, and a multi-byte
         // value — every one of which a serde round-trip through a writer would lose.
         let root = tempfile::tempdir().expect("tempdir");
         let manifest = "# afkd-linear\n\
@@ -1580,13 +1538,15 @@ settings = ["model"]
                         # a comment directly above the spliced key\n\
                         source = \"https://github.com/example/afkd-linear\"\n\
                         version = \"0.3.1\"\n\
-                        proto = 1\n\
+                        proto = 2\n\
                         shape = \"provider\"\n\
                         exec = \"afkd-linear\"\n\
                         description = \"リニアの板を読む\"\n\
                         \n\
-                        [[trigger]]\n\
-                        kind = \"linear\"\n";
+                        [[kind]]\n\
+                        name = \"linear\"\n\
+                        role = \"trigger\"\n\
+                        slot = [ { name = \"on_run\", param = [ { name = \"run\", type = \"afkd.Run\" } ] } ]\n";
         // Under a directory named for the plugin, so the re-read below can go through
         // discovery's own loader rather than a second parser.
         let home = root.path().join("linear");
@@ -1644,30 +1604,31 @@ settings = ["model"]
     #[test]
     fn a_manifest_afkd_cannot_believe_aborts_and_clears_the_stage() {
         // TOML that does not parse,
-        // a protocol this build does not speak, and a kind shadowing a built-in.
+        // a protocol this build does not speak, and a typed table the manifest reader
+        // refuses.
         let cases: [(&str, &str, &str); 3] = [
             (
                 "unparsable",
-                "name = \"linear\"\nversion = 0.3.1\nproto = 1\n",
+                "name = \"linear\"\nversion = 0.3.1\nproto = 2\n",
                 "TOML parse error",
             ),
             (
                 "skewed",
-                &linear_manifest("0.3.1", None, "provider").replace("proto = 1", "proto = 3"),
+                &linear_manifest("0.3.1", None, "provider").replace("proto = 2", "proto = 3"),
                 "plugin protocol 3",
             ),
             (
-                "shadowing",
+                "reserved",
                 &linear_manifest("0.3.1", None, "provider")
-                    .replace("kind = \"linear\"", "kind = \"interval\""),
-                "which is built in",
+                    .replace("name = \"api_key\"", "name = \"work_dir\""),
+                "a key every service has",
             ),
         ];
         for (label, manifest, needle) in cases {
             let root = tempfile::tempdir().expect("tempdir");
             let fixture = plant_source(root.path(), label, manifest);
             let plugins_root = root.path().join("config").join("plugins");
-            let (stage, out) = prepare_fixture(root.path(), &fixture, &plugins_root);
+            let (stage, out) = prepare_fixture(root.path(), &fixture);
 
             let fault = out.expect_err(&format!("{label} must be refused"));
             assert!(
@@ -1687,7 +1648,6 @@ settings = ["model"]
         // Discovery tolerates it because discovery never runs anything; install *places*
         // the tree, and the daemon would then run a file the plugin does not own.
         let root = tempfile::tempdir().expect("tempdir");
-        let plugins_root = root.path().join("config").join("plugins");
         for escape in ["../../../usr/bin/id", "/usr/bin/id", "nested/../../escape"] {
             let fixture = plant_source(
                 root.path(),
@@ -1695,7 +1655,7 @@ settings = ["model"]
                 &linear_manifest("0.3.1", None, "provider")
                     .replace("exec = \"afkd-linear\"", &format!("exec = \"{escape}\"")),
             );
-            let (stage, out) = prepare_fixture(root.path(), &fixture, &plugins_root);
+            let (stage, out) = prepare_fixture(root.path(), &fixture);
             let fault = out.expect_err(&format!("{escape:?} must be refused"));
             assert!(
                 fault
@@ -1713,42 +1673,9 @@ settings = ["model"]
             &linear_manifest("0.3.1", None, "provider")
                 .replace("exec = \"afkd-linear\"", "exec = \"bin/afkd-linear\""),
         );
-        let (stage, out) = prepare_fixture(root.path(), &fixture, &plugins_root);
+        let (stage, out) = prepare_fixture(root.path(), &fixture);
         out.expect("a nested exec is fine");
         drop(stage);
-    }
-
-    #[test]
-    fn a_kind_another_installed_plugin_provides_is_refused() {
-        let root = tempfile::tempdir().expect("tempdir");
-        // An already-installed plugin under a different name providing the same kind.
-        let plugins_root = root.path().join("config").join("plugins");
-        let other = plugins_root.join("linear-legacy");
-        fs::create_dir_all(&other).expect("mk");
-        fs::write(
-            other.join(MANIFEST_FILENAME),
-            linear_manifest("0.1.0", None, "provider")
-                .replace("name = \"linear\"", "name = \"linear-legacy\""),
-        )
-        .expect("write");
-
-        let fixture = plant_source(
-            root.path(),
-            "checkout",
-            &linear_manifest("0.3.1", None, "provider"),
-        );
-        let (stage, out) = prepare_fixture(root.path(), &fixture, &plugins_root);
-
-        let fault = out.expect_err("a colliding kind is refused");
-        assert!(
-            matches!(fault, PluginVerbError::KindCollision { .. }),
-            "{fault}"
-        );
-        let rendered = fault.to_string();
-        assert!(rendered.contains("linear-legacy"), "{rendered}");
-        assert!(rendered.contains("trigger kind `linear`"), "{rendered}");
-        assert!(!cleared(stage).exists());
-        assert!(!plugins_root.join("linear").exists());
     }
 
     #[test]
@@ -1764,7 +1691,7 @@ settings = ["model"]
             ),
         );
         let plugins_root = root.path().join("config").join("plugins");
-        let (stage, out) = prepare_fixture(root.path(), &fixture, &plugins_root);
+        let (stage, out) = prepare_fixture(root.path(), &fixture);
 
         let fault = out.expect_err("a failing build must abort the install");
         let rendered = fault.to_string();
@@ -1783,14 +1710,13 @@ settings = ["model"]
         // The SAME fixture with a build
         // line naming a program that is not there fails, so the pass is not vacuous.
         let root = tempfile::tempdir().expect("tempdir");
-        let plugins_root = root.path().join("config").join("plugins");
 
         let quiet = plant_source(
             root.path(),
             "quiet",
             &linear_manifest("0.3.1", None, "provider"),
         );
-        let (stage, out) = prepare_fixture(root.path(), &quiet, &plugins_root);
+        let (stage, out) = prepare_fixture(root.path(), &quiet);
         let prepared = out.expect("a plugin with no build line prepares");
         let mode = fs::metadata(prepared.join("afkd-linear"))
             .expect("stat exec")
@@ -1808,7 +1734,7 @@ settings = ["model"]
             "loud",
             &linear_manifest("0.3.1", Some("afkd-no-such-compiler --release"), "provider"),
         );
-        let (stage, out) = prepare_fixture(root.path(), &loud, &plugins_root);
+        let (stage, out) = prepare_fixture(root.path(), &loud);
         drop(stage);
         assert!(
             out.is_err(),
@@ -2150,27 +2076,27 @@ quiet :: service(manual) {
             InstalledPlugin {
                 name: "linear".into(),
                 version: "0.3.1".into(),
-                proto: 1,
+                proto: crate::plugins::PROTO_V2,
                 shape: Shape::Provider,
                 source: "https://github.com/example/afkd-linear".into(),
-                kinds: vec!["trigger linear".into()],
+                kinds: vec!["service linear".into()],
                 skills: Vec::new(),
-                config: None,
+                exec: Some(PathBuf::from("/srv/plugins/linear/afkd-linear")),
                 dir: PathBuf::from("/srv/plugins/linear"),
-                schema: None,
+                schema: afkd_lang::PluginSchema::default(),
                 ignored_values: Vec::new(),
             },
             InstalledPlugin {
                 name: "notify".into(),
                 version: "1.0.0".into(),
-                proto: 1,
+                proto: crate::plugins::PROTO_V2,
                 shape: Shape::Companion,
                 source: "/srv/plugins/notify".into(),
                 kinds: Vec::new(),
                 skills: Vec::new(),
-                config: Some(PluginKind::companion_stub("notify")),
+                exec: Some(PathBuf::from("/srv/plugins/notify/notify")),
                 dir: PathBuf::from("/srv/plugins/notify"),
-                schema: None,
+                schema: afkd_lang::PluginSchema::default(),
                 ignored_values: Vec::new(),
             },
         ];
@@ -2211,7 +2137,7 @@ quiet :: service(manual) {
     /// nothing and left no staging tree.
     fn install_refusal(root: &Path, fixture: &Path) -> String {
         let plugins_root = root.join("config").join("plugins");
-        let (stage, out) = prepare_fixture(root, fixture, &plugins_root);
+        let (stage, out) = prepare_fixture(root, fixture);
         let fault = out.expect_err("the manifest must be refused");
         assert!(!cleared(stage).exists(), "staging is cleared");
         assert!(!plugins_root.exists(), "nothing reaches the plugins root");
@@ -2337,9 +2263,8 @@ quiet :: service(manual) {
             assert_eq!(install_refusal(root.path(), &fixture), expected, "{label}");
         }
         // The same plugin without the table installs.
-        let plugins_root = root.path().join("config").join("plugins");
         let fixture = plant_kanban(root.path(), "none", "@acme/kanban", &|m| m);
-        let (_stage, out) = prepare_fixture(root.path(), &fixture, &plugins_root);
+        let (_stage, out) = prepare_fixture(root.path(), &fixture);
         out.expect("a manifest with no value installs");
     }
 
@@ -2366,14 +2291,14 @@ quiet :: service(manual) {
     }
 
     #[test]
-    fn two_plugins_sharing_a_leaf_both_install_and_a_proto_1_hyphen_still_does() {
-        // No leaf-uniqueness rule: a proto 2 plugin's kinds live in its own namespace, so
+    fn two_plugins_sharing_a_leaf_both_install() {
+        // No leaf-uniqueness rule: a plugin's kinds live in its own namespace, so
         // `@acme/kanban` and `@other/kanban` install side by side, same kinds and all.
         let root = tempfile::tempdir().expect("tempdir");
         let plugins_root = root.path().join("config").join("plugins");
         for name in ["@acme/kanban", "@other/kanban"] {
             let fixture = plant_kanban(root.path(), &name.replace('/', "-"), name, &|m| m);
-            let (stage, prepared) = prepare_fixture(root.path(), &fixture, &plugins_root);
+            let (stage, prepared) = prepare_fixture(root.path(), &fixture);
             let prepared = prepared.unwrap_or_else(|err| panic!("{name} installs: {err}"));
             let live = plugins_root.join(name);
             mkdir_parent(&live).expect("scope");
@@ -2385,17 +2310,50 @@ quiet :: service(manual) {
             .map(|p| p.name)
             .collect();
         assert_eq!(installed, ["@acme/kanban", "@other/kanban"]);
+    }
 
-        // The §16.2 leaf rules are proto 2's: an installed proto 1 plugin with a hyphen in
-        // its leaf keeps installing and updating.
-        let fixture = plant_source(
-            root.path(),
-            "web-top",
-            &linear_manifest("0.3.1", None, "provider")
-                .replace("name = \"linear\"", "name = \"@acme/web-top\""),
+    /// A proto 1 manifest — the untyped `[[trigger]]` list with its nested
+    /// `[[trigger.block]]` lifecycle vocabulary — is refused by install's peek and by the
+    /// staged discovery alike, with the one sentence naming manifest v2, and nothing is
+    /// placed.
+    #[test]
+    fn a_proto_1_manifest_is_refused_naming_manifest_v2() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let proto_1 = "# afkd-linear, before manifest v2.\n\
+                       name = \"linear\"\nversion = \"0.2.0\"\nproto = 1\nshape = \"provider\"\n\
+                       source = \"https://github.com/example/afkd-linear\"\n\
+                       exec = \"afkd-linear\"\n\
+                       \n[[trigger]]\nkind = \"linear\"\n\
+                       settings = [\"api_key\", \"team\", \"on_done\"]\n\
+                       required = [\"api_key\", \"team\"]\n\
+                       \n[[trigger.block]]\npath = \"on_done\"\n\
+                       settings = [\"add_label\", \"comment\"]\nrepeatable = [\"add_label\"]\n";
+        let want = "declares plugin protocol 1; this afkd requires manifest v2 (proto = 2)";
+
+        let fixture = plant_source(root.path(), "checkout", proto_1);
+        assert_eq!(
+            manifest_facts(&fixture.join(MANIFEST_FILENAME)).map(|facts| facts.name),
+            Err(want.to_string())
         );
-        let (_stage, prepared) = prepare_fixture(root.path(), &fixture, &plugins_root);
-        prepared.expect("a proto 1 hyphenated leaf installs");
+        let (faults_root, faults) = {
+            let staged = root.path().join("staged");
+            plant_source(&staged, "linear", proto_1);
+            let (plugins, faults) = ProviderRegistry::load_plugins_from(&staged);
+            assert!(plugins.is_empty(), "{:?}", plugins.installed());
+            (staged, faults)
+        };
+        match faults.as_slice() {
+            [afkd_config::ConfigError::PluginManifest { path, problem }] => {
+                assert_eq!(path, &faults_root.join("linear").join(MANIFEST_FILENAME));
+                assert_eq!(problem, want);
+            }
+            other => panic!("one manifest fault, got {other:?}"),
+        }
+
+        let (stage, out) = prepare_fixture(root.path(), &fixture);
+        assert!(out.is_err(), "the peek refuses before anything is staged");
+        drop(stage);
+        assert!(!root.path().join("config").join("plugins").exists());
     }
 
     #[test]
@@ -2413,7 +2371,7 @@ quiet :: service(manual) {
         });
         let edited = fs::read_to_string(fixture.join(MANIFEST_FILENAME)).expect("read");
         assert!(edited.contains("{ name = \"run\", type = \"afkd.Run\" }, { name = \"card\""));
-        let (stage, prepared) = prepare_fixture(root.path(), &fixture, &plugins_root);
+        let (stage, prepared) = prepare_fixture(root.path(), &fixture);
         let prepared = prepared.unwrap_or_else(|err| panic!("the release installs: {err}"));
         let live = plugins_root.join("@acme/kanban");
         mkdir_parent(&live).expect("scope");
@@ -2543,8 +2501,11 @@ quiet :: service(manual) {
             let path = root.path().join(MANIFEST_FILENAME);
             fs::write(
                 &path,
-                linear_manifest("0.3.1", None, "provider")
-                    .replace("name = \"linear\"", &format!("name = \"{hostile}\"")),
+                linear_manifest("0.3.1", None, "provider").replacen(
+                    "name = \"linear\"",
+                    &format!("name = \"{hostile}\""),
+                    1,
+                ),
             )
             .expect("write");
             let problem = manifest_facts(&path).expect_err(&format!("{hostile:?} is refused"));

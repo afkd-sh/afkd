@@ -2155,12 +2155,6 @@ fn cases() -> Vec<Case> {
             "import \"core\"; import \"core:daily\"; import \"vendor:claude\"\ngroomer :: agent(claude) {\n  session per_claim\n}\n\nnightly :: service(daily) {\n  at \"03:00\"\n  on_run(run: core.Run) {\n    _ = groomer <- \"groom the backlog — 整理\"\n  }\n}\n",
         ),
         main_case(
-            "settings/plugin_without_a_manifest",
-            "has no proto 2 manifest",
-            "import \"@acme/legacy\"\n",
-        )
-        .installed(&[("@acme/legacy", Provider)]),
-        main_case(
             "settings/plugin_setting_without_a_file",
             "missing required setting \"token\" for plugin @examples/web_ui",
             "LABEL :: \"日本\"\n",
@@ -2390,7 +2384,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 325;
+const SITES: usize = 324;
 
 #[test]
 fn the_catalogue_covers_every_site() {

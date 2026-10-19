@@ -207,7 +207,6 @@ pub fn check<'p>(program: &'p Program, resolved: &Resolved<'p>, opts: &CheckOpti
     checker.walk_all();
     checker.recursion();
     checker.reach();
-    checker.plugin_imports();
     checker.plugin_configs();
     checker.finish()
 }

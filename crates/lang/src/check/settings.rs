@@ -17,8 +17,7 @@
 //!   reach. `session per_claim` on it under a service whose trigger claims nothing is an
 //!   error at the word, once.
 //! - **Plugin kinds** (§16.3): `K(leaf)` is the plugin's main kind of the role, and
-//!   `K(leaf.kind)` any other. A provider whose manifest has no schema (a proto 1 one)
-//!   is an error at each import of it, and has no kinds.
+//!   `K(leaf.kind)` any other.
 //! - **An invalid agent `timeout`** is one that is not a duration, or is not above `0s`.
 //! - **Monthly warnings follow v1**: days 29 to 31, and `fifth_<mon…sun>`, but not
 //!   `fifth_weekday` or any `last` token (ADR-0078).
@@ -1396,43 +1395,6 @@ impl<'a> Checker<'a> {
         }
         for (file, diag) in diags {
             self.push(file, diag);
-        }
-    }
-
-    /// §16.1, §16.3: each import of a provider plugin whose manifest has no schema, a
-    /// proto 1 one, so the file can use none of it. An import the resolver refused binds
-    /// nothing, and is not reported again.
-    pub(super) fn plugin_imports(&mut self) {
-        let program = self.program;
-        let files = program.packages.values().flat_map(|p| &p.files);
-        for (file, import) in files.flat_map(|f| f.imports.plugins.iter().map(|i| (f.id, i))) {
-            let name = &import.name;
-            let bound = self
-                .resolved
-                .files
-                .get(&file)
-                .is_some_and(|scope| scope.plugins.values().any(|p| &p.install == name));
-            if !bound {
-                continue;
-            }
-            let provider = self
-                .opts
-                .installed
-                .iter()
-                .any(|p| &p.name == name && p.shape == PluginShape::Provider);
-            if provider && self.opts.schemas.plugin(name).is_none() {
-                self.push(
-                    file,
-                    Diagnostic::error(
-                        import.span,
-                        format!("plugin \"{name}\" has no proto 2 manifest"),
-                    )
-                    .note(
-                        "a v2 config reads a plugin's kinds and actions from its proto 2 manifest",
-                    )
-                    .hint(format!("`afkd update {name}` once its author ships one")),
-                );
-            }
         }
     }
 

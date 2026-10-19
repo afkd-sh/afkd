@@ -2895,8 +2895,9 @@ pub(crate) fn validation_fixture() -> crate::ValidateCard {
             // A wiring fault with a fix, quoting a wide/unicode name in its body.
             finding(
                 &root,
-                ConfigError::UnknownPlugin {
-                    name: "@acme/部署-webui".into(),
+                ConfigError::UnknownKind {
+                    role: "trigger".into(),
+                    kind: "@acme/部署-webui".into(),
                     line: 3,
                     suggestion: Some("@acme/部署-webgui".into()),
                 },

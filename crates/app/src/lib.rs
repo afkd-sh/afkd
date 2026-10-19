@@ -133,7 +133,7 @@ mod plugincall;
 // `PluginCalls` seam.
 
 mod companion;
-// The companion half of ADR-0082: the daemon runs one child per `plugin NAME { … }` block,
+// The companion half of ADR-0082: the daemon runs one child per installed companion,
 // keeps it alive, and ends it on the way down. Reached only by `headless`, which owns the
 // lifetime, and by `factories`, which folds the registry and the config into its specs.
 
@@ -142,9 +142,7 @@ mod factories;
 // staying callers (`build_services`, `build_service`) and `mod tests` keep naming
 // its items by bare name. Nothing here is part of the crate's public API.
 pub use factories::ProviderRegistry;
-use factories::{
-    build_worker_router, validate_plugin_blocks, BuiltTrigger, ServiceCtx, TriggerProvision,
-};
+use factories::{build_worker_router, BuiltTrigger, ServiceCtx, TriggerProvision};
 
 mod reconcile;
 // The ADR-0028 reload reconcile model moved to the sibling `reconcile` module; the
@@ -391,9 +389,8 @@ pub fn load(path: impl AsRef<Path>, providers: &ProviderRegistry) -> Result<Conf
     Ok(config)
 }
 
-/// The client verbs' best-effort read for the client defaults — a v1 config's `top { }`
-/// and `keys { }`, or the `top.afkd` beside a v2 entry file, read whether or not a
-/// `daemon.afkd` exists (lang-v2 §17.2). `None` when that does not load, so the defaults
+/// The client verbs' best-effort read for the client defaults — the `top.afkd` beside the
+/// entry file, read whether or not a `daemon.afkd` exists (lang-v2 §17.2). `None` when that does not load, so the defaults
 /// apply. Warnings are dropped: they belong to the config commands and the run, not to
 /// every verb.
 pub(crate) fn load_quiet(path: impl AsRef<Path>) -> Option<Config> {
@@ -410,8 +407,8 @@ pub(crate) fn load_quiet(path: impl AsRef<Path>) -> Option<Config> {
 /// prints them ahead of the host section. Splitting emission from loading is what keeps
 /// a single load path while letting each surface choose how to surface a warning.
 ///
-/// The language switch (lang-v2 §21.3) sits one layer down, in `configload`, so every
-/// caller of this body reads a v2 config the same way it reads a v1 one.
+/// The read itself sits one layer down, in `configload`, so every caller of this body
+/// reads the config the same way.
 fn load_returning(
     path: impl AsRef<Path>,
     providers: &ProviderRegistry,
@@ -630,10 +627,6 @@ fn collect_wiring_errors(
         ),
         Err(e) => errors.push(e),
     }
-    // Every `plugin NAME { … }` block against what is installed (ADR-0082 §1).
-    // **Accumulating**, unlike the whole-config sandbox check below: each block is
-    // independent, so four bad blocks card as four rather than masking one another.
-    errors.extend(validate_plugin_blocks(providers, config));
     // Each defined sandbox policy's load-time well-formedness (ADR-0011 §6).
     let registry = sandbox_registry(&config.sandboxes);
     let all_stack = SandboxStack(registry.iter().map(|(_, p)| p.clone()).collect());
@@ -1442,12 +1435,6 @@ fn build_selected(
         problem: err.message().to_string(),
     })?;
 
-    // The same `plugin` block check `validate` cards, on the **run** path (ADR-0082 §1),
-    // so a config the surface refuses can never be the one the daemon comes up on.
-    if let Some(err) = validate_plugin_blocks(providers, config).into_iter().next() {
-        return Err(err);
-    }
-
     let name_width = name_width(config);
 
     // The real filesystem the per-service build reads skill manifests through
@@ -1881,18 +1868,6 @@ fn build_service(
     // construct by kind. `doctor` walks the built graph reading this field; the
     // supervisor ignores it.
     let mut host_requirements: Vec<HostRequirement> = worker_requirements.to_vec();
-    // A **plugin** trigger's own declarations join them (ADR-0082): a built-in trigger
-    // needs nothing but the network, but an out-of-tree one names an executable in its
-    // manifest, and `doctor` would otherwise stay silent about the one dependency the
-    // operator cannot see in the binary. Read from the registry as declared data, exactly
-    // as the worker path reads its factory's — the wiring names no plugin and no kind.
-    if let Some(decl) = providers.plugin_trigger(&kind) {
-        for req in &decl.requires {
-            if !host_requirements.contains(req) {
-                host_requirements.push(req.clone());
-            }
-        }
-    }
     for (name, stack) in confinable_stacks(config, service, registry) {
         let req = HostRequirement::Confinable { name, stack };
         if !host_requirements.contains(&req) {
@@ -5058,7 +5033,7 @@ mod tests {
         let providers = registry_with(
             plugins_root.path(),
             "inbox",
-            "name = \"inbox\"\nversion = \"0.3.1\"\nproto = 1\nshape = \"conf-pack\"\n\
+            "name = \"inbox\"\nversion = \"0.3.1\"\nproto = 2\nshape = \"conf-pack\"\n\
              source = \"https://github.com/example/afkd-inbox\"\n",
         );
         let work = tempfile::tempdir().expect("tempdir");
@@ -6718,35 +6693,52 @@ from . import helper
 
     // --- ADR-0082: kinds resolved from an installed plugin manifest ---------------
 
-    /// A realistic provider manifest for the wiring tests: a forge-shaped trigger with a
-    /// required credential, a repeatable filter, a duration-typed poll interval and a host
-    /// tool, plus a worker kind with its own duration key and tool.
+    /// A realistic provider manifest for the wiring tests: a forge-shaped main trigger
+    /// with two required credentials, a `list` filter and a duration-typed poll interval,
+    /// plus a worker kind with a duration of its own.
     fn plugin_manifest() -> &'static str {
         r#"
 name = "linear"
 version = "0.3.1"
-proto = 1
+proto = 2
 shape = "provider"
 source = "https://github.com/example/afkd-linear"
 exec = "afkd-linear"
 
-[[trigger]]
-kind = "linear"
-settings = ["api_key", "team", "poll_interval", "label"]
-required = ["api_key", "team"]
-repeatable = ["label"]
-durations = ["poll_interval"]
-[[trigger.requires]]
-executable = "linear-cli"
-probe_args = ["--version"]
+[[kind]]
+name = "linear"
+role = "trigger"
+main = true
 
-[[worker]]
-kind = "linear-bot"
-settings = ["model", "think_time"]
-durations = ["think_time"]
-[[worker.requires]]
-executable = "linear-bot"
-probe_args = ["--version"]
+  [[kind.setting]]
+  name = "api_key"
+  type = "string"
+  required = true
+
+  [[kind.setting]]
+  name = "team"
+  type = "string"
+  required = true
+
+  [[kind.setting]]
+  name = "poll_interval"
+  type = "duration"
+
+  [[kind.setting]]
+  name = "label"
+  type = "list[string]"
+
+  [[kind.slot]]
+  name = "on_run"
+  param = [ { name = "run", type = "afkd.Run" } ]
+
+[[kind]]
+name = "bot"
+role = "worker"
+
+  [[kind.setting]]
+  name = "think_time"
+  type = "duration"
 "#
     }
 
@@ -6771,53 +6763,9 @@ probe_args = ["--version"]
     /// The registry that discovers whatever is planted under `root` — the real discovery
     /// walk, so a fixture is held to exactly the rules a placed plugin is.
     fn registry_over(root: &Path) -> ProviderRegistry {
-        let builtin = ProviderRegistry::builtin();
-        let (plugins, faults) = plugins::Plugins::load_from(
-            root,
-            plugins::Builtins {
-                triggers: &builtin.trigger_kinds(),
-                workers: &builtin.worker_kinds(),
-            },
-        );
+        let (plugins, faults) = plugins::Plugins::load_from(root);
         assert!(faults.is_empty(), "fixture manifest is broken: {faults:?}");
         ProviderRegistry::with_plugins(plugins)
-    }
-
-    /// The fixture registry over a fresh tempdir, with the realistic `linear` manifest.
-    /// The `TempDir` is returned so the caller keeps the root alive.
-    fn linear_registry() -> (tempfile::TempDir, ProviderRegistry) {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let providers = registry_with(tmp.path(), "linear", plugin_manifest());
-        (tmp, providers)
-    }
-
-    #[test]
-    fn the_candidate_set_includes_plugin_kinds() {
-        // The did-you-mean candidate set is built-ins PLUS what is installed, so a
-        // typo of a plugin kind gets the hint a built-in's typo gets — through the very
-        // `nearest_keyword` call the two `UnknownKind` sites make.
-        let (_tmp, providers) = linear_registry();
-        let triggers = providers.trigger_kinds();
-        assert!(triggers.contains(&"linear"), "{triggers:?}");
-        assert!(triggers.contains(&INTERVAL_KIND), "built-ins survive");
-        assert!(
-            triggers.windows(2).all(|pair| pair[0] < pair[1]),
-            "sorted: {triggers:?}"
-        );
-        assert_eq!(
-            afkd_config::nearest_keyword("linaer", &triggers),
-            Some("linear".to_string())
-        );
-        let workers = providers.worker_kinds();
-        assert_eq!(
-            afkd_config::nearest_keyword("linear-bo", &workers),
-            Some("linear-bot".to_string())
-        );
-        // And the built-in registry does not: the candidate set widens only where a
-        // manifest was actually loaded.
-        assert!(!ProviderRegistry::builtin()
-            .trigger_kinds()
-            .contains(&"linear"));
     }
 
     #[test]
@@ -6858,8 +6806,8 @@ probe_args = ["--version"]
             (
                 "zed",
                 plugin_manifest()
-                    .replace("name = \"linear\"", "name = \"zed\"")
-                    .replace("proto = 1", "proto = 4"),
+                    .replacen("name = \"linear\"", "name = \"zed\"", 1)
+                    .replace("proto = 2", "proto = 4"),
             ),
         ] {
             std::fs::create_dir_all(root.join(name)).expect("plugin dir");
@@ -6884,7 +6832,7 @@ probe_args = ["--version"]
         // A path-located variant: the card renders the bare path, never a `:0`.
         assert_eq!(findings[0].error.line(), None);
         assert!(
-            providers.trigger("linear").is_some(),
+            providers.trigger("@local/linear.linear").is_some(),
             "the good plugin still loads beside the broken one"
         );
         // `installed_strict` is the same walk, first-fault: daemon start, `doctor` and the
@@ -6894,7 +6842,7 @@ probe_args = ["--version"]
                 assert_eq!(path, root.join("zed").join(plugins::MANIFEST_FILENAME));
                 assert_eq!(
                     problem,
-                    "declares plugin protocol 4; this afkd speaks 1 and 2"
+                    "declares plugin protocol 4; this afkd requires manifest v2 (proto = 2)"
                 );
             }
             Err(other) => panic!("expected a PluginManifest fault, got {other:?}"),
@@ -6914,8 +6862,8 @@ probe_args = ["--version"]
             std::fs::write(
                 root.join(name).join(plugins::MANIFEST_FILENAME),
                 plugin_manifest()
-                    .replace("name = \"linear\"", &format!("name = \"{name}\""))
-                    .replace("proto = 1", "proto = 3"),
+                    .replacen("name = \"linear\"", &format!("name = \"{name}\""), 1)
+                    .replace("proto = 2", "proto = 3"),
             )
             .expect("manifest");
         }
@@ -6962,7 +6910,9 @@ probe_args = ["--version"]
                 file: manifest.clone(),
                 error: ConfigError::PluginManifest {
                     path: manifest.clone(),
-                    problem: "declares plugin protocol 2; this afkd speaks 1".to_string(),
+                    problem: "declares plugin protocol 3; this afkd requires manifest v2 \
+                              (proto = 2)"
+                        .to_string(),
                 },
             }],
         );

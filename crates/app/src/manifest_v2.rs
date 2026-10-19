@@ -1,10 +1,10 @@
 //! The proto 2 plugin manifest (ADR-0083, lang-v2 §16.2-§16.4), as the app reads it: the
 //! format and its rules are [`afkd_lang::manifest`]'s, which reads the typed tables into
-//! the checker's [`PluginSchema`]. The app adds what only it needs: a companion's
-//! `[config]` as the v1 `plugin NAME { … }` block's vocabulary.
+//! the checker's [`PluginSchema`]. The app adds what only it needs: the header's
+//! [`Shape`], mapped onto the lang crate's.
 
 use afkd_lang::manifest;
-use afkd_lang::{PluginSchema, PluginShape, ValueType};
+use afkd_lang::{PluginSchema, PluginShape};
 
 use crate::plugins::Shape;
 
@@ -19,20 +19,6 @@ pub(crate) struct V2 {
     /// The names of the `[[value]]` tables it still declares, which are not read: a
     /// plugin exposes no values ([`manifest::Manifest::ignored_values`]).
     pub(crate) ignored_values: Vec<String>,
-    /// A companion's `[config]` as the v1 `plugin NAME { … }` block's vocabulary, so a v1
-    /// config still runs a proto 2 companion.
-    pub(crate) config_vocab: Option<ConfigVocab>,
-}
-
-/// A companion's typed `[config]` folded into the four v1 vocabulary lists.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct ConfigVocab {
-    pub(crate) settings: Vec<String>,
-    pub(crate) required: Vec<String>,
-    /// The `list[…]`-typed settings.
-    pub(crate) repeatable: Vec<String>,
-    /// The `duration`-typed settings.
-    pub(crate) durations: Vec<String>,
 }
 
 /// Read the v2 tables of the manifest `text` of plugin `install` (`@scope/leaf`), whose
@@ -44,31 +30,10 @@ pub(crate) fn read(text: &str, install: &str, shape: Shape) -> Result<V2, String
         Shape::ConfPack => PluginShape::ConfPack,
     };
     let read = manifest::read(text, install, shape)?;
-    let config_vocab = match &read.schema.config {
-        Some(config) => {
-            let mut vocab = ConfigVocab::default();
-            for key in &config.keys {
-                vocab.settings.push(key.name.clone());
-                if key.required {
-                    vocab.required.push(key.name.clone());
-                }
-                match key.ty {
-                    ValueType::List(_) => vocab.repeatable.push(key.name.clone()),
-                    ValueType::Duration => vocab.durations.push(key.name.clone()),
-                    _ => {}
-                }
-            }
-            Some(vocab)
-        }
-        // A companion without `[config]` takes an empty v1 block, as under proto 1.
-        None if shape == PluginShape::Companion => Some(ConfigVocab::default()),
-        None => None,
-    };
     Ok(V2 {
         schema: read.schema,
         listing: read.listing,
         ignored_values: read.ignored_values,
-        config_vocab,
     })
 }
 
@@ -93,7 +58,7 @@ mod tests {
         SlotSig, Timing,
     };
     use afkd_lang::types::Type;
-    use afkd_lang::{Entries, Float, Schema, Value};
+    use afkd_lang::{Entries, Float, Schema, Value, ValueType};
 
     use super::*;
 
@@ -553,7 +518,6 @@ name = "lock"
                 "withable kanban.lock",
             ]
         );
-        assert_eq!(read.config_vocab, None);
         assert!(read.ignored_values.is_empty());
     }
 
@@ -570,7 +534,7 @@ name = "lock"
     }
 
     #[test]
-    fn a_companion_config_is_typed_and_folds_into_the_v1_vocabulary() {
+    fn a_companion_config_is_typed() {
         let tables = "[config]\n\
             [[config.setting]]\nname = \"port\"\ntype = \"int\"\ndefault = 8770\n\
             [[config.setting]]\nname = \"token\"\ntype = \"string\"\nrequired = true\n\
@@ -589,26 +553,10 @@ name = "lock"
             config.key("refresh").and_then(|k| k.default.clone()),
             Some(Value::Duration(30_000))
         );
-        assert_eq!(
-            read.config_vocab,
-            Some(ConfigVocab {
-                settings: vec![
-                    "port".into(),
-                    "token".into(),
-                    "allow".into(),
-                    "refresh".into(),
-                    "env".into()
-                ],
-                required: vec!["token".into()],
-                repeatable: vec!["allow".into()],
-                durations: vec!["refresh".into()],
-            })
-        );
         assert!(read.listing.is_empty());
 
-        // A companion with no `[config]` takes an empty v1 block, and has no schema.
+        // A companion with no `[config]` has no config schema.
         let bare = super::read(HEADER, "@examples/web_ui", Shape::Companion).expect("reads");
-        assert_eq!(bare.config_vocab, Some(ConfigVocab::default()));
         assert_eq!(bare.schema.config, None);
     }
 

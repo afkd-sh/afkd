@@ -2410,10 +2410,11 @@ mod tests {
         let errors = vec![
             err_finding(
                 "afkd.conf",
-                ConfigError::UnknownPlugin {
-                    name: "s".into(),
+                ConfigError::UnknownKind {
+                    role: "trigger".into(),
+                    kind: "intervl".into(),
                     line: 22,
-                    suggestion: None,
+                    suggestion: Some("interval".into()),
                 },
             ),
             err_finding(
@@ -2475,10 +2476,11 @@ mod tests {
                 ),
                 err_finding(
                     "afkd.conf",
-                    ConfigError::UnknownPlugin {
-                        name: "s".into(),
+                    ConfigError::UnknownKind {
+                        role: "trigger".into(),
+                        kind: "intreval".into(),
                         line: 5,
-                        suggestion: None,
+                        suggestion: Some("interval".into()),
                     },
                 ),
             ],
@@ -2486,10 +2488,7 @@ mod tests {
             "afkd.conf",
         );
         assert!(!rows[0].contains('→'), "no fix ⇒ no arrow: {rows:?}");
-        assert!(
-            rows[1].contains("→ No plugin named `s` is installed"),
-            "{rows:?}"
-        );
+        assert!(rows[1].contains("→ Did you mean `interval`?"), "{rows:?}");
     }
 
     /// The shared adversarial token both halves of the column-parity test below measure:
@@ -2536,10 +2535,11 @@ mod tests {
             ),
             err_finding(
                 "afkd.conf",
-                ConfigError::UnknownPlugin {
-                    name: "web".into(),
+                ConfigError::UnknownKind {
+                    role: "trigger".into(),
+                    kind: "web".into(),
                     line: 3,
-                    suggestion: None,
+                    suggestion: Some("webhook".into()),
                 },
             ),
         ];
@@ -2772,8 +2772,9 @@ mod tests {
         let v1_error = || {
             err_finding(
                 "afkd.conf",
-                ConfigError::UnknownPlugin {
-                    name: WIDE.into(),
+                ConfigError::UnknownKind {
+                    role: "trigger".into(),
+                    kind: WIDE.into(),
                     line: 2,
                     suggestion: None,
                 },
@@ -2814,8 +2815,9 @@ mod tests {
             lang_finding(),
             err_finding(
                 "afkd.conf",
-                ConfigError::UnknownPlugin {
-                    name: WIDE.into(),
+                ConfigError::UnknownKind {
+                    role: "trigger".into(),
+                    kind: WIDE.into(),
                     line: 2,
                     suggestion: None,
                 },
@@ -2874,8 +2876,9 @@ mod tests {
         // tail plain; a `NoColor` sink drops the codes while keeping glyphs + alignment.
         let errors = vec![err_finding(
             "afkd.conf",
-            ConfigError::UnknownPlugin {
-                name: "s".into(),
+            ConfigError::UnknownKind {
+                role: "trigger".into(),
+                kind: "s".into(),
                 line: 5,
                 suggestion: None,
             },
@@ -2981,16 +2984,18 @@ mod tests {
         let errors = vec![
             err_finding(
                 "child.conf",
-                ConfigError::UnknownPlugin {
-                    name: "t".into(),
+                ConfigError::UnknownKind {
+                    role: "trigger".into(),
+                    kind: "t".into(),
                     line: 1,
                     suggestion: None,
                 },
             ),
             err_finding(
                 "afkd.conf",
-                ConfigError::UnknownPlugin {
-                    name: "s".into(),
+                ConfigError::UnknownKind {
+                    role: "trigger".into(),
+                    kind: "s".into(),
                     line: 2,
                     suggestion: None,
                 },

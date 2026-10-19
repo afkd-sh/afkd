@@ -3532,7 +3532,6 @@ develop :: service(kanban) {
 - `unknown service kind "kanban.prs"`. Hint: `did you mean "kanban.pr"?`. For a plugin the file does not import it is `no plugin named kanban is imported in this file: add import "@acme/kanban"`.
 - `max_attempts must be at least 1, not 0`.
 - `on_claim under service(kanban) takes no run: it runs before any run exists`, and the other slot errors (§10.3).
-- `plugin "@acme/legacy" has no proto 2 manifest`, at the import (§13.1).
 - Fails the run: `@acme/kanban sent no title for this card`, when code reads a declared field the plugin did not send.
 
 ## 12. Packages and imports
@@ -3816,7 +3815,7 @@ A plugin is a program installed beside afkd that adds to the language: trigger a
 
 - `import "@scope/name"` imports the installed plugin of that install name (§12.4). An unscoped install gets the scope `@local`: a plugin installed as `inbox` is `@local/inbox`.
 - **Per file.** The import makes the plugin's kinds, actions, withables and handle types usable in that file only, under its leaf or its `as` name (§13.2).
-- **Installed, and proto 2.** A plugin that is not installed is an error at the import, whose hint offers the nearest one that is. A config reads a plugin from its `proto = 2` manifest, so importing one whose manifest is older is an error too.
+- **Installed, and proto 2.** A plugin that is not installed is an error at the import, whose hint offers the nearest one that is. A config reads a plugin from its `proto = 2` manifest. afkd refuses a manifest of any other protocol when it discovers the plugin, naming the manifest, so a config never sees that plugin.
 - **Using a plugin the file does not import** is an unknown name, whose hint writes the import.
 - **Companions are never imported.** Installing one is how it is switched on: every installed companion runs at startup and on a reload, with its config file's settings (§13.9), and uninstalling it stops it.
 - A file that imports a plugin parses the same on every host. Whether the plugin is installed, and what it declares, is checked at load.
@@ -3824,7 +3823,6 @@ A plugin is a program installed beside afkd that adds to the language: trigger a
 **Errors**
 
 - `plugin "<install>" is not installed`. Hint: `did you mean import "@acme/kanban"?`, and always `` `afkd plugins` lists what is installed; `afkd install <source>` adds a plugin ``.
-- `plugin "<install>" has no proto 2 manifest`, with the note `a v2 config reads a plugin's kinds and actions from its proto 2 manifest`. Hint: `` `afkd update @acme/legacy` once its author ships one ``.
 - `companion plugin "<install>" cannot be imported`. Hint: `a companion runs whenever it is installed; its settings live in plugins/@examples/web_ui.afkd`.
 - `unknown name "kanban"`, for a plugin the file does not import. Hint: `no plugin named kanban is imported in this file: add import "@acme/kanban"`, or `did you mean "kanban"? add import "@acme/kanban"` for a near miss. A kind gets the same hint (§7.1, §11.9).
 
