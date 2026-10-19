@@ -3418,6 +3418,90 @@ fn neither_manual_spells_v1_syntax() {
     assert_eq!(v1_spellings(conf_workflow), [(2, "workflow")]);
 }
 
+/// Every v1 service-identity or lane word in `doc`'s prose, as `(1-based line, word)`: a
+/// whole-word `parallelism` in any case, and each `::`-qualified name — a `::` with an
+/// identifier character directly on both sides — as its whole token (`docs::build`,
+/// `a::b::c`). A declaration `name :: service` spaces its `::`, and a bare `` `::` ``
+/// names the operator, so neither is a hit. Fences are skipped.
+fn v1_service_words(doc: &str) -> Vec<(usize, String)> {
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut hits = Vec::new();
+    for (line, text) in prose_lines(doc) {
+        let mut found: Vec<(usize, String)> = Vec::new();
+        let lower = text.to_ascii_lowercase();
+        for (at, word) in lower.match_indices("parallelism") {
+            let before = lower[..at].chars().next_back();
+            let after = lower[at + word.len()..].chars().next();
+            if !before.is_some_and(ident) && !after.is_some_and(ident) {
+                found.push((at, text[at..at + word.len()].to_string()));
+            }
+        }
+        let mut rest = 0;
+        while let Some(found_at) = text[rest..].find("::") {
+            let at = rest + found_at;
+            let before = text[..at].chars().next_back();
+            let after = text[at + 2..].chars().next();
+            if !before.is_some_and(ident) || !after.is_some_and(ident) {
+                rest = at + 2;
+                continue;
+            }
+            let start = text[..at]
+                .char_indices()
+                .rfind(|&(_, c)| !ident(c) && c != ':')
+                .map_or(0, |(i, c)| i + c.len_utf8());
+            let end = text[at..]
+                .find(|c: char| !ident(c) && c != ':')
+                .map_or(text.len(), |i| at + i);
+            found.push((start, text[start..end].to_string()));
+            rest = end;
+        }
+        found.sort_by_key(|(at, _)| *at);
+        hits.extend(found.into_iter().map(|(_, word)| (line, word)));
+    }
+    hits
+}
+
+#[test]
+fn concepts_names_no_v1_service_identity_or_lane_parallelism() {
+    // The concepts page is where a reader first learns what a service *is*. v1 taught
+    // `::`-namespaced names and a lane's `parallelism`; v2 has `<package>.<name>`
+    // identities, a package being a directory, and a lane sized by `capacity`. Neither v1
+    // word holds a retired-word gate of its own, so this one keeps them off the page.
+    let offenders: Vec<String> = v1_service_words(CONCEPTS_MD)
+        .into_iter()
+        .map(|(line, word)| format!("docs/concepts.md:{line}: {word}"))
+        .collect();
+    assert!(
+        offenders.is_empty(),
+        "docs/concepts.md still teaches a v1 service name or lane size. A v2 identity is \
+         `<package>.<name>` and a lane's size is `capacity`:\n  {}",
+        offenders.join("\n  ")
+    );
+
+    // Non-vacuity: every case and shape of the two words is found, wide text around them
+    // included, while a declaration's spaced `::`, the bare operator, a longer identifier
+    // and a fenced block are left alone.
+    let sample = "Once — 日本語·docs::build· and `Docs::Build` were one.\n\
+                  A three-part a::b::c name, then `nightly :: service(daily)`.\n\
+                  Parallelism was a lane's size; PARALLELISM 0 held it.\n\
+                  The bare `::` operator and parallelism_max stay.\n\
+                  ```text\n\
+                  x::y parallelism\n\
+                  ```\n\
+                  Last, x::y.\n";
+    assert_eq!(
+        v1_service_words(sample),
+        [
+            (1, "docs::build".to_string()),
+            (1, "Docs::Build".to_string()),
+            (2, "a::b::c".to_string()),
+            (3, "Parallelism".to_string()),
+            (3, "PARALLELISM".to_string()),
+            (8, "x::y".to_string()),
+        ]
+    );
+}
+
 /// The phrases that shrink afkd's language to a config format, matched case-insensitively.
 /// "Config" keeps its narrow meaning — the package tree the daemon loads is still "your
 /// config", and `afkd validate` checks one — so only a phrase naming the *language* is
@@ -4128,7 +4212,7 @@ fn both_pages_show_the_same_run_tree_and_it_is_the_renderer_s_own_width() {
     // makes it a real dump: `render_run_tree` lays out to a fixed width, so every rail
     // lands on the same column and a retyped or re-flowed copy cannot survive.
     let of = |name: &str, doc: &str| {
-        fenced_block_containing(doc, "text", "in_parallel")
+        fenced_block_containing(doc, "text", "branch 1")
             .unwrap_or_else(|| panic!("{name} shows no `text` run tree"))
     };
     let cli = of("docs/cli.md", CLI_MD);
@@ -4140,8 +4224,8 @@ fn both_pages_show_the_same_run_tree_and_it_is_the_renderer_s_own_width() {
     );
     let width = afkd_app::TRACE_RENDER_WIDTH;
     for line in cli.lines() {
-        // Terminal columns, not chars: the tree's glyphs carry a zero-width VS15 and one
-        // of them (`🌀`) is double-width, so a `chars().count()` would call this ragged.
+        // Terminal columns, not chars: the tree's glyphs (`⚙︎`, `∥︎`, `✓︎`) carry a
+        // zero-width VS15, so a `chars().count()` would call this ragged.
         let columns = unicode_width::UnicodeWidthStr::width(line);
         assert_eq!(
             columns, width,

@@ -36,17 +36,19 @@ nightly_report :: service(daily) {
 }
 ```
 
-Services can be namespaced with `::` (`docs::build`, `docs::deploy`), which is
-purely a naming convention the dashboard folds into groups — there is no `group`
-key. A name's identity **ignores case**: `Docs::Build` and `docs::build` are the same
-service, so declaring both is a load error, and afkd shows the spelling you authored
-while the run directory and the git branch it cuts are lowercase. Two service keys
+A service's identity is `<package>.<name>`, and a package is a directory: the
+services declared in `docs/` are `docs.build` and `docs.deploy`, and the dashboard
+groups them under `docs`, while the config root's own services — package main —
+keep their plain names. There is no `group` setting. Names are case-sensitive and
+written `lower_snake`, and two names in one package that differ only in case are a
+load error, so an identity is shown and stored exactly as written: in `afkd top`, in
+the run directory and in the worktree branch a run cuts. Two service settings
 change how many run at once, in opposite directions:
 `instances N` materializes several independent copies of one service
-(`name.0`, `name.1`, …) so it can work several items in parallel, while a `queue` is
-a named lane *shared between* services, so at most the lane's declared `parallelism`
-— one, unless the declaration says otherwise — run on it at a time, and none at all
-at `parallelism 0`, which holds the lane.
+(`docs.build.0`, `docs.build.1`, …) so it can work several items in parallel, while
+a `queue` is a named lane *shared between* services, so at most the lane's
+`capacity` — one, unless the declaration says otherwise — run on it at a time, and
+none at all at `capacity 0`, which pauses the lane.
 
 → [Services](configuration.md#services)
 
@@ -91,9 +93,10 @@ directory, its own `run.log`, and a `trace.jsonl` you can re-render later with
 
 A **step** is one node of the run: a `$` line (a shell command), an agent send
 (`reviewer <- "…"`), a std call such as `fs.make_dir(…)` or `time.sleep(5s)`,
-`if`/`for`/`break` for control flow, and the scopes — `with sandbox(…)`,
-`with git.worktree(…)`, `with env.vars(…)` and `parallel { }` — which wrap a block
-of other steps.
+a proc call, and the scopes — `with sandbox(…)`, `with git.worktree(…)` and
+`parallel { }`, each of whose branches is a node too — which wrap a block of other
+steps. Control flow (`if`, `for`, `break`) and `with env.vars(…)` open no node of
+their own: the steps they run take their place in the tree.
 
 A **proc** is a named, typed piece of code, called like a function —
 `lint_and_test()` — so several services can share one procedure. A service's own
@@ -101,18 +104,20 @@ A **proc** is a named, typed piece of code, called like a function —
 when it starts, once per run, and once when it stops.
 
 Steps nest, and a run is therefore a tree rather than a list. That is exactly what
-`afkd trace` prints:
+`afkd trace` prints — here for an `on_run` of a `$` line, a `parallel` of two `$`
+lines, a `for` over two items and a last `$` line, where the loop's two passes are
+two lines in place:
 
 ```text
-⊟ ⊘︎ test ! -f done.marker                                                                    0.0s  ✓︎
-├─ ⚙︎ mkdir -p out                                                                    0 ln    0.0s  ✓︎
-├─ ⊟ ∥︎ in_parallel                                                                           0.0s  ✓︎
-│  ├─ ⚙︎ echo one > out/a.txt                                                         0 ln    0.0s  ✓︎
-│  └─ ⚙︎ echo two > out/b.txt                                                         0 ln    0.0s  ✓︎
-├─ ⊟ 🌀 times 2/2                                                                            0.0s  ✓︎
-│  ├─ ⚙︎ echo tick                                                                    1 ln    0.0s  ✓︎
-│  └─ ⚙︎ echo tick                                                                    1 ln    0.0s  ✓︎
-└─ ⚙︎ touch done.marker                                                               0 ln    0.0s  ✓︎
+⚙︎ mkdir -p out                                                                       0 ln    0.0s  ✓︎
+⊟ ∥︎ parallel                                                                                 0.0s  ✓︎
+├─ ⊟ ∥︎ branch 1                                                                              0.0s  ✓︎
+│  └─ ⚙︎ echo one > out/a.txt                                                         0 ln    0.0s  ✓︎
+└─ ⊟ ∥︎ branch 2                                                                              0.0s  ✓︎
+   └─ ⚙︎ echo two > out/b.txt                                                         0 ln    0.0s  ✓︎
+⚙︎ echo tick '1'                                                                      1 ln    0.0s  ✓︎
+⚙︎ echo tick '2'                                                                      1 ln    0.0s  ✓︎
+⚙︎ touch out/done.marker                                                              0 ln    0.0s  ✓︎
 ```
 
 → [Statements](language/reference.md#4-statements)

@@ -944,15 +944,15 @@ afkd trace path/to/run/trace.jsonl    # the file itself
 ```
 
 ```text
-⊟ ⊘︎ test ! -f done.marker                                                                    0.0s  ✓︎
-├─ ⚙︎ mkdir -p out                                                                    0 ln    0.0s  ✓︎
-├─ ⊟ ∥︎ in_parallel                                                                           0.0s  ✓︎
-│  ├─ ⚙︎ echo one > out/a.txt                                                         0 ln    0.0s  ✓︎
-│  └─ ⚙︎ echo two > out/b.txt                                                         0 ln    0.0s  ✓︎
-├─ ⊟ 🌀 times 2/2                                                                            0.0s  ✓︎
-│  ├─ ⚙︎ echo tick                                                                    1 ln    0.0s  ✓︎
-│  └─ ⚙︎ echo tick                                                                    1 ln    0.0s  ✓︎
-└─ ⚙︎ touch done.marker                                                               0 ln    0.0s  ✓︎
+⚙︎ mkdir -p out                                                                       0 ln    0.0s  ✓︎
+⊟ ∥︎ parallel                                                                                 0.0s  ✓︎
+├─ ⊟ ∥︎ branch 1                                                                              0.0s  ✓︎
+│  └─ ⚙︎ echo one > out/a.txt                                                         0 ln    0.0s  ✓︎
+└─ ⊟ ∥︎ branch 2                                                                              0.0s  ✓︎
+   └─ ⚙︎ echo two > out/b.txt                                                         0 ln    0.0s  ✓︎
+⚙︎ echo tick '1'                                                                      1 ln    0.0s  ✓︎
+⚙︎ echo tick '2'                                                                      1 ln    0.0s  ✓︎
+⚙︎ touch out/done.marker                                                              0 ln    0.0s  ✓︎
 ```
 
 The tree lays out to a **fixed 100 columns** rather than the terminal's width, so
