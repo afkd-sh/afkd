@@ -26,9 +26,11 @@
 //!   keyword and today names the std namespace, a pid namespace or a plugin's. `thread`
 //!   is an OS thread, a plugin's wire field or a comment thread, and its v1 spelling
 //!   `@{run:thread}` is still the runtime's session-key template. `stamp` was never a
-//!   v1 spelling; today it is a time stamp. Bare `init` and `cleanup` still name the
-//!   lifecycle in a few runtime messages, so only their v1 code shape is gated here
-//!   (a change renames those messages and widens [`V1_FORMS`] to the bare words).
+//!   v1 spelling; today it is a time stamp. Bare `init` and `cleanup` ([`SLOT_WORDS`])
+//!   are refused only where neither has another sense, the crates' literals and
+//!   `docs/cli.md`: elsewhere the reference's grammar names a field initializer `init`
+//!   and a config runs `./scripts/cleanup.sh`, so there only their v1 code shape
+//!   ([`V1_FORMS`]) is gated.
 //!
 //! The match is a case-insensitive **whole word**, as `\b` reads one: a word joined to
 //! a hyphen or a dot counts (`force-fire`), one inside a longer identifier does not
@@ -63,11 +65,18 @@ const V1_FORMS: &[&str] = &[
     "cleanup {",  // §1.4 on_stop: the v1 cleanup body
 ];
 
+/// The lifecycle slots §1.4 renamed (`on_start`, `on_stop`), matched whole only on the
+/// surfaces [`bare_slots`] names, where neither word has another sense.
+const SLOT_WORDS: &[&str] = &[
+    "init",    // §1.4 on_start
+    "cleanup", // §1.4 on_stop
+];
+
 /// Spellings fixed outside the docs, blanked out of a line before it is matched, as
 /// the tracker gate's `HOST_FORMS` are.
 const FIXED_FORMS: &[&str] = &[
     "\"fire\":",          // the plugin protocol's poll-reply field, which the runtime speaks
-    ".github/workflows/", // GitHub's directory for CI, which the README links
+    ".github/workflows/", // the CI's directory on the host, which the README links
 ];
 
 /// A page added there is added here.
@@ -142,34 +151,69 @@ fn surface(path: &str) -> Option<Surface> {
     }
 }
 
+/// Whether the surface at `path` also refuses the bare [`SLOT_WORDS`]: a crate's
+/// literals, and the one page that quotes the runtime's messages.
+fn bare_slots(path: &str) -> bool {
+    surface(path) == Some(Surface::Rust) || path == "docs/cli.md"
+}
+
 /// Whether `byte` would continue a word as `\b` reads one.
 fn is_word_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
-/// The retired spellings `line` holds, each once, in [`RETIRED_WORDS`] then
-/// [`V1_FORMS`] order. ASCII lower-casing keeps every byte offset, so the fixed forms
-/// can be blanked in place and a boundary read off the neighbouring bytes.
-fn retired(line: &str) -> Vec<&'static str> {
+/// `line` as the matchers read it: ASCII lower-cased, which keeps every byte offset, so
+/// the fixed forms can be blanked in place and a boundary read off the neighbouring
+/// bytes.
+fn scanned(line: &str) -> String {
     let mut scanned = line.to_ascii_lowercase();
     for form in FIXED_FORMS {
         scanned = scanned.replace(form, &" ".repeat(form.len()));
     }
-    let bytes = scanned.as_bytes();
-    let starts_word = |at: usize| !at.checked_sub(1).is_some_and(|i| is_word_byte(bytes[i]));
-    let words = RETIRED_WORDS.iter().filter(|word| {
-        scanned.match_indices(**word).any(|(at, _)| {
-            starts_word(at)
-                && !bytes
-                    .get(at + word.len())
-                    .copied()
-                    .is_some_and(is_word_byte)
-        })
-    });
-    let forms = V1_FORMS
+    scanned
+}
+
+/// Whether a word starts at byte `at` of `scanned`.
+fn starts_word(scanned: &str, at: usize) -> bool {
+    !at.checked_sub(1)
+        .is_some_and(|i| is_word_byte(scanned.as_bytes()[i]))
+}
+
+/// The `words` a [`scanned`] line holds whole, each once, in `words` order.
+fn whole(scanned: &str, words: &[&'static str]) -> Vec<&'static str> {
+    words
         .iter()
-        .filter(|form| scanned.match_indices(**form).any(|(at, _)| starts_word(at)));
-    words.chain(forms).copied().collect()
+        .filter(|word| {
+            scanned.match_indices(**word).any(|(at, _)| {
+                starts_word(scanned, at)
+                    && !scanned
+                        .as_bytes()
+                        .get(at + word.len())
+                        .copied()
+                        .is_some_and(is_word_byte)
+            })
+        })
+        .copied()
+        .collect()
+}
+
+/// The retired spellings `line` holds, each once, in [`RETIRED_WORDS`] then
+/// [`V1_FORMS`] order.
+fn retired(line: &str) -> Vec<&'static str> {
+    let scanned = scanned(line);
+    let forms = V1_FORMS.iter().filter(|form| {
+        scanned
+            .match_indices(**form)
+            .any(|(at, _)| starts_word(&scanned, at))
+    });
+    let mut spellings = whole(&scanned, RETIRED_WORDS);
+    spellings.extend(forms);
+    spellings
+}
+
+/// The bare [`SLOT_WORDS`] `line` holds, each once, in their order.
+fn slot_words(line: &str) -> Vec<&'static str> {
+    whole(&scanned(line), SLOT_WORDS)
 }
 
 /// The section a numbered spec heading opens (`## 20. Migration guide` opens `20`,
@@ -499,8 +543,10 @@ fn module_file(
 }
 
 /// Every line of `text` holding a retired spelling, as `(line, spelling, trimmed
-/// line)`, for the file at `path`, before the allowlist is applied.
+/// line)`, for the file at `path`, before the allowlist is applied. A line names its
+/// [`retired`] spellings, then its [`slot_words`] where [`bare_slots`] gates them.
 fn found(path: &str, text: &str) -> Vec<(usize, &'static str, String)> {
+    let slots = bare_slots(path);
     let lines = match surface(path) {
         Some(Surface::Page) => page_lines(path, text),
         Some(Surface::Afkd) => text
@@ -514,7 +560,11 @@ fn found(path: &str, text: &str) -> Vec<(usize, &'static str, String)> {
     lines
         .iter()
         .flat_map(|(number, line)| {
-            retired(line)
+            let mut spellings = retired(line);
+            if slots {
+                spellings.extend(slot_words(line));
+            }
+            spellings
                 .into_iter()
                 .map(|spelling| (*number, spelling, line.trim().to_string()))
         })
@@ -639,7 +689,7 @@ fn no_retired_word_in_user_facing_text() {
         hit_lines.is_empty(),
         "retired v1 words in user-facing text (docs/lang-v2.md §1.4):\n{}\n\nReword each one \
          in §1.4's terms: a run, not a fire; a proc, not a workflow; `on_start`/`on_stop`, \
-         not init/cleanup bodies; `import`, not include. If a line uses the word in another \
+         not init/cleanup; `import`, not include. If a line uses the word in another \
          sense, add it to ALLOWED_LINES in crates/cli/tests/no_retired_words.rs with a \
          comment saying which.",
         hit_lines.join("\n")
@@ -697,8 +747,9 @@ fn every_retired_spelling_is_found_whole_in_any_case() {
         let text = format!(
             "first line, clean\n- a {spelling} here\n\n  {title} — 日本語 · ✓\nSET ({upper}\n"
         );
+        // A page that does not gate the bare slot words, so `init {` is named once.
         assert_eq!(
-            found("docs/cli.md", &text),
+            found("docs/concepts.md", &text),
             vec![
                 (2, *spelling, format!("- a {spelling} here")),
                 (4, *spelling, format!("{title} — 日本語 · ✓")),
@@ -739,16 +790,69 @@ fn v1_forms_are_code_shaped() {
     ] {
         assert_eq!(retired(line), [spelling], "{line}");
     }
-    // English, and the v2 slots, are not the v1 forms. Nor is a bare word in a message:
-    // the limit a change lifts once the runtime's messages stop naming them.
+    // English, and the v2 slots, are not the v1 forms.
     for line in [
         "include the file in your config",
         "on_start() {",
         "on_init {",
-        "\"init faulted\"",
-        "cleanup failed (best-effort, ignored)",
     ] {
         assert!(retired(line).is_empty(), "{line}");
+    }
+}
+
+#[test]
+fn a_bare_slot_word_is_found_in_a_crate_literal_and_the_cli_page() {
+    let source = "fn f(service: &str, reason: &str) -> String {\n    \
+                  format!(\"{service}: init faulted - {reason}\")\n}\n";
+    assert_eq!(
+        hits("crates/app/src/control.rs", source),
+        vec![(2, "init", "{service}: init faulted - {reason}".to_string())]
+    );
+    let wide = "cleanup failed (best-effort, ignored): 日本語 · ✓";
+    assert_eq!(
+        hits(
+            "crates/engine/src/x.rs",
+            &format!("const M: &str = \"{wide}\";\n")
+        ),
+        vec![(1, "cleanup", wide.to_string())]
+    );
+    // Test code, a comment and a one-identifier literal (a wire or kind name) are not
+    // text.
+    for source in [
+        "#[cfg(test)]\nmod tests {\n    const X: &str = \"init faulted\";\n}\n",
+        "// init faulted, then cleanup\nfn f() {}\n",
+        "const KIND: &str = \"init\";\n",
+    ] {
+        assert!(hits("crates/app/src/x.rs", source).is_empty(), "{source}");
+    }
+    // Whole words in any case; the v2 slots and longer identifiers are not the words.
+    assert_eq!(
+        slot_words("INIT FAULTED, Cleanup next"),
+        ["init", "cleanup"]
+    );
+    for miss in [
+        "on_start",
+        "initial",
+        "init_fault",
+        "reinit",
+        "cleanups",
+        "",
+    ] {
+        assert!(slot_words(miss).is_empty(), "{miss}");
+    }
+    // On the page that quotes the runtime's messages, but not elsewhere, where the
+    // words keep another sense.
+    let quoted = "lunchbox.develop: init faulted - lunchbox.afkd:8: command failed";
+    assert_eq!(
+        hits("docs/cli.md", quoted),
+        vec![(1, "init", quoted.to_string())]
+    );
+    for path in [
+        "docs/concepts.md",
+        "docs/language/reference.md",
+        "examples/gallery/01-x/daemon.afkd",
+    ] {
+        assert!(hits(path, quoted).is_empty(), "{path}");
     }
 }
 
@@ -1006,6 +1110,16 @@ fn only_the_manual_afkd_files_and_crate_sources_are_scanned() {
         ("tools/gate", None),
     ] {
         assert_eq!(surface(path), expected, "{path}");
+    }
+    for (path, gated) in [
+        ("crates/app/src/lib.rs", true),
+        ("docs/cli.md", true),
+        ("docs/concepts.md", false),
+        ("docs/language/reference.md", false),
+        ("x/y.afkd", false),
+        ("crates/cli/tests/cli.rs", false),
+    ] {
+        assert_eq!(bare_slots(path), gated, "{path}");
     }
 }
 

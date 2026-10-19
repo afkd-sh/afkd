@@ -443,7 +443,7 @@ which is the whole point of the verb over a blind "command sent". A service whos
 statement that failed, and exits `1`:
 
 ```text
-lunchbox.develop: init faulted - /home/you/.config/afkd/lunchbox/lunchbox.afkd:8: command failed: docker start lunchbox-mongodb (exit status 1)
+lunchbox.develop: on_start faulted - /home/you/.config/afkd/lunchbox/lunchbox.afkd:8: command failed: docker start lunchbox-mongodb (exit status 1)
 ```
 
 An `on_start` that is merely slow is not a failure. If it is still running after 30
@@ -451,7 +451,7 @@ seconds the verb says so and exits `0` — the daemon accepted the arm and is
 working on it:
 
 ```text
-lunchbox.develop: starting - init has not finished
+lunchbox.develop: starting - on_start has not finished
 ```
 
 So `afkd start x && deploy` proceeds on an accepted arm; a script that needs the

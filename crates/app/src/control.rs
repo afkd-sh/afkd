@@ -385,7 +385,9 @@ fn classify_event(verb: ControlVerb, pre: &Pre, service: &str, event: &Event) ->
                 poisoned: false,
                 ..
             },
-        ) => settled(Report::fail(format!("{service}: init faulted - {reason}"))),
+        ) => settled(Report::fail(format!(
+            "{service}: on_start faulted - {reason}"
+        ))),
         // A live `restart` announces its drain at the token flip exactly as a `stop` does
         // (ADR-0026's 2026-09-06 amendment), and with `Prompt` on that cell this arm is what
         // admits the command — the settle then waits, unbounded, for the re-arm's
@@ -415,7 +417,7 @@ fn classify_event(verb: ControlVerb, pre: &Pre, service: &str, event: &Event) ->
 /// this path.
 fn in_flight_line(verb: ControlVerb, service: &str) -> Option<String> {
     Some(match verb {
-        ControlVerb::Start => format!("{service}: starting - init has not finished"),
+        ControlVerb::Start => format!("{service}: starting - on_start has not finished"),
         ControlVerb::Restart => format!("{service}: restarting - not armed yet"),
         ControlVerb::Stop => format!("{service}: draining a run in flight"),
         ControlVerb::Run => format!("{service}: run delivered - it has not started yet"),
@@ -799,8 +801,8 @@ mod tests {
     const WIDE: &str = "München::строка::日本語-a-very-long-service-name";
 
     /// A crash reason as the engine really produces one: multi-line, with the failing
-    /// command and its output quoted. The `init faulted - <reason>` line embeds it verbatim.
-    const MULTILINE_REASON: &str = "init faulted: run_cmd `docker start lunchbox-mongodb`\n  \
+    /// command and its output quoted. The `on_start faulted - <reason>` line embeds it verbatim.
+    const MULTILINE_REASON: &str = "on_start faulted: run_cmd `docker start lunchbox-mongodb`\n  \
                                     Error response from daemon: No such container\n  exit 1";
 
     fn pre(state: &str) -> Pre {
@@ -974,7 +976,7 @@ mod tests {
         .expect("a crash resolves a start");
         assert_eq!(
             faulted,
-            Report::fail(format!("{SVC}: init faulted - {MULTILINE_REASON}"))
+            Report::fail(format!("{SVC}: on_start faulted - {MULTILINE_REASON}"))
         );
         assert!(
             faulted.line.contains("No such container") && faulted.line.lines().count() == 3,
@@ -990,7 +992,7 @@ mod tests {
                 SVC,
                 &crashed(SVC, "", false)
             ),
-            Some(Report::fail(format!("{SVC}: init faulted - ")))
+            Some(Report::fail(format!("{SVC}: on_start faulted - ")))
         );
         assert_eq!(
             resolved(ControlVerb::Stop, &pre("armed"), SVC, &paused(SVC, true)),
@@ -1250,7 +1252,7 @@ mod tests {
         let settle = Deadline::Settle(SETTLE_WAIT);
         assert_eq!(
             expired(ControlVerb::Start, &pre("stopped"), SVC, settle, true),
-            Report::ok(format!("{SVC}: starting - init has not finished"))
+            Report::ok(format!("{SVC}: starting - on_start has not finished"))
         );
         assert_eq!(
             expired(ControlVerb::Restart, &pre("armed"), SVC, settle, true),
@@ -1463,7 +1465,7 @@ mod tests {
                 FAST_ACCEPT,
                 FAST_SETTLE
             ),
-            Report::ok(format!("{SVC}: starting - init has not finished"))
+            Report::ok(format!("{SVC}: starting - on_start has not finished"))
         );
     }
 

@@ -107,7 +107,7 @@ pub(crate) fn help_lines(view: &ViewMode, flat: bool, keys: Keys<'_>) -> Vec<Hin
             rows.push(Hint::bare(""));
             rows.push(Hint::note("🪦", "Orphan (removed from config)"));
             rows.push(Hint::note("🕸️", "Stale (new config; restart to adopt)"));
-            rows.push(Hint::note("🔷", "Executing now (init/run/cleanup)"));
+            rows.push(Hint::note("🔷", "Executing now (on_start/on_run/on_stop)"));
             rows.push(Hint::note(
                 "🔸",
                 "Failed runs or crashed (clears on restart)",
@@ -257,7 +257,7 @@ mod tests {
             "Expand all / collapse all groups",
             // The default-icon legend: 🔷 grows while service code runs, 🔸 once a run failed
             // or the service crashed.
-            "Executing now (init/run/cleanup)",
+            "Executing now (on_start/on_run/on_stop)",
             "Failed runs or crashed (clears on restart)",
         ] {
             assert!(

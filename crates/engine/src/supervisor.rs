@@ -2218,7 +2218,7 @@ fn run_service_lifecycle(
             fault_line(
                 sink,
                 name,
-                &format!("init failed, skipping its work: {reason}"),
+                &format!("on_start failed, skipping its work: {reason}"),
             );
             // The service exited involuntarily: `init` faulted, so the trigger never
             // arms (it never emits `service_armed`). Surface it as a terminal crash
@@ -2267,7 +2267,7 @@ fn run_service_lifecycle(
         fault_line(
             sink,
             name,
-            &format!("cleanup failed (best-effort, ignored): {reason}"),
+            &format!("on_stop failed (best-effort, ignored): {reason}"),
         );
     }
 
@@ -2921,9 +2921,10 @@ mod tests {
         // §5: a cleanup fault is logged and otherwise ignored — it does not abort
         // the service or the supervisor; the shutdown is still Graceful. The
         // cleanup was reached (recorded) even though it faulted.
+        let sink = RecordingSink::shared();
         let runner = RecordingRunner::faulting_on("cleanup");
         let log = runner.log();
-        let svc = recording_service(
+        let mut svc = recording_service(
             "svc",
             runner,
             vec![Tick::UntilStop],
@@ -2931,6 +2932,7 @@ mod tests {
             RecordingRunner::body("cleanup"),
             SandboxStack::default(),
         );
+        svc.sink = Arc::clone(&sink) as Arc<dyn LogSink>;
         let supervisor = Supervisor::new(vec![svc]);
         let signals: Arc<dyn SignalSource + Send + Sync> = Arc::new(ScriptedSignals::new(1));
         let groups = MockProcessGroups::new();
@@ -2947,6 +2949,11 @@ mod tests {
             *log.lock().unwrap(),
             vec!["init".to_string(), "cleanup".to_string()],
             "cleanup was reached and ran despite faulting",
+        );
+        // The operator's copy names the v2 slot (§1.4), byte for byte.
+        assert_eq!(
+            sink.texts(),
+            vec!["[svc] on_stop failed (best-effort, ignored): scripted fault in cleanup\n"],
         );
     }
 
@@ -3318,8 +3325,9 @@ mod tests {
         // renders the service in the terminal `crashed` alarm (a restart recovers it).
         let reporter = Arc::new(RecordingReporter::new());
         let events = reporter.events();
+        let sink = RecordingSink::shared();
         let runner = RecordingRunner::faulting_on("init");
-        let svc = recording_service(
+        let mut svc = recording_service(
             "svc",
             runner,
             vec![Tick::Elapsed, Tick::UntilStop],
@@ -3327,12 +3335,19 @@ mod tests {
             RecordingRunner::body("cleanup"),
             SandboxStack::default(),
         );
+        svc.sink = Arc::clone(&sink) as Arc<dyn LogSink>;
         let supervisor = Supervisor::new(vec![svc]).with_reporter(reporter);
         let signals: Arc<dyn SignalSource + Send + Sync> = Arc::new(ScriptedSignals::new(1));
         let groups = MockProcessGroups::new();
         let notify = |_: &str| {};
 
         supervisor.run(signals, &groups, &notify);
+
+        // The operator's copy names the v2 slot (§1.4), byte for byte.
+        assert_eq!(
+            sink.texts(),
+            vec!["[svc] on_start failed, skipping its work: scripted fault in init\n"],
+        );
 
         let seen = events.lock().unwrap();
         assert!(

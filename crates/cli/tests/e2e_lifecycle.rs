@@ -1191,7 +1191,7 @@ driver :: service(interval) {
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("init failed, skipping its work"),
+        stderr.contains("on_start failed, skipping its work"),
         "the fault is announced; stderr=\n{stderr}",
     );
 

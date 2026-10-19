@@ -7683,7 +7683,7 @@ mod tests {
         m.apply(
             ServiceEvent::Crashed {
                 service: "svc".into(),
-                reason: "init failed, skipping its work: boom".into(),
+                reason: "on_start failed, skipping its work: boom".into(),
                 poisoned: false,
             },
             Instant::now(),
@@ -12256,7 +12256,7 @@ mod tests {
         m.apply(
             ServiceEvent::Crashed {
                 service: "lunchbox::develop".into(),
-                reason: "init faulted: test -f ready".into(),
+                reason: "on_start faulted: test -f ready".into(),
                 poisoned: false,
             },
             crashed_at,

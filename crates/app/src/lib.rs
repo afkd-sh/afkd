@@ -829,9 +829,9 @@ fn collect_claim_refs(
                 key: entry.key.clone(),
                 line: entry.line,
                 problem: format!(
-                    "`@{{run:thread}}` names the claimed unit, but the `{kind}` trigger \
-                     claims none — a keyless service has no claim; use a constant key \
-                     (one conversation forever) or remove the reference"
+                    "a `per_claim` session keys the conversation by the claimed unit, \
+                     but the `{kind}` trigger claims none — drop `session per_claim`, or \
+                     use the agent only under a claiming trigger"
                 ),
             });
         }
@@ -6928,5 +6928,44 @@ role = "worker"
         let before = report.errors.len();
         splice_manifest_faults(&mut report, Vec::new());
         assert_eq!(report.errors.len(), before);
+    }
+
+    /// The keyless-gate refusal speaks v2: the only source of a `@{run:thread}` in a
+    /// setting is `session per_claim`, so the message names that session, never the
+    /// internal session-key template it lowers to.
+    #[test]
+    fn a_per_claim_session_under_a_keyless_trigger_names_the_v2_session() {
+        use afkd_config::SettingsEntry;
+
+        let agent = Agent {
+            name: "reviewer".to_string(),
+            namespace: String::new(),
+            line: 2,
+            worker_kind: "claude".to_string(),
+            timeout: std::time::Duration::from_secs(1),
+            skills: Vec::new(),
+            settings: SettingsTree::from_entries(vec![SettingsEntry {
+                key: "session".to_string(),
+                line: 3,
+                value: Some(SettingsValue::Scalar("@{run:thread}".to_string())),
+                block: None,
+            }]),
+            plugin_settings: Vec::new(),
+        };
+        let mut errors = Vec::new();
+        collect_claim_refs(&agent.settings, &agent, "daily", &mut errors);
+
+        let [error] = errors.as_slice() else {
+            panic!("one fault per offending atom, got {errors:?}");
+        };
+        assert!(
+            matches!(error, ConfigError::InvalidSetting { key, line: 3, .. } if key == "session"),
+            "{error:?}"
+        );
+        let text = error.to_string();
+        assert!(text.contains("a `per_claim` session"), "{text}");
+        assert!(text.contains("the `daily` trigger claims none"), "{text}");
+        assert!(text.contains("drop `session per_claim`"), "{text}");
+        assert!(!text.contains("run:thread"), "{text}");
     }
 }

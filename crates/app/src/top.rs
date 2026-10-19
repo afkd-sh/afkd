@@ -2771,12 +2771,12 @@ mod tests {
         assert_eq!(
             event_to_service_event(Event::ServiceCrashed {
                 service: "a".into(),
-                reason: "init faulted".into(),
+                reason: "on_start faulted".into(),
                 poisoned: false,
             }),
             Some(ServiceEvent::Crashed {
                 service: "a".into(),
-                reason: "init faulted".into(),
+                reason: "on_start faulted".into(),
                 poisoned: false,
             })
         );

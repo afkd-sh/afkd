@@ -3302,7 +3302,7 @@ mod tests {
         m.apply(
             ServiceEvent::Crashed {
                 service: "deploy_stage".into(),
-                reason: "init faulted".into(),
+                reason: "on_start faulted".into(),
                 poisoned: false,
             },
             m.started,
@@ -7466,7 +7466,7 @@ mod tests {
             },
             ServiceEvent::Crashed {
                 service: "deploy_stage".into(),
-                reason: "init faulted".into(),
+                reason: "on_start faulted".into(),
                 poisoned: false,
             },
             ServiceEvent::Crashed {
@@ -7958,7 +7958,7 @@ mod tests {
         m.apply(
             ServiceEvent::Crashed {
                 service: "deploy_stage".into(),
-                reason: "init faulted".into(),
+                reason: "on_start faulted".into(),
                 poisoned: false,
             },
             m.started,
@@ -8201,7 +8201,7 @@ mod tests {
         plain.apply(
             ServiceEvent::Crashed {
                 service: "deploy_stage".into(),
-                reason: "init faulted".into(),
+                reason: "on_start faulted".into(),
                 poisoned: false,
             },
             plain.started,

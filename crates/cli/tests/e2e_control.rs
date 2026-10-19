@@ -302,10 +302,10 @@ develop :: service(interval) {
     assert_eq!(
         code,
         Some(1),
-        "a start whose init faults must not report success; stdout=\n{out}\nstderr=\n{err}"
+        "a start whose on_start faults must not report success; stdout=\n{out}\nstderr=\n{err}"
     );
     assert!(
-        err.starts_with(&format!("{SVC}: init faulted - ")) && err.contains("test -f ready"),
+        err.starts_with(&format!("{SVC}: on_start faulted - ")) && err.contains("test -f ready"),
         "the line must carry the fault's own text, naming what failed; stderr=\n{err}"
     );
     assert!(
@@ -433,7 +433,7 @@ develop :: service(interval) {
         Some(0),
         "a daemon that admitted the arm has not failed; stderr=\n{err}"
     );
-    assert_eq!(out, format!("{SVC}: starting - init has not finished"));
+    assert_eq!(out, format!("{SVC}: starting - on_start has not finished"));
     assert!(
         log(dir.path()).contains(&format!("control from client #0: start {SVC}")),
         "the daemon really was handed the start; log=\n{}",

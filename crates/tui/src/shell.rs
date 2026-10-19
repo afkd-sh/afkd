@@ -15055,7 +15055,7 @@ mod tests {
         m.apply(
             ServiceEvent::Crashed {
                 service: "watcher".into(),
-                reason: "init faulted".into(),
+                reason: "on_start faulted".into(),
                 poisoned: false,
             },
             m.started,

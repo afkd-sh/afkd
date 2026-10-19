@@ -1557,7 +1557,7 @@ mod tests {
             },
             Event::ServiceCrashed {
                 service: "a".into(),
-                reason: "init faulted".into(),
+                reason: "on_start faulted".into(),
                 poisoned: false,
             },
             // The poisoned force-abandon rides the same event with `poisoned: true`.
