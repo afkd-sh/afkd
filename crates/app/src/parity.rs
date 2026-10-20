@@ -1648,7 +1648,9 @@ fn a_pool_spawn_folds_like_a_reload_add_on_both_surfaces() {
     );
 
     // Parity, half two: the group rollups, including the untouched neighbours — the copy
-    // joins its base's group rather than minting a group of its own off the `.1` suffix.
+    // joins its base's group rather than minting a group of its own off the `.1` suffix, and
+    // there it joins its base's **row**: the base and its copy are one multi-copy family
+    // (ADR-0047 #8, as amended 2026-10-20), so the group still counts one service for them.
     for group in ["gamla", "gamla::djup", "gamlaste"] {
         assert_eq!(
             group_members(&spawn, group),
@@ -1658,9 +1660,17 @@ fn a_pool_spawn_folds_like_a_reload_add_on_both_surfaces() {
     }
     assert_eq!(
         group_members(&spawn, "gamla"),
-        group_members(&before, "gamla").map(|n| n + 1),
-        "the mint joins its base's group",
+        group_members(&before, "gamla"),
+        "the mint joins its base's row, not its group's count",
     );
+    for model in [&spawn, &reload] {
+        let row = model
+            .row_card("older::chore_backup")
+            .and_then(|c| c.family.as_ref())
+            .expect("the base and its copy fold into one family row");
+        assert_eq!(row.copies, 2);
+        assert_eq!(model.row_name(&copy.name), "older::chore_backup");
+    }
 
     // Parity, half three: the card itself — the seed fields a mint must not blank, read off
     // both models the same way.

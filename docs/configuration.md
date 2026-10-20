@@ -762,7 +762,8 @@ settles at `N` running copies plus one waiting, and on a paused lane it grows no
 The plain name addresses every copy — `daemon.stop(develop)` stops them all, and
 `afkd restart develop` restarts them all — while `develop.1` addresses one, and
 `develop[i]` a computed one. The names `develop.0` to `develop.9` are reserved whenever
-`instances` is `auto` or above 1.
+`instances` is `auto` or above 1. `afkd top` shows the copies as one row, `develop ×3`, whose
+keys reach every copy.
 
 ### Slots and payloads
 

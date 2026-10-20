@@ -701,7 +701,7 @@ only. A pool adds capacity only behind a claim-bearing trigger — on a clock, w
 webhook each copy runs its own schedule, which warns, as does `auto` on a lane of capacity 1 —
 and a copy waiting at a lane's door is never counted as capacity. The plain name
 addresses every copy (`daemon.stop(develop)`), `develop.1` one, `develop[i]` a computed
-one.
+one. `afkd top` shows the copies as one row, `develop ×3`, whose keys reach every copy.
 
 **Slots and payloads.** The base service owns `on_start()` and `on_stop()`, passed
 nothing, since they are not part of any run. The trigger kind owns the run slots and what

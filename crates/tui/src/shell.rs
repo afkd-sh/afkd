@@ -392,6 +392,24 @@ const RECONNECTING_LINE: &str = "Reconnecting…";
 /// labels. A `Constraint::Length`
 /// cell truncates without an ellipsis, so [`state_cell_fits_its_column`] pins this against drift.
 const STATE_COL_WIDTH: u16 = 19;
+/// The `State` column width on a board holding a **multi-copy family** (ADR-0047 #8, as amended
+/// 2026-10-20): a busy family's badge carries its busy share between the label and the
+/// elapsed, and the widest composite is `▶ Busy 10/10 365d 23h` — `▶`(1), ` `(1), `Busy`(4),
+/// ` `(1), `10/10`(5, both counts at `MAX_INSTANCES`), ` `(1), `365d 23h`(8) = 21. The two
+/// cells over [`STATE_COL_WIDTH`] come out of the `Service` column's room
+/// ([`service_col_width`]'s `extra`), so the shed ladder and every rung stay where they are,
+/// and a board with no family keeps [`STATE_COL_WIDTH`] and every position it had.
+const FAMILY_STATE_COL_WIDTH: u16 = 21;
+
+/// The cells a family board adds to the `State` column — `0` on a board with no multi-copy
+/// family, so its layout is byte-identical to one that never heard of families.
+fn family_extra(families_on_board: bool) -> u16 {
+    if families_on_board {
+        FAMILY_STATE_COL_WIDTH - STATE_COL_WIDTH
+    } else {
+        0
+    }
+}
 /// The `Trigger` column width. A **vocabulary-derived** reserve: it holds the widest described
 /// cadence the app's `headless::trigger_label` can emit — `Monthly at 09:15` (16) — which
 /// exactly saturates it, with the `"Trigger"` header (7) well under. The app builds that string
@@ -619,9 +637,15 @@ fn reserved_col_width(col: Column, term_w: u16) -> Option<u16> {
 /// `Service` `content` width: [`reserved_col_width`] for every reserved column and
 /// [`service_col_width`] for `Service`. One fn, so the header labels, the width `Constraint`s
 /// and the body cells' own budgets are three projections of one number. At or above
-/// [`stretch_floor`] these sum with the [`COLUMN_SPACING`] gutters to exactly `term_w`. **Pure**.
-fn column_render_width(col: Column, content: u16, term_w: u16) -> u16 {
-    reserved_col_width(col, term_w).unwrap_or_else(|| service_col_width(content, term_w))
+/// [`stretch_floor`] these sum with the [`COLUMN_SPACING`] gutters to exactly `term_w`.
+/// `extra` is [`family_extra`]: the cells a family board moves from `Service` to `State`.
+/// **Pure**.
+fn column_render_width(col: Column, content: u16, term_w: u16, extra: u16) -> u16 {
+    match col {
+        Column::State => STATE_COL_WIDTH + extra,
+        _ => reserved_col_width(col, term_w)
+            .unwrap_or_else(|| service_col_width(content, term_w, extra)),
+    }
 }
 
 /// The `ratatui` `Constraint` for one column: a `Length` of its [`column_render_width`]. Below
@@ -630,8 +654,8 @@ fn column_render_width(col: Column, content: u16, term_w: u16) -> u16 {
 /// `Flex::Start`; at or above the floor the remainder is **consumed** instead — `Trigger` takes
 /// a capped quarter and `Service` the rest, so the row saturates the terminal (ADR-0070 §6, as
 /// amended). The lone `ratatui`-typed member of the column family, hence shell-side (ADR-0024).
-fn column_constraint(col: Column, content: u16, term_w: u16) -> Constraint {
-    Constraint::Length(column_render_width(col, content, term_w))
+fn column_constraint(col: Column, content: u16, term_w: u16, extra: u16) -> Constraint {
+    Constraint::Length(column_render_width(col, content, term_w, extra))
 }
 
 /// The `ratatui` `Alignment` for one column — the width's twin: [`column_constraint`] maps
@@ -735,11 +759,16 @@ pub(crate) fn service_cell_content_width(row: &Row) -> u16 {
 ///   renamed, filtered or collapsed. The content-fit fold above therefore governs the shed
 ///   rungs alone.
 ///
+/// `extra` is the cells a family board's wider `State` column takes ([`family_extra`]). They
+/// come off `avail` **before** either regime, so a name that fits what is left keeps its full
+/// width below the floor, and the row still sums to `term_w` above it.
+///
 /// **Pure** — unit-tested without a terminal.
-fn service_col_width(content: u16, term_w: u16) -> u16 {
+fn service_col_width(content: u16, term_w: u16, extra: u16) -> u16 {
     // Derived from the visible set at this width so it can't drift from the actual columns.
-    let avail =
-        (list_content_width(term_w) as u16).saturating_sub(column_reserve(visible_columns(term_w)));
+    let avail = (list_content_width(term_w) as u16)
+        .saturating_sub(column_reserve(visible_columns(term_w)))
+        .saturating_sub(extra);
     if term_w < stretch_floor() {
         return content.clamp(SERVICE_COL_MIN, avail.max(SERVICE_COL_MIN));
     }
@@ -944,6 +973,7 @@ impl Shell {
         // band is `bands[0]` of a vertical split), which is what makes the header shed exactly
         // the columns the list sheds at that width.
         let cols: Vec<Column> = visible_columns(size.width).collect();
+        let extra = family_extra(model.has_families());
 
         let palette = self.palette;
         let overlay: &DashboardModel = model;
@@ -952,6 +982,7 @@ impl Shell {
                 frame,
                 &header_row,
                 &cols,
+                extra,
                 &tree,
                 &log,
                 &footer,
@@ -1133,6 +1164,7 @@ fn badge_style(badge: Badge, selected: bool, palette: Palette) -> Style {
 /// grows no composite label.
 fn badge_cell(
     badge: Badge,
+    busy: Option<(usize, usize)>,
     elapsed: Option<&str>,
     selected: bool,
     palette: Palette,
@@ -1140,19 +1172,29 @@ fn badge_cell(
     // Definitionally the `State` cell (ADR-0064 single-sources it across a service row and a
     // crashed group header), so it names its own column rather than taking an edge parameter
     // with one possible value: the glyph stays flush at the column's left edge.
-    aligned_cell(Line::from(badge_state_text(badge, elapsed)), Column::State)
-        .style(badge_style(badge, selected, palette))
+    aligned_cell(
+        Line::from(badge_state_text(badge, busy, elapsed)),
+        Column::State,
+    )
+    .style(badge_style(badge, selected, palette))
 }
 
-/// The exact text a `State` cell renders — `"{glyph} {label}"`, with the elapsed appended
-/// as `{label} {elapsed}` whenever the caller supplies one ([`badge_cell`]). Factored out so the
+/// The exact text a `State` cell renders — `"{glyph} {label}"`, then a busy family's share
+/// (`▶ Busy 2/3`, [`crate::family::busy_share`]) and the elapsed, each when the caller supplies
+/// one ([`badge_cell`]). Factored out so the
 /// [`state_cell_fits_its_column`](tests::state_cell_fits_its_column) width-pin measures the same
 /// string the cell paints, not a re-typed copy of the composition.
-fn badge_state_text(badge: Badge, elapsed: Option<&str>) -> String {
-    match elapsed {
-        Some(e) => format!("{} {} {e}", badge.glyph(), badge.label()),
-        None => format!("{} {}", badge.glyph(), badge.label()),
+fn badge_state_text(badge: Badge, busy: Option<(usize, usize)>, elapsed: Option<&str>) -> String {
+    let mut text = format!("{} {}", badge.glyph(), badge.label());
+    if let Some((busy, copies)) = busy {
+        text.push(' ');
+        text.push_str(&crate::family::busy_share(busy, copies));
     }
+    if let Some(e) = elapsed {
+        text.push(' ');
+        text.push_str(e);
+    }
+    text
 }
 
 /// The accent style for the header status dot, by run state (the palette's header
@@ -1370,7 +1412,14 @@ fn render_list(
     // fold is inert (ADR-0070 §6 as amended).
     let widths: Vec<Constraint> = cols
         .iter()
-        .map(|c| column_constraint(*c, view.service_content_width, area.width))
+        .map(|c| {
+            column_constraint(
+                *c,
+                view.service_content_width,
+                area.width,
+                family_extra(view.families_on_board),
+            )
+        })
         .collect();
 
     // The header flushes to the same edge as the cells beneath it (`aligned_cell`), so a future
@@ -2069,17 +2118,26 @@ fn render_tree_pane(frame: &mut ratatui::Frame, view: &TreeView, area: Rect, pal
 /// second width parameter is needed because `area` is `bands[0]` of a full-width vertical
 /// split, i.e. `area.width` **is** that terminal width — so the [`service_col_width`] it
 /// computes here folds the very set it was handed, and the header sheds exactly what the list
-/// sheds.
+/// sheds. `extra` is the list's own [`family_extra`] for the board, so on a board holding a
+/// multi-copy family the header's `State` column is as wide as the list's.
 fn render_split_header(
     frame: &mut ratatui::Frame,
     header_row: &Row,
     cols: &[Column],
+    extra: u16,
     area: Rect,
     palette: Palette,
 ) {
     let widths: Vec<Constraint> = cols
         .iter()
-        .map(|c| column_constraint(*c, service_cell_content_width(header_row), area.width))
+        .map(|c| {
+            column_constraint(
+                *c,
+                service_cell_content_width(header_row),
+                area.width,
+                extra,
+            )
+        })
         .collect();
     let table = Table::new(
         vec![render_row(header_row, cols, false, palette, area.width)],
@@ -2100,6 +2158,7 @@ fn render_split(
     frame: &mut ratatui::Frame,
     header_row: &Row,
     cols: &[Column],
+    extra: u16,
     tree: &TreeView,
     log: &LogView,
     footer: &[Hint],
@@ -2110,7 +2169,7 @@ fn render_split(
     let footer_lines = footer_rows(footer, area.width, area.height);
     let geom = split_geometry(area, footer_lines.len() as u16, focus);
 
-    render_split_header(frame, header_row, cols, geom.header, palette);
+    render_split_header(frame, header_row, cols, extra, geom.header, palette);
     // Exactly one pane is drawn; the other's rect is zero-height and would render nothing
     // anyway, but matching on `focus` keeps the intent explicit.
     match focus {
@@ -2237,13 +2296,14 @@ fn dialog_item_line(text: String) -> Line<'static> {
 }
 
 /// A confirm-modal target line: the service name prefixed with its status diamond, looked up
-/// by name in `model.cards` via [`card_icon`] — the same resolver the tree/list service cell
-/// uses, so the modal reads identically to the tree (🔷 for a running clean service, 🔸 for a
-/// troubled one). Indented as a listed item via [`dialog_item_line`]. Defensive: a target
-/// absent from `model.cards` (never expected in prod) falls back to the bare name rather than
-/// panicking. Plain style — a name never dresses as a key.
+/// by name through [`DashboardModel::row_card`] — a multi-copy family by its base, so the
+/// modal names it once, as its row does — via [`card_icon`], the same resolver the tree/list
+/// service cell uses, so the modal reads identically to the tree (🔷 for a running clean
+/// service, 🔸 for a troubled one). Indented as a listed item via [`dialog_item_line`].
+/// Defensive: a target the model does not hold (never expected in prod) falls back to the bare
+/// name rather than panicking. Plain style — a name never dresses as a key.
 fn confirm_target_line<'a>(model: &DashboardModel, name: &str) -> Line<'a> {
-    match model.cards.iter().find(|c| c.name == name) {
+    match model.row_card(name) {
         Some(card) => dialog_item_line(format!("{} {name}", card_icon(card))),
         None => dialog_item_line(name.to_string()),
     }
@@ -2901,11 +2961,14 @@ fn row_cell<'a>(
         // one state that must survive a collapse — and nothing in the resting/healthy case
         // (no busy/idle/stopped aggregate).
         Column::State => match &row.kind {
-            RowKind::Service { badge, elapsed, .. } => {
-                badge_cell(*badge, elapsed.as_deref(), selected, palette)
-            }
+            RowKind::Service {
+                badge,
+                busy,
+                elapsed,
+                ..
+            } => badge_cell(*badge, *busy, elapsed.as_deref(), selected, palette),
             RowKind::Group { crashed: true, .. } => {
-                badge_cell(Badge::Crashed, None, selected, palette)
+                badge_cell(Badge::Crashed, None, None, selected, palette)
             }
             // A group with no crash, every peek row, and the whole `Queues` section carry no
             // state badge — a lane's state is its band, which is overpainted past this column.
@@ -6561,8 +6624,8 @@ mod tests {
                     .collect();
                 assert_eq!(
                     services.len(),
-                    board.cards.len(),
-                    "every card renders a row"
+                    board.row_cards().count(),
+                    "every row card renders a row"
                 );
                 for row in services {
                     let displayed = &row.service[row.name_range.clone()];
@@ -6577,8 +6640,9 @@ mod tests {
                             row.name
                         );
                         let content = spans.last().expect("a content run");
+                        // A family's copy count follows its name in the same run.
                         assert!(
-                            content.content.ends_with(displayed),
+                            content.content.contains(displayed),
                             "{}: the whole name rides one run (grouped={grouped}): {spans:?}",
                             row.name
                         );
@@ -6614,7 +6678,7 @@ mod tests {
         let cols: Vec<Column> = visible_columns(w).collect();
         let mut terminal = Terminal::new(TestBackend::new(w, 1)).unwrap();
         terminal
-            .draw(|frame| render_split_header(frame, row, &cols, Rect::new(0, 0, w, 1), palette))
+            .draw(|frame| render_split_header(frame, row, &cols, 0, Rect::new(0, 0, w, 1), palette))
             .unwrap();
         terminal
     }
@@ -6634,10 +6698,8 @@ mod tests {
         let header_row = crate::layout::service_row(
             &grouped,
             grouped
-                .cards
-                .iter()
-                .find(|c| c.name == "selfdev.develop.0")
-                .expect("the card"),
+                .row_card("selfdev.develop")
+                .expect("the pool's row card"),
             "",
             crate::layout::NameStyle::Qualified,
             grouped.started,
@@ -6654,10 +6716,10 @@ mod tests {
                     "lunchbox.digest",
                 ),
                 (
-                    "flat pool copy",
+                    "flat pool",
                     flat_term.backend().buffer(),
                     h,
-                    "selfdev.develop.1",
+                    "selfdev.develop",
                 ),
                 (
                     "flat selected",
@@ -6669,7 +6731,7 @@ mod tests {
                     "run header",
                     header_term.backend().buffer(),
                     1,
-                    "selfdev.develop.0",
+                    "selfdev.develop",
                 ),
             ];
             for (what, buf, rows, needle) in surfaces {
@@ -7956,7 +8018,7 @@ mod tests {
         ] {
             for &e in &bounds {
                 let elapsed = format_elapsed(Duration::from_secs(e));
-                let text = badge_state_text(badge, Some(&elapsed));
+                let text = badge_state_text(badge, None, Some(&elapsed));
                 assert!(
                     UnicodeWidthStr::width(text.as_str()) as u16 <= STATE_COL_WIDTH,
                     "the {badge:?} State cell {text:?} must fit STATE_COL_WIDTH ({STATE_COL_WIDTH})",
@@ -7975,12 +8037,33 @@ mod tests {
             Badge::Stopped,
             Badge::Crashed,
         ] {
-            let text = badge_state_text(badge, None);
+            let text = badge_state_text(badge, None, None);
             assert!(
                 UnicodeWidthStr::width(text.as_str()) as u16 <= STATE_COL_WIDTH,
                 "the bare {badge:?} State cell {text:?} must fit STATE_COL_WIDTH ({STATE_COL_WIDTH})",
             );
         }
+        // A busy multi-copy family's share rides between the label and the elapsed: at both
+        // counts' ceiling (`MAX_INSTANCES`) and the 3-digit-day elapsed it exactly saturates
+        // the family board's wider column.
+        let max = afkd_lang::MAX_INSTANCES;
+        for (busy, copies) in [(1, 1), (2, 3), (max - 1, max), (max, max)] {
+            for &e in &bounds {
+                let elapsed = format_elapsed(Duration::from_secs(e));
+                let text = badge_state_text(Badge::Busy, Some((busy, copies)), Some(&elapsed));
+                assert!(
+                    UnicodeWidthStr::width(text.as_str()) as u16 <= FAMILY_STATE_COL_WIDTH,
+                    "the family State cell {text:?} must fit FAMILY_STATE_COL_WIDTH",
+                );
+            }
+        }
+        let widest = format_elapsed(Duration::from_secs(365 * 86_400 + 23 * 3600));
+        let text = badge_state_text(Badge::Busy, Some((max, max)), Some(&widest));
+        assert_eq!(text, "▶ Busy 10/10 365d 23h");
+        assert_eq!(
+            UnicodeWidthStr::width(text.as_str()) as u16,
+            FAMILY_STATE_COL_WIDTH
+        );
         // The `State` header must itself fit the column, or the title clips instead of values.
         assert!(
             Column::State.label().chars().count() as u16 <= STATE_COL_WIDTH,
@@ -7997,26 +8080,26 @@ mod tests {
         // run (run age) and a transitional `Starting`/`Stopping` (dwell time), so the elapsed
         // reads next to the state word, not in the far-right cell.
         assert_eq!(
-            badge_state_text(Badge::Busy, Some("3m 45s")),
+            badge_state_text(Badge::Busy, None, Some("3m 45s")),
             "▶ Busy 3m 45s",
             "a live Busy run carries its run elapsed on the badge"
         );
         assert_eq!(
-            badge_state_text(Badge::Stopping, Some("8m")),
+            badge_state_text(Badge::Stopping, None, Some("8m")),
             "■ Stopping 8m",
             "a draining Stopping carries its dwell time on the badge"
         );
         assert_eq!(
-            badge_state_text(Badge::Starting, Some("1m 2s")),
+            badge_state_text(Badge::Starting, None, Some("1m 2s")),
             "◌ Starting 1m 2s",
             "an arming Starting carries its dwell time on the badge"
         );
         // A `None` elapsed renders the bare `{glyph} {label}` for every badge.
-        assert_eq!(badge_state_text(Badge::Busy, None), "▶ Busy");
-        assert_eq!(badge_state_text(Badge::Stopping, None), "■ Stopping");
-        assert_eq!(badge_state_text(Badge::Starting, None), "◌ Starting");
-        assert_eq!(badge_state_text(Badge::Idle, None), "● Idle");
-        assert_eq!(badge_state_text(Badge::Crashed, None), "✕ Crashed");
+        assert_eq!(badge_state_text(Badge::Busy, None, None), "▶ Busy");
+        assert_eq!(badge_state_text(Badge::Stopping, None, None), "■ Stopping");
+        assert_eq!(badge_state_text(Badge::Starting, None, None), "◌ Starting");
+        assert_eq!(badge_state_text(Badge::Idle, None, None), "● Idle");
+        assert_eq!(badge_state_text(Badge::Crashed, None, None), "✕ Crashed");
     }
 
     #[test]
@@ -9089,8 +9172,8 @@ mod tests {
             // a longer name in grouped view puts the two out of phase, and it is this line, naming
             // the reason, that fails then, not an opaque slice mismatch further down.
             assert_eq!(
-                service_col_width(service_cell_content_width(&list_row), w),
-                service_col_width(service_cell_content_width(&header_row), w),
+                service_col_width(service_cell_content_width(&list_row), w, 0),
+                service_col_width(service_cell_content_width(&header_row), w, 0),
                 "the `svc` fixture floors both surfaces' Service column at SERVICE_COL_MIN \
              ({SERVICE_COL_MIN}): a longer name spends {lead:?} on the list row alone, putting \
              the two out of phase",
@@ -9143,7 +9226,7 @@ mod tests {
             // Empty frame, floor, the assumed want, a long name, an absurd one.
             for content in [0u16, SERVICE_COL_MIN, SERVICE_COL_WANT, 40, 200] {
                 let laid: u16 = visible_columns(w)
-                    .map(|c| column_render_width(c, content, w))
+                    .map(|c| column_render_width(c, content, w, 0))
                     .sum::<u16>()
                     + COLUMN_SPACING * (column_count(w) - 1);
                 assert!(
@@ -9297,7 +9380,7 @@ mod tests {
         // itself keeps that derived rather than restated.
         let content = crate::layout::list_view(&m, now, stock()).service_content_width;
         let fits = (stretch_floor()..=400)
-            .find(|&w| service_col_width(content, w) >= content)
+            .find(|&w| service_col_width(content, w, 0) >= content)
             .expect("a wide enough terminal holds the whole name");
         assert!(
             fits > stretch_floor(),
@@ -9451,7 +9534,7 @@ mod tests {
         // its rung charges plus the floored `Service` column — and the rest of the terminal is
         // dead space on the right. `Next Run` is the rightmost column at this rung and its
         // label saturates its cell, so the row's last non-blank column *is* the table's edge.
-        let table_w = column_reserve(visible_columns(wide)) + service_col_width(0, wide);
+        let table_w = column_reserve(visible_columns(wide)) + service_col_width(0, wide, 0);
         let header = header_row(&m, wide);
         assert_eq!(
             header.trim_end().chars().count(),
@@ -9739,10 +9822,10 @@ mod tests {
             if w < stretch_floor() {
                 let col_w = (unlensed[1] - unlensed[0]) as u16 - COLUMN_SPACING;
                 assert!(
-                    col_w < service_col_width(u16::MAX, w),
+                    col_w < service_col_width(u16::MAX, w, 0),
                     "the long name sizes the column ({col_w}) below the `avail` clamp \
                      ({}, grouped={grouped}): {long_row:?}",
-                    service_col_width(u16::MAX, w),
+                    service_col_width(u16::MAX, w, 0),
                 );
             }
 
@@ -9786,6 +9869,7 @@ mod tests {
                 badge: crate::model::Badge::Idle,
                 orphan: true,
                 stale: false,
+                busy: None,
                 elapsed: None,
             },
         );
@@ -9820,11 +9904,11 @@ mod tests {
         // 40, and the composed orphan cell is narrower).
         let below = stretch_floor() - 1;
         assert!(widest < below - column_reserve(visible_columns(below)));
-        assert_eq!(service_col_width(widest, below), widest);
+        assert_eq!(service_col_width(widest, below, 0), widest);
         // A wide terminal: the whole remainder once `Trigger` has taken its capped quarter of
         // the slack — the content is not consulted at all.
         assert_eq!(
-            service_col_width(widest, 200),
+            service_col_width(widest, 200, 0),
             200 - column_reserve(visible_columns(200))
                 - (trigger_col_width(200) - TRIGGER_COL_WIDTH),
         );
@@ -9832,18 +9916,39 @@ mod tests {
         // past that rung's reserve — 18 cells, derived here rather than written down — and the
         // long name is capped by it, not by the floor.
         assert_eq!(
-            service_col_width(widest, 40),
+            service_col_width(widest, 40, 0),
             40 - column_reserve(visible_columns(40)),
         );
         // Below 30 the ladder is exhausted: reserve (22) + the floor (8) saturates the
         // terminal, so `avail < SERVICE_COL_MIN` and the floor still wins (the table is then
         // over-constrained and clips — "identity last").
         assert!(column_reserve(visible_columns(24)) + SERVICE_COL_MIN > 24);
-        assert_eq!(service_col_width(widest, 24), SERVICE_COL_MIN);
+        assert_eq!(service_col_width(widest, 24, 0), SERVICE_COL_MIN);
         // Zero content (an empty frame): the floor — below the stretch floor, where the content
         // is what sizes the column. Above it an empty frame still fills the terminal.
-        assert_eq!(service_col_width(0, below), SERVICE_COL_MIN);
-        assert_eq!(service_col_width(0, 200), service_col_width(widest, 200));
+        assert_eq!(service_col_width(0, below, 0), SERVICE_COL_MIN);
+        assert_eq!(
+            service_col_width(0, 200, 0),
+            service_col_width(widest, 200, 0)
+        );
+        // A family board's two extra `State` cells come off `avail` before either regime.
+        // Below the floor, a `develop ×3` cell that fits what is left keeps its whole width —
+        // it is not cut two cells early — and one that does not is capped at what is left.
+        let extra = family_extra(true);
+        let family = "🔷  selfdev.develop ×3".width() as u16;
+        let left = below - column_reserve(visible_columns(below)) - extra;
+        assert!(family < left);
+        assert_eq!(service_col_width(family, below, extra), family);
+        assert_eq!(service_col_width(200, below, extra), left);
+        // Above it, the columns and their gutters still sum to the terminal.
+        for w in [stretch_floor(), 100, 140, 200] {
+            let cols: Vec<Column> = visible_columns(w).collect();
+            let sum: u16 = cols
+                .iter()
+                .map(|c| column_render_width(*c, family, w, extra))
+                .sum();
+            assert_eq!(sum + COLUMN_SPACING * (cols.len() as u16 - 1), w, "{w}");
+        }
     }
 
     #[test]
@@ -9859,7 +9964,7 @@ mod tests {
             // Empty frame, the floor, the assumed want, a long name, an absurd one.
             for content in [0u16, SERVICE_COL_MIN, SERVICE_COL_WANT, 46, 200] {
                 let laid: u16 = visible_columns(w)
-                    .map(|c| column_render_width(c, content, w))
+                    .map(|c| column_render_width(c, content, w, 0))
                     .sum::<u16>()
                     + COLUMN_SPACING * (column_count(w) - 1);
                 assert_eq!(
@@ -9898,7 +10003,7 @@ mod tests {
         for w in 30..=400u16 {
             for col in [Column::State, Column::Liveness, Column::Next] {
                 assert_eq!(
-                    column_render_width(col, 200, w),
+                    column_render_width(col, 200, w, 0),
                     column_width(col).expect("a reserved column"),
                     "the {} column keeps its named reserve at {w} cols",
                     col.label(),
@@ -9908,7 +10013,7 @@ mod tests {
                 continue;
             }
             let trigger_share = trigger_col_width(w) - TRIGGER_COL_WIDTH;
-            let service_share = service_col_width(0, w) - SERVICE_COL_WANT;
+            let service_share = service_col_width(0, w, 0) - SERVICE_COL_WANT;
             assert_eq!(
                 trigger_share + service_share,
                 list_slack(w),
@@ -9932,7 +10037,7 @@ mod tests {
             for col in COLUMN_ORDER {
                 let widths: Vec<u16> = [0u16, 8, 22, 46, 200]
                     .into_iter()
-                    .map(|content| column_render_width(col, content, w))
+                    .map(|content| column_render_width(col, content, w, 0))
                     .collect();
                 assert!(
                     widths.iter().all(|got| *got == widths[0]),
@@ -9989,10 +10094,10 @@ mod tests {
         // could not tell a width-pure column from a saturated one.
         let view = crate::layout::list_view(&m, now, stock());
         assert!(
-            view.service_content_width > service_col_width(0, w),
+            view.service_content_width > service_col_width(0, w, 0),
             "the {}-cell board outgrows the {}-cell Service column at {w} cols",
             view.service_content_width,
-            service_col_width(0, w),
+            service_col_width(0, w, 0),
         );
 
         /// One mutation of the board: two that change what the rows *say* — the axis a
@@ -10059,7 +10164,7 @@ mod tests {
                 (list_content_width(w) as u16).saturating_sub(column_reserve(visible_columns(w)));
             for content in [0u16, SERVICE_COL_MIN, SERVICE_COL_WANT, 46, 200] {
                 assert_eq!(
-                    service_col_width(content, w),
+                    service_col_width(content, w, 0),
                     content.clamp(SERVICE_COL_MIN, avail.max(SERVICE_COL_MIN)),
                     "the Service column is content-fit at {w} cols with {content} of content",
                 );
@@ -12417,7 +12522,9 @@ mod tests {
                 Terminal::new(TestBackend::new(w, h))
                     .unwrap()
                     .draw(|frame| {
-                        render_split(frame, &header, &cols, &tree, &log, &footer, focus, palette);
+                        render_split(
+                            frame, &header, &cols, 0, &tree, &log, &footer, focus, palette,
+                        );
                         finish_frame(frame, &m, palette, stock());
                     })
                     .unwrap()
@@ -13123,6 +13230,7 @@ mod tests {
                 badge: crate::model::Badge::Idle,
                 orphan: false,
                 stale: false,
+                busy: None,
                 elapsed: None,
             })
         };
@@ -16743,7 +16851,11 @@ mod tests {
         let cols: Vec<Column> = visible_columns(w).collect();
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_split(frame, &header, &cols, &tree, &log, &footer, focus, palette))
+            .draw(|frame| {
+                render_split(
+                    frame, &header, &cols, 0, &tree, &log, &footer, focus, palette,
+                )
+            })
             .unwrap();
         terminal
     }
@@ -18766,5 +18878,193 @@ mod tests {
                 }
             }
         }
+    }
+
+    // ---- ADR-0047 #8 (amended 2026-10-20): a multi-copy family renders as one row --------
+
+    /// The family board's body rows at `w` columns, 250s after its seed — copy 0 of
+    /// `selfdev.develop` has run `4m 10s` — each trimmed of its trailing blank cells.
+    fn family_body(m: &crate::model::DashboardModel, w: u16) -> Vec<String> {
+        body_rows(m, m.started + Duration::from_secs(250), w, 14)
+            .into_iter()
+            .map(|row| row.trim_end().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn a_fixed_family_renders_one_row_with_its_count_and_share() {
+        // The `instances 3` pool is one row, `develop ×3`, busy as its longest-running copy
+        // with two of three busy; the `auto` pool down to copy 0 is one row too. The lane under
+        // them still counts its two held slots per copy. (A wide glyph's spare cell reads as a
+        // space here: `row_text` joins cell symbols.)
+        let flat = crate::model::testkit::family_board();
+        assert_eq!(
+            family_body(&flat, 100),
+            [
+                "🔹  selfdev.discuss             ● Idle                  Every 1h",
+                "🔷  selfdev.develop ×3          ▶ Busy 2/3 4m 10s       Every 1h",
+                "🔹  selfdev.review              ● Idle                  Every 1h",
+                "🔷  harbour.夜 間 _backup ×1      ▶ Busy 1/1 2m 10s       Every 1h",
+                "",
+                "Queue    Capacity           Parallelism   Held   Waiting",
+                "🧵  se…   ▮▮                 2             2      0",
+            ]
+        );
+        let mut grouped = flat.clone();
+        grouped.apply_intent(crate::model::UiIntent::ViewToggle);
+        assert_eq!(
+            family_body(&grouped, 100)[..6],
+            [
+                "⊟ 📦  selfdev",
+                "├─ 🔹  discuss                  ● Idle                  Every 1h",
+                "├─ 🔷  develop ×3               ▶ Busy 2/3 4m 10s       Every 1h",
+                "└─ 🔹  review                   ● Idle                  Every 1h",
+                "⊟ 📦  harbour",
+                "└─ 🔷  夜 間 _backup ×1           ▶ Busy 1/1 2m 10s       Every 1h",
+            ]
+        );
+        // The header counts the family as one service, up by its folded badge.
+        let header = crate::layout::list_view(&flat, flat.started, stock()).header;
+        assert_eq!(
+            header.status,
+            crate::layout::HeaderStatus::Counts { alive: 4, total: 4 }
+        );
+        let mut down = flat.clone();
+        for card in down
+            .cards
+            .iter_mut()
+            .filter(|c| c.name.starts_with("selfdev.develop."))
+        {
+            card.badge = Badge::Stopped;
+            card.in_flight_since = None;
+        }
+        down.regroup_families();
+        let header = crate::layout::list_view(&down, down.started, stock()).header;
+        assert_eq!(
+            header.status,
+            crate::layout::HeaderStatus::Counts { alive: 3, total: 4 }
+        );
+    }
+
+    #[test]
+    fn an_auto_family_mid_mint_moves_only_its_count_and_state() {
+        // The `auto` pool mints its copy 1 (reload-added, so `Stopped` until it arms): the
+        // family's line reads `×2` and `Busy 1/2` in place, and every other line is
+        // byte-identical — no row is added, nothing moves.
+        let mut m = crate::model::testkit::family_board();
+        let before = family_body(&m, 100);
+        m.apply(
+            crate::event::ServiceEvent::Added {
+                service: "harbour.夜間_backup.1".into(),
+                trigger_label: "Every 1h".into(),
+                trigger_detail: String::new(),
+                trigger_fields: Vec::new(),
+                confined: false,
+                group: "harbour".into(),
+                icon: String::new(),
+                description: String::new(),
+                queue: String::new(),
+                queue_priority: String::new(),
+                queue_parallelism: None,
+                is_poller: false,
+            },
+            m.started,
+        );
+        let after = family_body(&m, 100);
+        assert_eq!(before.len(), after.len());
+        let changed: Vec<usize> = (0..before.len())
+            .filter(|&i| before[i] != after[i])
+            .collect();
+        assert_eq!(changed, [3], "only the pool's own line moved");
+        assert_eq!(
+            before[3],
+            "🔷  harbour.夜 間 _backup ×1      ▶ Busy 1/1 2m 10s       Every 1h"
+        );
+        assert_eq!(
+            after[3],
+            "🔷  harbour.夜 間 _backup ×2      ▶ Busy 1/2 2m 10s       Every 1h"
+        );
+    }
+
+    #[test]
+    fn a_crashed_copy_shows_the_family_crashed() {
+        // One crashed copy among busy ones: the row is `Crashed`, its share gone with `Busy`,
+        // and its icon is the troubled diamond, large while its other copies still run.
+        let mut m = crate::model::testkit::family_board();
+        let copy = m
+            .cards
+            .iter_mut()
+            .find(|c| c.name == "selfdev.develop.2")
+            .unwrap();
+        copy.badge = Badge::Crashed;
+        m.regroup_families();
+        assert_eq!(
+            family_body(&m, 100)[1],
+            "🔶  selfdev.develop ×3          ✕ Crashed               Every 1h"
+        );
+    }
+
+    #[test]
+    fn a_family_board_widens_state_out_of_the_service_room() {
+        // The State column grows by the family share's two cells only on a board that holds a
+        // family, and they come out of Service: at and above the stretch floor, where the
+        // columns are a pure function of the width, every column right of State keeps its x.
+        // (Below the floor Service is content-fit, so the count's own cells move it too; the
+        // pure `service_col_width` pin covers that regime.)
+        let header_xs = |m: &crate::model::DashboardModel, w: u16| -> Vec<Option<usize>> {
+            let t = render_list_buf_at(m, m.started, w, 14, Palette::Plain);
+            ["State", "Trigger", "Last Activity", "Next Run"]
+                .iter()
+                .map(|label| header_x(t.backend().buffer(), w, label))
+                .collect()
+        };
+        let family = crate::model::testkit::family_board();
+        let mut single = family.clone();
+        single
+            .cards
+            .retain(|c| !c.name.starts_with("selfdev.develop.") || c.name == "selfdev.develop.0");
+        for card in &mut single.cards {
+            if let Some(base) = card.name.strip_suffix(".0") {
+                card.name = base.to_string();
+            }
+        }
+        single.regroup_families();
+        assert!(!single.has_families());
+        for w in [140u16, 100, stretch_floor()] {
+            let (f, s) = (header_xs(&family, w), header_xs(&single, w));
+            assert_eq!(
+                f[0].map(|x| x + usize::from(family_extra(true))),
+                s[0],
+                "{w}: State starts two cells left"
+            );
+            assert_eq!(f[1..], s[1..], "{w}: everything right of State stays put");
+        }
+        // `single` is a board with no family, so its widths are the reserve's own.
+        assert_eq!(family_extra(false), 0);
+        assert_eq!(FAMILY_STATE_COL_WIDTH - STATE_COL_WIDTH, family_extra(true));
+    }
+
+    #[test]
+    fn a_family_footer_gates_each_key_on_any_copy() {
+        // On the family row, a key is live when any copy can take it: two busy copies and an
+        // idle one leave `t run now` live. With every copy busy it dims, as a busy service's.
+        let live = |m: &crate::model::DashboardModel, label: &str| {
+            crate::layout::list_view(m, m.started, stock())
+                .footer
+                .iter()
+                .find_map(|h| match h {
+                    Hint::Key { label: l, live, .. } if l == label => Some(*live),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("a {label} cell"))
+        };
+        let mut m = crate::model::testkit::family_board();
+        m.apply_intent(crate::model::UiIntent::SelectDown);
+        assert_eq!(m.selected_card().unwrap().name, "selfdev.develop");
+        assert!(live(&m, "run now"));
+        assert!(live(&m, "stop") && live(&m, "restart") && !live(&m, "start"));
+        m.cards[3].badge = Badge::Busy;
+        m.regroup_families();
+        assert!(!live(&m, "run now"));
     }
 }

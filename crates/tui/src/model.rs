@@ -5,12 +5,13 @@
 //! the whole model is a deterministic fold over [`ServiceEvent`]s and is
 //! unit-tested without a terminal.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 use afkd_engine::logclock::StampTime;
 
 use crate::event::ServiceEvent;
+use crate::family::{self, Family, FamilyCount};
 use crate::logring::{LogEntry, LogRing, LogSeam};
 use crate::logsink::LogLine;
 use crate::logview::{civil_date, wrap_rows_of};
@@ -125,6 +126,24 @@ impl Badge {
             Badge::Stopping => "Stopping",
             Badge::Stopped => "Stopped",
             Badge::Crashed => "Crashed",
+        }
+    }
+
+    /// How urgent this state is for an operator watching a **multi-copy** service — the lower,
+    /// the more it needs eyes. A family row wears its most urgent copy's badge (ADR-0047 #8, as
+    /// amended 2026-10-20), so a crash is never hidden behind a busy sibling and a busy copy
+    /// never behind idle ones; the info view's breakdown lists states in the same order. The
+    /// one home of that order.
+    pub fn urgency(self) -> u8 {
+        match self {
+            Badge::Crashed => 0,
+            Badge::Busy => 1,
+            Badge::Queued => 2,
+            Badge::Checking => 3,
+            Badge::Starting => 4,
+            Badge::Stopping => 5,
+            Badge::Idle => 6,
+            Badge::Stopped => 7,
         }
     }
 
@@ -584,6 +603,11 @@ pub struct CardModel {
     /// clock-free `Instant`, so the layout owns the clock (the ADR-0025 boundary), mirroring
     /// [`in_flight_since`](Self::in_flight_since).
     pub last_activity_at: Option<Instant>,
+    /// How a **family** row's copies split across states — `Some` only on the row card a
+    /// multi-copy service folds into (`crate::family`), `None` on every ordinary card,
+    /// a copy's own included. The layout reads it for the row's ` ×N` count and its
+    /// `Busy b/n` share, the info view for its state breakdown.
+    pub family: Option<FamilyCount>,
     /// The snapshot the pending optimistic edge overwrote, or `None` if the card never
     /// took one. Written only by [`enter_optimistic`](Self::enter_optimistic) and read
     /// only by [`revert_optimistic`](Self::revert_optimistic) — private, because it is
@@ -726,6 +750,8 @@ impl CardModel {
             // Never active until the first in-run `apply_log`/`apply_trace` fold (live) or a
             // backfill `seed_activity` — a bare seed renders a blank `Liveness` cell.
             last_activity_at: None,
+            // A card is a copy or a single service; only a family's row card carries a count.
+            family: None,
             // No keypress has bet on this card yet.
             optimistic: None,
         }
@@ -2036,8 +2062,16 @@ pub struct DashboardModel {
     /// day is pure arithmetic — `(started_tod + (t − started).as_secs()) mod 86_400` —
     /// over data already in the model. Defaults to `0` until the app sets the real anchor.
     pub started_tod: u32,
-    /// One card per configured service, in config order.
+    /// One card per configured service, in config order — one per **copy** of a multi-copy
+    /// service, exactly as the daemon reports them. The board's rows are read through
+    /// [`row_cards`](Self::row_cards), which folds a family's copies into one.
     pub cards: Vec<CardModel>,
+    /// The multi-copy families on the board, keyed by base (ADR-0047 #8, as amended
+    /// 2026-10-20): each holds the one row card its copies fold into. Rebuilt by
+    /// [`regroup_families`](Self::regroup_families) whenever the card set changes.
+    families: BTreeMap<String, Family>,
+    /// Each family member's base — the copy → row lookup every per-copy fold goes through.
+    member_of: HashMap<String, String>,
     /// The run's lifecycle state (running / quitting) — the single total
     /// source for the header indicator, replacing the old `running`+`quitting` bool
     /// pair. Set to [`Quitting`](RunState::Quitting) by
@@ -2138,6 +2172,8 @@ impl DashboardModel {
             up_since: started,
             started_tod: 0,
             cards,
+            families: BTreeMap::new(),
+            member_of: HashMap::new(),
             run_state: RunState::Running,
             flash: None,
             ui: UiState::default(),
@@ -2145,9 +2181,141 @@ impl DashboardModel {
             host_load: None,
             host_load_history: Ring::new(crate::layout::TREND_MAX_CELLS),
         };
+        model.regroup_families();
         model.seed_expanded_groups();
         model.select_initial();
         model
+    }
+
+    /// Rebuild the families from the card set: find every family ([`family::find_families`]),
+    /// form the new ones, drop the dissolved ones, retire the members that left, re-place each
+    /// row at its lead, then refold every row card. Called wherever the card set or its order
+    /// changes — the seed, an `Added`/`Dropped` fold, [`apply_config_order`](Self::apply_config_order).
+    ///
+    /// A family that **forms** adopts the history of its first member (in index order) that
+    /// already holds any: a reload that takes a service from one copy to many keeps the log and
+    /// run tree its row showed a moment ago. One that **dissolves** leaves its survivor's own
+    /// ring and tree, which stayed complete because every copy keeps its own beside the family's.
+    ///
+    /// `pub` because [`cards`](Self::cards) is: a caller that writes the cards directly after
+    /// the seed — a test poking a badge — calls it to refold the rows.
+    pub fn regroup_families(&mut self) {
+        let names: Vec<&str> = self.cards.iter().map(|c| c.name.as_str()).collect();
+        let found = family::find_families(&names);
+        self.families
+            .retain(|base, _| found.iter().any(|(found, _)| found == base));
+        self.member_of.clear();
+        for (base, members) in found {
+            for member in &members {
+                self.member_of.insert(member.clone(), base.clone());
+            }
+            let Some(lead) = self
+                .cards
+                .iter()
+                .find(|c| members.contains(&c.name))
+                .map(|c| c.name.clone())
+            else {
+                continue;
+            };
+            match self.families.get_mut(&base) {
+                Some(family) => {
+                    for gone in family.members.iter().filter(|m| !members.contains(m)) {
+                        family.trace.retire(gone, &mut family.card.trace);
+                    }
+                    family.members = members;
+                    family.lead = lead;
+                }
+                None => {
+                    let Some(anchor) = members
+                        .first()
+                        .and_then(|m| self.cards.iter().find(|c| c.name == *m))
+                    else {
+                        continue;
+                    };
+                    let mut family = Family::new(&base, members, lead, anchor);
+                    if let Some(history) = family
+                        .member_cards(&self.cards)
+                        .into_iter()
+                        .find(|c| !c.log.is_empty() || !c.trace.is_empty())
+                    {
+                        family.adopt(history);
+                    }
+                    self.families.insert(base, family);
+                }
+            }
+        }
+        self.refold_families();
+    }
+
+    /// Refold every family's row card from its members ([`family::fold_row`]).
+    fn refold_families(&mut self) {
+        for family in self.families.values_mut() {
+            family.refold(&self.cards);
+        }
+    }
+
+    /// Refold the family `service` is a copy of, if it is one.
+    fn refold_family_of(&mut self, service: &str) {
+        if let Some(family) = self
+            .member_of
+            .get(service)
+            .and_then(|base| self.families.get_mut(base))
+        {
+            family.refold(&self.cards);
+        }
+    }
+
+    /// The board's **row cards**, in card order: every ordinary card as itself, and each family
+    /// once, as its row card, where its lead copy sits. Unfiltered — the header's `up N/total`
+    /// tally counts these, so a family is one service there as on the board.
+    pub(crate) fn row_cards(&self) -> impl Iterator<Item = &CardModel> {
+        self.cards
+            .iter()
+            .filter_map(move |c| match self.member_of.get(&c.name) {
+                None => Some(c),
+                Some(base) => self
+                    .families
+                    .get(base)
+                    .filter(|f| f.lead == c.name)
+                    .map(|f| &f.card),
+            })
+    }
+
+    /// The row card named `name` — a family's row card by its base, else the card itself.
+    /// What every surface keyed by a row's name (the open log, info and run views, the confirm
+    /// modal) reads through.
+    pub fn row_card(&self, name: &str) -> Option<&CardModel> {
+        self.families
+            .get(name)
+            .map(|f| &f.card)
+            .or_else(|| self.cards.iter().find(|c| c.name == name))
+    }
+
+    /// The row `service` shows on: its family's base for a copy of a multi-copy service, else
+    /// the service itself. The client acks and confirms by it, so one family reads as one
+    /// service.
+    pub fn row_name<'a>(&'a self, service: &'a str) -> &'a str {
+        self.member_of.get(service).map_or(service, String::as_str)
+    }
+
+    /// Whether any multi-copy family is on the board — what widens the `State` column for a
+    /// `Busy b/n` share. Read off the whole board, not the filtered rows, so neither a `/` needle
+    /// nor the busy lens moves the column.
+    pub(crate) fn has_families(&self) -> bool {
+        !self.families.is_empty()
+    }
+
+    /// The per-copy cards behind row card `row`: a family's members in index order, or the one
+    /// card itself. The fan-out unit — a key on a family row sends one command per live copy.
+    fn copies_of<'a>(&'a self, row: &'a CardModel) -> Vec<&'a CardModel> {
+        match self
+            .families
+            .get(&row.name)
+            .filter(|_| row.family.is_some())
+        {
+            Some(family) => family.member_cards(&self.cards),
+            None => vec![row],
+        }
     }
 
     /// Expand every group the cards imply, so the **grouped** view is pre-expanded before
@@ -2464,13 +2632,22 @@ impl DashboardModel {
     /// laid over it; the content-fit `Service` column measurement
     /// ([`expanded_rows`](Self::expanded_rows)) reads *this* one instead, so the lens cannot
     /// reflow the table.
+    ///
+    /// The cards are **row cards** ([`row_cards`](Self::row_cards)): a family is one, and it
+    /// matches when its base, its group or **any copy's** name does — so `/develop.1` keeps the
+    /// `develop` row.
     pub(crate) fn needle_cards(&self) -> impl Iterator<Item = &CardModel> {
         let needle = self.ui.filter().needle().map(str::to_lowercase);
-        self.cards.iter().filter(move |c| match &needle {
+        self.row_cards().filter(move |c| match &needle {
             None => true,
             Some(needle) => {
-                c.name.to_lowercase().contains(needle.as_str())
-                    || c.group.to_lowercase().contains(needle.as_str())
+                let hit = |name: &str| name.to_lowercase().contains(needle.as_str());
+                hit(&c.name)
+                    || hit(&c.group)
+                    || self
+                        .families
+                        .get(&c.name)
+                        .is_some_and(|f| f.members.iter().any(|m| hit(m)))
             }
         })
     }
@@ -3040,12 +3217,18 @@ impl DashboardModel {
     /// [`visible_cards`](Self::visible_cards)); an empty model is `vec![]`.
     /// Single-service selection stays 1-element, so the per-service dispatch is the
     /// 1-member case of the same call — the client then fans out one wire command per card.
+    ///
+    /// The cards are **per copy**: a family row stands for every live copy, in index order,
+    /// and a group header for every copy of each family under it — so the client sends one
+    /// ordinary command per copy, off the names it holds, and a copy minted after the press
+    /// is not in the batch (ADR-0047 #8, as amended 2026-10-20).
     pub fn selected_targets(&self) -> Vec<&CardModel> {
         match self.visible_rows().into_iter().nth(self.selected_index()) {
-            Some(VisibleRow::Service { card, .. }) => vec![card],
+            Some(VisibleRow::Service { card, .. }) => self.copies_of(card),
             Some(VisibleRow::Group { name, .. }) => self
                 .visible_cards()
                 .filter(|c| in_subtree(&c.group, name))
+                .flat_map(|c| self.copies_of(c))
                 .collect(),
             // A **lane** row is not a card and names no set of services: every operator key
             // (`s`/`x`/`t`/`r`) is inert on it, and no fan-out confirm modal can open.
@@ -3139,8 +3322,7 @@ impl DashboardModel {
 
     /// The card whose log is currently shown, if in the log view (ADR-0027).
     pub(crate) fn log_card(&self) -> Option<&CardModel> {
-        let service = self.ui.view.log_service()?;
-        self.cards.iter().find(|c| c.name == service)
+        self.row_card(self.ui.view.log_service()?)
     }
 
     /// Whether the dashboard is currently showing a service's info/detail view
@@ -3151,8 +3333,7 @@ impl DashboardModel {
 
     /// The card whose detail is currently shown, if in the info view (ADR-0030).
     pub(crate) fn info_card(&self) -> Option<&CardModel> {
-        let service = self.ui.view.info_service()?;
-        self.cards.iter().find(|c| c.name == service)
+        self.row_card(self.ui.view.info_service()?)
     }
 
     /// Whether the run view's **tree pane** is focused (ADR-0071) — the pane-focus predicate
@@ -3164,8 +3345,7 @@ impl DashboardModel {
 
     /// The card whose run tree is currently shown, if in the tree view (ADR-0068).
     pub(crate) fn tree_card(&self) -> Option<&CardModel> {
-        let service = self.ui.view.tree_service()?;
-        self.cards.iter().find(|c| c.name == service)
+        self.row_card(self.ui.view.tree_service()?)
     }
 
     /// The run tree flattened to its **node** rows (ADR-0068): one row per visible node,
@@ -4013,6 +4193,7 @@ impl DashboardModel {
         if let Some(card) = self.card_mut(service) {
             card.next_run_at = deadline;
         }
+        self.refold_family_of(service);
     }
 
     /// Normalize the card list back to the daemon's **config order** after a reload batch
@@ -4038,6 +4219,8 @@ impl DashboardModel {
         }
         self.cards
             .sort_by_key(|card| config_order_rank(order, &card.name));
+        // A family row sits at its lead copy, which the reorder may have moved.
+        self.regroup_families();
     }
 
     /// Fold one captured [`LogLine`] into its service's scrollback ring (ADR-0027).
@@ -4059,10 +4242,12 @@ impl DashboardModel {
                 return;
             }
         }
-        // Resolve whether the pushed ring is the currently-viewed one before taking the
-        // mutable card borrow — `log_service` is `None` outside the log view, so a
-        // background service (or the list/info views) never moves the anchor.
-        let viewed = self.ui.view.log_service() == Some(line.service.as_str());
+        // The row the line shows on — the family's for a copy of a multi-copy service — is the
+        // ring a log view can be watching, so it is the one whose evictions move the anchor.
+        // Resolved before the mutable card borrow; `log_service` is `None` outside the log
+        // view, so a background service (or the list/info views) never moves the anchor.
+        let row = self.row_name(&line.service).to_string();
+        let viewed = self.ui.view.log_service() == Some(row.as_str());
         // The last render width the shell stamped (`0` before the first draw, which the
         // wrap math treats as one column). Eviction is physical-row space (ADR-0042), so
         // it must know how many rows the dropped front line occupied at this width.
@@ -4074,6 +4259,14 @@ impl DashboardModel {
             // can filter a leaf's own body lines out of the shared ring.
             node: line.node,
         };
+        // A copy's line also joins its family's ring, in arrival order, its node rewritten
+        // into the family tree's ids so the run view's leaf bodies and node scope still work.
+        let family_entry = self.families.get(&row).map(|family| LogEntry {
+            node: incoming
+                .node
+                .and_then(|id| family.trace.node(&line.service, id)),
+            ..incoming.clone()
+        });
         // The log pane's live node scope (ADR-0071 slice C): eviction is measured in the
         // *scoped* physical-row space when the log pane is scoped, so a frozen scoped view on a
         // busy service doesn't jitter when a line for a *different* node evicts (see
@@ -4083,11 +4276,16 @@ impl DashboardModel {
         // ring is already at capacity (a drop-oldest ring evicts exactly then) — see
         // [`front_evicted_rows`] for the marker-cancellation reasoning.
         let evicted_rows = self
-            .cards
-            .iter()
-            .find(|c| c.name == line.service)
+            .row_card(&row)
             .filter(|c| c.log.len() == c.log.capacity())
-            .map(|c| front_evicted_rows(&c.log, &incoming, width, scope));
+            .map(|c| {
+                front_evicted_rows(
+                    &c.log,
+                    family_entry.as_ref().unwrap_or(&incoming),
+                    width,
+                    scope,
+                )
+            });
         // Scope the `&mut card` borrow to the push so it ends before we touch `self.ui`.
         if let Some(card) = self.card_mut(&line.service) {
             card.log.push(incoming);
@@ -4103,6 +4301,10 @@ impl DashboardModel {
                 card.last_activity_at = Some(Instant::now());
             }
         }
+        if let (Some(entry), Some(family)) = (family_entry, self.families.get_mut(&row)) {
+            family.card.log.push(entry);
+        }
+        self.refold_family_of(&line.service);
         if viewed {
             if let Some(n) = evicted_rows {
                 self.ui.log_scroll.on_evict(n);
@@ -4141,6 +4343,16 @@ impl DashboardModel {
     /// tree, optionally stamping the last-output anchor, then rebuild the peek. Unknown service
     /// names (a card we were not seeded with) are ignored, exactly as the log fold ignores them.
     fn fold_trace(&mut self, service: &str, event: afkd_engine::trace::TraceEvent, stamp: bool) {
+        if let Some(family) = self
+            .member_of
+            .get(service)
+            .and_then(|base| self.families.get_mut(base))
+        {
+            // A copy's event also lands in its family's tree, remapped onto the family's ids.
+            family
+                .trace
+                .fold(service, event.clone(), &mut family.card.trace);
+        }
         if let Some(card) = self.card_mut(service) {
             card.trace.apply(event);
             // A trace event (node open/close) emitted **from a run** is observable activity —
@@ -4152,6 +4364,7 @@ impl DashboardModel {
                 card.last_activity_at = Some(Instant::now());
             }
         }
+        self.refold_family_of(service);
         // Rebuild this one service's peek in-band (if peeked) so the inline run tree reflects
         // the just-folded node in the same frame the age above resets — no 1-frame/heartbeat
         // lag. Scoped and gated: a busy collapsed service short-circuits and pays nothing.
@@ -4230,6 +4443,7 @@ impl DashboardModel {
         if let Some(card) = self.card_mut(service) {
             card.last_activity_at = at;
         }
+        self.refold_family_of(service);
     }
 
     /// Recompute every peeked service's cached activity snapshot ([`CardModel::peek`]) from its
@@ -4244,7 +4458,12 @@ impl DashboardModel {
     /// ([`treeview::active_branch_peek`]); a service whose peek is closed has its snapshot
     /// cleared, so it never carries stale lines into a later re-open.
     pub fn refresh_peek(&mut self) {
-        for card in &mut self.cards {
+        // A family's row card is a row like any other; its peek reads the family tree.
+        let rows = self
+            .cards
+            .iter_mut()
+            .chain(self.families.values_mut().map(|f| &mut f.card));
+        for card in rows {
             if self.ui.is_peeked(&card.name) {
                 Self::rebuild_peek(card);
             } else {
@@ -4273,18 +4492,69 @@ impl DashboardModel {
     /// owned by the sweep's `clear()` branch), and on-attach backfill — which replays folds
     /// before any user toggle — no-ops here because the `peeked` set is empty. Only rebuilds,
     /// never clears: the close-and-clear case stays with the sweep and the toggle path.
+    ///
+    /// A copy of a multi-copy service refreshes its family's row, the one that can be peeked.
     pub fn refresh_peek_for(&mut self, service: &str) {
-        if !self.ui.is_peeked(service) {
+        let row = self.row_name(service).to_string();
+        if !self.ui.is_peeked(&row) {
             return;
         }
-        if let Some(card) = self.card_mut(service) {
+        let card = match self.families.get_mut(&row) {
+            Some(family) => Some(&mut family.card),
+            None => self.card_mut(&row),
+        };
+        if let Some(card) = card {
             Self::rebuild_peek(card);
         }
     }
 
     /// Fold one observed event into the model, stamped with its arrival instant
     /// `at`. Unknown service names (a card we were not seeded with) are ignored.
+    ///
+    /// The event folds into its copy's own card ([`fold_event`](Self::fold_event)); then the
+    /// family that copy belongs to, if any, is refolded. An `Added`/`Dropped` moved the card
+    /// set, so every family is rebuilt ([`regroup_families`](Self::regroup_families)); a
+    /// lane-wide width names no service, so every family is refolded. A copy's new last error
+    /// or breadcrumb is written through to its row: neither carries a time to fold by.
     pub fn apply(&mut self, event: ServiceEvent, at: Instant) {
+        let service = event.service().map(str::to_string);
+        let regroup = matches!(
+            event,
+            ServiceEvent::Added { .. } | ServiceEvent::Dropped { .. }
+        );
+        let faults = |m: &Self, service: &str| {
+            m.cards
+                .iter()
+                .find(|c| c.name == service)
+                .map(|c| (c.last_error.clone(), c.breadcrumb.clone()))
+        };
+        let before = service.as_deref().and_then(|s| faults(self, s));
+        self.fold_event(event, at);
+        match service {
+            _ if regroup => self.regroup_families(),
+            Some(service) => {
+                let after = faults(self, &service);
+                if let (Some((before, after)), Some(family)) = (
+                    before.zip(after),
+                    self.member_of
+                        .get(&service)
+                        .and_then(|base| self.families.get_mut(base)),
+                ) {
+                    if after.0 != before.0 {
+                        family.card.last_error = after.0;
+                    }
+                    if after.1 != before.1 {
+                        family.card.breadcrumb = after.1;
+                    }
+                }
+                self.refold_family_of(&service);
+            }
+            None => self.refold_families(),
+        }
+    }
+
+    /// The per-copy half of [`apply`](Self::apply): fold `event` into the card it names.
+    fn fold_event(&mut self, event: ServiceEvent, at: Instant) {
         match event {
             ServiceEvent::Armed { service } => {
                 if let Some(card) = self.card_mut(&service) {
@@ -4806,13 +5076,62 @@ pub(crate) mod testkit {
         m
     }
 
+    /// A board holding **multi-copy families** (ADR-0047 #8, as amended 2026-10-20) — the one
+    /// fixture the family model tests and the layout/shell goldens share, so the row set they
+    /// assert over and the rows they render are one board. Config order:
+    ///
+    /// - `selfdev.discuss`, idle;
+    /// - `selfdev.develop.0`/`.1`/`.2` — an `instances 3` pool. Copies 0 and 1 are busy, copy 0
+    ///   the longer-running (since the seed instant, copy 1 since 70s later), copy 2 idle; all
+    ///   three wait on the `selfdev.gpu` lane, two holding it;
+    /// - `selfdev.review`, idle;
+    /// - `harbour.夜間_backup.0` — an `instances auto` pool down to its copy 0, busy since 2m
+    ///   after the seed: a wide-unicode family of one, the shape a pool takes before it mints.
+    ///
+    /// Groups are stamped before the seed, so it boots flat with its families formed.
+    pub(crate) fn family_board() -> DashboardModel {
+        let started = Instant::now();
+        let card = |name: &str, group: &str, badge: Badge, busy_since: Option<u64>| {
+            let mut c = CardModel::seed(name, "Every 1h", false);
+            c.group = group.to_string();
+            c.badge = badge;
+            c.in_flight_since = busy_since.map(|s| started + std::time::Duration::from_secs(s));
+            c
+        };
+        let copy = |n: usize, badge: Badge, busy_since: Option<u64>| {
+            let mut c = card(
+                &format!("selfdev.develop.{n}"),
+                "selfdev",
+                badge,
+                busy_since,
+            );
+            c.queue = "selfdev.gpu".to_string();
+            c.queue_parallelism = Some(2);
+            c
+        };
+        DashboardModel::seed(
+            "daemon.afkd",
+            started,
+            vec![
+                card("selfdev.discuss", "selfdev", Badge::Idle, None),
+                copy(0, Badge::Busy, Some(0)),
+                copy(1, Badge::Busy, Some(70)),
+                copy(2, Badge::Idle, None),
+                card("selfdev.review", "selfdev", Badge::Idle, None),
+                card("harbour.夜間_backup.0", "harbour", Badge::Busy, Some(120)),
+            ],
+        )
+    }
+
     /// Seven services under a **v2** config (lang-v2 §3.6), where every identity is
     /// `package.name` and the package is its group. Adversarial where a `.` split would go
     /// wrong: a pool's copies `selfdev.develop.0`/`.1` (§12.5 — two dots, the last one part of
     /// the leaf), a wide-unicode leaf `harbour.夜間_backup`, a main-package service `nightly`
     /// and a main-package pool copy `develop.0` (both top level, group `""`), and an **orphan**
     /// `lunchbox.digest` whose package is gone, so it too stands at top level, qualified behind
-    /// its 🪦 marker.
+    /// its 🪦 marker. The two pools are multi-copy families (ADR-0047 #8, as amended
+    /// 2026-10-20), so the board shows six rows: `selfdev.develop ×2` and `develop ×1` each
+    /// stand for their copies.
     ///
     /// Every card is `Idle` and the groups are stamped *before* `DashboardModel::seed`, so the
     /// board boots the way production does — flat, cursor on `alpha.svc` — and its first
@@ -13549,5 +13868,581 @@ mod tests {
             is_selectable(&rows[m.selected_index()]),
             "the cursor settled on a selectable row"
         );
+    }
+
+    // ---- ADR-0047 #8 (amended 2026-10-20): a multi-copy service is one row ----------------
+
+    use super::testkit::family_board;
+
+    /// The service rows' names, in order.
+    fn service_row_names(m: &DashboardModel) -> Vec<String> {
+        m.visible_rows()
+            .into_iter()
+            .filter_map(|row| match row {
+                VisibleRow::Service { card, .. } => Some(card.name.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Put the cursor on the service row named `name`, as `g` then `j` presses would.
+    fn select_service(m: &mut DashboardModel, name: &str) {
+        m.apply_intent(UiIntent::SelectFirst);
+        for _ in 0..m.visible_rows().len() {
+            if m.selected_card().is_some_and(|c| c.name == name) {
+                return;
+            }
+            m.apply_intent(UiIntent::SelectDown);
+        }
+        panic!("no row named {name}");
+    }
+
+    /// A card `name` in `group`, wearing `badge`.
+    fn fam_card(name: &str, group: &str, badge: Badge) -> CardModel {
+        let mut c = CardModel::seed(name, "Every 1h", false);
+        c.group = group.to_string();
+        c.badge = badge;
+        c
+    }
+
+    /// An `Opened` for a `Cmd` node at a given start.
+    fn topen_at(
+        m: &mut DashboardModel,
+        service: &str,
+        id: u64,
+        parent: Option<u64>,
+        label: &str,
+        at: StampTime,
+    ) {
+        m.apply_trace(
+            service,
+            afkd_engine::trace::TraceEvent::Opened {
+                node: afkd_engine::trace::TraceNode {
+                    id,
+                    parent,
+                    kind: afkd_engine::trace::NodeKind::Cmd,
+                    label: label.into(),
+                    detail: String::new(),
+                },
+                at,
+            },
+        );
+    }
+
+    /// `tstamp` moved to `second`.`millis`.
+    fn tstamp_at(second: u8, millis: u16) -> StampTime {
+        StampTime {
+            second,
+            millis,
+            ..tstamp()
+        }
+    }
+
+    #[test]
+    fn a_fixed_family_is_one_row_named_by_its_base() {
+        // An `instances 3` pool is one row, named by its base, in flat and grouped view alike —
+        // never `develop.0` — and it sits where the service's own row would.
+        let mut m = family_board();
+        let rows = [
+            "selfdev.discuss",
+            "selfdev.develop",
+            "selfdev.review",
+            "harbour.夜間_backup",
+        ];
+        assert_eq!(service_row_names(&m), rows, "flat");
+        m.apply_intent(UiIntent::ViewToggle);
+        assert_eq!(service_row_names(&m), rows, "grouped");
+        let develop = m.row_card("selfdev.develop").expect("the family row");
+        let count = develop.family.as_ref().expect("a family count");
+        assert_eq!((count.copies, count.busy), (3, 2));
+        // The group header counts the family as one service.
+        let members = m.visible_rows().into_iter().find_map(|row| match row {
+            VisibleRow::Group {
+                name: "selfdev",
+                members,
+                ..
+            } => Some(members),
+            _ => None,
+        });
+        assert_eq!(members, Some(3));
+        // A service with `instances 1` is no family: its own card is its row.
+        let single = DashboardModel::seed(
+            "daemon.afkd",
+            Instant::now(),
+            vec![fam_card("selfdev.develop", "selfdev", Badge::Idle)],
+        );
+        assert_eq!(service_row_names(&single), ["selfdev.develop"]);
+        assert!(single.cards[0].family.is_none());
+        assert!(!single.has_families());
+    }
+
+    #[test]
+    fn the_family_badge_is_its_most_urgent_copy() {
+        // The card's order, most urgent first — and the badge of every two-state family is the
+        // more urgent one, whichever copy wears it.
+        let order = [
+            Badge::Crashed,
+            Badge::Busy,
+            Badge::Queued,
+            Badge::Checking,
+            Badge::Starting,
+            Badge::Stopping,
+            Badge::Idle,
+            Badge::Stopped,
+        ];
+        let mut sorted = order;
+        sorted.sort_by_key(|b| b.urgency());
+        assert_eq!(sorted, order);
+        let fold = |badges: &[Badge]| {
+            let cards = badges
+                .iter()
+                .enumerate()
+                .map(|(i, b)| fam_card(&format!("w.{i}"), "", *b))
+                .collect();
+            let m = DashboardModel::seed("daemon.afkd", Instant::now(), cards);
+            let row = m.row_card("w").expect("the family row").clone();
+            row
+        };
+        for (i, urgent) in order.iter().enumerate() {
+            for calm in &order[i..] {
+                for badges in [[*calm, *urgent, *calm], [*urgent, *calm, *calm]] {
+                    assert_eq!(fold(&badges).badge, *urgent, "{badges:?}");
+                }
+            }
+        }
+        // A crash is never hidden behind busy siblings…
+        assert_eq!(
+            fold(&[Badge::Busy, Badge::Crashed, Badge::Busy]).badge,
+            Badge::Crashed
+        );
+        // …and two of three busy is `Busy`, with its share.
+        let busy = fold(&[Badge::Busy, Badge::Busy, Badge::Idle]);
+        assert_eq!(busy.badge, Badge::Busy);
+        let count = busy.family.expect("a family count");
+        assert_eq!((count.busy, count.copies), (2, 3));
+        assert_eq!(count.states, [(Badge::Busy, 2), (Badge::Idle, 1)]);
+    }
+
+    #[test]
+    fn a_pool_mint_and_retire_never_move_the_row_or_the_cursor() {
+        // An `auto` pool down to `develop.0`, beside `zulu`. A mint and a retire move the
+        // family's count in place: no row is added or dropped, nothing reorders, the cursor stays
+        // where it was — on a neighbour or on the family itself — and the family's peek stays
+        // open, keyed by the base.
+        let mut m = DashboardModel::seed(
+            "daemon.afkd",
+            Instant::now(),
+            vec![
+                fam_card("develop.0", "", Badge::Busy),
+                fam_card("zulu", "", Badge::Idle),
+            ],
+        );
+        let added = |service: &str| ServiceEvent::Added {
+            service: service.to_string(),
+            trigger_label: "Every 1h".to_string(),
+            trigger_detail: String::new(),
+            trigger_fields: Vec::new(),
+            confined: false,
+            group: String::new(),
+            icon: String::new(),
+            description: String::new(),
+            queue: String::new(),
+            queue_priority: String::new(),
+            queue_parallelism: None,
+            is_poller: false,
+        };
+        let order = ["develop.0", "develop.1", "zulu"].map(String::from);
+        let copies = |m: &DashboardModel| {
+            m.row_card("develop")
+                .unwrap()
+                .family
+                .as_ref()
+                .unwrap()
+                .copies
+        };
+        for on in ["zulu", "develop"] {
+            select_service(&mut m, on);
+            if on == "develop" {
+                m.apply_intent(UiIntent::ToggleCollapse);
+            }
+            let rows = service_row_names(&m);
+            let at = m.selected_index();
+            assert_eq!(copies(&m), 1);
+            m.apply(added("develop.1"), m.started);
+            m.apply_config_order(&order);
+            assert_eq!(copies(&m), 2, "the mint moved the count");
+            assert_eq!(service_row_names(&m), rows, "no row added for the mint");
+            assert_eq!(m.selected_index(), at, "the cursor did not jump");
+            assert_eq!(m.selected_card().unwrap().name, on);
+            m.apply(
+                ServiceEvent::Dropped {
+                    service: "develop.1".to_string(),
+                },
+                m.started,
+            );
+            assert_eq!(copies(&m), 1, "the retire moved the count back");
+            assert_eq!(service_row_names(&m), rows, "no row dropped for the retire");
+            assert_eq!(m.selected_index(), at);
+            assert_eq!(m.selected_card().unwrap().name, on);
+        }
+        assert!(m.ui.is_peeked("develop"), "the peek is keyed by the base");
+    }
+
+    #[test]
+    fn a_needle_on_one_copy_keeps_the_family_row() {
+        // `/develop.1` names one copy; the dashboard has no copy rows, so it keeps the family's.
+        let mut m = family_board();
+        m.apply_intent(UiIntent::FilterBegin);
+        for c in "develop.1".chars() {
+            m.apply_intent(UiIntent::FilterPush(c));
+        }
+        assert_eq!(service_row_names(&m), ["selfdev.develop"]);
+        // A needle no copy matches still filters the family out.
+        m.apply_intent(UiIntent::FilterPush('9'));
+        assert!(service_row_names(&m).is_empty());
+    }
+
+    #[test]
+    fn targets_on_a_family_row_are_every_copy_and_the_lane_is_one() {
+        let mut m = family_board();
+        select_service(&mut m, "selfdev.develop");
+        let targets: Vec<&str> = m
+            .selected_targets()
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect();
+        assert_eq!(
+            targets,
+            [
+                "selfdev.develop.0",
+                "selfdev.develop.1",
+                "selfdev.develop.2"
+            ]
+        );
+        // The lane keys read the row's one lane…
+        let row = m.selected_card().unwrap();
+        assert_eq!(
+            (row.queue.as_str(), row.queue_parallelism),
+            ("selfdev.gpu", Some(2))
+        );
+        // …while the Queues section keeps counting slots per copy: two copies hold it.
+        let lanes = m.queue_lanes();
+        assert_eq!(lanes.len(), 1);
+        assert_eq!((lanes[0].held, lanes[0].waiting), (2, 0));
+        // A group header reaches every copy of the family under it, and its other members.
+        m.apply_intent(UiIntent::ViewToggle);
+        m.apply_intent(UiIntent::SelectFirst);
+        assert_eq!(m.selected_group(), Some("selfdev"));
+        assert_eq!(m.selected_targets().len(), 5);
+    }
+
+    #[test]
+    fn a_family_folds_counters_and_newest_runs_across_copies() {
+        let mut m = family_board();
+        let t = m.started;
+        let secs = Duration::from_secs;
+        m.apply(
+            ServiceEvent::RunOk {
+                service: "selfdev.develop.0".into(),
+                elapsed: secs(40),
+            },
+            t + secs(300),
+        );
+        m.apply(
+            ServiceEvent::RunFailed {
+                service: "selfdev.develop.1".into(),
+                reason: "exit 2: cargo test — 3 failures in 解析".into(),
+                elapsed: secs(15),
+            },
+            t + secs(310),
+        );
+        m.apply(
+            ServiceEvent::Errored {
+                service: "selfdev.develop.2".into(),
+                reason: "poll: forge unreachable".into(),
+            },
+            t + secs(320),
+        );
+        // A later breadcrumb on another copy writes through, and leaves the last error alone.
+        m.apply(
+            ServiceEvent::StepEntered {
+                service: "selfdev.develop.0".into(),
+                breadcrumb: "review › lint".into(),
+            },
+            t + secs(330),
+        );
+        m.stamp_next_run("selfdev.develop.0", Some(t + secs(900)));
+        m.stamp_next_run("selfdev.develop.2", Some(t + secs(600)));
+        let row = m.row_card("selfdev.develop").unwrap();
+        assert_eq!((row.runs, row.fail, row.errors), (2, 1, 1));
+        assert_eq!(row.busy_total, secs(55));
+        assert_eq!(row.ok_busy_total, secs(40));
+        let last = row.last_run.expect("a last run");
+        assert_eq!(
+            (last.at, last.outcome),
+            (t + secs(310), LastRunOutcome::Failed)
+        );
+        assert_eq!(row.last_error.as_deref(), Some("poll: forge unreachable"));
+        assert_eq!(row.breadcrumb, "review › lint");
+        assert_eq!(row.next_run_at, Some(t + secs(600)), "the soonest copy's");
+        assert_eq!(row.badge, Badge::Idle, "every copy settled");
+        // The copies keep their own counts.
+        assert_eq!(card(&m, "selfdev.develop.0").runs, 1);
+    }
+
+    #[test]
+    fn log_lines_from_every_copy_interleave_in_arrival_order() {
+        // Realistic texts: empty, wide CJK, a long unbroken line, a tab, a lone emoji.
+        let long = "x".repeat(300);
+        let lines = [
+            ("selfdev.develop.0", ""),
+            ("selfdev.develop.1", "解析中: 3 件の失敗 ✓"),
+            ("selfdev.develop.0", long.as_str()),
+            ("selfdev.develop.2", "cargo\ttest -p afkd-tui"),
+            ("selfdev.develop.1", "🔷"),
+        ];
+        let mut m = family_board();
+        for (service, text) in lines {
+            tpush(&mut m, service, None, text);
+        }
+        let texts = |c: &CardModel| c.log.iter().map(|e| e.text.clone()).collect::<Vec<_>>();
+        let family = texts(m.row_card("selfdev.develop").unwrap());
+        assert_eq!(family, lines.map(|(_, t)| t.to_string()));
+        assert_eq!(
+            texts(card(&m, "selfdev.develop.1")),
+            ["解析中: 3 件の失敗 ✓", "🔷"]
+        );
+        assert_eq!(
+            texts(card(&m, "selfdev.develop.0")),
+            ["".to_string(), long.clone()]
+        );
+        // The run view on the family row reads that ring.
+        select_service(&mut m, "selfdev.develop");
+        m.apply_intent(UiIntent::TreeOpen);
+        assert_eq!(texts(m.log_card().unwrap()), family);
+    }
+
+    /// The family tree's roots, by label.
+    fn family_roots(m: &DashboardModel) -> Vec<String> {
+        let tree = &m.row_card("selfdev.develop").unwrap().trace;
+        tree.roots()
+            .iter()
+            .map(|id| tree.get(*id).unwrap().label.clone())
+            .collect()
+    }
+
+    #[test]
+    fn each_copys_runs_are_roots_ordered_by_start() {
+        // Two copies' runs, both numbered from the copies' own allocators (so their ids
+        // collide), folded once copy by copy — the attach backfill's order — and once
+        // interleaved — the live order. Both give the same roots, ordered by start: copy 1's
+        // run began 50ms before copy 0's, in the same second.
+        let a = "selfdev.develop.0";
+        let b = "selfdev.develop.1";
+        type Open = (&'static str, u64, Option<u64>, &'static str, StampTime);
+        let events: [Open; 6] = [
+            (a, 1, None, "run A1", tstamp_at(1, 100)),
+            (a, 2, Some(1), "cargo test", tstamp_at(1, 200)),
+            (b, 1, None, "run B1", tstamp_at(1, 50)),
+            (b, 2, Some(1), "cargo build", tstamp_at(1, 300)),
+            (a, 3, None, "run A2", tstamp_at(9, 0)),
+            (b, 3, None, "run B2", tstamp_at(5, 0)),
+        ];
+        let backfill = {
+            let mut m = family_board();
+            for (s, id, parent, label, at) in events.iter().filter(|e| e.0 == a) {
+                topen_at(&mut m, s, *id, *parent, label, *at);
+            }
+            for (s, id, parent, label, at) in events.iter().filter(|e| e.0 == b) {
+                topen_at(&mut m, s, *id, *parent, label, *at);
+            }
+            family_roots(&m)
+        };
+        let mut live = family_board();
+        for (s, id, parent, label, at) in events.iter().take(4) {
+            topen_at(&mut live, s, *id, *parent, label, *at);
+        }
+        // Copy 1's new run does not abandon copy 0's still-running one (rule 4 is per copy).
+        let tree = &live.row_card("selfdev.develop").unwrap().trace;
+        let a1 = tree.roots()[1];
+        assert_eq!(tree.get(a1).unwrap().label, "run A1");
+        assert_eq!(
+            tree.get(a1).unwrap().status,
+            crate::tracetree::NodeStatus::Running
+        );
+        for (s, id, parent, label, at) in events.iter().skip(4) {
+            topen_at(&mut live, s, *id, *parent, label, *at);
+        }
+        assert_eq!(backfill, ["run B1", "run A1", "run B2", "run A2"]);
+        assert_eq!(
+            family_roots(&live),
+            backfill,
+            "arrival order does not matter"
+        );
+        // Each copy's own tree is untouched by its sibling's ids.
+        assert_eq!(card(&live, a).trace.len(), 3);
+        // A child joins its own copy's run, never the sibling's node of the same id.
+        let tree = &live.row_card("selfdev.develop").unwrap().trace;
+        let b1 = tree.roots()[0];
+        let child = tree.get(b1).unwrap().children[0];
+        assert_eq!(tree.get(child).unwrap().label, "cargo build");
+        // A retired copy's runs stay as history, and a copy re-minted under its name starts
+        // from id 1 again without wiping them.
+        live.apply(
+            ServiceEvent::Dropped {
+                service: b.to_string(),
+            },
+            live.started,
+        );
+        let mut again = fam_card(b, "selfdev", Badge::Idle);
+        again.started_at = Some(live.started);
+        live.cards.insert(2, again);
+        live.regroup_families();
+        topen_at(&mut live, b, 1, None, "run B3", tstamp_at(30, 0));
+        assert_eq!(
+            family_roots(&live),
+            ["run B1", "run A1", "run B2", "run A2", "run B3"]
+        );
+    }
+
+    #[test]
+    fn follow_mode_after_a_backfill_moves_to_the_first_live_open() {
+        // After a copy-by-copy backfill the frontier is the last-backfilled copy's newest node
+        // (the attach moment, accepted); the first live open on any copy moves it there.
+        let mut m = family_board();
+        topen_at(
+            &mut m,
+            "selfdev.develop.1",
+            1,
+            None,
+            "run B1",
+            tstamp_at(1, 0),
+        );
+        topen_at(
+            &mut m,
+            "selfdev.develop.0",
+            1,
+            None,
+            "run A1",
+            tstamp_at(2, 0),
+        );
+        topen_at(
+            &mut m,
+            "selfdev.develop.0",
+            2,
+            Some(1),
+            "cargo test",
+            tstamp_at(3, 0),
+        );
+        let newest = |m: &DashboardModel| {
+            let tree = &m.row_card("selfdev.develop").unwrap().trace;
+            tree.get(tree.newest().unwrap()).unwrap().label.clone()
+        };
+        assert_eq!(newest(&m), "cargo test");
+        topen_at(
+            &mut m,
+            "selfdev.develop.1",
+            2,
+            Some(1),
+            "cargo build",
+            tstamp_at(4, 0),
+        );
+        assert_eq!(newest(&m), "cargo build");
+    }
+
+    #[test]
+    fn a_reload_from_one_to_three_keeps_the_cursor_and_the_history() {
+        // The bare `selfdev.develop` ran before the reload; the reload stages three copies,
+        // and for a moment the bare one drains beside them. One row throughout, under the
+        // cursor, showing the history it showed before.
+        let mut m = DashboardModel::seed(
+            "daemon.afkd",
+            Instant::now(),
+            vec![
+                fam_card("selfdev.discuss", "selfdev", Badge::Idle),
+                fam_card("selfdev.develop", "selfdev", Badge::Busy),
+            ],
+        );
+        tpush(&mut m, "selfdev.develop", Some(1), "before the reload");
+        topen(&mut m, "selfdev.develop", 1, None, "run 0");
+        m.apply_intent(UiIntent::SelectDown);
+        assert_eq!(m.selected_card().unwrap().name, "selfdev.develop");
+        for n in 0..2 {
+            m.apply(
+                ServiceEvent::Added {
+                    service: format!("selfdev.develop.{n}"),
+                    trigger_label: "Every 1h".into(),
+                    trigger_detail: String::new(),
+                    trigger_fields: Vec::new(),
+                    confined: false,
+                    group: "selfdev".into(),
+                    icon: String::new(),
+                    description: String::new(),
+                    queue: String::new(),
+                    queue_priority: String::new(),
+                    queue_parallelism: None,
+                    is_poller: false,
+                },
+                m.started,
+            );
+        }
+        let row = m.selected_card().unwrap();
+        assert_eq!(row.name, "selfdev.develop");
+        assert_eq!(
+            row.family.as_ref().unwrap().copies,
+            3,
+            "the draining bare one counts"
+        );
+        assert_eq!(
+            service_row_names(&m),
+            ["selfdev.discuss", "selfdev.develop"]
+        );
+        let texts: Vec<&str> = row.log.iter().map(|e| e.text.as_str()).collect();
+        assert_eq!(texts, ["before the reload"]);
+        assert_eq!(row.trace.len(), 1, "the run tree carried over");
+        // The copies log on; the bare one's next run joins the same tree.
+        tpush(&mut m, "selfdev.develop.0", None, "copy 0 says hi");
+        topen(&mut m, "selfdev.develop", 2, Some(1), "cargo test");
+        let row = m.row_card("selfdev.develop").unwrap();
+        assert_eq!(row.log.len(), 2);
+        assert_eq!(
+            row.trace.get(row.trace.roots()[0]).unwrap().children.len(),
+            1
+        );
+        // Back to one: the survivor's own ring and tree are whole.
+        for n in 0..2 {
+            m.apply(
+                ServiceEvent::Dropped {
+                    service: format!("selfdev.develop.{n}"),
+                },
+                m.started,
+            );
+        }
+        let row = m.selected_card().unwrap();
+        assert!(row.family.is_none());
+        assert_eq!(row.log.len(), 1);
+        assert_eq!(row.trace.len(), 2);
+    }
+
+    #[test]
+    fn the_busy_lens_keeps_a_family_by_its_folded_badge() {
+        let mut m = DashboardModel::seed(
+            "daemon.afkd",
+            Instant::now(),
+            vec![
+                fam_card("a.0", "", Badge::Busy),
+                fam_card("a.1", "", Badge::Idle),
+                fam_card("a.2", "", Badge::Idle),
+                fam_card("b.0", "", Badge::Idle),
+                fam_card("b.1", "", Badge::Idle),
+                fam_card("b.2", "", Badge::Idle),
+                fam_card("c", "", Badge::Crashed),
+            ],
+        );
+        m.apply_intent(UiIntent::FilterBusyToggle);
+        assert_eq!(service_row_names(&m), ["a", "c"]);
+        m.cards[4].badge = Badge::Crashed;
+        m.regroup_families();
+        assert_eq!(service_row_names(&m), ["a", "b", "c"]);
     }
 }

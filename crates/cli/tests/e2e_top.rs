@@ -6877,20 +6877,21 @@ wedged :: service(manual) {
     );
 }
 
-/// ADR-0047's `auto` amendment on the dashboard: a pool that grows mid-session gives an
-/// **attached** client a full card — its icon, its trigger label, and its row **beside its
-/// base** — out of band from any reload, and loses it again when the copy is stopped.
+/// ADR-0047's `auto` amendment on the dashboard, as decision #8 now reads (amended
+/// 2026-10-20): a pool that grows and shrinks mid-session is **one row** in an attached
+/// client. A mint and a retire move that row's ` ×N` count in place — no row is added or
+/// dropped, nothing reorders, and the cursor resting on a neighbour stays on it.
 ///
 /// Driven against the real binary end to end: a real daemon on an `instances auto` service
-/// whose every run is occupied for seconds (so the pool provably has no idle copy), a real
-/// `afkd top` on a sized PTY, and the `Meta::Spawned`/`Meta::Dropped` frames folding into the
-/// live list. The alphabetically-later `zulu` sibling is what makes "beside its base" a real
-/// assertion rather than a tautology: a card the client failed to place would sort *after*
-/// `zulu`, which is exactly the bug an order built from `new.services` alone produces.
+/// whose every run is occupied for seconds (so the pool provably has no idle copy and mints),
+/// a real `afkd top` on a sized PTY, and the `Meta::Spawned`/`Meta::Dropped` frames folding into
+/// the live list. The retire is the CLI's `afkd stop bosse.1` — single-copy addressing outside
+/// top is kept — which drops the ephemeral copy on the very edge a cool-down retire uses (the
+/// 10-minute clock is not authorable). The row is anchored on its screen line, whatever count
+/// the first frame shows: with a 200ms beat the pool may already have minted by then.
 #[test]
-fn top_gains_and_loses_a_pool_copys_card_live() {
-    // A wide CJK icon on the base, so "the copy carries its base's metadata" is proved
-    // against a glyph the default 🔹 could never be mistaken for.
+fn top_keeps_a_pools_row_still_while_it_mints_and_retires() {
+    // A wide CJK icon on the base, so the row the copies fold into is provably the base's.
     let dir = dir_with_tree(
         r#"import "core"; import "core:interval"
 bosse :: service(interval) {
@@ -6922,62 +6923,79 @@ zulu :: service(interval) {
 
     let tui = spawn_captured_sized(dir.path(), &["top"], &[], 100, 24);
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("bosse") && s.contains("zulu")),
-        "the boot cards never rendered; last screen:\n{}",
+        tui.wait_until(BUDGET, |s| s.contains("bosse ×") && s.contains("zulu")),
+        "the pool's row never rendered; last screen:\n{}",
         tui.screen()
     );
-
-    // The pool grows: a whole new card, not a husk — it carries the base's icon and the
-    // base's trigger label, both of which only a full seed can supply.
-    assert!(
-        tui.wait_until(BUDGET, |s| s.contains("bosse.1")),
-        "the grown copy never gained a card; last screen:\n{}",
-        tui.screen()
-    );
-    let screen = tui.screen();
-    let row = |name: &str| {
-        screen
-            .lines()
-            .position(|l| l.contains(name))
-            .unwrap_or_else(|| panic!("no row for `{name}`; screen:\n{screen}"))
+    // Every frame sampled from here on holds exactly one line naming the pool, and none
+    // naming a copy: the dashboard never shows a copy as a row of its own.
+    let violation: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
+    let one_row = |s: &str| {
+        let pool_lines = s.lines().filter(|l| l.contains("bosse")).count();
+        if (pool_lines != 1 || s.contains("bosse.")) && violation.borrow().is_none() {
+            *violation.borrow_mut() = Some(s.to_string());
+        }
     };
-    let copy_row = screen
-        .lines()
-        .find(|l| l.contains("bosse.1"))
-        .unwrap_or_default();
+    let screen = tui.screen();
+    one_row(&screen);
+    let line_of = |s: &str, needle: &str| s.lines().position(|l| l.contains(needle));
+    let pool_line = line_of(&screen, "bosse ×").expect("the pool's line");
+    let pool_row = |s: &str| s.lines().nth(pool_line).unwrap_or_default().to_string();
     assert!(
-        copy_row.contains('🈶'),
-        "the minted card carries its base's icon, not the default: {copy_row}"
+        pool_row(&screen).contains('🈶') && pool_row(&screen).contains("Every 200ms"),
+        "the row carries the pool's icon and trigger: {}",
+        pool_row(&screen)
     );
-    assert!(
-        copy_row.contains("Every 200ms"),
-        "the minted card carries its base's trigger label: {copy_row}"
-    );
-    // Beside its base, and ahead of the sibling that sorts after it alphabetically.
-    assert!(
-        row("bosse.0") < row("bosse.1") && row("bosse.1") < row("zulu"),
-        "the minted card must land beside its base, not appended past every service; \
-         screen:\n{screen}"
-    );
+    let zulu_line = line_of(&screen, "zulu").expect("zulu's line");
 
-    // …and loses it again. Stopping an ephemeral drops it on the very edge a cool-down
-    // retire uses (the 10-minute clock is not authorable, so this is the reachable half of
-    // that path): step the cursor onto the copy and press `x`. The card is pulled live, out
-    // of band from any reload, while `zulu` stays put — proving the pull is name-exact and
-    // not a prefix or segment match.
-    // The `x` acks as `Stopping bosse.1` on the footer row for its 4 s, so the name is read
-    // off every *other* row: a card for the copy is what must vanish, not the sentence that
-    // says it was stopped.
+    // Rest the cursor on `zulu`, then let the pool mint: the count moves on the same line.
     tui.send(b"j");
-    tui.send(b"x");
     assert!(
-        tui.wait_until(BUDGET, |s| !s
-            .lines()
-            .any(|l| l.contains("bosse.1") && l.trim() != "Stopping bosse.1")
-            && s.contains("zulu")),
-        "the stopped copy's card was never pulled; last screen:\n{}",
+        tui.wait_until(BUDGET, |s| {
+            one_row(s);
+            pool_row(s).contains("bosse ×2")
+        }),
+        "the pool never minted its copy on its own line; last screen:\n{}",
         tui.screen()
     );
+    assert_eq!(
+        line_of(&tui.screen(), "zulu"),
+        Some(zulu_line),
+        "nothing reordered"
+    );
+    // The cursor did not jump: `i` opens zulu's page, not the pool's.
+    tui.send(b"i");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("› zulu")),
+        "the cursor left zulu across the mint; last screen:\n{}",
+        tui.screen()
+    );
+    tui.send(b"i");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Service") && s.contains("zulu")),
+        "the info page never closed; last screen:\n{}",
+        tui.screen()
+    );
+
+    // The retire moves the count back, on the same line, while the cursor stays on zulu.
+    let out = run_subcommand_args(dir.path(), &["stop", "bosse.1"]);
+    assert!(
+        out.status.success(),
+        "afkd stop bosse.1 failed; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        tui.wait_until(BUDGET, |s| {
+            one_row(s);
+            pool_row(s).contains("bosse ×1")
+        }),
+        "the retire never moved the count back; last screen:\n{}",
+        tui.screen()
+    );
+    assert_eq!(line_of(&tui.screen(), "zulu"), Some(zulu_line));
+    if let Some(screen) = violation.into_inner() {
+        panic!("a frame showed the pool as other than one row:\n{screen}");
+    }
 
     tui.send(b"q");
     assert_eq!(tui.wait_exit(BUDGET).status.code(), Some(0));
@@ -6989,6 +7007,167 @@ zulu :: service(interval) {
         "the daemon drains the whole pool cleanly; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+/// ADR-0047 decision #8 (amended 2026-10-20) end to end: an `instances 3` service is **one
+/// row** in `afkd top`, `develop ×3`, and every lifecycle key on it reaches every copy — the
+/// client sends one ordinary command per copy, which the daemon's own transcript records —
+/// with no confirm, since one family is one service. Its badge folds the copies: two of three
+/// busy reads `Busy 2/3`.
+#[test]
+fn top_shows_a_fixed_family_as_one_row_and_its_keys_reach_every_copy() {
+    let dir = dir_with_tree(
+        &format!(
+            r#"import "core"; import "core:interval"
+develop :: service(interval) {{
+  every     1h
+  instances 3
+
+  on_run(run: core.Run) {{
+    $ sleep 2
+  }}
+}}
+
+{}"#,
+            hourly("zulu")
+        ),
+        &[],
+    );
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+    for n in 0..3 {
+        assert!(
+            status_line_containing(dir.path(), &format!("develop.{n}"), "idle").contains("idle"),
+            "develop.{n} never armed"
+        );
+    }
+    let tui = attach_and_wait_for_board(dir.path());
+    let rows = |s: &str| -> Vec<String> {
+        s.lines()
+            .filter(|l| l.contains("Every"))
+            .map(str::to_string)
+            .collect()
+    };
+    assert!(
+        tui.wait_until(BUDGET, |s| rows(s)
+            .iter()
+            .filter(|l| l.contains("develop ×3"))
+            .count()
+            == 1),
+        "no `develop ×3` row; last screen:\n{}",
+        tui.screen()
+    );
+    let screen = tui.screen();
+    assert_eq!(
+        rows(&screen).len(),
+        2,
+        "one row for the family, one for zulu:\n{screen}"
+    );
+    assert!(
+        !screen.contains("develop."),
+        "no copy has a row of its own:\n{screen}"
+    );
+    // The boot cursor rests on the first row: the family.
+    let controls =
+        |verb: &str| -> Vec<String> { (0..3).map(|n| format!(": {verb} develop.{n}")).collect() };
+
+    // `t`: one run per copy, no modal.
+    tui.send(b"t");
+    for needle in controls("run") {
+        assert!(
+            wait_for_log_count(dir.path(), &needle, 1),
+            "the daemon never got `{needle}`; screen:\n{}",
+            tui.screen()
+        );
+    }
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Busy 3/3")),
+        "the row never read all three copies busy; last screen:\n{}",
+        tui.screen()
+    );
+    assert!(
+        !tui.screen().contains("services?"),
+        "no confirm for one family"
+    );
+    assert!(
+        tui.wait_until(BUDGET, |s| rows(s)
+            .iter()
+            .any(|l| l.contains("develop ×3") && l.contains("Idle"))),
+        "the runs never settled; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Two of three busy — started from the CLI, which still addresses one copy — reads 2/3.
+    let runs: Vec<_> = ["develop.0", "develop.1"]
+        .into_iter()
+        .map(|copy| {
+            let dir = dir.path().to_path_buf();
+            std::thread::spawn(move || run_subcommand_args(&dir, &["run", copy]))
+        })
+        .collect();
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Busy 2/3")),
+        "two busy copies never read `Busy 2/3`; last screen:\n{}",
+        tui.screen()
+    );
+    for run in runs {
+        let out = run.join().expect("the run thread");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    assert!(
+        tui.wait_until(BUDGET, |s| rows(s)
+            .iter()
+            .any(|l| l.contains("develop ×3") && l.contains("Idle"))),
+        "the CLI runs never settled; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `x`: every copy stops, still with no modal.
+    tui.send(b"x");
+    for n in 0..3 {
+        let line = status_line_containing(dir.path(), &format!("develop.{n}"), "stopped");
+        assert!(line.contains("stopped"), "develop.{n} did not stop: {line}");
+    }
+    assert!(
+        !tui.screen().contains("services?"),
+        "no confirm for one family"
+    );
+    assert!(
+        tui.wait_until(BUDGET, |s| rows(s)
+            .iter()
+            .any(|l| l.contains("develop ×3") && l.contains("Stopped"))),
+        "the row never read stopped; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `r`: every copy restarts.
+    tui.send(b"r");
+    for needle in controls("restart") {
+        assert!(
+            wait_for_log_count(dir.path(), &needle, 1),
+            "the daemon never got `{needle}`"
+        );
+    }
+    for n in 0..3 {
+        let line = status_line_containing(dir.path(), &format!("develop.{n}"), "idle");
+        assert!(
+            line.contains("idle"),
+            "develop.{n} did not come back: {line}"
+        );
+    }
+
+    tui.send(b"q");
+    assert_eq!(tui.wait_exit(BUDGET).status.code(), Some(0));
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(out.status.code(), Some(0));
 }
 
 /// The `Liveness` column is the **last** one a narrow terminal gives up over the wire: layout is

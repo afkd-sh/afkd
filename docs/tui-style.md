@@ -82,6 +82,11 @@ stopped`, `is already idle`): there it is the sentence's complement, not a statu
 cell — the one exception to the Title-case state word above. No line ends in a period, none
 carries a parenthetical, and `·` is the one separator.
 
+The info view's `State` row for a **multi-copy family** (ADR-0047 #8, as amended
+2026-10-20) is prose of the same kind, so it takes the same exception: `3 copies: 2 busy,
+1 idle` counts the copies in each state, the badge words lowercased as complements, most
+urgent first (`Badge::urgency`), one composer (`family::copies_breakdown`).
+
 *Enforced by* `notice::tests::the_grammar_holds_for_every_notice`, which walks the
 `NoticeKind::ALL` census (a new `Notice` variant fails to compile until it is listed), and,
 at the daemon's end, `headless::tests::reload_summary_speaks_the_status_line_grammar`.
@@ -249,6 +254,15 @@ icon, the blank `Next Run`).
 
 The glyph *maps* are single functions, so a surface reads the vocabulary rather
 than hand-spelling it.
+
+A **multi-copy family**'s row adds one mark to the identity cell and one fact to the state
+cell, both plain text in the cell's own style: ` ×N` after the name counts its live copies
+(`develop ×3`, `family::COPIES_MARK`), and a busy family's badge carries its share between
+the label and the elapsed (`▶ Busy 2/3 4m 10s`, `family::busy_share`). The share is why a
+board holding a family widens the `State` column to 21 cells
+(`shell::FAMILY_STATE_COL_WIDTH`), taken out of `Service`. `×` (U+00D7) is East Asian Width
+*Ambiguous*, under the same best-effort single-width caveat `Badge::glyph` documents for
+`●`/`▶`.
 
 ### Colour depth: two arms, one vocabulary
 

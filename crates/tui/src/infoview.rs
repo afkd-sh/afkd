@@ -496,7 +496,13 @@ fn sandbox_label(confined: bool) -> &'static str {
 /// `<elapsed>` is always the time in the current state (`now − state_entered_at`),
 /// falling back to the model launch instant if the anchor is somehow unset — the same
 /// anchor the list's `State` cell reads for this badge, so the two surfaces cannot drift.
+///
+/// A **multi-copy family**'s row describes the service once, so its `State` row is the
+/// family's breakdown instead — `3 copies: 2 busy, 1 idle` ([`crate::family::copies_breakdown`]).
 fn state_phrase(card: &CardModel, model: &DashboardModel, now: Instant) -> String {
+    if let Some(count) = &card.family {
+        return crate::family::copies_breakdown(count);
+    }
     let entered = card.state_entered_at.unwrap_or(model.started);
     let elapsed = format_elapsed(now.saturating_duration_since(entered));
     let word = card.badge.label();
@@ -2247,5 +2253,64 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_family_state_row_is_a_breakdown() {
+        // A multi-copy family's info page describes the service once: its `State` row breaks
+        // the copies down by state, most urgent first, and its counters read the family's.
+        let mut m = crate::model::testkit::family_board();
+        let t = m.started;
+        m.apply(
+            ServiceEvent::RunOk {
+                service: "selfdev.develop.2".into(),
+                elapsed: Duration::from_secs(5),
+            },
+            t + Duration::from_secs(5),
+        );
+        m.apply(
+            ServiceEvent::RunFailed {
+                service: "selfdev.develop.0".into(),
+                reason: "exit 101: 解析 failed".into(),
+                elapsed: Duration::from_secs(3),
+            },
+            t + Duration::from_secs(9),
+        );
+        m.apply(
+            ServiceEvent::RunStarted {
+                service: "selfdev.develop.0".into(),
+            },
+            t + Duration::from_secs(10),
+        );
+        m.apply_intent(UiIntent::SelectDown);
+        assert_eq!(m.selected_card().unwrap().name, "selfdev.develop");
+        open_info(&mut m);
+        let v = info_view_stock(&m, t + Duration::from_secs(60)).unwrap();
+        let get = |label: &str| -> String {
+            v.rows()
+                .find(|(l, _)| l == label)
+                .map(|(_, val)| val.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(get("State"), "3 copies: 2 busy, 1 idle");
+        assert_eq!(get("Runs"), "2");
+        assert_eq!(get("Failures"), "1");
+        assert_eq!(get("Last error"), "exit 101: 解析 failed");
+        assert!(
+            get("Last run").contains("(failed, 3s)"),
+            "{}",
+            get("Last run")
+        );
+        // A pool of one is singular, and a crash leads the list.
+        let mut one = crate::model::testkit::family_board();
+        one.cards[5].badge = Badge::Crashed;
+        one.regroup_families();
+        let count = one
+            .row_card("harbour.夜間_backup")
+            .unwrap()
+            .family
+            .clone()
+            .unwrap();
+        assert_eq!(crate::family::copies_breakdown(&count), "1 copy: 1 crashed");
     }
 }

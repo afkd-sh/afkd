@@ -129,8 +129,15 @@ pub struct Node {
 pub struct TraceTree {
     /// Every retained node, keyed by its per-service id.
     nodes: BTreeMap<u64, Node>,
-    /// The root ids in the order they opened (oldest first) — the eviction order.
+    /// The root ids in the order they opened (oldest first) — the eviction order. In a
+    /// **family** tree ([`apply_from`](Self::apply_from)) the order is each root's start
+    /// instead, so two copies' runs read by when they began, however they arrived.
     roots: Vec<u64>,
+    /// The source each node of a **family** tree was folded from — one slot per copy of a
+    /// multi-copy service, minted by `family::FamilyTrace`. Filled only by
+    /// [`apply_from`](Self::apply_from) and [`adopt`](Self::adopt), so a plain per-service
+    /// tree keeps it empty and every node reads as source `0`.
+    sources: BTreeMap<u64, u32>,
 }
 
 impl TraceTree {
@@ -139,7 +146,7 @@ impl TraceTree {
     /// error.
     pub fn apply(&mut self, event: TraceEvent) {
         match event {
-            TraceEvent::Opened { node, at } => self.open(node, at),
+            TraceEvent::Opened { node, at } => self.open(node, at, None),
             TraceEvent::Closed {
                 id,
                 status,
@@ -150,6 +157,78 @@ impl TraceTree {
                 tokens,
             } => self.close(id, status, elapsed_ms, out, cost, turns, tokens),
             TraceEvent::Relabeled { id, label } => self.relabel(id, label),
+        }
+    }
+
+    /// Fold one event of a **family** tree: the runs of every copy of a multi-copy service
+    /// in one tree, each copy's events tagged with its `source` slot. The caller
+    /// (`family::FamilyTrace`) has already remapped the copy's own ids onto one id space
+    /// that only grows, so the generation guard in [`open`](Self::open) never fires here.
+    ///
+    /// Two rules read the source. Rule 4 (module docs) abandons only the still-open nodes
+    /// **of the same source**: copies run side by side, so one copy's new run says nothing
+    /// about its sibling's. And a root takes its place by **start** rather than by arrival,
+    /// so the roots read in the order the runs began however the copies' backfills and
+    /// live streams interleave. A close or relabel folds exactly as [`apply`](Self::apply)
+    /// does.
+    pub(crate) fn apply_from(&mut self, source: u32, event: TraceEvent) {
+        match event {
+            TraceEvent::Opened { node, at } => self.open(node, at, Some(source)),
+            other => self.apply(other),
+        }
+    }
+
+    /// Whether an `Opened` for `node` at `at` is an **identical replay** of the node already
+    /// held under its id — same resolved parent, kind, label, detail and start. The one
+    /// definition of "the same emit reaching the tree twice", read by [`open`](Self::open)'s
+    /// replay no-op and by the family remap, which must tell a replay from a re-minted id
+    /// before it hands the event on.
+    pub(crate) fn is_replay(&self, node: &EngineTraceNode, at: StampTime) -> bool {
+        let Some(existing) = self.nodes.get(&node.id) else {
+            return false;
+        };
+        // Resolve the incoming's declared parent the way the insert will (rule 2), so an
+        // orphan replayed identically still compares equal.
+        let incoming_parent = node.parent.filter(|p| self.nodes.contains_key(p));
+        existing.parent == incoming_parent
+            && existing.kind == node.kind
+            && existing.label == node.label
+            && existing.detail == node.detail
+            && existing.at == at
+    }
+
+    /// Stamp every node as folded from `source` — a family tree adopting the history one
+    /// copy already held, its ids taken over unchanged.
+    pub(crate) fn adopt(&mut self, source: u32) {
+        for &id in self.nodes.keys() {
+            self.sources.insert(id, source);
+        }
+    }
+
+    /// Drop every node folded from `source`, and its roots: the copy's allocator was
+    /// re-minted (a cold reload restaged it), so its old ids are about to be reused.
+    pub(crate) fn drop_source(&mut self, source: u32) {
+        let dropped: std::collections::BTreeSet<u64> = self
+            .sources
+            .iter()
+            .filter(|&(_, &s)| s == source)
+            .map(|(&id, _)| id)
+            .collect();
+        self.nodes.retain(|id, _| !dropped.contains(id));
+        self.sources.retain(|id, _| !dropped.contains(id));
+        self.roots.retain(|id| !dropped.contains(id));
+        for node in self.nodes.values_mut() {
+            node.children.retain(|id| !dropped.contains(id));
+        }
+    }
+
+    /// Settle a retired copy's still-open nodes as [`Unknown`](NodeStatus::Unknown): the
+    /// copy left the board, so no close is coming for them. Its runs stay as history.
+    pub(crate) fn retire_source(&mut self, source: u32) {
+        for (id, node) in &mut self.nodes {
+            if node.status == NodeStatus::Running && self.sources.get(id) == Some(&source) {
+                node.status = NodeStatus::Unknown;
+            }
         }
     }
 
@@ -268,7 +347,7 @@ impl TraceTree {
     /// Fold an `Opened`: a new run's root (rule 4) first abandons every node still open
     /// from a prior run; then the node is inserted, linked to its parent (or re-parented
     /// as an orphan root when the parent is unknown — rule 2), and the bound enforced.
-    fn open(&mut self, node: EngineTraceNode, at: StampTime) {
+    fn open(&mut self, node: EngineTraceNode, at: StampTime, source: Option<u32>) {
         // Reopen of an id we already hold splits two ways (ADR-0068), because a busy
         // service's in-progress run is now backfilled from disk *and* streamed live, so
         // the `[register, disk-read]` overlap window replays a handful of the same
@@ -290,21 +369,8 @@ impl TraceTree {
         //
         // The check runs **before** rule 4 below so an identical replayed root does not
         // spuriously abandon still-open siblings opened live since the backfill.
-        if let Some(existing) = self.nodes.get(&node.id) {
-            // Resolve the incoming's declared parent the way the insert below will (rule
-            // 2), so an orphan replayed identically still compares equal.
-            let incoming_parent = match node.parent {
-                Some(p) if self.nodes.contains_key(&p) => Some(p),
-                _ => None,
-            };
-            if existing.parent == incoming_parent
-                && existing.kind == node.kind
-                && existing.label == node.label
-                && existing.detail == node.detail
-                && existing.at == at
-            {
-                return;
-            }
+        if self.is_replay(&node, at) {
+            return;
         }
         // **The generation guard.** An exact id *collision* is the wrong detector for a
         // re-minted allocator, and it is the id **regression at a root** that is the real
@@ -334,9 +400,12 @@ impl TraceTree {
         // Rule 4: a new root means the previous run is over. Runs are sequential, so any
         // node still `Running` when a fresh root opens was abandoned mid-flight (its close
         // was lost) — mark it `Unknown`.
+        // In a family tree only the new root's own source is over: a sibling copy's run
+        // goes on beside it.
         if node.parent.is_none() {
-            for existing in self.nodes.values_mut() {
-                if existing.status == NodeStatus::Running {
+            for (id, existing) in &mut self.nodes {
+                let same_source = source.is_none_or(|s| self.sources.get(id) == Some(&s));
+                if existing.status == NodeStatus::Running && same_source {
                     existing.status = NodeStatus::Unknown;
                 }
             }
@@ -355,7 +424,23 @@ impl TraceTree {
                     parent_node.children.push(id);
                 }
             }
-            None => self.roots.push(id),
+            None => match source {
+                None => self.roots.push(id),
+                // A family root lands at its start, after any root that began at the same
+                // instant — so equal starts keep arrival order.
+                Some(_) => {
+                    let key = start_key(&at);
+                    let pos = self.roots.partition_point(|root| {
+                        self.nodes
+                            .get(root)
+                            .is_some_and(|n| start_key(&n.at) <= key)
+                    });
+                    self.roots.insert(pos, id);
+                }
+            },
+        }
+        if let Some(source) = source {
+            self.sources.insert(id, source);
         }
         self.nodes.insert(
             id,
@@ -456,12 +541,22 @@ impl TraceTree {
             let root = self.roots.remove(pos);
             let mut stack = vec![root];
             while let Some(id) = stack.pop() {
+                self.sources.remove(&id);
                 if let Some(node) = self.nodes.remove(&id) {
                     stack.extend(node.children);
                 }
             }
         }
     }
+}
+
+/// A node's start as a sortable key: [`StampTime`]'s fields, most significant first, down to
+/// the millisecond. The engine type derives no `Ord`, and a family tree is the one reader that
+/// orders by it.
+fn start_key(at: &StampTime) -> (i32, u8, u8, u8, u8, u8, u16) {
+    (
+        at.year, at.month, at.day, at.hour, at.minute, at.second, at.millis,
+    )
 }
 
 #[cfg(test)]
@@ -1174,5 +1269,98 @@ mod tests {
         assert!(tree.is_empty());
         assert_eq!(tree.len(), 0);
         assert!(tree.roots().is_empty());
+    }
+
+    /// An `Opened` for `id` under `parent`, starting at `second`.`millis`.
+    fn opened_at(id: u64, parent: Option<u64>, label: &str, second: u8, millis: u16) -> TraceEvent {
+        TraceEvent::Opened {
+            node: EngineTraceNode {
+                id,
+                parent,
+                kind: NodeKind::Cmd,
+                label: label.into(),
+                detail: String::new(),
+            },
+            at: StampTime {
+                second,
+                millis,
+                ..stamp()
+            },
+        }
+    }
+
+    /// The tree's root labels, in order.
+    fn root_labels(tree: &TraceTree) -> Vec<&str> {
+        tree.roots()
+            .iter()
+            .map(|id| tree.get(*id).expect("a root").label.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn a_sourced_root_abandons_only_its_own_sources_open_nodes() {
+        // Rule 4 in a family tree: a copy's new run is over for that copy alone.
+        let mut tree = TraceTree::default();
+        tree.apply_from(0, opened_at(1, None, "copy 0 run", 1, 0));
+        tree.apply_from(0, opened_at(2, Some(1), "copy 0 step", 1, 10));
+        tree.apply_from(1, opened_at(3, None, "copy 1 run", 2, 0));
+        assert_eq!(tree.get(1).unwrap().status, NodeStatus::Running);
+        assert_eq!(tree.get(2).unwrap().status, NodeStatus::Running);
+        tree.apply_from(0, opened_at(4, None, "copy 0 next run", 3, 0));
+        assert_eq!(tree.get(1).unwrap().status, NodeStatus::Unknown);
+        assert_eq!(tree.get(2).unwrap().status, NodeStatus::Unknown);
+        assert_eq!(
+            tree.get(3).unwrap().status,
+            NodeStatus::Running,
+            "the sibling runs on"
+        );
+        // A plain tree keeps the rule whole.
+        let mut plain = TraceTree::default();
+        plain.apply(opened_at(1, None, "a", 1, 0));
+        plain.apply(opened_at(2, None, "b", 2, 0));
+        assert_eq!(plain.get(1).unwrap().status, NodeStatus::Unknown);
+    }
+
+    #[test]
+    fn sourced_roots_take_their_place_by_start() {
+        // Arrival order 1, 3, 2 by start; same-millisecond starts keep arrival order; a plain
+        // tree keeps arrival order whatever the starts say.
+        let mut tree = TraceTree::default();
+        tree.apply_from(0, opened_at(1, None, "first", 1, 0));
+        tree.apply_from(1, opened_at(2, None, "third", 3, 0));
+        tree.apply_from(2, opened_at(3, None, "second", 2, 500));
+        tree.apply_from(3, opened_at(4, None, "second, tie", 2, 500));
+        tree.apply_from(0, opened_at(5, None, "earliest", 0, 999));
+        assert_eq!(
+            root_labels(&tree),
+            ["earliest", "first", "second", "second, tie", "third"]
+        );
+        let mut plain = TraceTree::default();
+        plain.apply(opened_at(1, None, "late", 9, 0));
+        plain.apply(opened_at(2, None, "early", 1, 0));
+        assert_eq!(root_labels(&plain), ["late", "early"]);
+    }
+
+    #[test]
+    fn dropping_and_retiring_a_source_touch_only_its_nodes() {
+        let mut tree = TraceTree::default();
+        tree.apply_from(0, opened_at(1, None, "copy 0", 1, 0));
+        tree.apply_from(0, opened_at(2, Some(1), "copy 0 step", 1, 1));
+        tree.apply_from(1, opened_at(3, None, "copy 1", 2, 0));
+        tree.apply_from(1, opened_at(4, Some(3), "copy 1 step", 2, 1));
+        tree.retire_source(1);
+        assert_eq!(tree.get(3).unwrap().status, NodeStatus::Unknown);
+        assert_eq!(tree.get(4).unwrap().status, NodeStatus::Unknown);
+        assert_eq!(tree.get(1).unwrap().status, NodeStatus::Running);
+        assert_eq!(tree.len(), 4, "a retired copy's runs stay as history");
+        tree.drop_source(0);
+        assert_eq!(root_labels(&tree), ["copy 1"]);
+        assert_eq!(tree.len(), 2);
+        assert!(tree.get(1).is_none() && tree.get(2).is_none());
+        assert!(tree.sources.keys().all(|id| tree.get(*id).is_some()));
+        // Adopting stamps every node, so a later drop of that source empties the tree.
+        tree.adopt(7);
+        tree.drop_source(7);
+        assert!(tree.is_empty() && tree.roots().is_empty() && tree.sources.is_empty());
     }
 }

@@ -33,6 +33,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod event;
+pub(crate) mod family;
 pub mod help;
 pub mod infoview;
 pub mod keys;
@@ -56,6 +57,7 @@ use std::sync::Arc;
 use afkd_engine::report::Reporter;
 
 pub use event::{ChannelReporter, ServiceEvent};
+pub use family::FamilyCount;
 pub use infoview::InfoView;
 pub use keys::Keys;
 pub use layout::{list_view, ListView, Row};

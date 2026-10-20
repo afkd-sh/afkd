@@ -220,7 +220,8 @@ pub struct Row {
     pub name: String,
     /// The byte range, inside [`service`](Self::service), that the **displayed** name occupies
     /// — `lunchbox::digest` on a qualified row, `digest` on a leaf one, a group header's own
-    /// label segment, empty (`0..0`) for a peek, which names nothing. Computed *by
+    /// label segment, empty (`0..0`) for a peek, which names nothing. A multi-copy family's
+    /// ` ×N` count follows the name and lies outside the range. Computed *by
     /// construction* from the composed prefix's length, never by searching the cell, so it
     /// always lands on a char boundary and can never mistake text inside a user-supplied icon
     /// for the name — the same objection [`name`](Self::name) records against re-deriving an
@@ -286,6 +287,11 @@ pub enum RowKind {
         /// Whether the service's definition drifted across a reload but is still running on
         /// the old recipe (ADR-0028) — the 🕸️ stale marker, staged for the operator's `r`.
         stale: bool,
+        /// A busy **family**'s `(busy, copies)` share, shown between the label and the elapsed
+        /// as `▶ Busy 2/3 4m 10s` (ADR-0047 #8, as amended 2026-10-20). `Some` only when the
+        /// row is a multi-copy family and its folded badge is `Busy`; every single service
+        /// carries `None` and renders exactly as before.
+        busy: Option<(usize, usize)>,
         /// The state's elapsed time, appended to the badge as `{label} {elapsed}` (ADR-0030).
         /// `Some` for three badges, each from its own clock: a live `Busy` run from
         /// `in_flight_since` (the in-flight run's age), and a transitional `Starting`/`Stopping`
@@ -950,6 +956,11 @@ pub struct ListView {
     /// narrower. Folded once here (over [`DashboardModel::expanded_rows`]) via
     /// [`shell::service_cell_content_width`].
     pub service_content_width: u16,
+    /// Whether a multi-copy family is on the board, which widens the `State` column to fit a
+    /// `▶ Busy 10/10 365d 23h` share (`shell::FAMILY_STATE_COL_WIDTH`). Read off the whole
+    /// board, not the visible rows, so neither the `/` needle nor the busy lens moves the
+    /// column; a board with no family keeps today's widths exactly.
+    pub families_on_board: bool,
     /// The selected row index over `rows` (the visible set), clamped. The shell syncs
     /// ratatui's `TableState` selection from this — the model stays the source of
     /// truth. `None` only when `rows` is empty.
@@ -976,12 +987,13 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
     // from the caller: a footer built against a quitting model must never advertise a key
     // `top_command` would refuse, and `keys` is the seam that drops those hints.
     let keys = keys.quitting(model.is_quitting());
-    let total = model.cards.len();
     // "up" count: services in a live state (not `Stopped`/`Crashed`), reusing the single
-    // alive/terminal split in [`Badge::is_alive`]. Counted over ALL cards (not the `/`
+    // alive/terminal split in [`Badge::is_alive`]. Counted over ALL rows (not the `/`
     // filter's `visible_cards`), matching the `total` denominator; a folded state count,
-    // so it does not flicker per tick.
-    let alive = model.cards.iter().filter(|c| c.badge.is_alive()).count();
+    // so it does not flicker per tick. A multi-copy family is one row and one service here,
+    // up when its folded badge is.
+    let total = model.row_cards().count();
+    let alive = model.row_cards().filter(|c| c.badge.is_alive()).count();
     // The header is a TOTAL match over the run state (slice 5): quitting announces the drain +
     // its in-flight count (ADR-0026 frame); running leads with the dot + up/down health.
     // `●` is the same width-1 idle glyph the rows show; the quit dot is `Badge::Stopping`'s own
@@ -1356,6 +1368,7 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
         load,
         rows,
         service_content_width,
+        families_on_board: model.has_families(),
         selected,
         footer,
     }
@@ -1470,10 +1483,23 @@ pub(crate) fn service_row(
         reconcile_marker(orphan, stale)
     );
     // The composed cell, and — from the prefix's own length, not a search — where the
-    // displayed name starts inside it ([`Row::name_range`]).
-    let service = format!("{prefix}{}", displayed_name(card, style));
+    // displayed name sits inside it ([`Row::name_range`]). A multi-copy family follows its
+    // name with its live copy count (`develop ×3`), which an `auto` pool moves in place as it
+    // mints and retires copies; a single service adds nothing.
+    let name = displayed_name(card, style);
+    let copies = card
+        .family
+        .as_ref()
+        .map(|f| format!("{}{}", crate::family::COPIES_MARK, f.copies))
+        .unwrap_or_default();
+    let service = format!("{prefix}{name}{copies}");
+    let busy = card
+        .family
+        .as_ref()
+        .filter(|_| badge == Badge::Busy)
+        .map(|f| (f.busy, f.copies));
     Row {
-        name_range: prefix.len()..service.len(),
+        name_range: prefix.len()..prefix.len() + name.len(),
         service,
         name: card.name.clone(),
         trigger: card.trigger_label.clone(),
@@ -1485,6 +1511,7 @@ pub(crate) fn service_row(
             badge,
             orphan,
             stale,
+            busy,
             elapsed,
         },
     }
@@ -2687,10 +2714,16 @@ fn footer(
             hints
         }
         Some(Row {
-            kind: RowKind::Service { badge, .. },
+            kind: RowKind::Service { .. },
             ..
         }) => {
-            let badge = *badge;
+            // The copies the row's keys reach: the one card of a single service, or every live
+            // copy of a multi-copy family (ADR-0047 #8, as amended 2026-10-20). Each cell is
+            // live when **any** of them can take its key — the reading a group header gives
+            // its members ([`group_control_hints`]) — which for one card is exactly its own
+            // per-badge gate, so a single service's footer is unchanged.
+            let targets = model.selected_targets();
+            let any = |pred: fn(&CardModel) -> bool| targets.iter().any(|c| pred(c));
             // A force-abandoned (poisoned) `Crashed` card refuses `s` (Decision 2); read
             // the flag off the selected card so both `control_hints` (suppress `s`) and the
             // dispatch gate (`command_for_card`) read the same source of truth.
@@ -2701,7 +2734,12 @@ fn footer(
             // second printing costs the line that wraps first. The arm opens flush at column
             // 0 on `s start` — four fixed cells in the `s x t r` order the operator reaches
             // for, whatever the badge is doing.
-            let mut hints = control_hints(badge, poisoned, keys);
+            let mut hints = control_hints(
+                any(|c| c.badge.can_start() && !c.poisoned),
+                any(|c| matches!(c.badge, Badge::Stopping)),
+                any(|c| c.badge.can_stop()),
+                keys,
+            );
             // A poisoned `Crashed` card has neither a live `[s]` (control_hints dimmed it)
             // nor a live `[r]` (dimmed below); rather than leave the operator guessing at the
             // two muted slots, an inert note states why it can't be started and what lifts
@@ -2715,7 +2753,7 @@ fn footer(
             // Any idle service can take its run-now key (`t`), state-gated exactly like
             // `s`/`x`: live only when a run is (`can_run`, i.e. Idle), matching the
             // `run_selected` dispatch so the key is never inert when it reads live.
-            hints.extend(keys.hint_gated(act::LIST_RUN, "run now", badge.can_run()));
+            hints.extend(keys.hint_gated(act::LIST_RUN, "run now", any(|c| c.badge.can_run())));
             // `r restart` dims while the card is draining (`Stopping`), so the advertised
             // weight matches the now-inert restart routing — mirrors how
             // `control_hints` dims `s`/`x`. A settled orphan keeps it live (drop). The poison
@@ -2728,7 +2766,7 @@ fn footer(
             hints.extend(keys.hint_gated(
                 act::LIST_RESTART,
                 "restart",
-                !poisoned && !matches!(badge, Badge::Stopping),
+                any(|c| !c.poisoned && !matches!(c.badge, Badge::Stopping)),
             ));
             // `+ widen` / `- narrow` move the selected service's **queue lane**, so they are
             // gated on the selection naming one rather than on its badge: a lane-less service
@@ -2875,24 +2913,20 @@ fn footer(
     }
 }
 
-/// The `s`/`x` control cells for the selected service's `badge` (ADR-0026 §key gating, as
-/// amended 2026-08-12): both are **always emitted** and the gate picks their weight — an
+/// The `s`/`x` control cells for the selected service (ADR-0026 §key gating, as amended
+/// 2026-08-12): both are **always emitted** and the gate picks their weight — an
 /// inapplicable control key is rendered dim, never dropped, so the footer's shape is a
-/// constant of the arm. `s start` is live only when the service is stopped/ERR **and not
+/// constant of the arm. `s start` is live only when a copy is stopped/ERR **and not
 /// poisoned** — a force-abandoned (poisoned) `Crashed` card refuses a re-arm (Decision 2),
 /// so its `[s]` dims to match the dispatch gate. Returns 0, 1 or 2 hints only because an
 /// **unbound** action still renders nothing at all.
 ///
 /// The `x` cell is a **single** cell for a single gesture, [`stop_cell`]: its label flips to
 /// `force-stop` exactly when pressing `x` would open the force-confirm modal.
-fn control_hints(badge: Badge, poisoned: bool, keys: Keys<'_>) -> Vec<Hint> {
+fn control_hints(can_start: bool, stopping: bool, can_stop: bool, keys: Keys<'_>) -> Vec<Hint> {
     let mut hints = Vec::new();
-    hints.extend(keys.hint_gated(act::LIST_START, "start", badge.can_start() && !poisoned));
-    hints.extend(stop_cell(
-        matches!(badge, Badge::Stopping),
-        badge.can_stop(),
-        keys,
-    ));
+    hints.extend(keys.hint_gated(act::LIST_START, "start", can_start));
+    hints.extend(stop_cell(stopping, can_stop, keys));
     hints
 }
 
@@ -5124,8 +5158,9 @@ mod tests {
     fn a_v2_member_row_spells_only_its_leaf() {
         // A v2 identity is `package.name` (lang-v2 §3.6), the package its group, so under its
         // `📦 package` header a member spells only what follows the package's `.`. Packages are
-        // flat (§20.3), so the strip happens once: a pool copy keeps its `.N` (§12.5) and the
-        // `.0` never reads as a group of its own.
+        // flat (§20.3), so the strip happens once: a pool's copies fold into their family row,
+        // which spells the pool's base and its copy count, and no `.0` ever reads as a group of
+        // its own.
         let flat = crate::model::testkit::packages();
         let mut m = flat.clone();
         m.apply_intent(crate::model::UiIntent::ViewToggle);
@@ -5142,8 +5177,7 @@ mod tests {
         };
         for (name, leaf) in [
             ("alpha.svc", "svc"),
-            ("selfdev.develop.0", "develop.0"),
-            ("selfdev.develop.1", "develop.1"),
+            ("selfdev.develop", "develop"),
             ("harbour.夜間_backup", "夜間_backup"),
         ] {
             let (cell, displayed) = spelled(name);
@@ -5155,9 +5189,18 @@ mod tests {
                 );
             }
         }
-        // The top-level rows — a main-package service, a main-package pool copy, and an orphan
-        // whose package is gone — have no header to supply anything, so they spell in full.
-        for name in ["nightly", "develop.0", "lunchbox.digest"] {
+        // The pools' copies are no rows of their own: each family follows its name with its
+        // copy count, outside the name's range.
+        assert!(v
+            .rows
+            .iter()
+            .all(|r| !r.name.ends_with(".0") && !r.name.ends_with(".1")));
+        assert!(spelled("selfdev.develop").0.ends_with("develop ×2"));
+        assert!(spelled("develop").0.ends_with("develop ×1"));
+        // The top-level rows — a main-package service, a main-package pool down to its copy 0,
+        // and an orphan whose package is gone — have no header to supply anything, so they
+        // spell in full.
+        for name in ["nightly", "develop", "lunchbox.digest"] {
             let (cell, displayed) = spelled(name);
             assert_eq!(
                 displayed, name,
@@ -5182,12 +5225,12 @@ mod tests {
         }
         // The flat board stands every row alone, so each spells its qualified name.
         let fv = view(&flat, flat.started);
-        for card in &flat.cards {
+        for card in flat.row_cards() {
             let row = fv
                 .rows
                 .iter()
                 .find(|r| r.name == card.name)
-                .expect("a flat row per card");
+                .expect("a flat row per row card");
             assert_eq!(&row.service[row.name_range.clone()], card.name);
         }
     }
@@ -10294,6 +10337,37 @@ mod tests {
             "the header's icon sits at column 0 — no connector and no indent: {:?}",
             header.service
         );
+    }
+
+    #[test]
+    fn a_family_runs_header_row_equals_its_list_row() {
+        // The same header↔list parity for a multi-copy family: the run view on the family row
+        // pins the family's row card through the shared `service_row` seam, so its header
+        // carries the very count and busy share the list row does. Over the shared family
+        // board, both families — the busy `instances 3` pool and the wide-unicode pool of one.
+        let mut m = crate::model::testkit::family_board();
+        let now = m.started + Duration::from_secs(250);
+        for name in ["selfdev.develop", "harbour.夜間_backup"] {
+            let list = list_view_stock(&m, now);
+            let list_row = list.rows.iter().find(|r| r.name == name).expect("the row");
+            while m.selected_card().map(|c| c.name.as_str()) != Some(name) {
+                m.apply_intent(crate::model::UiIntent::SelectDown);
+            }
+            m.apply_intent(crate::model::UiIntent::TreeOpen);
+            let card = m.tree_card().expect("the run view's row card");
+            let header = service_row(&m, card, "", NameStyle::Qualified, now);
+            assert_eq!(&header, list_row, "{name}");
+            assert!(matches!(
+                header.kind,
+                RowKind::Service {
+                    badge: Badge::Busy,
+                    busy: Some(_),
+                    elapsed: Some(_),
+                    ..
+                }
+            ));
+            m.apply_intent(crate::model::UiIntent::TreeExit);
+        }
     }
 
     /// The realistic host-load reading the strip tests print: a busy-but-not-pegged box,

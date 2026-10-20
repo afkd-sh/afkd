@@ -1410,8 +1410,9 @@ impl TopCommand {
 /// `ControlSender`, no recipe): the operator subset carries only
 /// `Start`/`Stop`/`Run`/`Restart` plus the global `Reload`. `Reload` runs regardless of
 /// selection (it is daemon-global). Every other verb fans out over
-/// [`selected_targets`](DashboardModel::selected_targets) — one card for a service row, or
-/// every member for a group header (ADR-0064) — keeping only the eligible members
+/// [`selected_targets`](DashboardModel::selected_targets) — one card for a service row, every
+/// live copy for a multi-copy family's, or every member for a group header (ADR-0064) —
+/// keeping only the eligible members
 /// ([`command_for_card`] drops the rest).
 ///
 /// A key that sends nothing comes back [`TopCommand::Refused`] with the reason minted by the
@@ -1502,15 +1503,52 @@ fn top_command(control: &Control, model: &DashboardModel) -> TopCommand {
     }
     // Nothing eligible. A group header refuses as the group — its members' reasons differ
     // and the operator pressed the key on the header — while a service row passes its one
-    // card's own reason through.
-    TopCommand::Refused(match (model.selected_group(), verb_for(control)) {
-        (Some(group), Some(verb)) => Refusal::NothingInGroup {
-            group: group.to_string(),
-            verb,
+    // card's own reason through. A multi-copy family's row refuses as the one service it
+    // shows: in its folded state, or as poisoned when that is every copy's reason.
+    TopCommand::Refused(
+        match (
+            model.selected_group(),
+            model.selected_card().filter(|c| c.family.is_some()),
+            verb_for(control),
+        ) {
+            (Some(group), _, Some(verb)) => Refusal::NothingInGroup {
+                group: group.to_string(),
+                verb,
+            },
+            (None, Some(row), _)
+                if refusals
+                    .iter()
+                    .all(|r| matches!(r, Refusal::Poisoned { .. })) =>
+            {
+                Refusal::Poisoned {
+                    service: row.name.clone(),
+                }
+            }
+            (None, Some(row), _) => Refusal::CardState {
+                service: row.name.clone(),
+                badge: row.badge,
+            },
+            // `targets` was non-empty and nothing was sent, so every card left its reason here.
+            _ => refusals.pop().unwrap_or(Refusal::NothingSelected),
         },
-        // `targets` was non-empty and nothing was sent, so every card left its reason here.
-        _ => refusals.pop().unwrap_or(Refusal::NothingSelected),
-    })
+    )
+}
+
+/// The rows `services` show on, in order, each once: a copy of a multi-copy family reads as
+/// its family's base ([`DashboardModel::row_name`]). What the confirm modal lists and the ack
+/// counts — one family is one service, however many copies a key reached.
+fn distinct_rows<'a>(
+    model: &DashboardModel,
+    services: impl Iterator<Item = &'a str>,
+) -> Vec<String> {
+    let mut rows: Vec<String> = Vec::new();
+    for service in services {
+        let row = model.row_name(service);
+        if !rows.iter().any(|r| r == row) {
+            rows.push(row.to_string());
+        }
+    }
+    rows
 }
 
 /// The operator [`Verb`] a fan-out control carries out — the word its ack leads with and a
@@ -1528,26 +1566,34 @@ fn verb_for(control: &Control) -> Option<Verb> {
 
 /// The confirm an operator fan-out key would raise over the current selection, or `None`
 /// when it acts on ≤1 service — the instant path, which covers every individual-service row
-/// ([`selected_targets`](DashboardModel::selected_targets) yields one card there, so a row
-/// can never reach 2) as well as a group with a single eligible member.
+/// as well as a group with a single eligible member. A multi-copy family counts as **one**
+/// service: its row's key reaches every copy at once with no modal, as naming its base on the
+/// CLI does (ADR-0047 #8, as amended 2026-10-20).
 ///
 /// The displayed set is derived from [`top_command`]'s own output — the same source of truth
-/// the dispatch writes from, not a re-implemented predicate — so the names shown == the names
-/// dispatched, and `skipped` is the selected members `command_for_card` dropped as ineligible.
+/// the dispatch writes from, not a re-implemented predicate — so the rows shown are the rows
+/// dispatched, each family once ([`distinct_rows`]), and `skipped` is the selected rows
+/// `command_for_card` left nothing eligible in.
 /// A refused key needs no separate check: `top_command` refuses while the daemon is
 /// draining, so it yields no confirm and falls through to the operator arm's refusal.
 fn fanout_confirm(control: &Control, model: &DashboardModel) -> Option<(ConfirmVerb, Vec<String>)> {
     let TopCommand::Send(batch) = top_command(control, model) else {
         return None;
     };
-    let targets: Vec<String> = batch
-        .iter()
-        .filter_map(|(command, _)| command_service(command).map(str::to_string))
-        .collect();
+    let targets = distinct_rows(
+        model,
+        batch
+            .iter()
+            .filter_map(|(command, _)| command_service(command)),
+    );
     if targets.len() <= 1 {
         return None;
     }
-    let skipped = model.selected_targets().len() - targets.len();
+    let selected = distinct_rows(
+        model,
+        model.selected_targets().iter().map(|c| c.name.as_str()),
+    );
+    let skipped = selected.len() - targets.len();
     let verb = match control {
         Control::StartSelected => ConfirmVerb::Start { skipped },
         Control::StopSelected => ConfirmVerb::Stop { skipped },
@@ -1650,26 +1696,31 @@ fn command_service(command: &proto::Command) -> Option<&str> {
 /// - the five operator verbs (the confirmed force included) — `{participle} {service}` for
 ///   one, `{participle} {count} {noun}` for a fan-out, the confirm modal's shape off the same
 ///   [`Verb`] table. `batch` is the **dispatched**, post-gate set, so the count is what
-///   reached the wire rather than what was selected;
+///   reached the wire rather than what was selected — counted in rows ([`distinct_rows`]), so
+///   a key that reached a family's three copies acks `Stopping develop`;
 /// - `Reload` — `Reloading config`, until the daemon's own verdict replaces it;
 /// - the two lane verbs — `None`: their report is the daemon's `Meta::QueueParallelism`,
 ///   which carries the width the lane really holds after the clamp.
-fn ack_for(control: &Control, batch: &[Dispatch]) -> Option<Notice> {
+fn ack_for(control: &Control, batch: &[Dispatch], model: &DashboardModel) -> Option<Notice> {
     if matches!(control, Control::Reload) {
         return Some(Notice::Ack(Ack::Reload));
     }
     let verb = verb_for(control)?;
-    match batch {
+    let rows = distinct_rows(
+        model,
+        batch
+            .iter()
+            .filter_map(|(command, _)| command_service(command)),
+    );
+    match rows.as_slice() {
         [] => None,
-        [(command, _)] => command_service(command).map(|service| {
-            Notice::Ack(Ack::Service {
-                verb,
-                service: service.to_string(),
-            })
-        }),
+        [service] => Some(Notice::Ack(Ack::Service {
+            verb,
+            service: service.clone(),
+        })),
         _ => Some(Notice::Ack(Ack::Fanout {
             verb,
-            count: batch.len(),
+            count: rows.len(),
         })),
     }
 }
@@ -1697,7 +1748,7 @@ fn dispatch_commands(
             return Ok(());
         }
     };
-    let ack = ack_for(control, &commands);
+    let ack = ack_for(control, &commands, model);
     for (command, edge) in commands {
         if writer(&Frame::Command(command)).is_err() {
             return Err(());
@@ -1750,8 +1801,9 @@ fn dispatch_top_control(
         // The **second `x`** — a `Stop` gesture whose selection includes ≥1 service already
         // wedged in `Stopping` — opens the force-stop confirm modal instead of writing (the
         // first press already sent the `Stop`; ADR-0026). A mixed group captures only its
-        // `Stopping` members (Decision 5). A `Stop` on a live `Idle`/`Busy` card (no
-        // `Stopping` target) falls through to the plain-stop wire path below.
+        // `Stopping` members (Decision 5), and a multi-copy family is listed once, as its row.
+        // A `Stop` on a live `Idle`/`Busy` card (no `Stopping` target) falls through to the
+        // plain-stop wire path below.
         Ok(Control::StopSelected)
             if !refused_now(model, &Control::StopSelected)
                 && model
@@ -1759,12 +1811,14 @@ fn dispatch_top_control(
                     .iter()
                     .any(|c| matches!(c.badge, Badge::Stopping)) =>
         {
-            let targets: Vec<String> = model
-                .selected_targets()
-                .iter()
-                .filter(|c| matches!(c.badge, Badge::Stopping))
-                .map(|c| c.name.clone())
-                .collect();
+            let targets = distinct_rows(
+                model,
+                model
+                    .selected_targets()
+                    .iter()
+                    .filter(|c| matches!(c.badge, Badge::Stopping))
+                    .map(|c| c.name.as_str()),
+            );
             model.request_confirm(ConfirmVerb::Force, targets);
             true
         }
@@ -8669,5 +8723,176 @@ mod tests {
             "the client armed SO_KEEPALIVE on the streaming TCP socket"
         );
         drop(host);
+    }
+
+    // ---- ADR-0047 #8 (amended 2026-10-20): a multi-copy family's keys reach every copy ----
+
+    /// A board of `selfdev.develop ×3` (copies wearing `badges`) beside `selfdev.review`,
+    /// both in the `selfdev` package, the cursor on the family row.
+    fn family_row(badges: [Badge; 3]) -> DashboardModel {
+        let mut cards: Vec<CardModel> = badges
+            .iter()
+            .enumerate()
+            .map(|(n, b)| {
+                let mut c = card(&format!("selfdev.develop.{n}"), *b);
+                c.group = "selfdev".into();
+                c.queue = "selfdev.gpu".into();
+                c.queue_parallelism = Some(2);
+                c
+            })
+            .collect();
+        let mut review = card("selfdev.review", Badge::Idle);
+        review.group = "selfdev".into();
+        cards.push(review);
+        let mut model = model_with(cards);
+        model.apply_intent(UiIntent::SelectFirst);
+        assert_eq!(model.selected_card().unwrap().name, "selfdev.develop");
+        model
+    }
+
+    /// The service each command names, in order.
+    fn named(commands: &[proto::Command]) -> Vec<(&'static str, String)> {
+        commands
+            .iter()
+            .map(|c| match c {
+                Command::Start { service } => ("start", service.clone()),
+                Command::Stop { service } => ("stop", service.clone()),
+                Command::Run { service } => ("run", service.clone()),
+                Command::Restart { service } => ("restart", service.clone()),
+                Command::Abandon { service } => ("abandon", service.clone()),
+                other => ("other", format!("{other:?}")),
+            })
+            .collect()
+    }
+
+    fn copies(verb: &'static str, ns: &[usize]) -> Vec<(&'static str, String)> {
+        ns.iter()
+            .map(|n| (verb, format!("selfdev.develop.{n}")))
+            .collect()
+    }
+
+    #[test]
+    fn a_family_row_stop_fans_out_to_every_copy_without_a_confirm() {
+        // `x` on the family row stops all three copies at once, as `afkd stop develop` does:
+        // one family is one service, so there is no modal, and the ack names the row.
+        let mut model = family_row([Badge::Busy, Badge::Idle, Badge::Busy]);
+        let now = Instant::now();
+        let (_, sent) = dispatch_at(Control::StopSelected, &mut model, now);
+        assert_eq!(named(&sent), copies("stop", &[0, 1, 2]));
+        assert!(!model.is_confirming());
+        assert_eq!(
+            model.flash_message(now).as_deref(),
+            Some("Stopping selfdev.develop")
+        );
+        assert!(model.cards[..3].iter().all(|c| c.badge == Badge::Stopping));
+        assert_eq!(model.selected_card().unwrap().badge, Badge::Stopping);
+    }
+
+    #[test]
+    fn a_family_row_restart_and_run_now_reach_every_eligible_copy() {
+        let mut model = family_row([Badge::Idle; 3]);
+        assert_eq!(
+            named(&dispatch_recording(Control::RestartSelected, &mut model)),
+            copies("restart", &[0, 1, 2])
+        );
+        // Run-now is one run per live copy that can take one.
+        let mut model = family_row([Badge::Idle; 3]);
+        assert_eq!(
+            named(&dispatch_recording(Control::RunSelected, &mut model)),
+            copies("run", &[0, 1, 2])
+        );
+        let mut model = family_row([Badge::Idle, Badge::Busy, Badge::Idle]);
+        assert_eq!(
+            named(&dispatch_recording(Control::RunSelected, &mut model)),
+            copies("run", &[0, 2])
+        );
+        assert!(!model.is_confirming());
+    }
+
+    #[test]
+    fn a_group_confirm_counts_a_family_once() {
+        // `x` on the `selfdev` header reaches the family's three copies and `review`: the
+        // modal lists two services, and `y` writes four stops.
+        let mut model = family_row([Badge::Idle; 3]);
+        model.apply_intent(UiIntent::ViewToggle);
+        model.apply_intent(UiIntent::SelectFirst);
+        assert_eq!(model.selected_group(), Some("selfdev"));
+        assert!(dispatch_recording(Control::StopSelected, &mut model).is_empty());
+        let pending = model.pending_confirm().expect("the modal is up");
+        assert_eq!(pending.verb, ConfirmVerb::Stop { skipped: 0 });
+        assert_eq!(pending.targets, ["selfdev.develop", "selfdev.review"]);
+        let now = Instant::now();
+        let (_, sent) = dispatch_at(Control::ConfirmAccepted, &mut model, now);
+        let mut expected = copies("stop", &[0, 1, 2]);
+        expected.push(("stop", "selfdev.review".into()));
+        assert_eq!(named(&sent), expected);
+        assert_eq!(
+            model.flash_message(now).as_deref(),
+            Some("Stopping 2 services")
+        );
+        // A run-now over the group skips the busy family whole, counting it once.
+        let mut model = family_row([Badge::Busy; 3]);
+        model.apply_intent(UiIntent::ViewToggle);
+        model.apply_intent(UiIntent::SelectFirst);
+        let mut idle = card("selfdev.discuss", Badge::Idle);
+        idle.group = "selfdev".into();
+        model.cards.push(idle);
+        model.regroup_families();
+        assert!(dispatch_recording(Control::RunSelected, &mut model).is_empty());
+        let pending = model.pending_confirm().expect("the modal is up");
+        assert_eq!(pending.verb, ConfirmVerb::Run { skipped: 1 });
+        assert_eq!(pending.targets, ["selfdev.review", "selfdev.discuss"]);
+    }
+
+    #[test]
+    fn a_second_stop_on_a_family_forces_only_its_stopping_copies() {
+        let mut model = family_row([Badge::Stopping, Badge::Stopping, Badge::Busy]);
+        assert!(dispatch_recording(Control::StopSelected, &mut model).is_empty());
+        let pending = model.pending_confirm().expect("the force modal is up");
+        assert_eq!(pending.verb, ConfirmVerb::Force);
+        assert_eq!(
+            pending.targets,
+            ["selfdev.develop"],
+            "the family is listed once"
+        );
+        assert_eq!(
+            named(&dispatch_recording(Control::ConfirmAccepted, &mut model)),
+            copies("abandon", &[0, 1])
+        );
+    }
+
+    #[test]
+    fn a_family_with_nothing_eligible_refuses_as_its_row() {
+        let mut model = family_row([Badge::Stopped; 3]);
+        let now = Instant::now();
+        let (_, sent) = dispatch_at(Control::StopSelected, &mut model, now);
+        assert!(sent.is_empty());
+        assert_eq!(
+            model.flash_message(now).as_deref(),
+            Some("✕ selfdev.develop is stopped")
+        );
+        let mut model = family_row([Badge::Crashed; 3]);
+        for c in &mut model.cards[..3] {
+            c.poisoned = true;
+        }
+        model.regroup_families();
+        let (_, sent) = dispatch_at(Control::StartSelected, &mut model, now);
+        assert!(sent.is_empty());
+        assert_eq!(
+            model.flash_message(now).as_deref(),
+            Some("✕ selfdev.develop was force-abandoned")
+        );
+    }
+
+    #[test]
+    fn a_lane_key_on_a_family_row_moves_its_lane_once() {
+        let mut model = family_row([Badge::Busy, Badge::Idle, Badge::Idle]);
+        assert_eq!(
+            dispatch_recording(Control::QueueWiden, &mut model),
+            [Command::QueueParallelism {
+                queue: "selfdev.gpu".into(),
+                parallelism: 3,
+            }]
+        );
     }
 }

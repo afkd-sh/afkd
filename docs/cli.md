@@ -1030,9 +1030,9 @@ service list, plus the keys that work everywhere:
 | `v`         | Switch to the grouped tree, or back to the flat, fully-qualified list |
 | `/`         | Filter the list (`Esc` clears it)                  |
 | `b`         | Show only the services that are busy or crashed    |
-| `s` / `x`   | Start / stop the selected service                  |
-| `t`         | Run an idle service now (the only way to run a `manual` service) |
-| `r`         | Restart the selected service                       |
+| `s` / `x`   | Start / stop the selected service (every copy of a multi-copy service) |
+| `t`         | Run an idle service now (the only way to run a `manual` service; every idle copy of a multi-copy service) |
+| `r`         | Restart the selected service (every copy of a multi-copy service) |
 | `o`         | Open the selected service's run view (on the log)  |
 | `i`         | Open the info / detail view (`i` / `Esc` back)     |
 | `Ctrl-R`    | Cold-reload the config to adopt changes            |
@@ -1084,6 +1084,23 @@ the strip also answers "is anything switched off?" — trouble outranks off, tho
 stopped service that failed since it armed keeps 🔸 rather than hiding the alarm, and a
 draining one is still executing, so it keeps 🔷 until the drain ends. A custom `icon` is
 left as chosen — never recolored or resized.
+
+A service that runs as copies (`instances 3`, or an `instances auto` pool) is **one row**,
+named by its base and followed by its live copy count: `develop ×3`, never `develop.0`.
+The row wears its copies' most urgent state — `Crashed`, then `Busy`, `Queued`,
+`Checking`, `Starting`, `Stopping`, `Idle`, `Stopped` — so a crash is never hidden behind
+a busy copy, and a busy row says how many copies are running: `▶ Busy 2/3`. (A board
+holding such a row widens the `State` column by two cells for that share.) Its counters
+add up across the copies, its `i` page describes the service once with a breakdown
+(`3 copies: 2 busy, 1 idle`), and its `o` view and peek show every copy's runs and log
+lines together, in the order they arrived. Every key on the row reaches every live copy
+at once, as naming the base on the command line does — `s`, `x`, `t` and `r` send one
+command per copy, with no confirm for the one service — and no key reaches one copy
+alone; `afkd stop develop.1` still does that from the shell. As an `auto` pool mints and
+retires copies the count and the state move in place: the row never appears, vanishes
+or moves, and neither does the cursor. `/` finds the row by a copy's name too
+(`develop.1`), and the `Queues` section keeps counting each copy's slot, since each one
+takes a slot of its own.
 
 The dashboard tree is a **third expand level** deep: a group folds to hide its members,
 and any *service* can be expanded with `Enter` / `Space` to reveal a rolling peek of its

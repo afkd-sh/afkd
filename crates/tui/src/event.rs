@@ -323,6 +323,41 @@ pub enum ServiceEvent {
     },
 }
 
+impl ServiceEvent {
+    /// The service this event names, or `None` for the one lane-named event
+    /// ([`QueueParallelism`](Self::QueueParallelism)). The model reads it to find the
+    /// multi-copy family a copy's event lands on.
+    pub fn service(&self) -> Option<&str> {
+        match self {
+            ServiceEvent::Armed { service }
+            | ServiceEvent::Paused { service, .. }
+            | ServiceEvent::Queued { service, .. }
+            | ServiceEvent::Checking { service }
+            | ServiceEvent::CheckDone { service }
+            | ServiceEvent::RunStarted { service }
+            | ServiceEvent::StepEntered { service, .. }
+            | ServiceEvent::RunOk { service, .. }
+            | ServiceEvent::RunFailed { service, .. }
+            | ServiceEvent::AgentFinished { service, .. }
+            | ServiceEvent::Errored { service, .. }
+            | ServiceEvent::Crashed { service, .. }
+            | ServiceEvent::Draining { service }
+            | ServiceEvent::QuitRequested { service }
+            | ServiceEvent::Starting { service }
+            | ServiceEvent::Stopping { service }
+            | ServiceEvent::ControlNoOp { service }
+            | ServiceEvent::ControlRefused { service, .. }
+            | ServiceEvent::Added { service, .. }
+            | ServiceEvent::Changed { service, .. }
+            | ServiceEvent::Orphaned { service }
+            | ServiceEvent::Adopted { service }
+            | ServiceEvent::Staled { service }
+            | ServiceEvent::Dropped { service } => Some(service),
+            ServiceEvent::QueueParallelism { .. } => None,
+        }
+    }
+}
+
 /// The [`Reporter`] the app attaches: every engine call is transcribed to a
 /// [`ServiceEvent`] and sent down the channel. An `mpsc::Sender` is already `Sync`
 /// (rustc ≥ 1.96), so the bare sender is shared across every service thread without a
