@@ -24,11 +24,16 @@
 //! The instant *source* is likewise a seam: [`now_instant`] normally reads the real
 //! clock, but honours the [`FAKE_NOW_ENV`] override (see its doc) so an e2e test can
 //! pin the binary's civil "now" without real wall time passing.
+//!
+//! The same adapter is the engine's [`UnixClock`]: `time.now`'s wall reading (lang-v2
+//! §14.8), the instant's whole seconds and its RFC 3339 text in the system zone
+//! (`TZ`, else the host's), rendered here so the engine renders no date. The override
+//! pins that reading too.
 
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
 
-use afkd_engine::wallclock::{CivilTime, WallClock, Weekday};
+use afkd_engine::wallclock::{CivilTime, UnixClock, UnixTime, WallClock, Weekday};
 
 /// The environment variable that overrides the wall-clock instant. This is a
 /// **test affordance**, not a user-facing feature: it exists solely so the
@@ -57,6 +62,12 @@ impl SystemWallClock {
 impl WallClock for SystemWallClock {
     fn civil_now(&self, tz: &str) -> CivilTime {
         civil_at(now_instant(), &resolve_zone(tz))
+    }
+}
+
+impl UnixClock for SystemWallClock {
+    fn unix_now(&self) -> UnixTime {
+        unix_at(now_instant(), &TimeZone::system())
     }
 }
 
@@ -114,6 +125,19 @@ fn civil_at(now: Timestamp, zone: &TimeZone) -> CivilTime {
         minute: z.minute() as u8,
         second: z.second() as u8,
         weekday: weekday_of(z.weekday()),
+    }
+}
+
+/// An instant as `time.now`'s wall reading in `zone` — the pure half of
+/// [`UnixClock::unix_now`]. Sub-seconds are dropped, never rounded, so the text and
+/// the seconds name the same second; the offset is always numeric, `+00:00` in UTC.
+fn unix_at(now: Timestamp, zone: &TimeZone) -> UnixTime {
+    UnixTime {
+        seconds: now.as_second(),
+        rfc3339: now
+            .to_zoned(zone.clone())
+            .strftime("%Y-%m-%dT%H:%M:%S%:z")
+            .to_string(),
     }
 }
 
@@ -259,6 +283,99 @@ mod tests {
         assert_eq!(civil.minute, 59);
         assert_eq!(civil.second, 59);
         assert_eq!(civil.weekday, Weekday::Wed);
+    }
+
+    /// A zone `secs` east of UTC, which needs no tz database.
+    fn east(secs: i32) -> TimeZone {
+        TimeZone::fixed(jiff::tz::Offset::from_seconds(secs).expect("an offset"))
+    }
+
+    #[test]
+    fn a_reading_is_its_second_and_rfc3339_in_the_zone() {
+        let cest = TimeZone::posix("CET-1CEST,M3.5.0,M10.5.0/3").expect("a POSIX rule");
+        for (instant, zone, seconds, text) in [
+            (
+                "2026-10-09T13:16:00Z",
+                east(2 * 3600),
+                1_791_551_760,
+                "2026-10-09T15:16:00+02:00",
+            ),
+            (
+                "2026-10-09T13:16:00Z",
+                TimeZone::UTC,
+                1_791_551_760,
+                "2026-10-09T13:16:00+00:00",
+            ),
+            (
+                "2026-10-09T13:16:00Z",
+                east(-(3 * 3600 + 1800)),
+                1_791_551_760,
+                "2026-10-09T09:46:00-03:30",
+            ),
+            (
+                "2026-10-09T13:16:00Z",
+                east(5 * 3600 + 2700),
+                1_791_551_760,
+                "2026-10-09T19:01:00+05:45",
+            ),
+            // One rule, two offsets: summer time, then the winter after it.
+            (
+                "2026-07-01T10:00:00Z",
+                cest.clone(),
+                1_782_900_000,
+                "2026-07-01T12:00:00+02:00",
+            ),
+            (
+                "2026-12-01T10:00:00Z",
+                cest,
+                1_796_119_200,
+                "2026-12-01T11:00:00+01:00",
+            ),
+            // The offset carries the date over the year's end, and onto a leap day.
+            (
+                "2026-12-31T23:30:00Z",
+                east(2 * 3600),
+                1_798_759_800,
+                "2027-01-01T01:30:00+02:00",
+            ),
+            (
+                "2028-02-28T23:00:00Z",
+                east(3600),
+                1_835_391_600,
+                "2028-02-29T00:00:00+01:00",
+            ),
+            // Sub-seconds are dropped from both, never rounded up.
+            (
+                "2026-10-09T13:16:00.999Z",
+                east(2 * 3600),
+                1_791_551_760,
+                "2026-10-09T15:16:00+02:00",
+            ),
+        ] {
+            let reading = unix_at(ts(instant), &zone);
+            assert_eq!(
+                reading,
+                UnixTime {
+                    seconds,
+                    rfc3339: text.into()
+                },
+                "{instant}"
+            );
+        }
+    }
+
+    #[test]
+    fn unix_now_reads_the_real_clock() {
+        let reading = SystemWallClock::new().unix_now();
+        let real = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("after the epoch")
+            .as_secs();
+        let real = i64::try_from(real).expect("in range");
+        assert!((reading.seconds - real).abs() <= 2, "{reading:?} vs {real}");
+        let back: Timestamp = reading.rfc3339.parse().expect("RFC 3339 with an offset");
+        assert_eq!(back.as_second(), reading.seconds, "{reading:?}");
+        assert_eq!(reading.rfc3339.len(), 25, "{reading:?}");
     }
 
     #[test]

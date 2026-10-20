@@ -1,7 +1,9 @@
 //! Run-time values (lang-v2 §5): what a local holds, how a load-time [`Value`]
 //! becomes one, and how one is written into text.
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::time::Instant;
 
 use afkd_lang::ast::{BinaryOp, UnaryOp};
 use afkd_lang::consts::{apply_binary, apply_unary, Instance, OpFault, ProcRef};
@@ -36,6 +38,8 @@ pub(crate) enum Val {
     Instance(Box<Instance>),
     /// A conversation with an agent (§9.5): copies name the same one.
     Session(Box<Session>),
+    /// A reading of the clock (§14.8).
+    Time(Box<Time>),
     /// A proc (§8.1), by identity: code, not data.
     Proc(String),
     /// What a proc with no `-> T` and `delete_key` return.
@@ -111,6 +115,27 @@ pub(crate) struct Session {
     pub(crate) key: String,
 }
 
+/// A `time.Time` (§14.8): one reading of both clocks. `time.since` and the comparisons
+/// read the monotonic one, so a change to the system clock moves neither; the wall one
+/// is what `time.to_unix` and `#{…}` give.
+#[derive(Debug, Clone)]
+pub(crate) struct Time {
+    /// The monotonic reading.
+    pub(crate) mono: Instant,
+    /// Whole seconds since 1970-01-01 UTC.
+    pub(crate) unix: i64,
+    /// The wall reading as RFC 3339 in the daemon's zone, which `#{…}` inserts.
+    pub(crate) text: String,
+}
+
+/// Two readings are `==` when they were taken at one monotonic instant, as the order
+/// reads them, so a list's `==` and `contains` agree with `<=` and `>=`.
+impl PartialEq for Time {
+    fn eq(&self, other: &Self) -> bool {
+        self.mono == other.mono
+    }
+}
+
 /// A plugin's handle (§13.8): its `id` and `key`, and every field its type declares
 /// beyond them, `None` the ones the plugin did not send, so a read can name who left
 /// one out.
@@ -162,8 +187,9 @@ impl Val {
     }
 
     /// The load-time form of a value that holds only data, for the operators lang
-    /// shares; `None` for a result, a reply, a definition, a session, a proc or nothing. A handle is the
-    /// map of its `id`, its `key` and the fields its plugin sent.
+    /// shares; `None` for a result, a reply, a definition, a session, a reading of the
+    /// clock, a proc or nothing. A handle is the map of its `id`, its `key` and the fields
+    /// its plugin sent.
     pub(crate) fn to_data(&self) -> Option<Value> {
         Some(match self {
             Val::Int(v) => Value::Int(*v),
@@ -197,6 +223,7 @@ impl Val {
             | Val::Reply(_)
             | Val::Def(_)
             | Val::Session(_)
+            | Val::Time(_)
             | Val::Proc(_)
             | Val::Unit
             | Val::Values(_) => return None,
@@ -205,9 +232,11 @@ impl Val {
 
     /// The text `#{…}` inserts (§2.6): a string as is, an int in decimal, a float as
     /// its shortest round-trip decimal with a `.`, a bool as `true` or `false`, a
-    /// duration in at most its two largest units.
+    /// duration in at most its two largest units, a reading of the clock as RFC 3339 in
+    /// the daemon's zone with whole seconds.
     pub(crate) fn interp_text(&self) -> Result<String, String> {
         match self {
+            Val::Time(time) => Ok(time.text.clone()),
             Val::Int(_) | Val::Float(_) | Val::Bool(_) | Val::Str(_) | Val::Duration(_) => self
                 .to_data()
                 .and_then(|value| value.interp_text())
@@ -235,6 +264,7 @@ impl Val {
             Val::Def(_) => "a definition",
             Val::Instance(_) => "an instance",
             Val::Session(_) => "a session",
+            Val::Time(_) => "a time",
             Val::Proc(_) => "a proc",
             Val::Unit => "nothing",
             Val::Nil => "nil",
@@ -257,9 +287,15 @@ pub(crate) fn unary(op: UnaryOp, operand: &Val) -> Result<Val, String> {
 }
 
 /// `lhs op rhs` at run time, `&&`, `||` and `??` aside: through the operator the
-/// constant evaluator applies when both sides are data, and by value for `==` and `!=`
-/// over anything else (a definition, a result).
+/// constant evaluator applies when both sides are data, by their monotonic readings for
+/// two readings of the clock, and by value for `==` and `!=` over anything else (a
+/// definition, a result).
 pub(crate) fn binary(op: BinaryOp, lhs: &Val, rhs: &Val) -> Result<Val, String> {
+    if let (Val::Time(l), Val::Time(r)) = (lhs, rhs) {
+        if let Some(holds) = ordered(op, l.mono.cmp(&r.mono)) {
+            return Ok(Val::Bool(holds));
+        }
+    }
     let applied = match (lhs.to_data(), rhs.to_data()) {
         (Some(l), Some(r)) => Some(apply_binary(op, l, r)),
         _ => match (op, rhs) {
@@ -275,6 +311,20 @@ pub(crate) fn binary(op: BinaryOp, lhs: &Val, rhs: &Val) -> Result<Val, String> 
             lhs.describe(),
             rhs.describe()
         )
+    })
+}
+
+/// Whether `order`, how the left side compares to the right, satisfies comparison `op`;
+/// `None` for an operator that is no comparison.
+fn ordered(op: BinaryOp, order: Ordering) -> Option<bool> {
+    Some(match op {
+        BinaryOp::Eq => order.is_eq(),
+        BinaryOp::Ne => order.is_ne(),
+        BinaryOp::Lt => order.is_lt(),
+        BinaryOp::Le => order.is_le(),
+        BinaryOp::Gt => order.is_gt(),
+        BinaryOp::Ge => order.is_ge(),
+        _ => return None,
     })
 }
 

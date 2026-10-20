@@ -1,0 +1,37 @@
+// case: check
+// spec: 3.4, 14.8
+// `time.Time` and the three reads of the clock resolve under `import "core:time"`. A
+// reading is a value like any other: a parameter, a struct field, an optional, a list's
+// item. It compares and orders against another reading and interpolates, and what
+// `time.since` and `time.to_unix` give is a plain duration and int.
+import "core"; import "core:manual"; import "core:time"
+
+Stamp :: struct {
+  began: time.Time,
+  ended: time.Time?,
+}
+
+elapsed :: proc(t: time.Time) -> duration {
+  return time.since(t)
+}
+
+clock :: service(manual) {
+  on_run(run: core.Run) {
+    t := time.now()
+    later := time.now()
+    stamp := Stamp{began: t, ended: later}
+    readings: list[time.Time] = [t, later]
+    if contains(readings, t) && stamp.ended != nil {
+      $ echo seen
+    }
+    same := t == later || t != later
+    order := t < later && t <= later && !(t > later) && later >= t
+    over := time.since(t) > 30m
+    left := 30m - elapsed(t)
+    next := time.to_unix(t) + 1
+    $ echo began #{t}
+    $ echo "開始 — #{t} ✓ #{same} #{order} #{over} #{left} #{next}"
+    line := "#{t}"
+    $ echo #{line}
+  }
+}

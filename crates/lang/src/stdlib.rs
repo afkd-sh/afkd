@@ -11,6 +11,9 @@
 //! A `vendor` package's procs are its kind's (§9.5): `claude.session_open` and
 //! `codex.session_open` open a conversation with an agent of that kind.
 //!
+//! `core:time`'s reads of the clock, `time.now`, `time.since` and `time.to_unix`, cannot fail
+//! (§14.8).
+//!
 //! Every optional std parameter writes its default in its signature, as a proc's does (§14.1).
 
 use crate::types::{AgentKind, ErrorOf, ParamTy, Presence, SigParam, Signature, Type};
@@ -23,6 +26,8 @@ enum StdTy {
     Bool,
     Str,
     Duration,
+    /// `time.Time`
+    Time,
     /// `map[string]`
     Env,
     Sandbox,
@@ -82,6 +87,7 @@ impl StdTy {
             StdTy::Bool => Type::Bool,
             StdTy::Str => Type::String,
             StdTy::Duration => Type::Duration,
+            StdTy::Time => Type::Time,
             StdTy::Env => Type::Map(Box::new(Type::String)),
             StdTy::Sandbox => Type::Sandbox,
             StdTy::Service => Type::Service,
@@ -420,6 +426,19 @@ static FUNCTIONS: &[StdFn] = &[
     ),
     // §14.8
     fun(Some("time"), "sleep", &[pos("d", StdTy::Duration)], None),
+    fun(Some("time"), "now", &[], Some(StdTy::Time)),
+    fun(
+        Some("time"),
+        "since",
+        &[pos("t", StdTy::Time)],
+        Some(StdTy::Duration),
+    ),
+    fun(
+        Some("time"),
+        "to_unix",
+        &[pos("t", StdTy::Time)],
+        Some(StdTy::Int),
+    ),
     // §14.9
     StdFn {
         error_value: Some(PARSE_ERROR),
@@ -614,8 +633,10 @@ mod tests {
         assert_eq!(renamed("daemon", "reset_slots"), Some("reset_capacity"));
         assert!(lookup(Some("daemon"), "reset_slots").is_none());
         assert_eq!(members("env"), ["get", "vars"]);
-        assert_eq!(members("time"), ["sleep"]);
+        assert_eq!(members("time"), ["sleep", "now", "since", "to_unix"]);
         assert!(lookup(None, "sleep").is_none());
+        assert!(lookup(Some("time"), "unix").is_none());
+        assert!(lookup(None, "now").is_none());
         assert_eq!(namespaces_of("sleep"), ["time"]);
         assert_eq!(members("strconv"), ["parse_int", "parse_float"]);
         assert!(lookup(None, "parse_int").is_none());
@@ -715,6 +736,29 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn time_reads_take_and_give_a_time() {
+        let now = lookup(Some("time"), "now").unwrap();
+        assert!(now.error_value.is_none());
+        let now = now.signature();
+        assert!(now.params.is_empty());
+        assert_eq!(now.rets, [Type::Time]);
+        for (name, ret) in [("since", Type::Duration), ("to_unix", Type::Int)] {
+            let read = lookup(Some("time"), name).unwrap();
+            assert!(read.error_value.is_none(), "{name}");
+            let sig = read.signature();
+            assert_eq!(sig.rets, [ret], "{name}");
+            let [t] = sig.params.as_slice() else {
+                panic!("time.{name} takes one parameter: {:?}", sig.params)
+            };
+            assert_eq!(
+                shape(t),
+                ("t", Some(&Type::Time), false, Presence::Required),
+                "time.{name}"
+            );
+        }
+    }
+
     /// §5.7: `T?` is absence only. A std call reports a failure as an error value, so the
     /// only optional non-error one returns means "not there".
     #[test]

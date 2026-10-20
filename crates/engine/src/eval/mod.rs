@@ -3,7 +3,7 @@
 //!
 //! [`Interpreter`] is the entry the runners call: it borrows the seams (the
 //! [`Worker`], a [`CommandRunner`], a [`FileSystem`], a [`Worktrees`], a
-//! [`ProcessGroups`], a [`Clock`]) and never touches the outside world itself, and
+//! [`ProcessGroups`], a [`Clock`], a [`UnixClock`]) and never touches the outside world itself, and
 //! [`Interpreter::run`] runs one [`Body`], inside the service's sandbox when it names
 //! one.
 //!
@@ -210,6 +210,7 @@ use crate::skills::SkillPrep;
 use crate::step::{Body, RunFacts};
 use crate::sync::lock;
 use crate::trace::{NodeKind, NodeStatus};
+use crate::wallclock::UnixClock;
 use crate::worker::Worker;
 use crate::worktree::Worktrees;
 
@@ -244,6 +245,8 @@ pub struct Interpreter<'a> {
     /// `FakeClock` drives them in tests without really sleeping; proc calls and sends
     /// are timed on it.
     clock: &'a (dyn Clock + Sync),
+    /// `time.now`'s wall reading (§14.8), beside the monotonic one `clock` gives.
+    unix: &'a (dyn UnixClock + Sync),
     /// Every proc, as the workflow it lowered to: named by identity, holding its code.
     procs: &'a [Workflow],
     /// The agents sends name.
@@ -273,7 +276,7 @@ impl<'a> Interpreter<'a> {
     /// Build an interpreter over the given seams and registries.
     ///
     /// The parameter count is the seam roster itself — one positional per seam
-    /// the interpreter borrows (worker, commands, fs, worktrees, process, clock) plus
+    /// the interpreter borrows (worker, commands, fs, worktrees, process, clock, unix) plus
     /// the registries — so the lint's "bundle into a struct" advice would only move the
     /// same list behind a parallel type. Each is a distinct concept seam (ADR-0005
     /// decision 8), so they stay positional.
@@ -287,6 +290,7 @@ impl<'a> Interpreter<'a> {
         agents: &'a [Agent],
         process: &'a (dyn ProcessGroups + Sync),
         clock: &'a (dyn Clock + Sync),
+        unix: &'a (dyn UnixClock + Sync),
         sandboxes: &'a [(String, SandboxPolicy)],
         skill_prep: &'a SkillPrep,
     ) -> Self {
@@ -297,6 +301,7 @@ impl<'a> Interpreter<'a> {
             worktrees,
             process,
             clock,
+            unix,
             procs,
             agents,
             sandboxes,

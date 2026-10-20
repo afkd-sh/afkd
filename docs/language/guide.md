@@ -795,6 +795,29 @@ nightly :: service(daily) {
 
 `0..<tries` counts from `0` up to `tries`, not including it, and `time.sleep` waits, from `import "core:time"`.
 
+A loop can also stop on the clock. This one sends the researcher one row of a catalogue at a time, and stops after half an hour even if rows remain:
+
+<!-- validate: steps -->
+```afkd
+start := time.now()
+for _ in 0..<50 {
+  if time.since(start) > 30m {
+    break
+  }
+  reply := researcher <- "Research the next row of the catalogue — カタログ, or answer klart when every row is done."
+  if !reply.ok {
+    fail("researcher: #{reply.error}")
+  }
+  if reply.text == "klart" {
+    break
+  }
+}
+$ echo stopped after #{time.since(start)}, started #{start}
+```
+
+- `time.now()` reads the clock, and `time.since(start)` says how long ago that was, as a duration. Both come from `import "core:time"`.
+- A reading interpolates as the date and time in the daemon's zone: `2026-10-09T15:16:00+02:00`.
+
 Full rules: [parameters](reference.md#62-parameters), [`for`](reference.md#46-for), [`time`](reference.md#148-time).
 
 ### 5.3 Returning several values

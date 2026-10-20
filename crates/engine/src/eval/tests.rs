@@ -46,10 +46,11 @@ use crate::skills::SkillPrep;
 use crate::step::{Body, RunFacts};
 use crate::sync::StopToken;
 use crate::testutil::{
-    FakeClock, MockCommands, MockFs, MockProcessGroups, MockWorktrees, RecordingReporter,
-    RecordingWorker, Tick,
+    FakeClock, FakeUnixClock, MockCommands, MockFs, MockProcessGroups, MockWorktrees,
+    RecordingReporter, RecordingWorker, Tick,
 };
 use crate::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceHandle, TraceSink};
+use crate::wallclock::UnixTime;
 use crate::worker::{RunOutcome, WorkerError};
 
 use super::frame::Frame;
@@ -331,6 +332,9 @@ struct Harness {
     fs: MockFs,
     /// Stands still unless a test gives it a step.
     clock: SteppingClock,
+    /// What `time.now` reads beside `clock`: 2026-10-09T15:16:00+02:00 unless a test
+    /// scripts it.
+    unix: FakeUnixClock,
     /// What the run reported, `afkd.*` and `queue.*` among it.
     reporter: Arc<RecordingReporter>,
     /// The declared queues the interpreter is given: the program's, unless a test
@@ -377,6 +381,7 @@ impl Harness {
             worker: RecordingWorker::new(),
             fs: MockFs::new(),
             clock: SteppingClock::new([], Duration::ZERO),
+            unix: FakeUnixClock::default(),
             reporter: RecordingReporter::shared(),
             queues,
             worktrees: MockWorktrees::new(),
@@ -474,6 +479,7 @@ impl Harness {
             &self.config.agents,
             process,
             &self.clock,
+            &self.unix,
             &self.sandboxes,
             &self.skill_prep,
         )
@@ -4608,6 +4614,203 @@ fn time_sleep_waits_on_the_clock() {
     assert_eq!(h.clock.inner.waits(), [Duration::from_secs(90)]);
     assert_eq!(h.commands.seen(), ["echo woke"]);
     assert_eq!(h.opened()[0].2, NodeKind::Sleep);
+}
+
+/// A [`Clock`] that runs backwards by a second at each read, as no real monotonic clock
+/// does: a reading taken later is behind the one before it.
+struct RewindingClock {
+    start: Instant,
+    reads: Mutex<u32>,
+}
+
+impl Clock for RewindingClock {
+    fn now(&self) -> Instant {
+        let mut reads = self.reads.lock().unwrap_or_else(|p| p.into_inner());
+        *reads += 1;
+        self.start - Duration::from_secs(u64::from(*reads))
+    }
+
+    fn wait(&self, _: Duration, _: &StopToken) -> WaitOutcome {
+        WaitOutcome::Elapsed
+    }
+}
+
+/// `time.now`'s wall reading at `seconds`, written `text`.
+fn wall(seconds: i64, text: &str) -> UnixTime {
+    UnixTime {
+        seconds,
+        rfc3339: text.into(),
+    }
+}
+
+#[test]
+fn time_since_a_fresh_reading_is_under_a_second() {
+    // Each read of the clock is 250ms after the one before: `time.now` reads once and
+    // `time.since` once more.
+    let mut h = Harness::new(
+        "$ echo #{time.since(time.now()) < 1s} #{time.since(time.now())}",
+        "",
+    );
+    h.clock = SteppingClock::new([], Duration::from_millis(250));
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo 'true' '250ms'"]);
+    let kinds: Vec<NodeKind> = h.opened().into_iter().map(|(.., kind, _)| kind).collect();
+    assert_eq!(kinds, [NodeKind::Cmd], "reading the clock opens no node");
+}
+
+#[test]
+fn later_readings_order_after_earlier_ones() {
+    let mut h = Harness::new(
+        "a := time.now()\nb := time.now()\n\
+         $ echo #{a == b} #{a != b} #{a < b} #{a <= b} #{a > b} #{a >= b}\n\
+         $ echo #{b > a} #{b >= a} #{a == a} #{a <= a} #{a < a} #{time.since(a)}",
+        "",
+    );
+    h.clock = SteppingClock::new([], Duration::from_millis(250));
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo 'false' 'true' 'true' 'true' 'false' 'false'",
+            "echo 'true' 'true' 'true' 'true' 'false' '500ms'"
+        ]
+    );
+
+    // Two readings at one monotonic instant are one reading.
+    let h = Harness::new(
+        "a := time.now()\nb := time.now()\n$ echo #{a == b} #{a <= b} #{a >= b} #{a < b}",
+        "",
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo 'true' 'true' 'true' 'false'"]);
+}
+
+#[test]
+fn to_unix_and_interpolation_read_the_wall_seam() {
+    // The text is the adapter's, inserted as is wherever `#{…}` goes: a `$` line, a
+    // string with other text around it, a lone interpolation.
+    let h = Harness::new(
+        r##"t := time.now()
+$ echo #{time.to_unix(t)} #{t}
+line := "開始 — #{t} ✓"
+lone := "#{t}"
+$ echo #{line} #{lone} #{time.to_unix(t) + 60}"##,
+        "",
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo '1791551760' '2026-10-09T15:16:00+02:00'",
+            "echo '開始 — 2026-10-09T15:16:00+02:00 ✓' '2026-10-09T15:16:00+02:00' '1791551820'"
+        ]
+    );
+}
+
+#[test]
+fn a_wall_clock_jump_moves_neither_since_nor_order() {
+    // The system clock is set back an hour between the two readings, while the
+    // monotonic one moves on a second a read.
+    let mut h = Harness::new(
+        "a := time.now()\nb := time.now()\n\
+         $ echo #{b > a} #{time.since(a)} #{time.since(b)} #{time.to_unix(b) < time.to_unix(a)}\n\
+         $ echo #{a} #{b}",
+        "",
+    );
+    h.clock = SteppingClock::new([], Duration::from_secs(1));
+    h.unix = FakeUnixClock::new([
+        wall(1_791_551_760, "2026-10-09T15:16:00+02:00"),
+        wall(1_791_548_161, "2026-10-09T14:16:01+02:00"),
+    ]);
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo 'true' '2s' '2s' 'true'",
+            "echo '2026-10-09T15:16:00+02:00' '2026-10-09T14:16:01+02:00'"
+        ]
+    );
+}
+
+#[test]
+fn since_a_reading_ahead_of_the_clock_is_zero() {
+    let h = Harness::new(
+        "t := time.now()\n$ echo #{time.since(t)} #{time.since(t) >= 0s}",
+        "",
+    );
+    let rewinding = RewindingClock {
+        start: Instant::now() + Duration::from_secs(3600),
+        reads: Mutex::new(0),
+    };
+    let interp = Interpreter::new(
+        &h.worker,
+        &h.commands,
+        &h.fs,
+        &h.worktrees,
+        &h.config.workflows,
+        &h.config.agents,
+        &h.process,
+        &rewinding,
+        &h.unix,
+        &h.sandboxes,
+        &h.skill_prep,
+    );
+    let signal = interp
+        .run(&h.slot(&h.service("site").on_trigger), &h.ctx())
+        .outcome;
+    assert_eq!(signal, Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo '0ms' 'true'"]);
+}
+
+#[test]
+fn a_time_is_held_and_compared_like_a_value() {
+    // In a list, a struct field and an optional field, copied, and compared by
+    // `==` and `contains` as the order compares them.
+    let mut h = Harness::new(
+        r#"a := time.now()
+b := time.now()
+xs := [a, b]
+copy := xs
+s := Stamp{began: a, ended: nil}
+s.ended = b
+$ echo #{contains(xs, a)} #{contains([a], b)} #{xs == copy} #{[a] == [b]}
+$ echo #{s.began == xs[0]} #{s.ended == b} #{s == Stamp{began: a, ended: b}} #{s.ended != nil}
+$ echo #{earlier(xs[1], s.began)} #{earlier(a, b)}"#,
+        "Stamp :: struct {\n  began: time.Time,\n  ended: time.Time?,\n}\n\n\
+         earlier :: proc(x: time.Time, y: time.Time) -> bool {\n  return x < y\n}\n",
+    );
+    h.clock = SteppingClock::new([], Duration::from_millis(250));
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo 'true' 'false' 'true' 'false'",
+            "echo 'true' 'true' 'true' 'true'",
+            "echo 'false' 'true'"
+        ]
+    );
+}
+
+#[test]
+fn the_spec_example_stops_when_its_time_is_spent() {
+    // §14.8's loop over a researcher that never answers `done`: with the clock a
+    // minute on at every read (the check's, and the send's own timing), the loop stops
+    // on `time.since(start) > 30m` after 8 of its 50 rounds, and the run goes on.
+    let mut h = Harness::case(include_str!(
+        "../../../lang/tests/conformance/calls/time_spec_example.afkd"
+    ));
+    h.clock = SteppingClock::new([], Duration::from_secs(60));
+    for _ in 0..50 {
+        h.worker
+            .push(finished(Some(1), None, "row done — 次の行", None));
+    }
+    let body = h.slot(&h.service("catalogue").on_trigger);
+    assert_eq!(h.run_body(&h.commands, &body, &h.ctx()), Signal::Proceed);
+    assert_eq!(
+        h.worker.tasks().len(),
+        8,
+        "the rounds before 30m were spent"
+    );
 }
 
 /// Procs showing what a parse gives: the number, then `nil` or its error's `message`.

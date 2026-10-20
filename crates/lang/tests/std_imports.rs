@@ -278,11 +278,56 @@ fn time_sleep_is_core_time() {
     assert_eq!(std_calls(aliased.path()), sleep);
 }
 
-/// The spec's std examples, §14.9's `strconv` and §14.2's `fs.write_file`, as check cases:
-/// each case's body after its two header lines.
-const SPEC_EXAMPLES: [&str; 2] = [
+/// A service that reads the clock with `core:time` beside a proc that takes a reading, the
+/// file's std imports `imports` and the package read off `ns`.
+fn stopwatch(imports: &str, ns: &str) -> String {
+    format!(
+        r##"import "core"; import "core:manual"{imports}
+
+later :: proc(a: {ns}.Time, b: {ns}.Time) -> bool {{
+  return a < b
+}}
+
+stopwatch :: service(manual) {{
+  on_run(run: core.Run) {{
+    start := {ns}.now()
+    took := {ns}.since(start)
+    unix := {ns}.to_unix(start)
+    $ echo "開始 — #{{start}} ✓ #{{took}} #{{unix}} #{{later(start, start)}}"
+  }}
+}}
+"##
+    )
+}
+
+#[test]
+fn time_reads_are_core_time() {
+    // `time.now`, `time.since`, `time.to_unix` and `time.Time` are `core:time`'s (§14.8),
+    // read off the name the file binds. Without the import they are an error:
+    // `packages/time_now_without_its_import`.
+    let reads = [
+        (Some("time"), "now"),
+        (Some("time"), "since"),
+        (Some("time"), "to_unix"),
+    ];
+    let imported = config_dir(&[("daemon.afkd", &stopwatch("; import \"core:time\"", "time"))]);
+    assert_typecheck(imported.path(), &[], &[], "");
+    assert_eq!(std_lets(imported.path()), reads);
+
+    let aliased = config_dir(&[(
+        "daemon.afkd",
+        &stopwatch("; import \"core:time\" as clock", "clock"),
+    )]);
+    assert_typecheck(aliased.path(), &[], &[], "");
+    assert_eq!(std_lets(aliased.path()), reads);
+}
+
+/// The spec's std examples, §14.9's `strconv`, §14.2's `fs.write_file` and §14.8's
+/// time-bounded loop, as check cases: each case's body after its two header lines.
+const SPEC_EXAMPLES: [&str; 3] = [
     include_str!("conformance/calls/strconv_spec_example.afkd"),
     include_str!("conformance/calls/fs_write_file_spec_example.afkd"),
+    include_str!("conformance/calls/time_spec_example.afkd"),
 ];
 
 #[test]

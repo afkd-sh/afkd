@@ -15,6 +15,6 @@ sums :: proc(n: int, d: duration, xs: list[string], name: string) {
   k := n == name // error: cannot compare int with string // hint: compare values of one type
   l := sh("true") == sh("false") // error: core.Process_Result values cannot be compared // hint: compare their fields one by one
   m := contains("abc", name) // error: expected a list, found string
-  o := xs < xs // error: cannot order list[string] // hint: <, <=, > and >= take ints, floats, durations and strings
+  o := xs < xs // error: cannot order list[string] // hint: <, <=, > and >= take ints, floats, durations, strings and time.Time values
   p := d * 2 // error: cannot apply * to duration and int // hint: * takes two ints or two floats
 }

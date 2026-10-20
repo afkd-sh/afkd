@@ -46,6 +46,7 @@ use crate::fs::{dispose_run_dir, RealFileSystem};
 use crate::logclock::SystemLogClock;
 use crate::prefix::LinePrefix;
 use crate::subprocess::ChildProcessGroups;
+use crate::wallclock::SystemWallClock;
 use crate::worktree::GitWorktrees;
 
 /// The per-run transcript afkd writes inside each run's scratch directory
@@ -108,6 +109,9 @@ pub struct ServiceRunner {
     /// future `sleep` step waits on it. Slice-A plumbing: no current step reads
     /// it.
     clock: SystemClock,
+    /// The wall reading `time.now` takes beside `clock` (lang-v2 §14.8), in the daemon's
+    /// own zone; stateless like `clock`.
+    unix_clock: SystemWallClock,
     workflows: Vec<Workflow>,
     agents: Vec<Agent>,
     /// The service's per-run body — the `on_trigger` block (ADR-0012 §2), run
@@ -269,6 +273,7 @@ impl ServiceRunner {
             worktrees: GitWorktrees::new(repo, Arc::clone(&process_groups)),
             process_groups,
             clock: SystemClock::new(),
+            unix_clock: SystemWallClock::new(),
             workflows,
             agents,
             on_trigger,
@@ -767,6 +772,7 @@ impl StepsRunner for ServiceRunner {
                 &self.agents,
                 self.process_groups.as_ref(),
                 &self.clock,
+                &self.unix_clock,
                 &self.sandboxes,
                 &self.skill_prep,
             )
@@ -837,6 +843,7 @@ impl StepsRunner for ServiceRunner {
                 &self.agents,
                 self.process_groups.as_ref(),
                 &self.clock,
+                &self.unix_clock,
                 &self.sandboxes,
                 &self.skill_prep,
             )

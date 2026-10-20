@@ -1,7 +1,8 @@
 //! The std namespaces (lang-v2 §14.2-§14.5, §14.8, §14.9) and `float`, `int`, `has_key`
 //! and `contains` (§14.1): each over the seam or the interpreter's leaf that does it,
 //! its outcome a value, `nil` or a package's error, or a `core.Process_Result`; and the
-//! vendor packages' `session_open` (§9.5), which only makes a value.
+//! vendor packages' `session_open` (§9.5), which only makes a value. `time.now` reads
+//! both clocks, and it, `time.since` and `time.to_unix` open no node.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -13,8 +14,8 @@ use afkd_lang::{Float, LifecycleAction, MAX_QUEUE_PARALLELISM};
 
 use super::frame::Frame;
 use super::leaves::{control_of, targets_self};
-use super::value::{self, CallError, CallResult, Session, Val};
-use super::{expected, spelled, Evaluator, Fault, SelfAction};
+use super::value::{self, CallError, CallResult, Session, Time, Val};
+use super::{expected, ms, spelled, Evaluator, Fault, SelfAction};
 use crate::command::{shell_quote, ShellRequest};
 use crate::context::RunContext;
 use crate::control::{LifecycleOutcome, QUIT_REFUSAL};
@@ -99,6 +100,26 @@ impl Evaluator<'_, '_> {
     ) -> Result<Val, Fault> {
         match (ns, name) {
             (Some("time"), "sleep") => self.sleep(frame, args, ctx),
+            (Some("time"), "now") => {
+                self.bind(frame, args, [], ctx)?;
+                let mono = self.seams.clock.now();
+                let wall = self.seams.unix.unix_now();
+                Ok(Val::Time(Box::new(Time {
+                    mono,
+                    unix: wall.seconds,
+                    text: wall.rfc3339,
+                })))
+            }
+            (Some("time"), "since") => {
+                let [t] = self.bind(frame, args, ["t"], ctx)?;
+                let t = time(frame, t, "time.since's reading")?;
+                let since = self.seams.clock.now().saturating_duration_since(t.mono);
+                Ok(Val::Duration(ms(since)))
+            }
+            (Some("time"), "to_unix") => {
+                let [t] = self.bind(frame, args, ["t"], ctx)?;
+                Ok(Val::Int(time(frame, t, "time.to_unix's reading")?.unix))
+            }
             (Some("strconv"), "parse_int") => {
                 let [text] = self.bind(frame, args, ["s"], ctx)?;
                 let text = string(frame, text, "strconv.parse_int's argument")?;
@@ -554,6 +575,14 @@ pub(super) fn string(frame: &Frame, value: Option<Val>, what: &str) -> Result<St
     match value {
         Some(Val::Str(text)) => Ok(text),
         other => Err(frame.fault(expected_opt(what, "a string", other))),
+    }
+}
+
+/// A `time.Time` argument (§14.8).
+fn time(frame: &Frame, value: Option<Val>, what: &str) -> Result<Box<Time>, Fault> {
+    match value {
+        Some(Val::Time(time)) => Ok(time),
+        other => Err(frame.fault(expected_opt(what, "a time.Time", other))),
     }
 }
 

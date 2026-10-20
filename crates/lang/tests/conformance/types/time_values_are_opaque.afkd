@@ -1,0 +1,22 @@
+// case: fail
+// spec: 14.8, 6.3, 2.6
+// A `time.Time` is opaque (§14.8): no literal, no fields, no arithmetic, and only another
+// reading compares or orders against it. The reads take exactly what their signatures
+// write, so an argument to `time.now` or a number or a string in place of a reading is a
+// type error. As with `strconv.Error`, the type read as a value is no member of the
+// namespace, and there is no `time.unix`.
+import "core"; import "core:manual"; import "core:time"
+
+clock :: service(manual) {
+  on_run(run: core.Run) {
+    t := time.now(1) // error: time.now takes 0 positional arguments // hint: remove the extra argument
+    a := time.since(5) // error: expected time.Time, found int // note: parameter t of time.since takes a time.Time
+    b := time.to_unix("日本 — ✓") // error: expected time.Time, found string // note: parameter t of time.to_unix takes a time.Time
+    c := t.year // error: time.Time has no field "year" // hint: a field is read off a struct, a handle, a map or an afkd value
+    d := t + 1s // error: cannot apply + to time.Time and duration // hint: + takes two ints, two floats, two durations, two strings or two lists
+    e := t < 5 // error: cannot compare time.Time with int // hint: compare values of one type
+    f := time.Time // error: std namespace time has no member "Time" // hint: its members are sleep, now, since and to_unix
+    g := time.unix(0) // error: std namespace time has no member "unix" // hint: its members are sleep, now, since and to_unix
+    $ echo "#{a} #{b} #{c} #{d} #{e} #{f} #{g}"
+  }
+}

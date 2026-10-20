@@ -3002,7 +3002,7 @@ mod tests {
     use std::time::Duration;
 
     use crate::clock::{Clock, WaitOutcome};
-    use crate::testutil::{MockCommands, MockFs, MockWorktrees};
+    use crate::testutil::{FakeUnixClock, MockCommands, MockFs, MockWorktrees};
     use crate::worker::MockWorker;
     use afkd_lang::{Agent, Workflow};
 
@@ -3068,6 +3068,7 @@ mod tests {
         worktrees: MockWorktrees,
         process: MockProcessGroups,
         clock: RecordingClock,
+        unix: FakeUnixClock,
         workflows: Vec<Workflow>,
         agents: Vec<Agent>,
         sandboxes: Vec<(String, crate::sandbox::SandboxPolicy)>,
@@ -3091,6 +3092,7 @@ mod tests {
                 worktrees: MockWorktrees::new(),
                 process: MockProcessGroups::new(),
                 clock,
+                unix: FakeUnixClock::default(),
                 workflows: Vec::new(),
                 agents: Vec::new(),
                 sandboxes: Vec::new(),
@@ -3115,6 +3117,7 @@ mod tests {
                 &self.agents,
                 &self.process,
                 &self.clock,
+                &self.unix,
                 &self.sandboxes,
                 &self.skill_prep,
             )

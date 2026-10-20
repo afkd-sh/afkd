@@ -387,12 +387,13 @@ fence         = '`' { '`' }
 - There are no escapes. `#{…}` interpolates, and `##{` is a literal `#{`.
 - A backtick string is multi-line only. `"…"` is the one-line form, and a backtick string that opens and closes on one line is an error.
 
-**Interpolation.** `#{expr}` in either kind of string inserts the value of one expression of type `string`, `int`, `float`, `duration`, `bool` or an enum:
+**Interpolation.** `#{expr}` in either kind of string inserts the value of one expression of type `string`, `int`, `float`, `duration`, `bool`, `time.Time` or an enum:
 
 - A string is inserted as it is, an int in decimal, a bool as `true` or `false`, and an enum value as its member's name.
 - A float is the shortest decimal that reads back as the same value. It is never written with an exponent, and always with a `.`: `2.0`, `0.92`, `1250.5`.
 - A duration is written in at most its two largest units, the second left out when it is zero. It is rounded half up to the smaller unit it shows, and a value that rounds up into the next unit is written in that one, so 59.5 seconds is `1m`. A measured time, such as a result's `duration`, is first rounded half up to the millisecond. A negative duration is its size after a `-`, as in `-1m30s`, and zero is `0ms`. The text reads back as a duration literal of the rounded value.
-- A string that is nothing but one `#{x}` is how an int, float, duration, bool or enum value becomes a string.
+- A `time.Time` is written as RFC 3339 in the daemon's local time zone with whole seconds, `2026-10-09T15:16:00+02:00`. Its offset is always numeric: `+00:00` in UTC (§14.8).
+- A string that is nothing but one `#{x}` is how an int, float, duration, bool, time or enum value becomes a string.
 - `##{` is a literal `#{`, and `$NAME` is never touched: it reaches the shell or the agent as written.
 - The text is inserted as it is in every string, including the one `sh(…)` runs. Only on a `$` line is it shell-quoted (§4.10).
 
@@ -786,7 +787,7 @@ run_all :: proc(dir: string, on_fail: proc(name: string)? = nil) {
 
 ### 2.8 Core and agent types
 
-The runtime's own values have types in `import "core"`, a webhook's request in `import "core:webhook"`, and each compiled-in agent kind's in its vendor package, `import "vendor:claude"` and `import "vendor:codex"`.
+The runtime's own values have types in `import "core"`, a webhook's request in `import "core:webhook"`, a reading of the clock in `import "core:time"`, and each compiled-in agent kind's in its vendor package, `import "vendor:claude"` and `import "vendor:codex"`.
 
 | Type | Fields | Comes from |
 | --- | --- | --- |
@@ -798,6 +799,7 @@ The runtime's own values have types in `import "core"`, a webhook's request in `
 | `core.Queue` | none | a reference to a queue |
 | `core.Scope` | none | a withable, valid only directly after `with` (§4.12) |
 | `webhook.Request` | `method`, `path`, `body`, `headers` | a webhook service's `on_run` |
+| `time.Time` | none | `time.now` (§14.8) |
 | `claude.Agent`, `codex.Agent` | none | a reference to an agent of the kind |
 | `claude.Reply` | `ok`, `text`, `duration`, `error`, `cost`, `turns`, `session` | a send to a claude agent (§7.4) |
 | `codex.Reply` | `ok`, `text`, `duration`, `error`, `turns`, `session` | a send to a codex agent |
@@ -1076,8 +1078,8 @@ $ echo #{percent} #{ratio} #{eta} #{label} #{len(checks)}
 
 ### 3.3 Comparison
 
-- `==` and `!=` compare two values of one type: ints, floats, bools, strings, durations, values of one enum, lists and maps (item by item), structs (field by field), handles (the same item) and references to definitions (the same definition). `-0.0 == 0.0`, and `90m == 1h30m`.
-- `<`, `<=`, `>` and `>=` order ints, floats, durations and strings. Strings order byte-wise.
+- `==` and `!=` compare two values of one type: ints, floats, bools, strings, durations, values of one enum, lists and maps (item by item), structs (field by field), handles (the same item), readings of the clock (the same reading) and references to definitions (the same definition). `-0.0 == 0.0`, and `90m == 1h30m`.
+- `<`, `<=`, `>` and `>=` order ints, floats, durations, strings and `time.Time` values. Strings order byte-wise, and a reading of the clock orders by when it was read.
 - Two values of different types never compare, an int and a float included: convert one.
 - A `T?` compares with `nil`, with a `T` and with another `T?`. `nil` equals only `nil`.
 - Some values never compare: proc values, a `core.Process_Result`, a `core.Run`, errors (only with `nil`), and a struct with such a field.
@@ -1099,7 +1101,7 @@ if "release/1.9" < "release/2.0" && 90m == 1h30m && -0.0 == 0.0 {
 **Errors**
 
 - `cannot compare int with string`. Hint: `compare values of one type`. For an int and a float the hint converts one side: ``write `float(n) < 0.5` ``.
-- `cannot order list[string]`. Hint: `<, <=, > and >= take ints, floats, durations and strings`.
+- `cannot order list[string]`. Hint: `<, <=, > and >= take ints, floats, durations, strings and time.Time values`.
 - `core.Process_Result values cannot be compared`, and the same for other values that do not compare. Hint: `compare their fields one by one`.
 - `in is not an operator; test membership with a call`, for `x in xs`. The hint writes the call: `write has_key(counts, t)`, `write contains(TARGETS, .staging)`, or, for `!(x in xs)`, `write !contains(xs, x)`. When the right side's type is not known it names both: `write has_key(m, x) over a map, or contains(m, x) over a list`.
 - `cannot compare int with string`, for a `contains` item of another type. Hint: `the second argument of contains is one item of the list`.
@@ -3702,7 +3704,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "core:git"` | `git` | `git.fetch`, `git.is_merged`, `git.worktree`, `git.Error` | §14.4 |
 | `import "core:env"` | `env` | `env.get`, `env.vars` | §14.5 |
 | `import "core:daemon"` | `daemon` | `daemon.start`, `daemon.stop`, `daemon.restart`, `daemon.run`, `daemon.reload`, `daemon.quit`, `daemon.set_capacity`, `daemon.reset_capacity`, `daemon.Error` | §14.6, §14.7 |
-| `import "core:time"` | `time` | `time.sleep` | §14.8 |
+| `import "core:time"` | `time` | `time.sleep`, `time.now`, `time.since`, `time.to_unix`, `time.Time` | §14.8 |
 | `import "core:strconv"` | `strconv` | `strconv.parse_int`, `strconv.parse_float`, `strconv.Error` | §14.9 |
 | `import "core:interval"` | `interval` | the service kind `interval` | §11.2 |
 | `import "core:daily"` | `daily` | the service kind `daily` | §11.3 |
@@ -4344,9 +4346,33 @@ if reloaded != nil {
 | Signature | Does |
 | --- | --- |
 | `time.sleep(d: duration)` | waits `d`; a statement only |
+| `time.now() -> time.Time` | reads the clock |
+| `time.since(t: time.Time) -> duration` | how long ago `t` was read |
+| `time.to_unix(t: time.Time) -> int` | the whole seconds from 1970-01-01T00:00:00 UTC to `t` |
 
-- A stop of the service, or a drain of the daemon, wakes it at once, and that is not a fault: the code goes on with its next statement (§17.6).
+- A stop of the service, or a drain of the daemon, wakes `time.sleep` at once, and that is not a fault: the code goes on with its next statement (§17.6).
 - `sleep` is not a prelude function. A bare `sleep(…)` is an error whose hint writes the call as `time.sleep(…)`, with its import when the file lacks one.
+- A `time.Time` is one reading of the clock. It has no literal and no fields, and it does not add or subtract, but it is held like any value: in a local, a parameter, a struct field, a list or a map, and as a `time.Time?` (§2.8).
+- A reading holds both a wall-clock reading and a monotonic one. `time.since` and the comparisons `==`, `!=`, `<`, `<=`, `>` and `>=` use the monotonic one, so a change to the system clock during a run moves neither, and two readings are `==` only when they are the same reading. `time.to_unix` and `#{t}` use the wall one.
+- `time.since` is rounded half up to the millisecond, as every measured duration is, and is never negative. It is a plain duration: `time.since(start) > 30m` and `30m - time.since(start)` need nothing more.
+- `#{t}` writes RFC 3339 in the daemon's local time zone with whole seconds, `2026-10-09T15:16:00+02:00`, and `+00:00` in UTC (§1.8).
+- None of the three can fail, and none opens a node in the run's tree (§17.7).
+
+<!-- validate: steps -->
+```afkd
+start := time.now()
+$ echo started #{start}, unix #{time.to_unix(start)}
+for round in 0..<12 {
+  if time.since(start) > 10m {
+    break
+  }
+  reply := writer <- "Draft section #{round + 1} of the café guide — カフェ ✓"
+  if !reply.ok {
+    fail("writer: #{reply.error}")
+  }
+}
+$ echo took #{time.since(start)}, #{10m - time.since(start)} to spare
+```
 
 <!-- validate: decl -->
 ```afkd
@@ -4363,6 +4389,11 @@ wait_for :: proc(path: string, tries := 10, ~pause := 30s) -> bool {
 
 - `sleep is time.sleep`. Hint: `write time.sleep(30s), and add import "core:time" at the top of the file`, or `write time.sleep(30s)` where the file imports it.
 - `time.sleep returns nothing, so it is a statement only` (§3.7).
+- `time.now takes 0 positional arguments`. Hint: `remove the extra argument`.
+- `expected time.Time, found int`, for `time.since(5)`. Note: `parameter t of time.since takes a time.Time`.
+- `time.Time has no field "year"`. Hint: `a field is read off a struct, a handle, a map or an afkd value`.
+- `cannot apply + to time.Time and duration`. Hint: `+ takes two ints, two floats, two durations, two strings or two lists`.
+- `std namespace time has no member "unix"`. Hint: `its members are sleep, now, since and to_unix`.
 - Fails the run: `time.sleep's duration cannot be negative`.
 
 ### 14.9 `strconv`
@@ -4766,7 +4797,7 @@ Each run records a tree of what it did, one node per:
 | `parallel`, and each branch it started | `parallel` or `parallel(max=N)`, and `branch <i>`, counted from 1 |
 
 - A node holds its children, its wall time and its outcome: ok, failed, killed or skipped. A command's node holds its output's size in lines.
-- `with env.vars(…)` opens no node, since the values it overlays may be secrets. Expressions, `fs.read_file`, the `fs` predicates, `env.get` and the `strconv` calls open none either.
+- `with env.vars(…)` opens no node, since the values it overlays may be secrets. Expressions, `fs.read_file`, the `fs` predicates, `env.get`, the `strconv` calls and `time.now`, `time.since` and `time.to_unix` open none either.
 - The tree is the run's `trace.jsonl`, in its run directory. `afkd trace <run dir>` renders it offline, and the dashboard's run view renders it live.
 
 ```text

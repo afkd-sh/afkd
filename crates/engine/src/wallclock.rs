@@ -11,6 +11,12 @@
 //! The seam returns a [`CivilTime`]: a plain broken-down date-time in a named zone.
 //! It names no tz library; turning an IANA zone name + the OS clock into a
 //! `CivilTime` is the adapter's job (ADR-0016 §5).
+//!
+//! A run that reads the clock (`time.now`, lang-v2 §14.8) needs neither a schedule's
+//! zone nor its calendar arithmetic: only the instant and how the daemon's own zone
+//! writes it. That is the second narrow question here, [`UnixClock`], whose
+//! [`UnixTime`] carries the text already rendered, so the engine still does no
+//! calendar maths.
 
 /// A broken-down civil (wall-clock) date-time in some named zone — the value the
 /// [`WallClock`] seam returns.
@@ -105,4 +111,24 @@ pub trait WallClock {
     /// An empty or unknown zone name is the adapter's concern to resolve (it
     /// falls back to the system-local zone).
     fn civil_now(&self, tz: &str) -> CivilTime;
+}
+
+/// One reading of the real-time clock, for `time.now` (lang-v2 §14.8): whole seconds
+/// since 1970-01-01 UTC, and the same second as RFC 3339 in the system zone,
+/// `2026-10-09T15:16:00+02:00`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnixTime {
+    /// Whole seconds since 1970-01-01T00:00:00Z.
+    pub seconds: i64,
+    /// [`Self::seconds`] as RFC 3339 in the system zone, its offset always numeric:
+    /// `+00:00` in UTC, never `Z`.
+    pub rfc3339: String,
+}
+
+/// A fakeable real-time clock: what `time.now` reads beside the monotonic
+/// [`Clock`](crate::clock::Clock). Satisfied in `afkd-system`, faked in tests; the
+/// engine never renders a date itself.
+pub trait UnixClock {
+    /// The current instant.
+    fn unix_now(&self) -> UnixTime;
 }

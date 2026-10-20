@@ -3385,7 +3385,7 @@ impl<'a> Checker<'a> {
                                     .to_string()
                             }
                             Type::Optional(_) => nil_hint(self.text(sc.file, side.span)),
-                            _ => "<, <=, > and >= take ints, floats, durations and strings"
+                            _ => "<, <=, > and >= take ints, floats, durations, strings and time.Time values"
                                 .to_string(),
                         };
                         self.push(

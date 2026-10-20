@@ -34,6 +34,7 @@ use afkd_system::command::ShellCommandRunner;
 use afkd_system::fs::RealFileSystem;
 use afkd_system::prefix::LinePrefix;
 use afkd_system::subprocess::ChildProcessGroups;
+use afkd_system::wallclock::SystemWallClock;
 
 use cases::{Case, Kind, ROOT, SHOWN_ROOT};
 
@@ -139,7 +140,7 @@ fn runnable(case: &Case, program: &ir::Program) -> Result<String, Vec<String>> {
 }
 
 /// Runs the `on_run` of `config`'s service `name` once, in an empty working dir with an
-/// empty scratch dir beside it, over the real shell, disk and clock.
+/// empty scratch dir beside it, over the real shell, disk and clocks, monotonic and wall.
 fn run(case: &Case, config: &Config, name: &str) -> Result<Vec<u8>, Vec<String>> {
     let service = config
         .services
@@ -166,6 +167,7 @@ fn run(case: &Case, config: &Config, name: &str) -> Result<Vec<u8>, Vec<String>>
     let (worker, worktrees) = (RecordingWorker::new(), MockWorktrees::failing());
     let fs = RealFileSystem::new();
     let clock = SystemClock::new();
+    let unix = SystemWallClock::new();
     let skill_prep = SkillPrep::default();
     let interp = Interpreter::new(
         &worker,
@@ -176,6 +178,7 @@ fn run(case: &Case, config: &Config, name: &str) -> Result<Vec<u8>, Vec<String>>
         &config.agents,
         groups.as_ref(),
         &clock,
+        &unix,
         &sandboxes,
         &skill_prep,
     )

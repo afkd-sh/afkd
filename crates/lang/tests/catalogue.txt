@@ -1375,7 +1375,7 @@ daemon.afkd:2:11: error: core.Process_Result values cannot be compared
 daemon.afkd:2:11: error: cannot order list[string]
   less := xs < xs
           ^^^^^^^
-  hint: <, <=, > and >= take ints, floats, durations and strings
+  hint: <, <=, > and >= take ints, floats, durations, strings and time.Time values
 == check/contains_item_type ==
 daemon.afkd:2:12: error: cannot compare int with string
   found := contains([ "a", "日本" ], 3)

@@ -53,7 +53,7 @@ use crate::report::{ReportHandle, Reporter};
 use crate::signal::Signal;
 use crate::step::{Body, RunFacts, StepsRunner};
 use crate::sync::{lock, StopToken};
-use crate::wallclock::{CivilTime, WallClock, Weekday};
+use crate::wallclock::{CivilTime, UnixClock, UnixTime, WallClock, Weekday};
 use crate::webhooksource::{DeliveryOutcome, WebhookRequest, WebhookSource};
 use crate::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
 use crate::worktree::{Worktree, WorktreeError, Worktrees};
@@ -927,6 +927,46 @@ impl WallClock for FakeWallClock {
                 t
             }
             None => *lock(&self.last),
+        }
+    }
+}
+
+/// A scripted [`UnixClock`]: one [`UnixTime`] per `unix_now` call, the last repeating
+/// once the script runs dry. An empty script answers `2026-10-09T15:16:00+02:00`.
+pub struct FakeUnixClock {
+    times: Mutex<VecDeque<UnixTime>>,
+    last: Mutex<UnixTime>,
+}
+
+impl FakeUnixClock {
+    /// A clock that answers `times`, one per `unix_now` call.
+    pub fn new(times: impl IntoIterator<Item = UnixTime>) -> Self {
+        let queue: VecDeque<UnixTime> = times.into_iter().collect();
+        let last = queue.back().cloned().unwrap_or_else(|| UnixTime {
+            seconds: 1_791_551_760,
+            rfc3339: "2026-10-09T15:16:00+02:00".into(),
+        });
+        Self {
+            times: Mutex::new(queue),
+            last: Mutex::new(last),
+        }
+    }
+}
+
+impl Default for FakeUnixClock {
+    fn default() -> Self {
+        Self::new([])
+    }
+}
+
+impl UnixClock for FakeUnixClock {
+    fn unix_now(&self) -> UnixTime {
+        match lock(&self.times).pop_front() {
+            Some(t) => {
+                lock(&self.last).clone_from(&t);
+                t
+            }
+            None => lock(&self.last).clone(),
         }
     }
 }

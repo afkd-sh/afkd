@@ -470,19 +470,19 @@ nested :: service(manual) {
 }
 "#;
 
-/// Poll `afkd runs <service>` until its last row has settled to `failed`, up to [`BUDGET`]:
-/// the listing, and the last row.
-fn wait_for_failed_run(dir: &std::path::Path, service: &str) -> (String, String) {
+/// Poll `afkd runs <service>` until its last row has settled to `outcome` (`ok`, `failed`),
+/// up to [`BUDGET`]: the listing, and the last row.
+fn wait_for_run(dir: &std::path::Path, service: &str, outcome: &str) -> (String, String) {
     let deadline = std::time::Instant::now() + BUDGET;
     loop {
         let (code, out, err) = afkd(dir, &["runs", service]);
         let last = out.lines().next_back().unwrap_or_default().to_string();
-        if code == Some(0) && last.ends_with("failed") {
+        if code == Some(0) && last.ends_with(outcome) {
             return (out, last);
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "{service}'s run never listed failed; listing=\n{out}\nstderr=\n{err}\nlog=\n{}",
+            "{service}'s run never listed {outcome}; listing=\n{out}\nstderr=\n{err}\nlog=\n{}",
             log(dir)
         );
         std::thread::sleep(Duration::from_millis(20));
@@ -514,11 +514,11 @@ fn a_run_ended_by_fail_lists_failed_traces_and_names_its_reason() {
     }
 
     // A run whose one step went well and that then failed lists failed, not ok.
-    let (_, plain) = wait_for_failed_run(dir.path(), "plain");
+    let (_, plain) = wait_for_run(dir.path(), "plain", "failed");
     assert!(plain.starts_with("plain "), "{plain}");
 
     // A run that failed before any step is a run: listed failed, and traced.
-    let (listing, nested) = wait_for_failed_run(dir.path(), "nested");
+    let (listing, nested) = wait_for_run(dir.path(), "nested", "failed");
     assert_eq!(
         listing.lines().count(),
         2,
@@ -568,4 +568,78 @@ fn a_run_ended_by_fail_lists_failed_traces_and_names_its_reason() {
             "the console never named {service}'s `{reason}`; stderr=\n{stderr}"
         );
     }
+}
+
+// --- a run bounded by `time.since` ends on its own ------------------------
+
+/// The card's service: a hundred rounds of 200ms would take 20s, but the loop breaks once
+/// `time.since(start)` passes a second, so the run ends after five or so rounds. It stamps
+/// its start first, which the daemon writes in its own zone.
+const TIMED: &str = r#"import "core"
+import "core:manual"
+import "core:time"
+
+timed :: service(manual) {
+  on_run(run: core.Run) {
+    start := time.now()
+    $ echo began #{start}
+    for _ in 0..<100 {
+      if time.since(start) > 1s {
+        break
+      }
+      $ echo round
+      time.sleep(200ms)
+    }
+  }
+}
+"#;
+
+#[test]
+fn a_run_bounded_by_time_since_ends_on_its_own() {
+    let dir = dir_with_tree(TIMED, &[]);
+    // A POSIX rule pins the daemon's zone without a tz database: India, +05:30.
+    let daemon = spawn_headless_with_env(dir.path(), &[], &[("TZ", "IST-5:30")]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+    assert!(
+        wait_for_log(dir.path(), "service timed: armed"),
+        "timed never armed; log=\n{}",
+        log(dir.path())
+    );
+    let (code, out, err) = afkd(dir.path(), &["run", "timed"]);
+    assert_eq!(code, Some(0), "the run was declined; stdout={out}\n{err}");
+    let (listing, _) = wait_for_run(dir.path(), "timed", "ok");
+    assert_eq!(
+        listing.lines().count(),
+        2,
+        "one header + one run:\n{listing}"
+    );
+
+    let root = runs_root(dir.path()).join("timed");
+    let logs: Vec<String> = std::fs::read_dir(&root)
+        .unwrap_or_else(|e| panic!("{}: {e}", root.display()))
+        .filter_map(|entry| std::fs::read_to_string(entry.ok()?.path().join("run.log")).ok())
+        .collect();
+    let [run_log] = logs.as_slice() else {
+        panic!("one run.log under {}: {logs:?}", root.display())
+    };
+    // The command's own output, not its `[RUN]`/`[OK]` narration.
+    let rounds = run_log
+        .lines()
+        .filter(|line| line.ends_with("] round"))
+        .count();
+    assert!(
+        (5..=7).contains(&rounds),
+        "{rounds} rounds, not 5 to 7:\n{run_log}"
+    );
+    let began = run_log
+        .lines()
+        .find_map(|line| line.split_once("] began ").map(|(_, at)| at))
+        .unwrap_or_else(|| panic!("no began line:\n{run_log}"));
+    assert_eq!(began.len(), 25, "RFC 3339 with whole seconds: {began}");
+    assert_eq!(began.as_bytes()[10], b'T', "{began}");
+    assert!(began.ends_with("+05:30"), "in the daemon's zone: {began}");
+    drain(daemon);
 }

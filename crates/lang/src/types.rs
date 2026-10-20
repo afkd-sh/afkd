@@ -16,7 +16,8 @@
 //! `fs.Error` or a plugin's `<leaf>.Error` ([`Type::Error`]). What a
 //! slot's parameters carry (§12.6, §14.7) is [`Type::Run`], [`Type::Outcome`],
 //! [`Type::WebhookRequest`] and a plugin's [`Type::Handle`], whose fields are `id`, `key`
-//! and the ones the plugin's manifest declares.
+//! and the ones the plugin's manifest declares. `time.Time` from `import "core:time"` is a
+//! reading of the clock ([`Type::Time`]): it has no fields, compares, orders and interpolates.
 //!
 //! Decisions the spec leaves to the checker:
 //! - **Enums are nominal** (§5.2). A user enum's type is its declaration, by package and
@@ -96,6 +97,8 @@ pub enum Type {
     Outcome,
     /// `webhook.Request`: what a webhook's `on_run` receives (§13.6).
     WebhookRequest,
+    /// `time.Time`: one reading of the clock (§14.8).
+    Time,
     /// A plugin's handle type, such as `kanban.Card`: opaque, its fields `id`, `key` and
     /// the manifest's.
     Handle {
@@ -268,7 +271,13 @@ impl Type {
     pub fn ordered(&self) -> bool {
         matches!(
             self,
-            Type::Int | Type::Float | Type::Duration | Type::String | Type::Never | Type::Unknown
+            Type::Int
+                | Type::Float
+                | Type::Duration
+                | Type::String
+                | Type::Time
+                | Type::Never
+                | Type::Unknown
         )
     }
 
@@ -282,6 +291,7 @@ impl Type {
                 | Type::String
                 | Type::Enum(_)
                 | Type::Duration
+                | Type::Time
                 | Type::Never
                 | Type::Unknown
         )
@@ -529,6 +539,7 @@ impl fmt::Display for Type {
             Type::Run => f.write_str("core.Run"),
             Type::Outcome => f.write_str("core.Outcome"),
             Type::WebhookRequest => f.write_str("webhook.Request"),
+            Type::Time => f.write_str("time.Time"),
             Type::Handle { install, name } => {
                 let leaf = install.rsplit('/').next().unwrap_or(install);
                 write!(f, "{leaf}.{name}")
@@ -894,6 +905,8 @@ mod tests {
             "Deep_Think_Reply"
         );
         assert_eq!(Type::WebhookRequest.to_string(), "webhook.Request");
+        assert_eq!(Type::Time.to_string(), "time.Time");
+        assert_eq!(with_article(&Type::Time), "a time.Time");
         assert_eq!(Type::ProcessResult.to_string(), "core.Process_Result");
         let card = Type::Handle {
             install: "@test/kanban".into(),
@@ -1087,6 +1100,18 @@ mod tests {
             builtin_field(&Type::ProcessResult, "code"),
             Some((Some(Type::Int), &PROCESS_RESULT_FIELDS[..]))
         );
+    }
+
+    #[test]
+    fn a_time_compares_orders_and_interpolates_but_has_no_fields() {
+        let time = Type::Time;
+        assert!(time.comparable() && time.ordered() && time.interpolates());
+        assert!(list(Type::Time).comparable() && !list(Type::Time).ordered());
+        assert!(!Type::optional(Type::Time).ordered());
+        assert!(!Type::optional(Type::Time).interpolates());
+        assert!(!time.fits(&Type::Int) && !Type::Int.fits(&time));
+        assert!(!time.fits(&Type::Duration) && !Type::Duration.fits(&time));
+        assert_eq!(builtin_field(&time, "year"), None);
     }
 
     fn proc_type(params: &[(&str, Type)], rets: Vec<Type>) -> Type {

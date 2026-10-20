@@ -14,7 +14,8 @@ use crate::logclock::EpochLogClock;
 use crate::sandbox::SandboxPolicy;
 use crate::skills::SkillPrep;
 use crate::testutil::{
-    FakeClock, MockCommands, MockFs, MockProcessGroups, MockWorktrees, RecordingSink, Tick,
+    FakeClock, FakeUnixClock, MockCommands, MockFs, MockProcessGroups, MockWorktrees,
+    RecordingSink, Tick,
 };
 use crate::trace::{TraceEvent, TraceHandle, TraceSink};
 use crate::worker::{MockWorker, Worker};
@@ -32,6 +33,7 @@ pub(super) struct Parts {
     pub(super) worktrees: MockWorktrees,
     pub(super) process: MockProcessGroups,
     pub(super) clock: FakeClock,
+    pub(super) unix: FakeUnixClock,
     pub(super) procs: Vec<Workflow>,
     pub(super) agents: Vec<Agent>,
     pub(super) sandboxes: Vec<(String, SandboxPolicy)>,
@@ -55,6 +57,7 @@ impl Parts {
             worktrees: MockWorktrees::new(),
             process: MockProcessGroups::new(),
             clock: FakeClock::new(ticks),
+            unix: FakeUnixClock::default(),
             procs: Vec::new(),
             agents: Vec::new(),
             sandboxes: Vec::new(),
@@ -80,6 +83,7 @@ impl Parts {
             &self.agents,
             &self.process,
             &self.clock,
+            &self.unix,
             &self.sandboxes,
             &self.skill_prep,
         )

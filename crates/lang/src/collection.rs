@@ -101,7 +101,7 @@ pub const PACKAGES: [StdPackage; 16] = [
         binds: "time",
         kinds: &[],
         agent: None,
-        types: &[],
+        types: &["Time"],
         namespace: true,
     },
     StdPackage {
@@ -703,6 +703,7 @@ fn type_of(package: &StdPackage, ty: &str) -> Option<Type> {
     match package.path {
         "core" => Type::core(ty),
         "core:webhook" => Some(Type::WebhookRequest),
+        "core:time" => Some(Type::Time),
         path => ErrorOf::std(path.trim_start_matches("core:")).map(Type::Error),
     }
 }
@@ -905,6 +906,10 @@ mod tests {
         assert_eq!(
             type_of(package("core:daemon").unwrap(), "Error").map(|t| t.to_string()),
             Some("daemon.Error".into())
+        );
+        assert_eq!(
+            type_of(package("core:time").unwrap(), "Time").map(|t| t.to_string()),
+            Some("time.Time".into())
         );
         for (path, ty, shown) in [
             ("vendor:claude", "Agent", "claude.Agent"),
