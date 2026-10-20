@@ -955,6 +955,8 @@ fn remote_backfill_then_live_overlap_equals_live_only_tree() {
 /// - a very **long** line (past any pane width),
 /// - a **multi-line** write (one `write_line` carrying interior `\n`s, which both paths must
 ///   decompose into one entry per physical line),
+/// - an **unterminated** child line mid-run (`printf '%s' …`), which `run.log` must end so
+///   the record after it is not read back as the same line,
 /// - It carries the `DEL` and the astral codepoint deliberately: without them the JSON
 ///   surface's no-exceptions assertion below would hold vacuously,
 /// - and a final **unterminated** line (a run killed mid-write).
@@ -967,6 +969,7 @@ fn log_fixture() -> Vec<&'static [u8]> {
         b"\n",
         b"warning: unused variable `xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx`\n",
         b"error[E0308]: mismatched types\n  --> src/main.rs:4:5\n   |\n4  |     42\n",
+        b"[web] [printf] {\"items\":[{\"id\":\"a\"}]}",
         HOSTILE_TITLE_LINE.as_bytes(),
         b"[web] cat wedge.fifo",
     ]

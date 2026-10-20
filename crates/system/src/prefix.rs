@@ -134,7 +134,10 @@ pub fn emit_line(sink: &dyn LogSink, prefix: &[u8], stream: LogStream, line: &[u
 /// Assemble one output line: `prefix ++ chunk` in a single freshly-sized buffer (byte
 /// for byte, no synthesised newline). The **one** place a line is built, shared by
 /// [`pump_prefixed`], [`pump_to_sink`], and [`emit_line`] so the destinations can never
-/// drift in how they frame a line.
+/// drift in how they frame a line. A stamped transcript under the sink (`run.log`, the
+/// headless console) ends an unterminated record itself
+/// ([`StampingSink`](afkd_engine::log::StampingSink)), so the framing here, like the
+/// capture, stays the child's own bytes.
 fn assemble(prefix: &[u8], chunk: &[u8]) -> Vec<u8> {
     let mut line = Vec::with_capacity(prefix.len() + chunk.len());
     line.extend_from_slice(prefix);
@@ -147,9 +150,10 @@ fn assemble(prefix: &[u8], chunk: &[u8]) -> Vec<u8> {
 /// (ADR-0027).
 ///
 /// Each line is assembled identically to [`pump_prefixed`] (`prefix ++ chunk`, byte
-/// for byte, no synthesised newline) and handed to `sink.write_line`. With the
-/// default [`StdioSink`](afkd_engine::log::StdioSink) the assembled line reaches the
-/// real `stdout`/`stderr`, rendered there as printable cells (the direct-write path
+/// for byte, no synthesised newline — a stamped sink ends the record, see `assemble`)
+/// and handed to `sink.write_line`. With the default
+/// [`StdioSink`](afkd_engine::log::StdioSink) the assembled line reaches the real
+/// `stdout`/`stderr`, rendered there as printable cells (the direct-write path
 /// wrote it raw). With a capturing sink the same bytes are retained off the terminal for
 /// the TUI's scrollback. The sink is best-effort and never faults, so this loop never
 /// returns an error from a write — it only propagates a **read** error from the child

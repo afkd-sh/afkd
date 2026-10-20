@@ -1522,6 +1522,65 @@ mod tests {
         assert!(outcome.stderr.contains("gone ✗"), "{outcome:?}");
     }
 
+    /// The daemon's own shape: narration rides a `RunFileTee` and child output its
+    /// `file_sink`, both into one `run.log`. A child whose output ends without `\n`, in
+    /// the value form (`sh(…)`) and the `$`-line form (`run`), still leaves its last line
+    /// and the `[OK]` record after it on lines of their own. The capture keeps the
+    /// child's bytes exactly, and the line count is unchanged.
+    #[test]
+    fn an_unterminated_last_line_ends_its_run_log_record() {
+        use afkd_engine::log::RunFileTee;
+        use afkd_engine::logclock::EpochLogClock;
+
+        let dir = TempDir::new().unwrap();
+        let log = dir.path().join("run.log");
+        let tee = Arc::new(RunFileTee::new(
+            Arc::new(EpochLogClock),
+            RecordingSink::shared(),
+        ));
+        tee.install(Box::new(std::fs::File::create(&log).unwrap()));
+        let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"))
+            .with_sink(Arc::clone(&tee) as Arc<dyn LogSink>)
+            .with_output_sink(tee.file_sink());
+
+        let json = r#"{"items":[{"id":"a"},{"id":"日本 ✓"}]}"#;
+        let outcome = runner.run_shell(&sh(&format!("printf '%s' '{json}'")), &ctx_in(&dir));
+        assert_eq!(outcome.end, ShellEnd::Exited(0));
+        assert_eq!(outcome.stdout, json, "no newline is added to the capture");
+        assert_eq!(outcome.stderr, "");
+        assert_eq!(outcome.out, OutSize::Lines(1));
+        assert!(runner
+            .run("printf '%s' tail", None, &ctx_in(&dir))
+            .status
+            .succeeded());
+        tee.clear();
+
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(text.ends_with('\n'), "{text}");
+        let lines: Vec<&str> = text.lines().collect();
+        for line in &lines {
+            let body = line
+                .strip_prefix("700101 00:00:00.000 ")
+                .unwrap_or_else(|| panic!("every line opens with one stamp: {text}"));
+            assert!(!body.contains("700101 "), "one record per line: {text}");
+        }
+        let after = |tail: &str| {
+            let at = lines
+                .iter()
+                .position(|l| l.ends_with(tail))
+                .unwrap_or_else(|| panic!("a line ends `{tail}`: {text}"));
+            lines[at + 1]
+        };
+        assert!(
+            after(&format!("[svc] [printf] {json}")).contains("[OK] sh: printf"),
+            "{text}"
+        );
+        assert!(
+            after("[svc] [printf] tail").contains("[OK] run_cmd: printf"),
+            "{text}"
+        );
+    }
+
     /// The pid a command wrote to `file` in `dir`, which leads its own group.
     fn group_of(dir: &TempDir, file: &str) -> Pid {
         let pid = std::fs::read_to_string(dir.path().join(file)).unwrap();

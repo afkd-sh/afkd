@@ -686,11 +686,100 @@ fn a_run_loops_over_ids_read_out_of_json() {
         panic!("one run.log: {logs:?}")
     };
     let run_log = std::fs::read_to_string(run_log).unwrap();
-    // The output of each `$ echo`, in order. `sh`'s captured `printf` output streams too,
-    // with no newline, so it runs into the record after it: only `[echo]` records count.
+    // `sh`'s captured `printf` output streams too, on a line of its own though it ends
+    // with no newline, and the `[OK]` record after it starts the next line.
+    let printed: Vec<&str> = run_log
+        .lines()
+        .filter_map(|line| {
+            line.split_once(" [catalog] [printf] ")
+                .map(|(_, text)| text)
+        })
+        .collect();
+    assert_eq!(
+        printed,
+        [r#"{"items":[{"id":"a"},{"id":"b"},{"id":"c"}]}"#],
+        "run.log=\n{run_log}"
+    );
+    assert_one_stamped_record(&run_log, " [catalog] [OK] sh: printf ");
+    // The output of each `$ echo`, in order.
     let echoed: Vec<&str> = run_log
         .lines()
         .filter_map(|line| line.split_once(" [catalog] [echo] ").map(|(_, text)| text))
         .collect();
     assert_eq!(echoed, ["a", "b", "c"], "run.log=\n{run_log}");
+}
+
+/// Exactly one `run_log` line holds `needle`, and what comes before it is one
+/// `yymmdd hh:mm:ss.sss` stamp: the record did not run on from the line before.
+fn assert_one_stamped_record(run_log: &str, needle: &str) {
+    let heads: Vec<&str> = run_log
+        .lines()
+        .filter_map(|line| line.split_once(needle).map(|(head, _)| head))
+        .collect();
+    let [head] = heads.as_slice() else {
+        panic!("one `{needle}` line, not {}:\n{run_log}", heads.len())
+    };
+    let b = head.as_bytes();
+    assert!(
+        b.len() == 19
+            && b.iter().enumerate().all(|(i, c)| match i {
+                6 => *c == b' ',
+                9 | 12 => *c == b':',
+                15 => *c == b'.',
+                _ => c.is_ascii_digit(),
+            }),
+        "`{needle}` opens its own line after one stamp, not `{head}`:\n{run_log}"
+    );
+}
+
+// --- a command's last line without a newline ----------------------------
+
+/// A value-form `sh` and a `$` line, each printing a line with no newline, then a `$`
+/// line that does end its own.
+const TAIL: &str = r#"import "core"
+import "core:manual"
+
+tail :: service(manual) {
+  on_run(run: core.Run) {
+    out := sh("printf '%s' 'x 日本 ✓'")
+    if out.stdout != "x 日本 ✓" { fail("tail: stdout changed: [#{out.stdout}]") }
+    $ printf '%s' 'y'
+    $ echo after
+  }
+}
+"#;
+
+#[test]
+fn unterminated_output_ends_its_run_log_record() {
+    let (dir, daemon) = daemon_with(TAIL, &[]);
+    assert!(
+        wait_for_log(dir.path(), "service tail: armed"),
+        "tail never armed; log=\n{}",
+        log(dir.path())
+    );
+    let (code, out, err) = afkd(dir.path(), &["run", "tail"]);
+    assert_eq!(code, Some(0), "the run was declined; stdout={out}\n{err}");
+    // An ok run is also the capture check: `sh`'s stdout gained no newline.
+    wait_for_run(dir.path(), "tail", "ok");
+    drain(daemon);
+
+    let logs = run_logs(dir.path(), "tail");
+    let [run_log] = logs.as_slice() else {
+        panic!("one run.log: {logs:?}")
+    };
+    let run_log = std::fs::read_to_string(run_log).unwrap();
+    let printed: Vec<&str> = run_log
+        .lines()
+        .filter_map(|line| line.split_once(" [tail] [printf] ").map(|(_, text)| text))
+        .collect();
+    assert_eq!(printed, ["x 日本 ✓", "y"], "run.log=\n{run_log}");
+    for needle in [
+        " [tail] [printf] x 日本 ✓",
+        " [tail] [OK] sh: printf ",
+        " [tail] [printf] y",
+        " [tail] [OK] run_cmd: printf ",
+        " [tail] [echo] after",
+    ] {
+        assert_one_stamped_record(&run_log, needle);
+    }
 }

@@ -507,6 +507,15 @@ fn push_opt_f64(out: &mut String, v: Option<f64>) {
 /// one `Vec`, this then allocates one more). Two small allocations per physical line stay
 /// well within the cheap bar. Best-effort is preserved: the clock read is infallible and
 /// the inner sink keeps its drop-on-full / never-block behaviour.
+///
+/// Every record this sink emits **ends in `\n`**, even when the bytes it was handed did
+/// not (a child's last line written with no newline, e.g. `printf '%s' x`). The
+/// destinations under it — a run's `run.log`, the headless console, `daemon.log` — are
+/// line-oriented byte transcripts, so an open last line would take the next record's
+/// stamp onto its own line. The record sinks (the TUI ring's `ChannelLogSink`, the
+/// broadcast wire, [`JsonSink`]) sit beside or above it, never under it: each keeps one
+/// entry per physical line already, so they see the caller's bytes untouched, and so
+/// does any `sh(…)` capture upstream.
 pub struct StampingSink {
     clock: Arc<dyn LogClock>,
     inner: Arc<dyn LogSink>,
@@ -522,10 +531,13 @@ impl StampingSink {
     /// Prepending at the head keys the stamp to the line *start*, not its newline.
     fn stamp_one(&self, stream: LogStream, chunk: &[u8]) {
         let stamp = self.clock.now_local().format();
-        let mut out = Vec::with_capacity(stamp.len() + 1 + chunk.len());
+        let mut out = Vec::with_capacity(stamp.len() + 1 + chunk.len() + 1);
         out.extend_from_slice(&stamp);
         out.push(b' ');
         out.extend_from_slice(chunk);
+        if !chunk.ends_with(b"\n") {
+            out.push(b'\n');
+        }
         self.inner.write_line(stream, &out);
     }
 }
@@ -536,12 +548,11 @@ impl LogSink for StampingSink {
         // interior `\n` and stamp **each physical line** separately, so the ring (and
         // the headless console) can never receive an embedded newline — whatever the
         // caller handed us. `split_inclusive` preserves each line's own terminator, so
-        // a single-line write is byte-identical to the pre-split path and a final
-        // partial line (no trailing `\n`) is still stamped, with no synthesized
-        // newline.
+        // a single-line write is byte-identical to the pre-split path. A final partial
+        // line (no trailing `\n`) is still stamped, and `stamp_one` ends its record.
         if line.is_empty() {
             // `split_inclusive` yields nothing for an empty slice; preserve the prior
-            // behaviour (one stamped empty line) so the change is a pure superset.
+            // behaviour (one stamped empty record) so the change is a pure superset.
             self.stamp_one(stream, b"");
             return;
         }
@@ -654,7 +665,9 @@ impl LogSink for RunFileTee {
         self.primary.write_line(stream, line);
         // Then the stamped copy for this run's file, if one is installed. Between runs
         // no file is installed and the stamped half renders one line buffer that
-        // `RunFile` drops — cheap, and the idle state emits almost nothing.
+        // `RunFile` drops — cheap, and the idle state emits almost nothing. Only this
+        // copy has an unterminated last line ended (`StampingSink`): the primary stores
+        // one entry per physical line, so a missing `\n` cannot merge two of its records.
         self.stamped_file.write_line(stream, line);
     }
 
@@ -1054,16 +1067,21 @@ mod tests {
         );
     }
 
-    /// A final line without a trailing newline is still stamped.
+    /// A final line without a trailing newline is still stamped, and its record is
+    /// ended, so the next stamp starts a line of its own. An empty write is one ended,
+    /// empty record.
     #[test]
     fn stamps_a_line_without_a_trailing_newline() {
         let rec = RecordingSink::shared();
         let stamping = StampingSink::new(Arc::new(FixedClock(fixed())), Arc::clone(&rec) as _);
         stamping.write_line(LogStream::Stdout, b"[svc] no newline");
+        stamping.write_line(LogStream::Stdout, b"");
+        let lines = rec.lines();
         assert_eq!(
-            rec.lines()[0].1,
-            b"260626 17:42:09.123 [svc] no newline".to_vec()
+            lines[0].1,
+            b"260626 17:42:09.123 [svc] no newline\n".to_vec()
         );
+        assert_eq!(lines[1].1, b"260626 17:42:09.123 \n".to_vec());
     }
 
     /// The stamp is read once per `write_line`, so two lines carry the two
@@ -1120,8 +1138,8 @@ mod tests {
             .all(|(_, l)| l.iter().filter(|&&b| b == b'\n').count() <= 1));
     }
 
-    /// The multi-line split preserves a final partial line (no trailing `\n`): the
-    /// interior line is terminated, the last is stamped without a synthesized newline.
+    /// The multi-line split preserves a final partial line (no trailing `\n`): it is
+    /// stamped as a record of its own and ended like the interior line.
     #[test]
     fn stamps_each_physical_line_with_a_final_partial_line() {
         let rec = RecordingSink::shared();
@@ -1130,7 +1148,7 @@ mod tests {
         let lines = rec.lines();
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].1, b"260626 17:42:09.123 [svc] a\n".to_vec());
-        assert_eq!(lines[1].1, b"260626 17:42:09.123 b".to_vec());
+        assert_eq!(lines[1].1, b"260626 17:42:09.123 b\n".to_vec());
     }
 
     /// A multi-line narration body (the `tool result:` / `167-` symptom shape) is
@@ -1284,6 +1302,42 @@ mod tests {
                 b"[svc] [RUN] step\n".to_vec(),
                 b"[svc] [OK] step\n".to_vec()
             ]
+        );
+    }
+
+    /// A child line with no trailing newline (`printf '%s' …`) ends its `run.log` record,
+    /// so the `[OK]` record after it, and any later partial line, each start a line of
+    /// their own. The primary still receives the caller's bytes unchanged.
+    #[test]
+    fn an_unterminated_line_ends_its_run_log_record() {
+        let rec = RecordingSink::shared();
+        let tee = tee_over(&rec);
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        tee.install(Box::new(SharedBuf(Arc::clone(&buf))));
+
+        tee.file_sink().write_line(
+            LogStream::Stdout,
+            "[svc] [printf] {\"a\":\"é宽\"}".as_bytes(),
+        );
+        tee.write_line(LogStream::Stderr, b"[svc] [OK] sh: printf\n");
+        tee.write_line(LogStream::Stdout, b"[svc] partial");
+
+        assert_eq!(
+            String::from_utf8(buf.lock().unwrap().clone()).unwrap(),
+            "260626 17:42:09.123 [svc] [printf] {\"a\":\"é宽\"}\n\
+             260626 17:42:09.123 [svc] [OK] sh: printf\n\
+             260626 17:42:09.123 [svc] partial\n"
+        );
+        assert_eq!(
+            rec.lines()
+                .iter()
+                .map(|(_, l)| l.clone())
+                .collect::<Vec<_>>(),
+            vec![
+                b"[svc] [OK] sh: printf\n".to_vec(),
+                b"[svc] partial".to_vec()
+            ],
+            "the primary is not terminated"
         );
     }
 
