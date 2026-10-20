@@ -1175,13 +1175,26 @@ cards :: service(interval) {{
 "#,
         root = dir.path().display(),
     );
-    std::fs::write(daemon_afkd(dir.path()), config).expect("write config");
+    std::fs::write(daemon_afkd(dir.path()), &config).expect("write config");
 
-    // The validate leg, with its negative control first: without the plugin the import
-    // fails, and with it the agent and every read of its reply check.
+    // The validate leg, with its negative controls first: without the plugin the import
+    // fails, a read of a field the manifest does not declare is refused at load, and with
+    // the plugin and the declared fields the agent and every read of its reply check.
     let (out, err, code) = run(dir.path(), &["validate"]);
     assert_eq!(code, Some(1), "without the plugin: {out}{err}");
     install(dir.path(), "@test/echoer", ECHOER);
+    let typo = config.replacen("#{r.verdict}", "#{r.verdikt}", 1);
+    std::fs::write(daemon_afkd(dir.path()), typo).expect("write the typo'd config");
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    let shown = format!("{out}{err}");
+    assert_eq!(code, Some(1), "an undeclared reply field: {shown}");
+    assert!(
+        shown.contains("daemon.afkd:23:")
+            && shown.contains("echoer.Reply has no field \"verdikt\"")
+            && shown.contains("did you mean \"verdict\"?"),
+        "the read is refused where it is written, with the declared field as its hint:\n{shown}"
+    );
+    std::fs::write(daemon_afkd(dir.path()), &config).expect("write config");
     let (out, err, code) = run(dir.path(), &["validate"]);
     assert_eq!(code, Some(0), "with the plugin installed: {out}{err}");
 

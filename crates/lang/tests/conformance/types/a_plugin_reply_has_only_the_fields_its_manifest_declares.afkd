@@ -1,0 +1,31 @@
+// case: fail
+// spec: 9.3, 16.3
+// A plugin worker kind's reply has the four fields every reply has and the ones its
+// manifest's `[[kind.reply]]` declares, each of its declared type. Any other field is
+// refused at load, an afkd extra like `turns` or `cost` too, and a kind that declares
+// none has only the four.
+import "core"; import "core:manual"; import "@test/scribe"
+
+writer :: agent(scribe) { model "scribe-2" }
+thinker :: agent(scribe.deep) { tier large }
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    r := writer <- `
+      Draft the release notes for #{run.id} — リリースノート ✓
+        - keep it under 40 words
+      `
+    count: int = r.score
+    tags: list[string] = r.tags
+    verdict: string = r.verdict
+    $ echo #{count} #{len(tags)} #{verdict} #{r.text}
+    _ = r.verdikt // error: scribe.Reply has no field "verdikt" // hint: did you mean "verdict"?
+    _ = r.turns // error: scribe.Reply has no field "turns" // hint: its fields are ok, text, duration, error, score, tags and verdict
+    _ = r.cost // error: scribe.Reply has no field "cost" // hint: its fields are ok, text, duration, error, score, tags and verdict
+    bad := r.score + "x" // error: cannot apply + to int and string // hint: write "#{r.score}x"
+    wrong: string = r.tags // error: expected string, found list[string]
+    $ echo #{bad} #{wrong}
+    d := thinker <- "think it over ✓"
+    _ = d.score // error: scribe.Deep_Reply has no field "score" // hint: its fields are ok, text, duration and error
+  }
+}

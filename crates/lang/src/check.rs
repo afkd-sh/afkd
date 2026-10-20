@@ -64,7 +64,9 @@
 //!   package's error type (`fs.Error`, `git.Error`, `daemon.Error`, `strconv.Error`,
 //!   `json.Error`, and `<leaf>.Error` for every imported provider plugin); each worker kind's agent and reply type of a
 //!   provider plugin, `<leaf>.Agent` and `<leaf>.Reply` for its main kind and
-//!   `<leaf>.Fast_Agent` and `<leaf>.Fast_Reply` for a kind `fast` (§9.3); and a provider
+//!   `<leaf>.Fast_Agent` and `<leaf>.Fast_Reply` for a kind `fast` (§9.3), whose reply's
+//!   fields are the four every reply has and the ones its manifest's `[[kind.reply]]`
+//!   declares, each of its declared type; and a provider
 //!   plugin's handle types, `kanban.Card`, whose fields are `id` and
 //!   `key`, strings, and the ones its manifest declares. A handle type the manifest does
 //!   not declare is reported, and open.
@@ -140,7 +142,7 @@ use crate::suggest::{habit_hint, nearest, snippet};
 use crate::types::{
     builtin_field, kind_text, reply_field, show_types, with_article as a, worker_type, AgentKind,
     EnumType, ErrorOf, ParamTy, Presence, ProcSig, ReplyField, SigParam, Signature, Type,
-    AGENT_TYPES, REPLY_FIELDS,
+    AGENT_TYPES, CORE_REPLY, REPLY_FIELDS,
 };
 
 /// What [`check`] returns: the type errors of the program.
@@ -4178,7 +4180,7 @@ impl<'a> Checker<'a> {
             | Type::WebhookRequest => builtin_field(ty, field).unwrap_or((None, &[])),
             Type::Reply(kind) => match reply_field(kind, field) {
                 ReplyField::Found(ty) => (Some(ty), &[]),
-                ReplyField::Open => return (Type::Unknown, false),
+                ReplyField::Manifest => return self.plugin_reply_field(sc, ty, kind, name),
                 ReplyField::NotForKind(owners) => {
                     let diag =
                         Diagnostic::error(name.span, format!("{ty} has no field \"{field}\""))
@@ -4205,6 +4207,39 @@ impl<'a> Checker<'a> {
             },
         );
         self.push(sc.file, diag);
+        (Type::Unknown, false)
+    }
+
+    /// Field `name` of reply type `ty` of plugin worker `kind`, other than the four every
+    /// reply has: of the type its manifest's `[[kind.reply]]` declares, or reported. A
+    /// plugin with no schema is reported elsewhere, and its reply is open.
+    fn plugin_reply_field(
+        &mut self,
+        sc: &Scope<'a>,
+        ty: &Type,
+        kind: &AgentKind,
+        name: &Ident,
+    ) -> (Type, bool) {
+        let AgentKind::Plugin { install, kind, .. } = kind else {
+            return (Type::Unknown, false);
+        };
+        let Some(declared) = self
+            .opts
+            .schemas
+            .plugin(install)
+            .and_then(|schema| schema.workers.get(kind))
+        else {
+            return (Type::Unknown, false);
+        };
+        let field = name.name.as_str();
+        if let Some(found) = declared.reply.get(field) {
+            return (found.ty().unwrap_or(Type::Unknown), false);
+        }
+        let names: Vec<&str> = CORE_REPLY
+            .into_iter()
+            .chain(declared.reply.keys().map(String::as_str))
+            .collect();
+        self.push(sc.file, no_field(name.span, ty, field, &names));
         (Type::Unknown, false)
     }
 

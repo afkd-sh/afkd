@@ -78,7 +78,7 @@ use crate::schema::{
     self, CallSchema, HandleSchema, Key, KindSchema, MapKeys, ParamSchema, ParamType, PluginSchema,
     Schema, SlotParam, SlotSig, Timing, ValueType, HANDLE_CORE,
 };
-use crate::types::{worker_type, Type, AGENT_TYPES};
+use crate::types::{worker_type, Type, AGENT_TYPES, CORE_REPLY};
 
 /// The v2 tables of a manifest, read from the same text as its header. Unknown fields are
 /// tolerated, as in the header's `Manifest`.
@@ -199,9 +199,6 @@ pub struct Manifest {
     /// that they are ignored.
     pub ignored_values: Vec<String>,
 }
-
-/// A worker reply's core fields, which every kind has (§9.3).
-const CORE_REPLY: [&str; 4] = ["ok", "text", "duration", "error"];
 
 /// The `type` spellings, for the fault naming them.
 const TYPES: &str = "int, float, bool, string, duration, enum, list[T] or map[T]";

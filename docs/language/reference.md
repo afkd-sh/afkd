@@ -2595,7 +2595,7 @@ A send gives its agent kind's reply type: `claude.Reply` for a claude agent, `co
 | the manifest's fields | a plugin kind | as declared | what the plugin's `[[kind.reply]]` tables add |
 
 - A reply is an ordinary value (§2.8): stored, passed, returned, and copied like every value. Its fields are read-only, and it never compares.
-- Reading a compiled-in kind's field another kind has is an error that names the kind it belongs to. On a plugin kind's reply, a field beyond the four every kind has is not checked at load.
+- Reading a compiled-in kind's field another kind has is an error that names the kind it belongs to. On a plugin kind's reply, a field beyond the four every kind has is one its manifest declares, of its declared type: reading any other is an error, `cost`, `turns` and `session` included.
 - Cost and turns belong to each send's reply; a run's outcome carries neither (§11.9).
 
 <!-- validate: decl -->
@@ -2617,6 +2617,7 @@ second_opinion :: proc(a: codex.Agent, diff: string) -> bool {
 
 - `codex.Reply has no field "cost"`, with the note `cost is a field of claude.Reply`. Hint: `read it from a claude.Reply`.
 - `claude.Reply has no field "<field>"`. Hint: `did you mean "text"?`, or `its fields are ok, text, duration, error, cost, turns and session`.
+- `echoer.Reply has no field "<field>"`, for a field the plugin's manifest does not declare. Hint: `did you mean "words"?`, or `its fields are ok, text, duration, error and words`.
 - `expected claude.Agent, found codex.Agent`, for an agent of another kind (§2.8).
 - `fields of claude.Reply are read-only` (§2.8).
 

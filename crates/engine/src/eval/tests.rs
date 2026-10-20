@@ -3661,13 +3661,13 @@ fn scorer_blanks() -> BTreeMap<String, Value> {
 }
 
 /// A plugin kind's reply reads the fields its manifest declares as the plugin reported
-/// them, a `turns` of its own over afkd's, beside its `text` and the compiled-in extras.
+/// them, a `turns` of its own over afkd's, beside its `text`.
 #[test]
 fn a_plugin_replys_declared_fields_read_as_reported() {
     let h = Harness::files(&[(
         "daemon.afkd",
         &scorer_program(
-            "r := scorer <- \"score it\"\n$ echo #{r.text} #{r.verdict} #{r.score} #{r.turns} #{len(r.tags)} #{r.tags[1]} #{r.cost}",
+            "r := scorer <- \"score it\"\n$ echo #{r.text} #{r.verdict} #{r.score} #{r.turns} #{len(r.tags)} #{r.tags[1]}",
         ),
     )]);
     h.worker.push(RunOutcome::Finished {
@@ -3690,7 +3690,7 @@ fn a_plugin_replys_declared_fields_read_as_reported() {
     assert_eq!(h.worker.tasks()[0].worker_kind, "@test/kanban.scorer");
     assert_eq!(
         h.commands.seen(),
-        ["echo 'LGTM — デプロイ ok\nsecond line' 'approve ✓' '-4' '3' '2' '日本' '0.0'"]
+        ["echo 'LGTM — デプロイ ok\nsecond line' 'approve ✓' '-4' '3' '2' '日本'"]
     );
 }
 
@@ -3725,27 +3725,6 @@ fn a_plugin_reply_that_did_not_finish_reads_its_declared_fields_at_zero() {
             [format!("echo 'false' '{error}' '' '0' '0' '0'")]
         );
     }
-}
-
-/// A field the plugin's manifest does not declare is no field of its reply: it faults
-/// at run time as a compiled-in reply's unknown field does.
-#[test]
-fn a_plugin_reply_has_no_undeclared_field() {
-    let program = scorer_program("r := scorer <- \"score it\"\n$ echo #{r.verdikt}");
-    let h = Harness::files(&[("daemon.afkd", &program)]);
-    h.worker.push(RunOutcome::Finished {
-        turns: None,
-        cost: None,
-        tokens: None,
-        text: String::new(),
-        session: None,
-        fields: scorer_blanks(),
-    });
-    assert_eq!(
-        h.run(),
-        h.fault("r.verdikt", "an agent's reply has no field verdikt")
-    );
-    assert!(h.commands.seen().is_empty());
 }
 
 // --- §14 std functions -----------------------------------------------------------------

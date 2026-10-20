@@ -1,7 +1,8 @@
 # The made-up provider of workers only the conformance cases import as `@test/scribe`:
-# its main kind `scribe`, written `agent(scribe)`, and `deep`, written
-# `agent(scribe.deep)`, each with the agent and reply types of its own. It transcribes
-# the Rust tests' `support::TestSchemas`.
+# its main kind `scribe`, written `agent(scribe)`, whose reply declares `verdict`,
+# `score` and `tags`, and `deep`, written `agent(scribe.deep)`, whose reply declares
+# none, each with the agent and reply types of its own. It transcribes the Rust tests'
+# `support::TestSchemas`.
 name = "@test/scribe"
 version = "0.1.0"
 proto = 2
@@ -16,6 +17,18 @@ main = true
   [[kind.setting]]
   name = "model"
   type = "string"
+
+  [[kind.reply]]
+  name = "verdict"
+  type = "string"
+
+  [[kind.reply]]
+  name = "score"
+  type = "int"
+
+  [[kind.reply]]
+  name = "tags"
+  type = "list[string]"
 
 [[kind]]
 name = "deep"

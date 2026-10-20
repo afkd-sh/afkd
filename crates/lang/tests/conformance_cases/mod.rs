@@ -35,7 +35,8 @@ pub(crate) const WEB_UI_MANIFEST: &str =
 /// - `@test/kanban`, a second `kanban` leaf beside `@acme/kanban`, which also brings a
 ///   claiming `pr` kind, a `fast` worker kind and the `Pull_Request` handle;
 /// - `@test/scribe`, a provider of workers only: its main kind `scribe` and `deep`, each
-///   with its own agent and reply types;
+///   with its own agent and reply types, and `scribe`'s reply with the fields its
+///   manifest declares;
 /// - `@test/plain`, a provider that marks no main kind: its one trigger kind `check`;
 /// - `@test/locker`, a provider of a withable `lock(name, ~wait, ~mode)` and an action
 ///   `release(name)`;

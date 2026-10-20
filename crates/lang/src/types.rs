@@ -671,11 +671,15 @@ pub(crate) enum ReplyField {
     Found(Type),
     /// Only the named reply types have it: `claude.Reply`.
     NotForKind(String),
-    /// A plugin kind's field other than the core ones, which its manifest types.
-    Open,
+    /// A plugin kind's field other than the four every reply has: its manifest's
+    /// `[[kind.reply]]` types it, or the kind has no such field.
+    Manifest,
     /// No kind has it.
     Missing,
 }
+
+/// A worker reply's core fields, which every kind has (§9.3).
+pub(crate) const CORE_REPLY: [&str; 4] = ["ok", "text", "duration", "error"];
 
 /// The fields of a reply of every kind, then those of some.
 pub(crate) const REPLY_FIELDS: [&str; 7] = [
@@ -691,13 +695,13 @@ pub(crate) fn reply_field(kind: &AgentKind, name: &str) -> ReplyField {
         "cost" => (Type::Float, &["claude"]),
         "turns" => (Type::Int, &["claude", "codex"]),
         "session" => (Type::String, &["claude", "codex"]),
-        _ if matches!(kind, AgentKind::Plugin { .. }) => return ReplyField::Open,
+        _ if matches!(kind, AgentKind::Plugin { .. }) => return ReplyField::Manifest,
         _ => return ReplyField::Missing,
     };
     match kind {
         _ if kinds.is_empty() => ReplyField::Found(ty),
         AgentKind::Vendor(kind) if kinds.contains(kind) => ReplyField::Found(ty),
-        AgentKind::Plugin { .. } => ReplyField::Open,
+        AgentKind::Plugin { .. } => ReplyField::Manifest,
         AgentKind::Vendor(_) => {
             let owners: Vec<String> = kinds.iter().map(|k| format!("{k}.Reply")).collect();
             ReplyField::NotForKind(owners.join(" and "))
@@ -1206,8 +1210,9 @@ mod tests {
         );
         assert_eq!(reply_field(&CLAUDE, "cost"), ReplyField::Found(Type::Float));
         assert_eq!(reply_field(&CODEX, "text"), ReplyField::Found(Type::String));
-        assert_eq!(reply_field(&fast(), "cost"), ReplyField::Open);
-        assert_eq!(reply_field(&fast(), "score"), ReplyField::Open);
+        assert_eq!(reply_field(&fast(), "cost"), ReplyField::Manifest);
+        assert_eq!(reply_field(&fast(), "score"), ReplyField::Manifest);
+        assert_eq!(reply_field(&fast(), "verdikt"), ReplyField::Manifest);
         assert_eq!(reply_field(&fast(), "ok"), ReplyField::Found(Type::Bool));
         assert_eq!(reply_field(&CLAUDE, "txt"), ReplyField::Missing);
     }

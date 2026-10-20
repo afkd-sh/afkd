@@ -1070,8 +1070,9 @@ pub(crate) fn assert_check(
 ///   `comment(card, text)`;
 /// - `@test/plain`, a provider that marks no main kind, whose `check` passes the run;
 /// - `@test/scribe`, a provider of workers only: its main kind `scribe` (a `model`
-///   string), written `agent(scribe)`, and `deep` (a `tier`, `small` or `large`), written
-///   `agent(scribe.deep)`;
+///   string), written `agent(scribe)`, whose reply declares `verdict`, `score` (an int)
+///   and `tags` (a `list[string]`), and `deep` (a `tier`, `small` or `large`), written
+///   `agent(scribe.deep)`, whose reply declares none;
 /// - `@acme/kanban`, a provider that declares nothing, whose leaf clashes with
 ///   `@test/kanban`'s;
 /// - `@examples/web_ui`, a companion with a config schema (two lists among its keys,
@@ -1200,7 +1201,7 @@ impl TestSchemas {
                 (
                     "Pull_Request".into(),
                     fields(&[
-                        ("number", int),
+                        ("number", int.clone()),
                         ("labels", ValueType::Map(Box::new(string()), MapKeys::Any)),
                     ]),
                 ),
@@ -1226,10 +1227,18 @@ impl TestSchemas {
             claims: false,
             ..KindSchema::default()
         };
+        let scribe_kind = KindSchema {
+            reply: BTreeMap::from([
+                ("verdict".into(), string()),
+                ("score".into(), int),
+                ("tags".into(), ValueType::list(string())),
+            ]),
+            ..worker(Key::new("model", string()))
+        };
         let scribe = PluginSchema {
             main: Some("scribe".into()),
             workers: BTreeMap::from([
-                ("scribe".into(), worker(Key::new("model", string()))),
+                ("scribe".into(), scribe_kind),
                 (
                     "deep".into(),
                     worker(Key::new("tier", ValueType::words(&["small", "large"]))),
