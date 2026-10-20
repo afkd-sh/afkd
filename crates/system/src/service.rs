@@ -26,6 +26,7 @@ use std::sync::Arc;
 
 use afkd_engine::action::{NoPluginCalls, PluginCalls};
 use afkd_engine::active_runs::ActiveRuns;
+use afkd_engine::clock::Clock;
 use afkd_engine::context::{RunContext, RunToken, ENV_SCRATCH_DIR};
 use afkd_engine::eval::Interpreter;
 use afkd_engine::filesystem::FileSystem;
@@ -204,7 +205,8 @@ pub struct ServiceRunner {
     /// `trace.jsonl` file target, beside `run_log` and under the same gate. `Some` on the
     /// run path (the wiring passes the same sink the service's
     /// [`afkd_engine::trace::TraceHandle`] forwards to, via [`Self::with_trace_sink`]);
-    /// `None` on the `validate`/`doctor` build and in the tests that omit it.
+    /// `None` on the `validate`/`doctor` build and in the tests that omit it. The runner
+    /// also writes each run's own beginning and end records on it (see [`Self::interpret`]).
     trace_sink: Option<Arc<JsonlTraceSink>>,
     /// The shared service → active-run-token registry the supervisor's Force arm reads
     /// to SIGKILL a wedged service's in-flight child group (ADR-0026). `Some` on the run
@@ -623,6 +625,49 @@ impl ServiceRunner {
         Some(TraceGuard(sink))
     }
 
+    /// Interpret `body` under `ctx`, bracketed by the run's own records on the trace sink
+    /// (ADR-0068): [`JsonlTraceSink::run_began`] before the body, and
+    /// [`JsonlTraceSink::run_ended`] with its outcome and wall time once it returns,
+    /// whatever the outcome — so `afkd runs` can tell a run between two top-level steps
+    /// (every root closed) from one that has ended. They are written here, inside the
+    /// caller's armed window, because this is where the file is armed for the keyless
+    /// runs and the vendor `CallerPrepared` attempts alike (those arm the same sink before
+    /// calling in); on an idle sink both are no-ops. The outcome maps as
+    /// `ReportingRunner` maps a run (`Proceed`/`Break` ok, `Fault` failed), so the
+    /// recorded verdict and the live run counters agree.
+    fn interpret(&self, body: &Body, ctx: &RunContext) -> RunFacts {
+        let sink = self.trace_sink.as_deref();
+        if let Some(sink) = sink {
+            sink.run_began();
+        }
+        let started = self.clock.now();
+        let declared = self.queues.declared();
+        let facts = Interpreter::new(
+            &*self.worker,
+            &self.commands,
+            &self.fs,
+            &self.worktrees,
+            &self.workflows,
+            &self.agents,
+            self.process_groups.as_ref(),
+            &self.clock,
+            &self.unix_clock,
+            &self.sandboxes,
+            &self.skill_prep,
+        )
+        .with_queues(&declared)
+        .with_plugin_calls(&*self.plugin_calls)
+        .run(body, ctx);
+        if let Some(sink) = sink {
+            let elapsed = self.clock.now().saturating_duration_since(started);
+            sink.run_ended(
+                matches!(facts.outcome, Signal::Proceed | Signal::Break),
+                u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+            );
+        }
+        facts
+    }
+
     /// Register this run's `(service, run_token)` in the shared [`ActiveRuns`] registry
     /// for the run's extent (ADR-0026), returning a guard that deregisters on drop — the
     /// `active_runs` sibling of [`Self::install_run_log`]/[`Self::install_trace`], and the
@@ -762,23 +807,7 @@ impl StepsRunner for ServiceRunner {
             // SIGKILL its child group (ADR-0026); the guard deregisters on the way out, but a
             // wedge never drops it — leaving the token for Force, by design.
             let _active_run = self.install_active_run(&ctx);
-            let declared = self.queues.declared();
-            Interpreter::new(
-                &*self.worker,
-                &self.commands,
-                &self.fs,
-                &self.worktrees,
-                &self.workflows,
-                &self.agents,
-                self.process_groups.as_ref(),
-                &self.clock,
-                &self.unix_clock,
-                &self.sandboxes,
-                &self.skill_prep,
-            )
-            .with_queues(&declared)
-            .with_plugin_calls(&*self.plugin_calls)
-            .run(&self.on_trigger, &ctx)
+            self.interpret(&self.on_trigger, &ctx)
         };
         // Stamp the run's own identity: the last component of the dir this run used
         // IS the §5 run id, on both scratch policies (`PerRunSubdir` minted it just
@@ -833,24 +862,7 @@ impl StepsRunner for ServiceRunner {
             // resolve and SIGKILL its child group (ADR-0026), the same as an `on_trigger` run;
             // the guard deregisters on the way out, but a wedge never drops it.
             let _active_run = self.install_active_run(&ctx);
-            let declared = self.queues.declared();
-            Interpreter::new(
-                &*self.worker,
-                &self.commands,
-                &self.fs,
-                &self.worktrees,
-                &self.workflows,
-                &self.agents,
-                self.process_groups.as_ref(),
-                &self.clock,
-                &self.unix_clock,
-                &self.sandboxes,
-                &self.skill_prep,
-            )
-            .with_queues(&declared)
-            .with_plugin_calls(&*self.plugin_calls)
-            .run(body, &ctx)
-            .outcome
+            self.interpret(body, &ctx).outcome
         };
         self.reap_run_dir(&outcome, &run_dir, &base.scratch_dir);
         outcome
@@ -1732,6 +1744,15 @@ mod tests {
                 "each line is a JSON object: {line:?}"
             );
         }
+        // The run's own records bracket its nodes: the beginning ahead of the first node,
+        // the end — its outcome and wall time — after the last.
+        let lines: Vec<&str> = written.lines().collect();
+        assert_eq!(lines[0], "{\"ev\":\"began\"}", "{written}");
+        let ended = lines[lines.len() - 1];
+        assert!(
+            ended.starts_with("{\"ev\":\"ended\",\"outcome\":\"ok\",\"elapsed_ms\":"),
+            "{written}"
+        );
     }
 
     /// The trace installer honours the `run.log` gate exactly: no sink wired (the
@@ -2866,12 +2887,29 @@ mod tests {
         assert!(opened[0].contains("boom — 失敗 ✗"), "{trace}");
         assert_eq!(failed.len(), 1, "only the fault closed failed: {trace}");
         assert!(trace.contains("\"label\":\"echo before\""), "{trace}");
+        // The run's records say it began and that it ended failed, its verdict.
+        let lines: Vec<&str> = trace.lines().collect();
+        assert_eq!(lines[0], "{\"ev\":\"began\"}", "{trace}");
+        assert!(
+            lines[lines.len() - 1]
+                .starts_with("{\"ev\":\"ended\",\"outcome\":\"failed\",\"elapsed_ms\":"),
+            "{trace}"
+        );
         let line = format!("[site] [fail] {reason}");
         assert!(
             log.lines().any(|l| l.trim_end().ends_with(&line)),
             "`run.log` names the reason: {log}"
         );
         assert!(console.contains(&line), "the console names it: {console:?}");
+    }
+
+    /// A run that opens no node leaves no `trace.jsonl`, though the runner brackets it
+    /// with its beginning and end: the records ride the sink's lazy open, never force it.
+    #[test]
+    fn a_v2_run_that_opens_no_node_leaves_no_trace() {
+        let (signal, trace, _, _) = v2_recorded("x := \"部署\"\nif x == \"\" {\n  $ echo never\n}");
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(trace, None, "the bracket minted a file");
     }
 
     /// The card's `nested`: a run that faults before its first step still leaves the

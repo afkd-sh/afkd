@@ -137,9 +137,9 @@ fn run_service_once(dir: &std::path::Path) {
     let (code, out, err) = afkd(dir, &["run", SVC]);
     assert_eq!(code, Some(0), "the run was declined; stdout={out}\n{err}");
     // The barrier is the listing itself: poll the very command under test until the run it must
-    // list is on disk **and settled**. Exit 0 alone is too early — a run whose root has not
-    // closed yet lists as `unfinished`, which is correct behaviour and a moving target for the
-    // assertions below.
+    // list is on disk **and settled**. Exit 0 alone is too early — a run that has not ended yet
+    // lists as `unfinished`, which is correct behaviour and a moving target for the assertions
+    // below.
     let deadline = std::time::Instant::now() + BUDGET;
     loop {
         let (code, out, _) = afkd(dir, &["runs", SVC]);
@@ -676,9 +676,7 @@ fn a_run_loops_over_ids_read_out_of_json() {
     let (code, out, err) = afkd(dir.path(), &["run", "catalog"]);
     assert_eq!(code, Some(0), "the run was declined; stdout={out}\n{err}");
     wait_for_run(dir.path(), "catalog", "ok");
-    // `runs` can list the run ok before its later steps are in run.log, and a run writes
-    // no closing record. A drain lets the run finish before the daemon exits, so after it
-    // the log is whole.
+    // A run listed ok has ended, so its run.log is whole; the drain is the teardown.
     drain(daemon);
 
     let logs = run_logs(dir.path(), "catalog");
@@ -730,6 +728,167 @@ fn assert_one_stamped_record(run_log: &str, needle: &str) {
             }),
         "`{needle}` opens its own line after one stamp, not `{head}`:\n{run_log}"
     );
+}
+
+// --- a run lists unfinished until it ends --------------------------------
+
+/// Two unsandboxed services whose body is a `$` line, a wait on the FIFO at `gate`, then a
+/// second top-level step: `stepped` runs another `$` line, `faulted` ends in `fail(…)`. The
+/// wait is `fs.read_file`, which opens no trace node, so while it blocks every root on disk
+/// is closed — the window `afkd runs` used to read as an ended run — held open until the
+/// test writes the FIFO.
+fn gated(gate: &std::path::Path) -> String {
+    let gate = gate.display();
+    format!(
+        r#"import "core"
+import "core:fs"
+import "core:manual"
+
+stepped :: service(manual) {{
+  on_run(run: core.Run) {{
+    $ echo 'one — 部署 🚀'
+    _, err := fs.read_file("{gate}/stepped.fifo")
+    if err != nil {{ fail("stepped: #{{err.message}}") }}
+    $ echo two
+  }}
+}}
+
+faulted :: service(manual) {{
+  on_run(run: core.Run) {{
+    $ echo 'one — 部署 🚀'
+    _, err := fs.read_file("{gate}/faulted.fifo")
+    if err != nil {{ fail("faulted: #{{err.message}}") }}
+    fail("boom after a step — 失敗")
+  }}
+}}
+"#
+    )
+}
+
+/// Make the FIFO at `path`, the gate a [`gated`] run waits on.
+fn make_fifo(path: &std::path::Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let cpath = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("fifo path");
+    // SAFETY: `mkfifo` with a NUL-terminated path the CString owns.
+    assert_eq!(
+        unsafe { libc::mkfifo(cpath.as_ptr(), 0o600) },
+        0,
+        "mkfifo {}",
+        path.display()
+    );
+}
+
+/// Release a run blocked reading the FIFO at `path`: write it once its reader is there, and
+/// close it. The open is non-blocking, so a run that never reads fails the test, not wedges it.
+fn open_gate(path: &std::path::Path) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let deadline = std::time::Instant::now() + BUDGET;
+    loop {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
+        {
+            Ok(mut fifo) => {
+                fifo.write_all(b"go\n").expect("write the gate");
+                return;
+            }
+            Err(e) if e.raw_os_error() == Some(libc::ENXIO) => assert!(
+                std::time::Instant::now() < deadline,
+                "nothing ever read {}",
+                path.display()
+            ),
+            Err(e) => panic!("open {}: {e}", path.display()),
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Start `service`'s run and hold it between its two top-level steps: return once its first
+/// step's root has closed in `trace.jsonl`, while the run waits on its gate.
+fn run_to_the_gate(dir: &std::path::Path, service: &str) {
+    let (code, out, err) = afkd(dir, &["run", service]);
+    assert_eq!(code, Some(0), "the run was declined; stdout={out}\n{err}");
+    let deadline = std::time::Instant::now() + BUDGET;
+    while !run_traces(dir, service).iter().any(|trace| {
+        std::fs::read_to_string(trace).is_ok_and(|body| body.contains("\"ev\":\"closed\""))
+    }) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{service}'s first step never closed; log=\n{}",
+            log(dir)
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The run row's TOOK cell: second to last, since WHEN is two words (`1s ago`).
+fn took(row: &str) -> &str {
+    let cells: Vec<&str> = row.split_whitespace().collect();
+    cells[cells.len() - 2]
+}
+
+/// While `service`'s run waits between its steps, `afkd runs` lists it `unfinished`, with
+/// no TOOK, every time it is asked.
+fn assert_lists_unfinished(dir: &std::path::Path, service: &str) {
+    for _ in 0..5 {
+        let (code, out, err) = afkd(dir, &["runs", service]);
+        assert_eq!(code, Some(0), "stdout={out}\n{err}");
+        let row = out.lines().next_back().unwrap_or_default();
+        assert!(
+            row.starts_with(service) && row.ends_with(" unfinished"),
+            "a run between two steps is not over:\n{out}"
+        );
+        assert_eq!(took(row), "-", "{out}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_multi_step_run_lists_unfinished_until_it_ends() {
+    let gates = tempfile::tempdir().expect("tempdir");
+    let (dir, daemon) = daemon_with(&gated(gates.path()), &[]);
+    for service in ["stepped", "faulted"] {
+        make_fifo(&gates.path().join(format!("{service}.fifo")));
+        assert!(
+            wait_for_log(dir.path(), &format!("service {service}: armed")),
+            "{service} never armed; log=\n{}",
+            log(dir.path())
+        );
+    }
+
+    let started = std::time::Instant::now();
+    run_to_the_gate(dir.path(), "stepped");
+    assert_lists_unfinished(dir.path(), "stepped");
+    // Hold the gate past a second, so a TOOK of the first step alone (milliseconds) and one
+    // of the whole body read apart.
+    std::thread::sleep(Duration::from_millis(1200).saturating_sub(started.elapsed()));
+    open_gate(&gates.path().join("stepped.fifo"));
+    let (listing, row) = wait_for_run(dir.path(), "stepped", "ok");
+    let whole = took(&row);
+    assert!(
+        whole.ends_with('s') && !whole.ends_with("ms"),
+        "TOOK is the whole body, not its first step:\n{listing}"
+    );
+    // A run listed ok has ended, so its log is whole without a drain.
+    let logs = run_logs(dir.path(), "stepped");
+    let [run_log] = logs.as_slice() else {
+        panic!("one run.log: {logs:?}")
+    };
+    let run_log = std::fs::read_to_string(run_log).unwrap();
+    let echoed: Vec<&str> = run_log
+        .lines()
+        .filter_map(|line| line.split_once(" [stepped] [echo] ").map(|(_, text)| text))
+        .collect();
+    assert_eq!(echoed, ["one — 部署 🚀", "two"], "run.log=\n{run_log}");
+
+    run_to_the_gate(dir.path(), "faulted");
+    assert_lists_unfinished(dir.path(), "faulted");
+    open_gate(&gates.path().join("faulted.fifo"));
+    let (listing, row) = wait_for_run(dir.path(), "faulted", "failed");
+    assert_ne!(took(&row), "-", "{listing}");
+    drain(daemon);
 }
 
 // --- a command's last line without a newline ----------------------------

@@ -108,6 +108,52 @@ pub(crate) fn read_trace_events(path: &Path) -> Vec<TraceEvent> {
     events_from_body(&std::fs::read_to_string(path).unwrap_or_default())
 }
 
+/// Where a run stands by its own records (`log.rs`'s `run_began`/`run_ended`), apart from its
+/// nodes: the one thing that tells a run between two top-level steps — every root closed —
+/// from one that has ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RunSpan {
+    /// No beginning record: a trace written before the records existed.
+    Unrecorded,
+    /// Begun and not ended: still in flight, or its daemon went away mid-run.
+    Begun,
+    /// Ended, with the run's outcome and wall time.
+    Ended { ok: bool, elapsed_ms: u64 },
+}
+
+/// Read a whole `trace.jsonl` into its engine [`TraceEvent`] stream **and** the run's
+/// [`RunSpan`], in one pass — the verdict's reader ([`crate::backfill`]). Best-effort like
+/// [`read_trace_events`]: the events are exactly what it yields (the run records are not
+/// events), and a malformed record is dropped like any malformed line. One file holds one
+/// run, so the records fold in order and the last one wins.
+pub(crate) fn read_trace_and_span(path: &Path) -> (Vec<TraceEvent>, RunSpan) {
+    let body = std::fs::read_to_string(path).unwrap_or_default();
+    let mut events = Vec::new();
+    let mut span = RunSpan::Unrecorded;
+    for line in body.lines() {
+        if let Some(event) = trace_line_to_engine(line) {
+            events.push(event);
+            continue;
+        }
+        match serde_json::from_str(line) {
+            Ok(JsonlRunRecord::Began) => span = RunSpan::Begun,
+            Ok(JsonlRunRecord::Ended {
+                outcome,
+                elapsed_ms,
+            }) => {
+                span = RunSpan::Ended {
+                    // An unknown outcome (a newer writer's) reads as failed, as an unknown
+                    // `status` degrades to `Failed`.
+                    ok: outcome == "ok",
+                    elapsed_ms,
+                }
+            }
+            Err(_) => {}
+        }
+    }
+    (events, span)
+}
+
 /// Parse every physical line of a `trace.jsonl` body into engine events, dropping the
 /// malformed ones — the single fold both the offline renderer and the on-attach
 /// backfill run, so neither carries a parallel parse loop.
@@ -159,7 +205,8 @@ pub(crate) const ZERO_STAMP: StampTime = StampTime {
 
 /// One `trace.jsonl` line, tagged on `ev` — the serde mirror of `log.rs::render_event`'s
 /// two shapes. `#[serde(tag = "ev")]` makes an unrecognized `ev` (a newer writer's event) a
-/// decode error, which [`trace_line_to_engine`] drops.
+/// decode error, which [`trace_line_to_engine`] drops. The run's own records are not
+/// events: this drops them too, and [`read_trace_and_span`] reads them apart.
 #[derive(Deserialize)]
 #[serde(tag = "ev", rename_all = "lowercase")]
 enum JsonlEvent {
@@ -184,6 +231,17 @@ enum JsonlEvent {
     },
     /// An open node's headline label changing mid-step (a `times` loop's pass counter).
     Relabeled { id: u64, label: String },
+}
+
+/// A run's own record in `trace.jsonl` — the serde mirror of `log.rs`'s `RUN_BEGAN` and
+/// `render_run_ended` lines, read by [`read_trace_and_span`].
+#[derive(Deserialize)]
+#[serde(tag = "ev", rename_all = "lowercase")]
+enum JsonlRunRecord {
+    /// The run's body has begun.
+    Began,
+    /// The run's body has returned: `outcome` is `ok` or `failed`, `elapsed_ms` its wall time.
+    Ended { outcome: String, elapsed_ms: u64 },
 }
 
 /// A `Closed` line's `out` object — externally tagged, mirroring `push_out_size`'s
@@ -645,6 +703,196 @@ mod tests {
         );
         assert!(lines[2].contains("false"), "{}", lines[2]);
         assert!(lines.iter().all(|l| l.contains("✓")), "all ok: {lines:?}");
+    }
+
+    /// Write `events` through the real `JsonlTraceSink` to `path`, bracketed by the run's
+    /// own records when `ended` is `Some` — the shape `ServiceRunner::interpret` writes.
+    fn write_through_the_sink(path: &Path, events: &[TraceEvent], ended: Option<(bool, u64)>) {
+        use afkd_engine::log::JsonlTraceSink;
+        use afkd_engine::trace::TraceSink;
+
+        let sink = JsonlTraceSink::new();
+        let target = path.to_path_buf();
+        sink.install(Box::new(move || {
+            std::fs::File::create(&target)
+                .ok()
+                .map(|f| Box::new(f) as Box<dyn std::io::Write + Send>)
+        }));
+        if ended.is_some() {
+            sink.run_began();
+        }
+        for ev in events {
+            sink.emit(ev.clone());
+        }
+        if let Some((ok, elapsed_ms)) = ended {
+            sink.run_ended(ok, elapsed_ms);
+        }
+        sink.clear();
+    }
+
+    #[test]
+    fn run_records_change_neither_the_events_nor_the_tree() {
+        // The run's own records settle its verdict and nothing else. One adversarial
+        // run — nested nodes, multi-line/unicode/quoted labels, a relabel, an agent close
+        // with usage, a failed leaf — written bare and bracketed reads back as the same
+        // events (what the dashboard backfill folds) and renders the same `afkd trace` tree.
+        let at = StampTime {
+            year: 2026,
+            month: 10,
+            day: 20,
+            hour: 12,
+            minute: 35,
+            second: 47,
+            millis: 9,
+        };
+        let opened = |id: u64, parent: Option<u64>, kind: NodeKind, label: &str, detail: &str| {
+            TraceEvent::Opened {
+                node: TraceNode {
+                    id,
+                    parent,
+                    kind,
+                    label: label.into(),
+                    detail: detail.into(),
+                },
+                at,
+            }
+        };
+        let closed = |id: u64, status: NodeStatus, elapsed_ms: u64| TraceEvent::Closed {
+            id,
+            status,
+            elapsed_ms,
+            out: Some(OutSize::Lines(3)),
+            cost: None,
+            turns: None,
+            tokens: None,
+        };
+        let events = [
+            opened(1, None, NodeKind::Sandbox, "sandbox", "net off"),
+            opened(2, Some(1), NodeKind::Repeat, "times 1/3", ""),
+            opened(
+                3,
+                Some(2),
+                NodeKind::Cmd,
+                "printf '部署 🚀\n\"step\" 2'",
+                "ünïcödé\tdetail",
+            ),
+            closed(3, NodeStatus::Ok, 42),
+            TraceEvent::Relabeled {
+                id: 2,
+                label: "times 3/3".into(),
+            },
+            opened(4, Some(2), NodeKind::Agent, "reviewer — 審查", "claude"),
+            TraceEvent::Closed {
+                id: 4,
+                status: NodeStatus::Ok,
+                elapsed_ms: 61_000,
+                out: Some(OutSize::Diff {
+                    added: 12,
+                    removed: 3,
+                }),
+                cost: Some(0.4213),
+                turns: Some(9),
+                tokens: Some(48_211),
+            },
+            opened(5, Some(2), NodeKind::Cmd, "false", ""),
+            closed(5, NodeStatus::Failed, 1),
+            closed(2, NodeStatus::Failed, 61_050),
+            closed(1, NodeStatus::Failed, 61_060),
+        ];
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bare = dir.path().join("bare.jsonl");
+        let bracketed = dir.path().join("bracketed.jsonl");
+        write_through_the_sink(&bare, &events, None);
+        write_through_the_sink(&bracketed, &events, Some((false, 61_075)));
+
+        assert_eq!(read_trace_events(&bare), read_trace_events(&bracketed));
+        let tree = |path: &Path| {
+            render_run_tree(&path.display().to_string(), TRACE_RENDER_WIDTH)
+                .expect("the real writer's output reads back")
+        };
+        let bare_tree = tree(&bare);
+        assert_eq!(bare_tree.len(), 5, "{bare_tree:?}");
+        assert_eq!(bare_tree, tree(&bracketed));
+
+        let (bare_events, bare_span) = read_trace_and_span(&bare);
+        assert_eq!(bare_events, read_trace_events(&bare));
+        assert_eq!(bare_span, RunSpan::Unrecorded);
+        let (bracketed_events, bracketed_span) = read_trace_and_span(&bracketed);
+        assert_eq!(bracketed_events, read_trace_events(&bracketed));
+        assert_eq!(
+            bracketed_span,
+            RunSpan::Ended {
+                ok: false,
+                elapsed_ms: 61_075
+            }
+        );
+    }
+
+    #[test]
+    fn parses_run_records() {
+        // The run records fold into the span in order, and the node lines between them
+        // still come back as events. An unknown outcome (a newer writer's) reads as
+        // failed; a truncated end record is dropped like any malformed line.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let span_of = |body: &str| {
+            let path = dir.path().join(TRACE_FILE);
+            std::fs::write(&path, body).expect("write trace");
+            read_trace_and_span(&path)
+        };
+        let began = "{\"ev\":\"began\"}";
+        let node = format!(
+            "{}\n{}",
+            opened_line(1, "null", "cmd", "echo one"),
+            closed_line(1, "ok", 1)
+        );
+
+        let (events, span) = span_of(&format!("{began}\n{node}\n"));
+        assert_eq!(span, RunSpan::Begun);
+        assert_eq!(events.len(), 2, "the nodes are still events");
+
+        let (events, span) = span_of(&format!(
+            "{began}\n{node}\n{{\"ev\":\"ended\",\"outcome\":\"failed\",\"elapsed_ms\":7}}\n"
+        ));
+        assert_eq!(
+            span,
+            RunSpan::Ended {
+                ok: false,
+                elapsed_ms: 7
+            }
+        );
+        assert_eq!(events.len(), 2);
+
+        let (_, span) = span_of(&format!(
+            "{began}\n{node}\n{{\"ev\":\"ended\",\"outcome\":\"ok\",\"elapsed_ms\":3012}}\n"
+        ));
+        assert_eq!(
+            span,
+            RunSpan::Ended {
+                ok: true,
+                elapsed_ms: 3012
+            }
+        );
+
+        let (_, span) = span_of(&format!(
+            "{began}\n{{\"ev\":\"ended\",\"outcome\":\"cancelled\",\"elapsed_ms\":9}}\n"
+        ));
+        assert_eq!(
+            span,
+            RunSpan::Ended {
+                ok: false,
+                elapsed_ms: 9
+            }
+        );
+
+        let (events, span) = span_of(&format!("{began}\n{node}\n{{\"ev\":\"ended\",\"outc"));
+        assert_eq!(span, RunSpan::Begun, "a truncated end is dropped");
+        assert_eq!(events.len(), 2);
+
+        let (_, span) = span_of(&format!("{node}\n"));
+        assert_eq!(span, RunSpan::Unrecorded);
+        let (events, span) = span_of("");
+        assert_eq!((events.len(), span), (0, RunSpan::Unrecorded));
     }
 
     #[test]

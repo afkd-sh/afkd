@@ -280,7 +280,7 @@ fn cells(row: &RunRow, now_ms: u64) -> [String; 5] {
         match row.ok {
             Some(true) => "ok",
             Some(false) => "failed",
-            // A run whose root never closed: in flight, or a daemon that went away mid-run.
+            // A run that has not ended: in flight, or a daemon that went away mid-run.
             // It lists — it is exactly the run an operator most wants to `trace`.
             None => "unfinished",
         }

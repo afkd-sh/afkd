@@ -270,6 +270,17 @@ fn push_json_string(out: &mut String, s: &str) {
 /// [`push_json_string`], so the engine core stays free of a serializer and
 /// [`crate::trace`] names none.
 ///
+/// **Run records.** Beside its node events the file carries the run's own beginning and
+/// end, written by the service runner through [`run_began`](Self::run_began) and
+/// [`run_ended`](Self::run_ended): `{"ev":"began"}` and
+/// `{"ev":"ended","outcome":"ok","elapsed_ms":N}`. They settle the run's verdict for
+/// `afkd runs` — an unsandboxed body opens one root per top-level step, so "every root
+/// closed" cannot tell a run between two steps from one that has ended. They are not
+/// [`TraceEvent`](crate::trace::TraceEvent)s, so they never reach the wire or a tree, and
+/// a reader that predates them drops them as an unknown `ev`. The beginning rides the
+/// lazy open — it is written as the line before the first node — so a run that opens no
+/// node still leaves no file.
+///
 /// Best-effort throughout, like every sink: a poisoned lock or a write/flush error drops
 /// the line rather than panicking, and the writer is flushed per line so a killed run
 /// keeps the lines it already emitted (mirroring [`RunFile`]).
@@ -287,8 +298,9 @@ enum TraceDest {
     /// Between runs (and after a failed open): every event drops.
     Idle,
     /// Armed by `install`, not yet opened: the factory mints the file on the first event
-    /// (the lazy-open decision).
-    Pending(TraceOpen),
+    /// (the lazy-open decision). `began` is set once the run has begun, so the open
+    /// writes the `began` record ahead of that event.
+    Pending { open: TraceOpen, began: bool },
     /// This run's open writer, receiving one JSON line per event.
     Open(Box<dyn Write + Send>),
 }
@@ -305,7 +317,33 @@ impl JsonlTraceSink {
     /// to mint the writer (lazy open). A poisoned lock is recovered — dropping a stale
     /// destination is harmless.
     pub fn install(&self, open: TraceOpen) {
-        *self.current.lock().unwrap_or_else(|p| p.into_inner()) = TraceDest::Pending(open);
+        *self.current.lock().unwrap_or_else(|p| p.into_inner()) =
+            TraceDest::Pending { open, began: false };
+    }
+
+    /// Record that this run's body has begun. On an armed, unopened file the record waits
+    /// for the lazy open and is written as the line before the first node; on an open file
+    /// it is written now; an idle sink drops it. A poisoned lock drops it, as `emit` does.
+    pub fn run_began(&self) {
+        let Ok(mut dest) = self.current.lock() else {
+            return;
+        };
+        match &mut *dest {
+            TraceDest::Pending { began, .. } => *began = true,
+            TraceDest::Open(writer) => write_jsonl_line(writer, RUN_BEGAN.to_owned()),
+            TraceDest::Idle => {}
+        }
+    }
+
+    /// Record that this run's body has returned, with its outcome and its wall time. Only
+    /// an open file takes it: a run that traced nothing has no file, and nothing to settle.
+    pub fn run_ended(&self, ok: bool, elapsed_ms: u64) {
+        let Ok(mut dest) = self.current.lock() else {
+            return;
+        };
+        if let TraceDest::Open(writer) = &mut *dest {
+            write_jsonl_line(writer, render_run_ended(ok, elapsed_ms));
+        }
     }
 
     /// Detach this run's destination (dropping any open writer, closing the handle), so
@@ -331,24 +369,41 @@ impl TraceSink for JsonlTraceSink {
         // Open lazily on the first event: mint the writer from the stored factory. A
         // failed create leaves `Idle`, so this event and every later one this run drop
         // (no retry storm) — an unwritable scratch dir is not a run failure.
-        if matches!(&*dest, TraceDest::Pending(_)) {
-            let TraceDest::Pending(open) = std::mem::replace(&mut *dest, TraceDest::Idle) else {
+        if matches!(&*dest, TraceDest::Pending { .. }) {
+            let TraceDest::Pending { open, began } = std::mem::replace(&mut *dest, TraceDest::Idle)
+            else {
                 unreachable!("just matched Pending");
             };
-            match open() {
-                Some(writer) => *dest = TraceDest::Open(writer),
-                None => return,
+            let Some(mut writer) = open() else {
+                return;
+            };
+            if began {
+                write_jsonl_line(&mut writer, RUN_BEGAN.to_owned());
             }
+            *dest = TraceDest::Open(writer);
         }
         if let TraceDest::Open(writer) = &mut *dest {
-            let mut line = render_event(&ev);
-            line.push('\n');
-            // Flush per line so a killed run keeps the lines it emitted; any write error
-            // is dropped (a broken file never faults a run).
-            let _ = writer.write_all(line.as_bytes());
-            let _ = writer.flush();
+            write_jsonl_line(writer, render_event(&ev));
         }
     }
+}
+
+/// Append one JSON line in a single write and flush it, so a killed run keeps the lines
+/// it emitted; any write error is dropped (a broken file never faults a run).
+fn write_jsonl_line(writer: &mut Box<dyn Write + Send>, mut line: String) {
+    line.push('\n');
+    let _ = writer.write_all(line.as_bytes());
+    let _ = writer.flush();
+}
+
+/// The run's beginning record (see [`JsonlTraceSink`]'s run records).
+const RUN_BEGAN: &str = "{\"ev\":\"began\"}";
+
+/// Render the run's end record — its outcome (`ok` or `failed`) and wall time — as a
+/// single-line JSON object, hand-rolled like [`render_event`].
+fn render_run_ended(ok: bool, elapsed_ms: u64) -> String {
+    let outcome = if ok { "ok" } else { "failed" };
+    format!("{{\"ev\":\"ended\",\"outcome\":\"{outcome}\",\"elapsed_ms\":{elapsed_ms}}}")
 }
 
 /// Render one [`TraceEvent`] as a single-line JSON object (no trailing newline),
@@ -1581,6 +1636,108 @@ mod tests {
         });
         assert_eq!(calls.load(Ordering::Relaxed), 0);
         assert!(buf.lock().unwrap().is_empty());
+    }
+
+    /// The run records bracket the run's nodes: the beginning, armed before the first node,
+    /// is written by the lazy open as the line ahead of it, and the end follows the last
+    /// node — four lines from one factory call, a multi-line unicode label left intact.
+    #[test]
+    fn run_records_bracket_a_runs_nodes() {
+        let sink = JsonlTraceSink::new();
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let calls = Arc::new(AtomicUsize::new(0));
+        sink.install(counting_factory(&buf, &calls));
+
+        sink.run_began();
+        sink.emit(TraceEvent::Opened {
+            node: TraceNode {
+                id: 1,
+                parent: None,
+                kind: NodeKind::Cmd,
+                label: "printf '部署 🚀\nstep 2'".into(),
+                detail: String::new(),
+            },
+            at: fixed(),
+        });
+        sink.emit(TraceEvent::Closed {
+            id: 1,
+            status: NodeStatus::Ok,
+            elapsed_ms: 4,
+            out: Some(OutSize::Lines(2)),
+            cost: None,
+            turns: None,
+            tokens: None,
+        });
+        sink.run_ended(true, 3012);
+
+        let written = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+        let lines: Vec<&str> = written.lines().collect();
+        assert_eq!(lines.len(), 4, "{written}");
+        assert_eq!(lines[0], "{\"ev\":\"began\"}");
+        assert!(
+            lines[1].starts_with("{\"ev\":\"opened\",\"id\":1,"),
+            "{}",
+            lines[1]
+        );
+        assert!(lines[1].contains("部署 🚀\\nstep 2"), "{}", lines[1]);
+        assert!(
+            lines[2].starts_with("{\"ev\":\"closed\",\"id\":1,"),
+            "{}",
+            lines[2]
+        );
+        assert_eq!(
+            lines[3],
+            "{\"ev\":\"ended\",\"outcome\":\"ok\",\"elapsed_ms\":3012}"
+        );
+        assert_eq!(calls.load(Ordering::Relaxed), 1, "one lazy open");
+    }
+
+    /// A run that opens no node mints no file even when it begins and ends: the records
+    /// ride the lazy open and never force it. An idle (never-installed) sink drops both.
+    #[test]
+    fn a_run_that_traced_nothing_leaves_no_file() {
+        let sink = JsonlTraceSink::new();
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let calls = Arc::new(AtomicUsize::new(0));
+        sink.install(counting_factory(&buf, &calls));
+        sink.run_began();
+        sink.run_ended(false, 5);
+        sink.clear();
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            0,
+            "the factory was never called"
+        );
+        assert!(buf.lock().unwrap().is_empty());
+
+        let idle = JsonlTraceSink::new();
+        idle.run_began();
+        idle.run_ended(true, 1);
+    }
+
+    /// On a file already open, the beginning is written at once, and a failed run's end
+    /// carries `"outcome":"failed"`.
+    #[test]
+    fn run_began_on_an_open_file_is_written_at_once() {
+        let sink = JsonlTraceSink::new();
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let calls = Arc::new(AtomicUsize::new(0));
+        sink.install(counting_factory(&buf, &calls));
+        sink.emit(TraceEvent::Relabeled {
+            id: 1,
+            label: "early".into(),
+        });
+        sink.run_began();
+        sink.run_ended(false, 7);
+
+        let written = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+        let lines: Vec<&str> = written.lines().collect();
+        assert_eq!(lines.len(), 3, "{written}");
+        assert_eq!(lines[1], "{\"ev\":\"began\"}");
+        assert_eq!(
+            lines[2],
+            "{\"ev\":\"ended\",\"outcome\":\"failed\",\"elapsed_ms\":7}"
+        );
     }
 
     /// The sink is a real `TraceSink`: a `TraceHandle` over it writes the node the handle
