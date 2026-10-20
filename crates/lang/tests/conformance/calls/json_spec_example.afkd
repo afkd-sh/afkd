@@ -1,0 +1,25 @@
+// case: check
+// spec: 14.10
+import "core"
+import "core:env"
+import "core:json"
+import "core:manual"
+import "vendor:claude"
+
+BASE :: "https://catalog.example.com/api/rows"
+KEY :: env.get("CATALOG_KEY") ?? ""
+
+researcher :: agent(claude) { }
+
+catalog :: service(manual) {
+  on_run(run: core.Run) {
+    page := sh("curl -fsS -H 'Authorization: Bearer #{KEY}' '#{BASE}?missing=true&limit=50'")
+    if !page.ok { fail("catalog: #{page.error}") }
+    ids, err := json.strings(page.stdout, "items[].id")
+    if err != nil { fail("catalog: #{err.message}") }
+    for id in ids {
+      reply := researcher <- "Fill catalog row #{id}."
+      if !reply.ok { fail("researcher: #{reply.error}") }
+    }
+  }
+}

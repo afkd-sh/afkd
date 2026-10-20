@@ -1,0 +1,802 @@
+//! `core:json`'s getters (lang-v2 §14.10): one value, or one list of values, read out of
+//! JSON text by a path. Each call parses its text again; nothing here holds a document.
+//!
+//! - **The text** is RFC 8259 JSON, refused past [`MAX_TEXT`] bytes before it is read,
+//!   and past [`MAX_DEPTH`] levels of nesting by an iterative scan before serde_json,
+//!   which recurses, reads it. A duplicated object key keeps its last value.
+//! - **A path** is the empty path, the whole document, or steps: `key`, `.key`, `[n]`,
+//!   `[]` and `["key"]`, whose only escapes are `\"` and `\\`. A bad one is an error
+//!   naming its 1-based character, and is found before the text is read.
+//! - **A single getter** gives `nil` where the path reaches nothing: a missing key, an
+//!   index out of range or a `null`, at the end or on the way.
+//! - **A list getter** gives `[]` where the path reaches nothing before its first `[]`;
+//!   after it every item must reach a value of the type, or the item is an error naming
+//!   its index. A path with no `[]` reads the items of the array it reaches.
+//! - **Every other value of the wrong JSON type** is an error naming where it stands and
+//!   both types: `items[0].id is a number, not a string`.
+
+use afkd_lang::Float;
+use serde::Deserialize;
+use serde_json::{error::Category, Number, Value};
+
+use super::value::Val;
+
+/// The longest text a getter reads: 16 MiB.
+const MAX_TEXT: usize = 16 * 1024 * 1024;
+
+/// The deepest nesting a getter reads: arrays and objects open at once.
+const MAX_DEPTH: usize = 128;
+
+/// The type a getter reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Want {
+    String,
+    Int,
+    Float,
+    Bool,
+}
+
+impl Want {
+    /// The type as a message names it: `a string`.
+    fn shown(self) -> &'static str {
+        match self {
+            Want::String => "a string",
+            Want::Int => "an int",
+            Want::Float => "a float",
+            Want::Bool => "a bool",
+        }
+    }
+}
+
+/// One step of a path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Step {
+    /// `key`, `.key` or `["key"]`: an object's member.
+    Key(String),
+    /// `[n]`: an array's item, from 0.
+    Index(usize),
+    /// `[]`: every item of an array.
+    Each,
+}
+
+impl Step {
+    /// What the value this step reads into must be.
+    fn needs(&self) -> &'static str {
+        match self {
+            Step::Key(_) => "an object",
+            Step::Index(_) | Step::Each => "an array",
+        }
+    }
+}
+
+/// `json.string`, `json.int`, `json.float` or `json.bool` (§14.10): the value of type
+/// `want` at `path` in `text`, `None` where the path reaches nothing, or the message of
+/// why it cannot be read.
+pub(super) fn one(text: &str, path: &str, want: Want) -> Result<Option<Val>, String> {
+    let steps = parse_path(path, false)?;
+    let document = document(text)?;
+    let mut value = &document;
+    for (n, step) in steps.iter().enumerate() {
+        let found = match (step, value) {
+            (_, Value::Null) => None,
+            (Step::Key(key), Value::Object(members)) => members.get(key),
+            (Step::Index(index), Value::Array(items)) => items.get(*index),
+            _ => return Err(is_not(&steps[..n], &[], kind(value), step.needs())),
+        };
+        match found {
+            Some(next) => value = next,
+            None => return Ok(None),
+        }
+    }
+    if value.is_null() {
+        return Ok(None);
+    }
+    read(value, want)
+        .map(Some)
+        .map_err(|kind| is_not(&steps, &[], &kind, want.shown()))
+}
+
+/// Where a list getter's walk stands: the value it reached and the index each `[]` on
+/// the way took.
+struct Reached<'v> {
+    value: &'v Value,
+    items: Vec<usize>,
+}
+
+/// `json.strings` or `json.ints` (§14.10): the values of type `want` that `path` reaches
+/// in `text`, in document order, or the message of why they cannot be read.
+pub(super) fn list(text: &str, path: &str, want: Want) -> Result<Vec<Val>, String> {
+    let mut steps = parse_path(path, true)?;
+    if !steps.contains(&Step::Each) {
+        steps.push(Step::Each);
+    }
+    let document = document(text)?;
+    let mut reached = vec![Reached {
+        value: &document,
+        items: Vec::new(),
+    }];
+    let mut past_each = false;
+    for (n, step) in steps.iter().enumerate() {
+        let mut next = Vec::with_capacity(reached.len());
+        for at in reached {
+            let found = match (step, at.value) {
+                // Before the first `[]` there is one value, and nothing there is no items.
+                (_, Value::Null) if !past_each => return Ok(Vec::new()),
+                (Step::Key(key), Value::Object(members)) => members.get(key),
+                (Step::Index(index), Value::Array(items)) => items.get(*index),
+                (Step::Each, Value::Array(items)) => {
+                    next.extend(items.iter().enumerate().map(|(index, value)| Reached {
+                        value,
+                        items: [at.items.as_slice(), &[index]].concat(),
+                    }));
+                    continue;
+                }
+                (_, value) => {
+                    return Err(is_not(&steps[..n], &at.items, kind(value), step.needs()))
+                }
+            };
+            match found {
+                Some(value) => next.push(Reached {
+                    value,
+                    items: at.items,
+                }),
+                None if !past_each => return Ok(Vec::new()),
+                None => {
+                    let needs = steps.get(n + 1).map_or(want.shown(), Step::needs);
+                    return Err(is_not(&steps[..=n], &at.items, "missing", needs));
+                }
+            }
+        }
+        past_each |= *step == Step::Each;
+        reached = next;
+    }
+    reached
+        .into_iter()
+        .map(|at| {
+            read(at.value, want).map_err(|kind| is_not(&steps, &at.items, &kind, want.shown()))
+        })
+        .collect()
+}
+
+/// `value` as a value of type `want`, or what it is instead: `a number`, or for an int the
+/// number itself, `1.5`.
+fn read(value: &Value, want: Want) -> Result<Val, String> {
+    match (want, value) {
+        (Want::String, Value::String(text)) => Ok(Val::Str(text.clone())),
+        (Want::Bool, Value::Bool(b)) => Ok(Val::Bool(*b)),
+        (Want::Int, Value::Number(n)) => int(n).map(Val::Int).ok_or_else(|| n.to_string()),
+        (Want::Float, Value::Number(n)) => float(n).map(Val::Float).ok_or_else(|| n.to_string()),
+        _ => Err(kind(value).to_string()),
+    }
+}
+
+/// A JSON number written as an integer that fits in 64 bits. serde_json keeps every other
+/// number as a double, `-0` too, which cannot be told from `-0.0` and reads as `0`.
+fn int(n: &Number) -> Option<i64> {
+    let negative_zero = n.as_f64().is_some_and(|x| x == 0.0 && x.is_sign_negative());
+    n.as_i64().or_else(|| negative_zero.then_some(0))
+}
+
+/// A JSON number as the nearest float. serde_json refuses a number too large for a
+/// double, so every one it read has one.
+fn float(n: &Number) -> Option<Float> {
+    n.as_f64().and_then(Float::new)
+}
+
+/// The JSON type of `value` as a message names it.
+fn kind(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "a bool",
+        Value::Number(_) => "a number",
+        Value::String(_) => "a string",
+        Value::Array(_) => "an array",
+        Value::Object(_) => "an object",
+    }
+}
+
+/// `<where> is <is>, not <needs>`, where `steps` and the indices of their `[]`s, `items`,
+/// say where.
+fn is_not(steps: &[Step], items: &[usize], is: &str, needs: &str) -> String {
+    format!("{} is {is}, not {needs}", shown(steps, items))
+}
+
+/// The concrete place `steps` reach, each `[]` written as the index it took from `items`:
+/// `items[0].id`, `["a.b"]`, or `the document` for none.
+fn shown(steps: &[Step], items: &[usize]) -> String {
+    if steps.is_empty() {
+        return "the document".to_string();
+    }
+    let mut items = items.iter();
+    let mut out = String::new();
+    for step in steps {
+        match step {
+            Step::Key(key) if key.is_empty() || key.contains(['.', '[', ']', '"', '\\']) => {
+                let escaped = key.replace('\\', "\\\\").replace('"', "\\\"");
+                out.push_str(&format!("[\"{escaped}\"]"));
+            }
+            Step::Key(key) => {
+                if !out.is_empty() {
+                    out.push('.');
+                }
+                out.push_str(key);
+            }
+            Step::Index(index) => out.push_str(&format!("[{index}]")),
+            Step::Each => match items.next() {
+                Some(index) => out.push_str(&format!("[{index}]")),
+                None => out.push_str("[]"),
+            },
+        }
+    }
+    out
+}
+
+/// The steps of `path` (§14.10), `[]` allowed only in a list getter's, or the message
+/// naming the 1-based character where it goes wrong, `len + 1` for its end.
+fn parse_path(path: &str, list: bool) -> Result<Vec<Step>, String> {
+    let chars: Vec<char> = path.chars().collect();
+    let invalid =
+        |at: usize, what: &str| format!("invalid path \"{path}\" at character {}: {what}", at + 1);
+    let mut steps = Vec::new();
+    if chars.is_empty() {
+        return Ok(steps);
+    }
+    let mut at = 0;
+    if chars[0] != '[' {
+        at = bare_key(&chars, 0, &mut steps).map_err(|(at, what)| invalid(at, what))?;
+    }
+    loop {
+        at = match chars.get(at) {
+            None => return Ok(steps),
+            Some('.') => bare_key(&chars, at + 1, &mut steps),
+            Some('[') => bracket(&chars, at, list, &mut steps),
+            Some(']') => Err((at, "] without [")),
+            Some(_) => Err((at, "expected . or [ after ]")),
+        }
+        .map_err(|(at, what)| invalid(at, what))?;
+    }
+}
+
+/// Reads the bare key starting at `start` onto `steps`: the end of the key, or where and
+/// why there is none.
+fn bare_key(
+    chars: &[char],
+    start: usize,
+    steps: &mut Vec<Step>,
+) -> Result<usize, (usize, &'static str)> {
+    let len = chars[start..]
+        .iter()
+        .take_while(|c| !matches!(c, '.' | '[' | ']'))
+        .count();
+    match chars.get(start) {
+        Some(']') => Err((start, "] without [")),
+        _ if len == 0 => Err((start, "a key is empty")),
+        _ => {
+            steps.push(Step::Key(chars[start..start + len].iter().collect()));
+            Ok(start + len)
+        }
+    }
+}
+
+/// Reads the bracket step whose `[` is at `open` onto `steps`: the character after its
+/// `]`, or where and why it is not one.
+fn bracket(
+    chars: &[char],
+    open: usize,
+    list: bool,
+    steps: &mut Vec<Step>,
+) -> Result<usize, (usize, &'static str)> {
+    let never_closed = (open, "[ is never closed");
+    let first = open + 1;
+    match chars.get(first) {
+        None => Err(never_closed),
+        Some(']') if list => {
+            steps.push(Step::Each);
+            Ok(first + 1)
+        }
+        Some(']') => Err((
+            open,
+            "[] takes every item, which only json.strings and json.ints read",
+        )),
+        Some(c) if c.is_ascii_digit() => {
+            let end = first
+                + chars[first..]
+                    .iter()
+                    .take_while(|c| c.is_ascii_digit())
+                    .count();
+            match chars.get(end) {
+                Some(']') => {}
+                None => return Err(never_closed),
+                Some(_) => return Err((end, "expected ] after the index")),
+            }
+            let digits: String = chars[first..end].iter().collect();
+            let index = digits
+                .parse()
+                .map_err(|_| (first, "the index is too large"))?;
+            steps.push(Step::Index(index));
+            Ok(end + 1)
+        }
+        Some('"') => {
+            let mut key = String::new();
+            let mut at = first + 1;
+            loop {
+                match chars.get(at) {
+                    None => return Err((first, "the quoted key is never closed")),
+                    Some('"') => break,
+                    Some('\\') => match chars.get(at + 1) {
+                        Some(&c @ ('"' | '\\')) => {
+                            key.push(c);
+                            at += 2;
+                        }
+                        None => return Err((first, "the quoted key is never closed")),
+                        Some(_) => return Err((at + 1, "expected \\\" or \\\\ after \\")),
+                    },
+                    Some(&c) => {
+                        key.push(c);
+                        at += 1;
+                    }
+                }
+            }
+            match chars.get(at + 1) {
+                Some(']') => {
+                    steps.push(Step::Key(key));
+                    Ok(at + 2)
+                }
+                None => Err(never_closed),
+                Some(_) => Err((at + 1, "expected ] after the quoted key")),
+            }
+        }
+        Some(_) => Err((first, "expected an index, [] or a quoted key")),
+    }
+}
+
+/// `text` parsed as one JSON document, or the message of why it is not one within the
+/// limits: its size, then its nesting, then serde_json's reading of it, which names the
+/// line and column.
+fn document(text: &str) -> Result<Value, String> {
+    if text.len() > MAX_TEXT {
+        return Err(format!(
+            "the text is {} bytes, over the 16 MiB limit",
+            text.len()
+        ));
+    }
+    let Some(opener) = too_deep(text) else {
+        return parse(text).map_err(|e| format!("invalid JSON: {e}"));
+    };
+    // The text up to the opener too many is within the limit. Where serde_json finds a
+    // fault in it other than its end, that fault comes first.
+    match parse(&text[..opener]) {
+        Err(e) if e.classify() != Category::Eof => Err(format!("invalid JSON: {e}")),
+        _ => {
+            let line_start = text[..opener].rfind('\n').map_or(0, |at| at + 1);
+            let line = text[..opener].matches('\n').count() + 1;
+            let column = opener - line_start + 1;
+            Err(format!(
+                "invalid JSON: nested deeper than {MAX_DEPTH} levels at line {line} column \
+                 {column}"
+            ))
+        }
+    }
+}
+
+/// `text` as one JSON value and nothing after it but whitespace. The caller has bounded
+/// its nesting, so serde_json's own limit is lifted.
+fn parse(text: &str) -> Result<Value, serde_json::Error> {
+    let mut de = serde_json::Deserializer::from_str(text);
+    de.disable_recursion_limit();
+    let value = Value::deserialize(&mut de)?;
+    de.end()?;
+    Ok(value)
+}
+
+/// The byte offset of the first `[` or `{` that opens a level past [`MAX_DEPTH`],
+/// outside strings: one pass, no recursion. Up to the first byte serde_json refuses it
+/// reads the text as serde_json does, so serde_json never nests deeper than it counted.
+fn too_deep(text: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (at, byte) in text.bytes().enumerate() {
+        if in_string {
+            match byte {
+                _ if escaped => escaped = false,
+                b'\\' => escaped = true,
+                b'"' => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match byte {
+            b'"' => in_string = true,
+            b'[' | b'{' if depth == MAX_DEPTH => return Some(at),
+            b'[' | b'{' => depth += 1,
+            b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn s(text: &str) -> Val {
+        Val::Str(text.to_string())
+    }
+
+    fn f(x: f64) -> Val {
+        Val::Float(Float::new(x).unwrap())
+    }
+
+    /// A path's error, from a list getter's parse when `list`.
+    fn path_error(path: &str, list: bool) -> String {
+        parse_path(path, list).unwrap_err()
+    }
+
+    const CATALOG: &str = r#"{
+  "items": [
+    { "id": "6ac7…", "key": "KIA|Ceed — 日本 ✓", "seats": 5, "price": 1.5, "electric": false },
+    { "id": "b2\n\"quoted\"", "key": "VW|ID.3", "seats": -9223372036854775808, "price": 3, "electric": true }
+  ],
+  "total": 690,
+  "ratio": 1e300,
+  "missing": null,
+  "tags": ["a", "é", ""],
+  "matrix": [[1, 2], [], [3]],
+  "a.b": { "c]": "dotted", "say \"hi\"": "quoted", "back\\slash": "slashed" },
+  "": "empty key",
+  "日本": { "名前": "unicode key" }
+}"#;
+
+    #[test]
+    fn every_getter_reads_a_present_value() {
+        let one = |path, want| one(CATALOG, path, want).unwrap();
+        assert_eq!(
+            one("items[0].key", Want::String),
+            Some(s("KIA|Ceed — 日本 ✓"))
+        );
+        assert_eq!(one("items[1].id", Want::String), Some(s("b2\n\"quoted\"")));
+        assert_eq!(one("total", Want::Int), Some(Val::Int(690)));
+        assert_eq!(one("items[1].seats", Want::Int), Some(Val::Int(i64::MIN)));
+        assert_eq!(one("items[0].price", Want::Float), Some(f(1.5)));
+        assert_eq!(one("items[1].price", Want::Float), Some(f(3.0)));
+        assert_eq!(one("ratio", Want::Float), Some(f(1e300)));
+        assert_eq!(one("items[1].electric", Want::Bool), Some(Val::Bool(true)));
+        assert_eq!(one("items[0].electric", Want::Bool), Some(Val::Bool(false)));
+        assert_eq!(one("日本.名前", Want::String), Some(s("unicode key")));
+        assert_eq!(super::one("-0", "", Want::Int).unwrap(), Some(Val::Int(0)));
+        assert_eq!(super::one("\"x\"", "", Want::String).unwrap(), Some(s("x")));
+        assert_eq!(
+            list(CATALOG, "items[].id", Want::String).unwrap(),
+            [s("6ac7…"), s("b2\n\"quoted\"")]
+        );
+        assert_eq!(
+            list(CATALOG, "tags", Want::String).unwrap(),
+            [s("a"), s("é"), s("")]
+        );
+        assert_eq!(
+            list(CATALOG, "matrix[][]", Want::Int).unwrap(),
+            [Val::Int(1), Val::Int(2), Val::Int(3)]
+        );
+        assert_eq!(
+            list(CATALOG, "items[].seats", Want::Int).unwrap(),
+            [Val::Int(5), Val::Int(i64::MIN)]
+        );
+        assert_eq!(
+            list("[3, 1, 2]", "", Want::Int).unwrap(),
+            [Val::Int(3), Val::Int(1), Val::Int(2)]
+        );
+    }
+
+    #[test]
+    fn a_missing_key_an_index_out_of_range_or_null_is_nil() {
+        for path in [
+            "nope",
+            "items[2]",
+            "items[2].id",
+            "items[0].nope",
+            "missing",
+            "missing.id",
+            "missing[0]",
+            "tags[99]",
+            "a.b",
+        ] {
+            for want in [Want::String, Want::Int, Want::Float, Want::Bool] {
+                assert_eq!(one(CATALOG, path, want), Ok(None), "{path} {want:?}");
+            }
+        }
+        assert_eq!(one("null", "", Want::String), Ok(None));
+        assert_eq!(one(r#"{"a":null}"#, "a.b", Want::Bool), Ok(None));
+        for path in ["nope", "nope[].id", "missing", "missing[].id", "items[5][]"] {
+            assert_eq!(list(CATALOG, path, Want::String), Ok(Vec::new()), "{path}");
+        }
+        assert_eq!(list("null", "", Want::Int), Ok(Vec::new()));
+        assert_eq!(
+            list(r#"{"items":[]}"#, "items[].id", Want::String),
+            Ok(Vec::new())
+        );
+    }
+
+    #[test]
+    fn a_value_of_another_type_names_the_path_and_both_types() {
+        let catalog = r#"{"items":[{"id":7}],"meta":{"n":1},"tags":"x","ok":true,"list":[]}"#;
+        let err = |path, want| one(catalog, path, want).unwrap_err();
+        assert_eq!(
+            err("items[0].id", Want::String),
+            "items[0].id is a number, not a string"
+        );
+        assert_eq!(err("meta", Want::Int), "meta is an object, not an int");
+        assert_eq!(err("list", Want::Float), "list is an array, not a float");
+        assert_eq!(err("tags", Want::Bool), "tags is a string, not a bool");
+        assert_eq!(err("ok", Want::String), "ok is a bool, not a string");
+        assert_eq!(
+            err("", Want::String),
+            "the document is an object, not a string"
+        );
+        assert_eq!(
+            err("items.id", Want::String),
+            "items is an array, not an object"
+        );
+        assert_eq!(err("meta[0]", Want::Int), "meta is an object, not an array");
+        assert_eq!(err("tags.x", Want::Int), "tags is a string, not an object");
+        assert_eq!(
+            list(catalog, "tags[]", Want::String).unwrap_err(),
+            "tags is a string, not an array"
+        );
+        assert_eq!(
+            list(catalog, "meta", Want::Int).unwrap_err(),
+            "meta is an object, not an array"
+        );
+        assert_eq!(
+            one(r#"{"a.b":{"":1}}"#, r#"["a.b"][""]"#, Want::String).unwrap_err(),
+            r#"["a.b"][""] is a number, not a string"#
+        );
+        assert_eq!(
+            one(
+                r#"{"k":{"say \"hi\"\\":1}}"#,
+                r#"k["say \"hi\"\\"]"#,
+                Want::Bool
+            )
+            .unwrap_err(),
+            r#"k["say \"hi\"\\"] is a number, not a bool"#
+        );
+    }
+
+    #[test]
+    fn json_int_takes_only_an_integer_that_fits() {
+        let numbers = r#"{"half":1.5,"huge":1e300,"one":1.0,"hundred":1e2,"big":9223372036854775808,"low":-9223372036854775809,"max":9223372036854775807}"#;
+        let err = |path| one(numbers, path, Want::Int).unwrap_err();
+        assert_eq!(err("half"), "half is 1.5, not an int");
+        assert_eq!(err("huge"), "huge is 1e+300, not an int");
+        assert_eq!(err("one"), "one is 1.0, not an int");
+        assert_eq!(err("hundred"), "hundred is 100.0, not an int");
+        assert_eq!(err("big"), "big is 9223372036854775808, not an int");
+        assert_eq!(
+            one("0.0", "", Want::Int).unwrap_err(),
+            "the document is 0.0, not an int"
+        );
+        // serde_json reads `-0` as `-0.0`, which no int is, so both read as 0.
+        assert_eq!(one("-0.0", "", Want::Int), Ok(Some(Val::Int(0))));
+        assert_eq!(err("low"), "low is -9.223372036854776e+18, not an int");
+        assert_eq!(one(numbers, "max", Want::Int), Ok(Some(Val::Int(i64::MAX))));
+        assert_eq!(
+            one(numbers, "big", Want::Float),
+            Ok(Some(f(9.223372036854776e18)))
+        );
+        assert_eq!(
+            list("[1, 2.5]", "", Want::Int).unwrap_err(),
+            "[1] is 2.5, not an int"
+        );
+    }
+
+    #[test]
+    fn a_list_item_of_another_type_names_its_index() {
+        let rows = r#"{"items":[{"id":"a"},{"id":null},{"id":"c"}],"gap":[{"id":"a"},{}],
+            "deep":[{"meta":{"id":"a"}},{"id":"b"}],"nulls":[{"meta":null}],
+            "rows":[["a"],[1]],"tags":["a",null],"nested":[["a"]]}"#;
+        let err = |path| list(rows, path, Want::String).unwrap_err();
+        assert_eq!(err("items[].id"), "items[1].id is null, not a string");
+        assert_eq!(err("gap[].id"), "gap[1].id is missing, not a string");
+        assert_eq!(
+            err("deep[].meta.id"),
+            "deep[1].meta is missing, not an object"
+        );
+        assert_eq!(
+            err("nulls[].meta.id"),
+            "nulls[0].meta is null, not an object"
+        );
+        assert_eq!(err("rows[][]"), "rows[1][0] is a number, not a string");
+        assert_eq!(err("tags"), "tags[1] is null, not a string");
+        assert_eq!(err("nested[]"), "nested[0] is an array, not a string");
+        assert_eq!(err("rows[][3]"), "rows[0][3] is missing, not a string");
+        assert_eq!(
+            list(rows, "items[].id", Want::Int).unwrap_err(),
+            "items[0].id is a string, not an int"
+        );
+    }
+
+    #[test]
+    fn path_syntax() {
+        use Step::{Each, Index, Key};
+        let key = |k: &str| Key(k.to_string());
+        let parses = |path: &str| parse_path(path, true).unwrap();
+        assert_eq!(parses(""), []);
+        assert_eq!(parses("[0]"), [Index(0)]);
+        assert_eq!(parses("[007]"), [Index(7)]);
+        assert_eq!(parses(r#"["a.b"]"#), [key("a.b")]);
+        assert_eq!(parses(r#"[""]"#), [key("")]);
+        assert_eq!(parses(r#"a["b]c"].d"#), [key("a"), key("b]c"), key("d")]);
+        assert_eq!(parses(r#"["say \"hi\" \\"]"#), [key(r#"say "hi" \"#)]);
+        assert_eq!(parses("名前.ключ"), [key("名前"), key("ключ")]);
+        assert_eq!(
+            parses(r#"a key."quoted""#),
+            [key("a key"), key(r#""quoted""#)]
+        );
+        assert_eq!(parses("rows[][]"), [key("rows"), Each, Each]);
+        assert_eq!(
+            parses("items[].id[2]"),
+            [key("items"), Each, key("id"), Index(2)]
+        );
+        assert_eq!(parses("[][0]"), [Each, Index(0)]);
+
+        let invalid = |path: &str, at: usize, what: &str| {
+            assert_eq!(
+                path_error(path, true),
+                format!("invalid path \"{path}\" at character {at}: {what}")
+            );
+        };
+        invalid("a..b", 3, "a key is empty");
+        invalid(".a", 1, "a key is empty");
+        invalid("a.", 3, "a key is empty");
+        invalid("a.[0]", 3, "a key is empty");
+        invalid("a[", 2, "[ is never closed");
+        invalid("a[0", 2, "[ is never closed");
+        invalid(r#"a["b"#, 3, "the quoted key is never closed");
+        invalid(r#"a["b\"#, 3, "the quoted key is never closed");
+        invalid(r#"a["b"#, 3, "the quoted key is never closed");
+        invalid(r#"["b"x]"#, 5, "expected ] after the quoted key");
+        invalid(r#"["b""#, 1, "[ is never closed");
+        invalid(r#"["\n"]"#, 4, r#"expected \" or \\ after \"#);
+        invalid("a]", 2, "] without [");
+        invalid("]", 1, "] without [");
+        invalid("a.]", 3, "] without [");
+        invalid("a[0]]", 5, "] without [");
+        invalid("a[0]b", 5, "expected . or [ after ]");
+        invalid("[x]", 2, "expected an index, [] or a quoted key");
+        invalid("[-1]", 2, "expected an index, [] or a quoted key");
+        invalid("[ 0 ]", 2, "expected an index, [] or a quoted key");
+        invalid("[0 ]", 3, "expected ] after the index");
+        invalid("[99999999999999999999999]", 2, "the index is too large");
+        // Positions count characters, not bytes.
+        invalid("日本語..x", 5, "a key is empty");
+        invalid("ключ[0]x", 8, "expected . or [ after ]");
+        assert_eq!(
+            path_error("items[].id", false),
+            "invalid path \"items[].id\" at character 6: [] takes every item, which only \
+             json.strings and json.ints read"
+        );
+        // The path is read before the text.
+        assert_eq!(
+            one("not json", "a..b", Want::String).unwrap_err(),
+            "invalid path \"a..b\" at character 3: a key is empty"
+        );
+    }
+
+    #[test]
+    fn invalid_json_gives_line_and_column() {
+        let err = |text: &str| one(text, "", Want::String).unwrap_err();
+        assert_eq!(
+            err("{\n  \"a\": 1,\n  \n}"),
+            "invalid JSON: trailing comma at line 4 column 1"
+        );
+        assert_eq!(
+            err("{\n  \"a\": 1,\n  \"b\": }"),
+            "invalid JSON: expected value at line 3 column 8"
+        );
+        assert_eq!(
+            err("[1, 2,]"),
+            "invalid JSON: trailing comma at line 1 column 7"
+        );
+        assert_eq!(
+            err("1 x"),
+            "invalid JSON: trailing characters at line 1 column 3"
+        );
+        assert_eq!(
+            err(""),
+            "invalid JSON: EOF while parsing a value at line 1 column 0"
+        );
+        assert_eq!(
+            err("  \n "),
+            "invalid JSON: EOF while parsing a value at line 2 column 1"
+        );
+        assert_eq!(
+            err("\u{feff}{}"),
+            "invalid JSON: expected value at line 1 column 1"
+        );
+        assert_eq!(
+            err("\"日本"),
+            "invalid JSON: EOF while parsing a string at line 1 column 7"
+        );
+        assert_eq!(
+            err(r#""\ud800""#),
+            "invalid JSON: unexpected end of hex escape at line 1 column 8"
+        );
+        assert_eq!(
+            err("1e400"),
+            "invalid JSON: number out of range at line 1 column 5"
+        );
+        assert_eq!(
+            err("{'a': 1}"),
+            "invalid JSON: key must be a string at line 1 column 2"
+        );
+        // A duplicated key keeps its last value.
+        assert_eq!(
+            one(r#"{"a":1,"a":2}"#, "a", Want::Int),
+            Ok(Some(Val::Int(2)))
+        );
+    }
+
+    /// Hostile texts in the adversarial corpus's style: each parses or ends in its error,
+    /// never a panic or a blown stack.
+    #[test]
+    fn hostile_texts_end_in_an_error_never_a_panic() {
+        let arrays = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+        let objects = |depth: usize| format!("{}1{}", r#"{"a":"#.repeat(depth), "}".repeat(depth));
+        let too_deep = |line: usize, column: usize| {
+            Err(format!(
+                "invalid JSON: nested deeper than 128 levels at line {line} column {column}"
+            ))
+        };
+        let corpus: [(&str, String, Result<(), String>); 11] = [
+            (
+                "16 MiB and a byte",
+                format!("{}1", " ".repeat(MAX_TEXT)),
+                Err("the text is 16777217 bytes, over the 16 MiB limit".into()),
+            ),
+            (
+                "exactly 16 MiB",
+                format!("{}1", " ".repeat(MAX_TEXT - 1)),
+                Ok(()),
+            ),
+            ("arrays 128 deep", arrays(128), Ok(())),
+            ("objects 128 deep", objects(128), Ok(())),
+            ("arrays 129 deep", arrays(129), too_deep(1, 129)),
+            ("arrays 200 deep", arrays(200), too_deep(1, 129)),
+            (
+                "arrays 200 deep on line 2",
+                format!(" \n {}", arrays(200)),
+                too_deep(2, 130),
+            ),
+            ("objects 200 deep", objects(200), too_deep(1, 641)),
+            (
+                "a million unclosed",
+                "[".repeat(1_000_000),
+                too_deep(1, 129),
+            ),
+            (
+                "an earlier fault comes first",
+                format!("[1 2{}", arrays(200)),
+                Err("invalid JSON: expected `,` or `]` at line 1 column 4".into()),
+            ),
+            (
+                "brackets in a string are not nesting",
+                format!("[\"{}\\\"{}\"]", "[".repeat(200), "{".repeat(200)),
+                Ok(()),
+            ),
+        ];
+        for (name, text, expected) in corpus {
+            assert_eq!(document(&text).map(|_| ()), expected, "{name}");
+        }
+        let deepest = format!("{}a", "a.".repeat(127));
+        assert_eq!(
+            one(&objects(128), &deepest, Want::Int),
+            Ok(Some(Val::Int(1)))
+        );
+        assert_eq!(
+            list(&arrays(128), "", Want::Int).unwrap_err(),
+            "[0] is an array, not an int"
+        );
+    }
+}

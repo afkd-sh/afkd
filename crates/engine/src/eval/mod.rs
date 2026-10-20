@@ -158,13 +158,15 @@
 //!   `path` is the path as the call was given it, not as the work dir resolves it. Its
 //!   `message` is the leaf's own fault text for the `fs` writes and `daemon.*` (`file not found:
 //!   x`, `timed out after 30s`), and the bare reason for `fs.read_file`, `fs.write_file`,
-//!   `git.is_merged` and the strconv parses (`no such file`, `no such directory`, `exit
-//!   status 128: fatal: …`, `not a number`, `out of range`).
+//!   `git.is_merged`, the strconv parses and the json getters (`no such file`, `no such
+//!   directory`, `exit status 128: fatal: …`, `not a number`, `out of range`,
+//!   `items[0].id is a number, not a string`).
 //! - **A value-and-error std call is a `Val::Values`** (§7.9): `fs.read_file`'s text, `""` on
 //!   failure, and `nil` or its `fs.Error` (§14.2); `git.is_merged`'s answer, `false` on
 //!   failure, and `nil` or its `git.Error` (§14.5); a strconv parse's number, `0` on failure,
-//!   and `nil` or its `strconv.Error` (§14.9). The checker lets it stand only where several
-//!   values do.
+//!   and `nil` or its `strconv.Error` (§14.9); a json single getter's `T?`, `nil` on failure,
+//!   or a list getter's list, `[]` on failure, and `nil` or its `json.Error` (§14.10). The
+//!   checker lets it stand only where several values do.
 //! - **A fault the run's record does not already name is recorded when the slot's code
 //!   ends**: every fault but a failed `$` line's, whose `Cmd` node and `[ERR]` line name
 //!   it. It is recorded as a `Lifecycle` node labelled with the located reason, closed
@@ -177,6 +179,7 @@ mod expr;
 #[cfg(test)]
 mod fixture;
 mod frame;
+mod json;
 mod leaves;
 mod node;
 mod parallel;

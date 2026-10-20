@@ -254,6 +254,7 @@ fn service(body: &str, rest: &str) -> String {
         ("core:daemon", &["daemon."]),
         ("core:time", &["time."]),
         ("core:strconv", &["strconv."]),
+        ("core:json", &["json."]),
         ("vendor:claude", &["claude.", "agent(claude)"]),
         ("vendor:codex", &["codex.", "agent(codex)"]),
     ] {
@@ -4889,6 +4890,172 @@ fn the_strconv_example_runs() {
     h.worker.push(finished(Some(1), None, "\t0.9\n", None));
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(h.commands.seen(), ["echo '-6' '0.9'"]);
+}
+
+/// Procs showing what a getter gives: its value, `nil`, or its error's `path` and
+/// `message`.
+const SHOW_JSON: &str = r##"
+show_string :: proc(text: string, path: string) -> string {
+  v, err := json.string(text, path)
+  if err != nil { return "#{v == nil} #{err.path} — #{err.message}" }
+  if v == nil { return "nil" }
+  return v
+}
+
+show_int :: proc(text: string, path: string) -> string {
+  v, err := json.int(text, path)
+  if err != nil { return "#{v == nil} #{err.path} — #{err.message}" }
+  if v == nil { return "nil" }
+  return "#{v}"
+}
+
+show_float :: proc(text: string, path: string) -> string {
+  v, err := json.float(text, path)
+  if err != nil { return "#{v == nil} #{err.path} — #{err.message}" }
+  if v == nil { return "nil" }
+  return "#{v}"
+}
+
+show_bool :: proc(text: string, path: string) -> string {
+  v, err := json.bool(text, path)
+  if err != nil { return "#{v == nil} #{err.path} — #{err.message}" }
+  if v == nil { return "nil" }
+  return "#{v}"
+}
+
+show_strings :: proc(text: string, path: string) -> string {
+  vs, err := json.strings(text, path)
+  if err != nil { return "#{len(vs)} #{err.path} — #{err.message}" }
+  out := "#{len(vs)}:"
+  for v in vs { out = out + " <" + v + ">" }
+  return out
+}
+
+show_ints :: proc(text: string, path: string) -> string {
+  vs, err := json.ints(text, path)
+  if err != nil { return "#{len(vs)} #{err.path} — #{err.message}" }
+  out := "#{len(vs)}:"
+  for v in vs { out = out + " <#{v}>" }
+  return out
+}
+"##;
+
+#[test]
+fn json_getters_give_a_value_and_an_error() {
+    // The value and `nil`, `nil` and `nil` where the path reaches nothing, or `nil` or `[]`
+    // and an error whose `path` is the path as given (§14.10).
+    let h = Harness::new(
+        r#"t := sh("cat catalog.json").stdout
+$ echo #{show_string(t, "items[0].key")} #{show_string(t, "items[1].id")} #{show_string(t, "items[9].id")}
+$ echo #{show_int(t, "total")} #{show_int(t, "items[0].price")} #{show_int(t, "nope.deeper")}
+$ echo #{show_float(t, "items[0].price")} #{show_float(t, "total")} #{show_float(t, "items[0].key")}
+$ echo #{show_bool(t, "items[0].electric")} #{show_bool(t, "items[1].electric")} #{show_bool(t, "items")}
+$ echo #{show_strings(t, "items[].key")} #{show_strings(t, "items[].id")} #{show_strings(t, "nope[].id")}
+$ echo #{show_ints(t, "pages[][]")} #{show_ints(t, "pages")} #{show_ints(t, "")}
+$ echo #{show_string(t, "items[].id")}
+$ echo #{show_string("<html>502 Bad Gateway</html>", "items")}
+$ echo #{show_string(t, "[\"a.b\"].名前")} #{show_string(t, "日本 語")}"#,
+        SHOW_JSON,
+    );
+    h.commands.push_shell(ShellOutcome {
+        stdout: r#"{
+  "items": [
+    { "id": "6ac7…", "key": "KIA|Ceed — 日本 ✓", "price": 1.5, "electric": false },
+    { "id": null, "key": "VW|ID.3\nline two", "electric": null }
+  ],
+  "total": 690,
+  "pages": [[1, 2], [], [3]],
+  "a.b": { "名前": "dotted ✓" },
+  "日本 語": "spaced"
+}
+"#
+        .into(),
+        ..ShellOutcome::ok()
+    });
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo 'KIA|Ceed — 日本 ✓' 'nil' 'nil'",
+            "echo '690' 'true items[0].price — items[0].price is 1.5, not an int' 'nil'",
+            "echo '1.5' '690.0' 'true items[0].key — items[0].key is a string, not a float'",
+            "echo 'false' 'nil' 'true items — items is an array, not a bool'",
+            "echo '2: <KIA|Ceed — 日本 ✓> <VW|ID.3\nline two>' '0 items[].id — items[1].id is null, not a string' '0:'",
+            "echo '3: <1> <2> <3>' '0 pages — pages[0] is an array, not an int' '0  — the document is an object, not an array'",
+            "echo 'true items[].id — invalid path \"items[].id\" at character 6: [] takes every item, which only json.strings and json.ints read'",
+            "echo 'true items — invalid JSON: expected value at line 1 column 1'",
+            "echo 'dotted ✓' 'spaced'",
+        ]
+    );
+}
+
+/// The §14.10 example, run with `catalog` as the `sh` call's answer.
+fn json_example(catalog: &str) -> Harness {
+    let h = Harness::case(include_str!(
+        "../../../lang/tests/conformance/calls/json_spec_example.afkd"
+    ));
+    h.commands.push_shell(ShellOutcome {
+        stdout: catalog.into(),
+        ..ShellOutcome::ok()
+    });
+    h
+}
+
+#[test]
+fn the_json_example_loops_over_the_ids() {
+    // One send per id the API's answer lists, in its order.
+    let h = json_example(
+        r#"{ "items": [
+  { "id": "6ac7…", "key": "KIA|Ceed — 日本 ✓" },
+  { "id": "b2 \"quoted\"", "key": "VW|ID.3" },
+  { "id": "c3\nline two", "key": null }
+], "total": 690 }"#,
+    );
+    for _ in 0..3 {
+        h.worker.push(finished(Some(1), None, "row filled ✓", None));
+    }
+    let body = h.slot(&h.service("catalog").on_trigger);
+    assert_eq!(h.run_body(&h.commands, &body, &h.ctx()), Signal::Proceed);
+    let prompts: Vec<String> = h.worker.tasks().into_iter().map(|t| t.prompt).collect();
+    assert_eq!(
+        prompts,
+        [
+            "Fill catalog row 6ac7….",
+            "Fill catalog row b2 \"quoted\".",
+            "Fill catalog row c3\nline two."
+        ]
+    );
+    let fetch = format!("{:?}", h.commands.shells()[0].req.cmd);
+    assert!(
+        fetch.contains("'https://catalog.example.com/api/rows?missing=true&limit=50'"),
+        "{fetch}"
+    );
+
+    // No rows with work left: nothing is sent.
+    let h = json_example(r#"{"items":[],"total":0}"#);
+    let body = h.slot(&h.service("catalog").on_trigger);
+    assert_eq!(h.run_body(&h.commands, &body, &h.ctx()), Signal::Proceed);
+    assert!(h.worker.tasks().is_empty());
+
+    // An answer that is not JSON, or a row without an id, fails the run before any send.
+    for (answer, reason) in [
+        (
+            "<html>502 Bad Gateway</html>",
+            "catalog: invalid JSON: expected value at line 1 column 1",
+        ),
+        (
+            r#"{"items":[{"id":"a"},{"key":"KIA|…"}]}"#,
+            "catalog: items[1].id is missing, not a string",
+        ),
+    ] {
+        let h = json_example(answer);
+        let body = h.slot(&h.service("catalog").on_trigger);
+        assert_eq!(
+            h.run_body(&h.commands, &body, &h.ctx()),
+            h.fault("if err != nil", reason)
+        );
+        assert!(h.worker.tasks().is_empty());
+    }
 }
 
 #[test]

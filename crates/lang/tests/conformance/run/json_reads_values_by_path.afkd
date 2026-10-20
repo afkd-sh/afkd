@@ -1,0 +1,38 @@
+// case: run
+// spec: 14.10
+// The getters read the catalog an `sh` call printed: each type's value, a list in
+// document order, `nil` where the path reaches nothing or meets a `null`, and the error
+// of a value of another type, which names where it stands and both types.
+import "core"; import "core:manual"; import "core:json"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    page := sh("printf '%s\\n' '{\"items\":[{\"id\":\"6ac7…\",\"key\":\"KIA|Ceed — 日本 ✓\",\"seats\":5},{\"id\":\"b2\",\"key\":null,\"seats\":7}],\"total\":690,\"ratio\":0.25,\"open\":true,\"a.b\":\"dotted\"}'")
+    ids, err := json.strings(page.stdout, "items[].id")
+    if err != nil { fail(err.message) }
+    for id in ids {
+      $ echo #{id}
+    }
+    seats, _ := json.ints(page.stdout, "items[].seats")
+    for n in seats {
+      $ echo #{n}
+    }
+    key, _ := json.string(page.stdout, "items[0].key")
+    none, _ := json.string(page.stdout, "items[1].key")
+    gone, _ := json.int(page.stdout, "items[5].seats")
+    dotted, _ := json.string(page.stdout, "[\"a.b\"]")
+    $ echo #{key ?? "?"} #{none ?? "null is nil"} #{gone ?? -1} #{dotted ?? "?"}
+    total, _ := json.int(page.stdout, "total")
+    ratio, _ := json.float(page.stdout, "ratio")
+    open, _ := json.bool(page.stdout, "open")
+    $ echo #{total ?? 0} #{ratio ?? 0.0} #{open ?? false}
+    _, bad := json.string(page.stdout, "items[0].seats")
+    if bad != nil {
+      $ echo #{bad.path} #{bad.message}
+    }
+    _, nulls := json.strings(page.stdout, "items[].key")
+    if nulls != nil {
+      $ echo #{nulls.message}
+    }
+  }
+}

@@ -4,12 +4,15 @@
 //! A std function that can fail returns its `core.Process_Result` or its package's error
 //! (`fs.Error?`) and never fails the run by itself (§7.9); a reply is only ever a send's.
 //! That is read off the return type rather than kept here. Its package's error comes last,
-//! `nil` when it worked; `fs.read_file`, `git.is_merged` and the strconv parses hand it back beside
-//! a value (`error_value`), and none has a one-value form. `fail` returns `never` (§7.10):
+//! `nil` when it worked; `fs.read_file`, `git.is_merged`, the strconv parses and the json getters
+//! hand it back beside a value (`error_value`), and none has a one-value form. `fail` returns `never` (§7.10):
 //! it never returns, so its call fits wherever a value is expected.
 //!
 //! A `vendor` package's procs are its kind's (§9.5): `claude.session_open` and
 //! `codex.session_open` open a conversation with an agent of that kind.
+//!
+//! `core:json`'s getters read one value, or one list of values, out of JSON text by a path
+//! (§14.10): a single getter's `T?` is `nil` where the path reaches nothing.
 //!
 //! `core:time`'s reads of the clock, `time.now`, `time.since` and `time.to_unix`, cannot fail
 //! (§14.8).
@@ -39,12 +42,22 @@ enum StdTy {
     DaemonError,
     /// `strconv.Error?`
     StrconvError,
+    /// `json.Error?`
+    JsonError,
     /// `git.Error?`
     GitError,
     /// `string?`
     OptStr,
     /// `bool?`
     OptBool,
+    /// `int?`
+    OptInt,
+    /// `float?`
+    OptFloat,
+    /// `list[string]`
+    StrList,
+    /// `list[int]`
+    IntList,
     ProcessResult,
     Scope,
     /// The vendor kind's `<kind>.Agent`.
@@ -95,9 +108,14 @@ impl StdTy {
             StdTy::FsError => Type::optional(Type::Error(ErrorOf::Fs)),
             StdTy::DaemonError => Type::optional(Type::Error(ErrorOf::Daemon)),
             StdTy::StrconvError => Type::optional(Type::Error(ErrorOf::Strconv)),
+            StdTy::JsonError => Type::optional(Type::Error(ErrorOf::Json)),
             StdTy::GitError => Type::optional(Type::Error(ErrorOf::Git)),
             StdTy::OptStr => Type::optional(Type::String),
             StdTy::OptBool => Type::optional(Type::Bool),
+            StdTy::OptInt => Type::optional(Type::Int),
+            StdTy::OptFloat => Type::optional(Type::Float),
+            StdTy::StrList => Type::List(Box::new(Type::String)),
+            StdTy::IntList => Type::List(Box::new(Type::Int)),
             StdTy::ProcessResult => Type::ProcessResult,
             StdTy::Scope => Type::Scope,
             StdTy::Agent(kind) => Type::Agent(AgentKind::Vendor(kind)),
@@ -139,7 +157,7 @@ pub(crate) struct StdFn {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ErrorValue {
     /// Its package's error type, `nil` when the call worked: `fs.Error?`, `git.Error?`,
-    /// `strconv.Error?`.
+    /// `strconv.Error?`, `json.Error?`.
     error: StdTy,
     /// What a hint names the first value in a destructuring: `text`, `merged`, `n`.
     pub(crate) name: &'static str,
@@ -225,6 +243,21 @@ const PARSE_ERROR: ErrorValue = ErrorValue {
     error: StdTy::StrconvError,
     name: "n",
 };
+
+/// A json single getter's failure (§14.10): the value beside it is `nil`.
+const JSON_ONE: ErrorValue = ErrorValue {
+    error: StdTy::JsonError,
+    name: "value",
+};
+
+/// A json list getter's failure (§14.10): the list beside it is empty.
+const JSON_LIST: ErrorValue = ErrorValue {
+    error: StdTy::JsonError,
+    name: "values",
+};
+
+/// A json getter's parameters: the JSON text, then the path to read (§14.10).
+const JSON_GET: &[StdParam] = &[pos("text", StdTy::Str), pos("path", StdTy::Str)];
 
 /// The proc a vendor package opens a conversation with (§9.5).
 pub(crate) const SESSION_OPEN: &str = "session_open";
@@ -458,6 +491,31 @@ static FUNCTIONS: &[StdFn] = &[
             Some(StdTy::Float),
         )
     },
+    // §14.10
+    StdFn {
+        error_value: Some(JSON_ONE),
+        ..fun(Some("json"), "string", JSON_GET, Some(StdTy::OptStr))
+    },
+    StdFn {
+        error_value: Some(JSON_ONE),
+        ..fun(Some("json"), "int", JSON_GET, Some(StdTy::OptInt))
+    },
+    StdFn {
+        error_value: Some(JSON_ONE),
+        ..fun(Some("json"), "float", JSON_GET, Some(StdTy::OptFloat))
+    },
+    StdFn {
+        error_value: Some(JSON_ONE),
+        ..fun(Some("json"), "bool", JSON_GET, Some(StdTy::OptBool))
+    },
+    StdFn {
+        error_value: Some(JSON_LIST),
+        ..fun(Some("json"), "strings", JSON_GET, Some(StdTy::StrList))
+    },
+    StdFn {
+        error_value: Some(JSON_LIST),
+        ..fun(Some("json"), "ints", JSON_GET, Some(StdTy::IntList))
+    },
     // §9.5
     fun(
         Some("claude"),
@@ -640,6 +698,11 @@ mod tests {
         assert_eq!(namespaces_of("sleep"), ["time"]);
         assert_eq!(members("strconv"), ["parse_int", "parse_float"]);
         assert!(lookup(None, "parse_int").is_none());
+        assert_eq!(
+            members("json"),
+            ["string", "int", "float", "bool", "strings", "ints"]
+        );
+        assert!(lookup(None, "strings").is_none());
         assert!(members("svc").is_empty());
         assert!(members("queue").is_empty());
         assert!(members("afkd").is_empty());
@@ -687,7 +750,13 @@ mod tests {
                 (Some("fs"), "read_file", "text"),
                 (Some("git"), "is_merged", "merged"),
                 (Some("strconv"), "parse_int", "n"),
-                (Some("strconv"), "parse_float", "n")
+                (Some("strconv"), "parse_float", "n"),
+                (Some("json"), "string", "value"),
+                (Some("json"), "int", "value"),
+                (Some("json"), "float", "value"),
+                (Some("json"), "bool", "value"),
+                (Some("json"), "strings", "values"),
+                (Some("json"), "ints", "values")
             ]
         );
         assert!(lookup(Some("fs"), "read").is_none());
@@ -736,6 +805,32 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn json_getters_take_text_and_a_path() {
+        let json_error = Type::optional(Type::Error(ErrorOf::Json));
+        for (name, ty) in [
+            ("string", Type::optional(Type::String)),
+            ("int", Type::optional(Type::Int)),
+            ("float", Type::optional(Type::Float)),
+            ("bool", Type::optional(Type::Bool)),
+            ("strings", Type::List(Box::new(Type::String))),
+            ("ints", Type::List(Box::new(Type::Int))),
+        ] {
+            let sig = lookup(Some("json"), name).unwrap().signature();
+            assert_eq!(sig.rets, [ty, json_error.clone()], "json.{name}");
+            let shapes: Vec<_> = sig.params.iter().map(shape).collect();
+            assert_eq!(
+                shapes,
+                [
+                    ("text", Some(&Type::String), false, Presence::Required),
+                    ("path", Some(&Type::String), false, Presence::Required),
+                ],
+                "json.{name}"
+            );
+        }
+    }
+
     #[test]
     fn time_reads_take_and_give_a_time() {
         let now = lookup(Some("time"), "now").unwrap();
@@ -763,7 +858,13 @@ mod tests {
     /// only optional non-error one returns means "not there".
     #[test]
     fn no_std_call_reports_a_failure_as_nil() {
-        const ABSENCE: &[(Option<&str>, &str)] = &[(Some("env"), "get")];
+        const ABSENCE: &[(Option<&str>, &str)] = &[
+            (Some("env"), "get"),
+            (Some("json"), "string"),
+            (Some("json"), "int"),
+            (Some("json"), "float"),
+            (Some("json"), "bool"),
+        ];
         let optional: Vec<_> = FUNCTIONS
             .iter()
             .filter(|f| {

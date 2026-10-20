@@ -643,3 +643,54 @@ fn a_run_bounded_by_time_since_ends_on_its_own() {
     assert!(began.ends_with("+05:30"), "in the daemon's zone: {began}");
     drain(daemon);
 }
+
+// --- a run loops over ids read out of JSON -------------------------------
+
+/// The card's service: `sh` prints an API's answer, `json.strings` reads its ids, and the
+/// loop runs one `$` line per id.
+const CATALOG: &str = r#"import "core"
+import "core:json"
+import "core:manual"
+
+catalog :: service(manual) {
+  on_run(run: core.Run) {
+    page := sh("printf '%s' '{\"items\":[{\"id\":\"a\"},{\"id\":\"b\"},{\"id\":\"c\"}]}'")
+    if !page.ok { fail("catalog: #{page.error}") }
+    ids, err := json.strings(page.stdout, "items[].id")
+    if err != nil { fail("catalog: #{err.message}") }
+    for id in ids {
+      $ echo #{id}
+    }
+  }
+}
+"#;
+
+#[test]
+fn a_run_loops_over_ids_read_out_of_json() {
+    let (dir, daemon) = daemon_with(CATALOG, &[]);
+    assert!(
+        wait_for_log(dir.path(), "service catalog: armed"),
+        "catalog never armed; log=\n{}",
+        log(dir.path())
+    );
+    let (code, out, err) = afkd(dir.path(), &["run", "catalog"]);
+    assert_eq!(code, Some(0), "the run was declined; stdout={out}\n{err}");
+    wait_for_run(dir.path(), "catalog", "ok");
+    // `runs` can list the run ok before its later steps are in run.log, and a run writes
+    // no closing record. A drain lets the run finish before the daemon exits, so after it
+    // the log is whole.
+    drain(daemon);
+
+    let logs = run_logs(dir.path(), "catalog");
+    let [run_log] = logs.as_slice() else {
+        panic!("one run.log: {logs:?}")
+    };
+    let run_log = std::fs::read_to_string(run_log).unwrap();
+    // The output of each `$ echo`, in order. `sh`'s captured `printf` output streams too,
+    // with no newline, so it runs into the record after it: only `[echo]` records count.
+    let echoed: Vec<&str> = run_log
+        .lines()
+        .filter_map(|line| line.split_once(" [catalog] [echo] ").map(|(_, text)| text))
+        .collect();
+    assert_eq!(echoed, ["a", "b", "c"], "run.log=\n{run_log}");
+}

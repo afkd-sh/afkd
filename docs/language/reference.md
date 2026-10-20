@@ -54,7 +54,7 @@ daemon.afkd:2:6: error: a condition is a bool, found int
 
 12. [Packages and imports](#12-packages-and-imports): [packages](#121-packages), [the entry file and package main](#122-the-entry-file-and-package-main), [what loads](#123-what-loads), [`import`](#124-import), [std imports](#125-std-imports), [name resolution](#126-name-resolution), [qualified identity](#127-qualified-identity)
 13. [Plugins](#13-plugins): [importing a plugin](#131-importing-a-plugin), [leaves and `as`](#132-leaves-and-as), [what a plugin provides](#133-what-a-plugin-provides), [kinds](#134-kinds), [actions](#135-actions), [values](#136-values), [handle types](#137-handle-types), [withables](#138-withables), [plugin config files](#139-plugin-config-files), [conf packs](#1310-conf-packs)
-14. [Standard library](#14-standard-library): [the std packages](#141-the-std-packages), [prelude](#142-prelude), [`fs`](#143-fs), [`git`](#144-git), [`env`](#145-env), [`daemon`: services](#146-daemon-services), [`daemon`: reload, quit and capacity](#147-daemon-reload-quit-and-capacity), [`time`](#148-time), [`strconv`](#149-strconv), [trigger packages](#1410-trigger-packages), [vendor packages](#1411-vendor-packages)
+14. [Standard library](#14-standard-library): [the std packages](#141-the-std-packages), [prelude](#142-prelude), [`fs`](#143-fs), [`git`](#144-git), [`env`](#145-env), [`daemon`: services](#146-daemon-services), [`daemon`: reload, quit and capacity](#147-daemon-reload-quit-and-capacity), [`time`](#148-time), [`strconv`](#149-strconv), [`json`](#1410-json), [trigger packages](#1411-trigger-packages), [vendor packages](#1412-vendor-packages)
 15. [Daemon and client configuration](#15-daemon-and-client-configuration): [the `daemon` block](#151-the-daemon-block), [the client file `top.afkd`](#152-the-client-file-topafkd)
 16. [Load-time validation](#16-load-time-validation): [when it runs](#161-when-it-runs), [the diagnostic shape](#162-the-diagnostic-shape), [errors by area](#163-errors-by-area), [warnings](#164-warnings), [the catalogue](#165-the-catalogue)
 17. [Runtime](#17-runtime): [when things are evaluated](#171-when-things-are-evaluated), [run data](#172-run-data), [the current directory](#173-the-current-directory), [the child environment](#174-the-child-environment), [locals and state](#175-locals-and-state), [stops, timeouts and teardown](#176-stops-timeouts-and-teardown), [the run tree](#177-the-run-tree)
@@ -261,7 +261,7 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 `sandbox` is both a definition kind and the prelude's withable `sandbox(…)` (§4.12).
 
 - No reserved word may be declared: not as a constant, definition, proc, parameter, local, loop variable or field, not as an `import … as` name, and not as a package directory's name.
-- Nothing else is reserved. The std packages, `core`, `fs`, `git`, `env`, `daemon`, `time`, `strconv` and the trigger kinds, are bound only in a file that imports them, and are free names anywhere else. `daemon { … }` is the daemon's settings block wherever it stands, read by the word and the brace after it.
+- Nothing else is reserved. The std packages, `core`, `fs`, `git`, `env`, `daemon`, `time`, `strconv`, `json` and the trigger kinds, are bound only in a file that imports them, and are free names anywhere else. `daemon { … }` is the daemon's settings block wherever it stands, read by the word and the brace after it.
 
 **Errors**
 
@@ -867,9 +867,10 @@ A call that can fail returns its failure as a value: its package's error type, `
 | `git.Error` | `message` | `git.is_merged`, beside its answer |
 | `daemon.Error` | `message`, `service` | every `daemon.*` call |
 | `strconv.Error` | `message` | `strconv.parse_int` and `strconv.parse_float`, beside the number |
+| `json.Error` | `message`, `path` | `json.string`, `json.int`, `json.float`, `json.bool`, `json.strings` and `json.ints`, beside the value |
 | `<leaf>.Error` | `message` | every action of a plugin, such as `kanban.Error` |
 
-- `message` is why the call failed, in words. `path` is the path as the call was given it. `service` names the service a `daemon` call named, and is `""` for a call that names none.
+- `message` is why the call failed, in words. `path` is the path as the call was given it: a file's for `fs`, the JSON path for `json`. `service` names the service a `daemon` call named, and is `""` for a call that names none.
 - An error is tested against `nil`, which narrows it (§2.6). It has no `ok` and no `duration`, it never compares with another error, it does not interpolate (write `#{err.message}`), and no literal builds one.
 - An error type is an ordinary type, as §2.8's are: a parameter, a return value, a field, a `T?`.
 - When a failure ends the run, and when it does not, is §4.13.
@@ -895,7 +896,7 @@ $ echo #{n}
 - `a condition is a bool, found kanban.Error?`. Hint: `compare it with nil: moved != nil`.
 - `cannot interpolate an fs.Error`. Hint: `interpolate one of its fields: #{err.<field>}`. Before the check it is `cannot interpolate an fs.Error?`, hint `err is nil when the call worked: check it first, then read a field: if err != nil { … #{err.message} … }`.
 - `unknown type "fs.Eror"`. Hint: `fs's only type is fs.Error`.
-- `unknown type "afkd.Result"`. Hint: `a call that can fail returns its package's error, nil when it worked: fs.Error, git.Error, daemon.Error, strconv.Error, or <plugin>.Error for a plugin's actions`.
+- `unknown type "afkd.Result"`. Hint: `a call that can fail returns its package's error, nil when it worked: fs.Error, git.Error, daemon.Error, strconv.Error, json.Error, or <plugin>.Error for a plugin's actions`.
 
 ### 2.10 Plugin handle types
 
@@ -1215,7 +1216,7 @@ arg  = expr | identifier '=' expr
 - An argument list over several lines follows the comma rules of lists (§1.7).
 - A value of a proc type is called as a proc is, `step(dir)` or `c.run(dir)`, its arguments positional only, since a proc type's parameter names do not count (§2.7).
 - A call is an expression. A call that returns nothing stands only as a statement.
-- A call to a proc that returns several values stands only on the right of a destructuring, `a, b := f()` or `a, b = f()`, or of `_ = f()`. Its values are never spread: `g(f())` and `return f()` pass one value. The std calls that return a value and their package's error, `fs.read_file`, `git.is_merged`, `strconv.parse_int` and `strconv.parse_float`, are such calls.
+- A call to a proc that returns several values stands only on the right of a destructuring, `a, b := f()` or `a, b = f()`, or of `_ = f()`. Its values are never spread: `g(f())` and `return f()` pass one value. The std calls that return a value and their package's error, `fs.read_file`, `git.is_merged`, `strconv.parse_int`, `strconv.parse_float` and the `json` getters, are such calls.
 - A call never fails the run by itself: its failure is a value the caller reads (§4.13). A call whose value is never used is a warning (§4.2).
 
 <!-- validate: decl -->
@@ -1253,7 +1254,7 @@ nightly :: proc() {
 - `expected string, found int`, for an argument of the wrong type, with a note at the parameter.
 - `agent "<name>" is sent to, not called`. Hint: `send it a prompt: critic <- prompt`.
 - `<kind> "<name>" is not callable`, as in `constant "LIMIT" is not callable`, with the note `only procs, prelude functions, std functions and plugin actions are called`. Hint: `remove the ( ) to read it: LIMIT`.
-- `<callee> returns 2 values, where one value is expected`. Hint: `destructure them first, one name per value: a, b := split(…)`, and for the std calls `text, err := fs.read_file(…)`, `merged, err := git.is_merged(…)` or `n, err := strconv.parse_int(…)`.
+- `<callee> returns 2 values, where one value is expected`. Hint: `destructure them first, one name per value: a, b := split(…)`, and for the std calls `text, err := fs.read_file(…)`, `merged, err := git.is_merged(…)`, `n, err := strconv.parse_int(…)`, `value, err := json.string(…)` or `values, err := json.strings(…)`.
 - `<callee> returns nothing, so it is a statement only`. Hint: `call it on a line of its own`.
 - `plugin kanban has no action "<name>"`. Hint: `its actions are add_label, add_member, comment or move_to`, or the nearest.
 - `prelude function "sh" is not a value`, and `fs.read_file is a function`, for a function read without a call. Hint: `call it: sh(…)`.
@@ -1777,7 +1778,7 @@ deploy :: service(manual) {
 
 A timed-out call is a failed result like any other: only a `$` line on its own turns it into a failed run. A missing key read is `nil`, not a failure.
 
-**Calls that return a value and an error.** `fs.read_file` gives its text and an `fs.Error?`, `git.is_merged` its answer and a `git.Error?`, and `strconv.parse_int` and `strconv.parse_float` the number and a `strconv.Error?`. Destructure the call and read the error, or drop the error with `_`. None has a one-value form: where one value is expected, the call is §3.7's multi-value error. `??` and `== nil` read absence, not a failure, so on such a call each is an error whose hint destructures it.
+**Calls that return a value and an error.** `fs.read_file` gives its text and an `fs.Error?`, `git.is_merged` its answer and a `git.Error?`, `strconv.parse_int` and `strconv.parse_float` the number and a `strconv.Error?`, and the `json` getters the value they read and a `json.Error?`. Destructure the call and read the error, or drop the error with `_`. None has a one-value form: where one value is expected, the call is §3.7's multi-value error. `??` and `== nil` read absence, not a failure, so on such a call each is an error whose hint destructures it.
 
 <!-- validate: steps -->
 ```afkd
@@ -3706,6 +3707,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "core:daemon"` | `daemon` | `daemon.start`, `daemon.stop`, `daemon.restart`, `daemon.run`, `daemon.reload`, `daemon.quit`, `daemon.set_capacity`, `daemon.reset_capacity`, `daemon.Error` | §14.6, §14.7 |
 | `import "core:time"` | `time` | `time.sleep`, `time.now`, `time.since`, `time.to_unix`, `time.Time` | §14.8 |
 | `import "core:strconv"` | `strconv` | `strconv.parse_int`, `strconv.parse_float`, `strconv.Error` | §14.9 |
+| `import "core:json"` | `json` | `json.string`, `json.int`, `json.float`, `json.bool`, `json.strings`, `json.ints`, `json.Error` | §14.10 |
 | `import "core:interval"` | `interval` | the service kind `interval` | §11.2 |
 | `import "core:daily"` | `daily` | the service kind `daily` | §11.3 |
 | `import "core:hourly"` | `hourly` | the service kind `hourly` | §11.4 |
@@ -3713,8 +3715,8 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "core:manual"` | `manual` | the service kind `manual` | §11.8 |
 | `import "core:fswatch"` | `fswatch` | the service kind `fswatch` | §11.6 |
 | `import "core:webhook"` | `webhook` | the service kind `webhook`, `webhook.Request` | §11.7 |
-| `import "vendor:claude"` | `claude` | the agent kind `claude`, `claude.Agent`, `claude.Reply`, `claude.Session`, `claude.session_open` | §7, §14.11 |
-| `import "vendor:codex"` | `codex` | the agent kind `codex`, `codex.Agent`, `codex.Reply`, `codex.Session`, `codex.session_open` | §7, §14.11 |
+| `import "vendor:claude"` | `claude` | the agent kind `claude`, `claude.Agent`, `claude.Reply`, `claude.Session`, `claude.session_open` | §7, §14.12 |
+| `import "vendor:codex"` | `codex` | the agent kind `codex`, `codex.Agent`, `codex.Reply`, `codex.Session`, `codex.session_open` | §7, §14.12 |
 
 - **Under one name, in one file.** A std import binds its name in that file only: the table's, or its `as` name. `import "core:fs" as std_fs` gives `std_fs.read_file` and `std_fs.Error`, `import "core:interval" as periodic` gives `service(periodic)`, `import "core:webhook" as hook` gives `service(hook)` and `hook.Request`, and `import "vendor:claude" as claude_agent` gives `agent(claude_agent)` and `claude_agent.Reply`.
 - **No std name is reserved.** In a file that does not bind it, a std package's name is free: a package of the config named `claude`, or a proc named `fs` beside `import "core:fs" as std_fs`. Within a file, a std import's name equal to a package's, a plugin's or another std import's is an error at the std import, whose hint renames one of the two.
@@ -3756,7 +3758,7 @@ triage :: service(hook) {
 **Errors**
 
 - `unknown collection "<name>"`, as in `unknown collection "acme"`. Hint: `std packages come from core, as in import "core:fs", and agent kinds from vendor, as in import "vendor:claude"`.
-- `unknown std package "<path>"`, and `unknown vendor package "<path>"`, with the note `the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:interval, core:daily, core:hourly, core:monthly, core:manual, core:fswatch, core:webhook`, or `the vendor packages are vendor:claude, vendor:codex`. Hint: `did you mean import "core:fs"?`, or `import one of the packages the note lists`.
+- `unknown std package "<path>"`, and `unknown vendor package "<path>"`, with the note `the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:json, core:interval, core:daily, core:hourly, core:monthly, core:manual, core:fswatch, core:webhook`, or `the vendor packages are vendor:claude, vendor:codex`. Hint: `did you mean import "core:fs"?`, or `import one of the packages the note lists`.
 - `"<name>" is also a <what> imported in this file`, where `<what>` is `package`, `plugin` or `std package`, with the note `the package import is here (daemon.afkd:3)`. Hint: `import one of them under another name: import "core:daily" as std_daily or import "shared" as shared_pkg`, with `claude_agent` for a vendor package.
 - `<name> is not imported in this file`, as in `fs is not imported in this file`, `service kind hourly is not imported in this file` and `agent kind claude is not imported in this file`, with the note `a name from a std collection needs its import in each file that uses it`. Hint: `add import "core:fs" at the top of the file`.
 - `afkd.Run is now core.Run`, and the same for each retired spelling, with that note. Hint: `write core.Run, and add import "core" at the top of the file`, or `write core.Run` in a file that imports it.
@@ -3776,7 +3778,7 @@ A name that is not dotted resolves to the first of these that has it:
 - **No shadowing.** A local or a local definition never reuses a name of levels 1 to 4 that is visible where it is declared (§4.3, §5.6).
 - **No two meanings.** A top-level name of a package equal to a name one of its files imports is an error, and so are two imports of one file that bind one name (§12.4). So the order decides nothing for a name that resolves at all.
 - **Dotted names** resolve by their first segment, `a` in `a.b`, through the same levels: a local's field, a local definition's member, a top-level name's field or member, `shared.REPO` off a package, `kanban.move_to` off a plugin, `fs.read_file` off a std package.
-- **Std names without their import.** Where nothing else binds it, a std package's default name still resolves, before the prelude, as §12.5's missing-import error: a function of `fs`, `git`, `env`, `daemon`, `time` or `strconv`, a type such as `core.Run` or `webhook.Request`, and a kind such as `service(daily)` or `agent(claude)`. A file that imports the package under another name gets no such fallback.
+- **Std names without their import.** Where nothing else binds it, a std package's default name still resolves, before the prelude, as §12.5's missing-import error: a function of `fs`, `git`, `env`, `daemon`, `time`, `strconv` or `json`, a type such as `core.Run` or `webhook.Request`, and a kind such as `service(daily)` or `agent(claude)`. A file that imports the package under another name gets no such fallback.
 - A name that resolves nowhere is `unknown name "<name>"` (§1.4), whose hint names the nearest visible name, the plugin or package import that would bind it, or the std function it may mean.
 
 **Errors**
@@ -4080,8 +4082,9 @@ The prelude is built in. Everything else is a std package of the `core` or `vend
 | `core:daemon` | `daemon` | the running daemon: its services, itself and its lanes | §14.6, §14.7 |
 | `core:time` | `time` | waiting | §14.8 |
 | `core:strconv` | `strconv` | text to numbers | §14.9 |
-| `core:interval`, `core:daily`, `core:hourly`, `core:monthly`, `core:manual`, `core:fswatch`, `core:webhook` | the kind's name | a service kind each | §14.10 |
-| `vendor:claude`, `vendor:codex` | `claude`, `codex` | an agent kind each, its types and `session_open` | §14.11 |
+| `core:json` | `json` | values out of JSON text | §14.10 |
+| `core:interval`, `core:daily`, `core:hourly`, `core:monthly`, `core:manual`, `core:fswatch`, `core:webhook` | the kind's name | a service kind each | §14.11 |
+| `vendor:claude`, `vendor:codex` | `claude`, `codex` | an agent kind each, its types and `session_open` | §14.12 |
 
 - **Paths are relative to the current directory**: the service's `work_dir`, or the worktree inside `with git.worktree(…)` (§17.3). An `fs.Error`'s `path` is the path as the call was given it.
 - **No call fails the run by itself** (§4.13). A function that can fail returns a `core.Process_Result` or its package's error, `nil` when it worked. The few faults that do fail the run are listed with their functions.
@@ -4437,7 +4440,70 @@ $ echo #{n} #{ratio}
 - `== nil cannot read the error strconv.parse_int returns`. Hint: `destructure it and test the error, nil when the call worked: _, err := strconv.parse_int(…), then if err != nil { … }`.
 - `strconv is not imported in this file` (§12.5).
 
-### 14.10 Trigger packages
+### 14.10 `json`
+
+| Signature | Does |
+| --- | --- |
+| `json.string(text: string, path: string) -> (string?, json.Error?)` | the string at `path` in `text`, or `nil` where the path reaches nothing, and `nil`; or `nil` and why it cannot be read |
+| `json.int(text: string, path: string) -> (int?, json.Error?)` | the same for an `int` |
+| `json.float(text: string, path: string) -> (float?, json.Error?)` | the same for a `float` |
+| `json.bool(text: string, path: string) -> (bool?, json.Error?)` | the same for a `bool` |
+| `json.strings(text: string, path: string) -> (list[string], json.Error?)` | the strings `path` reaches, in document order, and `nil`; or `[]` and why they cannot be read |
+| `json.ints(text: string, path: string) -> (list[int], json.Error?)` | the same for `int`s |
+
+- **Parsed on every call.** `text` is one JSON value (RFC 8259) with only whitespace around it. Each call parses it again, and nothing is kept between calls. Where an object repeats a key, the last one wins.
+- **Paths.** `.` separates keys, `[n]` is an array's item from 0, and `[]` is every item of an array. A key holding `.`, `[` or `]` is written `["a.b"]`, whose only escapes are `\"` and `\\`. `""` is the whole document. A bare key holds any other character, spaces and unicode included.
+- **`[]` is for the list getters**, and each `[]` flattens one level: `rows[][]` reads the items of an array of arrays. A list getter's path with no `[]` reads the items of the array it reaches, so `"tags"` reads as `"tags[]"`.
+- **Nothing there is `nil`.** For a single getter, a missing key, an index out of range or a `null`, at the end of the path or on the way, is `nil` with no error. For a list getter, nothing before its first `[]` is `[]` with no error.
+- **Every item counts.** After a list getter's first `[]`, an item that is `null`, missing or of another type is an error that names its index, so no row drops out unseen.
+- **Another type is an error** that names where it stands and both types, as in `total is a number, not a string`.
+- **`json.int`** takes a number written as an integer, with no fraction or exponent, that fits in 64 bits: `0.25`, `1.0` and `1e2` are errors. **`json.float`** takes any number.
+- **Limits.** Text over 16 MiB (16 777 216 bytes), or nested deeper than 128 arrays and objects, is an error, never a crash.
+- **The error's `message`** says what went wrong, and its `path` is the path as the call was given it. Beside it a single getter's value is `nil` and a list getter's `[]`.
+- Each returns two values, so it stands only where several may: destructured, or under `_ =`. None has a one-value form, and `??` or `== nil` on one is an error whose hint destructures it (§4.13).
+
+Over the text `t` of `{"items":[{"id":"6ac7…","seats":5},{"id":"b2","seats":null}],"total":690,"a.b":true}`:
+
+| Call | Value | Error |
+| --- | --- | --- |
+| `json.string(t, "items[0].id")` | `"6ac7…"` | `nil` |
+| `json.int(t, "total")` | `690` | `nil` |
+| `json.float(t, "total")` | `690.0` | `nil` |
+| `json.int(t, "items[1].seats")` | `nil` | `nil` |
+| `json.string(t, "items[5].id")` | `nil` | `nil` |
+| `json.bool(t, "[\"a.b\"]")` | `true` | `nil` |
+| `json.strings(t, "items[].id")` | `["6ac7…", "b2"]` | `nil` |
+| `json.strings(t, "nope[].id")` | `[]` | `nil` |
+| `json.ints(t, "items[].seats")` | `[]` | `items[1].seats is null, not an int` |
+| `json.string(t, "total")` | `nil` | `total is a number, not a string` |
+| `json.string(t, "items[].id")` | `nil` | `invalid path "items[].id" at character 6: [] takes every item, which only json.strings and json.ints read` |
+| `json.string(t, "a..b")` | `nil` | `invalid path "a..b" at character 3: a key is empty` |
+| `json.string("{\"a\":", "a")` | `nil` | `invalid JSON: EOF while parsing a value at line 1 column 5` |
+
+<!-- validate: steps -->
+```afkd
+page := $ curl -fsS 'https://catalog.example.com/api/rows?missing=true'
+if !page.ok { fail("catalog: #{page.error}") }
+ids, err := json.strings(page.stdout, "items[].id")
+if err != nil { fail("catalog: #{err.path}: #{err.message}") }
+total, _ := json.int(page.stdout, "total")
+for id in ids {
+  $ echo #{id} of #{total ?? 0}
+}
+note, _ := json.string(page.stdout, "meta.note")
+$ echo #{note ?? "no note — 日本"}
+```
+
+**Errors**
+
+- `json.string returns 2 values, where one value is expected`. Hint: `destructure them first, one name per value: value, err := json.string(…)`, and for a list getter `values, err := json.strings(…)`.
+- `?? cannot read the error json.int returns`. Hint: `destructure it and check the error: value, err := json.int(…), then if err != nil { value = 0 }`.
+- `== nil cannot read the error json.bool returns`. Hint: `destructure it and test the error, nil when the call worked: _, err := json.bool(…), then if err != nil { … }`.
+- `json.Error has no field "<field>"`. Hint: `its fields are message and path`.
+- `std namespace json has no member "<name>"`. Hint: `its members are string, int, float, bool, strings and ints`.
+- `json is not imported in this file` (§12.5).
+
+### 14.11 Trigger packages
 
 Each compiled-in service kind is a package of its own, which binds the kind's name. Chapter 11 has each kind's settings and slots.
 
@@ -4461,7 +4527,7 @@ Each compiled-in service kind is a package of its own, which binds the kind's na
 - `std package core is not a value`. Hint: `core declares only types, such as core.Run`.
 - `service kind hourly is not imported in this file` (§11.1).
 
-### 14.11 Vendor packages
+### 14.12 Vendor packages
 
 `vendor:claude` and `vendor:codex` are afkd's compiled-in agent kinds, a package each.
 
@@ -4797,7 +4863,7 @@ Each run records a tree of what it did, one node per:
 | `parallel`, and each branch it started | `parallel` or `parallel(max=N)`, and `branch <i>`, counted from 1 |
 
 - A node holds its children, its wall time and its outcome: ok, failed, killed or skipped. A command's node holds its output's size in lines.
-- `with env.vars(…)` opens no node, since the values it overlays may be secrets. Expressions, `fs.read_file`, the `fs` predicates, `env.get`, the `strconv` calls and `time.now`, `time.since` and `time.to_unix` open none either.
+- `with env.vars(…)` opens no node, since the values it overlays may be secrets. Expressions, `fs.read_file`, the `fs` predicates, `env.get`, the `strconv` calls, the `json` getters and `time.now`, `time.since` and `time.to_unix` open none either.
 - The tree is the run's `trace.jsonl`, in its run directory. `afkd trace <run dir>` renders it offline, and the dashboard's run view renders it live.
 
 ```text

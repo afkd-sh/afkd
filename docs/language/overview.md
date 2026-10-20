@@ -107,7 +107,7 @@ A config is a tree of `.afkd` files. The entry file is `daemon.afkd`; its direct
 
 `import "shared"` loads the package in `shared/`, by its path from the config root, and its names are then read as `shared.name`. Every top-level name in a package is visible to all of its files and to every file that imports it. `import "@scope/name"` imports an installed plugin instead.
 
-`import "core"` and `import "core:fs"` import a std package, from afkd's own `core` collection. Nothing outside the keywords and the prelude (`sh`, `len`, …) is there without one: `core` holds the runtime's types, such as `core.Run`; `core:fs`, `core:git`, `core:env`, `core:daemon`, `core:time` and `core:strconv` hold `fs.read_file`, `git.fetch`, `env.get`, `daemon.start`, `time.sleep` and `strconv.parse_int`; and each service kind comes from its own package: `core:interval`, `core:daily`, `core:hourly`, `core:monthly`, `core:manual`, `core:fswatch` and `core:webhook`. Each file imports what it uses, and `as` renames any import, a package's or a plugin's as well as a std one's, so a package of your own named `fs` sits beside `import "core:fs" as std_fs`. None of these names is reserved. A std name used without its import is an error naming the import to add.
+`import "core"` and `import "core:fs"` import a std package, from afkd's own `core` collection. Nothing outside the keywords and the prelude (`sh`, `len`, …) is there without one: `core` holds the runtime's types, such as `core.Run`; `core:fs`, `core:git`, `core:env`, `core:daemon`, `core:time`, `core:strconv` and `core:json` hold `fs.read_file`, `git.fetch`, `env.get`, `daemon.start`, `time.sleep`, `strconv.parse_int` and `json.string`; and each service kind comes from its own package: `core:interval`, `core:daily`, `core:hourly`, `core:monthly`, `core:manual`, `core:fswatch` and `core:webhook`. Each file imports what it uses, and `as` renames any import, a package's or a plugin's as well as a std one's, so a package of your own named `fs` sits beside `import "core:fs" as std_fs`. None of these names is reserved. A std name used without its import is an error naming the import to add.
 
 <!-- validate: file daemon.afkd -->
 ```afkd
@@ -664,6 +664,7 @@ What a call returns is a type of its own: `sh` returns a `core.Process_Result`, 
 | `daemon.Error?` | `message`, `service` | every `daemon` call |
 | `git.Error?` | `message` | `git.is_merged`'s second value |
 | `strconv.Error?` | `message` | `strconv.parse_int`'s and `strconv.parse_float`'s second value |
+| `json.Error?` | `message`, `path` | the second value of `json.string`, `json.int`, `json.float`, `json.bool`, `json.strings` and `json.ints` |
 | `kanban.Error?` | `message` | every action of a plugin, here `kanban`'s |
 
 `core.Scope` is the one exception: it is valid only directly after `with`, so no parameter, return or field type may name it. The rest, results, errors and replies included, go anywhere a type goes. No type fits every agent: a parameter that takes one names its kind, so `ask` below takes only a claude agent, and a codex one passed to it is a load error naming both kinds.
@@ -1051,7 +1052,7 @@ Full rules: [`fail`](../lang-v2.md#710-fail), [failure semantics](../lang-v2.md#
 
 ### Checking a failure
 
-No call fails the run by itself. A call that can fail returns a result, a reply or an error: `sh` and `git.fetch` return a result, a send with `<-` a reply, and the `fs` calls that change the disk, `daemon` calls and plugin actions their error, `nil` when they worked; `fs.read_file` and the `strconv` parses return their value and then their error. Wherever the call stands, the run carries on, and the failure is yours to handle: a result's `.ok` is `false` and its `.error` says why, an error is not `nil` and its `.message` says why. To stop the run on one, check it with `if` and call `fail`. To ignore one on purpose, drop the value with `_ =`.
+No call fails the run by itself. A call that can fail returns a result, a reply or an error: `sh` and `git.fetch` return a result, a send with `<-` a reply, and the `fs` calls that change the disk, `daemon` calls and plugin actions their error, `nil` when they worked; `fs.read_file`, the `strconv` parses and the `json` getters return their value and then their error. Wherever the call stands, the run carries on, and the failure is yours to handle: a result's `.ok` is `false` and its `.error` says why, an error is not `nil` and its `.message` says why. To stop the run on one, check it with `if` and call `fail`. To ignore one on purpose, drop the value with `_ =`.
 
 A call whose value is never used, standing alone as a statement, is a load warning whose hint writes the check and the `_ =`. Only a `$` line on its own fails the run when its command fails, besides `fail` itself, a proc that failed, and run-time faults such as an index out of range.
 

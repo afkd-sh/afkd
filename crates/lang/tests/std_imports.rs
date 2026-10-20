@@ -322,10 +322,12 @@ fn time_reads_are_core_time() {
     assert_eq!(std_lets(aliased.path()), reads);
 }
 
-/// The spec's std examples, §14.9's `strconv`, §14.2's `fs.write_file` and §14.8's
-/// time-bounded loop, as check cases: each case's body after its two header lines.
-const SPEC_EXAMPLES: [&str; 3] = [
+/// The spec's std examples, §14.9's `strconv`, §14.2's `fs.write_file`, §14.8's
+/// time-bounded loop and §14.10's loop over an API answer, as check cases: each case's
+/// body after its two header lines.
+const SPEC_EXAMPLES: [&str; 4] = [
     include_str!("conformance/calls/strconv_spec_example.afkd"),
+    include_str!("conformance/calls/json_spec_example.afkd"),
     include_str!("conformance/calls/fs_write_file_spec_example.afkd"),
     include_str!("conformance/calls/time_spec_example.afkd"),
 ];
@@ -360,7 +362,7 @@ tally :: service(manual) {{
     )
 }
 
-/// The std functions `tally`'s slot destructures into locals, as the IR lowers them.
+/// The std calls the one service's `on_run` binds to locals, as the IR lowers them.
 fn std_lets(dir: &std::path::Path) -> Vec<(Option<&'static str>, &'static str)> {
     let program = build_ir(dir, &[], &[]).unwrap_or_else(|errors| panic!("lowers:\n{errors}"));
     let Some(SettingValue::Code(code)) = program.services[0].settings.get("on_run") else {
@@ -413,6 +415,48 @@ fn strconv_is_core_strconv() {
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
     assert_eq!(std_lets(aliased.path()), parses);
+}
+
+/// A service that reads a catalog's answer with `core:json`, the file's std imports
+/// `imports` and the package read off `ns`.
+fn catalog(imports: &str, ns: &str) -> String {
+    format!(
+        r##"import "core"; import "core:manual"{imports}
+
+catalog :: service(manual) {{
+  on_run(run: core.Run) {{
+    page := sh("printf '%s' '{{\"items\":[{{\"id\":\"6ac7…\"}}],\"total\":690}}'")
+    ids, _ := {ns}.strings(page.stdout, "items[].id")
+    total, _ := {ns}.int(page.stdout, "total")
+    key, _ := {ns}.string(page.stdout, "items[0].key")
+    $ echo "#{{len(ids)}} #{{total ?? 0}} #{{key ?? "日本 — ✓"}}"
+  }}
+}}
+"##
+    )
+}
+
+#[test]
+fn json_is_core_json() {
+    // `json.strings`, `json.int` and the other getters are `core:json`'s (§14.10), read
+    // off the name the file binds. Without the import they are an error, and a misspelt
+    // member another: `packages/json_not_imported` and `packages/json_has_no_member`.
+    let getters = [
+        (None, "sh"),
+        (Some("json"), "strings"),
+        (Some("json"), "int"),
+        (Some("json"), "string"),
+    ];
+    let imported = config_dir(&[("daemon.afkd", &catalog("; import \"core:json\"", "json"))]);
+    assert_typecheck(imported.path(), &[], &[], "");
+    assert_eq!(std_lets(imported.path()), getters);
+
+    let aliased = config_dir(&[(
+        "daemon.afkd",
+        &catalog("; import \"core:json\" as api", "api"),
+    )]);
+    assert_typecheck(aliased.path(), &[], &[], "");
+    assert_eq!(std_lets(aliased.path()), getters);
 }
 
 #[test]

@@ -1,0 +1,19 @@
+// case: run
+// spec: 14.10
+// Arrays nested 128 deep, the most a getter reads, parse, and a path of 128 indices
+// reaches the value inside them.
+import "core"; import "core:manual"; import "core:json"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    deep := "\"日本 ✓\""
+    path := ""
+    for _ in 0..<128 {
+      deep = "[" + deep + "]"
+      path = path + "[0]"
+    }
+    value, err := json.string(deep, path)
+    if err != nil { fail(err.message) }
+    $ echo #{value ?? "?"}
+  }
+}

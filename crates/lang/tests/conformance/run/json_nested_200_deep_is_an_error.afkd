@@ -1,0 +1,22 @@
+// case: run
+// spec: 14.10
+// Objects nested 200 deep, on the text's second line, are an error at the 129th `{`,
+// never a crash. The column counts bytes, as the parser's own errors do: each level
+// before it is `{"名前":`, 10 bytes.
+import "core"; import "core:manual"; import "core:json"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    deep := "1"
+    path := "名前"
+    for _ in 0..<200 {
+      deep = "{\"名前\":" + deep + "}"
+    }
+    for _ in 0..<199 {
+      path = path + ".名前"
+    }
+    _, err := json.int("\n" + deep, path)
+    if err != nil { fail(err.message) }
+    $ echo never
+  }
+}

@@ -1,0 +1,19 @@
+// case: run
+// spec: 14.10
+// A text of exactly 16 MiB, 16 777 216 bytes, is within the limit: `1` and the spaces
+// after it parse.
+import "core"; import "core:manual"; import "core:json"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    text := "1"
+    pad := " "
+    for _ in 0..<24 {
+      text = text + pad
+      pad = pad + pad
+    }
+    n, err := json.int(text, "")
+    if err != nil { fail(err.message) }
+    $ echo #{len(text)} #{n ?? 0}
+  }
+}

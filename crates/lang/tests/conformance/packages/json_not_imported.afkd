@@ -1,0 +1,14 @@
+// case: fail
+// spec: 3.4, 14.10
+// `json` is `core:json`'s (§14.10): without the import it is an error like every
+// `core:` namespace's, once, at the file's first use.
+import "core"; import "core:manual"
+
+catalog :: service(manual) {
+  on_run(run: core.Run) {
+    page := sh("printf '%s' '{\"items\":[{\"id\":\"6ac7…\"}],\"total\":690}'")
+    ids, _ := json.strings(page.stdout, "items[].id") // error: json is not imported in this file // hint: add import "core:json" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+    total, _ := json.int(page.stdout, "total")
+    $ echo #{len(ids)} #{total ?? 0}
+  }
+}

@@ -1923,7 +1923,7 @@ Full rules: [failure rules](reference.md#413-failure-rules), [shell lines](refer
 
 ### 10.3 Calls that return an error
 
-Some calls return an error value instead: the `fs` calls that can fail, `git.is_merged` and `strconv`'s parsers. It is `nil` when the call worked, and an error with a `message` when it did not.
+Some calls return an error value instead: the `fs` calls that can fail, `git.is_merged`, `strconv`'s parsers and the `json` getters. It is `nil` when the call worked, and an error with a `message` when it did not.
 
 <!-- validate: steps -->
 ```afkd
@@ -1953,7 +1953,24 @@ if !merged {
 - `fs.read_file` returns two values, the text and an `fs.Error?`, and `git.is_merged` its answer and a `git.Error?`. Destructure them, as section 5.3 did a proc's two values. `strconv.parse_int` works the same way.
 - To go on after an error, assign a fallback, as `notes` does when the file is missing.
 
-Full rules: [error types](reference.md#29-error-types), [failure rules](reference.md#413-failure-rules), [`fs`](reference.md#143-fs).
+**Looping over an API answer.** An API answers in JSON text. A `$` command used as a value fetches it, and the `core:json` getters read values out of it by a path, so a loop over the rows of an answer is written in afkd:
+
+<!-- validate: steps -->
+```afkd
+page := $ curl -fsS 'https://catalog.example.com/api/rows?missing=true&limit=50'
+if !page.ok { fail("catalog: #{page.error}") }
+ids, err := json.strings(page.stdout, "items[].id")
+if err != nil { fail("catalog: #{err.message}") }
+for id in ids {
+  reply := researcher <- "Fill catalog row #{id} — 日本語の行も."
+  if !reply.ok { fail("researcher: #{reply.error}") }
+}
+```
+
+- `"items[].id"` reads the `id` of every item of `items`, in order. A path that reaches nothing gives `[]` and no error, so an answer with no rows sends nothing.
+- `err` is set when the answer cannot be read as asked: text that is not JSON, or an item whose `id` is missing or not a string, as in `items[1].id is missing, not a string`. The single getters, such as `json.string`, give `nil` for a value that is not there.
+
+Full rules: [error types](reference.md#29-error-types), [failure rules](reference.md#413-failure-rules), [`fs`](reference.md#143-fs), [`json`](reference.md#1410-json).
 
 ### 10.4 When a value is missing
 

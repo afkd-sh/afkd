@@ -18,6 +18,10 @@ testutil = []
 [dependencies]
 afkd-lang.workspace = true
 thiserror.workspace = true
+# `core:json`'s parser (lang-v2 §14.10). `unbounded_depth` lifts serde_json's own limit,
+# which refuses the 128th level the language allows; `eval::json` bounds the depth first.
+serde = "1"
+serde_json = { version = "1", features = ["unbounded_depth"] }
 
 [dev-dependencies]
 tempfile = "3"

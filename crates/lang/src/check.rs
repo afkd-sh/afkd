@@ -61,8 +61,8 @@
 //! - **Qualified types** are a std package's types, `core.Run`, `core.Outcome`,
 //!   `core.Process_Result`, `webhook.Request`, `claude.Agent` and `claude.Reply`, under
 //!   the name the file imports the package as ([`collection`](crate::collection)); a
-//!   package's error type (`fs.Error`, `git.Error`, `daemon.Error`, `strconv.Error`, and
-//!   `<leaf>.Error` for every imported provider plugin); each worker kind's agent and reply type of a
+//!   package's error type (`fs.Error`, `git.Error`, `daemon.Error`, `strconv.Error`,
+//!   `json.Error`, and `<leaf>.Error` for every imported provider plugin); each worker kind's agent and reply type of a
 //!   provider plugin, `<leaf>.Agent` and `<leaf>.Reply` for its main kind and
 //!   `<leaf>.Fast_Agent` and `<leaf>.Fast_Reply` for a kind `fast` (§9.3); and a provider
 //!   plugin's handle types, `kanban.Card`, whose fields are `id` and

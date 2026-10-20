@@ -456,6 +456,8 @@ pub enum ErrorOf {
     Daemon,
     /// `strconv.Error`: `message`.
     Strconv,
+    /// `json.Error`: `message` and the `path` the call was given.
+    Json,
     /// A plugin's `<leaf>.Error`, which afkd provides for every imported provider.
     Plugin {
         /// The plugin's install name, `@scope/name`.
@@ -471,6 +473,7 @@ impl ErrorOf {
             "git" => ErrorOf::Git,
             "daemon" => ErrorOf::Daemon,
             "strconv" => ErrorOf::Strconv,
+            "json" => ErrorOf::Json,
             _ => return None,
         })
     }
@@ -484,6 +487,7 @@ impl fmt::Display for ErrorOf {
             ErrorOf::Git => f.write_str("git"),
             ErrorOf::Daemon => f.write_str("daemon"),
             ErrorOf::Strconv => f.write_str("strconv"),
+            ErrorOf::Json => f.write_str("json"),
             ErrorOf::Plugin { install } => {
                 f.write_str(install.rsplit('/').next().unwrap_or(install))
             }
@@ -592,7 +596,7 @@ pub(crate) const CORE_TYPES: [&str; 7] = [
 pub(crate) const PROCESS_RESULT_FIELDS: [&str; 6] =
     ["ok", "code", "stdout", "stderr", "error", "duration"];
 
-/// The fields of an `fs.Error` (§5.4).
+/// The fields of an `fs.Error` and a `json.Error` (§5.4).
 pub(crate) const FS_ERROR_FIELDS: [&str; 2] = ["message", "path"];
 
 /// The fields of a `daemon.Error` (§5.4).
@@ -629,7 +633,7 @@ pub(crate) fn builtin_field(
         ),
         Type::Error(of) => {
             let fields: &[&str] = match of {
-                ErrorOf::Fs => &FS_ERROR_FIELDS,
+                ErrorOf::Fs | ErrorOf::Json => &FS_ERROR_FIELDS,
                 ErrorOf::Daemon => &DAEMON_ERROR_FIELDS,
                 ErrorOf::Git | ErrorOf::Strconv | ErrorOf::Plugin { .. } => &ERROR_FIELDS,
             };
@@ -928,6 +932,7 @@ mod tests {
             ErrorOf::Git,
             ErrorOf::Daemon,
             ErrorOf::Strconv,
+            ErrorOf::Json,
             kanban,
         ]
         .into_iter()
@@ -940,6 +945,7 @@ mod tests {
                 "git.Error",
                 "daemon.Error",
                 "strconv.Error",
+                "json.Error",
                 "kanban.Error"
             ]
         );
@@ -952,10 +958,15 @@ mod tests {
             with_article(&Type::optional(Type::Error(ErrorOf::Strconv))),
             "a strconv.Error?"
         );
+        assert_eq!(
+            with_article(&Type::optional(Type::Error(ErrorOf::Json))),
+            "a json.Error?"
+        );
         assert!(!Type::Error(ErrorOf::Fs).comparable());
         assert!(!Type::Error(ErrorOf::Fs).interpolates());
         assert_eq!(ErrorOf::std("daemon"), Some(ErrorOf::Daemon));
         assert_eq!(ErrorOf::std("strconv"), Some(ErrorOf::Strconv));
+        assert_eq!(ErrorOf::std("json"), Some(ErrorOf::Json));
         assert_eq!(ErrorOf::std("afkd"), None);
     }
 

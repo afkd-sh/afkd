@@ -55,7 +55,7 @@ pub struct StdPackage {
 }
 
 /// The std collections, `core` first, then `vendor`.
-pub const PACKAGES: [StdPackage; 16] = [
+pub const PACKAGES: [StdPackage; 17] = [
     StdPackage {
         path: "core",
         binds: "core",
@@ -107,6 +107,14 @@ pub const PACKAGES: [StdPackage; 16] = [
     StdPackage {
         path: "core:strconv",
         binds: "strconv",
+        kinds: &[],
+        agent: None,
+        types: &["Error"],
+        namespace: true,
+    },
+    StdPackage {
+        path: "core:json",
+        binds: "json",
         kinds: &[],
         agent: None,
         types: &["Error"],
@@ -225,8 +233,8 @@ fn of_agent(kind: &str) -> Option<&'static StdPackage> {
 }
 
 /// The names the std imports bind by default, in the collections' order: `core`, `fs`,
-/// `git`, `env`, `daemon`, `time`, `strconv`, `interval`, `daily`, `hourly`, `monthly`,
-/// `manual`, `fswatch`, `webhook`, `claude`, `codex`.
+/// `git`, `env`, `daemon`, `time`, `strconv`, `json`, `interval`, `daily`, `hourly`,
+/// `monthly`, `manual`, `fswatch`, `webhook`, `claude`, `codex`.
 pub fn std_names() -> Vec<&'static str> {
     PACKAGES.iter().map(|p| p.binds).collect()
 }
@@ -656,8 +664,8 @@ impl StdBindings {
         match ty {
             "Result" => StdType::Unknown(
                 "a call that can fail returns its package's error, nil when it worked: \
-                 fs.Error, git.Error, daemon.Error, strconv.Error, or <plugin>.Error for a \
-                 plugin's actions"
+                 fs.Error, git.Error, daemon.Error, strconv.Error, json.Error, or \
+                 <plugin>.Error for a plugin's actions"
                     .to_string(),
             ),
             "Webhook_Request" => self.renamed(&old, known("core:webhook"), "Request"),
@@ -848,6 +856,7 @@ mod tests {
                 "core:daemon",
                 "core:time",
                 "core:strconv",
+                "core:json",
                 "core:interval",
                 "core:daily",
                 "core:hourly",
@@ -862,8 +871,8 @@ mod tests {
         assert_eq!(
             std_names(),
             [
-                "core", "fs", "git", "env", "daemon", "time", "strconv", "interval", "daily",
-                "hourly", "monthly", "manual", "fswatch", "webhook", "claude", "codex"
+                "core", "fs", "git", "env", "daemon", "time", "strconv", "json", "interval",
+                "daily", "hourly", "monthly", "manual", "fswatch", "webhook", "claude", "codex"
             ]
         );
         let agents: Vec<&str> = PACKAGES.iter().filter_map(|p| p.agent).collect();
@@ -956,8 +965,8 @@ mod tests {
         assert_eq!(
             split.labels[1].message,
             "the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, \
-             core:strconv, core:interval, core:daily, core:hourly, core:monthly, core:manual, \
-             core:fswatch, core:webhook"
+             core:strconv, core:json, core:interval, core:daily, core:hourly, core:monthly, \
+             core:manual, core:fswatch, core:webhook"
         );
         let acme = find("acme:x", Span::default()).unwrap_err();
         assert_eq!(acme.message, "unknown collection \"acme\"");

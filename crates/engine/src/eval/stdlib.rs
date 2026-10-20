@@ -1,8 +1,8 @@
-//! The std namespaces (lang-v2 §14.2-§14.5, §14.8, §14.9) and `float`, `int`, `has_key`
+//! The std namespaces (lang-v2 §14.2-§14.5, §14.8-§14.10) and `float`, `int`, `has_key`
 //! and `contains` (§14.1): each over the seam or the interpreter's leaf that does it,
 //! its outcome a value, `nil` or a package's error, or a `core.Process_Result`; and the
 //! vendor packages' `session_open` (§9.5), which only makes a value. `time.now` reads
-//! both clocks, and it, `time.since` and `time.to_unix` open no node.
+//! both clocks, and it, `time.since`, `time.to_unix` and the json getters open no node.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -13,6 +13,7 @@ use afkd_lang::ir::{Arg, DefRef};
 use afkd_lang::{Float, LifecycleAction, MAX_QUEUE_PARALLELISM};
 
 use super::frame::Frame;
+use super::json::{self, Want};
 use super::leaves::{control_of, targets_self};
 use super::value::{self, CallError, CallResult, Session, Time, Val};
 use super::{expected, ms, spelled, Evaluator, Fault, SelfAction};
@@ -88,6 +89,39 @@ impl Evaluator<'_, '_> {
         })
     }
 
+    /// A json getter's two values (§14.10): a single getter's value, `nil` where the path
+    /// reaches nothing, or with `list` a list getter's values, and `nil`; or `nil` or `[]`
+    /// and the `json.Error` of why they cannot be read, whose `path` is the path as given.
+    fn json_get(
+        &self,
+        frame: &mut Frame,
+        args: &[Arg],
+        want: Want,
+        list: bool,
+        ctx: &RunContext,
+    ) -> Result<Val, Fault> {
+        let [text, path] = self.bind(frame, args, ["text", "path"], ctx)?;
+        let text = string(frame, text, "the JSON text")?;
+        let path = string(frame, path, "the path")?;
+        let got = if list {
+            json::list(&text, &path, want).map(Val::List)
+        } else {
+            json::one(&text, &path, want).map(|value| value.unwrap_or(Val::Nil))
+        };
+        Ok(Val::Values(match got {
+            Ok(value) => vec![value, Val::Nil],
+            Err(message) => {
+                let empty = if list {
+                    Val::List(Vec::new())
+                } else {
+                    Val::Nil
+                };
+                let error = CallError::new(message).with("path", path);
+                vec![empty, Val::Error(Box::new(error))]
+            }
+        }))
+    }
+
     /// Calls the std function `name` of namespace `ns`, or of the prelude when `ns` is
     /// `None`, that `sh`, `len` and `delete_key` aside.
     pub(super) fn std(
@@ -133,6 +167,12 @@ impl Evaluator<'_, '_> {
                     Val::Float(Float::from_int(0)),
                 ))
             }
+            (Some("json"), "string") => self.json_get(frame, args, Want::String, false, ctx),
+            (Some("json"), "int") => self.json_get(frame, args, Want::Int, false, ctx),
+            (Some("json"), "float") => self.json_get(frame, args, Want::Float, false, ctx),
+            (Some("json"), "bool") => self.json_get(frame, args, Want::Bool, false, ctx),
+            (Some("json"), "strings") => self.json_get(frame, args, Want::String, true, ctx),
+            (Some("json"), "ints") => self.json_get(frame, args, Want::Int, true, ctx),
             (None, "float") => match self.bind(frame, args, ["x"], ctx)? {
                 [Some(Val::Int(n))] => Ok(Val::Float(Float::from_int(n))),
                 [other] => Err(frame.fault(expected_opt("float's argument", "an int", other))),
@@ -627,6 +667,7 @@ fn std_section(ns: &str, name: &str) -> &'static str {
         ("env", _) => "14.6",
         ("time", _) => "14.8",
         ("strconv", _) => "14.9",
+        ("json", _) => "14.10",
         _ => "14",
     }
 }
