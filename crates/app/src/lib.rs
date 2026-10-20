@@ -36,7 +36,7 @@
 #![warn(missing_docs)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -130,7 +130,8 @@ mod pluginaction;
 mod plugincall;
 // A plugin action no trigger child serves, run in a child of its own for that one call
 // (lang-v2 §16.3). Reached by the wiring below, which injects it as the engine's
-// `PluginCalls` seam.
+// `PluginCalls` seam, and hands it the providers' settings table it reads at each call.
+use plugincall::ProviderSettings;
 
 mod companion;
 // The companion half of ADR-0082: the daemon runs one child per installed companion,
@@ -847,6 +848,8 @@ fn load_and_build(
         // A throwaway registry: this build constructs and drops, so no lane is ever
         // taken (exactly like the throwaway `ActiveRuns` above).
         &QueueRegistry::new(),
+        // And a throwaway settings table, for the same reason: no call is ever made.
+        &ProviderSettings::new(BTreeMap::new()),
         None,
         None,
         LogFormat::Console,
@@ -1040,6 +1043,11 @@ pub(crate) enum FirstBuild {
         /// one: a second registry would mint a second `heavy`, and the two generations
         /// would run concurrently on what the operator wrote as one lane.
         queues: Arc<QueueRegistry>,
+        /// The shared table of the providers' settings files every built service's
+        /// per-call children are sent (lang-v2 §16.4). Minted here, as `queues` is, and
+        /// returned so every cold reload builds against the same one, and an applied
+        /// reload swaps what it holds.
+        provider_settings: Arc<ProviderSettings>,
         /// The constructed services (one supervised loop per service).
         services: Vec<SupervisedService>,
     },
@@ -1074,12 +1082,15 @@ pub(crate) fn build_first(
     // And the queue registry, for the same reason and in the same place: one lane per
     // name for the whole process, boot and every later reload alike.
     let queues = QueueRegistry::new();
+    // And the providers' settings table: one for the process, which a reload swaps.
+    let provider_settings = ProviderSettings::new(factories::provider_settings(providers, config));
     let services = build_services(
         providers,
         config,
         &process_groups,
         &active_runs,
         &queues,
+        &provider_settings,
         sink_for,
         reporter,
         format,
@@ -1094,6 +1105,7 @@ pub(crate) fn build_first(
         process_groups,
         active_runs,
         queues,
+        provider_settings,
         services,
     })
 }
@@ -1148,7 +1160,9 @@ const RELOAD_NEEDS_CONFINER: &str =
 /// no token and fail to kill its child — so the retained `active_runs` Arc threads through
 /// here too, exactly as `process_groups` does — and so does the retained `queues`
 /// registry, or a cold reload would mint a second lane per name and let a reloaded
-/// service run alongside the very service it declared it must never overlap.
+/// service run alongside the very service it declared it must never overlap. The retained
+/// `provider_settings` table is threaded the same way; the reload's own settings are written
+/// into it only once the reload is applied, never here.
 ///
 /// **The confiner-presence guard (Feedback #1):** the chokepoint's confiner is baked in
 /// at construction. `select_confiner` on the new config is reconciled against
@@ -1172,6 +1186,7 @@ pub(crate) fn build_reload(
     process_groups: &Arc<ChildProcessGroups>,
     active_runs: &Arc<ActiveRuns>,
     queues: &Arc<QueueRegistry>,
+    provider_settings: &Arc<ProviderSettings>,
     sink_for: Option<SinkFor>,
     reporter: Option<Arc<dyn afkd_engine::report::Reporter>>,
     format: LogFormat,
@@ -1196,6 +1211,7 @@ pub(crate) fn build_reload(
                 process_groups,
                 active_runs,
                 queues,
+                provider_settings,
                 sink_for,
                 reporter,
                 format,
@@ -1305,6 +1321,7 @@ fn build_services(
     process_groups: &Arc<ChildProcessGroups>,
     active_runs: &Arc<ActiveRuns>,
     queues: &Arc<QueueRegistry>,
+    provider_settings: &Arc<ProviderSettings>,
     sink_for: Option<SinkFor>,
     reporter: Option<Arc<dyn afkd_engine::report::Reporter>>,
     format: LogFormat,
@@ -1316,6 +1333,7 @@ fn build_services(
         process_groups,
         active_runs,
         queues,
+        provider_settings,
         sink_for,
         reporter,
         format,
@@ -1345,6 +1363,7 @@ fn build_selected(
     process_groups: &Arc<ChildProcessGroups>,
     active_runs: &Arc<ActiveRuns>,
     queues: &Arc<QueueRegistry>,
+    provider_settings: &Arc<ProviderSettings>,
     sink_for: Option<SinkFor>,
     reporter: Option<Arc<dyn afkd_engine::report::Reporter>>,
     format: LogFormat,
@@ -1383,6 +1402,7 @@ fn build_selected(
         process_groups,
         active_runs,
         queues,
+        provider_settings,
         fs: &fs,
         name_width,
         roster: service_roster(config).into(),
@@ -1432,6 +1452,11 @@ struct ConfigWiring<'a> {
     /// bare cross-namespace reference and its qualified spelling get the same slot. A
     /// throwaway on the hermetic `validate`/`doctor` build, where nothing runs.
     queues: &'a Arc<QueueRegistry>,
+    /// The providers' settings files, which each built service's per-call children are
+    /// sent (lang-v2 §16.4): the **same** `Arc` across boot, every cold reload and every
+    /// `instances auto` mint, minted by `build_first`. A throwaway on the hermetic
+    /// `validate`/`doctor` build, where no call is made.
+    provider_settings: &'a Arc<ProviderSettings>,
     /// The real filesystem seam the per-service build reads skill manifests through
     /// (ADR-0044): each service resolves its agents' skills and folds their declared
     /// executables into its host requirements at build time, **read-only** (no
@@ -1537,6 +1562,7 @@ fn build_service(
         process_groups,
         active_runs,
         queues,
+        provider_settings,
         fs,
         name_width,
         roster,
@@ -1947,6 +1973,7 @@ fn build_service(
     // runs.
     .with_plugin_calls(Arc::new(plugincall::PluginCallAdapter::new(
         providers,
+        Arc::clone(provider_settings),
         Arc::clone(process_groups),
     )))
     // Honour the service's `persist_runs` opt-out (default `true`): with `false`, a
@@ -2925,6 +2952,7 @@ mod tests {
             &process_groups,
             &ActiveRuns::new(),
             &QueueRegistry::new(),
+            &ProviderSettings::new(BTreeMap::new()),
             None,
             None,
             LogFormat::Console,
@@ -2958,6 +2986,7 @@ mod tests {
             &process_groups,
             &ActiveRuns::new(),
             &QueueRegistry::new(),
+            &ProviderSettings::new(BTreeMap::new()),
             None,
             None,
             LogFormat::Console,
@@ -3424,6 +3453,7 @@ mod tests {
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
             &QueueRegistry::new(),
+            &ProviderSettings::new(BTreeMap::new()),
             None,
             None,
             LogFormat::Console,
@@ -3682,6 +3712,7 @@ mod tests {
             &process_groups,
             &ActiveRuns::new(),
             &QueueRegistry::new(),
+            &ProviderSettings::new(BTreeMap::new()),
             None,
             None,
             LogFormat::Console,
@@ -4289,6 +4320,7 @@ mod tests {
             &process_groups,
             &ActiveRuns::new(),
             &QueueRegistry::new(),
+            &ProviderSettings::new(BTreeMap::new()),
             None,
             None,
             LogFormat::Console,
@@ -4311,6 +4343,7 @@ mod tests {
             &process_groups,
             &ActiveRuns::new(),
             &QueueRegistry::new(),
+            &ProviderSettings::new(BTreeMap::new()),
             None,
             None,
             LogFormat::Console,
@@ -4350,6 +4383,7 @@ mod tests {
             &process_groups,
             &ActiveRuns::new(),
             &QueueRegistry::new(),
+            &ProviderSettings::new(BTreeMap::new()),
             None,
             None,
             LogFormat::Console,
@@ -4519,6 +4553,7 @@ mod tests {
             &process_groups,
             &ActiveRuns::new(),
             &QueueRegistry::new(),
+            &ProviderSettings::new(BTreeMap::new()),
             None,
             None,
             LogFormat::Console,
@@ -5065,6 +5100,7 @@ mod tests {
             &process_groups,
             &ActiveRuns::new(),
             &QueueRegistry::new(),
+            &ProviderSettings::new(BTreeMap::new()),
             None,
             None,
             LogFormat::Console,
@@ -6219,6 +6255,7 @@ from . import helper
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
             &QueueRegistry::new(),
+            &ProviderSettings::new(BTreeMap::new()),
             None,
             None,
             LogFormat::Console,
@@ -6259,6 +6296,7 @@ from . import helper
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
             &QueueRegistry::new(),
+            &ProviderSettings::new(BTreeMap::new()),
             None,
             None,
             LogFormat::Console,
@@ -6309,6 +6347,7 @@ from . import helper
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
             &retained,
+            &ProviderSettings::new(BTreeMap::new()),
             None,
             None,
             LogFormat::Console,
@@ -6373,6 +6412,7 @@ from . import helper
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
             &queues,
+            &ProviderSettings::new(BTreeMap::new()),
             None,
             None,
             LogFormat::Console,
@@ -6405,6 +6445,7 @@ from . import helper
             &groups,
             &ActiveRuns::new(),
             &QueueRegistry::new(),
+            &ProviderSettings::new(BTreeMap::new()),
             None,
             None,
             LogFormat::Console,
@@ -6437,6 +6478,7 @@ from . import helper
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
             &QueueRegistry::new(),
+            &ProviderSettings::new(BTreeMap::new()),
             None,
             None,
             LogFormat::Console,
@@ -6501,6 +6543,7 @@ from . import helper
             &groups,
             &ActiveRuns::new(),
             &QueueRegistry::new(),
+            &ProviderSettings::new(BTreeMap::new()),
             None,
             None,
             LogFormat::Console,
@@ -6524,6 +6567,7 @@ from . import helper
             &groups,
             &ActiveRuns::new(),
             &QueueRegistry::new(),
+            &ProviderSettings::new(BTreeMap::new()),
             None,
             None,
             LogFormat::Console,
@@ -6563,6 +6607,7 @@ from . import helper
             &groups,
             &ActiveRuns::new(),
             &QueueRegistry::new(),
+            &ProviderSettings::new(BTreeMap::new()),
             None,
             None,
             LogFormat::Console,
@@ -6593,6 +6638,7 @@ from . import helper
             &groups,
             &ActiveRuns::new(),
             &QueueRegistry::new(),
+            &ProviderSettings::new(BTreeMap::new()),
             None,
             None,
             LogFormat::Console,

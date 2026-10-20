@@ -8,7 +8,7 @@ use std::path::Path;
 
 use afkd_lang::ast::{BinaryOp, DefKind};
 use afkd_lang::ir::{
-    Arg, Callee, Code, Companion, DefRef, Expr, Iter, Kind, Param, Part, Program, Setting,
+    Arg, Callee, Code, DefRef, Expr, Iter, Kind, Param, Part, PluginConfig, Program, Setting,
     SettingValue, Settings, StmtKind,
 };
 use afkd_lang::Value;
@@ -587,9 +587,10 @@ beat :: service(manual) {
 }
 
 #[test]
-fn every_installed_companion_is_an_item() {
+fn every_installed_companion_and_configured_provider_is_an_item() {
     // One companion with a schema and a file, one with a file but no schema, one with
-    // neither, and a provider, installed out of name order.
+    // neither, a provider with no schema and one with a schema and a file, installed out
+    // of name order.
     let dir = config_dir(&[
         ("daemon.afkd", "\n"),
         (
@@ -597,17 +598,25 @@ fn every_installed_companion_is_an_item() {
             "// ~/.config/afkd/plugins/@examples/web_ui.afkd\nport  8080\n\ntheme dark\ntoken env.get(\"WEB_UI_TOKEN\") ?? \"REPLACE_ME\"\n",
         ),
         ("plugins/@local/quiet.afkd", "volume 3\n"),
+        (
+            "plugins/@local/tracker.afkd",
+            "// 看板 tracker\ntoken  env.get(\"TRACKER_TOKEN\") ?? \"REPLACE_ME\"\nboards [\"看板 one\", \"two words\"]\nrefresh 1m\n",
+        ),
     ]);
     let installed = [
         companion(dir.path(), "@local/quiet"),
         provider(dir.path(), "@test/kanban"),
+        provider(dir.path(), "@local/tracker"),
         companion(dir.path(), "@examples/web_ui"),
         companion(dir.path(), "@acme/bare"),
     ];
     let program = build_ir(
         dir.path(),
         &installed,
-        &[("WEB_UI_TOKEN", "d6f1c0de-web-ui — 監視")],
+        &[
+            ("WEB_UI_TOKEN", "d6f1c0de-web-ui — 監視"),
+            ("TRACKER_TOKEN", "tok \"q\" — トークン"),
+        ],
     )
     .unwrap_or_else(|errors| panic!("expected a clean build, got:\n{errors}"));
     let setting = |key: &str, value: SettingValue, line: usize| Setting {
@@ -618,11 +627,11 @@ fn every_installed_companion_is_an_item() {
     assert_eq!(
         program.companions,
         [
-            Companion {
+            PluginConfig {
                 install: "@acme/bare".into(),
                 settings: Settings::default(),
             },
-            Companion {
+            PluginConfig {
                 install: "@examples/web_ui".into(),
                 settings: Settings {
                     entries: vec![
@@ -637,11 +646,33 @@ fn every_installed_companion_is_an_item() {
                 },
             },
             // Its file was warned about and is ignored: it has no schema to read it by.
-            Companion {
+            PluginConfig {
                 install: "@local/quiet".into(),
                 settings: Settings::default(),
             },
         ]
+    );
+    // A provider is one only with a schema: `@test/kanban` declares none.
+    assert_eq!(
+        program.provider_configs,
+        [PluginConfig {
+            install: "@local/tracker".into(),
+            settings: Settings {
+                entries: vec![
+                    setting(
+                        "token",
+                        SettingValue::Value(text("tok \"q\" — トークン")),
+                        2,
+                    ),
+                    setting(
+                        "boards",
+                        SettingValue::Value(Value::List(vec![text("看板 one"), text("two words")])),
+                        3,
+                    ),
+                    setting("refresh", SettingValue::Value(Value::Duration(60_000)), 4),
+                ],
+            },
+        }]
     );
 }
 

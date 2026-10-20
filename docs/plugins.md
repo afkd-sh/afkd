@@ -110,7 +110,7 @@ Thirteen top-level keys:
 | `[[kind]]` | table array | no | one [trigger or worker kind](#the-tables) this plugin provides |
 | `[[action]]` | table array | no | one [action](#plugin-actions) a service's code may call |
 | `[[withable]]` | table array | no | one [withable](#plugin-withables) a `with` block may open |
-| `[config]` | table | shape-conditional | a companion's own [settings](#the-tables), as `[[config.setting]]`s |
+| `[config]` | table | shape-conditional | a companion's or a provider's own [settings](#the-tables), as `[[config.setting]]`s |
 
 `exec` is **conditional, not optional**: a `provider` or a `companion` without one is
 refused, and a `conf-pack` *with* one is refused too, because a conf pack's whole payload
@@ -257,10 +257,12 @@ type = "int"
 default = 200
 ```
 
-`[config]` is **conditional too**: only a `companion` may carry one, because only a
-companion has a config file of its own — a provider's settings are per *use* and go in the
-service or agent that names its kind, and a conf pack runs nothing. A companion that
-declares no `[config]` takes no settings at all, so it runs on `{}`.
+`[config]` is **conditional too**: a `companion` or a `provider` may carry one, and a conf
+pack, which runs nothing, may not. It is the plugin's own settings file: a companion's
+reaches its `hello`, and a provider's reaches each
+[child afkd starts for one of its calls](#a-child-for-one-call). The settings of each *use*
+of a provider's kinds still go in the service or agent that names the kind. A plugin that
+declares no `[config]` takes no settings of its own, so it gets `{}`.
 
 ## Manifest v2
 
@@ -412,7 +414,7 @@ kanban.fast, action kanban.move_to, withable kanban.lock`.
 | `[[kind.reply]]` | a worker's reply field beyond `ok`, `text`, `duration` and `error`: `name` and `type` |
 | `[[action]]` | `name`, and its `[[action.param]]`s: a setting's keys but `jitter`, plus `named_only = true` |
 | `[[withable]]` | `name`, and its `[[withable.param]]`s, as an action's |
-| `[config]` | a companion's config file: its `[[config.setting]]`s, a kind setting's keys |
+| `[config]` | a companion's or a provider's config file: its `[[config.setting]]`s, a kind setting's keys |
 
 A `type` is one of:
 
@@ -1064,7 +1066,7 @@ per call, nothing pooled:
 
 <!-- example: per-call-transcript -->
 ```text
-→ {"call":"call","proto":2,"action":"note","args":{"text":"digest ran in 260916-220000","labels":["digest"]}}
+→ {"call":"call","proto":2,"action":"note","args":{"text":"digest ran in 260916-220000","labels":["digest"]},"settings":{}}
 ← {"ok":true}
 ```
 
@@ -1077,8 +1079,12 @@ per call, nothing pooled:
   around the call.
 - **The 60-second call deadline applies**, and your stderr reaches the service log under
   the same `[<install name>:err]` tag a trigger child's does.
-- **No settings reach this child yet.** A provider has no settings file, so your plugin
-  reads what it needs — a tracker token, say — from the `env` the calling service passes.
+- **Your settings file reaches it.** `settings` is your `plugins/@scope/name.afkd`, typed by
+  your manifest's `[config]` as a companion's `hello` settings are: defaults filled, a
+  duration in milliseconds. It is `{}` when you declare no `[config]`, as here. A tracker
+  token goes there, checked at load, with a missing required setting refusing the config.
+  A reload that changes the file reaches the next call. Only this child gets it: a trigger
+  child's `hello` carries its service's settings.
 
 ### From any slot
 
@@ -1166,7 +1172,7 @@ any refused teardown.
 
 Anywhere else, afkd starts a child for the scope, the way it starts
 [a child for one call](#a-child-for-one-call): no `hello`, an `enter` that carries
-`"proto":2`, and the calling service's `work_dir`, `env` and `sandbox`. That child receives
+`"proto":2` and your `settings`, and the calling service's `work_dir`, `env` and `sandbox`. That child receives
 exactly `enter` and then `exit`, lives for the whole block, and is then ended. Actions the
 block calls get children of their own. A kill aimed at the run, such as an agent's deadline
 or a cancelled `parallel` branch, does not reach the scope's child, so its `exit` still

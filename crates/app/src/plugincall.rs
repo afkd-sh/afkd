@@ -9,9 +9,17 @@
 //!
 //! ```text
 //! → {"call":"call","proto":2,"action":"note",
-//!      "args":{"text":"digest ran in /home/me/inbox/queue","labels":["digest"]}}
+//!      "args":{"text":"digest ran in /home/me/inbox/queue","labels":["digest"]},
+//!      "settings":{"token":"…","refresh":60000}}
 //! ← {"ok":true}                           or {"ok":false,"error":"the board is archived"}
 //! ```
+//!
+//! **`settings` is the provider's own settings file** (lang-v2 §16.4): its
+//! `plugins/@scope/name.afkd`, typed by its manifest's `[config]` as a companion's `hello`
+//! settings are, defaults filled; `{}` for a provider that declares no `[config]`. Nothing
+//! else of the config reaches this child. The table is read at each call from
+//! [`ProviderSettings`], which an applied reload swaps, so a changed file reaches the
+//! next call of every service without restarting one: the child holds no state to lose.
 //!
 //! **The calling context's confinement reaches the child.** [`Live::spawn`] goes through
 //! [`ChildProcessGroups::spawn_in_group`] with the [`RunContext`]'s working dir, env,
@@ -30,12 +38,12 @@
 //! teed into the run's captured output under the `[<install name>:err]` tag.
 //!
 //! **A withable's scope is one child for its block** (lang-v2 §15.2). Its `enter` is the
-//! first request, carrying the `proto` as a call's does, and its `exit` the second and
-//! last, with the same `withable` and `args`; the block runs between them, and its own
-//! actions get children of their own:
+//! first request, carrying the `proto` and `settings` as a call's does, and its `exit` the
+//! second and last, with the same `withable` and `args`; the block runs between them, and
+//! its own actions get children of their own:
 //!
 //! ```text
-//! → {"call":"enter","proto":2,"withable":"lock","args":{"card":{"id":"42","key":"kanban:42"},"ttl":300000}}
+//! → {"call":"enter","proto":2,"withable":"lock","args":{"card":{"id":"42","key":"kanban:42"},"ttl":300000},"settings":{}}
 //! ← {"ok":true}                           or {"ok":false,"error":"card 42 is locked"}
 //! → {"call":"exit","withable":"lock","args":{"card":{"id":"42","key":"kanban:42"},"ttl":300000}}
 //! ← {"ok":true}
@@ -51,7 +59,7 @@
 use std::collections::BTreeMap;
 use std::io::BufReader;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -60,6 +68,7 @@ use serde::Serialize;
 use afkd_engine::action::{ActionEnd, PluginCalls, PluginScope};
 use afkd_engine::context::RunContext;
 use afkd_engine::log::LogStream;
+use afkd_engine::sync::{read_lock, write_lock};
 use afkd_lang::Value;
 use afkd_system::{drain_capturing, source_prefix, ChildProcessGroups, SpawnSpec, SpawnStdio};
 
@@ -82,26 +91,68 @@ pub(crate) const CALL_DEADLINE: Duration = Duration::from_secs(60);
 /// already failing, so it costs nothing anyone waits on.
 const REAP_GRACE: Duration = Duration::from_millis(250);
 
+/// Each provider's settings file as the JSON a child for one of its calls is sent, by
+/// install name (lang-v2 §16.4): the one live table every [`PluginCallAdapter`] reads at
+/// call time.
+///
+/// Minted once by `build_first` and handed to every build, as the queue registry is, so
+/// every service of every generation reads the same table. It is written only where a
+/// reload is **applied**, never by a build: a refused reload changes nothing.
+#[derive(Debug, Default)]
+pub(crate) struct ProviderSettings(RwLock<BTreeMap<String, serde_json::Value>>);
+
+impl ProviderSettings {
+    /// The live table, holding `table`.
+    pub(crate) fn new(table: BTreeMap<String, serde_json::Value>) -> Arc<Self> {
+        Arc::new(Self(RwLock::new(table)))
+    }
+
+    /// What a child for one of `install`'s calls is sent: `{}` for a provider whose
+    /// manifest declares no `[config]`.
+    pub(crate) fn of(&self, install: &str) -> serde_json::Value {
+        read_lock(&self.0)
+            .get(install)
+            .cloned()
+            .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()))
+    }
+
+    /// Hold `table` from now on, and return, in install-name order, the providers whose
+    /// settings it changes. A provider arriving or leaving is no change of settings: no
+    /// adapter built before can call one its build did not know.
+    pub(crate) fn apply(&self, table: BTreeMap<String, serde_json::Value>) -> Vec<String> {
+        let old = std::mem::replace(&mut *write_lock(&self.0), table.clone());
+        table
+            .into_iter()
+            .filter(|(install, new)| old.get(install).is_some_and(|old| old != new))
+            .map(|(install, _)| install)
+            .collect()
+    }
+}
+
 /// Runs a plugin action in a child of its own, for the plugin that declares it.
 ///
 /// Holds the providers' table rather than borrowing the registry: the adapter outlives the
 /// build, and the provider's record is all a call needs (the program to spawn, and the
-/// schema its arguments bind against).
+/// schema its arguments bind against). Its settings are read from the shared
+/// [`ProviderSettings`] at each call instead, so a reload reaches the next one.
 pub(crate) struct PluginCallAdapter {
     providers: BTreeMap<String, ActionProvider>,
+    settings: Arc<ProviderSettings>,
     process_groups: Arc<ChildProcessGroups>,
     call_deadline: Duration,
 }
 
 impl PluginCallAdapter {
     /// The adapter over every provider `providers` found installed that declares actions
-    /// or withables.
+    /// or withables, each child sent its provider's entry in `settings`.
     pub(crate) fn new(
         providers: &ProviderRegistry,
+        settings: Arc<ProviderSettings>,
         process_groups: Arc<ChildProcessGroups>,
     ) -> Self {
         Self {
             providers: providers.plugins.action_providers().clone(),
+            settings,
             process_groups,
             call_deadline: CALL_DEADLINE,
         }
@@ -163,6 +214,7 @@ impl PluginCalls for PluginCallAdapter {
                 action,
                 args,
             )?,
+            settings: self.settings.of(install),
         });
         let started = Instant::now();
         let (ok, error) = match self.exchange(provider, &request, ctx) {
@@ -196,12 +248,14 @@ impl PluginCalls for PluginCallAdapter {
             withable,
             args,
         )?;
-        let request = |call, proto| {
+        let settings = self.settings.of(install);
+        let request = |call, proto, settings| {
             crate::proto::to_line(&ScopeRequest {
                 call,
                 proto,
                 withable,
                 args: &args,
+                settings,
             })
         };
         let fault = |problem: String| format!("{install}.{withable}: {problem}");
@@ -217,7 +271,7 @@ impl PluginCalls for PluginCallAdapter {
         let entered = decoded(
             live.call(
                 ENTER,
-                &request(ENTER, Some(provider.proto)),
+                &request(ENTER, Some(provider.proto), Some(&settings)),
                 self.call_deadline,
             ),
             ENTER,
@@ -229,7 +283,7 @@ impl PluginCalls for PluginCallAdapter {
         }
         Ok(Box::new(CallScope {
             live: Some(live),
-            exit: request(EXIT, None),
+            exit: request(EXIT, None, None),
             name: format!("{install}.{withable}"),
             deadline: self.call_deadline,
         }))
@@ -277,13 +331,14 @@ impl Drop for CallScope {
 }
 
 /// The request for one call: the trigger child's `call` request, plus the `proto` no
-/// `hello` carried.
+/// `hello` carried and the provider's own settings.
 #[derive(Debug, Serialize)]
 struct CallRequest<'a> {
     call: &'static str,
     proto: u32,
     action: &'a str,
     args: serde_json::Map<String, serde_json::Value>,
+    settings: serde_json::Value,
 }
 
 /// A plugin child spawned for one exchange: its wire, and the groups teardown ends it in.
@@ -441,6 +496,11 @@ mod tests {
         ProviderRegistry::with_plugins(plugins)
     }
 
+    /// A settings table holding no provider's file: every child is sent `{}`.
+    fn no_settings() -> Arc<ProviderSettings> {
+        ProviderSettings::new(BTreeMap::new())
+    }
+
     /// A context in `root`, whose working dir carries a space, which a spec built by
     /// string concatenation would not survive.
     fn ctx(root: &Path) -> RunContext {
@@ -486,7 +546,7 @@ mod tests {
     ) -> (Result<ActionEnd, String>, usize) {
         let providers = registry(tmp, body);
         let groups = ChildProcessGroups::new();
-        let adapter = PluginCallAdapter::new(&providers, Arc::clone(&groups))
+        let adapter = PluginCallAdapter::new(&providers, no_settings(), Arc::clone(&groups))
             .with_call_deadline(Duration::from_secs(5));
         let end = adapter.call("@acme/kanban", action, args, ctx);
         (end, groups.tracked_groups())
@@ -539,6 +599,8 @@ mod tests {
                     "at": "top",
                     "note": "two\nlines `$(id)` \"q\" — 注記 ✓",
                 },
+                // The fixture's manifest declares no `[config]`.
+                "settings": {},
             })
         );
 
@@ -572,6 +634,110 @@ mod tests {
                 serde_json::json!({"text": "", "labels": labels})
             );
         }
+    }
+
+    /// A provider's settings file as `factories::provider_settings` types it: a string
+    /// with quotes and wide glyphs, a list, and a duration in milliseconds.
+    fn kanban_settings(token: &str) -> serde_json::Value {
+        serde_json::json!({
+            "token": token,
+            "boards": ["看板 one", "two words"],
+            "refresh": 60_000,
+        })
+    }
+
+    #[test]
+    fn each_call_sends_the_providers_settings_as_the_table_holds_them_then() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let seen = tmp.path().join("calls.jsonl");
+        let providers = registry(tmp.path(), &answering(&seen, r#"{"ok":true}"#));
+        let first = kanban_settings("tok-1 — トークン \"q\"\nsecond line");
+        let settings = ProviderSettings::new(BTreeMap::from([(
+            "@acme/kanban".to_string(),
+            first.clone(),
+        )]));
+        let adapter =
+            PluginCallAdapter::new(&providers, Arc::clone(&settings), ChildProcessGroups::new())
+                .with_call_deadline(Duration::from_secs(5));
+        let note = || vec![(None, text("digest — 毎日"))];
+        let sent = |n: usize| -> serde_json::Value {
+            let logged = std::fs::read_to_string(&seen).expect("the plugin logged its calls");
+            let line = logged.lines().nth(n).expect("the call was logged");
+            serde_json::from_str(line).expect("valid JSON")
+        };
+
+        let end = adapter.call("@acme/kanban", "note", note(), &ctx(tmp.path()));
+        assert!(end.expect("a result").ok);
+        assert_eq!(sent(0)["settings"], first);
+
+        // A reload swaps the table between two calls of the same adapter: the next call
+        // reads the new file, with no rebuild.
+        let second = kanban_settings("tok-2");
+        let changed = settings.apply(BTreeMap::from([(
+            "@acme/kanban".to_string(),
+            second.clone(),
+        )]));
+        assert_eq!(changed, ["@acme/kanban"]);
+        let end = adapter.call("@acme/kanban", "note", note(), &ctx(tmp.path()));
+        assert!(end.expect("a result").ok);
+        assert_eq!(sent(1)["settings"], second);
+    }
+
+    #[test]
+    fn a_scope_sends_the_settings_on_enter_and_not_on_exit() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let seen = tmp.path().join("scope.log");
+        let providers = registry(tmp.path(), &scoped(&seen, OK, OK));
+        let held = kanban_settings("tok — 錠 ✓");
+        let settings =
+            ProviderSettings::new(BTreeMap::from([("@acme/kanban".to_string(), held.clone())]));
+        let adapter = PluginCallAdapter::new(&providers, settings, ChildProcessGroups::new())
+            .with_call_deadline(Duration::from_secs(5));
+        let scope = adapter
+            .enter("@acme/kanban", "lock", lock_card(), &ctx(tmp.path()))
+            .unwrap_or_else(|err| panic!("the scope is set up: {err}"));
+        scope.exit().expect("the scope is torn down");
+        let requests = logged(&seen);
+        assert_eq!(
+            requests[0].1,
+            serde_json::json!({"call": "enter", "proto": 2, "withable": "lock", "args": lock_args(), "settings": held})
+        );
+        assert_eq!(
+            requests[1].1,
+            serde_json::json!({"call": "exit", "withable": "lock", "args": lock_args()}),
+            "`exit` goes to the child `enter` already told"
+        );
+    }
+
+    #[test]
+    fn applying_a_table_names_only_the_providers_whose_settings_changed() {
+        let table = |entries: &[(&str, serde_json::Value)]| {
+            entries
+                .iter()
+                .map(|(install, value)| (install.to_string(), value.clone()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let settings = ProviderSettings::new(table(&[
+            ("@acme/kanban", kanban_settings("tok-1")),
+            ("@acme/same", serde_json::json!({"refresh": 60_000})),
+            ("@acme/leaves", serde_json::json!({"token": "x"})),
+        ]));
+        let changed = settings.apply(table(&[
+            ("@acme/arrives", serde_json::json!({"token": "y"})),
+            ("@acme/kanban", kanban_settings("tok-2")),
+            ("@acme/same", serde_json::json!({"refresh": 60_000})),
+        ]));
+        assert_eq!(
+            changed,
+            ["@acme/kanban"],
+            "an arrival, a departure and an equal value are no change"
+        );
+        assert_eq!(settings.of("@acme/kanban"), kanban_settings("tok-2"));
+        assert_eq!(settings.of("@acme/leaves"), serde_json::json!({}));
+        assert_eq!(
+            settings.of("@acme/arrives"),
+            serde_json::json!({"token": "y"})
+        );
     }
 
     #[test]
@@ -645,7 +811,7 @@ mod tests {
         let providers = registry(&root, "#!/bin/sh\n");
         std::fs::remove_file(root.join("@acme/kanban/bot")).expect("unbuild the plugin");
         let groups = ChildProcessGroups::new();
-        let end = PluginCallAdapter::new(&providers, Arc::clone(&groups))
+        let end = PluginCallAdapter::new(&providers, no_settings(), Arc::clone(&groups))
             .call("@acme/kanban", "note", vec![(None, text("x"))], &ctx(&root))
             .expect("a result");
         assert!(!end.ok);
@@ -662,7 +828,7 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let providers = registry(tmp.path(), "#!/bin/sh\nIFS= read -r request\nsleep 600\n");
         let groups = ChildProcessGroups::new();
-        let adapter = PluginCallAdapter::new(&providers, Arc::clone(&groups))
+        let adapter = PluginCallAdapter::new(&providers, no_settings(), Arc::clone(&groups))
             .with_call_deadline(Duration::from_millis(200));
         let started = Instant::now();
         let end = adapter
@@ -717,7 +883,7 @@ mod tests {
         let providers = registry(tmp.path(), &body);
         let groups = ChildProcessGroups::new();
         assert_eq!(
-            PluginCallAdapter::new(&providers, Arc::clone(&groups)).call(
+            PluginCallAdapter::new(&providers, no_settings(), Arc::clone(&groups)).call(
                 "@other/board",
                 "note",
                 vec![],
@@ -824,7 +990,7 @@ mod tests {
         );
         let seen = Arc::new(Mutex::new(Vec::new()));
         let groups = ChildProcessGroups::with_confiner(Box::new(Recorder(Arc::clone(&seen))));
-        let adapter = PluginCallAdapter::new(&providers, Arc::clone(&groups));
+        let adapter = PluginCallAdapter::new(&providers, no_settings(), Arc::clone(&groups));
         let ro = tmp.path().join("ro");
         let ctx = ctx(tmp.path()).with_sandbox(SandboxStack(vec![
             policy("network", "none"),
@@ -858,7 +1024,7 @@ mod tests {
         let groups = ChildProcessGroups::new();
         assert!(!groups.has_confiner(), "the fixture installs no backend");
         let ctx = ctx(tmp.path()).with_sandbox(SandboxStack(vec![policy("network", "none")]));
-        let end = PluginCallAdapter::new(&providers, Arc::clone(&groups))
+        let end = PluginCallAdapter::new(&providers, no_settings(), Arc::clone(&groups))
             .call("@acme/kanban", "note", vec![(None, text("x"))], &ctx)
             .expect("a result");
         assert!(!end.ok);
@@ -910,8 +1076,8 @@ mod tests {
         deadline: Duration,
     ) -> (PluginCallAdapter, Arc<ChildProcessGroups>) {
         let groups = ChildProcessGroups::new();
-        let adapter =
-            PluginCallAdapter::new(providers, Arc::clone(&groups)).with_call_deadline(deadline);
+        let adapter = PluginCallAdapter::new(providers, no_settings(), Arc::clone(&groups))
+            .with_call_deadline(deadline);
         (adapter, groups)
     }
 
@@ -945,12 +1111,12 @@ mod tests {
         assert_eq!(requests[0].0, requests[1].0, "one child for the scope");
         assert_eq!(
             requests[0].1,
-            serde_json::json!({"call": "enter", "proto": 2, "withable": "lock", "args": lock_args()})
+            serde_json::json!({"call": "enter", "proto": 2, "withable": "lock", "args": lock_args(), "settings": {}})
         );
         assert_eq!(
             requests[1].1,
             serde_json::json!({"call": "exit", "withable": "lock", "args": lock_args()}),
-            "`exit` repeats `enter`'s withable and args, and no `proto`"
+            "`exit` repeats `enter`'s withable and args, and no `proto` or `settings`"
         );
     }
 
@@ -1139,7 +1305,7 @@ mod tests {
         let requests = logged(&seen);
         assert_eq!(
             requests[0].1,
-            serde_json::json!({"call": "enter", "proto": 2, "withable": "hold", "args": {"name": "digest — 夜間 ✓"}})
+            serde_json::json!({"call": "enter", "proto": 2, "withable": "hold", "args": {"name": "digest — 夜間 ✓"}, "settings": {}})
         );
         assert_eq!(requests[1].1["call"], "exit");
     }
@@ -1202,7 +1368,7 @@ mod tests {
             "#!/bin/sh\nIFS= read -r request\nsleep 1\nprintf '%s\\n' '{\"ok\":true}'\n",
         );
         let groups = ChildProcessGroups::new();
-        let adapter = PluginCallAdapter::new(&providers, Arc::clone(&groups));
+        let adapter = PluginCallAdapter::new(&providers, no_settings(), Arc::clone(&groups));
         let root = tmp.path();
         let mut ends: Vec<(usize, bool)> = thread::scope(|scope| {
             let lanes: Vec<_> = (0..2)

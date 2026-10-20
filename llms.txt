@@ -1115,7 +1115,8 @@ runs at startup and on reload, and uninstalling it stops it. Its settings live i
 code, `env.get(…)` allowed. afkd checks the file against the manifest's config schema and
 hands the plugin the result at start and on every reload; no file means the manifest's
 defaults, a missing required key is an error, and a file for a plugin that is not
-installed is a warning.
+installed is a warning. A provider may declare a config schema too: its file is checked the
+same way, and its settings reach each child afkd starts for one of its actions.
 
 <!-- validate: companion -->
 ```conf

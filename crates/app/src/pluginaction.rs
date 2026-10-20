@@ -58,8 +58,9 @@ pub(crate) const ENTER: &str = "enter";
 pub(crate) const EXIT: &str = "exit";
 
 /// An [`ENTER`] or [`EXIT`] request: the withable by its manifest name and its bound
-/// arguments, the same on both. `proto` is carried only where no `hello` was: by the
-/// `enter` that starts a child for the scope.
+/// arguments, the same on both. `proto` and `settings` are carried only where no `hello`
+/// was: by the `enter` that starts a child for the scope, `settings` being the provider's
+/// own settings file (lang-v2 §16.4).
 #[derive(Debug, Serialize)]
 pub(crate) struct ScopeRequest<'a> {
     pub(crate) call: &'static str,
@@ -67,6 +68,8 @@ pub(crate) struct ScopeRequest<'a> {
     pub(crate) proto: Option<u32>,
     pub(crate) withable: &'a str,
     pub(crate) args: &'a serde_json::Map<String, serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) settings: Option<&'a serde_json::Value>,
 }
 
 /// The `args` object of the scope requests for withable `withable` of plugin `plugin`,

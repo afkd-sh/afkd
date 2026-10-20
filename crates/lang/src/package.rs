@@ -9,9 +9,9 @@
 //! `core:fs`, reads nothing: the loader only checks that the collection has the
 //! package ([`collection`](crate::collection)). Nothing else is read
 //! (§3.3). The result is a [`Program`]: the syntax trees of the packages it reached,
-//! keyed by package, each installed companion's config file (§16.4), and every
-//! diagnostic, the parser's for the loaded files included, and a warning for each other
-//! `plugins/@scope/name.afkd`, which nothing reads. [`load_settings`] reads one
+//! keyed by package, each installed companion's and provider's config file (§16.4), and
+//! every diagnostic, the parser's for the loaded files included, and a warning for each
+//! other `plugins/@scope/name.afkd`, which nothing reads. [`load_settings`] reads one
 //! settings-only file, such as `top.afkd` (§17.2).
 //!
 //! [`load_from`] reads the same tree from a [`Tree`]: the disk, which is what [`load`]
@@ -137,8 +137,8 @@ pub struct Program {
     /// The packages reachable from `main`, conf packs under their leaf, keyed by package
     /// name. `main` is always present.
     pub packages: BTreeMap<String, LoadedPackage>,
-    /// Each installed companion's config file, keyed by install name; a companion
-    /// without one is absent.
+    /// Each installed companion's and provider's config file, keyed by install name; a
+    /// plugin without one is absent.
     pub plugin_configs: BTreeMap<String, SettingsFile>,
     /// Every error and warning, ordered by file, then by where it starts.
     pub diagnostics: Vec<FileDiagnostic>,
@@ -1059,15 +1059,15 @@ impl<'a> Loader<'a> {
         }
     }
 
-    /// Reads each installed companion's config file (§16.4), and warns about every
-    /// other `plugins/@scope/name.afkd`: nothing reads one for a plugin that is not
-    /// installed, a provider or a conf pack (§16.4, §16.6).
+    /// Reads each installed companion's and provider's config file (§16.4), and warns about
+    /// every other `plugins/@scope/name.afkd`: nothing reads one for a plugin that is not
+    /// installed or a conf pack (§16.4, §16.6).
     fn plugin_configs(&mut self) -> BTreeMap<String, SettingsFile> {
         let mut configs = BTreeMap::new();
         let installed = self.opts.installed;
         for plugin in installed
             .iter()
-            .filter(|p| p.shape == PluginShape::Companion)
+            .filter(|p| matches!(p.shape, PluginShape::Companion | PluginShape::Provider))
         {
             let Some(path) = plugin.config_path() else {
                 continue;
@@ -1085,11 +1085,7 @@ impl<'a> Loader<'a> {
         }
         for (name, path) in self.plugin_files() {
             let (why, hint) = match installed.iter().find(|p| p.name == name).map(|p| p.shape) {
-                Some(PluginShape::Companion) => continue,
-                Some(PluginShape::Provider) => (
-                    format!("{name} is a provider plugin, which reads no config file"),
-                    "its settings go in the services and agents of its kinds".into(),
-                ),
+                Some(PluginShape::Companion | PluginShape::Provider) => continue,
                 Some(PluginShape::ConfPack) => (
                     format!("{name} is a conf pack, which reads no config file"),
                     "its settings are its own config files".into(),

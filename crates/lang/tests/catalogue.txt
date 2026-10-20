@@ -572,10 +572,10 @@ daemon {
   note: the first is here (daemon.afkd:1)
   hint: merge their settings into one block
 == package/ignored_plugin_config ==
-plugins/@test/kanban.afkd:1:1: warning: @test/kanban is a provider plugin, which reads no config file, so this file is ignored
+plugins/@test/notes.afkd:1:1: warning: @test/notes is a conf pack, which reads no config file, so this file is ignored
 
 ^
-  hint: its settings go in the services and agents of its kinds
+  hint: its settings are its own config files
 == package/path_goes_up ==
 daemon.afkd:1:8: error: an import path cannot go up with ".."
 import "../shared"

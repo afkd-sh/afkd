@@ -1,1 +1,1 @@
-board "b" // warning: @test/kanban is a provider plugin, which reads no config file, so this file is ignored // hint: its settings go in the services and agents of its kinds
+board "b" // warning: plugin @test/kanban has no config schema, so this file is ignored // hint: delete the file, or check the plugin's docs for where its settings go

@@ -24,8 +24,9 @@
 //! - [`check`](mod@check) type-checks every expression, call and statement against
 //!   the [`types`] of lang-v2 §5 and the std signatures of §14 (the §18.2 "Types",
 //!   "Procs", "Calls" and "Scopes" checks), and every settings body, the `daemon`
-//!   block and each companion's config file against its [`schema`] (the "Settings",
-//!   "Services", "Agents" and "Daemon and plugins" checks and the §18.3 warnings);
+//!   block and each companion's and provider's config file against its [`schema`] (the
+//!   "Settings", "Services", "Agents" and "Daemon and plugins" checks and the §18.3
+//!   warnings);
 //! - [`schema`] holds the settings schemas of lang-v2 §9-§17, compiled in or read
 //!   from a plugin's manifest, the checks every settings body shares, and the
 //!   `top.afkd` check and read;
@@ -176,10 +177,10 @@ pub use lexer::{
 pub use loader::{load_top, load_v2, TopConf, V2Options};
 pub use lower::{lower, v2_trigger_key, LowerError};
 pub use model::{
-    instance_base, instance_family, instance_name, instance_split, Agent, BindSetting, Companion,
-    Config, EnvBinding, LifecycleAction, PoolSpec, Queue, QueuePriority, QueueRef, RunsDirSetting,
-    Sandbox, Service, TopSetting, Trigger, TriggerHook, Workflow, ENV_INSTANCE, HOOK_SLOTS,
-    MAX_INSTANCES, MAX_QUEUE_PARALLELISM,
+    instance_base, instance_family, instance_name, instance_split, Agent, BindSetting, Config,
+    EnvBinding, LifecycleAction, PluginConfig, PoolSpec, Queue, QueuePriority, QueueRef,
+    RunsDirSetting, Sandbox, Service, TopSetting, Trigger, TriggerHook, Workflow, ENV_INSTANCE,
+    HOOK_SLOTS, MAX_INSTANCES, MAX_QUEUE_PARALLELISM,
 };
 pub use namespace::{fold_name, name_segment};
 pub use naming::Case;

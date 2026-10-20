@@ -301,7 +301,8 @@ fn a_services_on_run_enters_and_leaves_each_plugin_scope_once() {
     assert_eq!(
         requests_of(scope_pid),
         [
-            &serde_json::json!({"call": "enter", "proto": 2, "withable": "hold", "args": hold}),
+            // `@test/kanban` declares no `[config]`, so its settings are `{}`.
+            &serde_json::json!({"call": "enter", "proto": 2, "withable": "hold", "args": hold, "settings": {}}),
             &serde_json::json!({"call": "exit", "withable": "hold", "args": hold}),
         ],
         "the scope's child received its two requests and nothing else"

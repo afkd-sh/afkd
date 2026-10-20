@@ -7,7 +7,7 @@
 //! slots as code, with the parameters their signatures give (§12.6). What is left here
 //! needs more than one body: a plugin's kinds, looked up through the file's imports
 //! (§16.3); a service's lane and sandbox; which service reaches which proc and agent, for
-//! `session per_claim` (§9.4); and the companions' config files (§16.4).
+//! `session per_claim` (§9.4); and the companions' and providers' config files (§16.4).
 //!
 //! Decisions the spec leaves to the checker:
 //! - **Load-time values** for value checks are literals, negated literals, interpolated
@@ -1398,8 +1398,8 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// §16.4: each installed companion's config file against its manifest's schema. A
-    /// file that does not parse is not read, and is not judged again.
+    /// §16.4: each installed companion's and provider's config file against its manifest's
+    /// schema. A file that does not parse is not read, and is not judged again.
     pub(super) fn plugin_configs(&mut self) {
         let program = self.program;
         let entry = program
@@ -1411,7 +1411,7 @@ impl<'a> Checker<'a> {
             .opts
             .installed
             .iter()
-            .filter(|p| p.shape == PluginShape::Companion)
+            .filter(|p| matches!(p.shape, PluginShape::Companion | PluginShape::Provider))
         {
             let name = &plugin.name;
             let schema = self

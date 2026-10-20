@@ -2380,6 +2380,34 @@ quiet :: service(manual) {
         assert_eq!(installed, ["@acme/kanban"]);
     }
 
+    #[test]
+    fn a_provider_declaring_a_config_installs() {
+        // A provider's own settings file (lang-v2 §16.4): install reads its schema as a
+        // companion's, and discovery hands it to the checker.
+        let root = tempfile::tempdir().expect("tempdir");
+        let plugins_root = root.path().join("config").join("plugins");
+        let fixture = plant_kanban(root.path(), "configured", "@acme/kanban", &|m| {
+            m + "\n[config]\n\n[[config.setting]]\nname = \"token\"\ntype = \"string\"\n\
+                 required = true\n\n[[config.setting]]\nname = \"boards\"\n\
+                 type = \"list[string]\"\n\n[[config.setting]]\nname = \"refresh\"\n\
+                 type = \"duration\"\ndefault = \"30s\"\n"
+        });
+        let (stage, prepared) = prepare_fixture(root.path(), &fixture);
+        let prepared = prepared.unwrap_or_else(|err| panic!("the provider installs: {err}"));
+        let live = plugins_root.join("@acme/kanban");
+        mkdir_parent(&live).expect("scope");
+        rename(&prepared, &live).expect("place");
+        drop(stage);
+        let installed = installed_under(&plugins_root);
+        let [kanban] = installed.as_slice() else {
+            panic!("one plugin placed: {installed:?}");
+        };
+        assert_eq!(kanban.name, "@acme/kanban");
+        assert_eq!(kanban.shape, PluginShape::Provider);
+        let config = kanban.schema.config.as_ref().expect("its config schema");
+        assert_eq!(config.names(), ["token", "boards", "refresh"]);
+    }
+
     /// Hand-place a proto 2 `kanban` at `<plugins root>/<dir>` declaring `name` at 0.1.0,
     /// its recorded source a checkout at 0.2.0 declaring `upstream` — what `update` meets
     /// on a host that installed it before `@local`, or since.

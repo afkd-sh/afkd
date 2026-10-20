@@ -1,0 +1,37 @@
+# A provider `@local/tracker` with its own settings file: an action, and a config schema
+# with a required `token`, a list of `boards`, a `refresh` duration and an `int` of
+# `retries`, each the kind of thing a tracker reads at every call.
+name = "@local/tracker"
+version = "0.1.0"
+proto = 2
+shape = "provider"
+exec = "afkd-tracker"
+
+[[action]]
+name = "note"
+
+  [[action.param]]
+  name = "text"
+  type = "string"
+  required = true
+
+[config]
+
+[[config.setting]]
+name = "token"
+type = "string"
+required = true
+
+[[config.setting]]
+name = "boards"
+type = "list[string]"
+
+[[config.setting]]
+name = "refresh"
+type = "duration"
+default = "30s"
+
+[[config.setting]]
+name = "retries"
+type = "int"
+default = 3

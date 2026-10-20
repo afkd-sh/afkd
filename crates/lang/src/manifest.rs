@@ -20,7 +20,7 @@
 //!   `afkd.Scope`.
 //! - `[[value]]` is read only to be reported: a plugin exposes no values, so install refuses
 //!   one and discovery warns that it is ignored ([`Manifest::ignored_values`]).
-//! - `[config]` with `[[config.setting]]`s: a companion's config file schema.
+//! - `[config]` with `[[config.setting]]`s: a companion's or provider's config file schema.
 //!
 //! A setting is `name`, `type`, and optionally `values` (enum only), `jitter` (duration
 //! only), `required` and `default` (never both). A param takes the same keys but `jitter`,
@@ -218,10 +218,10 @@ pub fn read(text: &str, install: &str, shape: PluginShape) -> Result<Manifest, S
              only a `provider` provides them"
         ));
     }
-    if manifest.config.is_some() && shape != PluginShape::Companion {
+    if manifest.config.is_some() && shape == PluginShape::ConfPack {
         return Err(format!(
-            "declares a `[config]` table, but its shape is `{shape}`; only a `companion` has \
-             a config file"
+            "declares a `[config]` table, but its shape is `{shape}`; only a `companion` or a \
+             `provider` has a config file"
         ));
     }
 

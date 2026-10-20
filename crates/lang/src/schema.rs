@@ -398,7 +398,7 @@ pub struct PluginSchema {
     pub triggers: BTreeMap<String, KindSchema>,
     /// Its worker kinds, by name, the main one included.
     pub workers: BTreeMap<String, KindSchema>,
-    /// A companion's config file schema, if it declares one.
+    /// A companion's or provider's config file schema, if it declares one.
     pub config: Option<Schema>,
     /// Its actions, by name: each returns the plugin's `<leaf>.Error?`, and one that acts on an item
     /// takes its handle first (§16.3).

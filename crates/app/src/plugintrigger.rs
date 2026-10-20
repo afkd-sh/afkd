@@ -1322,6 +1322,7 @@ impl Wire {
             proto: None,
             withable,
             args,
+            settings: None,
         };
         let refused = if call == ENTER {
             "the plugin refused to set the scope up"

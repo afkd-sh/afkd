@@ -41,6 +41,8 @@
 //!   [`Checked::value_calls`], since the builder has no types.
 //! - **Every installed companion is an item** (§16.1), whether or not a file configures
 //!   it: installing one is what runs it, so one with no file is there with no settings.
+//!   A provider is one only when its manifest declares a config schema (§16.4): only
+//!   then is there anything to send the children afkd starts for its calls.
 //! - **Local definitions are hoisted** (§4.4): a local agent, sandbox or proc is an
 //!   item like a top-level one, under the hidden identity `<owner>::<name>`, the owner
 //!   being the top-level declaration whose code holds it (`review::critic`,
@@ -57,9 +59,9 @@ use std::path::Path;
 use std::ptr;
 
 use super::{
-    Agent, Arg, Block, Callee, Code, Companion, Daemon, DefRef, Else, Expr, For, If, Iter, Origin,
-    ParallelBody, Param, Part, Proc, Program, Queue, Sandbox, Service, Setting, SettingValue,
-    Settings, Stmt, StmtKind,
+    Agent, Arg, Block, Callee, Code, Daemon, DefRef, Else, Expr, For, If, Iter, Origin,
+    ParallelBody, Param, Part, PluginConfig, Proc, Program, Queue, Sandbox, Service, Setting,
+    SettingValue, Settings, Stmt, StmtKind,
 };
 use crate::ast::{
     self, AssignOp, BinaryOp, DeclValue, DefKind, ExprKind, FieldInit, Item, Member, QName, StrLit,
@@ -118,7 +120,7 @@ pub fn build<'p>(
             }
         }
     }
-    builder.companions();
+    builder.plugin_configs();
     if builder.diags.is_empty() {
         Ok(builder.out)
     } else {
@@ -374,15 +376,11 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Every installed companion (§16.1), by install name, with what its config file
-    /// sets when its manifest declares a schema to read it against (§16.4).
-    fn companions(&mut self) {
-        let mut installed: Vec<_> = self
-            .opts
-            .installed
-            .iter()
-            .filter(|p| p.shape == PluginShape::Companion)
-            .collect();
+    /// Every installed companion (§16.1) and every installed provider whose manifest
+    /// declares a config schema, by install name, with what its config file sets when
+    /// there is a schema to read it against (§16.4).
+    fn plugin_configs(&mut self) {
+        let mut installed: Vec<_> = self.opts.installed.iter().collect();
         installed.sort_by(|a, b| a.name.cmp(&b.name));
         for plugin in installed {
             let schema = self
@@ -407,10 +405,15 @@ impl<'a> Builder<'a> {
                 }
                 _ => Settings::default(),
             };
-            self.out.companions.push(Companion {
+            let config = PluginConfig {
                 install: plugin.name.clone(),
                 settings,
-            });
+            };
+            match (plugin.shape, schema) {
+                (PluginShape::Companion, _) => self.out.companions.push(config),
+                (PluginShape::Provider, Some(_)) => self.out.provider_configs.push(config),
+                _ => {}
+            }
         }
     }
 

@@ -474,14 +474,45 @@ pub(crate) fn companion_specs(providers: &ProviderRegistry, config: &Config) -> 
         .collect()
 }
 
+/// Each installed provider's settings file as the JSON a child afkd starts for one of its
+/// calls is sent (lang-v2 §16.3/§16.4), by install name: what its
+/// [`Config::provider_configs`] entry writes, typed by its manifest's `[config]` schema
+/// as a companion's settings are, so `refresh 1m` and `refresh 60s` give the same value.
+/// A provider with no `[config]` has no entry, and its children are sent `{}`.
+///
+/// Read at boot and again on every applied reload, whose settings row is the diff of two
+/// of these.
+pub(crate) fn provider_settings(
+    providers: &ProviderRegistry,
+    config: &Config,
+) -> BTreeMap<String, serde_json::Value> {
+    // As in `companion_specs`: every entry resolves against the registry the config was
+    // loaded against, and the skip only keeps the fold total against another.
+    config
+        .provider_configs
+        .iter()
+        .filter_map(|entry| {
+            let installed = providers
+                .plugins
+                .installed_by_install_name(&entry.install)?;
+            if installed.shape != PluginShape::Provider {
+                return None;
+            }
+            let settings = typed_settings(installed.schema.config.as_ref(), &entry.settings);
+            Some((entry.install.clone(), settings))
+        })
+        .collect()
+}
+
 /// A proto 2 plugin's settings as JSON: what is `written`, typed by `schema` as a proto 2
 /// action's arguments are, and the schema's default for each key it leaves out. A key with
 /// neither is omitted, and so is a written key the schema does not hold; no schema gives
 /// `{}`.
 ///
-/// Two callers: a companion's `hello` settings (lang-v2 §16.4), by its manifest's
-/// `[config]` schema — a companion with none had its file warned about and ignored — and
-/// a plugin agent's `run` settings (§9.1), by its kind's own keys.
+/// Three callers: a companion's `hello` settings (lang-v2 §16.4), by its manifest's
+/// `[config]` schema — a companion with none had its file warned about and ignored — a
+/// provider's per-call settings (§16.4), by the same schema, and a plugin agent's `run`
+/// settings (§9.1), by its kind's own keys.
 ///
 /// A written value that does not fit its key is omitted too, never a panic: the checker
 /// typed every value against the same schema and refused a jitter in a settings file or
@@ -1140,7 +1171,7 @@ mod tests {
     use std::time::Duration;
 
     use afkd_lang::ir::SettingValue;
-    use afkd_lang::Companion;
+    use afkd_lang::PluginConfig;
 
     use super::*;
 
@@ -1246,9 +1277,9 @@ mod tests {
         ProviderRegistry::with_plugins(plugins)
     }
 
-    /// A v2 config's companion, `install` with the file values `settings`.
-    fn v2_companion(install: &str, settings: &[(&str, SettingValue)]) -> Companion {
-        Companion {
+    /// A v2 config's companion or provider, `install` with the file values `settings`.
+    fn plugin_config(install: &str, settings: &[(&str, SettingValue)]) -> PluginConfig {
+        PluginConfig {
             install: install.into(),
             settings: settings
                 .iter()
@@ -1296,7 +1327,7 @@ mod tests {
 
         let text = |t: &str| Value::Str(t.into());
         let written = |refresh: i64| {
-            v2_companion(
+            plugin_config(
                 "@acme/webui",
                 &[
                     ("refresh", SettingValue::Value(Value::Duration(refresh))),
@@ -1318,7 +1349,7 @@ mod tests {
             )
         };
         let config = Config {
-            companions: vec![v2_companion("@acme/bare", &[]), written(60_000)],
+            companions: vec![plugin_config("@acme/bare", &[]), written(60_000)],
             ..Config::default()
         };
         let specs = companion_specs(&providers, &config);
@@ -1347,7 +1378,7 @@ mod tests {
 
         // With no file at all: the defaults, and a key with none is left out.
         let fileless = Config {
-            companions: vec![v2_companion("@acme/webui", &[])],
+            companions: vec![plugin_config("@acme/webui", &[])],
             ..Config::default()
         };
         assert_eq!(
@@ -1358,7 +1389,7 @@ mod tests {
         // `refresh 1m` and `refresh 60s` both reach here as 60 000 ms (lowered by value), so
         // only a changed value is a different spec — the reload's whole diff.
         let changed = Config {
-            companions: vec![v2_companion("@acme/bare", &[]), written(90_000)],
+            companions: vec![plugin_config("@acme/bare", &[]), written(90_000)],
             ..Config::default()
         };
         assert_eq!(
@@ -1378,10 +1409,10 @@ mod tests {
         let providers = registry_with_three_shapes(tmp.path());
         let config = Config {
             companions: vec![
-                v2_companion("@local/webui", &[]),
+                plugin_config("@local/webui", &[]),
                 // Neither is a companion, so neither is run, whatever names it.
-                v2_companion("@local/kanban", &[]),
-                v2_companion("@local/notes", &[]),
+                plugin_config("@local/kanban", &[]),
+                plugin_config("@local/notes", &[]),
             ],
             ..Config::default()
         };
@@ -1394,6 +1425,85 @@ mod tests {
         assert_eq!(spec.exec, tmp.path().join("webui/webui"));
         assert_eq!(spec.proto, crate::plugins::PROTO_V2);
         assert_eq!(spec.settings, serde_json::json!({}));
+    }
+
+    /// A provider's settings file is typed as a companion's is: a written duration in
+    /// milliseconds, a schema default for an unwritten key, a key with neither left out.
+    /// Only a provider gets an entry, so a companion or an install the registry does not
+    /// hold is skipped whatever names it.
+    #[test]
+    fn provider_settings_types_each_providers_file_and_skips_every_other_install() {
+        use afkd_lang::Value;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        let plant = |dir: &str, body: &str| {
+            std::fs::create_dir_all(root.join(dir)).expect("plugin dir");
+            std::fs::write(root.join(dir).join("afkd-plugin.toml"), body).expect("manifest");
+        };
+        plant(
+            "@acme/kanban",
+            &format!(
+                "{}\n[config]\n\n[[config.setting]]\nname = \"token\"\ntype = \"string\"\n\
+                 required = true\n\n[[config.setting]]\nname = \"boards\"\n\
+                 type = \"list[string]\"\n\n[[config.setting]]\nname = \"refresh\"\n\
+                 type = \"duration\"\ndefault = \"30s\"\n\n[[config.setting]]\n\
+                 name = \"retries\"\ntype = \"int\"\ndefault = 3\n\n[[config.setting]]\n\
+                 name = \"proxy\"\ntype = \"string\"\n",
+                crate::manifest_v2::kanban_fixture("@acme/kanban")
+            ),
+        );
+        plant(
+            "@acme/webui",
+            "name = \"@acme/webui\"\nversion = \"0.2.0\"\nproto = 2\nshape = \"companion\"\n\
+             source = \"/srv/webui\"\nexec = \"bin/webui\"\n\
+             [[config.setting]]\nname = \"port\"\ntype = \"int\"\ndefault = 8770\n",
+        );
+        let (plugins, faults) = Plugins::load_from(root);
+        assert!(faults.is_empty(), "{faults:?}");
+        let providers = ProviderRegistry::with_plugins(plugins);
+
+        let text = |t: &str| Value::Str(t.into());
+        let config = Config {
+            provider_configs: vec![
+                plugin_config(
+                    "@acme/kanban",
+                    &[
+                        (
+                            "token",
+                            SettingValue::Value(text("tok-1 — トークン \"q\"\nsecond line")),
+                        ),
+                        (
+                            "boards",
+                            SettingValue::Value(Value::List(vec![
+                                text("看板 one"),
+                                text("two words"),
+                            ])),
+                        ),
+                        ("refresh", SettingValue::Value(Value::Duration(60_000))),
+                    ],
+                ),
+                // Not a provider, and not installed: neither is anyone's per-call settings.
+                plugin_config(
+                    "@acme/webui",
+                    &[("port", SettingValue::Value(Value::Int(1)))],
+                ),
+                plugin_config("@acme/ghost", &[]),
+            ],
+            ..Config::default()
+        };
+        assert_eq!(
+            provider_settings(&providers, &config),
+            BTreeMap::from([(
+                "@acme/kanban".to_string(),
+                serde_json::json!({
+                    "token": "tok-1 — トークン \"q\"\nsecond line",
+                    "boards": ["看板 one", "two words"],
+                    "refresh": 60_000,
+                    // Unwritten, so its default; `proxy` has none and is left out.
+                    "retries": 3,
+                }),
+            )])
+        );
     }
 
     /// A plugin `provider` whose `linear` trigger kind declares a board tracker's typed

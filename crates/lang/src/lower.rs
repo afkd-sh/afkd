@@ -44,9 +44,9 @@ use std::time::Duration;
 use crate::ir::{self, Kind};
 use crate::keymap::{lower_keymap, Keymap};
 use crate::model::{
-    instance_name, Agent, BindSetting, Companion, Config, EnvBinding, KeysSetting, PoolSpec, Queue,
-    QueuePriority, QueueRef, RunsDirSetting, Sandbox, Service, TopSetting, Trigger, TriggerHook,
-    Workflow, DEFAULT_ICON, ENV_INSTANCE, HOOK_SLOTS,
+    instance_name, Agent, BindSetting, Config, EnvBinding, KeysSetting, PluginConfig, PoolSpec,
+    Queue, QueuePriority, QueueRef, RunsDirSetting, Sandbox, Service, TopSetting, Trigger,
+    TriggerHook, Workflow, DEFAULT_ICON, ENV_INSTANCE, HOOK_SLOTS,
 };
 use crate::report::Finding;
 use crate::settings::{SettingsEntry, SettingsTree, SettingsValue};
@@ -197,7 +197,12 @@ pub fn lower(program: &ir::Program) -> Result<Config, Vec<LowerError>> {
             .enumerate()
             .map(|(order, queue)| lowering.queue(queue, order))
             .collect(),
-        companions: program.companions.iter().map(lower_companion).collect(),
+        companions: program.companions.iter().map(lower_plugin_config).collect(),
+        provider_configs: program
+            .provider_configs
+            .iter()
+            .map(lower_plugin_config)
+            .collect(),
         runs_dir,
         bind,
         ..Config::default()
@@ -283,12 +288,12 @@ fn expand_instances(
     out
 }
 
-/// An installed companion, its settings kept typed: they go to the plugin as JSON, not
-/// through a v1 settings tree.
-fn lower_companion(companion: &ir::Companion) -> Companion {
-    Companion {
-        install: companion.install.clone(),
-        settings: companion
+/// An installed companion's or provider's config file, its settings kept typed: they go
+/// to the plugin as JSON, not through a v1 settings tree.
+fn lower_plugin_config(config: &ir::PluginConfig) -> PluginConfig {
+    PluginConfig {
+        install: config.install.clone(),
+        settings: config
             .settings
             .entries
             .iter()

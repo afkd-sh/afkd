@@ -37,7 +37,11 @@ pub struct Config {
     pub queues: Vec<Queue>,
     /// The installed **companion** plugins the config runs (lang-v2 §16.1/§16.4), by
     /// install name: every one installed, whether or not a file configures it.
-    pub companions: Vec<Companion>,
+    pub companions: Vec<PluginConfig>,
+    /// The installed **provider** plugins whose manifest declares `[config]` (lang-v2
+    /// §16.4), by install name, with what their files set: what each child afkd starts for
+    /// one of their actions or withables is sent.
+    pub provider_configs: Vec<PluginConfig>,
     /// The process-global root under which every service's run tree lives,
     /// declared by the top-level `runs_dir <path>` directive; `None` (the
     /// default) when omitted, in which case the app anchors runs on the afkd
@@ -575,12 +579,13 @@ pub struct Sandbox {
     pub order: usize,
 }
 
-/// One installed **companion** plugin a v2 config runs (lang-v2 §16.1), and what its
-/// `plugins/@scope/name.afkd` sets (§16.4). The settings are the checked file's values as
-/// written, in source order, with no line — so a reload compares a companion by value,
-/// and a comment added to its file is not a change. The app fills the manifest's defaults.
+/// One installed **companion** plugin a v2 config runs (lang-v2 §16.1), or **provider**
+/// plugin with a config schema, and what its `plugins/@scope/name.afkd` sets (§16.4). The
+/// settings are the checked file's values as written, in source order, with no line — so
+/// a reload compares a plugin's file by value, and a comment added to it is not a change.
+/// The app fills the manifest's defaults.
 #[derive(Debug, Clone, PartialEq, Eq, StripSpans)]
-pub struct Companion {
+pub struct PluginConfig {
     /// Its install name, `@scope/name`.
     #[strip_spans(keep)]
     pub install: String,
@@ -793,7 +798,7 @@ pub struct Agent {
     pub settings: SettingsTree,
     /// A v2 plugin agent's own settings as the checker typed them, key by key in source
     /// order, with no line — what its worker sends the plugin as JSON, as a
-    /// [`Companion`]'s settings are. Excludes `timeout` and `skills`; empty for a
+    /// [`PluginConfig`]'s settings are. Excludes `timeout` and `skills`; empty for a
     /// compiled-in kind and every v1 agent.
     pub plugin_settings: Vec<(String, crate::ir::SettingValue)>,
 }

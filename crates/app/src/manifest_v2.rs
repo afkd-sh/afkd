@@ -526,6 +526,34 @@ name = "lock"
         assert_eq!(bare.schema.config, None);
     }
 
+    /// A provider's `[config]` is its own settings file's schema, what each child afkd
+    /// starts for one of its calls is sent (lang-v2 §16.4): read beside its kinds, actions
+    /// and withables, and listed as none of them.
+    #[test]
+    fn a_provider_config_is_typed() {
+        let tables = "\n[config]\n\
+            [[config.setting]]\nname = \"token\"\ntype = \"string\"\nrequired = true\n\
+            [[config.setting]]\nname = \"boards\"\ntype = \"list[string]\"\n\
+            [[config.setting]]\nname = \"refresh\"\ntype = \"duration\"\ndefault = \"30s\"\n";
+        let read = read(
+            &format!("{}{tables}", kanban_fixture("@acme/kanban")),
+            "@acme/kanban",
+            PluginShape::Provider,
+        )
+        .expect("a provider config reads");
+        assert_eq!(read.listing, kanban().listing, "the config lists nothing");
+        let config = read.schema.config.expect("the config schema");
+        assert_eq!(config.names(), ["token", "boards", "refresh"]);
+        assert!(config.key("token").is_some_and(|k| k.required));
+        assert_eq!(
+            config.key("refresh").and_then(|k| k.default.clone()),
+            Some(Value::Duration(30_000))
+        );
+
+        // And the kanban fixture, which declares none, has no config schema.
+        assert_eq!(kanban().schema.config, None);
+    }
+
     #[test]
     fn what_a_shape_may_declare_is_refused_otherwise() {
         assert_eq!(
@@ -547,9 +575,9 @@ name = "lock"
              only a `provider` provides them"
         );
         assert_eq!(
-            problem("[config]\n"),
-            "declares a `[config]` table, but its shape is `provider`; only a `companion` \
-             has a config file"
+            problem_as("[config]\n", "@local/notes", PluginShape::ConfPack),
+            "declares a `[config]` table, but its shape is `conf-pack`; only a `companion` or \
+             a `provider` has a config file"
         );
     }
 

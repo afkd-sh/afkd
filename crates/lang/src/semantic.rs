@@ -202,7 +202,7 @@ impl StripSpans for Agent {
             timeout: _,
             skills,
             settings,
-            // Not a span: the typed values as written, with no line, as a companion's.
+            // Not a span: the typed values as written, with no line, as a plugin config file's.
             plugin_settings: _,
         } = self;
         *line = 0;

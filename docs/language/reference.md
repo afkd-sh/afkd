@@ -3873,7 +3873,7 @@ The manifest's tables, whose full rules are the plugin guide's [Manifest v2](../
 | `[[action]]` | an action and its parameters |
 | `[[withable]]` | a withable and its parameters |
 | `[[handle]]` | a handle type and its fields |
-| `[config]` | a companion's config file schema |
+| `[config]` | a companion's or provider's config file schema |
 
 - **One namespace.** A plugin's kinds, actions, withables and handle types share its leaf's namespace, and install refuses a manifest where two of them share a name.
 - **afkd provides the rest.** `<leaf>.Error` exists for every provider, and each worker kind's agent and reply types, though no manifest declares them. `id` and `key` are fields of every handle.
@@ -3919,7 +3919,7 @@ An action is a verb a plugin performs for code: `kanban.move_to(card, "In Progre
 
 - **Typed at load.** An action binds against its manifest's parameters as a std call binds against its signature (§3.7): positionally in order, `~` parameters by name, defaults filled in. An enum parameter takes `.word` (§2.4), and an action that acts on an item takes its handle first (§13.7).
 - **It returns `<leaf>.Error?`:** `nil` when the plugin did it, and otherwise an error whose `message` is the plugin's reason, or `the plugin refused the action` when it gives none. It never fails the run by itself (§4.13), and one standing alone is §4.2's warning.
-- **Which child runs it.** In a service of the plugin's own trigger kind, from any of its slots and the procs they call, the call goes to the plugin child the service is running, which runs it unconfined. Anywhere else, afkd starts the plugin for that one call, under the calling code's `work_dir`, `env` and sandbox, as a command would run, and ends it after the reply.
+- **Which child runs it.** In a service of the plugin's own trigger kind, from any of its slots and the procs they call, the call goes to the plugin child the service is running, which runs it unconfined. Anywhere else, afkd starts the plugin for that one call, under the calling code's `work_dir`, `env` and sandbox, as a command would run, sends it the plugin's own settings file (§13.9), and ends it after the reply.
 - **Bounded.** afkd waits 60 seconds for a reply; a missed one is the call's error, and a trigger child that misses one is restarted.
 - **Never retried by afkd.** A retry is the plugin's to make.
 - An action is called, never read as a value (§6.4).
@@ -4013,7 +4013,7 @@ with kanban.lock(card) {
 
 ### 13.9 Plugin config files
 
-A companion reads its settings from a config file of its own:
+A companion or a provider reads its settings from a config file of its own:
 
 <!-- validate: companion -->
 ```afkd
@@ -4024,9 +4024,9 @@ log_lines 500
 
 - **Where.** The file is named by the plugin's install name and sits beside its install directory: `plugins/@examples/web_ui.afkd` next to `plugins/@examples/web_ui/`, never inside it, since `afkd update` replaces that directory. Two plugins that share a leaf never share a file.
 - **Settings only.** It holds `key value` settings and nothing else: no imports, no declarations, no code. A value is a literal, or `env.get("NAME")` with a `??` fallback where the key takes a `string`, read without an import (§12.5).
-- **Checked.** afkd checks it against the `[config]` schema of the plugin's manifest, with the errors of §5.3, and hands the plugin the result at start and on every reload.
+- **Checked.** afkd checks it against the `[config]` schema of the plugin's manifest, with the errors of §5.3, and hands the plugin the result: a companion at start and on every reload, a provider in each request that starts it for one action or withable (§13.5, §13.8). A reload's changed file reaches a provider's next call.
 - **No file** means the manifest's defaults, and the companion still runs. A required key missing, in the file or with no file at all, is an error.
-- **Ignored files.** A file for a plugin that is not installed, for a provider, for a conf pack, or for a companion with no config schema, is a warning, and nothing reads it.
+- **Ignored files.** A file for a plugin that is not installed, for a conf pack, or for a companion or provider with no config schema, is a warning, and nothing reads it.
 - A reload picks up an install, an uninstall or a changed file.
 
 **Errors**
@@ -4039,7 +4039,6 @@ log_lines 500
 - `expected int, found string`, with the note `setting "port" takes an int`. Hint: `write 8080 without quotes`.
 - `missing required setting "<key>" for plugin @examples/web_ui`, in the file, and `missing required setting "<key>" for plugin @examples/web_ui, which has no config file`, at the entry file, when there is none. Hint: `create plugins/@examples/web_ui.afkd and set token there`.
 - Warning: `no plugin @acme/notes is installed, so this file is ignored`. Hint: `install the plugin, or delete the file`.
-- Warning: `@acme/kanban is a provider plugin, which reads no config file, so this file is ignored`. Hint: `its settings go in the services and agents of its kinds`.
 - Warning: `@local/notes is a conf pack, which reads no config file, so this file is ignored`. Hint: `its settings are its own config files`.
 - Warning: `plugin @local/quiet has no config schema, so this file is ignored`. Hint: `delete the file, or check the plugin's docs for where its settings go`.
 
@@ -4718,7 +4717,7 @@ A warning reports something that loads but is likely a mistake. It never stops a
 | `day 31 never runs in a month shorter than 31 days`, and `fifth_fri never runs in a month with only four Fridays` | §11.5 |
 | `webhook secret is shorter than 32 characters` | §11.7 |
 | ``plugins expose no values, so `[[value]]` <names> is ignored`` | §13.6 |
-| `<plugin> is a provider plugin, which reads no config file, so this file is ignored`, and the same for a conf pack, a plugin that is not installed and a companion with no config schema | §13.9 |
+| `<plugin> is a conf pack, which reads no config file, so this file is ignored`, and the same for a plugin that is not installed and a plugin with no config schema | §13.9 |
 | `password nil binds the TCP endpoint unauthenticated` | §15.1 |
 
 ### 16.5 The catalogue

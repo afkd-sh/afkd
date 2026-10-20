@@ -15,7 +15,7 @@ use afkd_lang::schema::{
 };
 use afkd_lang::types::Type;
 use afkd_lang::{
-    lower, semantically_eq, CheckOptions, Companion, Config, InstalledPlugin, LoadOptions,
+    lower, semantically_eq, CheckOptions, Config, InstalledPlugin, LoadOptions, PluginConfig,
     PluginShape, QueuePriority, ResolveOptions, SettingsValue, StripSpans,
 };
 
@@ -27,7 +27,7 @@ const WIDE_V2: &str = include_str!("fixtures/wide_v2.afkd");
 /// `card` claims a `kanban.Card`, with a worker kind `fast` and the actions
 /// `comment(card, text)` and `move_to(card, list, ~at)`. `card` declares a hook afkd runs
 /// at no moment, `on_merged`, beside two it does. `@acme/webui` is a companion with a
-/// config schema, for the tests that install it.
+/// config schema, and `@acme/tracker` a provider with one, for the tests that install them.
 struct TestSchemas {
     plugins: BTreeMap<String, PluginSchema>,
 }
@@ -113,10 +113,19 @@ impl TestSchemas {
             ])),
             ..PluginSchema::default()
         };
+        let tracker = PluginSchema {
+            config: Some(Schema::new(vec![
+                Key::new("token", ValueType::string()).required(),
+                Key::new("boards", ValueType::list(ValueType::string())),
+                Key::new("refresh", ValueType::Duration),
+            ])),
+            ..PluginSchema::default()
+        };
         Self {
             plugins: BTreeMap::from([
                 ("@test/kanban".into(), kanban),
                 ("@acme/webui".into(), webui),
+                ("@acme/tracker".into(), tracker),
             ]),
         }
     }
@@ -799,6 +808,70 @@ fn with_companions(webui: &str) -> Config {
     .unwrap_or_else(|errors| panic!("v2 did not lower:\n{errors}"))
 }
 
+/// A config tree whose `plugins/@acme/tracker.afkd` is `tracker`, lowered with the
+/// provider `@acme/tracker` installed beside [`installed`]'s schema-less `@test/kanban`.
+#[track_caller]
+fn with_provider(tracker: &str) -> Config {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    fs::write(dir.path().join("daemon.afkd"), "\n").expect("write daemon.afkd");
+    fs::create_dir_all(dir.path().join("plugins/@acme")).expect("mkdir plugins/@acme");
+    fs::write(dir.path().join("plugins/@acme/tracker.afkd"), tracker).expect("write tracker");
+    let mut installed = installed(dir.path());
+    installed.push(InstalledPlugin {
+        name: "@acme/tracker".into(),
+        dir: dir.path().join("plugins/@acme/tracker"),
+        shape: PluginShape::Provider,
+    });
+    lower_installed(
+        dir.path(),
+        &installed,
+        &[("TRACKER_TOKEN", "tok \"q\" — トークン")],
+    )
+    .unwrap_or_else(|errors| panic!("v2 did not lower:\n{errors}"))
+}
+
+#[test]
+fn a_providers_file_lowers_by_value_and_is_part_of_the_config() {
+    let file = "token   env.get(\"TRACKER_TOKEN\") ?? \"REPLACE_ME\"\nboards  [ \"看板 one\", \"two words\" ]\nrefresh 1m\n";
+    let config = with_provider(file);
+    let text = |t: &str| afkd_lang::Value::Str(t.into());
+    assert_eq!(
+        config.provider_configs,
+        [PluginConfig {
+            install: "@acme/tracker".into(),
+            settings: vec![
+                (
+                    "token".into(),
+                    SettingValue::Value(text("tok \"q\" — トークン"))
+                ),
+                (
+                    "boards".into(),
+                    SettingValue::Value(afkd_lang::Value::List(vec![
+                        text("看板 one"),
+                        text("two words")
+                    ]))
+                ),
+                (
+                    "refresh".into(),
+                    SettingValue::Value(afkd_lang::Value::Duration(60_000))
+                ),
+            ],
+        }],
+        "`@test/kanban` declares no config schema, so it has no entry"
+    );
+    assert!(config.companions.is_empty());
+
+    // A comment and a respelled duration move nothing; a changed value does, so a reload
+    // that only edits the file is applied rather than taken for a no-op.
+    let commented = with_provider(
+        &format!("// plugins/@acme/tracker.afkd\n\n{file}").replace("refresh 1m", "refresh 60s"),
+    );
+    assert_eq!(config, commented);
+    assert!(semantically_eq(&config, &commented));
+    let edited = with_provider(&file.replace("two words", "three words"));
+    assert!(!semantically_eq(&config, &edited));
+}
+
 #[test]
 fn every_installed_companion_lowers_with_its_file_by_value() {
     let file = "port    8771\nrefresh 1m\nallow   [ \"10.0.0.1\", \"::1\" ]\ntitle   env.get(\"WEBUI_TITLE\") ?? \"afkd\"\ntheme   light\n";
@@ -807,7 +880,7 @@ fn every_installed_companion_lowers_with_its_file_by_value() {
     assert_eq!(
         config.companions,
         [
-            Companion {
+            PluginConfig {
                 install: "@acme/webui".into(),
                 settings: vec![
                     (
@@ -832,7 +905,7 @@ fn every_installed_companion_lowers_with_its_file_by_value() {
                     ("theme".into(), SettingValue::Word("light".into())),
                 ],
             },
-            Companion {
+            PluginConfig {
                 install: "@local/bare".into(),
                 settings: Vec::new(),
             },

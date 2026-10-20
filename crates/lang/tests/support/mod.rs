@@ -1265,8 +1265,18 @@ impl TestSchemas {
             ])),
             ..PluginSchema::default()
         };
+        // A provider with its own settings file (§16.4), beside its one action.
+        let tracker = PluginSchema {
+            config: Some(Schema::new(vec![
+                Key::new("token", string()).required(),
+                Key::new("boards", ValueType::list(string())),
+                Key::new("refresh", ValueType::Duration),
+            ])),
+            ..PluginSchema::default()
+        };
         let plugins = BTreeMap::from([
             ("@test/kanban".into(), kanban),
+            ("@local/tracker".into(), tracker),
             ("@test/plain".into(), plain),
             ("@test/scribe".into(), scribe),
             ("@acme/kanban".into(), PluginSchema::default()),

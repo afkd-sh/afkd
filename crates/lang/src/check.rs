@@ -203,7 +203,7 @@ impl std::fmt::Debug for CheckOptions<'_> {
 }
 
 /// Type-checks `program`, which `resolved` resolved, and checks its settings, its
-/// `daemon` block and its companions' config files against their schemas.
+/// `daemon` block and its companions' and providers' config files against their schemas.
 pub fn check<'p>(program: &'p Program, resolved: &Resolved<'p>, opts: &CheckOptions) -> Checked {
     let mut checker = Checker::new(program, resolved, opts);
     checker.walk_all();

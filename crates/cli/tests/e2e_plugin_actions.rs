@@ -10,6 +10,11 @@
 //! service's `work_dir` with its `env`. No call passes `note`'s `by`, so each shows its
 //! manifest default crossing either wire: how a plugin gives "myself" now that it exposes
 //! no values.
+//!
+//! The plugin declares a `[config]`, and its settings file `plugins/@test/kanban.afkd` sets
+//! it (lang-v2 §16.4): each per-call child is sent the file's settings, typed, in its
+//! request, and the trigger child none, its `hello` carrying its service's own. A reload
+//! that changes the file reaches the next call.
 
 mod common;
 
@@ -20,9 +25,10 @@ use std::time::{Duration, Instant};
 use common::*;
 
 /// `@test/kanban`'s proto 2 manifest: the handle type `Card`, a claiming main trigger kind
-/// `card` whose `on_run` is passed one, and one action, `note`, taking a string, a
-/// positional string `by` defaulted to [`BY_DEFAULT`], and a named-only `list[string]`
-/// defaulted to empty.
+/// `card` whose `on_run` is passed one, one action, `note`, taking a string, a positional
+/// string `by` defaulted to [`BY_DEFAULT`], and a named-only `list[string]` defaulted to
+/// empty, and a `[config]` for its own settings file: a required `token`, a list of
+/// `boards`, and a `refresh` and `retries` that default.
 const MANIFEST: &str = r#"name = "@test/kanban"
 version = "0.1.0"
 proto = 2
@@ -67,7 +73,55 @@ name = "note"
   type = "list[string]"
   named_only = true
   default = []
+
+[config]
+
+[[config.setting]]
+name = "token"
+type = "string"
+required = true
+
+[[config.setting]]
+name = "boards"
+type = "list[string]"
+
+[[config.setting]]
+name = "refresh"
+type = "duration"
+default = "30s"
+
+[[config.setting]]
+name = "retries"
+type = "int"
+default = 3
 "#;
+
+/// The token the settings file starts with: quotes, wide glyphs and spaces, which the
+/// request carries as JSON.
+const TOKEN: &str = "tok-1 — トークン \"q\" ✓";
+
+/// `plugins/@test/kanban.afkd` with `token` and `refresh` as given, under a comment, with
+/// two boards, one of them wide glyphs. `retries` is left to its default.
+fn settings_file(token: &str, refresh: &str) -> String {
+    let token = token.replace('\\', "\\\\").replace('"', "\\\"");
+    format!(
+        "// ~/.config/afkd/plugins/@test/kanban.afkd — 看板\n\
+         token   \"{token}\"\n\
+         boards  [\"看板 one\", \"two words\"]\n\
+         refresh {refresh}\n"
+    )
+}
+
+/// What a per-call child is sent for [`settings_file`]`(token, …)` at a refresh of a minute:
+/// typed by the manifest, the duration in milliseconds, `retries` its default.
+fn sent_settings(token: &str) -> serde_json::Value {
+    serde_json::json!({
+        "token": token,
+        "boards": ["看板 one", "two words"],
+        "refresh": 60_000,
+        "retries": 3,
+    })
+}
 
 /// `note`'s `by` default, as the manifest declares it: who a call is by when it says no one,
 /// the way a tracker's member action defaults to its token's own member.
@@ -163,13 +217,15 @@ fn run(dir: &Path, args: &[&str]) -> (String, String, Option<i32>) {
     )
 }
 
-/// A home holding `@test/kanban` running [`exec`] and the [`config`].
-fn home() -> tempfile::TempDir {
+/// A home holding `@test/kanban` running [`exec`], its [`settings_file`] at [`TOKEN`], and
+/// `config` of the home.
+fn home_with(config: fn(&Path) -> String) -> tempfile::TempDir {
     use std::os::unix::fs::PermissionsExt;
     let home = tempfile::TempDir::new().expect("tempdir");
     std::fs::create_dir_all(config_dir(home.path())).expect("mk the config dir");
     std::fs::create_dir_all(work_dir(home.path())).expect("mk the work dir");
     std::fs::write(daemon_afkd(home.path()), config(home.path())).expect("write config");
+    write_settings(home.path(), &settings_file(TOKEN, "1m"));
     let plugin = plugins_root(home.path()).join("@test").join("kanban");
     std::fs::create_dir_all(&plugin).expect("mk the plugin dir");
     std::fs::write(plugin.join("afkd-plugin.toml"), MANIFEST).expect("write the manifest");
@@ -177,6 +233,13 @@ fn home() -> tempfile::TempDir {
     std::fs::write(&exec_path, exec(home.path())).expect("write the plugin");
     std::fs::set_permissions(&exec_path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     home
+}
+
+/// Write `body` as the plugin's settings file.
+fn write_settings(home: &Path, body: &str) {
+    let path = plugins_root(home).join("@test").join("kanban.afkd");
+    std::fs::create_dir_all(path.parent().expect("has a parent")).expect("mk the scope dir");
+    std::fs::write(path, body).expect("write the settings file");
 }
 
 /// Every request the plugin logged, decoded, in order.
@@ -190,7 +253,7 @@ fn recorded(home: &Path) -> Vec<serde_json::Value> {
 
 #[test]
 fn an_action_runs_from_any_slot_over_a_child_of_its_own_or_its_trigger_child() {
-    let home = home();
+    let home = home_with(config);
     let dir = home.path();
     let (out, err, code) = run(dir, &["validate"]);
     assert_eq!(code, Some(0), "the config loads:\n{out}{err}");
@@ -266,6 +329,8 @@ fn an_action_runs_from_any_slot_over_a_child_of_its_own_or_its_trigger_child() {
         );
         assert_eq!(line["pwd"], work.as_str(), "{line}");
         assert_eq!(line["probe"], PROBE, "{line}");
+        // The plugin's own settings file, typed, and nothing of the service's.
+        assert_eq!(request["settings"], sent_settings(TOKEN), "{request}");
     }
     assert_ne!(
         by("on_run")["pid"],
@@ -286,6 +351,10 @@ fn an_action_runs_from_any_slot_over_a_child_of_its_own_or_its_trigger_child() {
     );
     let request = &trigger["request"];
     assert!(request.get("proto").is_none(), "{request}");
+    assert!(
+        request.get("settings").is_none(),
+        "a trigger child's settings came in its `hello`: {request}"
+    );
     assert_eq!(
         request["args"],
         serde_json::json!({
@@ -302,6 +371,156 @@ fn an_action_runs_from_any_slot_over_a_child_of_its_own_or_its_trigger_child() {
     assert_eq!(code, Some(1), "{out}{err}");
     assert!(
         format!("{out}{err}").contains("not installed"),
+        "{out}{err}"
+    );
+}
+
+/// A config whose one service, an interval, calls `note` on every run.
+fn ticking(_home: &Path) -> String {
+    r#"import "core"; import "core:interval"
+
+import "@test/kanban"
+
+tick :: service(interval) {
+  every 200ms
+
+  on_run(run: core.Run) {
+    kanban.note("tick — #{run.id}", labels=["tick"])
+  }
+}
+"#
+    .to_string()
+}
+
+/// Wait until the plugin has logged a `call` whose settings carry `token`, up to `budget`,
+/// returning every request it logged.
+fn wait_for_token(home: &Path, token: &str, budget: Duration) -> Vec<serde_json::Value> {
+    let deadline = Instant::now() + budget;
+    loop {
+        let logged = recorded(home);
+        if logged
+            .iter()
+            .any(|l| l["request"]["settings"]["token"] == token)
+            || Instant::now() >= deadline
+        {
+            return logged;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Poll the daemon log until it holds at least `want` occurrences of `needle`, up to
+/// `budget`, returning what it holds. Counting, because every applied reload narrates the
+/// same summary, so the second's barrier must not be satisfied by the first.
+fn wait_for_daemon_log_count(home: &Path, needle: &str, want: usize, budget: Duration) -> String {
+    let deadline = Instant::now() + budget;
+    loop {
+        let log = std::fs::read_to_string(daemon_log(home)).unwrap_or_default();
+        if log.matches(needle).count() >= want || Instant::now() >= deadline {
+            return log;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_reload_moves_a_providers_settings_to_the_next_call() {
+    let home = home_with(ticking);
+    let dir = home.path();
+    let changed = "provider `@test/kanban` settings changed (its next call reads them)";
+
+    let daemon = spawn_headless_streaming(dir, &[]);
+    let logged = wait_for_token(dir, TOKEN, Duration::from_secs(20));
+    assert!(
+        logged
+            .iter()
+            .any(|l| l["request"]["settings"] == sent_settings(TOKEN)),
+        "no call carried the file's settings: {logged:#?}"
+    );
+
+    // A comment and `1m` respelled `60s`: the same settings, so no row. The barrier is the
+    // reload summary, so the row's absence is read after the reload finished.
+    write_settings(
+        dir,
+        &format!(
+            "// respelled, the same value\n{}",
+            settings_file(TOKEN, "60s")
+        ),
+    );
+    daemon.signal(libc::SIGHUP);
+    let log = wait_for_daemon_log_count(dir, "reload: Config reloaded", 1, Duration::from_secs(20));
+    assert!(
+        log.contains("reload: Config reloaded"),
+        "the daemon never finished the first reload:\n{log}"
+    );
+    assert!(
+        !log.contains(changed),
+        "a respelling changed nothing:\n{log}"
+    );
+
+    // A rotated token: the row, once, and the next call carries it.
+    let rotated = "tok-2 — 新しい ✓";
+    write_settings(dir, &settings_file(rotated, "60s"));
+    daemon.signal(libc::SIGHUP);
+    let log = wait_for_daemon_log_count(dir, "reload: Config reloaded", 2, Duration::from_secs(20));
+    let logged = wait_for_token(dir, rotated, Duration::from_secs(20));
+    daemon.signal(libc::SIGINT);
+    let out = daemon.reap(Duration::from_secs(20));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        log.matches(changed).count(),
+        1,
+        "the reload must narrate the change, once:\n{log}"
+    );
+    assert!(
+        stderr.contains(&format!("afkd: reload: {changed}")),
+        "and say it on stderr:\n{stderr}"
+    );
+
+    // One service, one run at a time, so the log is in call order: every call before the
+    // reload carries the old token and every one after it the new, nothing restarted.
+    let tokens: Vec<&str> = logged
+        .iter()
+        .filter(|l| l["request"]["call"] == "call")
+        .map(|l| {
+            l["request"]["settings"]["token"]
+                .as_str()
+                .unwrap_or_default()
+        })
+        .collect();
+    let first_new = tokens
+        .iter()
+        .position(|t| *t == rotated)
+        .unwrap_or_else(|| panic!("no call carried the rotated token: {tokens:?}"));
+    assert!(first_new > 0, "{tokens:?}");
+    assert!(
+        tokens[..first_new].iter().all(|t| *t == TOKEN)
+            && tokens[first_new..].iter().all(|t| *t == rotated),
+        "{tokens:?}"
+    );
+    assert_eq!(
+        logged
+            .iter()
+            .rev()
+            .find(|l| l["request"]["call"] == "call")
+            .map(|l| &l["request"]["settings"]),
+        Some(&sent_settings(rotated)),
+        "the rest of the file still crosses"
+    );
+
+    // With no file, the required token is a load error naming where it goes.
+    std::fs::remove_file(plugins_root(dir).join("@test").join("kanban.afkd"))
+        .expect("delete the settings file");
+    let (out, err, code) = run(dir, &["validate"]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(
+        err.contains(
+            "missing required setting \"token\" for plugin @test/kanban, which has no config file"
+        ),
+        "{out}{err}"
+    );
+    assert!(
+        err.contains("hint: create plugins/@test/kanban.afkd and set token there"),
         "{out}{err}"
     );
 }

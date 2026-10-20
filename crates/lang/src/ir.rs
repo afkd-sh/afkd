@@ -35,7 +35,7 @@ mod build;
 
 pub use build::build;
 
-/// A checked program's definitions, procs, `daemon` block and companions.
+/// A checked program's definitions, procs, `daemon` block and plugin config files.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Program {
     /// Every queue, in package, file and source order.
@@ -51,12 +51,16 @@ pub struct Program {
     /// The `daemon` block, if `package main` has one.
     pub daemon: Option<Daemon>,
     /// Every installed companion, by install name (§16.1).
-    pub companions: Vec<Companion>,
+    pub companions: Vec<PluginConfig>,
+    /// Every installed provider whose manifest declares a config schema, by install name
+    /// (§16.4).
+    pub provider_configs: Vec<PluginConfig>,
 }
 
-/// An installed companion plugin and what its `plugins/@scope/name.afkd` sets (§16.4).
+/// An installed companion or provider plugin and what its `plugins/@scope/name.afkd` sets
+/// (§16.4).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Companion {
+pub struct PluginConfig {
     /// Its install name, `@scope/name`.
     pub install: String,
     /// What its file sets, in source order: empty when it has no file, or no config

@@ -487,8 +487,11 @@ fn companion_config_files_load() {
         ),
         ("plugins/@examples/web_ui/afkd-plugin.toml", "shape = \"companion\"\n"),
         ("plugins/@local/notifier.afkd", "package notifier\nchannel \"#ops\"\n"),
-        // A provider has no config file of its own here, so it is not read.
-        ("plugins/@test/kanban.afkd", BROKEN),
+        // A provider's own settings file is read as a companion's is.
+        (
+            "plugins/@test/kanban.afkd",
+            "token  env.get(\"KANBAN_TOKEN\") ?? \"トークン\"\nboards [\"看板 one\", \"two words\"]\n",
+        ),
     ]);
     let installed = [
         plugin(&dir, "@examples/web_ui", PluginShape::Companion),
@@ -499,7 +502,19 @@ fn companion_config_files_load() {
     let program = load_tree(&dir, &installed);
     // `@local/pager` has no file, so it runs on its manifest's defaults.
     let configs: Vec<&str> = program.plugin_configs.keys().map(String::as_str).collect();
-    assert_eq!(configs, ["@examples/web_ui", "@local/notifier"]);
+    assert_eq!(
+        configs,
+        ["@examples/web_ui", "@local/notifier", "@test/kanban"]
+    );
+    let kanban = &program.plugin_configs["@test/kanban"];
+    assert!(kanban.diagnostics.is_empty());
+    let keys: Vec<&str> = kanban
+        .body
+        .settings
+        .iter()
+        .map(|s| s.key.name.as_str())
+        .collect();
+    assert_eq!(keys, ["token", "boards"]);
     let web_ui = &program.plugin_configs["@examples/web_ui"];
     assert!(web_ui.diagnostics.is_empty());
     let keys: Vec<&str> = web_ui
@@ -594,7 +609,10 @@ fn unreadable_files_are_errors() {
 
 #[test]
 fn a_tree_held_in_memory_loads_as_it_does_from_disk() {
-    // One tree exercises each, with unicode in its text.
+    // The site's checker loads from memory, so every reach the loader makes into a tree —
+    // a file, a directory listing, a directory test, a companion's or provider's config file and the
+    // plugins dir's walk — must read the same there: the same diagnostics, word for word,
+    // and the same packages and files. One tree exercises each, with unicode in its text.
     let written: &[(&str, &str)] = &[
         (
             "daemon.afkd",
@@ -659,7 +677,8 @@ fn a_tree_held_in_memory_loads_as_it_does_from_disk() {
         "importable directories: tools",
         "Bad-Name",
         "tools/z_more.afkd:2:1: error",
-        "plugins/@test/kanban.afkd:1:1: warning",
+        // A provider's settings file is read, so its text is judged.
+        "plugins/@test/kanban.afkd:1:9: error",
         "plugins/@nobody/gone.afkd:1:1: warning",
     ] {
         assert!(
@@ -701,10 +720,14 @@ fn a_tree_held_in_memory_loads_as_it_does_from_disk() {
     assert_eq!(configs(&memory), configs(&disk));
     assert_eq!(
         configs(&disk),
-        [(
-            "@examples/web_ui".to_string(),
-            vec!["port".to_string(), "theme".to_string()]
-        )]
+        [
+            (
+                "@examples/web_ui".to_string(),
+                vec!["port".to_string(), "theme".to_string()]
+            ),
+            // What of the broken file parsed: its first word, as a key.
+            ("@test/kanban".to_string(), vec!["this".to_string()]),
+        ]
     );
 }
 

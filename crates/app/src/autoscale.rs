@@ -60,6 +60,7 @@ use afkd_system::ChildProcessGroups;
 use crate::factories::ProviderRegistry;
 use crate::headless::{service_state, HeadlessReporter};
 use crate::host::SocketHost;
+use crate::plugincall::ProviderSettings;
 use crate::reconcile::Reconcile;
 use crate::{sandbox_registry, DaemonLog, LogFormat};
 
@@ -385,12 +386,15 @@ fn pool_order(config: &Config, ephemerals: &BTreeMap<String, BTreeSet<usize>>) -
 ///
 /// The provider registry rides along for the same reason (ADR-0082): a mint rebuilds one
 /// service on a **live** path, so it reuses the registry the boot build already discovered
-/// rather than walking `<config dir>/plugins` again inside a scale-up.
+/// rather than walking `<config dir>/plugins` again inside a scale-up. So does the providers'
+/// settings table, so a copy's per-call children read the file the last applied reload
+/// left, as every other service's do.
 struct Retained {
     providers: Arc<ProviderRegistry>,
     process_groups: Arc<ChildProcessGroups>,
     active_runs: Arc<ActiveRuns>,
     queues: Arc<QueueRegistry>,
+    provider_settings: Arc<ProviderSettings>,
     format: LogFormat,
 }
 
@@ -472,6 +476,7 @@ impl Autoscale {
         process_groups: Arc<ChildProcessGroups>,
         active_runs: Arc<ActiveRuns>,
         queues: Arc<QueueRegistry>,
+        provider_settings: Arc<ProviderSettings>,
         format: LogFormat,
     ) {
         let _ = self.build.set(Retained {
@@ -479,6 +484,7 @@ impl Autoscale {
             process_groups,
             active_runs,
             queues,
+            provider_settings,
             format,
         });
     }
@@ -640,6 +646,7 @@ impl Autoscale {
             &build.process_groups,
             &build.active_runs,
             &build.queues,
+            &build.provider_settings,
             None,
             Some(me as Arc<dyn Reporter>),
             build.format,
@@ -1266,6 +1273,7 @@ mod tests {
                     ChildProcessGroups::new(),
                     ActiveRuns::new(),
                     QueueRegistry::new(),
+                    ProviderSettings::new(BTreeMap::new()),
                     LogFormat::Console,
                 );
             }
@@ -2741,6 +2749,7 @@ mod tests {
                 &ChildProcessGroups::new(),
                 &ActiveRuns::new(),
                 &QueueRegistry::new(),
+                &ProviderSettings::new(BTreeMap::new()),
                 None,
                 None,
                 LogFormat::Console,
@@ -3165,28 +3174,37 @@ mod tests {
                 Arc::new(config.clone()),
             );
             let observer = Arc::clone(&autoscale) as Arc<dyn Reporter>;
-            let (process_groups, active_runs, queues, services) = match crate::build_first(
-                &ProviderRegistry::builtin(),
-                &config,
-                None,
-                Some(Arc::clone(&observer)),
-                LogFormat::Console,
-            )
-            .expect("builds")
-            {
-                crate::FirstBuild::Ready {
-                    process_groups,
-                    active_runs,
-                    queues,
-                    services,
-                } => (process_groups, active_runs, queues, services),
-                crate::FirstBuild::Refused(why) => panic!("unexpected refusal: {why}"),
-            };
+            let (process_groups, active_runs, queues, provider_settings, services) =
+                match crate::build_first(
+                    &ProviderRegistry::builtin(),
+                    &config,
+                    None,
+                    Some(Arc::clone(&observer)),
+                    LogFormat::Console,
+                )
+                .expect("builds")
+                {
+                    crate::FirstBuild::Ready {
+                        process_groups,
+                        active_runs,
+                        queues,
+                        provider_settings,
+                        services,
+                    } => (
+                        process_groups,
+                        active_runs,
+                        queues,
+                        provider_settings,
+                        services,
+                    ),
+                    crate::FirstBuild::Refused(why) => panic!("unexpected refusal: {why}"),
+                };
             autoscale.attach_build(
                 Arc::new(ProviderRegistry::builtin()),
                 Arc::clone(&process_groups),
                 Arc::clone(&active_runs),
                 Arc::clone(&queues),
+                provider_settings,
                 LogFormat::Console,
             );
             let inbox = Arc::new(crate::headless::InterruptInbox::new());

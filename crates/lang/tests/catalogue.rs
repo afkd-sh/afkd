@@ -771,10 +771,10 @@ fn cases() -> Vec<Case> {
         ),
         case(
             "package/ignored_plugin_config",
-            "so this file is ignored",
-            &[(D, "\n"), ("plugins/@test/kanban.afkd", "board \"b\"\n")],
+            "is a conf pack",
+            &[(D, "\n"), ("plugins/@test/notes.afkd", "board \"b\"\n")],
         )
-        .installed(&[("@test/kanban", Provider)]),
+        .installed(&[("@test/notes", ConfPack)]),
         main_case(
             "package/path_goes_up",
             "cannot go up",

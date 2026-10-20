@@ -1397,6 +1397,11 @@ The two keys are the ones the repo's example companion declares, in
 - A file for a plugin that is not installed, or one with no config schema, is a validate
   warning and is ignored. A reload picks up an install, an uninstall or a changed file.
 
+A **provider** may declare a config schema too. Its file is checked the same way, and its
+settings reach each child afkd starts for one of its actions
+([plugins.md](plugins.md#a-child-for-one-call)), so a tracker's token can live there rather
+than in the `env` of every service that calls it.
+
 ### Conf packs
 
 A **conf pack** is a plugin with no executable and no protocol, only config — a working

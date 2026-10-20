@@ -54,6 +54,7 @@ use crate::autoscale::{Autoscale, IDLE_COOL_DOWN};
 use crate::companion::{Companions, Limits};
 use crate::factories::{companion_specs, BuiltinSchema, ProviderRegistry};
 use crate::host::SocketHost;
+use crate::plugincall::ProviderSettings;
 use crate::proto::{ReloadOutcome, ServiceState};
 use crate::reconcile::{behaves_the_same, reconcile, ConfigOfRecord};
 use crate::runtimes::DaemonRunTimes;
@@ -321,7 +322,7 @@ pub fn run_headless(
     // running-set tracking flow (and fan out to clients). Its `?` is defensive: `run_mode`
     // validated + constructed this same config up front, so a construct fault is caught
     // before this is reached. `providers` is the one discovery made above the seed.
-    let (process_groups, active_runs, queues, services) = match build_first(
+    let (process_groups, active_runs, queues, provider_settings, services) = match build_first(
         &providers,
         &config,
         None,
@@ -332,8 +333,15 @@ pub fn run_headless(
             process_groups,
             active_runs,
             queues,
+            provider_settings,
             services,
-        } => (process_groups, active_runs, queues, services),
+        } => (
+            process_groups,
+            active_runs,
+            queues,
+            provider_settings,
+            services,
+        ),
         // A declared sandbox cannot be honored on this host: refuse to start rather
         // than run unconfined (ADR-0011 §5 fail-closed).
         FirstBuild::Refused(why) => {
@@ -416,7 +424,8 @@ pub fn run_headless(
     };
 
     // Hand the controller the retained build handles: a mint builds its copy against the
-    // same chokepoint, active-run registry and queue lanes every configured service holds.
+    // same chokepoint, active-run registry, queue lanes and provider settings every
+    // configured service holds.
     autoscale.attach_build(
         // The registry the boot build discovered, shared with the mint path so a scale-up
         // does no filesystem work (ADR-0082).
@@ -424,6 +433,7 @@ pub fn run_headless(
         Arc::clone(&process_groups),
         Arc::clone(&active_runs),
         Arc::clone(&queues),
+        Arc::clone(&provider_settings),
         format,
     );
 
@@ -552,6 +562,7 @@ pub fn run_headless(
             &process_groups,
             &active_runs,
             &queues,
+            &provider_settings,
             &control_sender,
             &reporter,
             &observer,
@@ -666,14 +677,15 @@ fn sample_host_load_until(host: &SocketHost, clock: &dyn Clock, stop: &StopToken
 /// **non-running** one is armed from it by its next `Start` — reports removed services, and
 /// swaps the config-of-record. Every action is narrated to stderr for the operator.
 // One collaborator per concern (chokepoint, control, reporter, observer, config-of-record,
-// format, client host, daemon log, pool controller, companion set) — a wiring seam, not a
-// data clump worth a struct.
+// format, client host, daemon log, pool controller, companion set, provider settings) — a
+// wiring seam, not a data clump worth a struct.
 #[allow(clippy::too_many_arguments)]
 fn headless_reload(
     config_path: &Path,
     process_groups: &Arc<ChildProcessGroups>,
     active_runs: &Arc<ActiveRuns>,
     queues: &Arc<QueueRegistry>,
+    provider_settings: &Arc<ProviderSettings>,
     control: &ControlSender,
     reporter: &Arc<HeadlessReporter>,
     observer: &Arc<dyn Reporter>,
@@ -749,6 +761,7 @@ fn headless_reload(
         process_groups,
         active_runs,
         queues,
+        provider_settings,
         None,
         Some(Arc::clone(observer)),
         format,
@@ -857,6 +870,16 @@ fn headless_reload(
                 for name in &moved.restarted {
                     log_detail(&format!("companion `{name}` restarted (settings changed)"));
                 }
+            }
+            // The providers' settings files, swapped into the one table every per-call
+            // child reads, outside the companion block: a socket-less daemon still makes
+            // calls. Nothing is restaged or marked stale — a call's child holds no state,
+            // so the next call simply reads the new file, whichever service makes it.
+            let table = crate::factories::provider_settings(&providers, &new);
+            for name in provider_settings.apply(table) {
+                log_detail(&format!(
+                    "provider `{name}` settings changed (its next call reads them)"
+                ));
             }
 
             // Added: insert the new service and park it — the `Insert` alone is the add,
@@ -1848,6 +1871,8 @@ impl Reporter for HeadlessReporter {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
     use afkd_engine::sync::StopToken;
     use afkd_engine::testutil::RecordingReporter;
@@ -3703,6 +3728,7 @@ mod tests {
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
             &QueueRegistry::new(),
+            &ProviderSettings::new(BTreeMap::new()),
             &control,
             &reporter,
             observer,
@@ -3882,6 +3908,7 @@ mod tests {
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
             &QueueRegistry::new(),
+            &ProviderSettings::new(BTreeMap::new()),
             &control,
             &reporter,
             &observer,
@@ -3929,6 +3956,7 @@ mod tests {
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
             queues,
+            &ProviderSettings::new(BTreeMap::new()),
             &control,
             &reporter,
             &observer,
@@ -4106,6 +4134,7 @@ mod tests {
                 &ChildProcessGroups::new(),
                 &ActiveRuns::new(),
                 queues,
+                &ProviderSettings::new(BTreeMap::new()),
                 &control,
                 &reporter,
                 &observer,
@@ -4386,6 +4415,7 @@ mod tests {
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
             &queues,
+            &ProviderSettings::new(BTreeMap::new()),
             &control,
             &reporter,
             &observer_for_reload,
@@ -4490,6 +4520,7 @@ mod tests {
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
             &QueueRegistry::new(),
+            &ProviderSettings::new(BTreeMap::new()),
             &control,
             &reporter,
             &observer,
@@ -4584,6 +4615,7 @@ mod tests {
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
             &QueueRegistry::new(),
+            &ProviderSettings::new(BTreeMap::new()),
             &control,
             &reporter,
             &observer,
@@ -5085,6 +5117,7 @@ mod tests {
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
             &QueueRegistry::new(),
+            &ProviderSettings::new(BTreeMap::new()),
             &control,
             &reporter,
             &observer,
