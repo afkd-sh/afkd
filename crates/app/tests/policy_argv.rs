@@ -203,8 +203,8 @@ fn a_read_only_grant_under_dev_gains_no_device_access() {
 }
 
 /// The scratch dir the named/unnamed pair below both run against: a real stamped run
-/// dir under the central `runs_dir`, with a `::`-namespaced service segment.
-const SCRATCH: &str = "/home/u/.local/state/afkd/runs/afkd::selfdev/260721-024129-card-5rFcFYFa-1";
+/// dir under the central `runs_dir`, with a packaged `pkg.name` service segment.
+const SCRATCH: &str = "/home/u/.local/state/afkd/runs/afkd.selfdev/260721-024129-card-5rFcFYFa-1";
 
 /// The spawn dirs a `run_cmd` builds post-ADR-0011 §4.3: a bound working dir, **no**
 /// structural grants (outside a worktree body the backing store is empty — and the

@@ -164,11 +164,9 @@ fn events_from_body(body: &str) -> Vec<TraceEvent> {
 /// A pure seam — the env read (`state_dir()`) lives in the caller, mirroring
 /// [`crate::runs_base`], so the resolution is deterministically testable.
 ///
-/// The service is named as the user knows it, so its segment is encoded by
-/// [`afkd_lang::name_segment`] (`afkd::prune_runs` → `afkd.prune_runs`) to reach the dir the
-/// writer minted. Only the part before the **last** `/` is encoded — a blanket replace would
-/// mangle an absolute path that legitimately contains `::`, which the file/dir branches above
-/// must keep resolving verbatim.
+/// The service is named as the user knows it, so its part (before the **last** `/`) is
+/// folded through [`afkd_lang::name_segment`] to reach the dir the writer minted: any
+/// spelling of the identity reaches its one corpus.
 fn resolve_target(arg: &str, state: Option<&Path>) -> Result<PathBuf, TraceReadError> {
     let raw = Path::new(arg);
     if raw.is_file() {
@@ -986,38 +984,34 @@ mod tests {
             resolve_target(&dir.path().display().to_string(), None).unwrap(),
             file
         );
-        // Adversarial: a real directory whose own name contains `::` (a legacy run dir, or any
-        // path that happens to carry the separator) passed directly resolves **verbatim** — the
-        // regression guard against the service-segment encoding blanket-replacing `::`.
-        let legacy = dir.path().join("afkd::prune_runs");
-        std::fs::create_dir(&legacy).expect("mkdir legacy");
-        assert_eq!(
-            resolve_target(&legacy.display().to_string(), None).unwrap(),
-            legacy.join(TRACE_FILE)
-        );
     }
 
     #[test]
-    fn resolve_target_encodes_the_service_segment() {
-        // `afkd trace <service>/<run>` takes the service name as the user knows it —
-        // qualified with `::` — and must reach the `.`-encoded dir the writer minted. The
-        // expected path is spelled literally (not re-derived through the seam), over an
-        // n-segment name and a realistic stamped run leaf.
+    fn resolve_target_folds_the_service_segment() {
+        // `afkd trace <service>/<run>` takes the service name as the user knows it — a
+        // packaged instance copy, typed in mixed case — and must reach the folded dir the
+        // writer minted. The expected path is spelled literally (not re-derived through the
+        // seam), over a dotted name that the last-`/` split must keep whole and a realistic
+        // stamped run leaf.
         let home = tempfile::tempdir().expect("tempdir");
         let run_dir = home
             .path()
             .join(RUNS_LEAF)
-            .join("a.b.c")
+            .join("selfdev.develop.1")
             .join("260721-171415-card-4uXsZDD0-1");
         std::fs::create_dir_all(&run_dir).expect("mkdir run");
         let trace = run_dir.join(TRACE_FILE);
         std::fs::write(&trace, "").expect("touch trace");
 
         assert_eq!(
-            resolve_target("a::b::c/260721-171415-card-4uXsZDD0-1", Some(home.path())).unwrap(),
+            resolve_target(
+                "Selfdev.Develop.1/260721-171415-card-4uXsZDD0-1",
+                Some(home.path())
+            )
+            .unwrap(),
             trace
         );
-        // A flat name is unaffected, and only the segment before the **last** `/` is encoded.
+        // A flat name is unaffected, and only the segment before the **last** `/` is folded.
         let flat = home
             .path()
             .join(RUNS_LEAF)
@@ -1031,7 +1025,7 @@ mod tests {
         );
     }
 
-    /// The encoding **folds case** too, so every spelling of one service reaches the one
+    /// The segment **folds case**, so every spelling of one service reaches the one
     /// corpus it wrote: a PascalCase rename does not orphan the runs that came before it.
     #[test]
     fn resolve_target_reaches_one_corpus_from_every_spelling() {
@@ -1043,11 +1037,10 @@ mod tests {
         std::fs::write(&trace, "").expect("touch trace");
 
         for spelling in [
-            "afkd::develop",
-            "Afkd::Develop",
-            "AFKD::DEVELOP",
             "afkd.develop",
+            "Afkd.Develop",
             "AFKD.DEVELOP",
+            "aFKD.dEVELOP",
         ] {
             assert_eq!(
                 resolve_target(&format!("{spelling}/{run}"), Some(home.path())).unwrap(),
@@ -1066,7 +1059,7 @@ mod tests {
         std::fs::create_dir_all(&wide).expect("mkdir wide run");
         std::fs::write(wide.join(TRACE_FILE), "").expect("touch trace");
         assert_eq!(
-            resolve_target(&format!("MÜNCHEN::Bereitstellung/{run}"), Some(home.path())).unwrap(),
+            resolve_target(&format!("MÜNCHEN.Bereitstellung/{run}"), Some(home.path())).unwrap(),
             wide.join(TRACE_FILE)
         );
     }

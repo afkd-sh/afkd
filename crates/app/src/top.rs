@@ -2638,11 +2638,11 @@ mod tests {
         assert_eq!(
             event_to_service_event(Event::ServiceQueued {
                 service: "a".into(),
-                queue: "ops::heavy".into()
+                queue: "ops.heavy".into()
             }),
             Some(ServiceEvent::Queued {
                 service: "a".into(),
-                queue: "ops::heavy".into()
+                queue: "ops.heavy".into()
             })
         );
         assert_eq!(
@@ -2806,23 +2806,23 @@ mod tests {
         // config never named, and `Meta::Spawned` gives it the same **full** seed a reload-added
         // service gets. The lane and the level ride it together — a minted copy contends on
         // its base's lane at its base's level, so an operator asking "why is .1 waiting?" reads
-        // the same pair the base's card shows. A namespaced base, so the `::` and the `.1`
-        // suffix both survive the fold.
-        let mut model = model_with(vec![card("媒体::ingest", Badge::Idle)]);
+        // the same pair the base's card shows. A packaged base, so the package's `.` and the
+        // `.1` suffix both survive the fold.
+        let mut model = model_with(vec![card("媒体.ingest", Badge::Idle)]);
         let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
         let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
         apply_frame(
             Frame::Meta(Meta::Spawned {
                 service: Box::new(ServiceState {
-                    name: "媒体::ingest.1".into(),
+                    name: "媒体.ingest.1".into(),
                     group: "媒体".into(),
                     icon: "🈶".into(),
-                    queue: "媒体::重いキュー".into(),
+                    queue: "媒体.重いキュー".into(),
                     queue_priority: "low".into(),
                     queue_parallelism: Some(2),
                     ..uptime_seed_service()
                 }),
-                order: vec!["媒体::ingest".into(), "媒体::ingest.1".into()],
+                order: vec!["媒体.ingest".into(), "媒体.ingest.1".into()],
             }),
             &mut model,
             &sink_for,
@@ -2831,10 +2831,10 @@ mod tests {
         let minted = model
             .cards
             .iter()
-            .find(|c| c.name == "媒体::ingest.1")
+            .find(|c| c.name == "媒体.ingest.1")
             .expect("the mint became a card");
         assert_eq!(
-            minted.queue, "媒体::重いキュー",
+            minted.queue, "媒体.重いキュー",
             "the minted copy's lane crossed the Spawned seam verbatim"
         );
         assert_eq!(
@@ -2851,12 +2851,12 @@ mod tests {
 
     fn lane_board(parallelism: Option<u32>) -> DashboardModel {
         let mut model = model_with(
-            ["媒体::encode", "媒体::thumbs", "媒体::render", "solo"]
+            ["媒体.encode", "媒体.thumbs", "媒体.render", "solo"]
                 .map(|n| card(n, Badge::Idle))
                 .to_vec(),
         );
         for c in model.cards.iter_mut().filter(|c| c.name != "solo") {
-            c.queue = "ops::媒体-gpu".to_string();
+            c.queue = "ops.媒体-gpu".to_string();
             c.queue_priority = "normal".to_string();
             c.queue_parallelism = parallelism;
         }
@@ -2884,13 +2884,13 @@ mod tests {
         // only which lane it names. And the target is absolute, not a delta: two dashboards
         // pressing `+` in the same second converge on one value instead of stacking.
         let mut model = lane_board(Some(2));
-        for member in ["媒体::encode", "媒体::thumbs", "媒体::render"] {
+        for member in ["媒体.encode", "媒体.thumbs", "媒体.render"] {
             select_row(&mut model, member);
             assert_eq!(
                 top_command(&Control::QueueWiden, &model).sent(),
                 vec![(
                     Command::QueueParallelism {
-                        queue: "ops::媒体-gpu".into(),
+                        queue: "ops.媒体-gpu".into(),
                         parallelism: 3,
                     },
                     None
@@ -2901,7 +2901,7 @@ mod tests {
                 top_command(&Control::QueueNarrow, &model).sent(),
                 vec![(
                     Command::QueueParallelism {
-                        queue: "ops::媒体-gpu".into(),
+                        queue: "ops.媒体-gpu".into(),
                         parallelism: 1,
                     },
                     None
@@ -2917,14 +2917,14 @@ mod tests {
         // 0; a card showing `Some(0)` **does** have a number, so it steps off the zero.
         for (showing, widen, narrow) in [(Some(1), 2u32, 0u32), (Some(0), 1, 0), (None, 2, 0)] {
             let mut model = lane_board(showing);
-            select_row(&mut model, "媒体::encode");
+            select_row(&mut model, "媒体.encode");
             for (control, want) in [(Control::QueueWiden, widen), (Control::QueueNarrow, narrow)] {
                 let sent = top_command(&control, &model).sent();
                 assert_eq!(
                     sent,
                     vec![(
                         Command::QueueParallelism {
-                            queue: "ops::媒体-gpu".into(),
+                            queue: "ops.媒体-gpu".into(),
                             parallelism: want,
                         },
                         None
@@ -2956,7 +2956,7 @@ mod tests {
         // same two controls `+`/`-` emit) compute their **absolute** target from the width the
         // lane row itself shows, exactly as the card path computes its own from the card's.
         let mut model = lane_board(Some(2));
-        select_lane(&mut model, "ops::媒体-gpu");
+        select_lane(&mut model, "ops.媒体-gpu");
         assert!(
             model.selected_card().is_none(),
             "a lane row is not a card, so only the fallback can resolve it"
@@ -2966,7 +2966,7 @@ mod tests {
                 top_command(&control, &model).sent(),
                 vec![(
                     Command::QueueParallelism {
-                        queue: "ops::媒体-gpu".into(),
+                        queue: "ops.媒体-gpu".into(),
                         parallelism: want,
                     },
                     None
@@ -2981,13 +2981,13 @@ mod tests {
         // broadcasts the width the lane ends up holding.
         for (showing, widen, narrow) in [(Some(1), 2u32, 0u32), (Some(0), 1, 0), (None, 2, 0)] {
             let mut model = lane_board(showing);
-            select_lane(&mut model, "ops::媒体-gpu");
+            select_lane(&mut model, "ops.媒体-gpu");
             for (control, want) in [(Control::QueueWiden, widen), (Control::QueueNarrow, narrow)] {
                 assert_eq!(
                     top_command(&control, &model).sent(),
                     vec![(
                         Command::QueueParallelism {
-                            queue: "ops::媒体-gpu".into(),
+                            queue: "ops.媒体-gpu".into(),
                             parallelism: want,
                         },
                         None
@@ -3000,13 +3000,13 @@ mod tests {
         // The card path is untouched: on a **service** row the same two controls resolve the
         // selected card's lane, and the fallback is not consulted.
         let mut model = lane_board(Some(2));
-        select_row(&mut model, "媒体::thumbs");
+        select_row(&mut model, "媒体.thumbs");
         assert!(model.selected_queue().is_none(), "not on a lane row");
         assert_eq!(
             top_command(&Control::QueueWiden, &model).sent(),
             vec![(
                 Command::QueueParallelism {
-                    queue: "ops::媒体-gpu".into(),
+                    queue: "ops.媒体-gpu".into(),
                     parallelism: 3,
                 },
                 None
@@ -3021,7 +3021,7 @@ mod tests {
         // confirm modal (the sharp one: it would otherwise be the one way a key on a non-card
         // row could still act) — and the footer says the row is a queue, by name.
         let mut model = lane_board(Some(2));
-        select_lane(&mut model, "ops::媒体-gpu");
+        select_lane(&mut model, "ops.媒体-gpu");
         for control in [
             Control::StartSelected,
             Control::StopSelected,
@@ -3031,7 +3031,7 @@ mod tests {
             assert_eq!(
                 top_command(&control, &model),
                 TopCommand::Refused(Refusal::LaneNotService {
-                    lane: "ops::媒体-gpu".into()
+                    lane: "ops.媒体-gpu".into()
                 }),
                 "{control:?} resolves to nothing on a lane row"
             );
@@ -3046,7 +3046,7 @@ mod tests {
             assert!(model.pending_confirm().is_none(), "{control:?}: no modal");
             assert_eq!(
                 model.flash_message(now).as_deref(),
-                Some("✕ ops::媒体-gpu is a queue, not a service"),
+                Some("✕ ops.媒体-gpu is a queue, not a service"),
                 "{control:?}: the refusal names the lane"
             );
         }
@@ -3059,26 +3059,26 @@ mod tests {
         // cursor is on **and** every service on the lane — the row is derived from those
         // cards, so the two can never disagree. The next press then starts from the new value.
         let mut model = lane_board(Some(2));
-        select_lane(&mut model, "ops::媒体-gpu");
+        select_lane(&mut model, "ops.媒体-gpu");
         let now = Instant::now();
         let (_, recorded) = dispatch_at(Control::QueueWiden, &mut model, now);
         assert_eq!(
             recorded,
             vec![Command::QueueParallelism {
-                queue: "ops::媒体-gpu".into(),
+                queue: "ops.媒体-gpu".into(),
                 parallelism: 3,
             }]
         );
         // Nothing moved yet — the number on screen is the daemon's, always.
-        assert_eq!(model.selected_queue(), Some(("ops::媒体-gpu", Some(2))));
+        assert_eq!(model.selected_queue(), Some(("ops.媒体-gpu", Some(2))));
         model.apply(
             ServiceEvent::QueueParallelism {
-                queue: "ops::媒体-gpu".into(),
+                queue: "ops.媒体-gpu".into(),
                 parallelism: 3,
             },
             now,
         );
-        assert_eq!(model.selected_queue(), Some(("ops::媒体-gpu", Some(3))));
+        assert_eq!(model.selected_queue(), Some(("ops.媒体-gpu", Some(3))));
         for card in model.cards.iter().filter(|c| !c.queue.is_empty()) {
             assert_eq!(card.queue_parallelism, Some(3), "{} moved too", card.name);
         }
@@ -3087,7 +3087,7 @@ mod tests {
             top_command(&Control::QueueWiden, &model).sent(),
             vec![(
                 Command::QueueParallelism {
-                    queue: "ops::媒体-gpu".into(),
+                    queue: "ops.媒体-gpu".into(),
                     parallelism: 4,
                 },
                 None
@@ -3118,10 +3118,10 @@ mod tests {
         // …and on a **group header**, which is not a card at all: `selected_targets` would
         // fan out over its members, but the lane keys deliberately read `selected_card()`.
         let mut grouped = grouped_model(
-            ["媒体::encode", "媒体::thumbs"]
+            ["媒体.encode", "媒体.thumbs"]
                 .map(|n| {
                     let mut c = card(n, Badge::Idle);
-                    c.queue = "ops::媒体-gpu".to_string();
+                    c.queue = "ops.媒体-gpu".to_string();
                     c.queue_parallelism = Some(2);
                     c
                 })
@@ -3165,7 +3165,7 @@ mod tests {
 
         let repaint = apply_frame(
             Frame::Meta(Meta::QueueParallelism {
-                queue: "ops::媒体-gpu".into(),
+                queue: "ops.媒体-gpu".into(),
                 parallelism: 3,
             }),
             &mut model,
@@ -3175,10 +3175,10 @@ mod tests {
         assert_eq!(repaint, Repaint::Now);
         assert_eq!(
             model.flash_message(now).as_deref(),
-            Some("Queue ops::媒体-gpu · parallelism set to 3"),
+            Some("Queue ops.媒体-gpu · parallelism set to 3"),
             "the footer names the lane and the width it now holds"
         );
-        for member in ["媒体::encode", "媒体::thumbs", "媒体::render"] {
+        for member in ["媒体.encode", "媒体.thumbs", "媒体.render"] {
             assert_eq!(
                 model
                     .cards
@@ -3200,12 +3200,12 @@ mod tests {
         );
 
         // The receiving dashboard's next press starts from 3, not from the 1 it was showing.
-        select_row(&mut model, "媒体::render");
+        select_row(&mut model, "媒体.render");
         assert_eq!(
             top_command(&Control::QueueWiden, &model).sent(),
             vec![(
                 Command::QueueParallelism {
-                    queue: "ops::媒体-gpu".into(),
+                    queue: "ops.媒体-gpu".into(),
                     parallelism: 4,
                 },
                 None
@@ -3220,14 +3220,14 @@ mod tests {
         // guessed would disagree with a second dashboard the instant the daemon clamped, and
         // a bound no-op would then flash a value the lane never took.
         let mut model = lane_board(Some(2));
-        select_row(&mut model, "媒体::encode");
+        select_row(&mut model, "媒体.encode");
         let now = Instant::now();
         let (dispatched, recorded) = dispatch_at(Control::QueueWiden, &mut model, now);
         assert!(dispatched.redraw, "the write is worth a repaint");
         assert_eq!(
             recorded,
             vec![Command::QueueParallelism {
-                queue: "ops::媒体-gpu".into(),
+                queue: "ops.媒体-gpu".into(),
                 parallelism: 3,
             }]
         );
@@ -3256,7 +3256,7 @@ mod tests {
             top_command(&Control::QueueWiden, &model).sent(),
             vec![(
                 Command::QueueParallelism {
-                    queue: "ops::媒体-gpu".into(),
+                    queue: "ops.媒体-gpu".into(),
                     parallelism: 3,
                 },
                 None
@@ -3277,7 +3277,7 @@ mod tests {
         // edit must repaint an already-attached client's `Queue` row, not freeze it. Its
         // **level** is stale for the same reason — a priority-only edit moves nothing else,
         // so the row's parenthetical is the whole visible change.
-        web.queue = "old::lane".into();
+        web.queue = "old.lane".into();
         web.queue_priority = "low".into();
         let mut model = model_with(vec![
             web,
@@ -3302,7 +3302,7 @@ mod tests {
                     group: "fresh.conf".into(),
                     icon: "📁".into(),
                     description: String::new(),
-                    queue: "fresh::lane".into(),
+                    queue: "fresh.lane".into(),
                     queue_priority: "normal".into(),
                     queue_parallelism: None,
                     orphan: false,
@@ -3331,7 +3331,7 @@ mod tests {
                     group: "new".into(),
                     icon: "🎯".into(),
                     description: String::new(),
-                    queue: "ops::heavy".into(),
+                    queue: "ops.heavy".into(),
                     queue_priority: "high".into(),
                     queue_parallelism: None,
                     orphan: false,
@@ -3384,7 +3384,7 @@ mod tests {
         // …as did its `queue` lane — a *distinct* one from the changed service's below, so a
         // copy-paste between the two `Meta::Reloaded` loops fails here rather than passing.
         assert_eq!(
-            fresh.queue, "fresh::lane",
+            fresh.queue, "fresh.lane",
             "the added service's queue lane crossed the Added seam"
         );
         assert_eq!(
@@ -3407,7 +3407,7 @@ mod tests {
             "the recoloured icon crossed the Changed seam"
         );
         assert_eq!(
-            web.queue, "ops::heavy",
+            web.queue, "ops.heavy",
             "the lane move crossed the Changed seam, overwriting the stale boot-seed lane"
         );
         assert_eq!(
@@ -3469,16 +3469,16 @@ mod tests {
         // segment and one its prefix — so a fold that matched on anything but the whole name
         // would take a neighbour with it.
         let mut model = model_with(vec![
-            card("older::chore", Badge::Stopped),
-            card("older::chore_backup", Badge::Idle),
-            card("gamlaste::rutin", Badge::Idle),
+            card("older.chore", Badge::Stopped),
+            card("older.chore_backup", Badge::Idle),
+            card("gamlaste.rutin", Badge::Idle),
         ]);
         let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
         let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
         assert_eq!(
             apply_frame(
                 Frame::Meta(Meta::Dropped {
-                    service: "older::chore".into(),
+                    service: "older.chore".into(),
                 }),
                 &mut model,
                 &sink_for,
@@ -3493,7 +3493,7 @@ mod tests {
                 .iter()
                 .map(|c| c.name.as_str())
                 .collect::<Vec<_>>(),
-            vec!["older::chore_backup", "gamlaste::rutin"],
+            vec!["older.chore_backup", "gamlaste.rutin"],
             "exactly the named card is pulled"
         );
         assert_eq!(
@@ -3507,7 +3507,7 @@ mod tests {
         assert_eq!(
             apply_frame(
                 Frame::Meta(Meta::Dropped {
-                    service: "older::chore".into(),
+                    service: "older.chore".into(),
                 }),
                 &mut model,
                 &sink_for,
@@ -4345,12 +4345,12 @@ mod tests {
     /// get wrong), including a wide/emoji member name and a long one.
     fn reloaded_config() -> Vec<ServiceState> {
         vec![
-            state("afkd::selfdev", "afkd"),
-            state("afkd::prune_runs", "afkd"),
-            state("lunchbox::develop", "lunchbox"),
-            state("lunchbox::reports_📈_début", "lunchbox"),
+            state("afkd.selfdev", "afkd"),
+            state("afkd.prune_runs", "afkd"),
+            state("lunchbox.develop", "lunchbox"),
+            state("lunchbox.reports_📈_début", "lunchbox"),
             state(
-                "lunchbox::print_weekly_résumé_for_every_subscribers",
+                "lunchbox.print_weekly_résumé_for_every_subscribers",
                 "lunchbox",
             ),
             state("printouts", ""),
@@ -4441,7 +4441,7 @@ mod tests {
         let view = proto::ViewState {
             expanded: vec!["lunchbox".into()],
             peeked: vec![
-                "lunchbox::reports_📈_début".into(),
+                "lunchbox.reports_📈_début".into(),
                 "a_service_the_config_dropped".into(),
             ],
             grouped: true,
@@ -4473,10 +4473,10 @@ mod tests {
             vec![
                 "[afkd]",
                 "[lunchbox]",
-                "lunchbox::develop",
-                "lunchbox::reports_📈_début",
+                "lunchbox.develop",
+                "lunchbox.reports_📈_début",
                 "<peek>",
-                "lunchbox::print_weekly_résumé_for_every_subscribers",
+                "lunchbox.print_weekly_résumé_for_every_subscribers",
                 "printouts",
             ],
             "the restored fold opens `lunchbox` and its member's peek, leaves `afkd` \
@@ -4504,12 +4504,12 @@ mod tests {
             row_labels(&cold),
             vec![
                 "[afkd]",
-                "afkd::selfdev",
-                "afkd::prune_runs",
+                "afkd.selfdev",
+                "afkd.prune_runs",
                 "[lunchbox]",
-                "lunchbox::develop",
-                "lunchbox::reports_📈_début",
-                "lunchbox::print_weekly_résumé_for_every_subscribers",
+                "lunchbox.develop",
+                "lunchbox.reports_📈_début",
+                "lunchbox.print_weekly_résumé_for_every_subscribers",
                 "printouts",
             ],
             "the boot seed opens every group the cards imply",
@@ -4585,9 +4585,9 @@ mod tests {
         // group whose members are the wide/emoji and long names a flat board has to spell out
         // in full.
         let mut model = grouped_model(vec![
-            card("lunchbox::reports_📈_début", Badge::Idle),
+            card("lunchbox.reports_📈_début", Badge::Idle),
             card(
-                "lunchbox::print_weekly_résumé_for_every_subscribers",
+                "lunchbox.print_weekly_résumé_for_every_subscribers",
                 Badge::Busy,
             ),
         ]);
@@ -4622,7 +4622,7 @@ mod tests {
         let fold = |grouped: bool| {
             Frame::View(proto::ViewState {
                 expanded: vec!["grp".into()],
-                peeked: vec!["lunchbox::reports_📈_début".into()],
+                peeked: vec!["lunchbox.reports_📈_début".into()],
                 grouped,
                 busy_only: false,
             })
@@ -4652,9 +4652,9 @@ mod tests {
         // in both directions beside the fold. Over the wide/emoji and long names a real board
         // has to spell out, one of them `Busy` so the lens is not a no-op over the fixture.
         let mut model = grouped_model(vec![
-            card("lunchbox::reports_📈_début", Badge::Idle),
+            card("lunchbox.reports_📈_début", Badge::Idle),
             card(
-                "lunchbox::print_weekly_résumé_for_every_subscribers",
+                "lunchbox.print_weekly_résumé_for_every_subscribers",
                 Badge::Busy,
             ),
         ]);
@@ -4688,7 +4688,7 @@ mod tests {
         let lens = |busy_only: bool| {
             Frame::View(proto::ViewState {
                 expanded: vec!["grp".into()],
-                peeked: vec!["lunchbox::reports_📈_début".into()],
+                peeked: vec!["lunchbox.reports_📈_début".into()],
                 grouped: true,
                 busy_only,
             })
@@ -4712,7 +4712,7 @@ mod tests {
         // The seam itself, both directions, over the same realistic blob.
         let lensed = ViewState {
             expanded: vec!["lunchbox".into(), "研究 · агенты 🧪".into()],
-            peeked: vec!["lunchbox::reports_📈_début".into()],
+            peeked: vec!["lunchbox.reports_📈_début".into()],
             grouped: true,
             busy_only: true,
         };
@@ -4743,9 +4743,9 @@ mod tests {
         // wide/emoji and long names a board actually has to lay out, so a stray `Frame::View`
         // push would differ from `last_view` instead of hiding behind an empty default.
         let mut model = grouped_model(vec![
-            card("lunchbox::reports_📈_début", Badge::Idle),
+            card("lunchbox.reports_📈_début", Badge::Idle),
             card(
-                "lunchbox::print_weekly_résumé_for_every_subscribers",
+                "lunchbox.print_weekly_résumé_for_every_subscribers",
                 Badge::Busy,
             ),
         ]);
@@ -4866,7 +4866,7 @@ mod tests {
                 group: "web.conf".into(),
                 icon: "🚀".into(),
                 description: String::new(),
-                queue: "ops::heavy".into(),
+                queue: "ops.heavy".into(),
                 queue_priority: "high".into(),
                 queue_parallelism: None,
                 orphan: false,
@@ -4948,7 +4948,7 @@ mod tests {
         // …and with its `queue` lane, so a **cold attach** names the lane on the info view
         // rather than an empty row-less Overview.
         assert_eq!(
-            web.queue, "ops::heavy",
+            web.queue, "ops.heavy",
             "the snapshot queue lane is seeded onto the card"
         );
         assert_eq!(
@@ -5107,7 +5107,7 @@ mod tests {
                 second: 14,
                 millis: 288,
             },
-            line: "[sbox] enter lunchbox::sandbox".into(),
+            line: "[sbox] enter lunchbox.sandbox".into(),
             node: None,
         });
         model.apply_trace(
@@ -5257,7 +5257,7 @@ mod tests {
         let services = vec![ServiceState {
             name: "reindexer".into(),
             state: "queued".into(),
-            queue: "ops::heavy".into(),
+            queue: "ops.heavy".into(),
             queue_priority: "low".into(),
             queue_parallelism: None,
             state_ms: Some(120_000),
@@ -5277,7 +5277,7 @@ mod tests {
 
         let card = &model.cards[0];
         assert_eq!(card.badge, Badge::Queued);
-        assert_eq!(card.queue, "ops::heavy", "the lane rides the snapshot");
+        assert_eq!(card.queue, "ops.heavy", "the lane rides the snapshot");
         assert_eq!(
             card.queue_priority, "low",
             "…and the level with it — the fact that explains why a 2m dwell is expected \
@@ -5314,7 +5314,7 @@ mod tests {
         let services = vec![ServiceState {
             name: "reindexer".into(),
             state: "checking".into(),
-            queue: "ops::heavy".into(),
+            queue: "ops.heavy".into(),
             state_ms: Some(120_000),
             busy_ms: 0,
             ..uptime_seed_service()
@@ -6283,7 +6283,7 @@ mod tests {
         // state above names no lane and the `+`/`-` legs would only ever prove the dim half.
         .chain([Badge::Idle, Badge::Stopping].map(|badge| {
             let mut m = selected_row(badge);
-            m.cards[0].queue = "ops::媒体-gpu".to_string();
+            m.cards[0].queue = "ops.媒体-gpu".to_string();
             m.cards[0].queue_parallelism = Some(2);
             (format!("on a lane {badge:?}"), m)
         }))
@@ -6300,7 +6300,7 @@ mod tests {
                 let cards = badges
                     .into_iter()
                     .enumerate()
-                    .map(|(i, b)| card(&format!("lunchbox::デプロイ{i}"), b))
+                    .map(|(i, b)| card(&format!("lunchbox.デプロイ{i}"), b))
                     .collect();
                 (name.to_string(), grouped_model(cards))
             }),
@@ -6887,7 +6887,7 @@ mod tests {
     /// namespaced service with a wide-glyph leaf: the flash names it verbatim, so a
     /// placeholder `a` would only re-encode the blind spot.
     fn selected_row(badge: Badge) -> DashboardModel {
-        let mut model = model_with(vec![card("lunchbox::デプロイ", badge)]);
+        let mut model = model_with(vec![card("lunchbox.デプロイ", badge)]);
         model.apply_intent(UiIntent::SelectFirst);
         model
     }
@@ -6903,7 +6903,7 @@ mod tests {
         // flash stays regardless — it is instant, and a `Run` the gate refuses still needs a
         // word.
         let mut model = selected_row(Badge::Idle);
-        model.stamp_next_run("lunchbox::デプロイ", Some(Instant::now()));
+        model.stamp_next_run("lunchbox.デプロイ", Some(Instant::now()));
         let before = model.cards[0].clone();
         let now = Instant::now();
         let (dispatched, recorded) = dispatch_at(Control::RunSelected, &mut model, now);
@@ -6911,13 +6911,13 @@ mod tests {
         assert_eq!(
             recorded,
             vec![Command::Run {
-                service: "lunchbox::デプロイ".into()
+                service: "lunchbox.デプロイ".into()
             }],
             "the keypress reached the wire"
         );
         assert_eq!(
             model.flash_message(now).as_deref(),
-            Some("Running lunchbox::デプロイ"),
+            Some("Running lunchbox.デプロイ"),
             "…and acked itself in the frame that handled it"
         );
         assert!(dispatched.redraw, "the ack is something to paint");
@@ -6945,13 +6945,13 @@ mod tests {
             assert_eq!(
                 recorded,
                 vec![Command::Restart {
-                    service: "lunchbox::デプロイ".into()
+                    service: "lunchbox.デプロイ".into()
                 }],
                 "{badge:?}: the re-arm reached the wire"
             );
             assert_eq!(
                 model.flash_message(now).as_deref(),
-                Some("Restarting lunchbox::デプロイ"),
+                Some("Restarting lunchbox.デプロイ"),
                 "{badge:?}: no edge folded, and the footer acks"
             );
             assert_eq!(model.cards[0].badge, badge, "{badge:?}: the badge held");
@@ -6972,7 +6972,7 @@ mod tests {
         );
         assert_eq!(
             model.flash_message(now).as_deref(),
-            Some("Restarting lunchbox::デプロイ"),
+            Some("Restarting lunchbox.デプロイ"),
             "…and the footer acks beside it"
         );
     }
@@ -6994,7 +6994,7 @@ mod tests {
         );
         assert_eq!(
             model.flash_message(now).as_deref(),
-            Some("✕ lunchbox::デプロイ was force-abandoned"),
+            Some("✕ lunchbox.デプロイ was force-abandoned"),
             "…so nothing acks a restart that did not happen, and the refusal says why",
         );
         assert_eq!(
@@ -7011,10 +7011,10 @@ mod tests {
         // displayed in the modal (one is `Starting`), and a daemon event flips a fourth to
         // `Busy` while the modal is up: only the post-gate count can produce "Running 2".
         let mut model = grouped_model(vec![
-            card("lunchbox::デプロイ", Badge::Idle),
-            card("lunchbox::reindex", Badge::Idle),
-            card("lunchbox::kanban", Badge::Idle),
-            card("lunchbox::warm", Badge::Starting),
+            card("lunchbox.デプロイ", Badge::Idle),
+            card("lunchbox.reindex", Badge::Idle),
+            card("lunchbox.kanban", Badge::Idle),
+            card("lunchbox.warm", Badge::Starting),
         ]);
         let recorded = dispatch_recording(Control::RunSelected, &mut model);
         assert!(recorded.is_empty(), "the first t writes nothing");
@@ -7024,7 +7024,7 @@ mod tests {
         // A run starts on one of the listed members while the operator reads the modal.
         model.apply(
             ServiceEvent::RunStarted {
-                service: "lunchbox::kanban".into(),
+                service: "lunchbox.kanban".into(),
             },
             Instant::now(),
         );
@@ -7035,10 +7035,10 @@ mod tests {
             recorded,
             vec![
                 Command::Run {
-                    service: "lunchbox::デプロイ".into()
+                    service: "lunchbox.デプロイ".into()
                 },
                 Command::Run {
-                    service: "lunchbox::reindex".into()
+                    service: "lunchbox.reindex".into()
                 },
             ],
             "the busy member fell out of the re-gate"
@@ -7056,9 +7056,9 @@ mod tests {
         // footer is the only acknowledgement and it counts the dispatched set. Mix one running
         // member in and rows start flipping to `Stopping` — the flash stands down.
         let mut all_terminal = grouped_model(vec![
-            card("lunchbox::デプロイ", Badge::Stopped),
-            card("lunchbox::reindex", Badge::Crashed),
-            card("lunchbox::kanban", Badge::Stopped),
+            card("lunchbox.デプロイ", Badge::Stopped),
+            card("lunchbox.reindex", Badge::Crashed),
+            card("lunchbox.kanban", Badge::Stopped),
         ]);
         dispatch_recording(Control::RestartSelected, &mut all_terminal);
         let now = Instant::now();
@@ -7070,9 +7070,9 @@ mod tests {
         );
 
         let mut mixed = grouped_model(vec![
-            card("lunchbox::デプロイ", Badge::Stopped),
-            card("lunchbox::reindex", Badge::Crashed),
-            card("lunchbox::kanban", Badge::Idle),
+            card("lunchbox.デプロイ", Badge::Stopped),
+            card("lunchbox.reindex", Badge::Crashed),
+            card("lunchbox.kanban", Badge::Idle),
         ]);
         dispatch_recording(Control::RestartSelected, &mut mixed);
         let now = Instant::now();
@@ -7107,7 +7107,7 @@ mod tests {
         assert!(dispatched.redraw, "the refusal is something to paint");
         assert_eq!(
             model.flash_message(now).as_deref(),
-            Some("✕ lunchbox::デプロイ is starting")
+            Some("✕ lunchbox.デプロイ is starting")
         );
 
         // (b) `Ctrl+R` while the daemon drains — the one verb a drain refuses client-side:
@@ -7152,7 +7152,7 @@ mod tests {
         assert_eq!(recorded.len(), 1);
         assert_eq!(
             model.flash_message(now).as_deref(),
-            Some("Starting lunchbox::デプロイ")
+            Some("Starting lunchbox.デプロイ")
         );
 
         let mut model = selected_row(Badge::Idle);
@@ -7160,7 +7160,7 @@ mod tests {
         assert_eq!(recorded.len(), 1);
         assert_eq!(
             model.flash_message(now).as_deref(),
-            Some("Stopping lunchbox::デプロイ")
+            Some("Stopping lunchbox.デプロイ")
         );
 
         // The second `x` raises the force modal; its `y` acks the force by name…
@@ -7170,19 +7170,19 @@ mod tests {
         assert_eq!(
             recorded,
             vec![Command::Abandon {
-                service: "lunchbox::デプロイ".into()
+                service: "lunchbox.デプロイ".into()
             }]
         );
         assert_eq!(
             model.flash_message(now).as_deref(),
-            Some("Force-stopping lunchbox::デプロイ")
+            Some("Force-stopping lunchbox.デプロイ")
         );
 
         // …and over a group, counts only the wedged members it really forced.
         let mut group = grouped_model(vec![
-            card("lunchbox::デプロイ", Badge::Stopping),
-            card("lunchbox::café_wörker", Badge::Stopping),
-            card("lunchbox::reindex", Badge::Idle),
+            card("lunchbox.デプロイ", Badge::Stopping),
+            card("lunchbox.café_wörker", Badge::Stopping),
+            card("lunchbox.reindex", Badge::Idle),
         ]);
         dispatch_recording(Control::StopSelected, &mut group);
         let (_, recorded) = dispatch_at(Control::ConfirmAccepted, &mut group, now);
@@ -7210,27 +7210,27 @@ mod tests {
             (
                 Badge::Idle,
                 Control::StartSelected,
-                "✕ lunchbox::デプロイ is idle",
+                "✕ lunchbox.デプロイ is idle",
             ),
             (
                 Badge::Stopped,
                 Control::StopSelected,
-                "✕ lunchbox::デプロイ is stopped",
+                "✕ lunchbox.デプロイ is stopped",
             ),
             (
                 Badge::Stopped,
                 Control::RunSelected,
-                "✕ lunchbox::デプロイ is stopped",
+                "✕ lunchbox.デプロイ is stopped",
             ),
             (
                 Badge::Busy,
                 Control::RunSelected,
-                "✕ lunchbox::デプロイ is busy",
+                "✕ lunchbox.デプロイ is busy",
             ),
             (
                 Badge::Stopping,
                 Control::RestartSelected,
-                "✕ lunchbox::デプロイ is stopping",
+                "✕ lunchbox.デプロイ is stopping",
             ),
         ] {
             let mut model = selected_row(badge);
@@ -7247,7 +7247,7 @@ mod tests {
             model.cards[0].poisoned = true;
             assert_eq!(
                 refused(&mut model, control),
-                "✕ lunchbox::デプロイ was force-abandoned"
+                "✕ lunchbox.デプロイ was force-abandoned"
             );
         }
 
@@ -7307,7 +7307,7 @@ mod tests {
         let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
         let no_op = || {
             Frame::Meta(Meta::ControlNoOp {
-                service: "lunchbox::デプロイ".into(),
+                service: "lunchbox.デプロイ".into(),
             })
         };
 
@@ -7318,7 +7318,7 @@ mod tests {
         assert_eq!(model.cards[0].badge, Badge::Stopped, "and was taken back");
         assert_eq!(
             model.flash_message(Instant::now()).as_deref(),
-            Some("✕ lunchbox::デプロイ is already stopped")
+            Some("✕ lunchbox.デプロイ is already stopped")
         );
 
         let mut model = selected_row(Badge::Idle);
@@ -7326,7 +7326,7 @@ mod tests {
         apply_frame(no_op(), &mut model, &sink_for, &mut sinks);
         assert_eq!(
             model.flash_message(Instant::now()).as_deref(),
-            Some("✕ lunchbox::デプロイ has nothing to do")
+            Some("✕ lunchbox.デプロイ has nothing to do")
         );
     }
 
@@ -7344,13 +7344,13 @@ mod tests {
         assert_eq!(
             recorded,
             vec![Command::Start {
-                service: "lunchbox::デプロイ".into()
+                service: "lunchbox.デプロイ".into()
             }]
         );
         assert_eq!(model.cards[0].badge, Badge::Starting, "the edge folded");
         apply_frame(
             Frame::Meta(Meta::ControlRefused {
-                service: "lunchbox::デプロイ".into(),
+                service: "lunchbox.デプロイ".into(),
                 message: "The daemon is shutting down".into(),
             }),
             &mut model,
@@ -7372,12 +7372,12 @@ mod tests {
         let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
         let mut model = lane_board(Some(1));
         for (parallelism, want) in [
-            (0, "Queue ops::媒体-gpu paused"),
-            (1, "Queue ops::媒体-gpu · parallelism set to 1"),
+            (0, "Queue ops.媒体-gpu paused"),
+            (1, "Queue ops.媒体-gpu · parallelism set to 1"),
         ] {
             apply_frame(
                 Frame::Meta(Meta::QueueParallelism {
-                    queue: "ops::媒体-gpu".into(),
+                    queue: "ops.媒体-gpu".into(),
                     parallelism,
                 }),
                 &mut model,
@@ -7396,7 +7396,7 @@ mod tests {
         let mut model = lane_board(Some(1));
         apply_frame(
             Frame::Meta(Meta::Error {
-                message: "Queue ops::ghost does not exist".into(),
+                message: "Queue ops.ghost does not exist".into(),
             }),
             &mut model,
             &sink_for,
@@ -7404,7 +7404,7 @@ mod tests {
         );
         assert_eq!(
             model.flash_message(Instant::now()).as_deref(),
-            Some("✕ Queue ops::ghost does not exist")
+            Some("✕ Queue ops.ghost does not exist")
         );
     }
 
@@ -7413,8 +7413,8 @@ mod tests {
         // The ack is posted only after every write landed, so a fan-out that died
         // mid-write leaves no "Running 3 services" on screen for a session that just ended.
         let mut model = grouped_model(vec![
-            card("lunchbox::デプロイ", Badge::Idle),
-            card("lunchbox::reindex", Badge::Idle),
+            card("lunchbox.デプロイ", Badge::Idle),
+            card("lunchbox.reindex", Badge::Idle),
         ]);
         dispatch_recording(Control::RunSelected, &mut model);
         assert!(model.is_confirming(), "the run modal is up before y");
@@ -7448,7 +7448,7 @@ mod tests {
         // and — emitting no event of its own — answers with `Meta::ControlNoOp`, which is
         // the only thing that can take the card back out of `Starting`. The mirrored half:
         // a start that really happened settles from its real event, untouched by any of this.
-        let mut model = model_with(vec![card("lunchbox::develop", Badge::Crashed)]);
+        let mut model = model_with(vec![card("lunchbox.develop", Badge::Crashed)]);
         model.apply_intent(UiIntent::SelectFirst);
         let svc = |m: &DashboardModel| m.cards[0].badge;
 
@@ -7456,7 +7456,7 @@ mod tests {
         assert_eq!(
             recorded,
             vec![Command::Start {
-                service: "lunchbox::develop".to_string()
+                service: "lunchbox.develop".to_string()
             }],
             "the keypress reached the wire"
         );
@@ -7466,7 +7466,7 @@ mod tests {
         let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
         let repaint = apply_frame(
             Frame::Meta(Meta::ControlNoOp {
-                service: "lunchbox::develop".to_string(),
+                service: "lunchbox.develop".to_string(),
             }),
             &mut model,
             &sink_for,
@@ -7486,7 +7486,7 @@ mod tests {
         assert_eq!(svc(&model), Badge::Starting);
         apply_frame(
             Frame::Event(Event::ServiceArmed {
-                service: "lunchbox::develop".to_string(),
+                service: "lunchbox.develop".to_string(),
             }),
             &mut model,
             &sink_for,
@@ -7865,8 +7865,8 @@ mod tests {
         // `Meta::ControlNoOp` they now earn has no edge of their own to revert. Asserted
         // beside `[s]`/`[x]`, whose edges are `Some`, so the test cannot pass by every arm
         // returning `None`.
-        let idle = card("lunchbox::develop", Badge::Idle);
-        let stopping = card("lunchbox::develop", Badge::Stopping);
+        let idle = card("lunchbox.develop", Badge::Idle);
+        let stopping = card("lunchbox.develop", Badge::Stopping);
         let edge = command_for_card;
         assert!(
             matches!(edge(&Control::RunSelected, &idle), Ok((_, None))),

@@ -157,7 +157,7 @@ mod tests {
         let (_tx, rx) = channel(vec![
             Frame::Meta(Meta::Snapshot {
                 services: vec![ServiceState {
-                    name: "lunchbox::develop".into(),
+                    name: "lunchbox.develop".into(),
                     state: "busy".into(),
                     ..seed()
                 }],
@@ -166,17 +166,17 @@ mod tests {
                 view: None,
             }),
             Frame::Backfill(Trace {
-                service: "lunchbox::develop".into(),
+                service: "lunchbox.develop".into(),
                 event: TraceEvent::Unknown,
             }),
             Frame::Log(Log {
-                service: "lunchbox::develop".into(),
+                service: "lunchbox.develop".into(),
                 stream: LogStream::Stdout,
-                line: "[lunchbox::develop] claim card · München".into(),
+                line: "[lunchbox.develop] claim card · München".into(),
                 node: Some(7),
             }),
             Frame::Event(Event::RunStarted {
-                service: "noodles::discuss".into(),
+                service: "noodles.discuss".into(),
             }),
             Frame::Meta(Meta::Status {
                 json: r#"{"pid":1}"#.into(),
@@ -203,7 +203,7 @@ mod tests {
         // that it did not answer, naming the endpoint; it is never a verdict about the config,
         // which is what keeps "could not ask" out of exit 0 *and* out of a printed `invalid`.
         let (_tx, rx) = channel(vec![Frame::Event(Event::ServiceArmed {
-            service: "lunchbox::develop".into(),
+            service: "lunchbox.develop".into(),
         })]);
         let started = std::time::Instant::now();
         assert_eq!(

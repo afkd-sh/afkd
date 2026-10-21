@@ -189,7 +189,7 @@ mod tests {
     #[test]
     fn an_applied_reload_prints_the_daemons_own_line_and_succeeds() {
         // The rich applied frame a real reconcile broadcasts — six verdict classes, a
-        // `::`-qualified non-ASCII service name, a full config order. None of it decorates
+        // packaged non-ASCII service name, a full config order. None of it decorates
         // the line: the daemon's sentence crosses verbatim, because it is the same sentence
         // the dashboard footer flashes (pinned in `parity.rs`).
         let (frame, message) = reload_fixture(ReloadOutcome::Applied);
@@ -322,7 +322,7 @@ mod tests {
         let (_tx, rx) = channel(vec![
             Frame::Meta(Meta::Snapshot {
                 services: vec![ServiceState {
-                    name: "lunchbox::develop".into(),
+                    name: "lunchbox.develop".into(),
                     state: "busy".into(),
                     ..seed()
                 }],
@@ -331,22 +331,22 @@ mod tests {
                 view: None,
             }),
             Frame::Backfill(Trace {
-                service: "lunchbox::develop".into(),
+                service: "lunchbox.develop".into(),
                 event: TraceEvent::Unknown,
             }),
             Frame::Log(Log {
-                service: "lunchbox::develop".into(),
+                service: "lunchbox.develop".into(),
                 stream: LogStream::Stdout,
-                line: "[lunchbox::develop] claim card · München".into(),
+                line: "[lunchbox.develop] claim card · München".into(),
                 node: Some(7),
             }),
             Frame::Event(Event::RunStarted {
-                service: "noodles::discuss".into(),
+                service: "noodles.discuss".into(),
             }),
             // A *different* client's `ControlNoOp` — addressed elsewhere, and not an answer
             // to this command either.
             Frame::Meta(Meta::ControlNoOp {
-                service: "noodles::discuss".into(),
+                service: "noodles.discuss".into(),
             }),
             frame,
         ]);
@@ -361,7 +361,7 @@ mod tests {
         // A daemon that says plenty and reloads nothing. The verdict is that it did not
         // answer, naming the endpoint — never a claim about the config.
         let (_tx, rx) = channel(vec![Frame::Event(Event::ServiceArmed {
-            service: "lunchbox::develop".into(),
+            service: "lunchbox.develop".into(),
         })]);
         let started = std::time::Instant::now();
         assert_eq!(

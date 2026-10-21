@@ -137,7 +137,7 @@ mod tests {
             Arc::new(SignalListener::install().expect("install")),
             Arc::new(DaemonLog::disabled()),
         ));
-        let names = vec!["claude::brownout".to_string()];
+        let names = vec!["claude.brownout".to_string()];
         reporter.set_status(Arc::new(StatusHandle::new(
             home.path().join("status.json"),
             &home.path().join("daemon.afkd"),
@@ -145,23 +145,20 @@ mod tests {
         )));
         let times = DaemonRunTimes::new(Some(runs), Arc::clone(&reporter));
 
-        let mut recorded = times.recorded("selfdev::develop.1", 10);
+        let mut recorded = times.recorded("selfdev.develop.1", 10);
         recorded.sort();
         assert_eq!(
             recorded,
             [Duration::from_secs(3600), Duration::from_secs(4200)],
             "finished runs only: the one in flight has no time",
         );
-        assert!(times.recorded("never::ran", 10).is_empty());
+        assert!(times.recorded("never.ran", 10).is_empty());
 
-        assert_eq!(times.last("claude::brownout"), None, "not run yet");
-        reporter.run_ok("claude::brownout", Duration::from_secs(36));
-        assert_eq!(
-            times.last("claude::brownout"),
-            Some(Duration::from_secs(36))
-        );
+        assert_eq!(times.last("claude.brownout"), None, "not run yet");
+        reporter.run_ok("claude.brownout", Duration::from_secs(36));
+        assert_eq!(times.last("claude.brownout"), Some(Duration::from_secs(36)));
 
         let homeless = DaemonRunTimes::new(None, reporter);
-        assert!(homeless.recorded("selfdev::develop.1", 10).is_empty());
+        assert!(homeless.recorded("selfdev.develop.1", 10).is_empty());
     }
 }

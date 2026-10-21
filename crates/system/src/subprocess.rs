@@ -1433,13 +1433,13 @@ mod tests {
             .spawn_in_group("run-bot", &spec, &SandboxStack::default())
             .expect("spawn sleep");
         assert!(
-            !process_groups.keeps_detached_alive("butler::brain"),
+            !process_groups.keeps_detached_alive("butler.brain"),
             "not marked yet"
         );
-        process_groups.mark_detached("butler::brain", pgid);
-        assert!(process_groups.keeps_detached_alive("butler::brain"));
+        process_groups.mark_detached("butler.brain", pgid);
+        assert!(process_groups.keeps_detached_alive("butler.brain"));
         assert!(
-            !process_groups.keeps_detached_alive("butler::brain.1"),
+            !process_groups.keeps_detached_alive("butler.brain.1"),
             "another service keeps nothing alive",
         );
 
@@ -1447,7 +1447,7 @@ mod tests {
         let _ = child.wait();
         process_groups.deregister(pgid);
         assert!(
-            !process_groups.keeps_detached_alive("butler::brain"),
+            !process_groups.keeps_detached_alive("butler.brain"),
             "a dead group keeps nothing alive",
         );
         assert!(lock(&process_groups.detached).is_empty(), "and is pruned");

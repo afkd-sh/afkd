@@ -15,10 +15,9 @@
 //!   `recent_run_dirs` + `records_a_run` + `run_verdict` — the same three primitives the tree
 //!   backfill, the boot activity seed and the info view's run counters run on. There is no
 //!   parallel walk, so `runs`, `trace` and the dashboard cannot disagree about what a run is.
-//! - **The `SERVICE` column is the on-disk segment**, not the `ns::name` an operator types.
-//!   `name_segment` is deliberately not reversible (`afkd_lang::namespace`: a namespaced
-//!   `a::b` and a flat service literally named `a.b` collapse onto one directory), so decoding
-//!   would invent a name. It costs nothing: `name_segment` is idempotent, so the printed
+//! - **The `SERVICE` column is the on-disk segment**, the identity folded to lowercase, not
+//!   the spelling an operator authored. The fold is not reversible (case), so the table cannot
+//!   spell the authored name. It costs nothing: `name_segment` is idempotent, so the printed
 //!   `<service>/<run>` pair is an `afkd trace` argument as-is — and it is the only spelling that
 //!   can name an `instances auto` pool copy (`afkd.discuss.1`), which no config lists.
 //! - **Nothing to list is a reason, never an empty table.** Each of the five ways a corpus can
@@ -145,9 +144,9 @@ impl std::error::Error for RunsError {}
 /// caller, the convention [`crate::runs_base`] and `tracefile::resolve_target` already set — so
 /// the whole reason table below is testable against a temp corpus with no daemon and no home.
 ///
-/// `service` is named as the operator knows it and encoded through `afkd_lang::name_segment`
-/// before the lookup, so `lunchbox::develop` and `lunchbox.develop` are one query (the
-/// encoding is idempotent). Ordering is grouped: services by their newest listed run, newest
+/// `service` is named as the operator knows it and folded through `afkd_lang::name_segment`
+/// before the lookup, so `Lunchbox.Develop` and `lunchbox.develop` are one query (the fold
+/// is idempotent). Ordering is grouped: services by their newest listed run, newest
 /// first, ties broken by segment name; rows within a service newest first.
 pub(crate) fn collect(
     runs_base: Option<&Path>,
@@ -360,7 +359,7 @@ mod tests {
     /// a sandboxed service persists.
     fn lifecycle() -> Vec<TraceEvent> {
         vec![
-            opened(1, None, NodeKind::Sandbox, "lunchbox::sandbox", ""),
+            opened(1, None, NodeKind::Sandbox, "lunchbox.sandbox", ""),
             closed(1, NodeStatus::Ok, 4, None, None, None, None),
         ]
     }
@@ -467,19 +466,19 @@ mod tests {
     #[test]
     fn an_unknown_service_is_a_reason_not_an_empty_listing() {
         // The reason names both the name the operator typed and the path that
-        // was looked at, so a `::`/`.` mix-up or a wrong home is visible in one line.
+        // was looked at, so a case or package mix-up or a wrong home is visible in one line.
         let home = run_corpus();
-        let err = collect(Some(&base(&home)), Some("lunchbox::absent"), RUNS_LIMIT)
+        let err = collect(Some(&base(&home)), Some("lunchbox.absent"), RUNS_LIMIT)
             .expect_err("an unknown service does not list");
         assert_eq!(
             err,
             RunsError::NoSuchService {
-                service: "lunchbox::absent".to_string(),
+                service: "lunchbox.absent".to_string(),
                 path: base(&home).join("lunchbox.absent"),
             }
         );
         let text = err.to_string();
-        assert!(text.contains("lunchbox::absent"), "{text}");
+        assert!(text.contains("lunchbox.absent"), "{text}");
         assert!(text.contains("lunchbox.absent"), "{text}");
     }
 

@@ -723,11 +723,11 @@ mod tests {
             &["reindexer".to_string()],
         );
         handle.armed("reindexer");
-        handle.queued("reindexer", "ops::heavy");
+        handle.queued("reindexer", "ops.heavy");
 
         let waiting = read_service(&path, "reindexer").expect("reindexer present");
         assert_eq!(waiting["state"], "queued");
-        assert_eq!(waiting["breadcrumb"], "queue ops::heavy");
+        assert_eq!(waiting["breadcrumb"], "queue ops.heavy");
         assert_eq!(waiting["busy_ms"], 0, "a wait bills no run time");
         assert!(
             waiting["run_started_ms"].is_null(),
@@ -744,7 +744,7 @@ mod tests {
             .find(|l| l.contains("reindexer"))
             .expect("the service line");
         assert!(line.contains("queued"), "{line:?}");
-        assert!(line.contains("[queue ops::heavy]"), "{line:?}");
+        assert!(line.contains("[queue ops.heavy]"), "{line:?}");
         assert!(
             !line.contains("run "),
             "ten minutes of waiting billed as run time: {line:?}"
@@ -781,7 +781,7 @@ mod tests {
             &["reindexer".to_string()],
         );
         handle.armed("reindexer");
-        handle.queued("reindexer", "ops::heavy");
+        handle.queued("reindexer", "ops.heavy");
         handle.checking("reindexer");
 
         let looking = read_service(&path, "reindexer").expect("reindexer present");
@@ -804,7 +804,7 @@ mod tests {
             .find(|l| l.contains("reindexer"))
             .expect("the service line");
         assert!(line.contains("checking"), "{line:?}");
-        assert!(!line.contains("[queue ops::heavy]"), "{line:?}");
+        assert!(!line.contains("[queue ops.heavy]"), "{line:?}");
         assert!(
             !line.contains("run "),
             "the check was billed as run time: {line:?}"
@@ -999,18 +999,18 @@ mod tests {
             dir.path().join("status.json"),
             Path::new("/h/.config/afkd/afkd.conf"),
             &[
-                "lunchbox::develop".to_string(),
-                "noodles::discuss".to_string(),
+                "lunchbox.develop".to_string(),
+                "noodles.discuss".to_string(),
             ],
         );
         // One service mid-run, carrying a non-ASCII breadcrumb; one settled, carrying a
         // completed run and its agent usage. Both halves of the document's shape, and the
         // escaping a compact rendering has to survive.
-        handle.run_started("lunchbox::develop");
-        handle.step_entered("lunchbox::develop", "claim card · München");
-        handle.run_started("noodles::discuss");
-        handle.run_ok("noodles::discuss", 1_200);
-        handle.agent_finished("noodles::discuss", Some(3), Some(184_320), Some(4.02));
+        handle.run_started("lunchbox.develop");
+        handle.step_entered("lunchbox.develop", "claim card · München");
+        handle.run_started("noodles.discuss");
+        handle.run_ok("noodles.discuss", 1_200);
+        handle.agent_finished("noodles.discuss", Some(3), Some(184_320), Some(4.02));
 
         let disk = std::fs::read_to_string(dir.path().join("status.json")).expect("written");
         let wire = handle.compact_json();

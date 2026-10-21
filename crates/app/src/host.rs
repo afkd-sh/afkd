@@ -582,8 +582,8 @@ fn boot_activity_seed(
     };
     seed.iter()
         .filter_map(|s| {
-            // The registry name stays qualified (`ns::name`); only the lookup path is encoded,
-            // so this lands on the exact dir `scratch_root` wrote (`afkd_lang::name_segment`)
+            // The registry name and the run dir are one identity, folded through
+            // `afkd_lang::name_segment`, so this lands on the exact dir `scratch_root` wrote
             // — the same derivation the backfill reader uses.
             let service_runs = runs_base.join(afkd_lang::name_segment(&s.name));
             let run_dir = backfill::newest_recorded_run_dir(&service_runs)?;
@@ -2568,8 +2568,8 @@ pub(crate) fn served_backfill_lines(
 ) -> Vec<Arc<str>> {
     let mut lines = Vec::new();
     for (service, busy) in services {
-        // The wire name stays qualified (`ns::name`); only the lookup path is encoded, so the
-        // read lands on the exact dir `scratch_root` writes (`afkd_lang::name_segment`).
+        // The wire name and the run dir are one identity, folded through
+        // `afkd_lang::name_segment`, so the read lands on the exact dir `scratch_root` writes.
         let service_runs = runs_base.join(afkd_lang::name_segment(service));
         let window = crate::backfill::tree_backfill_window(&service_runs);
         for event in window.events {
@@ -4173,7 +4173,7 @@ mod tests {
             web.trigger_fields = vec![("every".into(), "1h".into())];
             // Likewise a stale boot-seed lane: a client attaching *after* the reload must read
             // the lane the edit moved `web` to, not the one it booted on.
-            web.queue = "old::lane".into();
+            web.queue = "old.lane".into();
             // …and a stale boot-seed **level** on it: a priority-only edit moves nothing but
             // this word, so a merge that dropped it would leave a late attach reading the
             // level the service booted at while the daemon has already re-ranked the lane.
@@ -4196,7 +4196,7 @@ mod tests {
             group: "new".into(),
             icon: "🚀".into(),
             description: String::new(),
-            queue: "ops::heavy".into(),
+            queue: "ops.heavy".into(),
             queue_priority: "high".into(),
             queue_parallelism: None,
             orphan: false,
@@ -4264,7 +4264,7 @@ mod tests {
              reload repainted, not the boot seed's default"
         );
         assert_eq!(
-            web.queue, "ops::heavy",
+            web.queue, "ops.heavy",
             "the new queue lane merged onto the durable entry — a late attach names the lane \
              the reload moved the service to, not the boot seed"
         );
@@ -4285,12 +4285,12 @@ mod tests {
         // without the sort a client attaching after the reload would re-render the very order
         // the live fold just corrected. The registry ends in the config order the reload sent,
         // with the orphan — a name the config no longer holds — last.
-        let (host, path, _rx, _dir) = started(&["afkd::selfdev", "printouts", "older::chore"]);
+        let (host, path, _rx, _dir) = started(&["afkd.selfdev", "printouts", "older.chore"]);
         let mut a = TestClient::connect(&path);
         a.attach();
 
         let added = ServiceState {
-            name: "lunchbox::develop".into(),
+            name: "lunchbox.develop".into(),
             state: "stopped".into(),
             trigger_label: "Every 1h".into(),
             trigger_detail: "interval · every 1h".into(),
@@ -4319,9 +4319,9 @@ mod tests {
             ok_run_time_total_ms: 0,
         };
         // Config order puts the added `lunchbox` service *between* the two seeded services;
-        // `older::chore` was removed from the config but is still running, so it is orphaned
+        // `older.chore` was removed from the config but is still running, so it is orphaned
         // and the order names it nowhere.
-        let order: Vec<String> = ["afkd::selfdev", "lunchbox::develop", "printouts"]
+        let order: Vec<String> = ["afkd.selfdev", "lunchbox.develop", "printouts"]
             .iter()
             .map(|n| (*n).to_string())
             .collect();
@@ -4329,7 +4329,7 @@ mod tests {
             "Config reloaded · 1 added, 1 orphaned".to_string(),
             vec![added],
             Vec::new(),
-            vec!["older::chore".into()],
+            vec!["older.chore".into()],
             Vec::new(),
             Vec::new(),
             Vec::new(),
@@ -4346,10 +4346,10 @@ mod tests {
         assert_eq!(
             names,
             vec![
-                "afkd::selfdev",
-                "lunchbox::develop",
+                "afkd.selfdev",
+                "lunchbox.develop",
                 "printouts",
-                "older::chore"
+                "older.chore"
             ],
             "the registry is back in config order, the orphan last",
         );
@@ -4456,7 +4456,7 @@ mod tests {
     /// config by the same `effective_def` — not a stand-in — so the stash under test holds
     /// what the daemon's really holds. Each stashed name carries the one def a loaded
     /// service has: the stash is keyed by name, and the shared orphan-group snapshot's
-    /// `::` identities (`gamla::清理`) are names no config spells now.
+    /// packaged identities (`gamla.清理`) are names this config does not spell.
     fn stop_edge(stashed: &[&str]) -> StopEdge {
         let config = crate::testconfig::load_src(
             "import \"core\"; import \"core:interval\"\n\nrutin :: service(interval) {\n  \
@@ -4504,20 +4504,20 @@ mod tests {
 
         let base = crate::parity::orphan_group_snapshot()
             .into_iter()
-            .find(|s| s.name == "older::chore_backup")
+            .find(|s| s.name == "older.chore_backup")
             .expect("the fixture defines the base");
         let copy = ServiceState {
-            name: "older::chore_backup.1".to_string(),
+            name: "older.chore_backup.1".to_string(),
             state: "starting".to_string(),
             ..base
         };
         // The pool-spliced order: config order with the copy directly after its base.
         let order: Vec<String> = vec![
-            "older::chore",
-            "older::chore_backup",
-            "older::chore_backup.1",
-            "gamla::清理",
-            "gamlaste::rutin",
+            "older.chore",
+            "older.chore_backup",
+            "older.chore_backup.1",
+            "gamla.清理",
+            "gamlaste.rutin",
             "solo",
         ]
         .into_iter()
@@ -4574,10 +4574,10 @@ mod tests {
         assert_eq!(
             registry_names(&fx.host),
             vec![
-                "older::chore",
-                "older::chore_backup",
-                "gamla::清理",
-                "gamlaste::rutin",
+                "older.chore",
+                "older.chore_backup",
+                "gamla.清理",
+                "gamlaste.rutin",
                 "solo",
             ],
             "the retired copy, and only it, leaves the seed registry",
@@ -4617,12 +4617,7 @@ mod tests {
         // the same-leaf-name member of the neighbouring group are untouched.
         assert_eq!(
             registry_names(&fx.host),
-            vec![
-                "older::chore_backup",
-                "gamla::清理",
-                "gamlaste::rutin",
-                "solo",
-            ],
+            vec!["older.chore_backup", "gamla.清理", "gamlaste.rutin", "solo",],
             "the dropped orphan, and only it, leaves the seed registry"
         );
         assert!(
@@ -4687,12 +4682,12 @@ mod tests {
         let mut client = TestClient::connect(&fx.path);
         client.attach();
 
-        fx.observer.service_paused("older::chore_backup", true);
+        fx.observer.service_paused("older.chore_backup", true);
 
         assert_eq!(
             client.read::<Frame>(),
             Frame::Event(Event::ServicePaused {
-                service: "older::chore_backup".to_string(),
+                service: "older.chore_backup".to_string(),
                 paused: true,
             }),
         );
@@ -4709,7 +4704,7 @@ mod tests {
         let entry = inner
             .services
             .iter()
-            .find(|s| s.name == "older::chore_backup")
+            .find(|s| s.name == "older.chore_backup")
             .expect("the parked service keeps its card");
         assert_eq!(entry.state, "stopped", "…settled, not removed");
         assert_eq!(entry.icon, "🔹", "…with its seed metadata intact");
@@ -4726,15 +4721,15 @@ mod tests {
         // the same rule applied uniformly — while configured services merely settle. Driven at
         // the reporter seam (the edge the drain reaches) rather than through a whole supervisor
         // shutdown, with the fixture's two orphans and two survivors stopped in one pass.
-        let fx = stop_edge(&[STOPPED_ORPHAN, "gamlaste::rutin"]);
+        let fx = stop_edge(&[STOPPED_ORPHAN, "gamlaste.rutin"]);
         let mut client = TestClient::connect(&fx.path);
         client.attach();
 
         for name in [
             STOPPED_ORPHAN,
-            "older::chore_backup",
-            "gamla::清理",
-            "gamlaste::rutin",
+            "older.chore_backup",
+            "gamla.清理",
+            "gamlaste.rutin",
         ] {
             fx.observer.service_paused(name, true);
         }
@@ -4749,7 +4744,7 @@ mod tests {
             .collect();
         assert_eq!(
             dropped,
-            vec![STOPPED_ORPHAN.to_string(), "gamlaste::rutin".to_string()],
+            vec![STOPPED_ORPHAN.to_string(), "gamlaste.rutin".to_string()],
             "each stashed orphan drops exactly once; the configured services only settle"
         );
         assert!(
@@ -4758,7 +4753,7 @@ mod tests {
         );
         assert_eq!(
             registry_names(&fx.host),
-            vec!["older::chore_backup", "gamla::清理", "solo"],
+            vec!["older.chore_backup", "gamla.清理", "solo"],
             "only the orphans left the registry"
         );
 
@@ -5103,12 +5098,12 @@ mod tests {
         let mut client = TestClient::connect(&path);
         client.attach();
 
-        observer.queue_waiting("web", "ops::heavy");
+        observer.queue_waiting("web", "ops.heavy");
         assert_eq!(
             client.read::<Frame>(),
             Frame::Event(Event::ServiceQueued {
                 service: "web".into(),
-                queue: "ops::heavy".into(),
+                queue: "ops.heavy".into(),
             }),
             "the wait broadcasts its own event, naming the lane"
         );
@@ -5154,12 +5149,12 @@ mod tests {
         let mut client = TestClient::connect(&path);
         client.attach();
 
-        observer.queue_waiting("web", "ops::heavy");
+        observer.queue_waiting("web", "ops.heavy");
         assert_eq!(
             client.read::<Frame>(),
             Frame::Event(Event::ServiceQueued {
                 service: "web".into(),
-                queue: "ops::heavy".into(),
+                queue: "ops.heavy".into(),
             })
         );
         observer.check_started("web");
@@ -5413,19 +5408,19 @@ mod tests {
     fn a_re_minted_pool_copy_does_not_inherit_the_retired_copys_last_activity() {
         // ADR-0047's pool names its copies by index and **reuses** a freed one, so a retired
         // copy's last-emit stamp is a ghost the next copy minted onto that name would read:
-        // the card's operator watched a seconds-old `afkd::discuss.2` report the previous
+        // the card's operator watched a seconds-old `afkd.discuss.2` report the previous
         // copy's `10m 54s` idle age. The retire drops the stamp with the registry entry, so
         // the re-mint starts blank until its own first in-run emit.
         //
         // The rewinds stay at 3s deliberately — a monotonic `Instant` cannot name a moment
         // before the machine booted (the rule `a_snapshot_crosses_each_services_state_age`
         // spells out), and `None` vs. *any* positive age proves the same thing.
-        let (host, path, _rx, _dir) = started(&["afkd::discuss"]);
+        let (host, path, _rx, _dir) = started(&["afkd.discuss"]);
         let copy = ServiceState {
             state: "idle".to_string(),
-            ..service_state_seed("afkd::discuss.2")
+            ..service_state_seed("afkd.discuss.2")
         };
-        let order = vec!["afkd::discuss".to_string(), copy.name.clone()];
+        let order = vec!["afkd.discuss".to_string(), copy.name.clone()];
         host.broadcast_spawned(copy.clone(), order.clone());
         // Both the copy and its base have emitted from a run, exactly as the broadcasting
         // log/trace sinks stamp them.
@@ -5435,7 +5430,7 @@ mod tests {
                 .checked_sub(Duration::from_secs(3))
                 .expect("a monotonic clock at least 3s past boot");
             inner.last_activity_at.insert(copy.name.clone(), stamp);
-            inner.last_activity_at.insert("afkd::discuss".into(), stamp);
+            inner.last_activity_at.insert("afkd.discuss".into(), stamp);
         }
 
         // The retire — the real path (`drop_service` → `drop_card` → `prune_service`).
@@ -5459,7 +5454,7 @@ mod tests {
             "a fresh copy has never emitted; it must not read the retired copy's age",
         );
         // Name-scoped, not a clear: the base kept running throughout and keeps its age.
-        let base = snapshot_last_activity_ms(&path, "afkd::discuss").expect("the base was stamped");
+        let base = snapshot_last_activity_ms(&path, "afkd.discuss").expect("the base was stamped");
         assert!(
             (3_000..=5_000).contains(&base),
             "the base's own idle-since still crosses as ~3s; got {base}"
@@ -5835,7 +5830,7 @@ mod tests {
                         id: 1,
                         parent: None,
                         kind: EngineNodeKind::Sandbox,
-                        label: "lunchbox::sandbox".into(),
+                        label: "lunchbox.sandbox".into(),
                         detail: String::new(),
                     },
                     at: trace_stamp(),
@@ -5853,7 +5848,7 @@ mod tests {
         );
         std::fs::write(
             dir.join(crate::logfile::RUN_LOG_FILE),
-            "260724 07:39:49.788 [lunchbox::digest] \n",
+            "260724 07:39:49.788 [lunchbox.digest] \n",
         )
         .expect("write run.log");
         let at = std::time::SystemTime::now() - Duration::from_secs(age_secs);
@@ -6043,8 +6038,8 @@ mod tests {
         let runs = home.path().join(crate::paths::RUNS_LEAF);
         // (c) a service whose only dir is an abandoned arming dir, newest by mtime.
         plant_arming_dir(home.path(), "fresh", "260723-024614", 3_000);
-        // A namespaced service, to pin that the lookup encodes `ns::name` the way the writer
-        // does (`.`), rather than landing on a path that never exists.
+        // A packaged service, to pin that the lookup folds `pkg.name` the way the writer
+        // does, rather than landing on a path that never exists.
         plant_aged_run(
             home.path(),
             "lunchbox.develop",
@@ -6062,7 +6057,7 @@ mod tests {
 
         let seed = boot_activity_seed(
             Some(&runs),
-            &seed_states(&["absent", "fresh", "lunchbox::develop"]),
+            &seed_states(&["absent", "fresh", "lunchbox.develop"]),
             boot,
         );
         // (b) A service with no dir under an existing base.
@@ -6075,10 +6070,10 @@ mod tests {
             !seed.contains_key("fresh"),
             "an abandoned arming dir is not a run: {seed:?}",
         );
-        // The namespaced neighbour *is* seeded, so (b)/(c) are real absences, not a path bug.
+        // The packaged neighbour *is* seeded, so (b)/(c) are real absences, not a path bug.
         assert!(
-            seed.contains_key("lunchbox::develop"),
-            "a namespaced service resolves through the `.` segment encoding: {seed:?}",
+            seed.contains_key("lunchbox.develop"),
+            "a packaged service resolves through its `pkg.name` segment: {seed:?}",
         );
     }
 
@@ -6173,7 +6168,7 @@ mod tests {
         // the init run opens and closes — with **no run in flight**.
         let log = log_sink("web", &host);
         let trace = trace_sink("web", &host);
-        log.write_line(EngineLogStream::Stdout, b"[sbox] enter afkd::sandbox\n");
+        log.write_line(EngineLogStream::Stdout, b"[sbox] enter afkd.sandbox\n");
         trace.emit(EngineTraceEvent::Opened {
             node: EngineTraceNode {
                 id: 1,
@@ -6193,7 +6188,7 @@ mod tests {
             turns: None,
             tokens: None,
         });
-        log.write_line(EngineLogStream::Stdout, b"[sbox] leave afkd::sandbox\n");
+        log.write_line(EngineLogStream::Stdout, b"[sbox] leave afkd.sandbox\n");
         assert_eq!(
             lock(&host.shared).last_activity_at.get("web"),
             Some(&seeded),
@@ -6443,18 +6438,18 @@ mod tests {
         // no event whatsoever, so the issuing client's optimistic `Starting` badge would tick
         // forever. The host awaits the outcome and answers that client — and *only* that
         // client, since no other applied the badge.
-        let (host, path, rx, _dir) = started(&["lunchbox::develop"]);
+        let (host, path, rx, _dir) = started(&["lunchbox.develop"]);
         let mut presser = TestClient::connect(&path);
         presser.attach();
         let mut observer = TestClient::connect(&path);
         observer.attach();
 
         presser.send(&Frame::Command(Command::Start {
-            service: "lunchbox::develop".into(),
+            service: "lunchbox.develop".into(),
         }));
         let request = recv_request(&rx);
         assert!(
-            matches!(&request.command, ServiceControl::Start { name, .. } if name == "lunchbox::develop"),
+            matches!(&request.command, ServiceControl::Start { name, .. } if name == "lunchbox.develop"),
         );
         // Stand in for the supervisor's `dispatch_control`, which resolves an unknown /
         // gated / poisoned `Start` `NoOp` synchronously.
@@ -6466,17 +6461,17 @@ mod tests {
         assert_eq!(
             presser.read::<Frame>(),
             Frame::Meta(Meta::ControlNoOp {
-                service: "lunchbox::develop".into(),
+                service: "lunchbox.develop".into(),
             }),
         );
         // The observer never applied the badge, so it is told nothing. Prove it by pushing a
         // frame it *must* see and reading that instead: the no-op frame would be ahead of it.
         let broadcast = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
-        broadcast.service_armed("lunchbox::develop");
+        broadcast.service_armed("lunchbox.develop");
         assert_eq!(
             observer.read::<Frame>(),
             Frame::Event(Event::ServiceArmed {
-                service: "lunchbox::develop".into(),
+                service: "lunchbox.develop".into(),
             }),
             "the no-op is not broadcast",
         );
@@ -6489,12 +6484,12 @@ mod tests {
         // stream, and a request that dies undispatched (the `Drop`-resolved `Undelivered`,
         // the shape every other host test produces) says nothing either — either would
         // otherwise revert a badge that is doing exactly what it should.
-        let (host, path, rx, _dir) = started(&["lunchbox::develop"]);
+        let (host, path, rx, _dir) = started(&["lunchbox.develop"]);
         let mut client = TestClient::connect(&path);
         client.attach();
 
         client.send(&Frame::Command(Command::Stop {
-            service: "lunchbox::develop".into(),
+            service: "lunchbox.develop".into(),
         }));
         recv_request(&rx)
             .ack
@@ -6502,17 +6497,17 @@ mod tests {
             .resolve(LifecycleOutcome::Completed);
 
         client.send(&Frame::Command(Command::Restart {
-            service: "lunchbox::develop".into(),
+            service: "lunchbox.develop".into(),
         }));
         drop(recv_request(&rx)); // undelivered
 
         // The next frame the client reads is the pushed event, not a revert.
         let broadcast = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
-        broadcast.service_armed("lunchbox::develop");
+        broadcast.service_armed("lunchbox.develop");
         assert_eq!(
             client.read::<Frame>(),
             Frame::Event(Event::ServiceArmed {
-                service: "lunchbox::develop".into(),
+                service: "lunchbox.develop".into(),
             }),
         );
         drop(host);
@@ -6526,16 +6521,16 @@ mod tests {
         // `afkd run <svc>` would sit out its accept deadline and report a daemon that never
         // answered, for a command the daemon consciously refused. Both now carry an ack, and
         // a resolved `NoOp` answers the issuing client at once.
-        let (host, path, rx, _dir) = started(&["lunchbox::develop"]);
+        let (host, path, rx, _dir) = started(&["lunchbox.develop"]);
         let mut client = TestClient::connect(&path);
         client.attach();
 
         for command in [
             Command::Run {
-                service: "lunchbox::develop".into(),
+                service: "lunchbox.develop".into(),
             },
             Command::Abandon {
-                service: "lunchbox::develop".into(),
+                service: "lunchbox.develop".into(),
             },
         ] {
             client.send(&Frame::Command(command.clone()));
@@ -6546,7 +6541,7 @@ mod tests {
             assert_eq!(
                 client.read::<Frame>(),
                 Frame::Meta(Meta::ControlNoOp {
-                    service: "lunchbox::develop".into(),
+                    service: "lunchbox.develop".into(),
                 }),
                 "{command:?} was declined and said so",
             );
@@ -6555,18 +6550,18 @@ mod tests {
         // …and a run the supervisor really delivered says nothing: `Completed` is not a
         // decline, so the client hears the run's own events and no revert frame ahead of them.
         client.send(&Frame::Command(Command::Run {
-            service: "lunchbox::develop".into(),
+            service: "lunchbox.develop".into(),
         }));
         recv_request(&rx)
             .ack
             .expect("an awaited verb carries an ack")
             .resolve(LifecycleOutcome::Completed);
         let broadcast = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
-        broadcast.run_started("lunchbox::develop");
+        broadcast.run_started("lunchbox.develop");
         assert_eq!(
             client.read::<Frame>(),
             Frame::Event(Event::RunStarted {
-                service: "lunchbox::develop".into(),
+                service: "lunchbox.develop".into(),
             }),
         );
         drop(host);
@@ -6580,7 +6575,7 @@ mod tests {
         // `control from client #N: stop <svc>`, so they are asserted against each other over
         // the shared `ControlVerb::command` mapping rather than as two hand-written strings.
         // A qualified name, since that is what the daemon really knows a service by.
-        let service = "lunchbox::develop";
+        let service = "lunchbox.develop";
         for verb in [
             crate::ControlVerb::Start,
             crate::ControlVerb::Stop,
@@ -6632,7 +6627,7 @@ mod tests {
         let pushed = proto::ViewState {
             expanded: vec![
                 "lunchbox".into(),
-                "lunchbox::reports_📈_début".into(),
+                "lunchbox.reports_📈_début".into(),
                 "a-group-the-config-dropped".into(),
             ],
             peeked: vec!["web".into()],
@@ -6732,7 +6727,7 @@ mod tests {
         // no longer refuses operator commands outright — the command reaches the supervisor,
         // and when the supervisor refuses it (that service's quit stage has begun) the
         // issuing client is told why with `Meta::ControlRefused`.
-        let (host, path, rx, _dir) = started(&["afkd::develop.1"]);
+        let (host, path, rx, _dir) = started(&["afkd.develop.1"]);
         let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
         let mut client = TestClient::connect(&path);
         client.attach();
@@ -6741,11 +6736,11 @@ mod tests {
         assert_eq!(client.read::<Frame>(), Frame::Meta(Meta::Quitting));
 
         client.send(&Frame::Command(Command::Start {
-            service: "afkd::develop.1".into(),
+            service: "afkd.develop.1".into(),
         }));
         let request = recv_request(&rx);
         assert!(
-            matches!(&request.command, ServiceControl::Start { name, .. } if name == "afkd::develop.1"),
+            matches!(&request.command, ServiceControl::Start { name, .. } if name == "afkd.develop.1"),
         );
         // Stand in for the quitting supervisor's refusal.
         request
@@ -6755,7 +6750,7 @@ mod tests {
         assert_eq!(
             client.read::<Frame>(),
             Frame::Meta(Meta::ControlRefused {
-                service: "afkd::develop.1".into(),
+                service: "afkd.develop.1".into(),
                 message: "The daemon is shutting down".into(),
             })
         );
@@ -6878,15 +6873,15 @@ mod tests {
             home.path().join("status.json"),
             Path::new("/h/.config/afkd/afkd.conf"),
             &[
-                "lunchbox::develop".to_string(),
-                "noodles::discuss".to_string(),
+                "lunchbox.develop".to_string(),
+                "noodles.discuss".to_string(),
             ],
         ));
-        status.run_started("noodles::discuss");
-        status.run_ok("noodles::discuss", 1_200);
-        status.agent_finished("noodles::discuss", Some(3), Some(184_320), Some(4.02));
-        status.run_started("lunchbox::develop");
-        status.step_entered("lunchbox::develop", "claim card · München");
+        status.run_started("noodles.discuss");
+        status.run_ok("noodles.discuss", 1_200);
+        status.agent_finished("noodles.discuss", Some(3), Some(184_320), Some(4.02));
+        status.run_started("lunchbox.develop");
+        status.step_entered("lunchbox.develop", "claim card · München");
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sock");
@@ -6911,7 +6906,7 @@ mod tests {
             .iter()
             .map(|s| s["name"].as_str().unwrap_or(""))
             .collect();
-        assert_eq!(names, vec!["noodles::discuss", "lunchbox::develop"]);
+        assert_eq!(names, vec!["noodles.discuss", "lunchbox.develop"]);
         assert!(
             json.contains("claim card · München"),
             "the live fold crossed the wire: {json}"
@@ -6967,9 +6962,9 @@ mod tests {
         let status = Arc::new(crate::status::StatusHandle::new(
             home.path().join("status.json"),
             Path::new("/h/.config/afkd/afkd.conf"),
-            &["lunchbox::develop".to_string()],
+            &["lunchbox.develop".to_string()],
         ));
-        status.stopping("lunchbox::develop");
+        status.stopping("lunchbox.develop");
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sock");
@@ -7120,13 +7115,13 @@ mod tests {
         let mut client = TestClient::connect(&path);
         client.attach();
         client.send(&Frame::Command(Command::Runs {
-            service: Some("lunchbox::absent".to_string()),
+            service: Some("lunchbox.absent".to_string()),
         }));
         assert_eq!(
             client.read::<Frame>(),
             Frame::Meta(Meta::Error {
                 message: crate::RunsError::NoSuchService {
-                    service: "lunchbox::absent".to_string(),
+                    service: "lunchbox.absent".to_string(),
                     path: runs_base.join("lunchbox.absent"),
                 }
                 .to_string(),
@@ -7639,7 +7634,7 @@ mod tests {
         let row = |i: usize| crate::CardRow {
             glyph: '✗',
             loc: format!("/home/u/.config/afkd/services/team/fragment-{i:04}.conf:42"),
-            body: format!("Unknown step `run_agnt` in service `münchen::deploy-{i:04}`"),
+            body: format!("Unknown step `run_agnt` in service `münchen.deploy-{i:04}`"),
             fix: "Did you mean `run_agent`?".to_string(),
             trail: " (included by /home/u/.config/afkd/afkd.conf)".to_string(),
             block: String::new(),
@@ -7769,7 +7764,7 @@ mod tests {
         // sends admits exactly one waiter, promptly — the widen wakes the line rather than
         // leaving it to time out into the next poll slice — and the daemon answers every
         // attached client with the width the lane now holds.
-        let lane = "ops::媒体-gpu";
+        let lane = "ops.媒体-gpu";
         let (host, path, queues, _dir) = started_with_lanes(&[(lane, 1)]);
         let slot = queues.slot(lane);
         let mut client = TestClient::connect(&path);
@@ -7836,7 +7831,7 @@ mod tests {
         // parallelism — and the lane admits nobody new until it is back under it. (The
         // slot-level rule is the engine's `set_parallelism_never_wedges_a_lane_shut`
         // neighbour; this pins the *wire* routing to it.)
-        let lane = "ops::媒体-gpu";
+        let lane = "ops.媒体-gpu";
         let (host, path, queues, _dir) = started_with_lanes(&[(lane, 2)]);
         let slot = queues.slot(lane);
         let mut client = TestClient::connect(&path);
@@ -7909,7 +7904,7 @@ mod tests {
         // `0` is a width the host passes straight through (ADR-0079 §2h), and the slot
         // has no floor of its own any more, so asking for `0` answers `0` — the lane is
         // paused, which is the one press that is *not* a no-op at either end.
-        let lane = "ops::媒体-gpu";
+        let lane = "ops.媒体-gpu";
         let (host, path, queues, _dir) = started_with_lanes(&[(lane, 1)]);
         let slot = queues.slot(lane);
         let mut client = TestClient::connect(&path);
@@ -8010,7 +8005,7 @@ mod tests {
         // The answer is a **broadcast**, not a reply to the asker — a second dashboard's
         // cards, and therefore its next `+`, start from the truth rather than from a value
         // that moved under it.
-        let lane = "ops::媒体-gpu";
+        let lane = "ops.媒体-gpu";
         let (host, path, queues, _dir) = started_with_lanes(&[(lane, 1)]);
         let mut asker = TestClient::connect(&path);
         asker.attach();
@@ -8037,7 +8032,7 @@ mod tests {
         // lane), reachable from a scripted client: a lane no service declares is answered
         // `Meta::Error` on the asking connection, nothing is broadcast, and — the reason the
         // registry needed a non-minting lookup at all — no phantom lane is created.
-        let lane = "ops::媒体-gpu";
+        let lane = "ops.媒体-gpu";
         let (host, path, queues, _dir) = started_with_lanes(&[(lane, 1)]);
         let mut asker = TestClient::connect(&path);
         asker.attach();
@@ -8045,17 +8040,17 @@ mod tests {
         bystander.attach();
 
         asker.send(&Frame::Command(Command::QueueParallelism {
-            queue: "ops::ghost".into(),
+            queue: "ops.ghost".into(),
             parallelism: 4,
         }));
         assert_eq!(
             asker.read::<Frame>(),
             Frame::Meta(Meta::Error {
-                message: "Queue ops::ghost does not exist".into(),
+                message: "Queue ops.ghost does not exist".into(),
             })
         );
         assert!(
-            queues.existing("ops::ghost").is_none(),
+            queues.existing("ops.ghost").is_none(),
             "the refusal minted no lane"
         );
         // The bystander heard nothing — the next frame it reads is the *real* change below,
@@ -8080,7 +8075,7 @@ mod tests {
         // services' band has not been reached still runs work — brownout narrows
         // `shared.develop` as a control mid-quit — so the lane verb is served during a
         // drain like any other time, and broadcast.
-        let lane = "ops::媒体-gpu";
+        let lane = "ops.媒体-gpu";
         let (host, path, queues, _dir) = started_with_lanes(&[(lane, 2)]);
         let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
         let mut client = TestClient::connect(&path);
@@ -8111,14 +8106,14 @@ mod tests {
         // **after** somebody's `+` seeds the runtime number and its own first press moves
         // from that. A lane-less card, and a lane with no live slot, both stay at the
         // "the daemon sent none" `None` the info view renders as the bare lane.
-        let lane = "ops::媒体-gpu";
+        let lane = "ops.媒体-gpu";
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sock");
         let (sender, _rx) = control_channel();
         let seed: Vec<ServiceState> = [
             ("encode", lane),
             ("thumbs", lane),
-            ("mailer", "ops::未来"), // declared by nothing this daemon built: no live slot
+            ("mailer", "ops.未来"), // declared by nothing this daemon built: no live slot
             ("solo", ""),
         ]
         .into_iter()
@@ -8220,7 +8215,7 @@ mod tests {
         // The operator's verb reads the **shared** wording helper, so this and the
         // `afkd_queue` step's transcript line (ADR-0052 §11, asserted against the same
         // helper in `headless`) cannot drift into two sentences for one change.
-        let lane = "ops::媒体-gpu";
+        let lane = "ops.媒体-gpu";
         assert_eq!(
             command_label(&Command::QueueParallelism {
                 queue: lane.into(),

@@ -574,11 +574,11 @@ fn the_retired_fire_and_force_words_are_unknown() {
     // surplus positional — refused as unrecognized input, exit 2, before anything loads.
     for retired in ["fire", "force"] {
         cmd_with_home(&empty_home())
-            .args([retired, "lunchbox::develop"])
+            .args([retired, "lunchbox.develop"])
             .assert()
             .code(2)
             .stderr(predicate::str::contains("refusing unrecognized input"))
-            .stderr(predicate::str::contains("lunchbox::develop"));
+            .stderr(predicate::str::contains("lunchbox.develop"));
     }
 }
 
@@ -1803,8 +1803,8 @@ fn trace_resolves_a_service_run_under_the_state_dir() {
     // ADR-0075 corrected: `afkd trace <service>/<run>` resolves under afkd's **state**
     // directory's `runs/`, beside the daemon log rather than in a family of its own. Plant
     // the committed trace fixture at the path the run writer would have minted — under a
-    // **namespaced** service, so the `::` → `.` segment encoding is exercised on the way
-    // in — and read it back through the whole binary.
+    // **packaged** service, so a `pkg.name` segment is what the lookup reaches — and read
+    // it back through the whole binary.
     let home = empty_home();
     let run_dir = state_dir_in(home.path())
         .join("runs")
@@ -1820,7 +1820,7 @@ fn trace_resolves_a_service_run_under_the_state_dir() {
 
     cmd_with_home(&home)
         .arg("trace")
-        .arg("räumungsort::bänke/260819-013510-card-wxw3zjrN-1")
+        .arg("räumungsort.bänke/260819-013510-card-wxw3zjrN-1")
         .assert()
         .code(0)
         .stdout(predicate::str::contains("nightly"))

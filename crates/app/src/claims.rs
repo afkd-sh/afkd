@@ -22,7 +22,7 @@
 //!
 //! **Owner keys are folded.** The top-level key is the trigger's owner — a service name —
 //! and a name's identity ignores case, so the file side folds it
-//! ([`afkd_lang::fold_name`]). Renaming `service afkd::develop` to `Afkd::Develop` then
+//! ([`afkd_lang::fold_name`]). Renaming `service afkd.develop` to `Afkd.Develop` then
 //! reads the same journal back rather than orphaning every in-flight unit into an entry no
 //! reaper can reach. The engine keeps handing the authored spelling; only the persisted key
 //! folds.
@@ -244,39 +244,39 @@ mod tests {
 
     #[test]
     fn a_case_rename_reads_back_its_own_in_flight_claims() {
-        // The rename this survives: `service afkd::develop` becomes `Afkd::Develop` between
+        // The rename this survives: `service afkd.develop` becomes `Afkd.Develop` between
         // one process and the next, and the units it had in flight must still be reapable.
         // The owner is a name, so the persisted key folds — otherwise the restart looks for
-        // `Afkd::Develop` in a file that says `afkd::develop` and every claim is orphaned.
+        // `Afkd.Develop` in a file that says `afkd.develop` and every claim is orphaned.
         let dir = tempfile::TempDir::new().expect("tempdir");
         let path = dir.path().join("claims.json");
         let journal = FileClaimJournal::load(path.clone());
-        journal.claim("Afkd::Develop", "acme/r#1");
-        journal.claim("afkd::develop", "acme/r#2");
+        journal.claim("Afkd.Develop", "acme/r#1");
+        journal.claim("afkd.develop", "acme/r#2");
 
         // A restart under the third spelling reads both back as its crash victims.
         let restarted = FileClaimJournal::load(path.clone());
         assert_eq!(
-            restarted.in_flight("AFKD::DEVELOP"),
+            restarted.in_flight("AFKD.DEVELOP"),
             vec!["acme/r#1".to_string(), "acme/r#2".to_string()],
         );
         // The file itself carries one folded owner, not two — a second key would be the
         // orphaned corpus in miniature.
         let written = std::fs::read_to_string(&path).expect("the journal persisted");
-        assert!(written.contains("\"afkd::develop\""), "{written}");
-        assert!(!written.contains("Afkd::Develop"), "{written}");
+        assert!(written.contains("\"afkd.develop\""), "{written}");
+        assert!(!written.contains("Afkd.Develop"), "{written}");
 
         // …and a release under yet another spelling clears them.
-        restarted.release("afkd::Develop", "acme/r#1");
-        restarted.release("AFKD::develop", "acme/r#2");
-        assert!(restarted.in_flight("Afkd::Develop").is_empty());
+        restarted.release("afkd.Develop", "acme/r#1");
+        restarted.release("AFKD.develop", "acme/r#2");
+        assert!(restarted.in_flight("Afkd.Develop").is_empty());
 
         // A non-ASCII owner folds through the same seam.
         let journal = FileClaimJournal::load(dir.path().join("wide.json"));
-        journal.claim("MÜNCHEN::Bereitstellung", "acme/r#3");
-        journal.abandon("münchen::bereitstellung", "acme/r#3");
+        journal.claim("MÜNCHEN.Bereitstellung", "acme/r#3");
+        journal.abandon("münchen.bereitstellung", "acme/r#3");
         assert_eq!(
-            journal.in_flight("München::Bereitstellung"),
+            journal.in_flight("München.Bereitstellung"),
             vec!["acme/r#3".to_string()]
         );
     }

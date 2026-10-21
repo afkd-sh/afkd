@@ -1746,7 +1746,7 @@ mod tests {
         // an index past the cap, and v1's retired `+1` spelling.
         for base in [
             "bosse.0",
-            "ops::bosse.0",
+            "ops.bosse.0",
             "shard_worker.0",
             "shard_worker2.0",
         ] {

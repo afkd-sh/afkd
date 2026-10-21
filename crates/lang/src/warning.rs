@@ -759,7 +759,7 @@ mod tests {
     #[test]
     fn unbundled_skill_renders_a_namespaced_definition() {
         let unstamped = ConfigWarning::UnbundledSkill {
-            agent: "afkd::discuss".to_string(),
+            agent: "afkd.discuss".to_string(),
             skill: "kanban/commenting".to_string(),
             line: 31,
             file: PathBuf::new(),
@@ -769,7 +769,7 @@ mod tests {
         assert_eq!(w.location(), "/home/u/.config/afkd/selfdev.conf:31");
         assert_eq!(
             w.card_body(),
-            "Skill `kanban/commenting` in agent `afkd::discuss` is not bundled — a \
+            "Skill `kanban/commenting` in agent `afkd.discuss` is not bundled — a \
              namespaced name is a path under a skills root, not part of the skill `kanban`"
         );
         assert_eq!(
@@ -779,7 +779,7 @@ mod tests {
         assert_eq!(
             w.to_string(),
             "/home/u/.config/afkd/selfdev.conf:31  Skill `kanban/commenting` in agent \
-             `afkd::discuss` is not bundled — a namespaced name is a path under a skills \
+             `afkd.discuss` is not bundled — a namespaced name is a path under a skills \
              root, not part of the skill `kanban`  → Provide \
              `<root>/kanban/commenting/SKILL.md`, or use a bundled name",
         );
@@ -922,7 +922,7 @@ mod tests {
                 file: conf(),
             },
             ConfigWarning::UnbundledSkill {
-                agent: "afkd::discuss".to_string(),
+                agent: "afkd.discuss".to_string(),
                 skill: "kanban/commenting".to_string(),
                 line: 17,
                 file: conf(),

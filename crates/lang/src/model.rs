@@ -456,7 +456,7 @@ pub const MAX_INSTANCES: usize = 10;
 /// `bosse.0 … bosse.4`, and an `auto` pool starts at `bosse.0` and grows through the
 /// same names. The `.` is the separator lang-v2's qualified identity already uses, so a
 /// copy reads as one more segment of its service's name, and [`crate::name_segment`]
-/// carries it into the run dir and branch unchanged (`Afkd::Develop.1` →
+/// carries it into the run dir and branch unchanged (`Afkd.Develop.1` →
 /// `afkd.develop.1`). A service with `instances 1` is never passed through here: it
 /// keeps its bare name.
 pub fn instance_name(base: &str, index: usize) -> String {
@@ -514,7 +514,7 @@ pub fn instance_base(name: &str) -> Option<&str> {
 /// but the order must not lean on the cap.
 ///
 /// `base` is matched **folded** ([`crate::fold_name`]) — case is not part of a name's
-/// identity, so `afkd::develop` addresses a running `Afkd::Develop.0`. Members are the
+/// identity, so `afkd.develop` addresses a running `Afkd.Develop.0`. Members are the
 /// spellings `names` carried, so the frames a caller mints and the `<service>: <outcome>`
 /// lines it prints keep the daemon's own spelling.
 pub fn instance_family<'a>(base: &str, names: impl Iterator<Item = &'a str>) -> Vec<String> {
@@ -861,11 +861,11 @@ mod tests {
         // PascalCase base, and a non-ASCII base, which the DSL's quoted names allow.
         for base in [
             "bosse",
-            "ops::bosse",
+            "ops.bosse",
             "a.b",
             "städare",
             "shard_worker",
-            "Afkd::Develop",
+            "Afkd.Develop",
         ] {
             for index in 0..crate::MAX_INSTANCES {
                 let name = instance_name(base, index);
@@ -916,11 +916,11 @@ mod tests {
         assert!(family("bosse", &[]).is_empty());
 
         // Full names throughout — a namespaced copy rsplits to its full base, and a
-        // global `bosse.2` is not `ops::bosse`'s copy.
-        let namespaced = ["ops::bosse.0", "ops::bosse.1", "bosse.2", "ops::bosse.x"];
+        // global `bosse.2` is not `ops.bosse`'s copy.
+        let namespaced = ["ops.bosse.0", "ops.bosse.1", "bosse.2", "ops.bosse.x"];
         assert_eq!(
-            family("ops::bosse", &namespaced),
-            ["ops::bosse.0", "ops::bosse.1"]
+            family("ops.bosse", &namespaced),
+            ["ops.bosse.0", "ops.bosse.1"]
         );
         // A base that itself ends in `.<digits>` is only reachable as itself: `a.1` is
         // `a`'s copy, and `a.1.2` is `a.1`'s.
@@ -929,8 +929,8 @@ mod tests {
         assert_eq!(family("a.1", &nested), ["a.1", "a.1.2"]);
     }
 
-    /// The base is matched **folded**, so `afkd stop afkd::develop` reaches a running
-    /// `Afkd::Develop.0` — and the members come back in the **snapshot's** spellings,
+    /// The base is matched **folded**, so `afkd stop afkd.develop` reaches a running
+    /// `Afkd.Develop.0` — and the members come back in the **snapshot's** spellings,
     /// which is what makes the frame the caller mints land on the daemon's byte-exact
     /// lookup.
     #[test]
@@ -938,27 +938,27 @@ mod tests {
         let family = |base, names: &[&str]| instance_family(base, names.iter().copied());
 
         let live = [
-            "Afkd::Develop.2",
-            "Afkd::Develop.0",
-            "Afkd::Develop.1",
+            "Afkd.Develop.2",
+            "Afkd.Develop.0",
+            "Afkd.Develop.1",
             "deploy",
         ];
-        for spelling in ["afkd::develop", "Afkd::Develop", "AFKD::DEVELOP"] {
+        for spelling in ["afkd.develop", "Afkd.Develop", "AFKD.DEVELOP"] {
             assert_eq!(
                 family(spelling, &live),
-                ["Afkd::Develop.0", "Afkd::Develop.1", "Afkd::Develop.2"],
+                ["Afkd.Develop.0", "Afkd.Develop.1", "Afkd.Develop.2"],
                 "addressed as `{spelling}`"
             );
         }
         // A non-ASCII name folds too, and a near-miss still misses.
-        let wide = ["MÜNCHEN::Bereitstellung.0", "MÜNCHEN::Bereitstellung.1"];
+        let wide = ["MÜNCHEN.Bereitstellung.0", "MÜNCHEN.Bereitstellung.1"];
         assert_eq!(
-            family("münchen::bereitstellung", &wide),
-            ["MÜNCHEN::Bereitstellung.0", "MÜNCHEN::Bereitstellung.1"]
+            family("münchen.bereitstellung", &wide),
+            ["MÜNCHEN.Bereitstellung.0", "MÜNCHEN.Bereitstellung.1"]
         );
-        assert!(family("munchen::bereitstellung", &wide).is_empty());
+        assert!(family("munchen.bereitstellung", &wide).is_empty());
         // The suffix is ASCII digits and is not part of the fold's business: copies with
         // no copy 0 live are still no family.
-        assert!(family("afkd::develop", &["Afkd::Develop.1"]).is_empty());
+        assert!(family("afkd.develop", &["Afkd.Develop.1"]).is_empty());
     }
 }

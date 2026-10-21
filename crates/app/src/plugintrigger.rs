@@ -4139,7 +4139,7 @@ main = true
         // the park owner, the daemon's roster in config order, and this process's claim
         // id — and a pool copy sends its base's name beside the
         // very same roster, so the two mark and take back one set of parked items.
-        let roster = ["afkd::develop", "afkd::discuss"];
+        let roster = ["afkd.develop", "afkd.discuss"];
         let hello_as = |service: &str| {
             let plugin = Plugin::by_call(&[], &[]);
             let armed = Armed::named(&plugin, credentials(), service, &roster);
@@ -4151,8 +4151,8 @@ main = true
             plugin.call("hello")
         };
 
-        let base = hello_as("afkd::develop");
-        assert_eq!(base["service"], "afkd::develop");
+        let base = hello_as("afkd.develop");
+        assert_eq!(base["service"], "afkd.develop");
         assert_eq!(base["roster"], serde_json::json!(roster));
         assert_eq!(
             base["owner"],
@@ -4161,7 +4161,7 @@ main = true
         );
         assert_ne!(base["owner"], base["service"], "two identities, not one");
 
-        let copy = hello_as("afkd::develop.1");
+        let copy = hello_as("afkd.develop.1");
         for field in ["service", "roster", "owner"] {
             assert_eq!(
                 copy[field], base[field],

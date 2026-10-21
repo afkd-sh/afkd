@@ -76,11 +76,10 @@ pub struct GitWorktrees {
     /// `<service>/<token>` pair, mirroring the per-service scratch root
     /// (`.afkd/runs/<service>`) and the service-qualified lifecycle token.
     ///
-    /// **Invariant: already encoded, never a raw qualified name.** `set_namespace`
-    /// runs the name through [`afkd_lang::name_segment`] on the way in, so a
-    /// namespaced `lunchbox::develop` is held (and formatted) as the single segment
-    /// `lunchbox.develop` — git's `check-ref-format` forbids `:` in a ref, so the raw
-    /// spelling could not name a branch at all.
+    /// **Invariant: already folded, never a raw authored name.** `set_namespace`
+    /// runs the name through [`afkd_lang::name_segment`] on the way in, so a packaged
+    /// `Lunchbox.Develop` is held (and formatted) as the single segment
+    /// `lunchbox.develop` — the folded `pkg.name` identity, as written apart from case.
     namespace: Option<String>,
 }
 
@@ -118,10 +117,9 @@ impl GitWorktrees {
     /// See [`Self::namespace`] for why: two services sharing a `work_dir` mint the same
     /// run token, so the service segment is what disambiguates their checkouts.
     ///
-    /// Encodes here rather than at either formatter, so the field's ref-safety
-    /// invariant holds for every present and future reader of it — and so a direct
-    /// caller cannot hand the adapter a `::` name it could never turn into a branch.
-    /// [`afkd_lang::name_segment`] is idempotent, so an already-encoded segment is
+    /// Folds here rather than at either formatter, so the field's invariant holds for
+    /// every present and future reader of it, a direct caller included.
+    /// [`afkd_lang::name_segment`] is idempotent, so an already-folded segment is
     /// passed through untouched — and it **lowercases**, since a name's identity ignores
     /// case: a PascalCase rename keeps cutting branches under the prefix it already had.
     pub(crate) fn set_namespace(&mut self, namespace: Option<String>) {
@@ -143,10 +141,10 @@ impl GitWorktrees {
     /// The per-run branch name derived from a run token, qualified by the owning
     /// service when a [`Self::namespace`] is set: `afkd/run/<service>/<token>`, or the
     /// un-namespaced `afkd/run/<token>` (unit-test default). The `<service>` is the
-    /// service's qualified name **encoded** by [`afkd_lang::name_segment`] (`::` →
-    /// `.`, because `git check-ref-format` forbids `:` in a ref) — one flat segment at
-    /// any namespace depth — and the `<token>` never contains a `/`, so the branch
-    /// still round-trips unambiguously to its `<service>/<token>` scratch/dir leaf.
+    /// service's `pkg.name` identity as [`afkd_lang::name_segment`] folds it — one flat
+    /// segment, as written apart from case — and the `<token>` never contains a `/`, so
+    /// the branch still round-trips unambiguously to its `<service>/<token>` scratch/dir
+    /// leaf.
     fn branch_for(&self, token: &RunToken) -> String {
         match &self.namespace {
             Some(ns) => format!("afkd/run/{ns}/{}", token.as_str()),
@@ -158,9 +156,8 @@ impl GitWorktrees {
     /// when a [`Self::namespace`] is set: `.afkd/worktrees/<service>/<token>`, or the
     /// un-namespaced `.afkd/worktrees/<token>` (unit-test default). The (now one-level-
     /// deeper) intermediate dir is created by `create`'s `create_dir_all(parent)`.
-    /// Consumes the same encoded segment [`Self::branch_for`] does — one dir level at
-    /// any namespace depth — which is what keeps the branch tail a plain `join` onto
-    /// this path.
+    /// Consumes the same folded segment [`Self::branch_for`] does — one dir level —
+    /// which is what keeps the branch tail a plain `join` onto this path.
     fn dir_for(&self, token: &RunToken) -> PathBuf {
         let root = self.repo.join(WORKTREE_DIR);
         match &self.namespace {
@@ -568,8 +565,8 @@ mod tests {
             let wt_b = b.create("main", &token).expect("svcB create");
 
             // Two distinct branches, each qualified by its service — the segment is the
-            // *encoded* name, so it is folded to lowercase (`name_segment`), which the
-            // two services stay distinct under.
+            // name folded to lowercase (`name_segment`), which the two services stay
+            // distinct under.
             assert_eq!(wt_a.branch(), format!("afkd/run/svca/{raw}"));
             assert_eq!(wt_b.branch(), format!("afkd/run/svcb/{raw}"));
             assert_ne!(wt_a.branch(), wt_b.branch(), "branches must differ ({raw})");
@@ -618,92 +615,61 @@ mod tests {
     }
 
     #[test]
-    fn two_namespaced_services_sharing_a_repo_stay_distinct() {
-        // The bug this fixes: since ADR-0072/ADR-0073 a service name is `ns::name`, and
-        // `git check-ref-format` forbids `:` in a ref — so the raw name made `create`
-        // fail outright ("is not a valid branch name") for every namespaced service.
-        // Real repo, real git: a mock would happily accept the invalid string. Both
-        // services share one repo and run on the SAME token (the reason the namespace
-        // is in the branch at all), and the pair is n-level as well as two-level.
-        for (name_a, name_b, seg_a, seg_b) in [
-            (
-                "lunchbox::develop",
-                "lunchbox::refine",
-                "lunchbox.develop",
-                "lunchbox.refine",
-            ),
-            (
-                "lunchbox::promo::develop",
-                "lunchbox::promo::refine",
-                "lunchbox.promo.develop",
-                "lunchbox.promo.refine",
-            ),
-        ] {
-            let repo = init_repo();
-            let pg = ChildProcessGroups::new();
-            let mut a = GitWorktrees::new(repo.path(), Arc::clone(&pg));
-            a.set_namespace(Some(name_a.into()));
-            let mut b = GitWorktrees::new(repo.path(), Arc::clone(&pg));
-            b.set_namespace(Some(name_b.into()));
-            let token = RunToken::new("260722-145032-card-4iCkOmPk-1");
-            let raw = token.as_str().to_string();
+    fn two_packaged_services_sharing_a_repo_stay_distinct() {
+        // Two services sharing one repo and running on the SAME token (the reason the
+        // service is in the branch at all) stay distinct, because the `pkg.name` identity
+        // is in the branch. Real repo, real git: a mock would happily accept a string git
+        // refuses.
+        let (name_a, name_b) = ("lunchbox.develop", "lunchbox.refine");
+        let repo = init_repo();
+        let pg = ChildProcessGroups::new();
+        let mut a = GitWorktrees::new(repo.path(), Arc::clone(&pg));
+        a.set_namespace(Some(name_a.into()));
+        let mut b = GitWorktrees::new(repo.path(), Arc::clone(&pg));
+        b.set_namespace(Some(name_b.into()));
+        let token = RunToken::new("260722-145032-card-4iCkOmPk-1");
+        let raw = token.as_str().to_string();
 
-            let wt_a = a.create("main", &token).expect("namespaced create (a)");
-            let wt_b = b.create("main", &token).expect("namespaced create (b)");
+        let wt_a = a.create("main", &token).expect("packaged create (a)");
+        let wt_b = b.create("main", &token).expect("packaged create (b)");
 
-            // The namespace collapses to ONE encoded segment at any depth, so the branch
-            // is still `afkd/run/<service>/<token>` — three components, no `:` anywhere.
-            assert_eq!(wt_a.branch(), format!("afkd/run/{seg_a}/{raw}"));
-            assert_eq!(wt_b.branch(), format!("afkd/run/{seg_b}/{raw}"));
-            assert!(!wt_a.branch().contains(':'), "ref-safe: {}", wt_a.branch());
-            assert_check_ref_format(wt_a.branch());
-            assert_check_ref_format(wt_b.branch());
-            assert_eq!(
-                wt_a.branch()
-                    .strip_prefix("afkd/run/")
-                    .unwrap()
-                    .split('/')
-                    .count(),
-                2,
-                "one flat namespace segment, not one per level: {}",
-                wt_a.branch()
-            );
-            // Same namespace, different leaf — the pair that would collapse if only the
-            // namespace prefix (or only the leaf) reached the branch.
-            assert_ne!(
-                wt_a.branch(),
-                wt_b.branch(),
-                "branches must differ ({name_a})"
-            );
-            assert_ne!(wt_a.path(), wt_b.path(), "dirs must differ ({name_a})");
+        // The identity is the branch's service segment exactly as written, so the branch
+        // is `afkd/run/<service>/<token>`.
+        assert_eq!(wt_a.branch(), format!("afkd/run/{name_a}/{raw}"));
+        assert_eq!(wt_b.branch(), format!("afkd/run/{name_b}/{raw}"));
+        assert_check_ref_format(wt_a.branch());
+        assert_check_ref_format(wt_b.branch());
+        // Same package, different leaf — the pair that would collapse if only the package
+        // (or only the leaf) reached the branch.
+        assert_ne!(wt_a.branch(), wt_b.branch(), "branches must differ");
+        assert_ne!(wt_a.path(), wt_b.path(), "dirs must differ");
 
-            // The branch tail still round-trips to the dir leaf — the property the
-            // `branch_for` doc claims, kept true by encoding the dir segment too.
-            let tail = wt_a.branch().strip_prefix("afkd/run/").unwrap();
-            assert_eq!(wt_a.path(), &repo.path().join(WORKTREE_DIR).join(tail));
+        // The branch tail still round-trips to the dir leaf — the property the
+        // `branch_for` doc claims, kept true by using the same segment for the dir.
+        let tail = wt_a.branch().strip_prefix("afkd/run/").unwrap();
+        assert_eq!(wt_a.path(), &repo.path().join(WORKTREE_DIR).join(tail));
 
-            // The first checkout survives the second create and is still on its own branch.
-            assert!(
-                wt_a.path().exists() && wt_a.path().join("seed.txt").exists(),
-                "{name_a}'s checkout survives {name_b}'s create"
-            );
-            assert_eq!(head_branch(wt_a.path()), format!("afkd/run/{seg_a}/{raw}"));
+        // The first checkout survives the second create and is still on its own branch.
+        assert!(
+            wt_a.path().exists() && wt_a.path().join("seed.txt").exists(),
+            "{name_a}'s checkout survives {name_b}'s create"
+        );
+        assert_eq!(head_branch(wt_a.path()), format!("afkd/run/{name_a}/{raw}"));
 
-            // Teardown must see the same encoded name the create used, or every run leaks
-            // a branch: the dir goes AND `branch -D` lands.
-            assert!(branch_exists(
-                repo.path(),
-                &format!("afkd/run/{seg_a}/{raw}")
-            ));
-            let (path_a, branch_a) = (wt_a.path().to_path_buf(), wt_a.branch().to_string());
-            a.teardown(wt_a);
-            b.teardown(wt_b);
-            assert!(!path_a.exists(), "worktree dir removed: {path_a:?}");
-            assert!(
-                !branch_exists(repo.path(), &branch_a),
-                "branch deleted, not leaked: {branch_a}"
-            );
-        }
+        // Teardown must see the same segment the create used, or every run leaks a
+        // branch: the dir goes AND `branch -D` lands.
+        assert!(branch_exists(
+            repo.path(),
+            &format!("afkd/run/{name_a}/{raw}")
+        ));
+        let (path_a, branch_a) = (wt_a.path().to_path_buf(), wt_a.branch().to_string());
+        a.teardown(wt_a);
+        b.teardown(wt_b);
+        assert!(!path_a.exists(), "worktree dir removed: {path_a:?}");
+        assert!(
+            !branch_exists(repo.path(), &branch_a),
+            "branch deleted, not leaked: {branch_a}"
+        );
     }
 
     /// The service names a `daemon.afkd` importing package `selfdev` (written from `src`)
@@ -814,10 +780,10 @@ bosse :: service(interval) {
         assert!(!branch_exists(repo.path(), &expected), "branch not leaked");
     }
 
-    /// A case rename must not cut a second prefix of branches: `service Afkd::Develop`
-    /// and `service afkd::develop` are one name, so both reach `afkd/run/afkd.develop/…`
-    /// — over a real repo and a real `git`, since the whole point of the encoding is that
-    /// `check-ref-format` accepts it.
+    /// A case rename must not cut a second prefix of branches: `service Afkd.Develop`
+    /// and `service afkd.develop` are one name, so both reach `afkd/run/afkd.develop/…`
+    /// — over a real repo and a real `git`, since a folded segment must still be one
+    /// `check-ref-format` accepts.
     #[test]
     fn a_pascal_case_service_cuts_the_branch_its_lowercase_spelling_does() {
         let repo = init_repo();
@@ -827,10 +793,10 @@ bosse :: service(interval) {
         let expected = format!("afkd/run/afkd.develop/{raw}");
 
         let mut pascal = GitWorktrees::new(repo.path(), Arc::clone(&pg));
-        pascal.set_namespace(Some("Afkd::Develop".into()));
+        pascal.set_namespace(Some("Afkd.Develop".into()));
         let wt = pascal
             .create("main", &token)
-            .expect("a PascalCase namespaced service cuts a branch");
+            .expect("a PascalCase packaged service cuts a branch");
         assert_eq!(wt.branch(), expected);
         assert_check_ref_format(wt.branch());
         // Git's own read-back, not just the string afkd built.
@@ -840,7 +806,7 @@ bosse :: service(interval) {
 
         // The lowercase spelling lands on the very same branch — one corpus, not two.
         let mut lower = GitWorktrees::new(repo.path(), Arc::clone(&pg));
-        lower.set_namespace(Some("afkd::develop".into()));
+        lower.set_namespace(Some("afkd.develop".into()));
         let wt = lower
             .create("main", &token)
             .expect("the lowercase twin too");
@@ -850,7 +816,7 @@ bosse :: service(interval) {
         // A non-ASCII uppercase name folds too — an ASCII-only fold would leave `Ü`
         // standing and cut a second prefix.
         let mut wide = GitWorktrees::new(repo.path(), Arc::clone(&pg));
-        wide.set_namespace(Some("MÜNCHEN::Bereitstellung".into()));
+        wide.set_namespace(Some("MÜNCHEN.Bereitstellung".into()));
         let wt = wide
             .create("main", &token)
             .expect("a wide name cuts a branch");

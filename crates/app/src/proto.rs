@@ -906,7 +906,7 @@ impl Meta {
 /// [`Frame::View`] whenever it changes and replayed on the
 /// attach [`Snapshot`](Meta::Snapshot), so the fold survives a reconnect. The daemon holds one
 /// such blob in memory and never interprets it — neither the names nor the view flags — the
-/// names being the client's identities (group **paths** like `a::b`, service **names**),
+/// names being the client's identities (group **names** like `ops`, service **names**),
 /// and a name the config has since dropped is simply inert on the restoring client. Both
 /// vectors are sorted by construction on the sending side (they come off a `BTreeSet`), so
 /// equality is a well-defined change test.
@@ -1005,7 +1005,7 @@ pub struct ServiceState {
     pub queue: String,
     /// The level this service waits at on its [`queue`](Self::queue) lane, spelled with the
     /// config word — `"low"` / `"normal"` / `"high"` — which the info view's `Queue` row
-    /// suffixes the lane with (`ops::heavy (high)`). `""` when the daemon sent none, in
+    /// suffixes the lane with (`ops.heavy (high)`). `""` when the daemon sent none, in
     /// which case the client renders the bare lane: either wire skew, or a husk entry that
     /// learned its lane from a live `Queued` event and has no config metadata to read a
     /// level from. `#[serde(default)]` so an older daemon's snapshot (no field) still
@@ -1016,7 +1016,7 @@ pub struct ServiceState {
     /// How many runs this service's [`queue`](Self::queue) lane admits at once — the lane's
     /// **live** width, read off the daemon's registry at send time and never from the config,
     /// so a client attaching after a runtime `+`/`-` reads the runtime number. The info view's
-    /// `Queue` row suffixes the lane with it (`ops::heavy (high) · parallelism 2`).
+    /// `Queue` row suffixes the lane with it (`ops.heavy (high) · parallelism 2`).
     ///
     /// `None` means the daemon sent none — wire skew, a service on no lane at all, or a husk
     /// entry that learned its lane from a live `Queued` event and has no live slot to read —
@@ -1521,7 +1521,7 @@ mod tests {
             // also that wait's close.
             Event::ServiceQueued {
                 service: "a".into(),
-                queue: "ops::heavy".into(),
+                queue: "ops.heavy".into(),
             },
             Event::ServiceChecking {
                 service: "a".into(),
@@ -1601,15 +1601,15 @@ mod tests {
     fn meta_control_no_op_wire_tag_and_round_trips() {
         // The losing branch of the client's optimistic edge: one `service` field, tagged
         // `control_no_op`, additive (an older client decodes `Meta::Unknown` and keeps
-        // today's wedge — no PROTO_VERSION bump). A namespaced name, the shape the report
-        // was filed against, so the tag survives a `::` in the payload.
+        // today's wedge — no PROTO_VERSION bump). A packaged name, the shape the report
+        // was filed against, so the tag survives a dotted `pkg.name` in the payload.
         let no_op = Frame::Meta(Meta::ControlNoOp {
-            service: "lunchbox::develop".to_string(),
+            service: "lunchbox.develop".to_string(),
         });
         let line = to_line(&no_op);
         assert_eq!(
             line,
-            r#"{"type":"meta","meta":"control_no_op","service":"lunchbox::develop"}"#
+            r#"{"type":"meta","meta":"control_no_op","service":"lunchbox.develop"}"#
         );
         assert_eq!(from_line::<Frame>(&line).unwrap(), no_op);
     }
@@ -1619,15 +1619,15 @@ mod tests {
         // A quitting daemon's per-service refusal, addressed to the issuing client: the
         // service and the sentence to show, tagged `control_refused`, additive (an older
         // client decodes `Meta::Unknown` — no PROTO_VERSION bump). A namespaced pool copy,
-        // the shape a quit refuses most (`afkd::develop.1` mid-quit).
+        // the shape a quit refuses most (`afkd.develop.1` mid-quit).
         let refused = Frame::Meta(Meta::ControlRefused {
-            service: "afkd::develop.1".to_string(),
+            service: "afkd.develop.1".to_string(),
             message: "The daemon is shutting down".to_string(),
         });
         let line = to_line(&refused);
         assert_eq!(
             line,
-            r#"{"type":"meta","meta":"control_refused","service":"afkd::develop.1","message":"The daemon is shutting down"}"#
+            r#"{"type":"meta","meta":"control_refused","service":"afkd.develop.1","message":"The daemon is shutting down"}"#
         );
         assert_eq!(from_line::<Frame>(&line).unwrap(), refused);
     }
@@ -1637,16 +1637,16 @@ mod tests {
         // The out-of-band card drop: one `service` field, tagged `dropped`, additive (an
         // older client decodes it to `Meta::Unknown` — the mechanism
         // `unknown_meta_tag_decodes_to_the_catch_all` pins — so no PROTO_VERSION bump).
-        // A namespaced name, the shape a real orphan carries (`older::chore` sat under a
+        // A packaged name, the shape a real orphan carries (`older.chore` sat under a
         // `gamla` group header on the dashboard that reported this), so the tag survives a
-        // `::` in the payload.
+        // dotted `pkg.name` in the payload.
         let dropped = Frame::Meta(Meta::Dropped {
-            service: "older::chore".to_string(),
+            service: "older.chore".to_string(),
         });
         let line = to_line(&dropped);
         assert_eq!(
             line,
-            r#"{"type":"meta","meta":"dropped","service":"older::chore"}"#
+            r#"{"type":"meta","meta":"dropped","service":"older.chore"}"#
         );
         assert_eq!(from_line::<Frame>(&line).unwrap(), dropped);
     }
@@ -1656,10 +1656,10 @@ mod tests {
         // The out-of-band card **mint**: a whole `ServiceState` plus the pool-spliced order,
         // tagged `spawned`. Additive, so `PROTO_VERSION` does not move and a client that
         // never heard of the tag decodes it to `Meta::Unknown` and ignores it (§3 skew).
-        // The payload is a real minted copy — a namespaced base, so the `::` and the `.1`
-        // suffix both survive the tag, and a wide CJK icon so no field is silently ASCII.
+        // The payload is a real minted copy — a packaged base, so the package's `.` and the
+        // `.1` suffix both survive the tag, and a wide CJK icon so no field is silently ASCII.
         let bare: ServiceState =
-            from_line(r#"{"name":"媒体::ingest.1","state":"starting"}"#).unwrap();
+            from_line(r#"{"name":"媒体.ingest.1","state":"starting"}"#).unwrap();
         let service = ServiceState {
             trigger_label: "Kanban".to_string(),
             trigger_detail: "poll 30s".to_string(),
@@ -1671,20 +1671,20 @@ mod tests {
         let spawned = Frame::Meta(Meta::Spawned {
             service: Box::new(service.clone()),
             order: vec![
-                "媒体::ingest".to_string(),
-                "媒体::ingest.1".to_string(),
+                "媒体.ingest".to_string(),
+                "媒体.ingest.1".to_string(),
                 "zulu".to_string(),
             ],
         });
         let line = to_line(&spawned);
         assert!(
             line.starts_with(
-                r#"{"type":"meta","meta":"spawned","service":{"name":"媒体::ingest.1""#
+                r#"{"type":"meta","meta":"spawned","service":{"name":"媒体.ingest.1""#
             ),
             "the tag and the carried seed lead the frame: {line}"
         );
         assert!(
-            line.contains(r#""order":["媒体::ingest","媒体::ingest.1","zulu"]"#),
+            line.contains(r#""order":["媒体.ingest","媒体.ingest.1","zulu"]"#),
             "the spliced order rides the frame: {line}"
         );
         assert_eq!(from_line::<Frame>(&line).unwrap(), spawned);
@@ -1792,7 +1792,7 @@ mod tests {
             Command::Reload,
             Command::Status,
             Command::QueueParallelism {
-                queue: "ops::媒体-gpu".into(),
+                queue: "ops.媒体-gpu".into(),
                 parallelism: 3,
             },
         ] {
@@ -1809,10 +1809,10 @@ mod tests {
         // catch-all and ignores it, and `PROTO_VERSION` does **not** move — the rule
         // `Command::Abandon` and `Meta::Spawned` rode.
         //
-        // Driven over a resolved, wide-glyph, `::`-qualified lane name, which is what a real
+        // Driven over a resolved, wide-glyph, packaged lane name, which is what a real
         // one looks like: the field is a canonical name the daemon computed, not an
         // operator's short spelling.
-        let lane = "ops::媒体-gpu";
+        let lane = "ops.媒体-gpu";
         let command = Frame::Command(Command::QueueParallelism {
             queue: lane.into(),
             parallelism: 3,
@@ -1820,7 +1820,7 @@ mod tests {
         let line = to_line(&command);
         assert_eq!(
             line,
-            r#"{"type":"command","command":"queue_parallelism","queue":"ops::媒体-gpu","parallelism":3}"#
+            r#"{"type":"command","command":"queue_parallelism","queue":"ops.媒体-gpu","parallelism":3}"#
         );
         assert_eq!(from_line::<Frame>(&line).unwrap(), command);
 
@@ -1831,7 +1831,7 @@ mod tests {
         let line = to_line(&answer);
         assert_eq!(
             line,
-            r#"{"type":"meta","meta":"queue_parallelism","queue":"ops::媒体-gpu","parallelism":1}"#
+            r#"{"type":"meta","meta":"queue_parallelism","queue":"ops.媒体-gpu","parallelism":1}"#
         );
         assert_eq!(from_line::<Frame>(&line).unwrap(), answer);
 
@@ -1918,10 +1918,10 @@ mod tests {
         // The answer: the daemon's own status document plus the daemon's clock. Additive,
         // so an older client decodes it to `Meta::Unknown` and ignores it (the mechanism
         // `unknown_meta_tag_decodes_to_the_catch_all` pins) — no PROTO_VERSION bump. Driven
-        // over a **realistic** document — `::`-qualified names, a unicode breadcrumb, an
+        // over a **realistic** document — packaged names, a unicode breadcrumb, an
         // embedded quote and a backslash in a last-error — because the payload is JSON
         // *inside* JSON and a `foo`/`bar` fixture would miss the escaping entirely.
-        let document = r#"{"pid":8123,"config_path":"/h/.config/afkd/afkd.conf","started_ms":1756900000000,"updated_ms":1756908000000,"exited_ms":null,"exit_reason":null,"services":[{"name":"lunchbox::develop","state":"busy","runs":12,"failures":0,"errors":0,"breadcrumb":"claim card · München","last_error":null,"last_run":null,"tokens":184320,"turns":9,"cost":4.02,"busy_ms":2463000,"run_started_ms":1756907000000},{"name":"noodles::discuss","state":"idle","runs":3,"failures":1,"errors":0,"breadcrumb":null,"last_error":"run_cmd `sh -c \"echo \\\"boom\\\"\"` failed","last_run":{"at_ms":1756907992000,"outcome":"ok","duration_ms":372000},"tokens":0,"turns":0,"cost":0.92,"busy_ms":372000,"run_started_ms":null}]}"#;
+        let document = r#"{"pid":8123,"config_path":"/h/.config/afkd/afkd.conf","started_ms":1756900000000,"updated_ms":1756908000000,"exited_ms":null,"exit_reason":null,"services":[{"name":"lunchbox.develop","state":"busy","runs":12,"failures":0,"errors":0,"breadcrumb":"claim card · München","last_error":null,"last_run":null,"tokens":184320,"turns":9,"cost":4.02,"busy_ms":2463000,"run_started_ms":1756907000000},{"name":"noodles.discuss","state":"idle","runs":3,"failures":1,"errors":0,"breadcrumb":null,"last_error":"run_cmd `sh -c \"echo \\\"boom\\\"\"` failed","last_run":{"at_ms":1756907992000,"outcome":"ok","duration_ms":372000},"tokens":0,"turns":0,"cost":0.92,"busy_ms":372000,"run_started_ms":null}]}"#;
         let answer = Frame::Meta(Meta::Status {
             json: document.to_string(),
             now_ms: 1_756_908_000_000,
@@ -1955,7 +1955,7 @@ mod tests {
         // with no alias (ADR-0069): each serializes under its new tag with just a `service`,
         // an old peer's `fire`/`force` decodes to the `Unknown` catch-all like any other
         // tag it does not know, and `PROTO_VERSION` does **not** move.
-        let service = "ops::媒体-nightly";
+        let service = "ops.媒体-nightly";
         assert_eq!(
             to_line(&Frame::Command(Command::Abandon {
                 service: service.into(),
@@ -1984,7 +1984,7 @@ mod tests {
         // ADR-0083 §1.4 moved the run-boundary events off the retired verb with no alias
         // (ADR-0069): each new tag round-trips byte-exact, and an older peer's `fire_*` /
         // `service_next_fire` decodes to the `Unknown` catch-all like any tag it does not know.
-        let service = "lunchbox::デプロイ";
+        let service = "lunchbox.デプロイ";
         let reason = "exit status 1\nstderr: 権限がありません — /srv/デプロイ/run.sh";
         for (event, tag) in [
             (
@@ -2416,7 +2416,7 @@ mod tests {
         // means — and it must not mean success, or a scripted `afkd reload` would exit 0
         // against a daemon that never told it anything. The line below is one such daemon's
         // applied reload, verdict vectors and all.
-        let old = r#"{"type":"meta","meta":"reloaded","message":"Config reloaded: 1 added (parked), 1 orphaned","added":[],"orphaned":["older::chore"],"order":["grp::b","München::清理"]}"#;
+        let old = r#"{"type":"meta","meta":"reloaded","message":"Config reloaded: 1 added (parked), 1 orphaned","added":[],"orphaned":["older.chore"],"order":["grp.b","München.清理"]}"#;
         let Frame::Meta(Meta::Reloaded {
             outcome,
             message,
@@ -2440,11 +2440,8 @@ mod tests {
         // Every other field survives intact: the skew answer costs the operator nothing an
         // older daemon actually sent, including a non-ASCII service name in the order.
         assert_eq!(message, "Config reloaded: 1 added (parked), 1 orphaned");
-        assert_eq!(orphaned, vec!["older::chore".to_string()]);
-        assert_eq!(
-            order,
-            vec!["grp::b".to_string(), "München::清理".to_string()]
-        );
+        assert_eq!(orphaned, vec!["older.chore".to_string()]);
+        assert_eq!(order, vec!["grp.b".to_string(), "München.清理".to_string()]);
         // An unrecognised value from a *newer* daemon lands there too, rather than faulting
         // the whole frame — the `#[serde(other)]` half of the same rule.
         assert!(matches!(
@@ -2503,7 +2500,7 @@ mod tests {
             run_time_total_ms: 0,
             ok_run_time_total_ms: 0,
         };
-        let lane = "ops::媒体-gpu";
+        let lane = "ops.媒体-gpu";
 
         let absent = to_line(&state(lane, None));
         assert!(
@@ -2536,9 +2533,9 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{line} did not decode: {e}"))
                 .queue_parallelism
         };
-        let keyless = r#"{"name":"encode","state":"queued","queue":"ops::媒体-gpu"}"#;
+        let keyless = r#"{"name":"encode","state":"queued","queue":"ops.媒体-gpu"}"#;
         let zero =
-            r#"{"name":"encode","state":"queued","queue":"ops::媒体-gpu","queue_parallelism":0}"#;
+            r#"{"name":"encode","state":"queued","queue":"ops.媒体-gpu","queue_parallelism":0}"#;
         assert_eq!(
             decode(keyless),
             None,
@@ -2814,19 +2811,18 @@ mod tests {
     #[test]
     fn a_view_frame_and_a_snapshots_view_round_trip_both_skew_ways() {
         // The fold state's wire shape (ADR-0066 amendment), over the names a real board
-        // carries: a nested `a::b` group path, a unicode/emoji one, a long one, and service
+        // carries: a multi-word group name, a unicode/emoji one, a long one, and service
         // names with the same shapes — none of which the codec may mangle.
         let view = ViewState {
             expanded: vec![
                 "infra".into(),
-                "infra::db::replicas".into(),
+                "infra_db_replicas".into(),
                 "研究 · агенты 🧪".into(),
-                "a-very-long-group-path-that-an-operator-actually-typed::with::three::levels"
-                    .into(),
+                "a-very-long-group-path-that-an-operator-actually-typed_with_three_levels".into(),
             ],
             peeked: vec![
                 "noodles_dev".into(),
-                "研究 · агенты 🧪::wörker".into(),
+                "研究 · агенты 🧪.wörker".into(),
                 "top-level-service".into(),
             ],
             grouped: true,
@@ -2994,11 +2990,11 @@ mod tests {
         // but not **levels** sends `queue` and no `queue_priority`. It decodes to `""`, which
         // is the info view's "render the bare lane" key — the degraded row, not a fault and
         // not an invented `normal`.
-        let line = r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"queued","queue":"ops::heavy"}]}"#;
+        let line = r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"queued","queue":"ops.heavy"}]}"#;
         let Frame::Meta(Meta::Snapshot { services, .. }) = from_line::<Frame>(line).unwrap() else {
             panic!("not a snapshot: {line}");
         };
-        assert_eq!(services[0].queue, "ops::heavy");
+        assert_eq!(services[0].queue, "ops.heavy");
         assert_eq!(
             services[0].queue_priority, "",
             "a lane without a level decodes to the empty level"

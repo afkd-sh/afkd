@@ -2139,8 +2139,8 @@ fn runs_base(config: &Config, state: Option<&Path>, service_root: &Path) -> Path
 /// configurable [`runs_base`] — **not** the disposable per-run worktree copy (§2) —
 /// so a finished run's scratch dir — `run.log` included — persists on disk to be
 /// inspected, and the per-service segment keeps two services sharing a base from
-/// colliding on an identical run id (§6b). The segment is the service name encoded
-/// by [`afkd_lang::name_segment`] (`::` → `.`), collisions included.
+/// colliding on an identical run id (§6b). The segment is the service's identity as
+/// [`afkd_lang::name_segment`] folds it.
 ///
 /// A `persist_runs false` service mints its **live** scratch under
 /// [`ephemeral_scratch_root`] instead, and this stays the destination its *faulted* (or,

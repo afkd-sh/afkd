@@ -336,20 +336,20 @@ mod tests {
     #[test]
     fn the_listing_folds_one_row_per_lane_sorted_and_aligned_in_cells() {
         // The adversarial snapshot a real daemon serves: two services sharing a
-        // wide-unicode namespaced lane at different stamps (one husk entry reporting
-        // nothing), a second lane whose one service is qualified, and a lane-less service
+        // wide-unicode packaged lane at different stamps (one husk entry reporting
+        // nothing), a second lane whose one service is flat, and a lane-less service
         // whose `""` must not become a row.
         let services = vec![
-            on("ops::holder", "ops::媒体", Some(3)),
-            on("ops::waiter", "ops::媒体", None),
+            on("ops.holder", "ops.媒体", Some(3)),
+            on("ops.waiter", "ops.媒体", None),
             on("packer", "build", Some(1)),
-            on("lunchbox::develop", "", None),
+            on("lunchbox.develop", "", None),
         ];
         assert_eq!(
             lanes(&services),
             vec![
                 ("build".to_string(), Some(1)),
-                ("ops::媒体".to_string(), Some(3))
+                ("ops.媒体".to_string(), Some(3))
             ],
             "the fold is sorted, deduplicated, widest-wins, and drops the lane-less service"
         );
@@ -359,10 +359,10 @@ mod tests {
         let rows: Vec<&str> = report.line.lines().collect();
         assert_eq!(
             rows,
-            vec!["build      parallelism 1", "ops::媒体  parallelism 3"],
+            vec!["build     parallelism 1", "ops.媒体  parallelism 3"],
             "the listing prints one plain row per lane, no header"
         );
-        // Aligned in **terminal cells**: `ops::媒体` is 9 cells over 7 chars, so a
+        // Aligned in **terminal cells**: `ops.媒体` is 8 cells over 6 chars, so a
         // byte/char-counted pad would shear the column by two.
         let column = |row: &str| {
             row.find("parallelism")
@@ -378,16 +378,16 @@ mod tests {
 
     #[test]
     fn a_lane_reads_as_a_bare_number_and_an_unnamed_one_as_a_reason() {
-        // The form a script captures: `$(afkd queue ops::媒体)` must be the number alone,
+        // The form a script captures: `$(afkd queue ops.媒体)` must be the number alone,
         // with nothing to strip. And the lane is matched **byte-exact** against the
         // daemon's own spelling — this client resolves no namespace — so the bare leaf of a
         // qualified lane is a miss that names the lane as typed.
         let services = vec![
-            on("ops::holder", "ops::媒体", Some(3)),
+            on("ops.holder", "ops.媒体", Some(3)),
             on("packer", "build", Some(1)),
         ];
         assert_eq!(
-            read_report(&services, "ops::媒体", ENDPOINT),
+            read_report(&services, "ops.媒体", ENDPOINT),
             Report::ok("3")
         );
         assert_eq!(
@@ -400,17 +400,17 @@ mod tests {
 
     #[test]
     fn the_operand_is_canonicalized_onto_the_daemons_spelling() {
-        // A lane name is a name, so `afkd queue OPS::媒体` addresses the daemon's
-        // `ops::媒体`. One canonicalization has to fix all three surfaces the operand feeds
+        // A lane name is a name, so `afkd queue OPS.媒体` addresses the daemon's
+        // `ops.媒体`. One canonicalization has to fix all three surfaces the operand feeds
         // — the read, the command frame, and the answer match — so all three are asserted
         // off the same rebind rather than three hand-written cases.
         let services = vec![
-            on("ops::holder", "ops::媒体", Some(3)),
+            on("ops.holder", "ops.媒体", Some(3)),
             on("packer", "Build", Some(1)),
         ];
         for (typed, canonical) in [
-            ("OPS::媒体", "ops::媒体"),
-            ("ops::媒体", "ops::媒体"),
+            ("OPS.媒体", "ops.媒体"),
+            ("ops.媒体", "ops.媒体"),
             ("build", "Build"),
             ("BUILD", "Build"),
         ] {
@@ -465,7 +465,7 @@ mod tests {
         // the key, which decodes to `None`. That is not a width at all, so a read that
         // printed one would hand a script a number off nothing.
         let stale = vec![
-            on("ops::holder", "ops::媒体", None),
+            on("ops.holder", "ops.媒体", None),
             on("packer", "build", None),
         ];
         for report in [
@@ -479,29 +479,29 @@ mod tests {
         // lists and reads like any other — which is the whole distinction the `Option` buys
         // (ADR-0079 §2h). It is exit 0 on both forms, and the bare `0` is what a script gets.
         let zero = vec![
-            on("ops::holder", "ops::媒体", Some(0)),
-            on("ops::waiter", "ops::媒体", Some(0)),
+            on("ops.holder", "ops.媒体", Some(0)),
+            on("ops.waiter", "ops.媒体", Some(0)),
         ];
         let listed = list_report(&zero, ENDPOINT);
         assert!(listed.ok, "a zero-wide lane is listable: {listed:?}");
-        assert_eq!(listed.line, "ops::媒体  parallelism 0");
-        assert_eq!(read_report(&zero, "ops::媒体", ENDPOINT), Report::ok("0"));
+        assert_eq!(listed.line, "ops.媒体  parallelism 0");
+        assert_eq!(read_report(&zero, "ops.媒体", ENDPOINT), Report::ok("0"));
         // The mixed case is neither: one service on a lane reporting nothing beside a
         // lane-mate reporting 3 is a husk entry, and the lane's truth is 3.
         let mixed = vec![
-            on("ops::holder", "ops::媒体", Some(3)),
-            on("ops::waiter", "ops::媒体", None),
+            on("ops.holder", "ops.媒体", Some(3)),
+            on("ops.waiter", "ops.媒体", None),
         ];
-        assert_eq!(read_report(&mixed, "ops::媒体", ENDPOINT), Report::ok("3"));
+        assert_eq!(read_report(&mixed, "ops.媒体", ENDPOINT), Report::ok("3"));
         assert!(list_report(&mixed, ENDPOINT).ok);
         // …and a husk beside a **zero** still folds to the zero, since absence ranks below
         // every width including it.
         let husked_zero = vec![
-            on("ops::holder", "ops::媒体", Some(0)),
-            on("ops::waiter", "ops::媒体", None),
+            on("ops.holder", "ops.媒体", Some(0)),
+            on("ops.waiter", "ops.媒体", None),
         ];
         assert_eq!(
-            read_report(&husked_zero, "ops::媒体", ENDPOINT),
+            read_report(&husked_zero, "ops.媒体", ENDPOINT),
             Report::ok("0")
         );
     }
@@ -511,7 +511,7 @@ mod tests {
         // `runsclient`'s rule, one layer down: there is nothing to list, and a bare header
         // (or nothing at all at exit 0) would let `afkd queue | wc -l` read a daemon with no
         // lanes as one whose lanes it merely failed to see.
-        let services = vec![on("lunchbox::develop", "", None), on("solo", "", None)];
+        let services = vec![on("lunchbox.develop", "", None), on("solo", "", None)];
         let report = list_report(&services, ENDPOINT);
         assert_eq!(
             report,
@@ -569,20 +569,20 @@ mod tests {
                 view: None,
             }),
             Frame::Backfill(Trace {
-                service: "lunchbox::develop".into(),
+                service: "lunchbox.develop".into(),
                 event: TraceEvent::Unknown,
             }),
             Frame::Log(Log {
-                service: "lunchbox::develop".into(),
+                service: "lunchbox.develop".into(),
                 stream: LogStream::Stdout,
-                line: "[lunchbox::develop] claim card · München".into(),
+                line: "[lunchbox.develop] claim card · München".into(),
                 node: Some(7),
             }),
             Frame::Event(Event::RunStarted {
-                service: "noodles::discuss".into(),
+                service: "noodles.discuss".into(),
             }),
             Frame::Meta(Meta::ControlNoOp {
-                service: "noodles::discuss".into(),
+                service: "noodles.discuss".into(),
             }),
             Frame::Meta(Meta::QueueParallelism {
                 queue: "build".into(),
@@ -602,11 +602,11 @@ mod tests {
         // command at all, which decodes it to `Command::Unknown` and ignores it. The verdict
         // names the endpoint and claims nothing about the lane, because nothing is known.
         let (_tx, rx) = channel(vec![Frame::Event(Event::ServiceArmed {
-            service: "lunchbox::develop".into(),
+            service: "lunchbox.develop".into(),
         })]);
         let started = std::time::Instant::now();
         assert_eq!(
-            drive(&rx, FAST_WAIT, "ops::媒体", ENDPOINT),
+            drive(&rx, FAST_WAIT, "ops.媒体", ENDPOINT),
             silent(ENDPOINT)
         );
         assert!(
@@ -617,7 +617,7 @@ mod tests {
         let (tx, rx) = channel(Vec::new());
         drop(tx);
         assert_eq!(
-            drive(&rx, FAST_WAIT, "ops::媒体", ENDPOINT),
+            drive(&rx, FAST_WAIT, "ops.媒体", ENDPOINT),
             silent(ENDPOINT)
         );
     }

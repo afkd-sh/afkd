@@ -1255,7 +1255,7 @@ pub(crate) fn service_state(
             .map(|q| q.name.clone())
             .unwrap_or_default(),
         // The **level** crosses beside the lane, because a place on a lane is the pair and
-        // the info view's `Queue` row names both (`ops::heavy (high)`). Spelled with the
+        // the info view's `Queue` row names both (`ops.heavy (high)`). Spelled with the
         // config word, the one vocabulary `QueuePriority` owns; a lane-less service crosses
         // `""` here as it does for the lane.
         queue_priority: svc
@@ -2010,7 +2010,7 @@ mod tests {
         reporter.draining();
         assert!(reporter.is_quitting());
         assert_eq!(
-            reporter.reload_requested("selfdev::develop"),
+            reporter.reload_requested("selfdev.develop"),
             Err("the daemon is shutting down".to_string()),
         );
 
@@ -2046,7 +2046,7 @@ mod tests {
             Arc::new(DaemonLog::disabled()),
         );
         inbox.raise(Interrupt::Signal);
-        reporter.quit_requested("selfdev::update");
+        reporter.quit_requested("selfdev.update");
         assert_eq!(inbox.next_interrupt(), Interrupt::Signal);
         assert_eq!(inbox.next_interrupt(), Interrupt::Request);
     }
@@ -2128,7 +2128,7 @@ mod tests {
         );
 
         // The step runs — `afkd_queue heavy { parallelism 2 }` from a namespaced body.
-        reporter.queue_parallelism_requested("媒体::builder", "heavy", 2);
+        reporter.queue_parallelism_requested("媒体.builder", "heavy", 2);
 
         assert_eq!(
             granted_rx.recv_timeout(Duration::from_secs(2)),
@@ -2178,7 +2178,7 @@ mod tests {
                 let guard = slot
                     .acquire(afkd_lang::QueuePriority::Normal, &stop)
                     .expect("the two-wide lane admits the release body");
-                reporter.queue_parallelism_requested("媒体::release", "heavy", 1);
+                reporter.queue_parallelism_requested("媒体.release", "heavy", 1);
                 let _ = narrowed_tx.send(());
                 let _ = release_body_rx.recv();
                 drop(guard);
@@ -2556,7 +2556,7 @@ mod tests {
             group: "ops".into(),
             icon: "🔹".into(),
             description: String::new(),
-            queue: "ops::heavy".into(),
+            queue: "ops.heavy".into(),
             queue_priority: String::new(),
             queue_parallelism: None,
             orphan: false,
@@ -2575,7 +2575,7 @@ mod tests {
             ok_run_time_total_ms: 0,
         };
         let moved = ServiceState {
-            queue: "ops::light".into(),
+            queue: "ops.light".into(),
             ..base.clone()
         };
         assert_ne!(
@@ -2632,7 +2632,7 @@ mod tests {
             group: "ops".into(),
             icon: "🔹".into(),
             description: String::new(),
-            queue: "ops::heavy".into(),
+            queue: "ops.heavy".into(),
             queue_priority: "normal".into(),
             queue_parallelism: None,
             orphan: false,
@@ -4381,7 +4381,7 @@ mod tests {
         let _snapshot = next();
 
         // The release body runs `afkd_queue heavy { parallelism 5 }`.
-        observer.queue_parallelism_requested("媒体::release", "heavy", 5);
+        observer.queue_parallelism_requested("媒体.release", "heavy", 5);
         assert_eq!(queues.slot("heavy").parallelism(), 5, "the live lane moved");
         assert_eq!(
             next(),
@@ -4394,7 +4394,7 @@ mod tests {
             "a body-set width must reach an attached dashboard exactly as an operator's does"
         );
         let audited = format!(
-            "control from service 媒体::release: {}",
+            "control from service 媒体.release: {}",
             crate::host::queue_width_label("heavy", 5)
         );
         let lines = daemon_log_lines(home.path());
@@ -4837,7 +4837,7 @@ mod tests {
         reporter.set_status(Arc::new(StatusHandle::new(
             status_path.clone(),
             &home.path().join("afkd.conf"),
-            &["lunchbox::printouts".to_string()],
+            &["lunchbox.printouts".to_string()],
         )));
         let state_of = || {
             let json: serde_json::Value =
@@ -4846,18 +4846,18 @@ mod tests {
             json["services"][0]["state"].as_str().unwrap().to_string()
         };
 
-        reporter.service_armed("lunchbox::printouts");
+        reporter.service_armed("lunchbox.printouts");
         assert_eq!(
             state_of(),
             "idle",
             "the live value the abandon must move off"
         );
 
-        reporter.service_abandoned("lunchbox::printouts", FORCE_ABANDON_REASON);
+        reporter.service_abandoned("lunchbox.printouts", FORCE_ABANDON_REASON);
         let lines = daemon_log_lines(home.path());
         let abandoned: Vec<&String> = lines
             .iter()
-            .filter(|l| l.contains("service lunchbox::printouts: abandoned"))
+            .filter(|l| l.contains("service lunchbox.printouts: abandoned"))
             .collect();
         assert_eq!(
             abandoned.len(),
@@ -4880,27 +4880,27 @@ mod tests {
              wire folds an abandon to",
         );
         assert!(
-            reporter.is_poisoned("lunchbox::printouts"),
+            reporter.is_poisoned("lunchbox.printouts"),
             "the reload wording's poison set carries the name",
         );
         assert!(
-            reporter.running_snapshot().contains("lunchbox::printouts"),
+            reporter.running_snapshot().contains("lunchbox.printouts"),
             "and it stays 'running': the leaked thread is alive, so a config-removed one is \
              an orphan, not a drop",
         );
 
         // The reclaim: the abandoned thread joined, so the supervisor parks the service.
-        reporter.service_paused("lunchbox::printouts", true);
+        reporter.service_paused("lunchbox.printouts", true);
         let lines = daemon_log_lines(home.path());
         assert!(
             lines
                 .iter()
-                .any(|l| l.contains("service lunchbox::printouts: stopped")),
+                .any(|l| l.contains("service lunchbox.printouts: stopped")),
             "the reclaim writes the ordinary stopped line; log={lines:?}"
         );
         assert_eq!(state_of(), "stopped", "…and `afkd status` follows it");
         assert!(
-            !reporter.is_poisoned("lunchbox::printouts"),
+            !reporter.is_poisoned("lunchbox.printouts"),
             "the poison lifts with the thread",
         );
     }

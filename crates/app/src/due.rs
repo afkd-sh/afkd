@@ -135,7 +135,7 @@ mod tests {
     /// `.1` spelling), and a unicode name — the shapes a service name really takes, so
     /// the JSON keys are not all ASCII single-word placeholders.
     fn owners() -> Vec<String> {
-        ["afkd::reports", "reports.1", "デプロイ"]
+        ["afkd.reports", "reports.1", "デプロイ"]
             .into_iter()
             .map(String::from)
             .collect()
@@ -147,19 +147,15 @@ mod tests {
         let path = dir.path().join("due.json");
 
         let journal = FileDueJournal::load(path.clone(), &owners());
-        assert_eq!(
-            journal.due_in("afkd::reports"),
-            None,
-            "nothing recorded yet"
-        );
-        journal.set_due_in("afkd::reports", Duration::from_secs(3600));
+        assert_eq!(journal.due_in("afkd.reports"), None, "nothing recorded yet");
+        journal.set_due_in("afkd.reports", Duration::from_secs(3600));
         journal.set_due_in("デプロイ", Duration::from_secs(30));
 
         // A fresh journal over the same file reads the same remaining back — the whole
         // point of the record. The gap shrinks by the (sub-second) test runtime, so assert
         // a window rather than an exact equality.
         let reloaded = FileDueJournal::load(path, &owners());
-        let remaining = reloaded.due_in("afkd::reports").expect("recorded");
+        let remaining = reloaded.due_in("afkd.reports").expect("recorded");
         assert!(
             remaining <= Duration::from_secs(3600)
                 && remaining > Duration::from_secs(3600) - Duration::from_secs(5),
@@ -181,34 +177,34 @@ mod tests {
         let dir = tempfile::TempDir::new().expect("tempdir");
         let path = dir.path().join("due.json");
         let past = crate::status::now_ms() - 3_600_000;
-        std::fs::write(&path, format!("{{\"afkd::reports\":{past}}}")).expect("seed");
+        std::fs::write(&path, format!("{{\"afkd.reports\":{past}}}")).expect("seed");
 
         let journal = FileDueJournal::load(path, &owners());
-        assert_eq!(journal.due_in("afkd::reports"), Some(Duration::ZERO));
+        assert_eq!(journal.due_in("afkd.reports"), Some(Duration::ZERO));
     }
 
     #[test]
     fn a_missing_or_garbled_journal_is_empty_not_a_fault() {
         let dir = tempfile::TempDir::new().expect("tempdir");
         let missing = FileDueJournal::load(dir.path().join("nope.json"), &owners());
-        assert_eq!(missing.due_in("afkd::reports"), None);
+        assert_eq!(missing.due_in("afkd.reports"), None);
 
         // A half-written file (a crashed write), a structurally-wrong value (a string
         // where an epoch belongs), and a non-object top level: each loads empty and the
         // journal is still usable afterwards.
         for (name, body) in [
-            ("cut-short.json", "{\"afkd::reports\": 17"),
-            ("wrong-type.json", "{\"afkd::reports\": \"soon\"}"),
+            ("cut-short.json", "{\"afkd.reports\": 17"),
+            ("wrong-type.json", "{\"afkd.reports\": \"soon\"}"),
             ("not-an-object.json", "[1, 2, 3]"),
             ("empty.json", ""),
         ] {
             let path = dir.path().join(name);
             std::fs::write(&path, body).expect("seed");
             let journal = FileDueJournal::load(path, &owners());
-            assert_eq!(journal.due_in("afkd::reports"), None, "{name} loads empty");
-            journal.set_due_in("afkd::reports", Duration::from_secs(60));
+            assert_eq!(journal.due_in("afkd.reports"), None, "{name} loads empty");
+            journal.set_due_in("afkd.reports", Duration::from_secs(60));
             assert!(
-                journal.due_in("afkd::reports").is_some(),
+                journal.due_in("afkd.reports").is_some(),
                 "{name} is usable after a garbled load",
             );
         }
@@ -223,12 +219,12 @@ mod tests {
         let soon = crate::status::now_ms() + 60_000;
         std::fs::write(
             &path,
-            format!("{{\"afkd::reports\":{soon},\"retired.7\":{soon},\"デプロイ\":{soon}}}"),
+            format!("{{\"afkd.reports\":{soon},\"retired.7\":{soon},\"デプロイ\":{soon}}}"),
         )
         .expect("seed");
 
         let journal = FileDueJournal::load(path.clone(), &owners());
-        assert!(journal.due_in("afkd::reports").is_some(), "a known owner");
+        assert!(journal.due_in("afkd.reports").is_some(), "a known owner");
         assert_eq!(journal.due_in("retired.7"), None, "an unknown owner");
 
         // The prune is persisted, not just in-memory — the growth bound is on disk.
@@ -244,7 +240,7 @@ mod tests {
         // whose owners are all known, and no file at all.
         let dir = tempfile::TempDir::new().expect("tempdir");
         let path = dir.path().join("due.json");
-        let body = format!("{{\"afkd::reports\":{}}}", crate::status::now_ms() + 60_000);
+        let body = format!("{{\"afkd.reports\":{}}}", crate::status::now_ms() + 60_000);
         std::fs::write(&path, &body).expect("seed");
 
         let _ = FileDueJournal::load(path.clone(), &owners());
@@ -264,11 +260,11 @@ mod tests {
         let dir = tempfile::TempDir::new().expect("tempdir");
         let path = dir.path().join("due.json");
         let journal = FileDueJournal::load(path.clone(), &owners());
-        journal.set_due_in("afkd::reports", Duration::from_secs(60));
+        journal.set_due_in("afkd.reports", Duration::from_secs(60));
         journal.set_due_in("reports.1", Duration::from_secs(60));
 
-        journal.clear("afkd::reports");
-        assert_eq!(journal.due_in("afkd::reports"), None, "forgotten");
+        journal.clear("afkd.reports");
+        assert_eq!(journal.due_in("afkd.reports"), None, "forgotten");
         assert!(journal.due_in("reports.1").is_some(), "the sibling stands");
 
         // Stopping a service that never recorded anything must not touch the file.

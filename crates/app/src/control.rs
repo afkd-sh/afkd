@@ -736,12 +736,12 @@ mod tests {
     /// The service the whole table is driven against: a **qualified** name (the shape the
     /// daemon actually knows, `<namespace>::<service>`), which is also the shape a naive
     /// `split(':')` would mangle.
-    const SVC: &str = "lunchbox::develop";
+    const SVC: &str = "lunchbox.develop";
 
     /// A second, adversarial name: non-ASCII, wide CJK, and long. Every line this module
     /// prints interpolates the name, so the formatting is exercised on something that is not
     /// a 3-letter ASCII placeholder.
-    const WIDE: &str = "München::строка::日本語-a-very-long-service-name";
+    const WIDE: &str = "München.строка_日本語-a-very-long-service-name";
 
     /// A crash reason as the engine really produces one: multi-line, with the failing
     /// command and its output quoted. The `on_start faulted - <reason>` line embeds it verbatim.
@@ -949,7 +949,7 @@ mod tests {
             }),
             Frame::Event(Event::ServiceQueued {
                 service: SVC.into(),
-                queue: "ops::heavy".into(),
+                queue: "ops.heavy".into(),
             }),
             Frame::Event(Event::ServiceChecking {
                 service: SVC.into(),
@@ -1013,7 +1013,7 @@ mod tests {
         // Every frame on this connection flows past: other services' events, log lines,
         // trace nodes. None of them may resolve — including the *same* settle edge for a
         // neighbour, and including a `ControlNoOp` naming a different service.
-        let other = "lunchbox::staging";
+        let other = "lunchbox.staging";
         for frame in [
             armed(other),
             paused(other, true),
@@ -1022,7 +1022,7 @@ mod tests {
             Frame::Log(Log {
                 service: SVC.into(),
                 stream: LogStream::Stdout,
-                line: "[lunchbox::develop] building…".into(),
+                line: "[lunchbox.develop] building…".into(),
                 node: None,
             }),
             Frame::Event(Event::StepEntered {
@@ -1114,11 +1114,11 @@ mod tests {
                 ControlVerb::Run,
                 &pre("stopping"),
                 SVC,
-                &refused("afkd::develop.1")
+                &refused("afkd.develop.1")
             ),
             Verdict::Ignore,
         );
-        assert!(!frame_names(&refused("afkd::develop.1"), SVC));
+        assert!(!frame_names(&refused("afkd.develop.1"), SVC));
     }
 
     #[test]
@@ -1260,15 +1260,15 @@ mod tests {
             Frame::Log(Log {
                 service: SVC.into(),
                 stream: LogStream::Stderr,
-                line: "[lunchbox::develop] docker: pulling…".into(),
+                line: "[lunchbox.develop] docker: pulling…".into(),
                 node: Some(7),
             }),
-            armed("lunchbox::staging"),
+            armed("lunchbox.staging"),
             Frame::Event(Event::ServiceStopping {
                 service: SVC.into(),
             }),
             Frame::Event(Event::ServiceNextRun {
-                service: "lunchbox::staging".into(),
+                service: "lunchbox.staging".into(),
                 next_ms: Some(1_800_000),
             }),
             paused(SVC, true),
@@ -1496,7 +1496,7 @@ mod tests {
     // ---- ADR-0047 #8: a base name addresses the family, client-side ----------------
 
     /// The adversarial family the fan-out is driven over: [`WIDE`]'s base plus two copies,
-    /// so every line the loop prints interpolates a non-ASCII, wide, long, `::`-qualified
+    /// so every line the loop prints interpolates a non-ASCII, wide, long, packaged
     /// name carrying the machine-made `.<index>` suffix.
     fn wide_family() -> Vec<String> {
         vec![
@@ -1533,7 +1533,7 @@ mod tests {
             paused(&family[2], true),
             // A neighbour's chatter and a log line share this connection; neither resolves
             // anything here.
-            armed("lunchbox::staging"),
+            armed("lunchbox.staging"),
             Frame::Log(Log {
                 service: family[1].clone(),
                 stream: LogStream::Stderr,

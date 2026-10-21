@@ -208,8 +208,8 @@ pub(crate) fn backfill_latest_runs(
     let runs_base = state.join(RUNS_LEAF);
     for svc in services {
         let busy = svc.busy_ms != 0;
-        // The wire name stays qualified (`ns::name`); only the lookup path is encoded, so the
-        // reader lands on the exact dir `scratch_root` writes (`afkd_lang::name_segment`).
+        // The wire name and the run dir are one identity, folded through
+        // `afkd_lang::name_segment`, so the reader lands on the exact dir `scratch_root` writes.
         let service_runs = runs_base.join(afkd_lang::name_segment(&svc.name));
         // Trace → the run tree (which feeds the activity peek transitively), reusing the
         // offline reader and the live fold — for **every** service, busy included. A busy
@@ -545,8 +545,8 @@ pub(crate) fn run_history_seed(
     };
     seed.iter()
         .filter_map(|s| {
-            // The registry name stays qualified (`ns::name`); only the lookup path is encoded,
-            // so this lands on the exact dir `scratch_root` wrote (`afkd_lang::name_segment`)
+            // The registry name and the run dir are one identity, folded through
+            // `afkd_lang::name_segment`, so this lands on the exact dir `scratch_root` wrote
             // — the same derivation both backfill readers and the activity seed use.
             let service_runs = runs_base.join(afkd_lang::name_segment(&s.name));
             let mut history = RunHistory::default();
@@ -846,13 +846,13 @@ mod tests {
                 first + 1,
                 Some(first),
                 NodeKind::Workflow,
-                &format!("gen{gen} wf afkd::discuss_task"),
+                &format!("gen{gen} wf afkd.discuss_task"),
             ),
             open_kind_ev(
                 first + 2,
                 Some(first + 1),
                 NodeKind::Agent,
-                &format!("gen{gen} afkd::discusser"),
+                &format!("gen{gen} afkd.discusser"),
             ),
         ];
         for id in first + 3..=last {
@@ -875,7 +875,7 @@ mod tests {
     /// `in_sandbox` persists when a daemon reload re-arms the service (the reproduced runless
     /// lifecycle dir: the `in_sandbox` scope narrates enter/leave over an empty body).
     fn scope_wrapper_events(kind: NodeKind) -> Vec<TraceEvent> {
-        root_events(1, kind, "lunchbox::sandbox", NodeStatus::Ok)
+        root_events(1, kind, "lunchbox.sandbox", NodeStatus::Ok)
     }
 
     /// A scope wrapper of `kind` (id 1) enclosing one closed `Cmd` work node (id 2) — a
@@ -888,7 +888,7 @@ mod tests {
                     id: 1,
                     parent: None,
                     kind,
-                    label: "lunchbox::sandbox".into(),
+                    label: "lunchbox.sandbox".into(),
                     detail: String::new(),
                 },
                 at: stamp(),
@@ -1424,23 +1424,23 @@ mod tests {
         let home = tempfile::tempdir().expect("tempdir");
         let sandbox = write_trace_run(
             home.path(),
-            "lunchbox::digest",
+            "lunchbox.digest",
             "260724-073949",
             &scope_wrapper_events(NodeKind::Sandbox),
         );
         let worktree = write_trace_run(
             home.path(),
-            "lunchbox::digest",
+            "lunchbox.digest",
             "260724-073950",
             &scope_wrapper_events(NodeKind::Worktree),
         );
         let cmd_under_sandbox = write_trace_run(
             home.path(),
-            "lunchbox::digest",
+            "lunchbox.digest",
             "260724-073951",
             &cmd_under_scope_events(NodeKind::Sandbox),
         );
-        let abandoned = write_abandoned_dir(home.path(), "lunchbox::digest", "260724-073952");
+        let abandoned = write_abandoned_dir(home.path(), "lunchbox.digest", "260724-073952");
 
         assert!(
             !records_a_run(&sandbox),
@@ -1465,8 +1465,8 @@ mod tests {
         // A sandboxed service reloaded by a daemon restart persists a runless `init`/
         // `cleanup` lifecycle dir (a lone `sandbox` open/close), newer than its last real monthly
         // run. The seed must skip the reload dir and land on the run — never report the reload
-        // instant as `Last Activity`. A plain (non-namespaced) service so the `::`→`.` dir
-        // encoding — its own tested concern — never sits between the writer and the readers here.
+        // instant as `Last Activity`. A plain (non-packaged) service so the name's case fold —
+        // its own tested concern — never sits between the writer and the readers here.
         let home = tempfile::tempdir().expect("tempdir");
         let base = home.path().join(RUNS_LEAF).join("digest");
         let run = write_trace_run(
@@ -1566,7 +1566,7 @@ mod tests {
         // Over one disk holding a runless sandbox lifecycle dir (newest) beside a real
         // run, both consumers exclude the *same* dir — the lifecycle takes no tree slot **and**
         // is not the seed's anchor. The cmd-under-sandbox counterpart, a genuine work node, still
-        // does both. A plain (non-namespaced) service so the `::`→`.` dir encoding — its own
+        // does both. A plain (non-packaged) service so the name's case fold — its own
         // tested concern — never sits between the writer and the reader here.
         let home = tempfile::tempdir().expect("tempdir");
         let base = home.path().join(RUNS_LEAF).join("digest");
@@ -1811,17 +1811,17 @@ mod tests {
         );
 
         // Attaching on this disk: the whole run, not one without its head.
-        let mut model = model_with_card("afkd::discuss");
+        let mut model = model_with_card("afkd.discuss");
         backfill_latest_runs(
             &mut model,
-            &[service_state("afkd::discuss", 4200)],
+            &[service_state("afkd.discuss", 4200)],
             Some(home.path()),
         );
         let attached = model.cards[0].trace.clone();
 
-        let mut folded = model_with_card("afkd::discuss");
+        let mut folded = model_with_card("afkd.discuss");
         for ev in all_events {
-            folded.apply_trace("afkd::discuss", ev);
+            folded.apply_trace("afkd.discuss", ev);
         }
         let folded = folded.cards[0].trace.clone();
 
@@ -2284,78 +2284,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_namespaced_service_backfills_from_the_encoded_dir() {
-        // A namespaced service (`ns::name`, ADR-0072) keeps its qualified identity on the wire
-        // but writes to the `.`-encoded dir, so the on-attach reader must look there. Plant the
-        // real run under the **literal** `lunchbox.digest` (no re-derivation through the seam)
-        // with an adversarial multi-line/unicode label, and a decoy under the legacy literal
-        // `lunchbox::digest` — the migration decision says old dirs simply stop being read, so
-        // nothing of the decoy may reach the card.
-        let home = tempfile::tempdir().expect("tempdir");
-        let run = "260721-171415-card-4uXsZDD0-1";
-        let encoded = write_trace_run(
-            home.path(),
-            "lunchbox.digest",
-            run,
-            &root_events(
-                1,
-                NodeKind::Cmd,
-                "cd /srv/lunchbox; \\\n    ./bin/digest --since 昨日 🚀",
-                NodeStatus::Ok,
-            ),
-        );
-        std::fs::write(
-            encoded.join(RUN_LOG_FILE),
-            "260721 17:14:15.250 [lunchbox::digest] digest ok — 12 rows\n",
-        )
-        .expect("write log");
-        let decoy = write_trace_run(
-            home.path(),
-            "lunchbox::digest",
-            "260720-090000-stale",
-            &root_events(9, NodeKind::Cmd, "STALE-LEGACY-DIR", NodeStatus::Failed),
-        );
-        std::fs::write(
-            decoy.join(RUN_LOG_FILE),
-            "260720 09:00:00.000 [lunchbox::digest] STALE-LEGACY-LINE\n",
-        )
-        .expect("write decoy log");
-        // The decoy is the newer dir by mtime, so a reader still pointed at `::` would prefer it.
-        set_mtime(&encoded, 1_000);
-        set_mtime(&decoy, 2_000);
-
-        let mut model = model_with_card("lunchbox::digest");
-        backfill_latest_runs(
-            &mut model,
-            &[service_state("lunchbox::digest", 0)],
-            Some(home.path()),
-        );
-
-        let card = model
-            .cards
-            .iter()
-            .find(|c| c.name == "lunchbox::digest")
-            .expect("card");
-        assert_eq!(card.trace.roots(), &[1], "the encoded dir's run folded");
-        assert!(
-            card.trace.get(1).expect("root").label.contains("昨日"),
-            "the multi-line/unicode label survived the round-trip: {:?}",
-            card.trace.get(1).expect("root").label,
-        );
-        let lines: Vec<&str> = card.log.iter().map(|e| e.text.as_str()).collect();
-        assert_eq!(lines, vec!["[lunchbox::digest] digest ok — 12 rows"]);
-        // Nothing from the legacy `::` dir: it is orphaned, not read (no migration pass).
-        assert!(
-            card.trace.get(9).is_none(),
-            "the legacy `::` dir's run is not folded",
-        );
-        assert!(
-            !lines.iter().any(|l| l.contains("STALE-LEGACY")),
-            "the legacy `::` dir's log is not tailed: {lines:?}",
-        );
-    }
-
     /// The run history [`run_history_seed`] folds for `service` off `base`'s runs base — the
     /// whole-map call the daemon makes, narrowed to the one service under test.
     fn history_of(base: &Path, service: &str) -> RunHistory {
@@ -2369,8 +2297,8 @@ mod tests {
     fn run_history_seed_counts_a_failed_run_outside_the_ok_total() {
         // A failed run raises the run count, the fault count **and** the
         // cumulative wall time — the service really did spend it running — but stays out of the
-        // total the average divides. Realistic multi-minute runs, and a namespaced service so the
-        // `::`->`.` encoding is exercised by the same call the daemon makes.
+        // total the average divides. Realistic multi-minute runs, and a packaged service so its
+        // `pkg.name` segment is read by the same call the daemon makes.
         let scratch = tempfile::tempdir().expect("tempdir");
         write_trace_run(
             scratch.path(),
@@ -2385,7 +2313,7 @@ mod tests {
             &crate::parity::run_history_events(NodeStatus::Failed, 60_000),
         );
 
-        let history = history_of(scratch.path(), "lunchbox::develop");
+        let history = history_of(scratch.path(), "lunchbox.develop");
         assert_eq!(
             history,
             RunHistory {

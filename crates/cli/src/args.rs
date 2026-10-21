@@ -1674,13 +1674,13 @@ mod tests {
         // untouched — and no target means the local daemon.
         for (typed, verb) in CONTROL_VERBS {
             assert_eq!(
-                route(&argv(typed, &["lunchbox::develop"])),
+                route(&argv(typed, &["lunchbox.develop"])),
                 Route::Control {
                     verb,
-                    service: Some("lunchbox::develop".into()),
+                    service: Some("lunchbox.develop".into()),
                     target: None,
                 },
-                "`afkd {typed:?} lunchbox::develop`"
+                "`afkd {typed:?} lunchbox.develop`"
             );
         }
     }
@@ -1707,12 +1707,12 @@ mod tests {
         // The selector belongs to the invocation, so the two orders are the SAME
         // invocation — asserted as a parity check between the two parses rather than two
         // hand-written expectations. The fixtures are the shapes that break an address
-        // parser, and the service name is qualified (its `::` must not be read as a port).
+        // parser, and the service name is packaged (its `.` must not be read as a host).
         for host in ["orion", "orion:9000", "[::1]:9000", "münchen.example"] {
             let token = format!("@{host}");
             for (typed, verb) in CONTROL_VERBS {
-                let before = route(&argv(&[&token], &argv(typed, &["lunchbox::develop"])));
-                let after = route(&argv(typed, &["lunchbox::develop", &token]));
+                let before = route(&argv(&[&token], &argv(typed, &["lunchbox.develop"])));
+                let after = route(&argv(typed, &["lunchbox.develop", &token]));
                 assert_eq!(
                     before, after,
                     "the two orders differ for `{typed:?}` `{token}`"
@@ -1721,7 +1721,7 @@ mod tests {
                     before,
                     Route::Control {
                         verb,
-                        service: Some("lunchbox::develop".into()),
+                        service: Some("lunchbox.develop".into()),
                         target: Some(host.into()),
                     }
                 );
@@ -1763,7 +1763,7 @@ mod tests {
         // `--abandon` is a flag, so like every lexopt flag it may sit anywhere in the argv:
         // the three orders are the SAME invocation, asserted as a parity check between the
         // parses. Over the qualified, non-ASCII name the daemon really knows a service by.
-        let service = "ops::媒体-nightly";
+        let service = "ops.媒体-nightly";
         let orders = [
             route(&["stop", "--abandon", service]),
             route(&["stop", service, "--abandon"]),
@@ -1785,10 +1785,10 @@ mod tests {
     #[test]
     fn abandon_rides_a_target() {
         assert_eq!(
-            route(&["@orion", "stop", "--abandon", "lunchbox::develop"]),
+            route(&["@orion", "stop", "--abandon", "lunchbox.develop"]),
             Route::Control {
                 verb: ControlVerb::Abandon,
-                service: Some("lunchbox::develop".into()),
+                service: Some("lunchbox.develop".into()),
                 target: Some("orion".into()),
             }
         );
@@ -1820,9 +1820,9 @@ mod tests {
         // implicit run's PATH — so the service after it is a surplus positional.
         for retired in ["fire", "force"] {
             assert_eq!(
-                route(&[retired, "lunchbox::develop"]),
+                route(&[retired, "lunchbox.develop"]),
                 Route::Unrecognized {
-                    words: vec!["lunchbox::develop".into()],
+                    words: vec!["lunchbox.develop".into()],
                     hint: None,
                 },
                 "{retired}"
@@ -1944,13 +1944,13 @@ mod tests {
             );
             // …and the target never consumes the service slot, from either side of it.
             assert_eq!(
-                route(&[&token, "runs", "lunchbox::develop"]),
-                route(&["runs", "lunchbox::develop", &token]),
+                route(&[&token, "runs", "lunchbox.develop"]),
+                route(&["runs", "lunchbox.develop", &token]),
             );
             assert_eq!(
-                route(&["runs", &token, "lunchbox::develop"]),
+                route(&["runs", &token, "lunchbox.develop"]),
                 Route::Runs {
-                    service: Some("lunchbox::develop".into()),
+                    service: Some("lunchbox.develop".into()),
                     target: Some(host.into())
                 }
             );
@@ -1969,9 +1969,9 @@ mod tests {
             }
         );
         assert_eq!(
-            route(&["runs", "lunchbox::develop"]),
+            route(&["runs", "lunchbox.develop"]),
             Route::Runs {
-                service: Some("lunchbox::develop".into()),
+                service: Some("lunchbox.develop".into()),
                 target: None
             }
         );
@@ -2019,17 +2019,17 @@ mod tests {
             }
         );
         assert_eq!(
-            route(&["queue", "ops::heavy"]),
+            route(&["queue", "ops.heavy"]),
             Route::Queue {
-                queue: Some("ops::heavy".into()),
+                queue: Some("ops.heavy".into()),
                 parallelism: None,
                 target: None
             }
         );
         assert_eq!(
-            route(&["queue", "ops::heavy", "3"]),
+            route(&["queue", "ops.heavy", "3"]),
             Route::Queue {
-                queue: Some("ops::heavy".into()),
+                queue: Some("ops.heavy".into()),
                 parallelism: Some("3".into()),
                 target: None
             }
@@ -2037,9 +2037,9 @@ mod tests {
         // A width the parser has no opinion about still reaches `main`, which is what refuses
         // it (exit 2) — classifying it here would be the parser deciding policy.
         assert_eq!(
-            route(&["queue", "ops::heavy", "three"]),
+            route(&["queue", "ops.heavy", "three"]),
             Route::Queue {
-                queue: Some("ops::heavy".into()),
+                queue: Some("ops.heavy".into()),
                 parallelism: Some("three".into()),
                 target: None
             }
@@ -2055,15 +2055,15 @@ mod tests {
         for host in ["orion", "orion:9000", "[::1]:9000", "münchen.example"] {
             let token = format!("@{host}");
             let want = Route::Queue {
-                queue: Some("ops::heavy".into()),
+                queue: Some("ops.heavy".into()),
                 parallelism: Some("3".into()),
                 target: Some(host.into()),
             };
             for args in [
-                vec![token.as_str(), "queue", "ops::heavy", "3"],
-                vec!["queue", token.as_str(), "ops::heavy", "3"],
-                vec!["queue", "ops::heavy", token.as_str(), "3"],
-                vec!["queue", "ops::heavy", "3", token.as_str()],
+                vec![token.as_str(), "queue", "ops.heavy", "3"],
+                vec!["queue", token.as_str(), "ops.heavy", "3"],
+                vec!["queue", "ops.heavy", token.as_str(), "3"],
+                vec!["queue", "ops.heavy", "3", token.as_str()],
             ] {
                 assert_eq!(route(&args), want, "`afkd {}`", args.join(" "));
             }
@@ -2076,7 +2076,7 @@ mod tests {
         // refusal, naming the offender with no `→` hint (that belongs to `top`'s retired
         // positional).
         assert_eq!(
-            route(&["queue", "ops::heavy", "3", "extra"]),
+            route(&["queue", "ops.heavy", "3", "extra"]),
             Route::Unrecognized {
                 words: vec!["extra".into()],
                 hint: None,

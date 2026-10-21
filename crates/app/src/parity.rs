@@ -31,8 +31,8 @@
 //!    would (no doubled node, and — the reported symptom — no re-rooted orphan).
 //! 7. [`namespaced_service_writes_and_reads_one_segment`] — the run-dir **writer**
 //!    ([`crate::scratch_root`]'s composition) and the on-attach **reader**
-//!    ([`backfill_latest_runs`]) derive a namespaced service's path segment independently, so
-//!    they must land on the same `.`-encoded directory over one shared fixture.
+//!    ([`backfill_latest_runs`]) derive a packaged service's path segment independently, so
+//!    they must land on the same `pkg.name` directory over one shared fixture.
 //! 8. [`a_stop_edge_drop_folds_like_a_reload_drop_on_both_surfaces`] — one service's card is
 //!    pulled by two frames: a reload's `dropped` verdict and the out-of-band
 //!    [`Meta::Dropped`](crate::proto::Meta::Dropped) an orphan's stop edge broadcasts. Same
@@ -573,7 +573,7 @@ fn run_events() -> Vec<TraceEvent> {
 /// criterion 14 below, so no two of them can disagree about what a run on disk looks like.
 pub(crate) fn run_history_events(status: NodeStatus, elapsed_ms: u64) -> Vec<TraceEvent> {
     vec![
-        opened(1, None, NodeKind::Sandbox, "lunchbox::sandbox", ""),
+        opened(1, None, NodeKind::Sandbox, "lunchbox.sandbox", ""),
         opened(
             2,
             Some(1),
@@ -1363,9 +1363,9 @@ fn namespaced_service_writes_and_reads_one_segment() {
 
 /// The service the two drop surfaces below pull, and the fixture's orphan: namespaced,
 /// wide-unicode-iconed, and — the adversarial part — sharing its leaf name with
-/// `gamlaste::rutin` and its *prefix* with `older::chore_backup`, so a drop that matched on
+/// `gamlaste.rutin` and its *prefix* with `older.chore_backup`, so a drop that matched on
 /// a segment or a prefix instead of the whole name would take a neighbour with it.
-pub(crate) const STOPPED_ORPHAN: &str = "older::chore";
+pub(crate) const STOPPED_ORPHAN: &str = "older.chore";
 
 /// The dashboard the stop-edge drop is folded against, as the daemon would replay it:
 /// a three-member `gamla` group (one of them a wide-unicode leaf), a *second*
@@ -1418,11 +1418,11 @@ pub(crate) fn orphan_group_snapshot() -> Vec<ServiceState> {
             true,
         ),
         // Its prefix-sharing sibling, still configured — it must survive the drop.
-        entry("older::chore_backup", "gamla", "🔹", "Daily", "idle", false),
+        entry("older.chore_backup", "gamla", "🔹", "Daily", "idle", false),
         // A third member, wide unicode leaf: `gamla`'s count has to roll it up.
-        entry("gamla::清理", "gamla", "🧹", "Filesystem", "idle", false),
+        entry("gamla.清理", "gamla", "🧹", "Filesystem", "idle", false),
         // A different group that has `gamla` as a *name prefix*, holding the orphan's leaf.
-        entry("gamlaste::rutin", "gamlaste", "📦", "Manual", "idle", false),
+        entry("gamlaste.rutin", "gamlaste", "📦", "Manual", "idle", false),
         // A bare, un-namespaced service: a root peer row under no header.
         entry("solo", "", "", "Every 5m", "idle", false),
     ]
@@ -1556,16 +1556,16 @@ fn a_stop_edge_drop_folds_like_a_reload_drop_on_both_surfaces() {
     );
 }
 
-/// A minted `instances auto` copy of the fixture's `older::chore_backup` base: namespaced,
+/// A minted `instances auto` copy of the fixture's `older.chore_backup` base: namespaced,
 /// `.1`-suffixed, and carrying the base's own group/icon/trigger — the seed the daemon
 /// builds through `service_state` and pushes on a spawn.
 fn minted_copy() -> ServiceState {
     let base = orphan_group_snapshot()
         .into_iter()
-        .find(|s| s.name == "older::chore_backup")
+        .find(|s| s.name == "older.chore_backup")
         .expect("the fixture defines the base");
     ServiceState {
-        name: "older::chore_backup.1".to_string(),
+        name: "older.chore_backup.1".to_string(),
         state: "starting".to_string(),
         ..base
     }
@@ -1588,10 +1588,10 @@ fn a_pool_spawn_folds_like_a_reload_add_on_both_surfaces() {
     // The order the daemon's `pool_order` splices: the copy directly after its base.
     let order: Vec<String> = vec![
         STOPPED_ORPHAN.to_string(),
-        "older::chore_backup".to_string(),
+        "older.chore_backup".to_string(),
         copy.name.clone(),
-        "gamla::清理".to_string(),
-        "gamlaste::rutin".to_string(),
+        "gamla.清理".to_string(),
+        "gamlaste.rutin".to_string(),
         "solo".to_string(),
     ];
 
@@ -1633,7 +1633,7 @@ fn a_pool_spawn_folds_like_a_reload_add_on_both_surfaces() {
             .position(|n| *n == copy.name.as_str()),
         card_names(&spawn)
             .iter()
-            .position(|n| *n == "older::chore_backup")
+            .position(|n| *n == "older.chore_backup")
             .map(|k| k + 1),
         "the minted copy sits directly after its base: {:?}",
         card_names(&spawn),
@@ -1657,11 +1657,11 @@ fn a_pool_spawn_folds_like_a_reload_add_on_both_surfaces() {
     );
     for model in [&spawn, &reload] {
         let row = model
-            .row_card("older::chore_backup")
+            .row_card("older.chore_backup")
             .and_then(|c| c.family.as_ref())
             .expect("the base and its copy fold into one family row");
         assert_eq!(row.copies, 2);
-        assert_eq!(model.row_name(&copy.name), "older::chore_backup");
+        assert_eq!(model.row_name(&copy.name), "older.chore_backup");
     }
 
     // Parity, half three: the card itself — the seed fields a mint must not blank, read off
@@ -1707,10 +1707,10 @@ fn the_local_and_remote_activity_seeds_read_the_same_wire_value() {
     // arming dir's mint time as activity, so the two paths disagreed by hours. Both seams here
     // are the **real** functions, over one shared disk that carries exactly the adversarial
     // shape the bug needed: a real run *plus* an abandoned arming dir that is the newest by
-    // mtime, under a namespaced `ns::name` service.
+    // mtime, under a packaged `pkg.name` service.
     use std::time::{Duration, Instant};
 
-    const SERVICE: &str = "lunchbox::develop";
+    const SERVICE: &str = "lunchbox.develop";
     let target = crate::top::Target::Uds("/tmp/s".into());
 
     // One disk: the real run (the adversarial fixture) plus the arming dir the daemon minted at
@@ -1724,7 +1724,7 @@ fn the_local_and_remote_activity_seeds_read_the_same_wire_value() {
     write_trace_jsonl(&real, &parity_events());
     std::fs::write(
         real.join(RUN_LOG_FILE),
-        "260722 19:58:51.021 [lunchbox::develop] 🚀 部署 cargo build --release\n",
+        "260722 19:58:51.021 [lunchbox.develop] 🚀 部署 cargo build --release\n",
     )
     .expect("write log");
     set_mtime(&real, 1_000);
@@ -1833,10 +1833,10 @@ fn the_local_and_remote_run_history_seeds_read_the_same_wire_value() {
     // there were or how long they took. Every seam here is the **real** function, over one disk
     // carrying the adversarial shape: an ok run, a failed run, a dir killed mid-run (an open
     // root), a lone `sandbox` lifecycle wrapper, and an abandoned trace-less arming dir that is
-    // the newest by mtime — all under a namespaced `ns::name` service.
+    // the newest by mtime — all under a packaged `pkg.name` service.
     use std::time::Duration;
 
-    const SERVICE: &str = "lunchbox::develop";
+    const SERVICE: &str = "lunchbox.develop";
     let target = crate::top::Target::Uds("/tmp/s".into());
 
     let home = tempfile::tempdir().expect("tempdir");
@@ -1865,7 +1865,7 @@ fn the_local_and_remote_run_history_seeds_read_the_same_wire_value() {
     plant(
         "260819-110500",
         &[
-            opened(1, None, NodeKind::Sandbox, "lunchbox::sandbox", ""),
+            opened(1, None, NodeKind::Sandbox, "lunchbox.sandbox", ""),
             closed(1, NodeStatus::Ok, 12, None, None, None, None),
         ],
         4_000,
@@ -2160,7 +2160,7 @@ fn codex_and_claude_resolve_a_session_key_identically() {
 }
 
 /// One status document as a *live* daemon serves it — the fixture criterion 15 renders twice.
-/// Deliberately adversarial where the report actually formats: two `::`-qualified names, one
+/// Deliberately adversarial where the report actually formats: two packaged names, one
 /// service mid-run with a non-ASCII breadcrumb and a live `run_started_ms` (the `run` column's
 /// moving half) beside one settled with a completed run and a `last_run` age, non-zero
 /// tokens/cost on both (so the header's usage clause and the per-service `$` column are on the
@@ -2172,10 +2172,10 @@ fn status_document(now_ms: u64) -> String {
     format!(
         r#"{{"pid":8123,"config_path":"/h/.config/afkd/afkd.conf","started_ms":{started},
           "updated_ms":{now_ms},"exited_ms":null,"exit_reason":null,"services":[
-          {{"name":"lunchbox::develop","state":"busy","runs":12,"failures":0,"errors":0,
+          {{"name":"lunchbox.develop","state":"busy","runs":12,"failures":0,"errors":0,
             "breadcrumb":"claim card · München","last_error":null,"last_run":null,
             "tokens":184320,"turns":9,"cost":3.10,"busy_ms":0,"run_started_ms":{run_started}}},
-          {{"name":"noodles::discuss","state":"idle","runs":3,"failures":1,"errors":0,
+          {{"name":"noodles.discuss","state":"idle","runs":3,"failures":1,"errors":0,
             "breadcrumb":null,"last_error":"run_cmd `sh -c \"boom\"` failed","last_run":
               {{"at_ms":{last_ok},"outcome":"ok","duration_ms":372000}},
             "tokens":4096,"turns":2,"cost":0.92,"busy_ms":372000,"run_started_ms":null}}]}}"#
@@ -2295,17 +2295,17 @@ pub(crate) fn reload_fixture(outcome: ReloadOutcome) -> (Frame, String) {
         added: seeds(vec![minted_copy()]),
         changed: seeds(vec![ServiceState {
             group: "gamla".to_string(),
-            ..entry("gamla::清理")
+            ..entry("gamla.清理")
         }]),
         orphaned: names(&[STOPPED_ORPHAN]),
-        adopted: names(&["gamlaste::rutin"]),
-        stale: names(&["older::chore_backup"]),
+        adopted: names(&["gamlaste.rutin"]),
+        stale: names(&["older.chore_backup"]),
         dropped: names(&["solo"]),
         order: names(&[
-            "older::chore_backup",
-            "older::chore_backup.1",
-            "gamla::清理",
-            "gamlaste::rutin",
+            "older.chore_backup",
+            "older.chore_backup.1",
+            "gamla.清理",
+            "gamlaste.rutin",
         ]),
         warnings: if outcome == ReloadOutcome::Applied {
             reload_warnings()
@@ -2429,10 +2429,10 @@ pub(crate) const CORPUS_NOW_MS: u64 = 1_757_000_000_000;
 
 /// One `run.log` line for a corpus fixture's run dir — enough to give the dir a second
 /// stattable file, which is what [`backfill::recorded_activity_at`](crate::backfill) reads.
-pub(crate) const RUN_LOG_LINE: &str = "260905 10:18:31.250 [lunchbox::develop] claim card\n";
+pub(crate) const RUN_LOG_LINE: &str = "260905 10:18:31.250 [lunchbox.develop] claim card\n";
 
-/// The corpus fixture's `::`-qualified service, as the daemon really knows one.
-pub(crate) const CORPUS_QUALIFIED: &str = "lunchbox::develop";
+/// The corpus fixture's packaged service, as the daemon really knows one.
+pub(crate) const CORPUS_QUALIFIED: &str = "lunchbox.develop";
 
 /// Its on-disk segment — the spelling the listing prints, and the one `afkd trace` resolves.
 pub(crate) const CORPUS_SEGMENT: &str = "lunchbox.develop";
@@ -2440,7 +2440,7 @@ pub(crate) const CORPUS_SEGMENT: &str = "lunchbox.develop";
 /// The same service shouted. A name's identity ignores case, so this is a **third**
 /// spelling of one corpus, not a fourth service — the reader that folds it wrong starts a
 /// second run dir beside the first.
-pub(crate) const CORPUS_SHOUTED: &str = "LUNCHBOX::DEVELOP";
+pub(crate) const CORPUS_SHOUTED: &str = "LUNCHBOX.DEVELOP";
 
 /// The corpus fixture's `instances auto` pool copy: a real service no config lists, so its
 /// segment is the *only* name anything can give it.
@@ -2471,7 +2471,7 @@ fn corpus_unfinished() -> Vec<TraceEvent> {
 /// sandboxed service persists.
 fn corpus_lifecycle() -> Vec<TraceEvent> {
     vec![
-        opened(1, None, NodeKind::Sandbox, "lunchbox::sandbox", ""),
+        opened(1, None, NodeKind::Sandbox, "lunchbox.sandbox", ""),
         closed(1, NodeStatus::Ok, 4, None, None, None, None),
     ]
 }
@@ -2513,7 +2513,7 @@ pub(crate) fn write_corpus_run(
 /// transports, and the one `crate::runs`'s own reason table and ordering assertions read. It
 /// carries every class a real corpus does and a synthetic one usually does not:
 ///
-/// - a `::`-**qualified** service with **three** runs — one ok, one **failed**, one
+/// - a **packaged** service with **three** runs — one ok, one **failed**, one
 ///   **unfinished** (an open root) — so the verdict column has all three values;
 /// - under that same service, a runless **lifecycle** dir and a trace-less **arming** dir,
 ///   both stamped **newer** than every run it holds, so a reader that capped before filtering
@@ -2627,14 +2627,14 @@ fn the_local_and_remote_run_listings_render_one_corpus_the_same_way() {
 /// number rather than a copy.
 ///
 /// Adversarial by construction, because every trap here is one the fold has already had to be
-/// taught: the lane is **namespaced and wide-unicode** (`ops::媒体`, 9 cells over 7 chars),
+/// taught: the lane is **namespaced and wide-unicode** (`ops.媒体`, 8 cells over 6 chars),
 /// **two** services sit on it — one qualified, one bare — and one of those two is a husk that
 /// learned its lane from a live `Queued` event and so reports no width at all; a third is on
 /// a *different* lane whose width the frame must not touch; and a fourth is on **no** lane, the
 /// `""` trap `model.rs:4305-4312` guards, which an unguarded match would stamp a phantom width
 /// onto.
 pub(crate) fn queue_lane_fixture() -> (Vec<ServiceState>, Frame, String, u32) {
-    let lane = "ops::媒体".to_string();
+    let lane = "ops.媒体".to_string();
     let width = 3;
     let on = |name: &str, group: &str, queue: &str, parallelism: Option<u32>| ServiceState {
         name: name.to_string(),
@@ -2645,11 +2645,11 @@ pub(crate) fn queue_lane_fixture() -> (Vec<ServiceState>, Frame, String, u32) {
         ..blank_state()
     };
     let services = vec![
-        on("ops::holder", "ops", &lane, Some(1)),
+        on("ops.holder", "ops", &lane, Some(1)),
         // The husk: on the lane, and carrying no width at all.
         on("waiter", "", &lane, None),
-        on("ops::packer", "ops", "build", Some(1)),
-        on("lunchbox::develop", "lunchbox", "", None),
+        on("ops.packer", "ops", "build", Some(1)),
+        on("lunchbox.develop", "lunchbox", "", None),
     ];
     let frame = Frame::Meta(Meta::QueueParallelism {
         queue: lane.clone(),

@@ -147,7 +147,7 @@ mod tests {
     /// `resolve_target` normalizes to.
     const ENDPOINT: &str = "orion:8788";
 
-    /// A status document as a *live* daemon really serves one: two `::`-qualified services,
+    /// A status document as a *live* daemon really serves one: two packaged services,
     /// one mid-run with a unicode breadcrumb and a live `run_started_ms`, one settled with
     /// a completed run, non-zero usage on both. `started_ms` sits 2h14m before `NOW` and
     /// the last run 8s before it, in the **daemon's** clock domain.
@@ -160,11 +160,11 @@ mod tests {
         format!(
             r#"{{"pid":8123,"config_path":"/h/.config/afkd/afkd.conf","started_ms":{started},
               "updated_ms":{NOW},"exited_ms":null,"exit_reason":null,"services":[
-              {{"name":"lunchbox::develop","state":"busy","runs":12,"failures":0,"errors":0,
+              {{"name":"lunchbox.develop","state":"busy","runs":12,"failures":0,"errors":0,
                 "breadcrumb":"claim card · München","last_error":null,"last_run":null,
                 "tokens":184320,"turns":9,"cost":3.10,"busy_ms":0,
                 "run_started_ms":{run_started}}},
-              {{"name":"noodles::discuss","state":"idle","runs":3,"failures":1,"errors":0,
+              {{"name":"noodles.discuss","state":"idle","runs":3,"failures":1,"errors":0,
                 "breadcrumb":null,"last_error":"boom","last_run":
                   {{"at_ms":{last_ok},"outcome":"ok","duration_ms":372000}},
                 "tokens":4096,"turns":2,"cost":0.92,"busy_ms":372000,"run_started_ms":null}}]}}"#
@@ -233,7 +233,7 @@ mod tests {
         let report = report_from_document(&document(), NOW, ENDPOINT);
         assert_eq!(report.lines.len(), 3, "{:?}", report.lines);
         let busy = &report.lines[1];
-        assert!(busy.contains("lunchbox::develop"), "{busy:?}");
+        assert!(busy.contains("lunchbox.develop"), "{busy:?}");
         assert!(busy.contains("busy"), "{busy:?}");
         assert!(busy.contains("runs 12"), "{busy:?}");
         assert!(busy.contains("fail 0"), "{busy:?}");
@@ -244,7 +244,7 @@ mod tests {
             "the breadcrumb survives the wire: {busy:?}"
         );
         let idle = &report.lines[2];
-        assert!(idle.contains("noodles::discuss"), "{idle:?}");
+        assert!(idle.contains("noodles.discuss"), "{idle:?}");
         assert!(
             idle.contains("runs 3") && idle.contains("fail 1"),
             "{idle:?}"
@@ -283,7 +283,7 @@ mod tests {
         let (_tx, rx) = channel(vec![
             Frame::Meta(Meta::Snapshot {
                 services: vec![ServiceState {
-                    name: "lunchbox::develop".into(),
+                    name: "lunchbox.develop".into(),
                     state: "busy".into(),
                     ..seed()
                 }],
@@ -292,17 +292,17 @@ mod tests {
                 view: None,
             }),
             Frame::Backfill(Trace {
-                service: "lunchbox::develop".into(),
+                service: "lunchbox.develop".into(),
                 event: TraceEvent::Unknown,
             }),
             Frame::Log(Log {
-                service: "lunchbox::develop".into(),
+                service: "lunchbox.develop".into(),
                 stream: LogStream::Stdout,
-                line: "[lunchbox::develop] claim card · München".into(),
+                line: "[lunchbox.develop] claim card · München".into(),
                 node: Some(7),
             }),
             Frame::Event(Event::RunStarted {
-                service: "noodles::discuss".into(),
+                service: "noodles.discuss".into(),
             }),
             Frame::Meta(Meta::Quitting),
             answer(&document(), NOW),
@@ -319,7 +319,7 @@ mod tests {
         // The report is that it did not answer, naming the endpoint; it is never a report
         // about the services.
         let (_tx, rx) = channel(vec![Frame::Event(Event::ServiceArmed {
-            service: "lunchbox::develop".into(),
+            service: "lunchbox.develop".into(),
         })]);
         let started = std::time::Instant::now();
         assert_eq!(

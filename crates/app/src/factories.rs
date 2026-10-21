@@ -2076,7 +2076,7 @@ mod tests {
         };
         use afkd_lang::{SettingsEntry, SettingsValue};
 
-        let slot = QueueSlot::new("ops::heavy");
+        let slot = QueueSlot::new("ops.heavy");
         let capture = RecordingSink::shared();
         // A recording handle rather than the noop: the slot alone proves half the plumb,
         // and a factory that wired the lane but dropped `ctx.report` would leave the wait
@@ -2146,7 +2146,7 @@ mod tests {
             })
         };
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while !capture.saw("waiting for queue ops::heavy") {
+        while !capture.saw("waiting for queue ops.heavy") {
             assert!(
                 std::time::Instant::now() < deadline,
                 "the factory never handed the lane to the trigger: {:?}",
@@ -2157,7 +2157,7 @@ mod tests {
         // The state half of the same park, on the lane the resolver stamped.
         assert_eq!(
             recorder.snapshot(),
-            vec!["queued:triage:ops::heavy".to_string()],
+            vec!["queued:triage:ops.heavy".to_string()],
             "the reporter did not reach the built trigger"
         );
         // Cut the wait rather than granting it: the beat ends having polled nothing — and
@@ -2167,7 +2167,7 @@ mod tests {
         drop(held);
         assert_eq!(
             recorder.snapshot(),
-            vec!["queued:triage:ops::heavy".to_string()],
+            vec!["queued:triage:ops.heavy".to_string()],
             "a stop-cut wait announced a close"
         );
     }
