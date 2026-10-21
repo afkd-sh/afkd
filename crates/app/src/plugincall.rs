@@ -405,6 +405,8 @@ impl Live {
                         .as_ref()
                         .map(|(sink, prefix)| (sink.as_ref(), prefix.as_slice())),
                     LogStream::Stderr,
+                    None,
+                    false,
                 );
             }
         });

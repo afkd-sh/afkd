@@ -165,9 +165,9 @@ fn run(case: &Case, config: &Config, name: &str) -> Result<Vec<u8>, Vec<String>>
     // No agent is declared, so the worker is never reached; nor is a worktree cut, so
     // one asked for fails the run.
     let (worker, worktrees) = (RecordingWorker::new(), MockWorktrees::failing());
-    let fs = RealFileSystem::new();
-    let clock = SystemClock::new();
-    let unix = SystemWallClock::new();
+    let fs = RealFileSystem;
+    let clock = SystemClock;
+    let unix = SystemWallClock;
     let skill_prep = SkillPrep::default();
     let interp = Interpreter::new(
         &worker,

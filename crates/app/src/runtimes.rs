@@ -67,7 +67,7 @@ mod tests {
     use crate::daemonlog::DaemonLog;
     use crate::headless::InterruptInbox;
     use crate::status::StatusHandle;
-    use crate::tracefile::TRACE_FILE;
+    use afkd_engine::log::TRACE_FILE;
 
     /// Plant one run dir under `runs/<segment>/<run>` holding a single `cmd` root that closed
     /// after `elapsed_ms` — or never closed, a run still in flight — through the real writer.

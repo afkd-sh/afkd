@@ -60,19 +60,6 @@ impl ClaimTracker {
     }
 }
 
-/// Split a `unit_key` of the shape `<full-name>#<number>` (e.g. `acme/widgets#42`)
-/// into its `full_name` and `number` — the shape a forge trigger reconstructs a
-/// release call from at reap time. `None` if the key is not that shape. Vendor-blind
-/// (it names no forge type), so it lives beside the port every vendor calls it from.
-pub fn split_unit_key(key: &str) -> Option<(&str, u64)> {
-    let (full_name, number) = key.rsplit_once('#')?;
-    if full_name.is_empty() {
-        return None;
-    }
-    let number: u64 = number.parse().ok()?;
-    Some((full_name, number))
-}
-
 /// The port a forge trigger records its in-flight claimed units through (ADR-0059).
 ///
 /// `owner` is the service name (unique per trigger); `key` is the trigger's
@@ -174,62 +161,6 @@ mod tests {
                 .get(owner)
                 .cloned()
                 .unwrap_or_default()
-        }
-    }
-
-    /// The `<full-name>#<number>` shape a forge trigger reconstructs a release call
-    /// from, over the keys real vendors mint: a namespaced repo, a deep group path
-    /// (a group path nests arbitrarily), a unicode/emoji project name, and a `#` inside the
-    /// name — which the **last**-separator split must resolve to the trailing number.
-    #[test]
-    fn split_unit_key_splits_a_real_key_at_the_last_separator() {
-        assert_eq!(
-            split_unit_key("acme/widgets#42"),
-            Some(("acme/widgets", 42))
-        );
-        assert_eq!(
-            split_unit_key("acme/platform/infra/deploy#1024"),
-            Some(("acme/platform/infra/deploy", 1024))
-        );
-        assert_eq!(
-            split_unit_key("äcme/wîdgets-🚀#7"),
-            Some(("äcme/wîdgets-🚀", 7))
-        );
-        // A `#` inside the project name: the split takes the LAST one, so the number
-        // is the trailing field and the name keeps its own separator.
-        assert_eq!(
-            split_unit_key("acme/wid#gets#42"),
-            Some(("acme/wid#gets", 42))
-        );
-        // Boundary numbers round-trip: zero, a leading-zero field, and u64::MAX.
-        assert_eq!(split_unit_key("acme/widgets#0"), Some(("acme/widgets", 0)));
-        assert_eq!(
-            split_unit_key("acme/widgets#007"),
-            Some(("acme/widgets", 7))
-        );
-        assert_eq!(
-            split_unit_key("acme/widgets#18446744073709551615"),
-            Some(("acme/widgets", u64::MAX))
-        );
-    }
-
-    /// Everything that is *not* that shape is `None` — never a fabricated name or a
-    /// clamped number, since the reap call it feeds would then hit the wrong unit.
-    #[test]
-    fn split_unit_key_rejects_every_off_shape_key() {
-        for key in [
-            "",                                  // empty
-            "acme/widgets",                      // no separator at all
-            "#42",                               // empty full name
-            "#",                                 // separator only
-            "acme/widgets#",                     // empty number
-            "acme/widgets#-1",                   // signed
-            "acme/widgets#4.2",                  // not an integer
-            "acme/widgets# 42",                  // padded — `parse` does not trim
-            "acme/widgets#42x",                  // trailing junk
-            "acme/widgets#18446744073709551616", // one past u64::MAX
-        ] {
-            assert_eq!(split_unit_key(key), None, "{key:?} must not split");
         }
     }
 

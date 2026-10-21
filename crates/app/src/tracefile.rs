@@ -22,17 +22,13 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use afkd_engine::log::TRACE_FILE;
 use afkd_engine::logclock::StampTime;
 use afkd_engine::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceNode};
 use afkd_tui::{render_offline, TraceTree};
 use serde::Deserialize;
 
 use crate::paths::{anchor_unset, state_dir, Family, RUNS_LEAF};
-
-/// The fixed per-run trace filename (ADR-0068), mirroring `afkd_system::service`'s reserved
-/// name — the sibling of `run.log` inside each run's scratch dir. `pub(crate)` so the
-/// on-attach backfill ([`crate::backfill`]) names the same file.
-pub(crate) const TRACE_FILE: &str = "trace.jsonl";
 
 /// The render width the offline tree is laid out to. A fixed constant (not the terminal
 /// size) so both the OUT and TOOK rail columns show and the dump is deterministic — an

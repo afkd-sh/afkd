@@ -79,7 +79,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock, TryLockError};
+use std::sync::{Arc, Mutex, RwLock, TryLockError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -158,8 +158,8 @@ type Routes = Arc<RwLock<HashMap<String, Route>>>;
 /// lazily-bound accept loop. Binds **one** server on first arm (ADR-0055).
 ///
 /// Held behind an `Arc` so each [`WebhookRegistration`] can retain it (to RAII-unregister
-/// its id on drop) and the app layer can retain it (to [`shutdown`](Self::shutdown) the
-/// accept thread after the supervisor joins).
+/// its id on drop) and the app layer can retain it (one per address, shared by every
+/// trigger that names it).
 pub struct WebhookRegistry {
     /// The single address the shared server binds — the default `127.0.0.1:8787` is
     /// resolved by the app layer, but a `listen` may name any `host:port`; this is the
@@ -185,12 +185,6 @@ impl WebhookRegistry {
             routes: Arc::new(RwLock::new(HashMap::new())),
             server: Mutex::new(None),
         })
-    }
-
-    /// The address this registry binds — used by the app layer to detect a `listen`
-    /// change across a reload (which needs a restart, since a live socket cannot rebind).
-    pub fn addr(&self) -> SocketAddr {
-        self.addr
     }
 
     /// Register `id` and return the [`WebhookSource`] a webhook trigger blocks on. Mints
@@ -256,15 +250,6 @@ impl WebhookRegistry {
         *held = Some(Arc::clone(&server));
         Ok(server)
     }
-
-    /// Stop the shared accept thread (flip its flag and join it). Idempotent — a registry
-    /// that never armed has no server to stop. Called by the app layer **after** the
-    /// supervisor thread joins, mirroring the child-process-group teardown.
-    pub fn shutdown(&self) {
-        if let Some(server) = lock(&self.server).as_ref() {
-            server.shutdown();
-        }
-    }
 }
 
 /// A registration handle bound to one id on the shared server — the [`WebhookSource`] a
@@ -276,17 +261,6 @@ pub(crate) struct WebhookRegistration {
     /// [`Route`]).
     bell: Arc<Doorbell>,
     registry: Arc<WebhookRegistry>,
-}
-
-/// The shared doorbell ring, unless a sibling registration of the same id currently
-/// holds it. Poison-tolerant like [`lock`], but never *blocks*: a blocking wait here would
-/// park past the [`StopToken`] the caller polls.
-fn try_hold(rx: &Mutex<Receiver<()>>) -> Option<MutexGuard<'_, Receiver<()>>> {
-    match rx.try_lock() {
-        Ok(guard) => Some(guard),
-        Err(TryLockError::Poisoned(p)) => Some(p.into_inner()),
-        Err(TryLockError::WouldBlock) => None,
-    }
 }
 
 impl WebhookRegistration {
@@ -319,9 +293,14 @@ impl WebhookSource for WebhookRegistration {
                 return DeliveryOutcome::Interrupted;
             }
             // Contended only when two *armed* triggers share one id (a config that declares
-            // the same id twice): a reload's second holder never reads. Back off rather than
-            // block, so stop stays responsive either way.
-            let Some(rx) = try_hold(&self.bell.rx) else {
+            // the same id twice): a reload's second holder never reads. Poison-tolerant like
+            // `lock`, but back off rather than block, so a wait never parks past `stop`.
+            let rx = match self.bell.rx.try_lock() {
+                Ok(guard) => Some(guard),
+                Err(TryLockError::Poisoned(p)) => Some(p.into_inner()),
+                Err(TryLockError::WouldBlock) => None,
+            };
+            let Some(rx) = rx else {
                 if let Some(cause) = server.death() {
                     return self.lost(&cause);
                 }
@@ -479,13 +458,6 @@ impl WebhookServer {
         handle
             .is_finished()
             .then(|| "the accept loop stopped unexpectedly".to_string())
-    }
-
-    /// How many connection handlers are live — each holds one thread and one socket, so
-    /// this is the number an eviction has to bring back to its baseline.
-    #[cfg(test)]
-    fn live_connections(&self) -> usize {
-        self.live.load(Ordering::SeqCst)
     }
 
     /// Stop the accept loop (flip the flag, then join the thread). Idempotent.
@@ -697,18 +669,10 @@ fn read_head_line(
     raw: &mut Vec<u8>,
 ) -> LineRead {
     loop {
-        if !deadline.arm_read(reader.get_ref()) {
+        if !fill(reader, deadline) {
             return LineRead::Gone;
         }
-        let available = match reader.fill_buf() {
-            Ok(available) => available,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            // A timeout, a reset, or a dead peer: all the same eviction.
-            Err(_) => return LineRead::Gone,
-        };
-        if available.is_empty() {
-            return LineRead::Gone;
-        }
+        let available = reader.buffer();
         let (take, complete) = match available.iter().position(|byte| *byte == b'\n') {
             Some(at) => (at + 1, true),
             None => (available.len(), false),
@@ -720,6 +684,23 @@ fn read_head_line(
         }
         if complete {
             return LineRead::Line;
+        }
+    }
+}
+
+/// Fill `reader`'s buffer, re-arming the socket's read timeout with the connection's
+/// **remaining** budget first and retrying an interrupted read. `false` when the budget
+/// is spent, the read failed (a timeout, a reset, or a dead peer: all the same eviction),
+/// or the peer reached EOF; otherwise [`BufReader::buffer`] holds at least one byte.
+fn fill(reader: &mut BufReader<TcpStream>, deadline: &Deadline) -> bool {
+    loop {
+        if !deadline.arm_read(reader.get_ref()) {
+            return false;
+        }
+        match reader.fill_buf() {
+            Ok(available) => return !available.is_empty(),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return false,
         }
     }
 }
@@ -818,17 +799,10 @@ fn read_body(
 ) -> Option<Vec<u8>> {
     let mut body = Vec::with_capacity(length);
     while body.len() < length {
-        if !deadline.arm_read(reader.get_ref()) {
+        if !fill(reader, deadline) {
             return None;
         }
-        let available = match reader.fill_buf() {
-            Ok(available) => available,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => return None,
-        };
-        if available.is_empty() {
-            return None;
-        }
+        let available = reader.buffer();
         let take = available.len().min(length - body.len());
         body.extend_from_slice(&available[..take]);
         reader.consume(take);
@@ -924,6 +898,24 @@ mod tests {
     use super::*;
     use std::collections::VecDeque;
     use std::io::BufRead;
+
+    impl WebhookRegistry {
+        /// Stop the shared accept thread (flip its flag and join it). Idempotent — a registry
+        /// that never armed has no server to stop.
+        fn shutdown(&self) {
+            if let Some(server) = lock(&self.server).as_ref() {
+                server.shutdown();
+            }
+        }
+    }
+
+    impl WebhookServer {
+        /// How many connection handlers are live — each holds one thread and one socket, so
+        /// this is the number an eviction has to bring back to its baseline.
+        fn live_connections(&self) -> usize {
+            self.live.load(Ordering::SeqCst)
+        }
+    }
 
     /// A scripted `accept`: one result per call, so the loop can be driven over the exact
     /// error sequence an fd ceiling produces with no real fd pressure — and over the

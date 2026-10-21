@@ -14,13 +14,6 @@ use afkd_engine::sync::StopToken;
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemClock;
 
-impl SystemClock {
-    /// The real system clock.
-    pub fn new() -> Self {
-        Self
-    }
-}
-
 impl Clock for SystemClock {
     fn now(&self) -> Instant {
         Instant::now()
@@ -37,7 +30,7 @@ mod tests {
 
     #[test]
     fn already_stopped_returns_interrupted_at_once() {
-        let clock = SystemClock::new();
+        let clock = SystemClock;
         let stop = StopToken::new();
         stop.stop();
         assert_eq!(
@@ -48,7 +41,7 @@ mod tests {
 
     #[test]
     fn now_reads_a_monotonic_instant() {
-        let clock = SystemClock::new();
+        let clock = SystemClock;
         let first = clock.now();
         let second = clock.now();
         // The monotonic clock never runs backwards.
@@ -57,7 +50,7 @@ mod tests {
 
     #[test]
     fn short_wait_elapses_without_a_stop() {
-        let clock = SystemClock::new();
+        let clock = SystemClock;
         let stop = StopToken::new();
         assert_eq!(
             clock.wait(Duration::from_millis(5), &stop),

@@ -657,7 +657,7 @@ impl Supervision {
 /// Stream one of the child's pipes into the daemon log, one line per event, each bounded at
 /// [`MAX_LINE`] so a child writing without newlines cannot grow a buffer.
 ///
-/// Deliberately not [`pump_to_sink`](afkd_system::pump_to_sink): that writes **bytes** to a
+/// Deliberately not [`drain_capturing`](afkd_system::drain_capturing): that writes **bytes** to a
 /// `dyn LogSink`, and the daemon log is not one — adapting it would reformat bytes back into
 /// a string to hand to a verb that already takes `&str`, and would step around the
 /// `--log-format` framing `DaemonLog` owns.

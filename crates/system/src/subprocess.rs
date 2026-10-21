@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -57,7 +57,7 @@ pub enum SpawnStdio {
     /// Piped stdout **and** stderr with stdin left **inherited** — the `run_cmd`
     /// shell path's streaming-prefix wiring (see
     /// [`crate::command::ShellCommandRunner`]). The caller streams each pipe
-    /// line-by-line through [`crate::prefix::pump_to_sink`] into the run's
+    /// line-by-line through [`crate::prefix::drain_capturing`] into the run's
     /// [`LogSink`](afkd_engine::log::LogSink), stamping a `[service]` label on
     /// every line. Unlike [`SpawnStdio::PipedCapture`] the stream is consumed
     /// incrementally (not
@@ -326,6 +326,7 @@ struct Group {
 /// The child process-group adapter: a shared record of every live child group,
 /// plus the platform-selected confinement backend applied at the spawn chokepoint
 /// (ADR-0011 §6/§7).
+#[derive(Default)]
 pub struct ChildProcessGroups {
     groups: Mutex<Vec<Group>>,
     /// The groups launched **detached** (ADR-0040), each under the service whose body
@@ -343,16 +344,6 @@ pub struct ChildProcessGroups {
     /// rather than run unconfined. The wiring (`afkd-app`) installs a backend on
     /// platforms that have one.
     confiner: Option<Box<dyn Confiner>>,
-}
-
-impl Default for ChildProcessGroups {
-    fn default() -> Self {
-        Self {
-            groups: Mutex::new(Vec::new()),
-            detached: Mutex::new(Vec::new()),
-            confiner: None,
-        }
-    }
 }
 
 impl ChildProcessGroups {
@@ -384,14 +375,6 @@ impl ChildProcessGroups {
     /// cannot be hot-swapped onto a live supervisor (ADR-0011 §6/§7).
     pub fn has_confiner(&self) -> bool {
         self.confiner.is_some()
-    }
-
-    /// Record a freshly spawned child group under `token`.
-    pub fn register(&self, token: &str, pgid: Pid) {
-        lock(&self.groups).push(Group {
-            token: token.to_string(),
-            pgid,
-        });
     }
 
     /// Record that `service` launched the group `pgid` detached (ADR-0040): a process it
@@ -555,36 +538,11 @@ impl ChildProcessGroups {
         }
     }
 
-    /// Build `spec`'s child in its own process group, register it under `token`,
-    /// wait for it (reaping it), then deregister it: the simple wait-to-completion
-    /// counterpart to [`ChildProcessGroups::output_tracked`] (which instead captures
-    /// the child's output).
-    ///
-    /// Retained as a deliberate symmetric spawn primitive even though no production
-    /// caller currently needs the plain wait-and-discard form — the `run_cmd` shell
-    /// path drives spawn/wait/drain/deregister itself (it streams + prefixes the
-    /// child's output line-by-line, which a single `wait` cannot do) and the worktree
-    /// `git` path uses `output_tracked`. The chokepoint's own tests exercise it as the
-    /// spawn → wait → deregister convenience those production paths now inline.
-    ///
-    /// The child is reaped here, so a concurrent [`ChildProcessGroups::kill_all`] /
-    /// [`ProcessGroups::kill_group`] can see the group disappear. `sandbox` is the
-    /// run's confinement [`SandboxStack`] (empty ⇒ unsandboxed), composed + applied
-    /// at the chokepoint.
-    pub fn run_tracked(
-        &self,
-        token: &str,
-        spec: &SpawnSpec,
-        sandbox: &SandboxStack,
-    ) -> std::io::Result<ExitStatus> {
-        let (mut child, pgid) = self.spawn_in_group(token, spec, sandbox)?;
-        let status = child.wait();
-        self.deregister(pgid);
-        status
-    }
-
-    /// Like [`ChildProcessGroups::run_tracked`] but capturing the child's output (the
-    /// worktree adapter needs git's stderr to build a diagnostic on failure).
+    /// Build `spec`'s child in its own process group, register it under `token`, wait
+    /// for it capturing its output (reaping it), then deregister it — the worktree
+    /// adapter needs git's stderr to build a diagnostic on failure. The child is reaped
+    /// here, so a concurrent [`ChildProcessGroups::kill_all`] /
+    /// [`ProcessGroups::kill_group`] can see the group disappear.
     /// The `spec`'s [`SpawnStdio`] selects the capture wiring; this owns the
     /// `Command`, the process group, and registration. `sandbox` is the
     /// confinement [`SandboxStack`] applied at the chokepoint (the worktree
@@ -637,7 +595,7 @@ impl ProcessGroups for ChildProcessGroups {
     /// expiry; the worker provider only registers its group so this can reach it).
     fn kill_group(&self, token: &str) {
         for pgid in self.covered(token) {
-            escalate(pgid);
+            run_escalation(&RealOps(pgid), &ESCALATION, &GRACES);
         }
     }
 
@@ -647,11 +605,8 @@ impl ProcessGroups for ChildProcessGroups {
     /// to finish a side effect. Best-effort — a group already gone errors and is
     /// ignored.
     fn kill_group_now(&self, token: &str) {
-        for group in lock(&self.groups)
-            .iter()
-            .filter(|g| RunToken::covers(token, &g.token))
-        {
-            let _ = killpg(group.pgid, Signal::SIGKILL);
+        for pgid in self.covered(token) {
+            let _ = killpg(pgid, Signal::SIGKILL);
         }
     }
 
@@ -702,7 +657,7 @@ trait EscalationOps {
 /// Escalate one group up the ladder `signals`: each signal in turn, the matching
 /// per-gap grace of `graces` after each (but the last), stopping the instant the group
 /// is gone. A pure driver over [`EscalationOps`] so the policy is testable;
-/// [`escalate`] and [`terminate`] run it against the real operations.
+/// [`ProcessGroups::kill_group`] and [`terminate`] run it against the real operations.
 fn run_escalation(ops: &impl EscalationOps, signals: &[Signal], graces: &[Duration]) {
     for (i, signal) in signals.iter().enumerate() {
         if !ops.present() {
@@ -720,12 +675,6 @@ fn run_escalation(ops: &impl EscalationOps, signals: &[Signal], graces: &[Durati
             None => return,
         }
     }
-}
-
-/// Run the escalation on one real group through the [`ProcessGroups::kill_group`]
-/// path: drive [`run_escalation`] against the live `killpg`/probe operations.
-fn escalate(pgid: Pid) {
-    run_escalation(&RealOps(pgid), &ESCALATION, &GRACES);
 }
 
 /// Stop one real group the way a timed-out `sh(...)` call's is stopped: SIGTERM, then
@@ -778,6 +727,31 @@ mod tests {
     use afkd_sandbox::{ConfinementError, ResolvedPolicy};
     use std::sync::Mutex as StdMutex;
     use std::thread;
+
+    impl ChildProcessGroups {
+        /// Record a freshly spawned child group under `token`.
+        fn register(&self, token: &str, pgid: Pid) {
+            lock(&self.groups).push(Group {
+                token: token.to_string(),
+                pgid,
+            });
+        }
+
+        /// Build `spec`'s child in its own process group, register it under `token`,
+        /// wait for it (reaping it), then deregister it: the spawn → wait → deregister
+        /// round the production paths inline.
+        fn run_tracked(
+            &self,
+            token: &str,
+            spec: &SpawnSpec,
+            sandbox: &SandboxStack,
+        ) -> std::io::Result<std::process::ExitStatus> {
+            let (mut child, pgid) = self.spawn_in_group(token, spec, sandbox)?;
+            let status = child.wait();
+            self.deregister(pgid);
+            status
+        }
+    }
 
     /// A single-element stack whose attachment sets `network none` — a non-empty
     /// stack that `compose` reduces to a real `ResolvedPolicy` (`Some`), so the

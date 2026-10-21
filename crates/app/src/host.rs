@@ -57,7 +57,7 @@ use std::time::{Duration, Instant};
 use afkd_engine::control::{
     AckWaiter, ControlRequest, ControlScope, ControlSender, LifecycleOutcome, ServiceControl,
 };
-use afkd_engine::log::{LogSink, LogStream as EngineLogStream};
+use afkd_engine::log::{LogSink, LogStream as EngineLogStream, RUN_LOG_FILE};
 use afkd_engine::logclock::StampTime;
 use afkd_engine::logtext::sanitize_log_line;
 use afkd_engine::queue::QueueRegistry;
@@ -76,7 +76,7 @@ use serde::Serialize;
 
 use crate::backfill;
 use crate::endpoint::{with_default_port, DEFAULT_TOP_PORT};
-use crate::logfile::{self, RUN_LOG_FILE};
+use crate::logfile;
 use crate::proto::{
     self, Auth, BackfillLog, Command, Event, Frame, Handshake, Log, LogStream, Meta, NodeKind,
     NodeStatus, OutSize, ReloadOutcome, ServiceState, Trace, TraceEvent, TraceNode, TraceStamp,
@@ -3002,7 +3002,7 @@ fn spawn_ack_watch(
             // `Completed`, a `Superseded`, the drop-resolved `Undelivered`, an `Interrupted`
             // from the connection going away, a `TimedOut`) either settles the card through
             // the event stream or leaves nothing to say.
-            let meta = match waiter.wait(&SystemClock::new(), &stop, Some(CONTROL_ACK_WAIT)) {
+            let meta = match waiter.wait(&SystemClock, &stop, Some(CONTROL_ACK_WAIT)) {
                 LifecycleOutcome::NoOp => Meta::ControlNoOp { service },
                 LifecycleOutcome::Refused => Meta::ControlRefused {
                     service,
@@ -5779,14 +5779,14 @@ mod tests {
         let dir = crate::parity::run_dir(home, service, run);
         crate::parity::write_trace_jsonl(&dir, &crate::parity::parity_events());
         std::fs::write(
-            dir.join(crate::logfile::RUN_LOG_FILE),
+            dir.join(RUN_LOG_FILE),
             "260722 19:58:51.021 [web] 🚀 部署 cargo build --release\n",
         )
         .expect("write run.log");
         // Ages are modest (seconds to a day) and always well under any runner's host uptime,
         // so the `boot − age` re-anchor never underflows `CLOCK_MONOTONIC`.
         let at = std::time::SystemTime::now() - Duration::from_secs(age_secs);
-        for file in [crate::logfile::RUN_LOG_FILE, crate::tracefile::TRACE_FILE] {
+        for file in [RUN_LOG_FILE, afkd_engine::log::TRACE_FILE] {
             std::fs::File::open(dir.join(file))
                 .expect("open run file")
                 .set_modified(at)
@@ -5801,7 +5801,7 @@ mod tests {
     /// what collapsed every row onto the daemon's boot.
     fn plant_arming_dir(home: &Path, service: &str, run: &str, dir_mtime: u64) -> PathBuf {
         let dir = crate::parity::run_dir(home, service, run);
-        std::fs::write(dir.join(crate::logfile::RUN_LOG_FILE), b"").expect("empty run.log");
+        std::fs::write(dir.join(RUN_LOG_FILE), b"").expect("empty run.log");
         crate::parity::set_mtime(&dir, dir_mtime);
         dir
     }
@@ -5847,12 +5847,12 @@ mod tests {
             ],
         );
         std::fs::write(
-            dir.join(crate::logfile::RUN_LOG_FILE),
+            dir.join(RUN_LOG_FILE),
             "260724 07:39:49.788 [lunchbox.digest] \n",
         )
         .expect("write run.log");
         let at = std::time::SystemTime::now() - Duration::from_secs(age_secs);
-        for file in [crate::logfile::RUN_LOG_FILE, crate::tracefile::TRACE_FILE] {
+        for file in [RUN_LOG_FILE, afkd_engine::log::TRACE_FILE] {
             std::fs::File::open(dir.join(file))
                 .expect("open run file")
                 .set_modified(at)
@@ -8657,12 +8657,13 @@ mod tests {
     #[test]
     fn a_tagged_child_line_fans_out_with_its_node_over_the_production_path() {
         // ADR-0068: a `run_cmd`'s output reaches an attached client tagged with its
-        // node, driven through the PRODUCTION daemon child path — `pump_to_sink` → the
+        // node, driven through the PRODUCTION daemon child path — `drain_capturing` → the
         // daemon `child_sink` (a broadcast tap over the tee's file-only branch) →
         // `BroadcastLogSink` → client — not an isolated `write_line_tagged` call. Here we
         // compose that exact sink shape: a `BroadcastLogSink` over the host registry (its
-        // base stands in for the file-only branch) driven via `pump_to_sink` under a node id.
-        use afkd_system::pump_to_sink;
+        // base stands in for the file-only branch) driven via `drain_capturing` under a
+        // node id.
+        use afkd_system::drain_capturing;
 
         let (host, path, _rx, _dir) = started(&["web"]);
         let base = RecordingSink::shared();
@@ -8675,14 +8676,13 @@ mod tests {
         c.attach();
 
         // Drive a real prefixed drain, tagged with node 7 — the run_cmd production seam.
-        pump_to_sink(
+        drain_capturing(
             &b"webhook::tests::probe panicked\n"[..],
-            b"[web] [cargo] ",
-            &sink,
+            Some((&sink, b"[web] [cargo] ")),
             EngineLogStream::Stdout,
             Some(7),
-        )
-        .unwrap();
+            false,
+        );
 
         assert_eq!(
             c.read::<Frame>(),

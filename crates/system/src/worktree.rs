@@ -6,7 +6,9 @@
 //! Teardown force-removes the copy and deletes the branch and never throws.
 
 use std::ffi::OsString;
+use std::io;
 use std::path::{Path, PathBuf};
+use std::process::Output;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -63,7 +65,7 @@ pub struct GitWorktrees {
     /// / result lines through, so they land in the same per-service ring as the
     /// `run_cmd` path and the interpreter's `[wt]` enter/leave lines. `None` (the
     /// default, and unit-test construction) ⇒ the adapter narrates nothing; the
-    /// `ServiceRunner` shares the one sink onto it via `set_narration`.
+    /// `ServiceRunner` shares the one sink onto it via `with_narration`.
     narration: Option<CapturedOutput>,
     /// The owning service's name, prepended as a path segment to the two repo-global
     /// worktree namespaces (branch `afkd/run/<ns>/<token>`, dir
@@ -94,20 +96,12 @@ impl GitWorktrees {
         }
     }
 
-    /// Route the **real** worktree git commands' narration through `narration` (the
-    /// consuming builder form). The per-service runner mirrors this via
-    /// [`Self::set_narration`] so the adapter and the interpreter share the one
-    /// channel.
+    /// Route the **real** worktree git commands' narration through `narration`. The
+    /// per-service runner passes its own channel, so the adapter and the interpreter
+    /// share it.
     pub fn with_narration(mut self, narration: Option<CapturedOutput>) -> Self {
         self.narration = narration;
         self
-    }
-
-    /// Set the adapter's narration channel in place — the `&mut self` form
-    /// [`ServiceRunner::with_narration`](crate::service::ServiceRunner::with_narration)
-    /// uses, which holds the adapter behind a field and so cannot consume + rebuild it.
-    pub(crate) fn set_narration(&mut self, narration: Option<CapturedOutput>) {
-        self.narration = narration;
     }
 
     /// Qualify this adapter's worktree branch and dir with the owning service's name in
@@ -208,21 +202,7 @@ impl GitWorktrees {
     /// they emit nothing (the clear is not a real workflow command — the card §9 says
     /// not to log it).
     fn git(&self, token: &str, args: &[&str]) -> (bool, Option<i32>, String) {
-        // The chokepoint builds the `Command` from this spec (mechanism (b)); the
-        // capture stdio (null stdin, piped stdout+stderr) is requested here and
-        // applied there, so it survives any (unused-here) launcher prefix.
-        let spec = SpawnSpec::new("git")
-            .arg("-C")
-            .arg(self.repo.as_os_str())
-            .args(args.iter().map(OsString::from))
-            .stdio(SpawnStdio::PipedCapture);
-        // afkd's own git infrastructure spawns are never confined: they manage
-        // the worktree the confined workload runs *in*, so they pass an empty
-        // stack (compose → None ⇒ unconfined).
-        match self
-            .process_groups
-            .output_tracked(token, &spec, &SandboxStack::default())
-        {
+        match self.git_output(token, &self.repo, args) {
             Ok(out) => (
                 out.status.success(),
                 out.status.code(),
@@ -230,6 +210,24 @@ impl GitWorktrees {
             ),
             Err(err) => (false, None, err.to_string()),
         }
+    }
+
+    /// Run `git -C <cwd> <args>` tracked in its own process group under `token`, capturing
+    /// its output — the one spawn [`Self::git`] and [`Self::git_lines_in`] share.
+    fn git_output(&self, token: &str, cwd: &Path, args: &[&str]) -> io::Result<Output> {
+        // The chokepoint builds the `Command` from this spec (mechanism (b)); the
+        // capture stdio (null stdin, piped stdout+stderr) is requested here and
+        // applied there, so it survives any (unused-here) launcher prefix.
+        let spec = SpawnSpec::new("git")
+            .arg("-C")
+            .arg(cwd.as_os_str())
+            .args(args.iter().map(OsString::from))
+            .stdio(SpawnStdio::PipedCapture);
+        // afkd's own git infrastructure spawns are never confined: they manage
+        // the worktree the confined workload runs *in*, so they pass an empty
+        // stack (compose → None ⇒ unconfined).
+        self.process_groups
+            .output_tracked(token, &spec, &SandboxStack::default())
     }
 
     /// Run a **real** worktree git command (worktree add/remove, branch -D) with
@@ -261,15 +259,7 @@ impl GitWorktrees {
     /// or `None` on failure. Used to resolve the backing-store paths from git itself
     /// rather than guessing the `.git` layout (ADR-0015 §6).
     fn git_lines_in(&self, cwd: &Path, args: &[&str]) -> Option<Vec<String>> {
-        let spec = SpawnSpec::new("git")
-            .arg("-C")
-            .arg(cwd.as_os_str())
-            .args(args.iter().map(OsString::from))
-            .stdio(SpawnStdio::PipedCapture);
-        match self
-            .process_groups
-            .output_tracked("", &spec, &SandboxStack::default())
-        {
+        match self.git_output("", cwd, args) {
             Ok(out) if out.status.success() => Some(
                 String::from_utf8_lossy(&out.stdout)
                     .lines()

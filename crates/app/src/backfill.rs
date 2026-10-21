@@ -57,15 +57,15 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use afkd_engine::log::LogStream;
+use afkd_engine::log::{LogStream, RUN_LOG_FILE, TRACE_FILE};
 use afkd_engine::logtext::sanitize_log_line;
 use afkd_engine::trace::{NodeKind, NodeStatus, TraceEvent};
 use afkd_tui::{DashboardModel, LogLine, LOG_RING_CAPACITY, TRACE_TREE_CAPACITY};
 
-use crate::logfile::{self, RUN_LOG_FILE};
+use crate::logfile;
 use crate::paths::RUNS_LEAF;
 use crate::proto::ServiceState;
-use crate::tracefile::{self, RunSpan, TRACE_FILE};
+use crate::tracefile::{self, RunSpan};
 
 /// The **tree** backfill's window for one service: the run-bearing run dirs it folds and their
 /// concatenated events, both oldest→newest. One value because the walk reads each candidate's

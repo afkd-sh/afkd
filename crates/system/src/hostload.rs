@@ -187,6 +187,8 @@ fn rate(prev: u64, now: u64, elapsed: Duration) -> u64 {
 /// sample simply spans a longer interval — harmless, since both the CPU share and
 /// the rates are computed against the measured elapsed and the counters themselves
 /// are monotonic.
+///
+/// The [`Default`] sampler has no previous pass — the next `sample` primes it.
 #[derive(Debug, Default)]
 pub struct HostLoadSampler {
     /// The previous pass, or `None` before the first one.
@@ -194,11 +196,6 @@ pub struct HostLoadSampler {
 }
 
 impl HostLoadSampler {
-    /// A sampler with no previous pass — the next `sample` primes it.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// Read `/proc` once and return the load since the previous read, or `None` on
     /// the priming call and on any read/parse fault.
     pub fn sample(&mut self) -> Option<HostLoad> {
@@ -402,7 +399,7 @@ Inter-|   Receive                                                |  Transmit
         // The priming call has no previous pass to delta against, so it reports
         // nothing rather than an uptime average. (The second call reads the live
         // host, so only its shape is assertable.)
-        let mut sampler = HostLoadSampler::new();
+        let mut sampler = HostLoadSampler::default();
         assert_eq!(sampler.sample(), None);
         if let Some(load) = sampler.sample() {
             assert!(load.cpu_pct <= 100, "the share is a percentage");

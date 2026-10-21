@@ -2,8 +2,8 @@
 //! flight, so a human who speaks after the brief was written is heard by the agent
 //! already working on it.
 //!
-//! Every brief this crate writes is a snapshot. [`feedback::delta`](crate::feedback)
-//! decides what a unit carries *at claim time*, the spine writes it into `task.md`,
+//! Every brief this crate writes is a snapshot. The units half decides what a unit
+//! carries *at claim time*, the spine writes it into `task.md`,
 //! and the run then reads it once and works from it — for as long as the work takes,
 //! which for a real coding task is many minutes. Anything said inside that window is
 //! invisible to the run it is about. On a unit whose terminal lifecycle closes it,
@@ -38,13 +38,12 @@ use std::time::SystemTime;
 use afkd_engine::inbox::Inbox;
 use afkd_engine::jitter;
 use afkd_engine::run::RunGate;
-use afkd_engine::sync::StopToken;
+use afkd_engine::sync::{lock, StopToken};
 use afkd_engine::trigger::{wait_or_poke, RunWait};
 use afkd_lang::DurationSpec;
 
 use crate::claim::is_claim;
 use crate::drive::Diagnostics;
-use crate::feedback::{render_feedback_section, FeedbackItem};
 
 /// A units half's live view of one claimed unit, polled while its run is in flight.
 ///
@@ -88,11 +87,6 @@ pub struct Unheard {
 }
 
 impl Unheard {
-    /// Nobody was left unheard — the ordinary answer, and the one a quiet unit gives.
-    pub fn none() -> Self {
-        Self::default()
-    }
-
     /// Whether anything went unheard, and the run therefore is not finished.
     pub fn any(self) -> bool {
         self.swept + self.undrained > 0
@@ -112,7 +106,7 @@ pub struct Watch {
     /// The **poke** handle: the same [`RunGate`] an operator `[t]` and an
     /// `afkd_trigger` already ride, here waking the watch's own wait instead of a
     /// drive loop's. It is what makes a webhook useful *during* a run — see
-    /// [`Watch::poke`].
+    /// [`Watch::poke_handle`].
     gate: Arc<RunGate>,
     thread: Option<std::thread::JoinHandle<()>>,
     /// The watcher itself, **shared** with the polling thread rather than moved into
@@ -143,13 +137,12 @@ impl Watch {
     /// "something changed, look again", which is exactly what the doorbell already
     /// meant.
     ///
-    /// The capability is handed out as a [`WatchPoke`] rather than as the whole
-    /// [`Watch`], so whoever rings the doorbell can wake the watch and nothing else —
-    /// not end it, not read its inbox.
-    pub fn poke_handle(&self) -> Arc<WatchPoke> {
-        Arc::new(WatchPoke {
-            gate: Arc::clone(&self.gate),
-        })
+    /// The capability is handed out as the watch's own [`RunGate`] rather than as the
+    /// whole [`Watch`], so whoever rings the doorbell — with
+    /// [`request`](RunGate::request) — can wake the watch and nothing else: not end it,
+    /// not read its inbox.
+    pub fn poke_handle(&self) -> Arc<RunGate> {
+        Arc::clone(&self.gate)
     }
 
     /// Stop the polling thread and wait for it to leave. Idempotent, and safe to call
@@ -178,12 +171,12 @@ impl Watch {
     pub fn end_with_sweep(mut self, stop: &StopToken) -> Unheard {
         self.stop_thread();
         if stop.is_stopped() {
-            return Unheard::none();
+            return Unheard::default();
         }
         // Drain first: `undrained` is then strictly what the polling thread queued and
         // no agent took. Both reads are after the join, so neither can move under us.
         let undrained = self.inbox.drain().len();
-        let swept = crate::lock(&self.watcher).sweep().len();
+        let swept = lock(&self.watcher).sweep().len();
         Unheard { swept, undrained }
     }
 
@@ -193,19 +186,6 @@ impl Watch {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
-    }
-}
-
-/// The poke-only half of a [`Watch`], handed to whoever routes doorbells. Holds the
-/// gate and nothing else, so ringing cannot end a watch or read what it collected.
-pub struct WatchPoke {
-    gate: Arc<RunGate>,
-}
-
-impl WatchPoke {
-    /// Wake the watch: poll now rather than at the next tick. See [`Watch::poke_handle`].
-    pub fn poke(&self) {
-        self.gate.request();
     }
 }
 
@@ -249,7 +229,7 @@ pub fn run_watch(
                 RunWait::Elapsed | RunWait::RunNow => {
                     // The lock is released before the push, so the sweep after a join
                     // never waits on a tick's delivery.
-                    let messages = crate::lock(&watcher).poll();
+                    let messages = lock(&watcher).poll();
                     for message in messages {
                         diag.narrate(&format!(
                             "afkd: delivering a mid-run message to the running agent ({} bytes)",
@@ -405,10 +385,10 @@ impl CommentWatcher {
         spec: WatchSpec<'_>,
     ) -> Self {
         {
-            // `crate::lock` rather than the best-effort `let Ok(..) else` the brief
+            // `lock` rather than the best-effort `let Ok(..) else` the brief
             // writes use: a silently skipped cursor here would re-deliver comments,
             // which is worse than a missing line in a scratch file.
-            let mut cursor = crate::lock(&spec.memory.cursor);
+            let mut cursor = lock(&spec.memory.cursor);
             if cursor.seen.is_empty() {
                 cursor
                     .seen
@@ -450,8 +430,8 @@ impl CommentWatcher {
             return Vec::new();
         };
 
-        let items = {
-            let mut cursor = crate::lock(&self.memory.cursor);
+        let fresh = {
+            let mut cursor = lock(&self.memory.cursor);
             if !cursor.seeded {
                 cursor.seen.extend(comments.iter().map(|c| c.id.clone()));
                 cursor.seeded = true;
@@ -478,21 +458,21 @@ impl CommentWatcher {
                 return Vec::new();
             }
             fresh.sort_by_key(|c| c.at);
-            let items: Vec<FeedbackItem> = fresh
-                .into_iter()
-                .map(|c| FeedbackItem {
-                    author: c.author_name.clone(),
-                    body: c.body.clone(),
-                })
-                .collect();
             cursor.seen.extend(ids);
-            items
+            fresh
         };
 
         // One message per read, not one per comment: two comments written in the same
         // interval are one thing the human said, and splitting them into separate turns
-        // would make the agent answer the first without having read the second.
-        let message = self.render(when, &items);
+        // would make the agent answer the first without having read the second. A polled
+        // message and a swept one differ in the `when` clause and in nothing else.
+        let message = format!(
+            "A new comment arrived on {} {when}. Read it and take it \
+             into account: it may change, narrow, or override what the task brief \
+             asked for.{}",
+            self.noun,
+            comments_section(&fresh)
+        );
         // Record before delivering. The inbox hands this to exactly ONE agent, and a
         // run is often several (an implementer, a reviewer, another implementer); the
         // brief is what carries it to every agent after the one that received it, and
@@ -505,23 +485,6 @@ impl CommentWatcher {
         append_to_brief(&self.brief, &message);
         vec![message]
     }
-
-    /// Render one read's new comments as the message an agent reads: a header saying
-    /// where it came from and `when` it arrived, then the shared attributed-feedback
-    /// section every brief in this crate uses, so a mid-run message and a brief read
-    /// the same way.
-    ///
-    /// One renderer for both reads by construction: a polled message and a swept one
-    /// can differ in the `when` clause and in nothing else.
-    fn render(&self, when: &str, items: &[FeedbackItem]) -> String {
-        format!(
-            "A new comment arrived on {} {when}. Read it and take it \
-             into account: it may change, narrow, or override what the task brief \
-             asked for.{}",
-            self.noun,
-            render_feedback_section("New comments", items)
-        )
-    }
 }
 
 impl UnitWatcher for CommentWatcher {
@@ -532,6 +495,22 @@ impl UnitWatcher for CommentWatcher {
     fn sweep(&mut self) -> Vec<String> {
         self.read(AFTER_ROUND)
     }
+}
+
+/// Render one read's new comments as the attributed section an agent reads: a
+/// `## New comments` rule, then one `**{author_name}:** {body}` paragraph per comment,
+/// in the order given. The author is a display handle, not an identity key — nothing
+/// routes or gates on it.
+fn comments_section(comments: &[&WatchedComment]) -> String {
+    let mut s = String::from("\n\n## New comments\n");
+    for comment in comments {
+        s.push_str(&format!(
+            "\n**{}:** {}\n",
+            comment.author_name,
+            comment.body.trim_end()
+        ));
+    }
+    s
 }
 
 /// Append one delivered message to the attempt's brief, under a rule that marks it as
@@ -618,7 +597,7 @@ mod tests {
     fn what_the_watcher_reports_reaches_the_inbox_in_order() {
         let (watcher, _calls) = scripted(vec![vec!["first thing", "second thing"]]);
         let stop = StopToken::new();
-        let watch = run_watch(Box::new(watcher), fixed(5), &stop, &Diagnostics::new());
+        let watch = run_watch(Box::new(watcher), fixed(5), &stop, &Diagnostics::default());
         let inbox = watch.inbox();
         let mut seen = Vec::new();
         assert!(
@@ -638,7 +617,7 @@ mod tests {
     fn a_quiet_unit_delivers_nothing() {
         let (watcher, calls) = scripted(vec![]);
         let stop = StopToken::new();
-        let watch = run_watch(Box::new(watcher), fixed(5), &stop, &Diagnostics::new());
+        let watch = run_watch(Box::new(watcher), fixed(5), &stop, &Diagnostics::default());
         let inbox = watch.inbox();
         assert!(
             eventually(|| calls.load(Ordering::SeqCst) >= 3),
@@ -653,7 +632,7 @@ mod tests {
     fn ending_the_watch_stops_the_polling() {
         let (watcher, calls) = scripted(vec![]);
         let stop = StopToken::new();
-        let watch = run_watch(Box::new(watcher), fixed(5), &stop, &Diagnostics::new());
+        let watch = run_watch(Box::new(watcher), fixed(5), &stop, &Diagnostics::default());
         assert!(eventually(|| calls.load(Ordering::SeqCst) >= 2));
         watch.end();
         let settled = calls.load(Ordering::SeqCst);
@@ -671,7 +650,7 @@ mod tests {
     fn stopping_the_run_stops_the_watch() {
         let (watcher, calls) = scripted(vec![]);
         let stop = StopToken::new();
-        let watch = run_watch(Box::new(watcher), fixed(5), &stop, &Diagnostics::new());
+        let watch = run_watch(Box::new(watcher), fixed(5), &stop, &Diagnostics::default());
         assert!(eventually(|| calls.load(Ordering::SeqCst) >= 2));
         stop.stop();
         let thread = watch.thread;
@@ -687,7 +666,12 @@ mod tests {
     fn the_first_poll_waits_one_interval() {
         let (watcher, calls) = scripted(vec![vec!["too early"]]);
         let stop = StopToken::new();
-        let watch = run_watch(Box::new(watcher), fixed(300), &stop, &Diagnostics::new());
+        let watch = run_watch(
+            Box::new(watcher),
+            fixed(300),
+            &stop,
+            &Diagnostics::default(),
+        );
         let inbox = watch.inbox();
         std::thread::sleep(Duration::from_millis(40));
         assert_eq!(calls.load(Ordering::SeqCst), 0, "nothing polled at t≈0");
@@ -695,7 +679,7 @@ mod tests {
         watch.end();
     }
 
-    /// The doorbell path: a [`poke`](Watch::poke) — where an inbound `webhook`, an
+    /// The doorbell path: a [`poke`](Watch::poke_handle) — where an inbound `webhook`, an
     /// `afkd_trigger` step and the operator `[t]` key all arrive — makes the watch
     /// poll **now** instead of at the next tick. Asserted against a deliberately long
     /// interval, so a poll inside the test's patience can only be the poke.
@@ -708,12 +692,12 @@ mod tests {
             Box::new(watcher),
             DurationSpec::Fixed(Duration::from_secs(3600)),
             &stop,
-            &Diagnostics::new(),
+            &Diagnostics::default(),
         );
         let inbox = watch.inbox();
         assert_eq!(calls.load(Ordering::SeqCst), 0, "nothing polled yet");
 
-        watch.poke_handle().poke();
+        watch.poke_handle().request();
         let mut seen = Vec::new();
         assert!(
             eventually(|| {
@@ -736,11 +720,11 @@ mod tests {
             Box::new(watcher),
             DurationSpec::Fixed(Duration::from_secs(3600)),
             &stop,
-            &Diagnostics::new(),
+            &Diagnostics::default(),
         );
         let handle = watch.poke_handle();
         assert_eq!(calls.load(Ordering::SeqCst), 0);
-        handle.poke();
+        handle.request();
         assert!(
             eventually(|| calls.load(Ordering::SeqCst) >= 1),
             "the detached handle woke the watch"
@@ -758,7 +742,7 @@ mod tests {
             Box::new(watcher),
             DurationSpec::Fixed(Duration::from_secs(3600)),
             &stop,
-            &Diagnostics::new(),
+            &Diagnostics::default(),
         );
         watch.end();
         let settled = calls.load(Ordering::SeqCst);
@@ -794,7 +778,7 @@ mod tests {
 
         /// Someone speaks on the unit. `at` orders the comments within one read.
         fn say(self: &Arc<Self>, id: &str, author: &str, body: &str, at: u64) -> &Arc<Self> {
-            crate::lock(&self.comments).push(WatchedComment {
+            lock(&self.comments).push(WatchedComment {
                 id: id.into(),
                 author: author.into(),
                 author_name: author.into(),
@@ -815,7 +799,7 @@ mod tests {
                 if thread.unreachable.load(Ordering::SeqCst) {
                     return None;
                 }
-                Some(crate::lock(&thread.comments).clone())
+                Some(lock(&thread.comments).clone())
             })
         }
     }
@@ -867,7 +851,7 @@ mod tests {
         let scratch = scratch_with_brief();
         let watcher = comment_watcher(&thread, &["c1"], &memory, scratch.path());
         let stop = StopToken::new();
-        let watch = run_watch(Box::new(watcher), hourly(), &stop, &Diagnostics::new());
+        let watch = run_watch(Box::new(watcher), hourly(), &stop, &Diagnostics::default());
         let inbox = watch.inbox();
 
         // The human speaks with the run in flight but past the last tick it will get.
@@ -884,7 +868,7 @@ mod tests {
         );
         assert!(unheard.any(), "the run is not finished after all");
 
-        let delivered = crate::lock(&memory.history).clone();
+        let delivered = lock(&memory.history).clone();
         assert_eq!(delivered.len(), 1, "{delivered:?}");
         assert!(
             delivered[0].contains(AFTER_ROUND),
@@ -912,13 +896,13 @@ mod tests {
         let scratch = scratch_with_brief();
         let watcher = comment_watcher(&thread, &["c1"], &memory, scratch.path());
         let stop = StopToken::new();
-        let watch = run_watch(Box::new(watcher), hourly(), &stop, &Diagnostics::new());
+        let watch = run_watch(Box::new(watcher), hourly(), &stop, &Diagnostics::default());
 
         let unheard = watch.end_with_sweep(&stop);
-        assert_eq!(unheard, Unheard::none());
+        assert_eq!(unheard, Unheard::default());
         assert!(!unheard.any());
         assert_eq!(thread.fetches(), 1, "exactly one extra comment read");
-        assert!(crate::lock(&memory.history).is_empty());
+        assert!(lock(&memory.history).is_empty());
     }
 
     /// A daemon going down does not spend a network read on the way out, and reports
@@ -930,11 +914,11 @@ mod tests {
         let scratch = scratch_with_brief();
         let watcher = comment_watcher(&thread, &["c1"], &memory, scratch.path());
         let stop = StopToken::new();
-        let watch = run_watch(Box::new(watcher), hourly(), &stop, &Diagnostics::new());
+        let watch = run_watch(Box::new(watcher), hourly(), &stop, &Diagnostics::default());
         thread.say("c2", "robin", LATE, 200);
 
         stop.stop();
-        assert_eq!(watch.end_with_sweep(&stop), Unheard::none());
+        assert_eq!(watch.end_with_sweep(&stop), Unheard::default());
         assert_eq!(thread.fetches(), 0, "no upstream call on the way down");
     }
 
@@ -949,11 +933,11 @@ mod tests {
         let scratch = scratch_with_brief();
         let watcher = comment_watcher(&thread, &["c1"], &memory, scratch.path());
         let stop = StopToken::new();
-        let watch = run_watch(Box::new(watcher), hourly(), &stop, &Diagnostics::new());
+        let watch = run_watch(Box::new(watcher), hourly(), &stop, &Diagnostics::default());
         thread.say("c2", "robin", LATE, 200);
         thread.unreachable.store(true, Ordering::SeqCst);
 
-        assert_eq!(watch.end_with_sweep(&stop), Unheard::none());
+        assert_eq!(watch.end_with_sweep(&stop), Unheard::default());
         assert_eq!(thread.fetches(), 1, "it did try");
 
         thread.unreachable.store(false, Ordering::SeqCst);
@@ -970,7 +954,7 @@ mod tests {
     fn messages_the_run_never_drained_count_as_unheard() {
         let (watcher, calls) = scripted(vec![vec!["the reviewer never heard this"]]);
         let stop = StopToken::new();
-        let watch = run_watch(Box::new(watcher), fixed(5), &stop, &Diagnostics::new());
+        let watch = run_watch(Box::new(watcher), fixed(5), &stop, &Diagnostics::default());
         // Two polls: the second wait cannot start until the first poll's push is done.
         assert!(
             eventually(|| calls.load(Ordering::SeqCst) >= 2),
@@ -989,12 +973,12 @@ mod tests {
 
         // The control leg: the same watch with the inbox actually drained is finished.
         let (watcher, calls) = scripted(vec![vec!["the implementer read this one"]]);
-        let watch = run_watch(Box::new(watcher), fixed(5), &stop, &Diagnostics::new());
+        let watch = run_watch(Box::new(watcher), fixed(5), &stop, &Diagnostics::default());
         let inbox = watch.inbox();
         assert!(eventually(|| calls.load(Ordering::SeqCst) >= 2));
         assert_eq!(inbox.drain().len(), 1, "an agent took it");
         let unheard = watch.end_with_sweep(&stop);
-        assert_eq!(unheard, Unheard::none());
+        assert_eq!(unheard, Unheard::default());
         assert!(!unheard.any());
     }
 
@@ -1043,10 +1027,10 @@ mod tests {
         let scratch = scratch_with_brief();
         let watcher = comment_watcher(&thread, &["c1"], &memory, scratch.path());
         let stop = StopToken::new();
-        let watch = run_watch(Box::new(watcher), hourly(), &stop, &Diagnostics::new());
+        let watch = run_watch(Box::new(watcher), hourly(), &stop, &Diagnostics::default());
 
-        assert_eq!(watch.end_with_sweep(&stop), Unheard::none());
-        assert!(crate::lock(&memory.history).is_empty());
+        assert_eq!(watch.end_with_sweep(&stop), Unheard::default());
+        assert!(lock(&memory.history).is_empty());
     }
 
     /// **Parity.** A polled message and a swept one are the same render of the same
@@ -1091,5 +1075,64 @@ mod tests {
             "…over a fixture with something in it:\n{}",
             polled[0]
         );
+    }
+
+    // --- The comments section ---
+
+    /// A comment as the section renders it: only the display handle and the body are
+    /// read.
+    fn said(author_name: &str, body: &str) -> WatchedComment {
+        WatchedComment {
+            id: String::new(),
+            author: String::new(),
+            author_name: author_name.into(),
+            body: body.into(),
+            at: std::time::UNIX_EPOCH,
+        }
+    }
+
+    /// Two speakers in a disagreeing thread: each line is attributed, and the slice
+    /// order (oldest-first, as the read sorts it) is the rendered order.
+    #[test]
+    fn two_commenters_each_get_their_own_attributed_line() {
+        let alice = said("alice", "this breaks the retry path when the token expires");
+        let bob = said(
+            "bob",
+            "disagree, the retry path already handles that — see #412",
+        );
+        assert_eq!(
+            comments_section(&[&alice, &bob]),
+            "\n\n## New comments\n\
+             \n**alice:** this breaks the retry path when the token expires\n\
+             \n**bob:** disagree, the retry path already handles that — see #412\n"
+        );
+    }
+
+    /// The inputs that actually break a formatter: a multi-line body (whose interior
+    /// newlines must survive), trailing whitespace (normalized to exactly one blank
+    /// line between paragraphs), wide CJK + emoji, a body that itself contains `**`
+    /// so the prefix is not confusable with the body's own markup, and an author
+    /// whose handle is not ASCII.
+    #[test]
+    fn adversarial_bodies_keep_their_shape_and_gain_only_the_prefix() {
+        let alice = said(
+            "alice",
+            "first line\nsecond line\n\nthird after a gap   \n\n\n",
+        );
+        let chan = said(
+            "陳大文",
+            "看起来不对 🚨 — the **bold** claim in §2 is wrong",
+        );
+        let bob = said("bob", "");
+        let s = comments_section(&[&alice, &chan, &bob]);
+        assert_eq!(
+            s,
+            "\n\n## New comments\n\
+             \n**alice:** first line\nsecond line\n\nthird after a gap\n\
+             \n**陳大文:** 看起来不对 🚨 — the **bold** claim in §2 is wrong\n\
+             \n**bob:** \n"
+        );
+        // The interior blank line is the body's own; it is not swallowed.
+        assert!(s.contains("second line\n\nthird after a gap"), "{s}");
     }
 }

@@ -148,7 +148,7 @@ use std::collections::BTreeMap;
 
 use unicode_width::UnicodeWidthStr;
 
-use afkd_engine::log::JsonlTraceSink;
+use afkd_engine::log::{JsonlTraceSink, RUN_LOG_FILE, TRACE_FILE};
 use afkd_engine::logclock::StampTime;
 use afkd_engine::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceNode, TraceSink};
 use afkd_tui::tracetree::Node;
@@ -156,10 +156,9 @@ use afkd_tui::treeview::{flatten, kind_glyph, node_line, PeekLine};
 use afkd_tui::{CardModel, DashboardModel, TraceTree};
 
 use crate::backfill::backfill_latest_runs;
-use crate::logfile::RUN_LOG_FILE;
 use crate::paths::RUNS_LEAF;
 use crate::proto::{Frame, Meta, ReloadOutcome, ServiceState};
-use crate::tracefile::{read_trace_events, TRACE_FILE};
+use crate::tracefile::read_trace_events;
 use crate::{ProbeFinding, ProbeOutcome, ReadinessReport};
 
 /// A fixed civil stamp for the fixture. Year **2026** so the `trace.jsonl` round-trip

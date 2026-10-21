@@ -171,14 +171,6 @@ fn observed_form(cwd: &Path, root: &Path) -> PathBuf {
     joined.components().collect()
 }
 
-/// A configured root paired with the form the watcher will report its events in.
-struct ClassifiedRoot<'a> {
-    /// The `paths` entry **as written** — what a watch error names.
-    entry: &'a Path,
-    /// Its [`observed_form`] — what the plan and the scope reason about.
-    observed: PathBuf,
-}
-
 /// Classify each configured root and decide the OS watches to place (see the module
 /// doc). Runs **before** the watcher is built, since its callback needs the scope.
 ///
@@ -194,45 +186,39 @@ fn plan_watches(roots: &[PathBuf]) -> Result<WatchPlan, FsWatchError> {
         std::env::current_dir().map_err(|e| FsWatchError::new(Path::new(""), e.to_string()))?;
 
     let mut scope = WatchScope::default();
-    // Split by class in one pass, so a file root inside a directory root is recognised
-    // below whatever order the two were written in.
-    let mut dirs: Vec<ClassifiedRoot> = Vec::new();
-    let mut files: Vec<ClassifiedRoot> = Vec::new();
+    let mut watches: Vec<PlannedWatch> = Vec::new();
+    // Split by class in one pass — each `paths` entry as written (what a watch error
+    // names) beside its [`observed_form`] (what the plan and the scope reason about) —
+    // so a file root inside a directory root is recognised below whatever order the
+    // two were written in.
+    let mut files: Vec<(&Path, PathBuf)> = Vec::new();
     for root in roots {
         let meta =
             std::fs::symlink_metadata(root).map_err(|e| FsWatchError::new(root, e.to_string()))?;
         let observed = observed_form(&cwd, root);
-        let classified = ClassifiedRoot {
-            entry: root,
-            observed: observed.clone(),
-        };
         if meta.is_dir() {
-            scope.dirs.push(observed);
-            dirs.push(classified);
+            scope.dirs.push(observed.clone());
+            watches.push(PlannedWatch {
+                target: observed,
+                mode: RecursiveMode::Recursive,
+                root: root.clone(),
+            });
         } else {
-            scope.files.push(observed);
-            files.push(classified);
+            scope.files.push(observed.clone());
+            files.push((root.as_path(), observed));
         }
     }
 
-    let mut watches: Vec<PlannedWatch> = dirs
-        .into_iter()
-        .map(|dir| PlannedWatch {
-            target: dir.observed,
-            mode: RecursiveMode::Recursive,
-            root: dir.entry.to_path_buf(),
-        })
-        .collect();
-    for file in files {
+    for (entry, observed) in files {
         // A recursive watch above it already delivers this file's events; adding a
         // non-recursive watch on the parent would re-insert that path with the
         // non-recursive flag and stop new sub-directories being picked up.
-        if scope.dirs.iter().any(|dir| file.observed.starts_with(dir)) {
+        if scope.dirs.iter().any(|dir| observed.starts_with(dir)) {
             continue;
         }
         // The observed form is absolute, so only the origin itself has no parent — and
         // the origin is a directory, so it never reaches here.
-        let Some(parent) = file.observed.parent().map(Path::to_path_buf) else {
+        let Some(parent) = observed.parent().map(Path::to_path_buf) else {
             continue;
         };
         if watches.iter().any(|w| w.target == parent) {
@@ -241,7 +227,7 @@ fn plan_watches(roots: &[PathBuf]) -> Result<WatchPlan, FsWatchError> {
         watches.push(PlannedWatch {
             target: parent,
             mode: RecursiveMode::NonRecursive,
-            root: file.entry.to_path_buf(),
+            root: entry.to_path_buf(),
         });
     }
     Ok(WatchPlan { watches, scope })
@@ -377,48 +363,36 @@ fn forward_to(
 /// event carries `[from, to]` in order, so the first path is the delete and the
 /// second the modify.
 fn coarsen(event: &Event) -> Vec<PathEvent> {
-    let kinds: Vec<EventKind> = match event.kind {
-        NotifyKind::Create(_) => return one(&event.paths, EventKind::Create),
-        NotifyKind::Remove(_) => return one(&event.paths, EventKind::Delete),
-        NotifyKind::Modify(ModifyKind::Name(RenameMode::To)) => {
-            return one(&event.paths, EventKind::Modify)
-        }
-        NotifyKind::Modify(ModifyKind::Name(RenameMode::From)) => {
-            return one(&event.paths, EventKind::Delete)
+    let kind = match event.kind {
+        NotifyKind::Create(_) => EventKind::Create,
+        NotifyKind::Remove(_) | NotifyKind::Modify(ModifyKind::Name(RenameMode::From)) => {
+            EventKind::Delete
         }
         NotifyKind::Modify(ModifyKind::Name(RenameMode::Both)) => {
             // `[from, to]`: the temp vanished (delete), the target changed (modify).
-            event
+            return event
                 .paths
                 .iter()
                 .enumerate()
-                .map(|(i, _)| {
-                    if i == 0 {
+                .map(|(i, p)| {
+                    let kind = if i == 0 {
                         EventKind::Delete
                     } else {
                         EventKind::Modify
-                    }
+                    };
+                    PathEvent::new(p.clone(), kind)
                 })
-                .collect()
+                .collect();
         }
-        // Any other modify (data write, metadata, an unspecified rename) is a
-        // content change of the touched path(s).
-        NotifyKind::Modify(_) => return one(&event.paths, EventKind::Modify),
+        // A rename's destination, and any other modify (data write, metadata, an
+        // unspecified rename), is a content change of the touched path(s).
+        NotifyKind::Modify(_) => EventKind::Modify,
         // Access / Other / Any: not a create/modify/delete the engine runs on.
         _ => return Vec::new(),
     };
+    // One coarse event per path (most OS events touch a single path; a few carry more).
     event
         .paths
-        .iter()
-        .zip(kinds)
-        .map(|(p, k)| PathEvent::new(p.clone(), k))
-        .collect()
-}
-
-/// One coarse [`PathEvent`] of `kind` per path in `paths` (most OS events touch a
-/// single path; a few carry more).
-fn one(paths: &[PathBuf], kind: EventKind) -> Vec<PathEvent> {
-    paths
         .iter()
         .map(|p| PathEvent::new(p.clone(), kind))
         .collect()

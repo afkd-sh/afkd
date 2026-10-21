@@ -52,13 +52,6 @@ const FAKE_NOW_ENV: &str = "AFKD_FAKE_NOW";
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemWallClock;
 
-impl SystemWallClock {
-    /// The real system wall clock.
-    pub fn new() -> Self {
-        Self
-    }
-}
-
 impl WallClock for SystemWallClock {
     fn civil_now(&self, tz: &str) -> CivilTime {
         civil_at(now_instant(), &resolve_zone(tz))
@@ -366,7 +359,7 @@ mod tests {
 
     #[test]
     fn unix_now_reads_the_real_clock() {
-        let reading = SystemWallClock::new().unix_now();
+        let reading = SystemWallClock.unix_now();
         let real = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .expect("after the epoch")
@@ -382,7 +375,7 @@ mod tests {
     fn civil_now_reads_the_real_clock_in_utc() {
         // Smoke-test the real path: a UTC read yields a plausible civil time (the
         // adapter does not panic and fills every field).
-        let civil = SystemWallClock::new().civil_now("UTC");
+        let civil = SystemWallClock.civil_now("UTC");
         assert!(civil.year >= 2024);
         assert!(civil.month >= 1 && civil.month <= 12);
         assert!(civil.day >= 1 && civil.day <= 31);

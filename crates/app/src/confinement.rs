@@ -184,7 +184,7 @@ fn decide_confiner(
 /// chokepoint, ADR-0011 §5, rather than silently under-confining.) Runs at run
 /// time only, never in the hermetic `build_services` (ADR-0010).
 pub fn bwrap_available() -> bool {
-    cfg!(target_os = "linux") && which_on_path(BWRAP).is_some()
+    cfg!(target_os = "linux") && afkd_system::readiness::which_on_path(BWRAP).is_some()
 }
 
 /// The human-readable reason no backend was selected, for the fail-closed
@@ -206,27 +206,6 @@ fn unavailable_reason_for(is_linux: bool) -> String {
             "no confinement backend is available for this OS \
              (the `{BWRAP}` backend is Linux-only)"
         )
-    }
-}
-
-/// Look up `program` on `PATH`, returning the first executable match — a minimal,
-/// dependency-free `which`. Used by [`bwrap_available`]; a liveness probe, never
-/// run during hermetic construction (ADR-0010).
-fn which_on_path(program: &str) -> Option<std::path::PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).find_map(|dir| {
-        let candidate = dir.join(program);
-        is_executable_file(&candidate).then_some(candidate)
-    })
-}
-
-/// Whether `path` is a regular file the current user may execute (`+x`). A best
-/// guess sufficient for a `PATH` probe; the chokepoint's spawn is the real test.
-fn is_executable_file(path: &std::path::Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    match std::fs::metadata(path) {
-        Ok(meta) => meta.is_file() && (meta.permissions().mode() & 0o111 != 0),
-        Err(_) => false,
     }
 }
 
@@ -383,50 +362,5 @@ s :: service(interval) {
         let other = unavailable_reason_for(false);
         assert!(other.contains(BWRAP), "{other}");
         assert!(other.contains("Linux-only"), "{other}");
-    }
-
-    #[test]
-    fn bwrap_probe_finds_a_program_on_path() {
-        // The probe finds a ubiquitous program; bwrap availability is environment
-        // dependent and asserted via `bwrap_available()` in the selection test.
-        assert!(which_on_path("sh").is_some(), "sh must be on PATH");
-        assert!(which_on_path("definitely-not-a-real-binary-xyz").is_none());
-    }
-
-    #[test]
-    fn is_executable_file_requires_a_regular_file_with_the_x_bit() {
-        // The `PATH` probe's actual predicate. `bwrap_probe_finds_a_program_on_path` only
-        // reaches the absent arm (`metadata` errors), so a probe that accepted *any*
-        // existing entry passed it — these are the entries that tell the two apart. Asserted
-        // on the helper rather than through `which_on_path` because reaching it that way
-        // means mutating the process-wide `PATH`, which no parallel test may do.
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::TempDir::new().unwrap();
-
-        // Present but not executable: the `mode & 0o111` conjunct is the only rejector.
-        let plain = dir.path().join(BWRAP);
-        std::fs::write(&plain, b"#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(!is_executable_file(&plain), "a 0644 file is not a match");
-        // The same file, `+x` for the owner: a match.
-        std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o744)).unwrap();
-        assert!(is_executable_file(&plain), "a 0744 file is a match");
-
-        // A *directory* named like the tool is the adversarial entry: 0755 satisfies
-        // `mode & 0o111`, so only the `is_file()` conjunct rejects it.
-        let subdir = dir.path().join("dir");
-        std::fs::create_dir(&subdir).unwrap();
-        assert!(
-            !is_executable_file(&subdir),
-            "an executable *directory* is not a match",
-        );
-
-        // A dangling symlink: `metadata` follows the link, so this lands on the `Err` arm.
-        let dangling = dir.path().join("dangling");
-        std::os::unix::fs::symlink(dir.path().join("absent"), &dangling).unwrap();
-        assert!(
-            !is_executable_file(&dangling),
-            "a dangling symlink is not a match",
-        );
     }
 }

@@ -78,11 +78,10 @@ pub mod webhook;
 pub mod worktree;
 
 pub use clock::SystemClock;
-pub use command::ShellCommandRunner;
 pub use fs::RealFileSystem;
-pub use fswatch::{FsWatchError, LazyFsWatch, SystemFsWatch};
+pub use fswatch::LazyFsWatch;
 pub use logclock::SystemLogClock;
-pub use prefix::{drain_capturing, pump_prefixed, pump_to_sink, source_prefix, LinePrefix};
+pub use prefix::{drain_capturing, source_prefix, LinePrefix};
 pub use readiness::{probe_host, ProbeFinding, ProbeOutcome, ReadinessReport};
 pub use service::{ServiceDef, ServiceRunner};
 pub use signals::{Reload, SignalListener, SignalObserver};

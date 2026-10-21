@@ -724,7 +724,7 @@ fn daily_trigger_factory(
         cfg.timezone,
     ));
     let base = RunContext::new(&ctx.root, ctx.scratch_root.clone(), RunToken::new("base"));
-    let mut trigger = CalendarTrigger::new(schedule, Box::new(SystemWallClock::new()), base)
+    let mut trigger = CalendarTrigger::new(schedule, Box::new(SystemWallClock), base)
         .with_report(ctx.report.clone());
     if let Some(due) = due_tracker(settings, ctx, DAILY_KIND)? {
         trigger = trigger.with_due(due);
@@ -754,7 +754,7 @@ fn hourly_trigger_factory(
         cfg.timezone,
     ));
     let base = RunContext::new(&ctx.root, ctx.scratch_root.clone(), RunToken::new("base"));
-    let mut trigger = CalendarTrigger::new(schedule, Box::new(SystemWallClock::new()), base)
+    let mut trigger = CalendarTrigger::new(schedule, Box::new(SystemWallClock), base)
         .with_report(ctx.report.clone());
     if let Some(due) = due_tracker(settings, ctx, HOURLY_KIND)? {
         trigger = trigger.with_due(due);
@@ -812,7 +812,7 @@ fn monthly_trigger_factory(
             file: PathBuf::new(),
         });
     }
-    let mut trigger = CalendarTrigger::new(schedule, Box::new(SystemWallClock::new()), base)
+    let mut trigger = CalendarTrigger::new(schedule, Box::new(SystemWallClock), base)
         .with_report(ctx.report.clone());
     if let Some(due) = due_tracker(settings, ctx, MONTHLY_KIND)? {
         trigger = trigger.with_due(due);
@@ -869,7 +869,7 @@ fn fswatch_trigger_factory(
         Box::new(LazyFsWatch::new(roots)),
         filter,
         cfg.debounce,
-        Arc::new(SystemClock::new()),
+        Arc::new(SystemClock),
         base,
     );
     Ok(BuiltTrigger {
@@ -2225,7 +2225,7 @@ mod tests {
             let runner = Arc::clone(&runner);
             let stop = stop.clone();
             std::thread::spawn(move || {
-                trigger.drive(runner.as_ref(), &SystemClock::new(), &stop);
+                trigger.drive(runner.as_ref(), &SystemClock, &stop);
             })
         };
 
@@ -2328,7 +2328,7 @@ mod tests {
             let runner = Arc::clone(&runner);
             let stop = stop.clone();
             std::thread::spawn(move || {
-                trigger.drive(runner.as_ref(), &SystemClock::new(), &stop);
+                trigger.drive(runner.as_ref(), &SystemClock, &stop);
             })
         };
         (runner, ran, driver, stop)
@@ -2441,7 +2441,7 @@ mod tests {
 
         let (counting, _ran) = CountingSteps::new();
         let stop = afkd_engine::sync::StopToken::new();
-        let outcome = built.trigger.drive(&counting, &SystemClock::new(), &stop);
+        let outcome = built.trigger.drive(&counting, &SystemClock, &stop);
         let afkd_engine::trigger::DriveOutcome::Faulted(reason) = outcome else {
             unreachable!("an absent watched root must fault the service, got {outcome:?}")
         };

@@ -2132,7 +2132,7 @@ pub(crate) fn seed_from_snapshot(
     // attach that labels which daemon the header watches.
     model.target = target.display();
     // Read the real wall clock once (ADR-0034 §1): seconds since local midnight at attach.
-    let civil = SystemWallClock::new().civil_now("");
+    let civil = SystemWallClock.civil_now("");
     let started_tod =
         u32::from(civil.hour) * 3600 + u32::from(civil.minute) * 60 + u32::from(civil.second);
     model.set_started_tod(started_tod);

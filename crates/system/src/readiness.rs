@@ -157,14 +157,14 @@ fn probe_one(
     confiner: Option<&dyn Confiner>,
     process_groups: &Arc<ChildProcessGroups>,
 ) -> ProbeFinding {
-    let label = label_of(req);
-    // The target disambiguates a sandbox row (its policy name); an executable row's
-    // `label` already is its identity, so it carries no target.
-    let target = match req {
-        HostRequirement::Confinable { name, .. } | HostRequirement::Skill { name, .. } => {
-            Some(name.clone())
-        }
-        HostRequirement::Executable { .. } => None,
+    // A short label for the finding row (ADR-0014 §8): the program name for an
+    // executable probe, `sandbox` for the confinement probe, `skill` for the
+    // skill-resolution probe. The target disambiguates a sandbox or skill row (its
+    // name); an executable row's label already is its identity, so it carries none.
+    let (label, target) = match req {
+        HostRequirement::Executable { program, .. } => (program.clone(), None),
+        HostRequirement::Confinable { name, .. } => ("sandbox".to_string(), Some(name.clone())),
+        HostRequirement::Skill { name, .. } => ("skill".to_string(), Some(name.clone())),
     };
     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match req {
         HostRequirement::Executable {
@@ -196,17 +196,6 @@ fn probe_one(
     }
 }
 
-/// A short label for a requirement's finding row (ADR-0014 §8): the program name
-/// for an executable probe, `sandbox` for the confinement probe, `skill` for the
-/// skill-resolution probe (whose name is its target, not its label).
-fn label_of(req: &HostRequirement) -> String {
-    match req {
-        HostRequirement::Executable { program, .. } => program.clone(),
-        HostRequirement::Confinable { .. } => "sandbox".to_string(),
-        HostRequirement::Skill { .. } => "skill".to_string(),
-    }
-}
-
 /// Probe an executable requirement: resolve it on `PATH`, then spawn it with its
 /// benign probe args through the one chokepoint, time-bounded (ADR-0014 §3/§12).
 ///
@@ -234,7 +223,7 @@ fn probe_executable(
     let spec = SpawnSpec::new(program)
         .args(probe_args.to_vec())
         .stdio(SpawnStdio::PipedCapture);
-    match run_bounded(process_groups, &spec) {
+    match run_bounded(process_groups, &spec, PROBE_TIMEOUT) {
         Ok(stdout) => (ProbeOutcome::Ready, version_reason(&stdout)),
         Err(BoundedError::SpawnFailed(why)) => (
             ProbeOutcome::Indeterminate,
@@ -380,22 +369,14 @@ enum BoundedError {
     TimedOut,
 }
 
-/// Spawn `spec` through the chokepoint and wait at most [`PROBE_TIMEOUT`], reaping
-/// it on a thread so the wait can be bounded; on timeout, kill the group through
-/// the chokepoint's escalation and return [`BoundedError::TimedOut`].
+/// Spawn `spec` through the chokepoint and wait at most `timeout` (the probes pass
+/// [`PROBE_TIMEOUT`]; a test passes less, to drive the timed-out branch quickly),
+/// reaping it on a thread so the wait can be bounded; on timeout, kill the group
+/// through the chokepoint's escalation and return [`BoundedError::TimedOut`].
 ///
 /// Any exit status counts as "ran" (ADR-0014 §12: the lean is resolve + benign
 /// run, not an exit-code assertion) — only a spawn failure or a timeout is a gap.
 fn run_bounded(
-    process_groups: &Arc<ChildProcessGroups>,
-    spec: &SpawnSpec,
-) -> Result<String, BoundedError> {
-    run_bounded_with(process_groups, spec, PROBE_TIMEOUT)
-}
-
-/// [`run_bounded`] with an explicit `timeout` — split out so a test can drive the
-/// timed-out branch quickly without waiting the full [`PROBE_TIMEOUT`].
-fn run_bounded_with(
     process_groups: &Arc<ChildProcessGroups>,
     spec: &SpawnSpec,
     timeout: Duration,
@@ -436,10 +417,10 @@ fn run_bounded_with(
 }
 
 /// Look up `program` on `PATH`, returning the first executable match — a minimal,
-/// dependency-free `which` (the same shape the confinement wiring uses for its own
-/// backend probe). OS-touching, so it lives here on the system side, never in the
-/// engine declaration.
-fn which_on_path(program: &str) -> Option<PathBuf> {
+/// dependency-free `which`, shared by the executable probe and the confinement
+/// wiring's own backend probe. OS-touching, so it lives here on the system side,
+/// never in the engine declaration.
+pub fn which_on_path(program: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path).find_map(|dir| {
         let candidate = dir.join(program);
@@ -448,7 +429,7 @@ fn which_on_path(program: &str) -> Option<PathBuf> {
 }
 
 /// Whether `path` is a regular file the current user may execute (`+x`). A best
-/// guess sufficient for a `PATH` probe; the benign spawn is the real test.
+/// guess sufficient for a `PATH` probe; the spawn is the real test.
 fn is_executable_file(path: &std::path::Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     match std::fs::metadata(path) {
@@ -700,7 +681,7 @@ mod tests {
         // The default-timeout path: a fast benign run completes within budget.
         let pg = ChildProcessGroups::new();
         let spec = SpawnSpec::new("true").stdio(SpawnStdio::PipedCapture);
-        assert!(run_bounded(&pg, &spec).is_ok());
+        assert!(run_bounded(&pg, &spec, PROBE_TIMEOUT).is_ok());
     }
 
     #[test]
@@ -711,7 +692,7 @@ mod tests {
         let bad =
             SpawnSpec::new("definitely-not-a-real-binary-xyz").stdio(SpawnStdio::PipedCapture);
         assert!(matches!(
-            run_bounded(&pg, &bad),
+            run_bounded(&pg, &bad, PROBE_TIMEOUT),
             Err(BoundedError::SpawnFailed(_))
         ));
     }
@@ -726,7 +707,7 @@ mod tests {
             .arg("30")
             .stdio(SpawnStdio::PipedCapture);
         let started = std::time::Instant::now();
-        let result = run_bounded_with(&pg, &spec, Duration::from_millis(200));
+        let result = run_bounded(&pg, &spec, Duration::from_millis(200));
         assert!(matches!(result, Err(BoundedError::TimedOut)));
         // It returned promptly (killed), not after the full sleep.
         assert!(started.elapsed() < Duration::from_secs(10));
@@ -1042,5 +1023,42 @@ mod tests {
     fn which_finds_a_ubiquitous_program() {
         assert!(which_on_path("sh").is_some());
         assert!(which_on_path("definitely-not-a-real-binary-xyz").is_none());
+    }
+
+    #[test]
+    fn is_executable_file_requires_a_regular_file_with_the_x_bit() {
+        // The `PATH` probe's actual predicate. `which_finds_a_ubiquitous_program` only
+        // reaches the absent arm (`metadata` errors), so a probe that accepted *any*
+        // existing entry passed it — these are the entries that tell the two apart. Asserted
+        // on the helper rather than through `which_on_path` because reaching it that way
+        // means mutating the process-wide `PATH`, which no parallel test may do.
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::TempDir::new().unwrap();
+
+        // Present but not executable: the `mode & 0o111` conjunct is the only rejector.
+        let plain = dir.path().join("bwrap");
+        std::fs::write(&plain, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!is_executable_file(&plain), "a 0644 file is not a match");
+        // The same file, `+x` for the owner: a match.
+        std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o744)).unwrap();
+        assert!(is_executable_file(&plain), "a 0744 file is a match");
+
+        // A *directory* named like the tool is the adversarial entry: 0755 satisfies
+        // `mode & 0o111`, so only the `is_file()` conjunct rejects it.
+        let subdir = dir.path().join("dir");
+        std::fs::create_dir(&subdir).unwrap();
+        assert!(
+            !is_executable_file(&subdir),
+            "an executable *directory* is not a match",
+        );
+
+        // A dangling symlink: `metadata` follows the link, so this lands on the `Err` arm.
+        let dangling = dir.path().join("dangling");
+        std::os::unix::fs::symlink(dir.path().join("absent"), &dangling).unwrap();
+        assert!(
+            !is_executable_file(&dangling),
+            "a dangling symlink is not a match",
+        );
     }
 }

@@ -17,6 +17,7 @@
 //! crosses as [`ForgeUnits::VENDOR`] data).
 
 use std::collections::{BTreeMap, HashSet};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -26,22 +27,23 @@ use afkd_engine::action::ActionHandle;
 use afkd_engine::claimjournal::ClaimTracker;
 use afkd_engine::clock::{Clock, WaitOutcome};
 use afkd_engine::context::{RunContext, RunToken};
-use afkd_engine::log::{stdio_sink, JsonlTraceSink, LogSink, LogStream, RunFileTee};
+use afkd_engine::log::{stdio_sink, JsonlTraceSink, LogSink, LogStream, RunFileLog, RunFileTee};
 use afkd_engine::logclock::{EpochLogClock, LogClock};
 use afkd_engine::payload::Payload;
 use afkd_engine::queue::Lane;
 use afkd_engine::report::ReportHandle;
 use afkd_engine::run::RunGate;
+use afkd_engine::run_id::{run_id, RunKind};
 use afkd_engine::signal::Signal;
 use afkd_engine::step::{RunFacts, StepsRunner};
-use afkd_engine::sync::StopToken;
+use afkd_engine::sync::{lock, StopToken};
 use afkd_engine::trigger::{drive_poll_loop, DriveOutcome, PollBeat, Trigger};
 use afkd_lang::DurationSpec;
 
 use crate::brief;
 use crate::claim::CLAIM_RENEW;
 use crate::watch::{ClaimMemory, Unheard};
-use crate::{panic_message, unit_run_id, RunFileLog, TASK_FILE};
+use crate::{panic_message, TASK_FILE};
 
 /// How many **follow-up rounds** one run may run beyond its first: a round is earned
 /// only by text the run-end sweep found unheard (`crate::watch`), so each one needs a
@@ -64,25 +66,6 @@ pub struct Diagnostics {
 }
 
 impl Diagnostics {
-    /// The headless defaults: the console [`stdio_sink`] and the no-op report handle.
-    pub fn new() -> Self {
-        Self {
-            sink: stdio_sink(),
-            report: ReportHandle::noop(),
-        }
-    }
-
-    /// Route the diagnostic lines into `sink` (the per-service scrollback under
-    /// `run -i`).
-    pub fn set_sink(&mut self, sink: Arc<dyn LogSink>) {
-        self.sink = sink;
-    }
-
-    /// Raise the diagnostics as non-run `service_error` signals on `report`.
-    pub fn set_report(&mut self, report: ReportHandle) {
-        self.report = report;
-    }
-
     /// The status-signal handle, for the drive loop's own countdown reporting.
     pub fn report(&self) -> &ReportHandle {
         &self.report
@@ -112,8 +95,12 @@ impl Diagnostics {
 }
 
 impl Default for Diagnostics {
+    /// The headless defaults: the console [`stdio_sink`] and the no-op report handle.
     fn default() -> Self {
-        Self::new()
+        Self {
+            sink: stdio_sink(),
+            report: ReportHandle::noop(),
+        }
     }
 }
 
@@ -233,14 +220,6 @@ pub trait ForgeUnits: Send + Sync {
     /// Build the units half for `cfg`, talking to its upstream through `client`.
     fn new(client: Self::Client, cfg: &Self::Config) -> Self;
 
-    /// The run-id word for **this instance** (ADR-0050 §5): what the spine stamps into
-    /// a run id and a brief's source line. Defaults to [`RUN_KIND`](Self::RUN_KIND);
-    /// a units half whose word is data rather than a constant — one declared in a manifest,
-    /// say — overrides it.
-    fn run_kind(&self) -> &str {
-        Self::RUN_KIND
-    }
-
     /// The slice of `cfg` the spine itself drives on.
     fn spine(cfg: &Self::Config) -> SpineSettings;
 
@@ -271,24 +250,10 @@ pub trait ForgeUnits: Send + Sync {
         stop: &StopToken,
     ) -> Result<Option<Self::Unit>, ClaimFault<Self::Error>>;
 
-    /// Release one stale claim named by a journal key already split into its halves
-    /// (ADR-0059). Returns whether it was released — `false` leaves the journal entry
-    /// in place to retry on the next arm (a key whose location half the units half cannot
-    /// reconstruct).
-    fn release_stale_claim(&self, location: &str, number: u64, me: &Self::Identity) -> bool;
-
-    /// Release one stale claim named by the **whole** journal key (ADR-0059).
-    /// `None` means the key names nothing releasable, so the entry is dropped
-    /// unreleased; `Some(false)` leaves it to retry on the next arm.
-    ///
-    /// The default splits [`unit_key`](Self::unit_key)'s `<location>#<number>` shape
-    /// and defers to [`release_stale_claim`](Self::release_stale_claim). A units half
-    /// whose key is not that shape — a claim keyed on two opaque ids, say — overrides
-    /// this one instead, and its own diagnostics go through `diag`.
-    fn release_stale(&self, key: &str, me: &Self::Identity, _diag: &Diagnostics) -> Option<bool> {
-        let (location, number) = afkd_engine::claimjournal::split_unit_key(key)?;
-        Some(self.release_stale_claim(location, number, me))
-    }
+    /// Release one stale claim named by the journal key (ADR-0059). `None` means the
+    /// key names nothing releasable, so the entry is dropped unreleased; `Some(false)`
+    /// leaves it to retry on the next arm. Its own diagnostics go through `diag`.
+    fn release_stale(&self, key: &str, me: &Self::Identity, diag: &Diagnostics) -> Option<bool>;
 
     /// Refresh this unit's claim so a rival reads it as still live. Called every
     /// `renew_interval` for as long as the run holds the claim; best-effort, so a
@@ -541,7 +506,7 @@ pub struct UnitTrigger<U: ForgeUnits> {
     /// arrive — could previously do nothing for a *busy* trigger but queue one
     /// follow-up run behind the run in flight. Now it also wakes that run's watch, so
     /// the same doorbell re-reads the unit the agent is working on.
-    live_watch: Mutex<Option<Arc<crate::watch::WatchPoke>>>,
+    live_watch: Mutex<Option<Arc<RunGate>>>,
     /// The claim journal binding (ADR-0059): records a unit in-flight when claimed and
     /// clears it when the run completes, so a crash mid-run is recoverable. `None` off
     /// the headless run path (interactive/`validate`/`doctor`), where no reaping happens.
@@ -598,7 +563,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
             scratch_root: scratch_root.into(),
             working_dir: working_dir.into(),
             creds_env: settings.creds_env,
-            diag: Diagnostics::new(),
+            diag: Diagnostics::default(),
             naming_clock: Arc::new(EpochLogClock),
             run_log: None,
             trace_sink: None,
@@ -616,14 +581,14 @@ impl<U: ForgeUnits> UnitTrigger<U> {
     /// Route this trigger's own diagnostics into `sink`. The headless default is the
     /// console [`stdio_sink`].
     pub fn with_sink(mut self, sink: Arc<dyn LogSink>) -> Self {
-        self.diag.set_sink(sink);
+        self.diag.sink = sink;
         self
     }
 
     /// Raise this trigger's own diagnostics as non-run `service_error` signals on
     /// `report`. The headless default is the no-op handle.
     pub fn with_report(mut self, report: ReportHandle) -> Self {
-        self.diag.set_report(report);
+        self.diag.report = report;
         self
     }
 
@@ -925,7 +890,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
             return;
         }
         let claim = self.units.unit_claim(unit);
-        if crate::lock(&self.undelivered).insert(claim.clone()) {
+        if lock(&self.undelivered).insert(claim.clone()) {
             tracker.abandon(&key);
             self.diag.diagnose(&format!(
                 "afkd: could not deliver the terminal lifecycle for {key}; \
@@ -1030,7 +995,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
     fn hook_token(&self, unit: &U::Unit, moment: &str) -> RunToken {
         RunToken::new(format!(
             "{}-{}-{moment}",
-            self.units.run_kind(),
+            U::RUN_KIND,
             self.units.unit_id(unit)
         ))
     }
@@ -1082,7 +1047,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         loop {
             let mut outcome = UnitOutcome::Failed;
             let mut facts = RunFacts::none();
-            let mut unheard = Unheard::none();
+            let mut unheard = Unheard::default();
             for attempt in 1..=self.max_attempts {
                 n += 1;
                 (outcome, facts, unheard) = self.run_one_attempt(runner, stop, unit, n, &memory);
@@ -1144,22 +1109,28 @@ impl<U: ForgeUnits> UnitTrigger<U> {
             .map_or(&self.scratch_root, |(temp, _)| temp);
         // Mint the §5 run id (`…-<kind>-<id>-<attempt>`) once, shared by the dir and
         // the run token; `unit_key` stays the claim identity, untouched (§6a).
-        let name = unit_run_id(
-            &*self.naming_clock,
-            live_root,
-            self.units.run_kind(),
-            self.units.unit_id(unit),
-            n,
+        let name = run_id(
+            self.naming_clock.now_local(),
+            &RunKind::Unit {
+                kind: U::RUN_KIND,
+                id: self.units.unit_id(unit),
+                attempt: n,
+            },
+            |candidate| live_root.join(candidate).exists(),
         );
         let scratch = self.prepare_scratch(live_root, unit, &name);
         // Open this attempt's `run.log` inside the dir just minted and install it into
         // the tee for the run's extent (ADR-0050 §3/§4); the guard clears the tee — and
         // the armed `trace.jsonl` — on the way out.
+        let dir = live_root.join(&name);
         let run_log = RunFileLog::open(
             self.run_log.as_ref(),
             self.trace_sink.as_ref(),
-            live_root,
-            &name,
+            move |file| {
+                std::fs::File::create(dir.join(file))
+                    .ok()
+                    .map(|f| Box::new(f) as Box<dyn Write + Send>)
+            },
         );
         let mut ctx = self
             .unit_context(unit, scratch.clone(), RunToken::new(name))
@@ -1183,7 +1154,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
                 ctx = ctx.with_inbox(watch.inbox());
                 // Publish the poke handle for the extent of the run, so a doorbell
                 // arriving now reaches this watch (see `Trigger::run_now`).
-                *crate::lock(&self.live_watch) = Some(watch.poke_handle());
+                *lock(&self.live_watch) = Some(watch.poke_handle());
                 Some(LiveWatch {
                     watch: Some(watch),
                     published: &self.live_watch,
@@ -1224,11 +1195,35 @@ impl<U: ForgeUnits> UnitTrigger<U> {
 
     /// Create the attempt's run directory `<root>/<name>` and write the units half's
     /// scratch layout into it — `root` is `scratch_root`, or the temp base under
-    /// `persist_runs false`. Best-effort: a write failure is diagnosed (naming the
-    /// units half's `VENDOR` word) and surfaces later as a fault.
+    /// `persist_runs false`: the run dir, then each entry's parent and contents, in the
+    /// order the units half listed them, stopping at the first error. Best-effort: a
+    /// write failure is diagnosed (naming the units half's `VENDOR` word) and surfaces
+    /// later as a fault.
+    ///
+    /// The one chokepoint every units half crosses, which is why the untrusted-text frame
+    /// is applied here rather than in each units half's `brief_text`: the [`TASK_FILE`]
+    /// entry goes to disk under [`brief::framed`], carrying the units half's own source
+    /// line, and no plugin can route around the frame (ADR-0081 §2).
     fn prepare_scratch(&self, root: &Path, unit: &U::Unit, name: &str) -> PathBuf {
         let dir = root.join(name);
-        if let Err(e) = self.write_layout(&dir, unit) {
+        let write_layout = || -> std::io::Result<()> {
+            std::fs::create_dir_all(&dir)?;
+            let claim = self.units.unit_claim(unit);
+            for (rel, contents) in self.units.scratch_layout(unit) {
+                let path = dir.join(&rel);
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                let contents = if rel == Path::new(TASK_FILE) {
+                    brief::framed(U::VENDOR, U::RUN_KIND, &claim, &contents)
+                } else {
+                    contents
+                };
+                std::fs::write(path, contents)?;
+            }
+            Ok(())
+        };
+        if let Err(e) = write_layout() {
             let key = self.units.unit_key(unit);
             self.diag.diagnose(&format!(
                 "afkd: {} could not prepare scratch for {key}: {e}",
@@ -1236,31 +1231,6 @@ impl<U: ForgeUnits> UnitTrigger<U> {
             ));
         }
         dir
-    }
-
-    /// The layout write itself: the run dir, then each entry's parent and contents, in
-    /// the order the units half listed them, stopping at the first error.
-    ///
-    /// The one chokepoint every units half crosses, which is why the untrusted-text frame
-    /// is applied here rather than in each units half's `brief_text`: the [`TASK_FILE`]
-    /// entry goes to disk under [`brief::framed`], carrying the units half's own source
-    /// line, and no plugin can route around the frame (ADR-0081 §2).
-    fn write_layout(&self, dir: &Path, unit: &U::Unit) -> std::io::Result<()> {
-        std::fs::create_dir_all(dir)?;
-        let claim = self.units.unit_claim(unit);
-        for (rel, contents) in self.units.scratch_layout(unit) {
-            let path = dir.join(&rel);
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            let contents = if rel == Path::new(TASK_FILE) {
-                brief::framed(U::VENDOR, self.units.run_kind(), &claim, &contents)
-            } else {
-                contents
-            };
-            std::fs::write(path, contents)?;
-        }
-        Ok(())
     }
 }
 
@@ -1276,7 +1246,7 @@ struct LiveWatch<'a> {
     /// `Option` only so `Drop` — or the run-end sweep, on the path where the run
     /// returned normally — can take it by value; always `Some` until then.
     watch: Option<crate::watch::Watch>,
-    published: &'a Mutex<Option<Arc<crate::watch::WatchPoke>>>,
+    published: &'a Mutex<Option<Arc<RunGate>>>,
 }
 
 impl LiveWatch<'_> {
@@ -1287,14 +1257,14 @@ impl LiveWatch<'_> {
     /// `Drop` still runs afterwards and is idempotent over this: it clears an
     /// already-cleared handle and finds no watch to end.
     fn take(&mut self) -> Option<crate::watch::Watch> {
-        *crate::lock(self.published) = None;
+        *lock(self.published) = None;
         self.watch.take()
     }
 }
 
 impl Drop for LiveWatch<'_> {
     fn drop(&mut self) {
-        *crate::lock(self.published) = None;
+        *lock(self.published) = None;
         if let Some(watch) = self.watch.take() {
             watch.end();
         }
@@ -1436,8 +1406,8 @@ impl<U: ForgeUnits> Trigger for UnitTrigger<U> {
         // …and, when a run is in flight, its watch as well: on a busy trigger the gate
         // alone only queues a follow-up run behind the current run, which does nothing
         // for the unit that run is working on.
-        if let Some(watch) = crate::lock(&self.live_watch).as_ref() {
-            watch.poke();
+        if let Some(watch) = lock(&self.live_watch).as_ref() {
+            watch.request();
         }
     }
 }
@@ -1450,9 +1420,10 @@ mod tests {
 
     use super::*;
     use crate::claim::{is_claim, CLAIM_MARKER};
-    use crate::{lock, RUN_LOG_FILE, TASK_FILE};
+    use crate::TASK_FILE;
     use afkd_engine::claimjournal::ClaimJournal;
     use afkd_engine::control::ControlHandle;
+    use afkd_engine::log::RUN_LOG_FILE;
     use afkd_engine::payload::Item;
     use afkd_engine::queue::{QueueSlot, QueuedRunner};
     use afkd_engine::supervisor::ReportingRunner;
@@ -1537,7 +1508,7 @@ mod tests {
         claim_fatal: Mutex<Option<String>>,
         /// Locations whose stale claim the double can reconstruct and release.
         releasable: Mutex<Vec<String>>,
-        /// Every `release_stale_claim(location, number)` asked for, in order.
+        /// Every `release_stale` key the double split and released, in order.
         reaped: Mutex<Vec<String>>,
         /// Every scratch dir a `classify` was handed, in order.
         classified: Mutex<Vec<PathBuf>>,
@@ -1718,12 +1689,16 @@ mod tests {
             Ok(unit)
         }
 
-        fn release_stale_claim(&self, location: &str, number: u64, _me: &Me) -> bool {
+        fn release_stale(&self, key: &str, _me: &Me, _diag: &Diagnostics) -> Option<bool> {
+            let (location, number) = key
+                .rsplit_once('#')
+                .filter(|(location, _)| !location.is_empty())?;
+            let number: u64 = number.parse().ok()?;
             let releasable = lock(&self.script.releasable).contains(&location.to_string());
             if releasable {
                 lock(&self.script.reaped).push(format!("{location}#{number}"));
             }
-            releasable
+            Some(releasable)
         }
 
         fn unit_key(&self, unit: &ScriptUnit) -> String {
@@ -4156,7 +4131,7 @@ mod tests {
             unreachable!("the renewal double is driven through run_unit alone")
         }
 
-        fn release_stale_claim(&self, _location: &str, _number: u64, _me: &Me) -> bool {
+        fn release_stale(&self, _key: &str, _me: &Me, _diag: &Diagnostics) -> Option<bool> {
             unreachable!("the renewal double is driven through run_unit alone")
         }
 

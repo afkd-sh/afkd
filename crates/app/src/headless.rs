@@ -310,7 +310,7 @@ pub fn run_headless(
         control_sender.clone(),
         Arc::clone(&daemon),
         socket_host.clone(),
-        Arc::new(SystemClock::new()),
+        Arc::new(SystemClock),
         IDLE_COOL_DOWN,
         Arc::new(config.clone()),
     );
@@ -499,7 +499,7 @@ pub fn run_headless(
     let hostload_tick = socket_host.as_ref().map(|host| {
         let host = Arc::clone(host);
         let stop = hostload_stop.clone();
-        thread::spawn(move || sample_host_load_until(&host, &SystemClock::new(), &stop))
+        thread::spawn(move || sample_host_load_until(&host, &SystemClock, &stop))
     });
 
     // The reload forwarder: each SIGHUP wakes the main loop to reconcile. Detached; it
@@ -656,7 +656,7 @@ const SAMPLE_TICK: Duration = Duration::from_secs(1);
 /// inline closure) so a test can drive the loop with a flipped token and no thread, exactly as
 /// `Autoscale::run_ticks` is.
 fn sample_host_load_until(host: &SocketHost, clock: &dyn Clock, stop: &StopToken) {
-    let mut sampler = HostLoadSampler::new();
+    let mut sampler = HostLoadSampler::default();
     let _ = sampler.sample(); // prime the counters; the priming pass has no delta to report
     while clock.wait(SAMPLE_TICK, stop) == WaitOutcome::Elapsed {
         if let Some(load) = sampler.sample() {
@@ -1930,7 +1930,7 @@ mod tests {
             SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, None, None).unwrap();
         let stop = StopToken::new();
         stop.stop();
-        sample_host_load_until(&host, &SystemClock::new(), &stop);
+        sample_host_load_until(&host, &SystemClock, &stop);
     }
 
     #[test]
@@ -3705,7 +3705,7 @@ mod tests {
             control.clone(),
             Arc::clone(daemon),
             None,
-            Arc::new(SystemClock::new()),
+            Arc::new(SystemClock),
             IDLE_COOL_DOWN,
             Arc::new(Config::default()),
         )
@@ -4507,7 +4507,7 @@ mod tests {
             control.clone(),
             Arc::clone(&daemon),
             None,
-            Arc::new(SystemClock::new()),
+            Arc::new(SystemClock),
             IDLE_COOL_DOWN,
             Arc::new(old.clone()),
         );

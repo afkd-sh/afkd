@@ -516,13 +516,18 @@ impl CodexWorker {
         let (tx, rx) = mpsc::channel();
         let reaper = thread::spawn(move || {
             let stderr_drain = thread::spawn(move || match stderr {
-                Some(err) => drain_capturing(
-                    BufReader::new(err),
-                    err_capture
-                        .as_ref()
-                        .map(|(sink, prefix)| (sink.as_ref(), prefix.as_slice())),
-                    LogStream::Stderr,
-                ),
+                Some(err) => {
+                    drain_capturing(
+                        BufReader::new(err),
+                        err_capture
+                            .as_ref()
+                            .map(|(sink, prefix)| (sink.as_ref(), prefix.as_slice())),
+                        LogStream::Stderr,
+                        None,
+                        true,
+                    )
+                    .1
+                }
                 None => Vec::new(),
             });
             let buf = match stdout {

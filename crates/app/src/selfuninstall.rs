@@ -36,8 +36,8 @@ use std::time::{Duration, Instant};
 
 use afkd_lang::{instance_base, instance_name, name_segment, Config, MAX_INSTANCES};
 
-use crate::logfile::RUN_LOG_FILE;
 use crate::paths::{self, DefaultConfigPathError, Family};
+use afkd_engine::log::RUN_LOG_FILE;
 
 /// How long [`stop_daemon`] waits for the daemon's graceful drain to release the run
 /// lock before it refuses. A drain finishes the runs in flight, so a long agent run can

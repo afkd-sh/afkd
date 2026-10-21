@@ -136,7 +136,7 @@ use afkd_lang::{
     instance_base, DurationSpec, PluginSchema, SettingsEntry, SettingsError, SettingsTree,
     SettingsValue, Value, ValueType,
 };
-use afkd_system::{pump_to_sink, source_prefix, ChildProcessGroups, SpawnSpec, SpawnStdio};
+use afkd_system::{drain_capturing, source_prefix, ChildProcessGroups, SpawnSpec, SpawnStdio};
 
 use crate::pluginaction::{CallReply, ScopeRequest, ENTER, EXIT};
 use crate::plugins::PluginKind;
@@ -1056,20 +1056,19 @@ impl Wire {
         let (replies, framer) = spawn_framer(child.stdout.take());
         let stderr = child.stderr.take();
         // Streamed, not accumulated: this child lives for the arming (days, ADR-0082 §7),
-        // so the worker's `drain_capturing` — which keeps every byte — is the wrong shape
-        // here. The tag carries no `[service] ` column because a `ServiceCtx` holds the
+        // so the drain keeps no bytes, unlike a worker's. The tag carries no `[service] ` column because a `ServiceCtx` holds the
         // sink but no rendered service prefix; this is the same sink the spine's own
         // `Diagnostics` lines reach.
         let prefix = source_prefix(&[], &self.plugin, LogStream::Stderr);
         let sink = Arc::clone(&self.sink);
         let diagnostics = thread::spawn(move || {
             if let Some(err) = stderr {
-                let _ = pump_to_sink(
+                drain_capturing(
                     BufReader::new(err),
-                    &prefix,
-                    sink.as_ref(),
+                    Some((sink.as_ref(), &prefix)),
                     LogStream::Stderr,
                     None,
+                    false,
                 );
             }
         });
@@ -1743,14 +1742,6 @@ impl ForgeUnits for PluginUnits {
                 }
             }
         }
-    }
-
-    /// Never reached: [`release_stale`](Self::release_stale) is overridden above, and
-    /// overriding it is what decides the key's fate. A comment rather than an
-    /// `unreachable!`, so a future spine change that *does* reach this drops a journal
-    /// entry instead of panicking a live daemon.
-    fn release_stale_claim(&self, _location: &str, _number: u64, _me: &()) -> bool {
-        false
     }
 
     /// Forward the spine's renewal as `renew`, so a plugin holding a claim on a remote can

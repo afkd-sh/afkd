@@ -1401,7 +1401,7 @@ fn build_selected(
     // (ADR-0044): constructed once and shared, mirroring how the engine's resolution
     // takes a `&dyn FileSystem`. Read-only at build time — no staging, no mutation —
     // so the ADR-0010 hermeticity contract holds.
-    let fs = afkd_system::RealFileSystem::new();
+    let fs = afkd_system::RealFileSystem;
     let shared = ConfigWiring {
         providers,
         config,
@@ -1958,7 +1958,7 @@ fn build_service(
             manual: built.manual,
         }
     };
-    let runner = ServiceRunner::with_scratch_policy(
+    let runner = ServiceRunner::new(
         Arc::clone(router),
         Arc::clone(process_groups),
         &service.root,
@@ -2075,7 +2075,7 @@ fn build_service(
         keeps_runs: service.persist_runs,
         trigger: built.trigger,
         runner: Arc::new(runner),
-        clock: Arc::new(SystemClock::new()),
+        clock: Arc::new(SystemClock),
         init: wrap_service_sandbox(&service.sandbox, &service.init),
         cleanup: wrap_service_sandbox(&service.sandbox, &service.cleanup),
         lifecycle_base,
@@ -4103,7 +4103,7 @@ mod tests {
         // A name resolves nowhere here (no SKILL.md planted), so it is dropped — the
         // resolution stays well-defined when neither the project root nor the user
         // root holds the name.
-        let fs = afkd_system::RealFileSystem::new();
+        let fs = afkd_system::RealFileSystem;
         assert!(prep_root
             .resolve(&["nonexistent/skill".into()], &fs)
             .is_empty());
@@ -4135,7 +4135,7 @@ mod tests {
         let prior = swap_home(Some(tmp.path().to_str().expect("utf8 temp path")));
         let cfg = interval_at("/no-project-skills-here");
         let prep = skill_prep_for(&cfg.services[0], &ProviderRegistry::builtin());
-        let fs = afkd_system::RealFileSystem::new();
+        let fs = afkd_system::RealFileSystem;
         let resolved = prep.resolve(&["telegram".into()], &fs);
         restore_home(prior);
 
@@ -4172,7 +4172,7 @@ mod tests {
         let prior = swap_afkd_home(afkd_home.path().to_str(), other_home.path().to_str());
         let cfg = interval_at("/no-project-skills-here");
         let prep = skill_prep_for(&cfg.services[0], &ProviderRegistry::builtin());
-        let fs = afkd_system::RealFileSystem::new();
+        let fs = afkd_system::RealFileSystem;
         let resolved = prep.resolve(&["telegram".into()], &fs);
         restore_home(prior);
 
@@ -4207,7 +4207,7 @@ mod tests {
         let prior = swap_home(Some(home.to_str().expect("utf8 home")));
         let cfg = interval_at(&project.display().to_string());
         let prep = skill_prep_for(&cfg.services[0], &ProviderRegistry::builtin());
-        let fs = afkd_system::RealFileSystem::new();
+        let fs = afkd_system::RealFileSystem;
         let resolved = prep.resolve(&["dup/skill".into()], &fs);
         restore_home(prior);
 
@@ -4241,7 +4241,7 @@ mod tests {
         let prior = swap_home(Some(tmp.path().to_str().expect("utf8 temp path")));
         let cfg = interval_at("/no-project-skills-here");
         let prep = skill_prep_for(&cfg.services[0], &ProviderRegistry::builtin());
-        let fs = afkd_system::RealFileSystem::new();
+        let fs = afkd_system::RealFileSystem;
         let resolved = prep.resolve(&["telegram".into()], &fs);
         restore_home(prior);
 
@@ -4279,7 +4279,7 @@ mod tests {
         let prior = swap_home(Some(tmp.path().to_str().expect("utf8 temp path")));
         let cfg = interval_at("/no-project-skills-here");
         let prep = skill_prep_for(&cfg.services[0], &ProviderRegistry::builtin());
-        let fs = afkd_system::RealFileSystem::new();
+        let fs = afkd_system::RealFileSystem;
         let resolved = prep.resolve(&["telegram".into()], &fs);
         restore_home(prior);
 

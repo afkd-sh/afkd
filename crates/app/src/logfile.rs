@@ -24,10 +24,6 @@ use afkd_engine::logclock::StampTime;
 
 use crate::tracefile;
 
-/// The fixed per-run log filename (ADR-0063), the sibling of
-/// [`tracefile::TRACE_FILE`](crate::tracefile) inside each run's scratch dir.
-pub(crate) const RUN_LOG_FILE: &str = "run.log";
-
 /// How many trailing bytes of a `run.log` the tail read window spans. A `run.log` is the
 /// verbose full transcript and can reach many MB, so the read is bounded to the file's last
 /// slice rather than reading it whole on every attach — generously sized to hold well over
@@ -96,6 +92,7 @@ fn split_stamp(line: &str) -> (StampTime, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use afkd_engine::log::RUN_LOG_FILE;
 
     /// A `run.log` physical line exactly as `StampingSink::stamp_one` writes it: the 19-byte
     /// `yymmdd hh:mm:ss.sss` stamp, a space, then the (already-prefixed) transcript text.

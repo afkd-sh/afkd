@@ -8,9 +8,8 @@
 //! lives in its own leaf module rather than alongside the seam traits (ADR-0005
 //! decision 8 / the engine SoC critique N1). Both the real and the fake
 //! [`crate::clock::Clock`] build their interruptible wait on [`StopToken`], and
-//! every crate above — `system`, `forge`, `app`, and the forge vendors through
-//! `afkd_forge::lock` — takes its guards through [`lock`] here rather than
-//! keeping a copy.
+//! every crate above — `system`, `forge` and `app` — takes its guards through
+//! [`lock`] here rather than keeping a copy.
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
 use std::time::Duration;

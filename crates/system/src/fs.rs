@@ -14,13 +14,6 @@ use afkd_engine::filesystem::FileSystem;
 #[derive(Debug, Default, Clone, Copy)]
 pub struct RealFileSystem;
 
-impl RealFileSystem {
-    /// The real filesystem adapter.
-    pub fn new() -> Self {
-        Self
-    }
-}
-
 impl FileSystem for RealFileSystem {
     fn exists(&self, path: &Path) -> bool {
         path.exists()
@@ -266,7 +259,7 @@ mod tests {
     #[test]
     fn exists_read_create_delete_roundtrip() {
         let dir = TempDir::new().unwrap();
-        let fs = RealFileSystem::new();
+        let fs = RealFileSystem;
         let file = dir.path().join("note.txt");
 
         assert!(!fs.exists(&file));
@@ -289,7 +282,7 @@ mod tests {
         // discriminates, strict `create_dir`/`remove_dir` enforce parent/emptiness,
         // and `remove_dir_all` clears a non-empty tree.
         let dir = TempDir::new().unwrap();
-        let fs = RealFileSystem::new();
+        let fs = RealFileSystem;
         let sub = dir.path().join("sub");
 
         // create_dir over a present dir errors (already-exists); fresh succeeds.
@@ -342,7 +335,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = TempDir::new().unwrap();
-        let fs = RealFileSystem::new();
+        let fs = RealFileSystem;
         let notes = dir.path().join("notes ünï.md");
 
         fs.write(&notes, NOTES).unwrap();
@@ -417,7 +410,7 @@ mod tests {
             return;
         }
 
-        let written = RealFileSystem::new().write(&notes, "new\n");
+        let written = RealFileSystem.write(&notes, "new\n");
         set_mode(0o755);
         assert_eq!(written.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(std::fs::read_to_string(&notes).unwrap(), NOTES);
@@ -429,7 +422,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = TempDir::new().unwrap();
-        let fs = RealFileSystem::new();
+        let fs = RealFileSystem;
         let src = dir.path().join("skill-src");
         std::fs::create_dir_all(&src).unwrap();
         std::fs::write(src.join("SKILL.md"), "do a thing").unwrap();
@@ -487,7 +480,7 @@ mod tests {
         // fails and the error propagates rather than a copy being planted over a
         // broken path.
         let dir = TempDir::new().unwrap();
-        let fs = RealFileSystem::new();
+        let fs = RealFileSystem;
         let src = dir.path().join("skill-src");
         std::fs::create_dir_all(&src).unwrap();
 
@@ -523,7 +516,7 @@ mod tests {
         std::os::unix::fs::symlink("helper.sh", src.join("alias.sh")).unwrap();
 
         let dst = dir.path().join(".skills/my-skill");
-        RealFileSystem::new().link_skill(&src, &dst).unwrap();
+        RealFileSystem.link_skill(&src, &dst).unwrap();
 
         let alias = dst.join("alias.sh");
         let meta = alias.symlink_metadata().unwrap();
