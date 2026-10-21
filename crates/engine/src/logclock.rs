@@ -78,32 +78,6 @@ impl StampTime {
         out[18] = b'0' + (m % 10) as u8;
         out
     }
-
-    /// The filesystem-safe `yymmdd` date component of a run id (ADR-0050 §5):
-    /// `yy` is the year mod 100, month and day each zero-padded to two digits, with
-    /// no colons or spaces (distinct from [`format`](Self::format), which is for log
-    /// stamps). Six ASCII digits.
-    pub(crate) fn date6(&self) -> String {
-        format!(
-            "{:02}{:02}{:02}",
-            self.year.rem_euclid(100),
-            self.month,
-            self.day
-        )
-    }
-
-    /// The filesystem-safe `hhmmss` time component of a run id (ADR-0050 §5): each
-    /// of hour/minute/second zero-padded to two digits, no colons or spaces. Six
-    /// ASCII digits.
-    pub(crate) fn time6(&self) -> String {
-        format!("{:02}{:02}{:02}", self.hour, self.minute, self.second)
-    }
-
-    /// The `mmm` millisecond component inserted after `hhmmss` under the run-id
-    /// conflict rule (ADR-0050 §5): the millisecond padded to exactly three digits.
-    pub(crate) fn millis3(&self) -> String {
-        format!("{:03}", self.millis % 1000)
-    }
 }
 
 /// Write a two-digit zero-padded decimal of `v % 100` into `out[at..at + 2]`.
@@ -212,27 +186,5 @@ mod tests {
         };
         assert_eq!(&t.format(), b"090305 09:05:03.004");
         assert_eq!(t.format().len(), 19);
-    }
-
-    /// The run-id components render fixed-width with no colons or spaces (ADR-0050
-    /// §5), distinct from the colon-bearing log stamp.
-    #[test]
-    fn run_id_components_are_filesystem_safe() {
-        let t = StampTime {
-            year: 2026,
-            month: 7,
-            day: 8,
-            hour: 9,
-            minute: 5,
-            second: 3,
-            millis: 42,
-        };
-        assert_eq!(t.date6(), "260708");
-        assert_eq!(t.time6(), "090503");
-        assert_eq!(t.millis3(), "042");
-        // No colon or space anywhere — safe as a path component.
-        for part in [t.date6(), t.time6(), t.millis3()] {
-            assert!(!part.contains(':') && !part.contains(' '));
-        }
     }
 }

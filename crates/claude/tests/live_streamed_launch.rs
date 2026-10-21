@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use afkd_claude::ClaudeWorker;
-use afkd_engine::inbox::{Inbox, InboxSource, QueueInbox};
+use afkd_engine::inbox::Inbox;
 use afkd_engine::log::{CapturedOutput, LogSink};
 use afkd_engine::testutil::RecordingSink;
 use afkd_engine::worker::{RunOutcome, Worker, WorkerTask};
@@ -33,28 +33,30 @@ use afkd_system::ChildProcessGroups;
 #[ignore = "live claude run: checked by hand, never CI"]
 fn a_message_delivered_mid_run_changes_what_the_live_agent_does() {
     let dir = tempfile::TempDir::new().expect("a working dir");
-    let queue = Arc::new(QueueInbox::new());
+    let queue = Inbox::attached();
     let sink = Arc::new(RecordingSink::new());
-    let task = WorkerTask::new(
-        "planner",
-        "claude",
-        "Run `sleep 5` three times, in three separate Bash tool calls, one at a time. \
+    let task = WorkerTask {
+        run_token: "live-stream".into(),
+        inbox: queue.clone(),
+        // Capture the decoded stream so the assertion can read what the agent actually
+        // said, not merely that it finished.
+        log_capture: Some(CapturedOutput {
+            sink: Arc::clone(&sink) as Arc<dyn LogSink>,
+            prefix: Arc::from(b"[live] ".as_slice()),
+            node: None,
+        }),
+        ..WorkerTask::new(
+            "planner",
+            "claude",
+            "Run `sleep 5` three times, in three separate Bash tool calls, one at a time. \
          Then reply with exactly one word: CHARLIE.",
-        dir.path(),
-    )
-    .with_run_token("live-stream")
-    .with_inbox(Inbox::new(Arc::clone(&queue) as Arc<dyn InboxSource>))
-    // Capture the decoded stream so the assertion can read what the agent actually
-    // said, not merely that it finished.
-    .with_log_capture(Some(CapturedOutput {
-        sink: Arc::clone(&sink) as Arc<dyn LogSink>,
-        prefix: Arc::from(b"[live] ".as_slice()),
-        node: None,
-    }));
+            dir.path(),
+        )
+    };
 
     // Land the message while the first `sleep` is still running.
     let producer = {
-        let queue = Arc::clone(&queue);
+        let queue = queue.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(6));
             queue.push("Change of plan: the word to finish with is DELTA, not CHARLIE.");
@@ -81,7 +83,7 @@ fn a_message_delivered_mid_run_changes_what_the_live_agent_does() {
     );
     // The message was consumed, not left behind.
     assert!(
-        queue.is_empty(),
+        queue.drain().is_empty(),
         "the queued message was delivered, not abandoned"
     );
 

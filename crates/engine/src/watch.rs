@@ -51,12 +51,9 @@
 //! debounce → run_once → next_events`. Events that arrive *during* a synchronous
 //! `run_once` are **buffered by the adapter's channel** and delivered on the next
 //! `next_events`, where they are drained, debounced, and collapsed to **one**
-//! follow-up run ([`RunSlot`]). Because the run is synchronous, no second run can
-//! start while one is in flight, and no mark can be lost: the buffered events are
-//! still there to read after the run returns. The [`RunSlot`] records the single
-//! pending run honestly — it is the coalescing *state shape*; the no-overlap
-//! *guarantee* comes from the synchronous loop, not from the slot being atomic
-//! (it is not shared across threads here).
+//! follow-up run. Because the run is synchronous, no second run can start while
+//! one is in flight, and no event can be lost: the buffered events are still there
+//! to read after the run returns.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -68,7 +65,7 @@ use crate::clock::{Clock, WaitOutcome};
 use crate::context::RunContext;
 use crate::fswatch::{EventKind, FsWatch, PathEvent, WatchOutcome};
 use crate::payload::Payload;
-use crate::run::{RunGate, RunSlot};
+use crate::run::RunGate;
 use crate::step::StepsRunner;
 use crate::sync::StopToken;
 use crate::trigger::DriveOutcome;
@@ -226,106 +223,6 @@ impl WatchTrigger {
         }
     }
 
-    /// Run the watch loop until `stop` is flipped (ADR-0016 §6). Each batch of raw
-    /// events is filtered; a matching event opens (or re-arms) the debounce window;
-    /// the service runs once the window is quiet, coalescing further mid-run events
-    /// into the single [`RunSlot`].
-    ///
-    /// Returns [`DriveOutcome::Drained`] for every ordinary end, and
-    /// [`DriveOutcome::Faulted`] when the source reports it could not start
-    /// ([`WatchOutcome::Failed`]) — an unwatchable root is not something this loop can
-    /// recover from, so the supervisor parks the service `Crashed` with the reason
-    /// rather than leaving it armed and idle.
-    fn run(&self, runner: &(dyn StepsRunner + Sync), stop: &StopToken) -> DriveOutcome {
-        let mut slot = RunSlot::new();
-        // `armed` is true while a debounce window is open: a matching event has
-        // arrived and we are waiting for quiet.
-        let mut armed = false;
-        // The paths of the open window's matching events, the run's `changes`.
-        let mut changes = BTreeSet::new();
-        loop {
-            if stop.is_stopped() {
-                // A real stop drains a still-pending forced run — a shutdown is not a run.
-                self.gate.take();
-                return DriveOutcome::Drained;
-            }
-            // An operator `[t]` forced run (set between beats, in the UI-gate race, or
-            // while a debounce window was open) runs once at the top of the beat and does
-            // not disturb the (possibly still-armed) window.
-            if self.gate.take() {
-                let _ = runner.run_once(&self.run_context(Vec::new(), stop));
-                continue;
-            }
-            if armed {
-                let outcome = self.wait_armed(stop);
-                if stop.is_stopped() {
-                    // A real stop (propagated into the debounce child) drains the
-                    // loop — a shutdown is not a quiet-window run.
-                    self.gate.take();
-                    return DriveOutcome::Drained;
-                }
-                match outcome {
-                    // More events arrived before the window went quiet. A matching
-                    // one resets the window (stay armed, re-arm a fresh timer) and joins
-                    // its changes; a batch with no match leaves the window open (also
-                    // stay armed).
-                    WatchOutcome::Events(events) => {
-                        self.collect(&events, &mut changes);
-                    }
-                    // The quiet timer elapsed with no new event: run once.
-                    WatchOutcome::Interrupted => {
-                        armed = false;
-                        slot.mark();
-                        let changes = std::mem::take(&mut changes).into_iter().collect();
-                        if slot.take() {
-                            let _ = runner.run_once(&self.run_context(changes, stop));
-                        }
-                    }
-                    // The source died mid-window: end the drive with the fault, and
-                    // do NOT treat the open window as quiet (a watcher that stopped
-                    // watching is not evidence the tree settled).
-                    WatchOutcome::Failed(reason) => {
-                        self.gate.take();
-                        return DriveOutcome::Faulted(reason);
-                    }
-                }
-            } else {
-                // Idle: block on the source under the gate's wake child so an operator
-                // run wakes it at once (the child is flipped by `request`), while a real
-                // stop still cascades in and drains.
-                let wake = self.gate.begin_wait(stop);
-                let outcome = self.source.next_events(&wake);
-                self.gate.end_wait();
-                match outcome {
-                    WatchOutcome::Events(events) => {
-                        if self.collect(&events, &mut changes) {
-                            armed = true;
-                        }
-                        // A batch with no matching event leaves us idle (no window
-                        // opened): loop back and block again.
-                    }
-                    WatchOutcome::Interrupted => {
-                        // Distinguish a forced run (the wake child flipped, but not the
-                        // real stop) from a real stop / the source draining: a run loops
-                        // back so the top-of-loop `take` runs it; anything else ends the
-                        // loop.
-                        let forced = wake.is_stopped() && !stop.is_stopped();
-                        if !forced {
-                            self.gate.take();
-                            return DriveOutcome::Drained;
-                        }
-                    }
-                    // The source could not arm at all (an absent root, §9): fault the
-                    // service rather than looping on a source that will never speak.
-                    WatchOutcome::Failed(reason) => {
-                        self.gate.take();
-                        return DriveOutcome::Faulted(reason);
-                    }
-                }
-            }
-        }
-    }
-
     /// Adds the path of each event in `batch` that passes the filter to `changes`, as
     /// the run is passed it: relative to the service's work dir when under it, else as
     /// the source reported it. Whether any passed.
@@ -408,6 +305,16 @@ impl Drop for DebounceTimer {
 }
 
 impl crate::trigger::Trigger for WatchTrigger {
+    /// Run the watch loop until `stop` is flipped (ADR-0016 §6). Each batch of raw
+    /// events is filtered; a matching event opens (or re-arms) the debounce window;
+    /// the service runs once the window is quiet, coalescing further mid-run events
+    /// into one follow-up run.
+    ///
+    /// Returns [`DriveOutcome::Drained`] for every ordinary end, and
+    /// [`DriveOutcome::Faulted`] when the source reports it could not start
+    /// ([`WatchOutcome::Failed`]) — an unwatchable root is not something this loop can
+    /// recover from, so the supervisor parks the service `Crashed` with the reason
+    /// rather than leaving it armed and idle.
     fn drive(
         &self,
         runner: &(dyn StepsRunner + Sync),
@@ -418,7 +325,89 @@ impl crate::trigger::Trigger for WatchTrigger {
         // thread (which needs a `Send` clock), so the supervisor's `&dyn Clock` is
         // unused here. They are the same real `SystemClock` in production; tests wire
         // a deterministic `FakeClock` into the trigger directly.
-        self.run(runner, stop)
+        // `armed` is true while a debounce window is open: a matching event has
+        // arrived and we are waiting for quiet.
+        let mut armed = false;
+        // The paths of the open window's matching events, the run's `changes`.
+        let mut changes = BTreeSet::new();
+        loop {
+            if stop.is_stopped() {
+                // A real stop drains a still-pending forced run — a shutdown is not a run.
+                self.gate.take();
+                return DriveOutcome::Drained;
+            }
+            // An operator `[t]` forced run (set between beats, in the UI-gate race, or
+            // while a debounce window was open) runs once at the top of the beat and does
+            // not disturb the (possibly still-armed) window.
+            if self.gate.take() {
+                let _ = runner.run_once(&self.run_context(Vec::new(), stop));
+                continue;
+            }
+            if armed {
+                let outcome = self.wait_armed(stop);
+                if stop.is_stopped() {
+                    // A real stop (propagated into the debounce child) drains the
+                    // loop — a shutdown is not a quiet-window run.
+                    self.gate.take();
+                    return DriveOutcome::Drained;
+                }
+                match outcome {
+                    // More events arrived before the window went quiet. A matching
+                    // one resets the window (stay armed, re-arm a fresh timer) and joins
+                    // its changes; a batch with no match leaves the window open (also
+                    // stay armed).
+                    WatchOutcome::Events(events) => {
+                        self.collect(&events, &mut changes);
+                    }
+                    // The quiet timer elapsed with no new event: run once.
+                    WatchOutcome::Interrupted => {
+                        armed = false;
+                        let changes = std::mem::take(&mut changes).into_iter().collect();
+                        let _ = runner.run_once(&self.run_context(changes, stop));
+                    }
+                    // The source died mid-window: end the drive with the fault, and
+                    // do NOT treat the open window as quiet (a watcher that stopped
+                    // watching is not evidence the tree settled).
+                    WatchOutcome::Failed(reason) => {
+                        self.gate.take();
+                        return DriveOutcome::Faulted(reason);
+                    }
+                }
+            } else {
+                // Idle: block on the source under the gate's wake child so an operator
+                // run wakes it at once (the child is flipped by `request`), while a real
+                // stop still cascades in and drains.
+                let wake = self.gate.begin_wait(stop);
+                let outcome = self.source.next_events(&wake);
+                self.gate.end_wait();
+                match outcome {
+                    WatchOutcome::Events(events) => {
+                        if self.collect(&events, &mut changes) {
+                            armed = true;
+                        }
+                        // A batch with no matching event leaves us idle (no window
+                        // opened): loop back and block again.
+                    }
+                    WatchOutcome::Interrupted => {
+                        // Distinguish a forced run (the wake child flipped, but not the
+                        // real stop) from a real stop / the source draining: a run loops
+                        // back so the top-of-loop `take` runs it; anything else ends the
+                        // loop.
+                        let forced = wake.is_stopped() && !stop.is_stopped();
+                        if !forced {
+                            self.gate.take();
+                            return DriveOutcome::Drained;
+                        }
+                    }
+                    // The source could not arm at all (an absent root, §9): fault the
+                    // service rather than looping on a source that will never speak.
+                    WatchOutcome::Failed(reason) => {
+                        self.gate.take();
+                        return DriveOutcome::Faulted(reason);
+                    }
+                }
+            }
+        }
     }
 
     fn run_now(&self) {

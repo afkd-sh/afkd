@@ -499,28 +499,6 @@ impl ControlHandle {
         }
     }
 
-    /// Enqueue `control` carrying a completion handle, returning the [`AckWaiter`] the
-    /// step blocks on (ADR-0052 §5a). `None` when **detached**: there is no supervisor to
-    /// resolve the request, so a `wait true` step proceeds without waiting — the same
-    /// "inert, never fatal" contract [`send`](Self::send) already keeps.
-    ///
-    /// `stop` is the waiting step's own token; the ack's wake is a child of it, so a
-    /// daemon shutdown drains the wait.
-    pub(crate) fn send_awaiting(
-        &self,
-        control: ServiceControl,
-        stop: &StopToken,
-    ) -> Option<AckWaiter> {
-        let sender = self.sender.as_ref()?;
-        let (ack, waiter) = AckWaiter::pair(stop);
-        sender.send_request(ControlRequest {
-            command: control,
-            ack: Some(ack),
-            scope: ControlScope::One,
-        });
-        Some(waiter)
-    }
-
     /// [`send`](Self::send) with the name read as a **family** (ADR-0047 decision #8): the
     /// command is dispatched once per live copy of the service it names, and unchanged for
     /// a service with no copies. The only producer of [`ControlScope::Family`], beside its
@@ -535,8 +513,14 @@ impl ControlHandle {
         }
     }
 
-    /// [`send_awaiting`](Self::send_awaiting) over a family: the returned waiter resolves
-    /// once **every** copy has reached its terminal state, folded into one outcome.
+    /// [`send_family`](Self::send_family) carrying a completion handle, returning the
+    /// [`AckWaiter`] the step blocks on (ADR-0052 §5a): it resolves once **every** copy has
+    /// reached its terminal state, folded into one outcome. `None` when **detached**: there
+    /// is no supervisor to resolve the request, so a `wait true` step proceeds without
+    /// waiting — the same "inert, never fatal" contract [`send`](Self::send) already keeps.
+    ///
+    /// `stop` is the waiting step's own token; the ack's wake is a child of it, so a
+    /// daemon shutdown drains the wait.
     pub(crate) fn send_family_awaiting(
         &self,
         control: ServiceControl,
@@ -567,7 +551,9 @@ pub fn control_channel() -> (ControlSender, std::sync::mpsc::Receiver<ControlReq
 mod tests {
     use super::*;
     use crate::context::{RunContext, RunToken};
+    use crate::log::stdio_sink;
     use crate::testutil::{CountingRunner, FakeClock, Tick};
+    use crate::trace::TraceHandle;
     use crate::trigger::IntervalTrigger;
     use std::sync::Arc;
 
@@ -587,8 +573,8 @@ mod tests {
             cleanup: Default::default(),
             lifecycle_base: base,
             host_requirements: Vec::new(),
-            sink: SupervisedService::stdio_sink(),
-            trace: SupervisedService::noop_trace(),
+            sink: stdio_sink(),
+            trace: TraceHandle::noop(),
             queue: None,
         })
     }
@@ -749,7 +735,7 @@ mod tests {
         // Still attached — a detached handle would hand back `None` instead of a waiter.
         assert!(
             handle
-                .send_awaiting(ServiceControl::Stop("svc".into()), &StopToken::new())
+                .send_family_awaiting(ServiceControl::Stop("svc".into()), &StopToken::new())
                 .is_some(),
             "attachment is about the sender, not the receiver"
         );
@@ -896,12 +882,12 @@ mod tests {
     }
 
     #[test]
-    fn send_awaiting_on_a_detached_handle_returns_none() {
+    fn send_family_awaiting_on_a_detached_handle_returns_none() {
         // No supervisor to resolve the request, so a `wait true` step proceeds without
         // waiting — the same "inert, never fatal" contract a detached `send` keeps.
         let stop = StopToken::new();
         assert!(ControlHandle::noop()
-            .send_awaiting(ServiceControl::Stop("svc".into()), &stop)
+            .send_family_awaiting(ServiceControl::Stop("svc".into()), &stop)
             .is_none());
     }
 
@@ -914,7 +900,7 @@ mod tests {
         let handle = ControlHandle::new(sender);
         drop(rx);
         let waiter = handle
-            .send_awaiting(ServiceControl::Stop("svc".into()), &stop)
+            .send_family_awaiting(ServiceControl::Stop("svc".into()), &stop)
             .unwrap();
         assert_eq!(
             waited(waiter, &stop, [], None),

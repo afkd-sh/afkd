@@ -509,30 +509,28 @@ role = "worker"
     fn adversarial_task(root: &std::path::Path) -> WorkerTask {
         let work = root.join("a work tree");
         std::fs::create_dir_all(&work).expect("mk the working dir");
-        let mut task = WorkerTask::new(
-            "bot",
-            ROUTED,
-            "デプロイ done\n  - touched `src/{a,b}.rs`\n  - 2 tests added",
-            &work,
-        )
-        .with_run_token("run-adversarial")
-        .with_granted_dirs(vec![root.join("store"), root.join("worktrees")])
-        .with_scratch_dir(Some(root.join("scratch")))
-        .with_skill_staging_dir(Some(root.join("scratch").join("skills")))
-        .with_claim(Some("linear:ENG-421".to_string()))
-        .with_service_name(Some("cards".to_string()));
-        // `extra_env` and `read_only_carveouts` have engine-internal builders, and this
-        // crate must not widen them (the card's no-engine-change rule); the fields are
-        // public, so the fixture sets them directly.
-        task.extra_env = BTreeMap::from([
-            (
-                "AFKD_SCRATCH_DIR".to_string(),
-                "/tmp/スクラッチ".to_string(),
-            ),
-            ("LINEAR_TOKEN".to_string(), "lin_api_abc123".to_string()),
-        ]);
-        task.read_only_carveouts = vec![root.join("store").join("hooks")];
-        task
+        WorkerTask {
+            run_token: "run-adversarial".into(),
+            extra_env: BTreeMap::from([
+                (
+                    "AFKD_SCRATCH_DIR".to_string(),
+                    "/tmp/スクラッチ".to_string(),
+                ),
+                ("LINEAR_TOKEN".to_string(), "lin_api_abc123".to_string()),
+            ]),
+            granted_dirs: vec![root.join("store"), root.join("worktrees")],
+            scratch_dir: Some(root.join("scratch")),
+            read_only_carveouts: vec![root.join("store").join("hooks")],
+            skill_staging_dir: Some(root.join("scratch").join("skills")),
+            claim: Some("linear:ENG-421".to_string()),
+            service_name: Some("cards".to_string()),
+            ..WorkerTask::new(
+                "bot",
+                ROUTED,
+                "デプロイ done\n  - touched `src/{a,b}.rs`\n  - 2 tests added",
+                &work,
+            )
+        }
     }
 
     /// The plugin directory holding `body` as its executable, with the manifest that
@@ -910,11 +908,14 @@ role = "worker"
              printf '%s\\n' '{\"outcome\":\"finished\",\"proto\":2}'\n",
         );
         let sink = Arc::new(RecordingSink::new());
-        let task = adversarial_task(tmp.path()).with_log_capture(Some(CapturedOutput {
-            sink: Arc::clone(&sink) as Arc<dyn afkd_engine::log::LogSink>,
-            prefix: Arc::from(b"[cards] ".as_slice()),
-            node: None,
-        }));
+        let task = WorkerTask {
+            log_capture: Some(CapturedOutput {
+                sink: Arc::clone(&sink) as Arc<dyn afkd_engine::log::LogSink>,
+                prefix: Arc::from(b"[cards] ".as_slice()),
+                node: None,
+            }),
+            ..adversarial_task(tmp.path())
+        };
 
         assert_eq!(
             worker(&decl).run(&task).expect("the plugin answers"),
@@ -974,7 +975,10 @@ role = "worker"
         let stack = SandboxStack(vec![SandboxPolicy::new(SettingsTree::from_entries(vec![
             entry("network", Some(SettingsValue::Scalar("none".into())), None),
         ]))]);
-        let task = adversarial_task(tmp.path()).with_sandbox(stack);
+        let task = WorkerTask {
+            sandbox: stack,
+            ..adversarial_task(tmp.path())
+        };
         assert_eq!(
             worker.run(&task).expect("the plugin answers"),
             RunOutcome::finished()
@@ -1010,7 +1014,10 @@ role = "worker"
         let decl = plugin_dir(tmp.path(), "#!/bin/sh\nhead -n 1 > /dev/null\nsleep 600\n");
         let groups = ChildProcessGroups::new();
         let worker = PluginWorker::new(&decl, BTreeMap::new(), Arc::clone(&groups));
-        let task = adversarial_task(tmp.path()).with_run_token("run-dl");
+        let task = WorkerTask {
+            run_token: "run-dl".into(),
+            ..adversarial_task(tmp.path())
+        };
 
         // A plain `thread::spawn` (not a scope) so a panic in the lane surfaces through
         // the channel timeout instead of hanging a scope's join.

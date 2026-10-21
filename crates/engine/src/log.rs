@@ -449,11 +449,11 @@ fn render_event(ev: &TraceEvent) -> String {
             out.push_str(",\"out\":");
             push_out_size(&mut out, out_size);
             out.push_str(",\"cost\":");
-            push_opt_f64(&mut out, *cost);
+            push_opt(&mut out, *cost);
             out.push_str(",\"turns\":");
-            push_opt_u64(&mut out, turns.map(u64::from));
+            push_opt(&mut out, *turns);
             out.push_str(",\"tokens\":");
-            push_opt_u64(&mut out, *tokens);
+            push_opt(&mut out, *tokens);
             out.push('}');
         }
         TraceEvent::Relabeled { id, label } => {
@@ -523,17 +523,9 @@ fn push_out_size(out: &mut String, size: &Option<OutSize>) {
     }
 }
 
-/// Render an optional `u64` as `null` or its decimal.
-fn push_opt_u64(out: &mut String, v: Option<u64>) {
-    match v {
-        Some(n) => out.push_str(&n.to_string()),
-        None => out.push_str("null"),
-    }
-}
-
-/// Render an optional agent cost as `null` or its `f64` decimal. Cost is bounded USD
+/// Render an optional number as `null` or its decimal. An agent cost is bounded USD
 /// (never NaN/Inf), so the default `f64` formatting is valid JSON.
-fn push_opt_f64(out: &mut String, v: Option<f64>) {
+fn push_opt(out: &mut String, v: Option<impl std::fmt::Display>) {
     match v {
         Some(n) => out.push_str(&n.to_string()),
         None => out.push_str("null"),

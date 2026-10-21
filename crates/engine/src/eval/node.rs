@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use super::Interpreter;
+use super::{Interpreter, Usage};
 use crate::context::RunContext;
 use crate::log::LogStream;
 use crate::narrate;
@@ -24,9 +24,7 @@ pub(super) type Node = (NodeKind, String, String);
 /// is arithmetic on the values the envelope produced, not a new measurement.
 pub(super) struct Flow {
     pub(super) signal: Signal,
-    pub(super) cost: f64,
-    pub(super) turns: Option<u32>,
-    pub(super) tokens: Option<u64>,
+    pub(super) usage: Usage,
     /// The trace node status the leaf wants its [`TraceEvent::Closed`](crate::trace::TraceEvent::Closed)
     /// to carry, when it is not derivable from [`signal`](Flow::signal). `None` ⇒ the
     /// open/close bracket derives it (`Proceed`/`Break` ⇒ `Ok`, `Fault` ⇒ `Failed`);
@@ -48,9 +46,7 @@ impl Flow {
     pub(super) fn of(signal: Signal) -> Self {
         Flow {
             signal,
-            cost: 0.0,
-            turns: None,
-            tokens: None,
+            usage: Usage::default(),
             node_status: None,
             node_elapsed: None,
         }
@@ -99,33 +95,15 @@ fn opt_cost(cost: f64) -> Option<f64> {
     }
 }
 
-/// A saturating add, so folding turns/tokens can never overflow on a runaway
-/// count. Implemented for just the two envelope integer widths — a tiny local
-/// trait keeps [`add_opt`] generic without pulling in `num-traits`.
-pub(crate) trait SatAdd: Copy {
-    fn sat_add(self, other: Self) -> Self;
-}
-
-impl SatAdd for u32 {
-    fn sat_add(self, other: Self) -> Self {
-        self.saturating_add(other)
-    }
-}
-
-impl SatAdd for u64 {
-    fn sat_add(self, other: Self) -> Self {
-        self.saturating_add(other)
-    }
-}
-
 /// The `Option`-aware present-only sum used to fold agent turns/tokens up the tree:
-/// two present values add (saturating); a present and an absent yields the present
-/// one; two absent stay absent. This mirrors the dashboard's "add only the
-/// confirmed values" rule (the envelope-verification contract) exactly — so a run's
-/// aggregate is `Some` only when at least one contributing agent confirmed the field.
-pub(crate) fn add_opt<T: SatAdd>(a: Option<T>, b: Option<T>) -> Option<T> {
+/// two present values add (with `add`, a saturating add, so a runaway count can never
+/// overflow); a present and an absent yields the present one; two absent stay absent.
+/// This mirrors the dashboard's "add only the confirmed values" rule (the
+/// envelope-verification contract) exactly — so a run's aggregate is `Some` only when at
+/// least one contributing agent confirmed the field.
+pub(super) fn add_opt<T>(a: Option<T>, b: Option<T>, add: fn(T, T) -> T) -> Option<T> {
     match (a, b) {
-        (Some(a), Some(b)) => Some(a.sat_add(b)),
+        (Some(a), Some(b)) => Some(add(a, b)),
         (a, b) => a.or(b),
     }
 }
@@ -168,9 +146,9 @@ impl Interpreter<'_> {
             status,
             elapsed.as_millis() as u64,
             None,
-            opt_cost(flow.cost),
-            flow.turns,
-            flow.tokens,
+            opt_cost(flow.usage.cost),
+            flow.usage.turns,
+            flow.usage.tokens,
         );
         (flow, elapsed)
     }

@@ -203,9 +203,10 @@ impl Interpreter<'_> {
         };
         // Body runs with the working dir switched to the copy and the copy's
         // backing store reachable; the scratch dir still points outside it.
-        let inner = ctx
-            .with_working_dir(worktree.path())
-            .with_backing_store(worktree.backing_store().clone());
+        let inner = RunContext {
+            working_dir: worktree.path().to_path_buf(),
+            ..ctx.with_backing_store(worktree.backing_store().clone())
+        };
         let flow = body(&inner);
         // Teardown always runs and never masks the body's outcome.
         self.worktrees.teardown(worktree);

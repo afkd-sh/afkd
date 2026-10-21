@@ -228,12 +228,6 @@ impl LaunchPlan {
     pub fn identity() -> Self {
         Self::default()
     }
-
-    /// Whether this plan prepends nothing (no launcher). An identity plan leaves
-    /// the spawn untouched; the adapter can skip rebuilding the program when so.
-    pub fn is_identity(&self) -> bool {
-        self.launcher.is_empty()
-    }
 }
 
 /// A backend's refusal to produce a [`LaunchPlan`] for a composed policy
@@ -303,18 +297,8 @@ mod tests {
     #[test]
     fn identity_launch_plan_prepends_nothing() {
         let plan = LaunchPlan::identity();
-        assert!(plan.is_identity());
         assert!(plan.launcher.is_empty());
         assert!(plan.env.is_empty());
-    }
-
-    #[test]
-    fn a_non_empty_launcher_is_not_the_identity() {
-        let plan = LaunchPlan {
-            launcher: vec!["isolate".into(), "--isolate-network".into()],
-            env: vec![("AFK".into(), "1".into())],
-        };
-        assert!(!plan.is_identity());
     }
 
     #[test]

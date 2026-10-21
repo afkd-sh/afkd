@@ -15,10 +15,10 @@ use crate::sandbox::SandboxPolicy;
 use crate::skills::SkillPrep;
 use crate::testutil::{
     FakeClock, FakeUnixClock, MockCommands, MockFs, MockProcessGroups, MockWorktrees,
-    RecordingSink, Tick,
+    RecordingSink, RecordingWorker, Tick,
 };
 use crate::trace::{TraceEvent, TraceHandle, TraceSink};
-use crate::worker::{MockWorker, Worker};
+use crate::worker::Worker;
 
 /// The bare run context a leaf runs in: `/work`, `/scratch/run1`, run token `run1`.
 pub(super) fn ctx() -> RunContext {
@@ -27,7 +27,7 @@ pub(super) fn ctx() -> RunContext {
 
 /// The doubles and registries an interpreter borrows, owned in one place.
 pub(super) struct Parts {
-    pub(super) worker: MockWorker,
+    pub(super) worker: RecordingWorker,
     pub(super) commands: MockCommands,
     pub(super) fs: MockFs,
     pub(super) worktrees: MockWorktrees,
@@ -51,7 +51,7 @@ impl Parts {
 
     pub(super) fn with_ticks(ticks: impl IntoIterator<Item = Tick>) -> Self {
         Self {
-            worker: MockWorker::new(),
+            worker: RecordingWorker::new(),
             commands: MockCommands::new(),
             fs: MockFs::new(),
             worktrees: MockWorktrees::new(),

@@ -11,7 +11,6 @@ use std::path::Path;
 use crate::action::PostRun;
 use crate::context::RunContext;
 use crate::payload::{Item, Payload, WebhookRequest};
-use crate::run_ref;
 
 use super::value::{Handle, Val};
 
@@ -32,12 +31,10 @@ pub(super) fn slot_args(ctx: &RunContext, passed_run: bool) -> Vec<Val> {
 /// A `core.Run`: its scratch dir, and its id, the dir's name — the same leaf
 /// `@{run:name}` renders and `afkd runs` lists.
 fn run(scratch_dir: &Path) -> Val {
-    let id = run_ref::render_context("name", scratch_dir).unwrap_or_else(|| {
-        scratch_dir
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default()
-    });
+    let id = scratch_dir
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
     record([
         ("id", Val::Str(id)),
         (

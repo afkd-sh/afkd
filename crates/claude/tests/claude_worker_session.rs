@@ -102,9 +102,11 @@ fn worker_with(stub: &std::path::Path, session: &str) -> ClaudeWorker {
 }
 
 fn session_task(dir: &std::path::Path) -> WorkerTask {
-    WorkerTask::new("bot", WORKER_KIND, "go", dir)
-        .with_run_token("run-session")
-        .with_service_name(Some("svc".into()))
+    WorkerTask {
+        run_token: "run-session".into(),
+        service_name: Some("svc".into()),
+        ..WorkerTask::new("bot", WORKER_KIND, "go", dir)
+    }
 }
 
 #[test]
@@ -172,7 +174,10 @@ exit 0"#,
     );
     let (_stub_dir, stub) = shell_stub(&body);
     let worker = worker_with(&stub, "@{run:thread}");
-    let task = session_task(dir.path()).with_claim(Some("card-42".into()));
+    let task = WorkerTask {
+        claim: Some("card-42".into()),
+        ..session_task(dir.path())
+    };
 
     let outcome = run_until_finished(&worker, &task);
     assert!(
@@ -267,11 +272,11 @@ exit 0"#,
         ChildProcessGroups::new(),
         BTreeMap::new(),
     );
-    let sent_on = |run: &str, key: &str| {
-        WorkerTask::new("bot", WORKER_KIND, "go", dir.path())
-            .with_run_token(run)
-            .with_service_name(Some("svc".into()))
-            .with_session(Some(key.into()))
+    let sent_on = |run: &str, key: &str| WorkerTask {
+        run_token: run.into(),
+        service_name: Some("svc".into()),
+        session: Some(key.into()),
+        ..WorkerTask::new("bot", WORKER_KIND, "go", dir.path())
     };
     let chat = session_id(Some("svc"), "bot", "run1/session-1");
     let notes = session_id(Some("svc"), "bot", "notes — メモ ✓");

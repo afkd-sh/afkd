@@ -24,29 +24,23 @@ use std::sync::{Arc, Mutex};
 
 use crate::sync::lock;
 
-/// A source of messages for an agent that is already running.
-///
-/// Implementors are polled — never blocking, never panicking — by the provider
-/// driving the agent, at whatever cadence it chooses. [`drain`](Self::drain)
-/// **takes** the pending messages: a message is handed out exactly once, so a
-/// provider that collects one owns delivering it.
-pub trait InboxSource: Send + Sync {
-    /// Take every message queued since the last call, oldest-first. Empty when
-    /// nothing is waiting, which is the common case on every poll.
-    fn drain(&self) -> Vec<String>;
-}
-
 /// The value carried on the [`RunContext`](crate::context::RunContext) and the
-/// [`WorkerTask`](crate::worker::WorkerTask): an optional shared [`InboxSource`].
-/// Cloned freely (one `Option<Arc>`) so the context's `..self.clone()` builders
-/// propagate it.
+/// [`WorkerTask`](crate::worker::WorkerTask): an optional shared queue of messages for
+/// an agent that is already running. Cloned freely (one `Option<Arc>`) so the context's
+/// `..self.clone()` builders propagate it, and so a producer keeps one clone to
+/// [`push`](Self::push) into while the run carries another.
+///
+/// The provider driving the agent polls it — never blocking, never panicking — at
+/// whatever cadence it chooses. [`drain`](Self::drain) **takes** the pending messages: a
+/// message is handed out exactly once, so a provider that collects one owns delivering
+/// it. Cheap enough that the lock is never contended in practice — a push is one poll's
+/// worth of text, a drain happens between agent turns.
 #[derive(Clone, Default)]
-pub struct Inbox(Option<Arc<dyn InboxSource>>);
+pub struct Inbox(Option<Arc<Mutex<VecDeque<String>>>>);
 
 impl std::fmt::Debug for Inbox {
-    /// Print only whether a source is attached — `Arc<dyn InboxSource>` is not
-    /// `Debug`, and [`RunContext`](crate::context::RunContext)'s hand-written
-    /// `Debug` needs this.
+    /// Print only whether a queue is attached, so the queued text stays out of
+    /// [`RunContext`](crate::context::RunContext)'s hand-written `Debug`.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_tuple("Inbox")
             .field(&if self.is_attached() {
@@ -75,47 +69,24 @@ impl PartialEq for Inbox {
 impl Eq for Inbox {}
 
 impl Inbox {
-    /// The detached handle: no source, [`drain`](Self::drain) always empty. The
-    /// context default, and what every run outside a producing trigger carries.
+    /// The detached handle: no queue, [`drain`](Self::drain) always empty and
+    /// [`push`](Self::push) a no-op. The context default, and what every run outside a
+    /// producing trigger carries.
     pub fn detached() -> Self {
         Self(None)
     }
 
-    /// A handle over `source`.
-    pub fn new(source: Arc<dyn InboxSource>) -> Self {
-        Self(Some(source))
+    /// A handle over a fresh, empty queue.
+    pub fn attached() -> Self {
+        Self(Some(Arc::default()))
     }
 
-    /// Whether a source is attached. A provider reads this **once, before the
+    /// Whether a queue is attached. A provider reads this **once, before the
     /// spawn**, to decide whether to launch its CLI in a mode that can accept
     /// mid-run input at all — a decision that cannot be revisited later, so it must
     /// not be confused with "has messages right now" ([`drain`](Self::drain)).
     pub fn is_attached(&self) -> bool {
         self.0.is_some()
-    }
-
-    /// Take every message queued since the last call, oldest-first. Empty on a
-    /// detached handle.
-    pub fn drain(&self) -> Vec<String> {
-        self.0.as_ref().map(|s| s.drain()).unwrap_or_default()
-    }
-}
-
-/// The ordinary [`InboxSource`]: a mutex-guarded queue a producer pushes into and
-/// the provider drains. Cheap enough that the lock is never contended in practice —
-/// a push is one poll's worth of text, a drain happens between agent turns.
-///
-/// Held by both halves through an `Arc`: the producer keeps one clone to
-/// [`push`](Self::push) into, the [`Inbox`] holds the other.
-#[derive(Default)]
-pub struct QueueInbox {
-    queue: Mutex<VecDeque<String>>,
-}
-
-impl QueueInbox {
-    /// An empty queue.
-    pub fn new() -> Self {
-        Self::default()
     }
 
     /// Queue one message. Ignores an empty/whitespace-only message: a producer that
@@ -126,23 +97,19 @@ impl QueueInbox {
         if message.trim().is_empty() {
             return;
         }
-        lock(&self.queue).push_back(message);
+        if let Some(queue) = &self.0 {
+            lock(queue).push_back(message);
+        }
     }
 
-    /// How many messages are waiting. For tests and diagnostics.
-    pub fn len(&self) -> usize {
-        lock(&self.queue).len()
-    }
-
-    /// Whether nothing is waiting.
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-}
-
-impl InboxSource for QueueInbox {
-    fn drain(&self) -> Vec<String> {
-        lock(&self.queue).drain(..).collect()
+    /// Take every message queued since the last call, oldest-first. Empty when
+    /// nothing is waiting, which is the common case on every poll, and on a detached
+    /// handle.
+    pub fn drain(&self) -> Vec<String> {
+        self.0
+            .as_ref()
+            .map(|queue| lock(queue).drain(..).collect())
+            .unwrap_or_default()
     }
 }
 
@@ -155,48 +122,49 @@ mod tests {
         let inbox = Inbox::detached();
         assert!(!inbox.is_attached());
         assert!(inbox.drain().is_empty());
-        // And it stays empty on a second read — nothing accumulates behind it.
+        // A push has nowhere to land, and it stays empty on a second read — nothing
+        // accumulates behind it.
+        inbox.push("nobody is listening");
         assert!(inbox.drain().is_empty());
         assert_eq!(inbox, Inbox::default(), "the default handle is detached");
     }
 
     #[test]
     fn a_drain_takes_the_queue_oldest_first_and_leaves_it_empty() {
-        let q = Arc::new(QueueInbox::new());
-        let inbox = Inbox::new(Arc::clone(&q) as Arc<dyn InboxSource>);
-        q.push("first");
-        q.push("second");
-        assert_eq!(q.len(), 2);
+        let inbox = Inbox::attached();
+        assert!(inbox.is_attached());
+        inbox.push("first");
+        inbox.push("second");
         assert_eq!(inbox.drain(), vec!["first".to_string(), "second".into()]);
         assert!(
-            q.is_empty(),
-            "a drain takes the messages, it does not copy them"
+            inbox.drain().is_empty(),
+            "a drain takes the messages, it does not copy them: delivered exactly once"
         );
-        assert!(inbox.drain().is_empty(), "delivered exactly once");
     }
 
     /// A producer with nothing to say is the common case on a timer poll; a blank
     /// push must not become an empty agent turn.
     #[test]
     fn a_blank_message_is_not_queued() {
-        let q = QueueInbox::new();
-        q.push("");
-        q.push("   \n\t ");
-        assert!(q.is_empty());
-        q.push("  real content  ");
-        assert_eq!(q.len(), 1, "only whitespace-only messages are dropped");
-        assert_eq!(q.drain(), vec!["  real content  ".to_string()], "verbatim");
+        let inbox = Inbox::attached();
+        inbox.push("");
+        inbox.push("   \n\t ");
+        inbox.push("  real content  ");
+        assert_eq!(
+            inbox.drain(),
+            vec!["  real content  ".to_string()],
+            "only whitespace-only messages are dropped, the rest verbatim"
+        );
     }
 
-    /// The seam is `Send + Sync` and the two halves are genuinely concurrent: a
+    /// The handle is `Send + Sync` and the two halves are genuinely concurrent: a
     /// producer thread pushing while the consumer drains loses nothing and
     /// duplicates nothing.
     #[test]
     fn a_producer_thread_and_a_draining_consumer_lose_no_message() {
-        let q = Arc::new(QueueInbox::new());
-        let inbox = Inbox::new(Arc::clone(&q) as Arc<dyn InboxSource>);
+        let inbox = Inbox::attached();
         let producer = {
-            let q = Arc::clone(&q);
+            let q = inbox.clone();
             std::thread::spawn(move || {
                 for i in 0..500 {
                     q.push(format!("msg {i}"));
@@ -215,18 +183,18 @@ mod tests {
     }
 
     #[test]
-    fn identity_equality_distinguishes_two_sources() {
-        let a = Inbox::new(Arc::new(QueueInbox::new()) as Arc<dyn InboxSource>);
-        let b = Inbox::new(Arc::new(QueueInbox::new()) as Arc<dyn InboxSource>);
-        assert_eq!(a, a.clone(), "a clone shares the source");
+    fn identity_equality_distinguishes_two_queues() {
+        let a = Inbox::attached();
+        let b = Inbox::attached();
+        assert_eq!(a, a.clone(), "a clone shares the queue");
         assert_ne!(a, b);
         assert_ne!(a, Inbox::detached());
     }
 
     #[test]
-    fn debug_names_only_whether_a_source_is_attached() {
+    fn debug_names_only_whether_a_queue_is_attached() {
         assert!(format!("{:?}", Inbox::detached()).contains("detached"));
-        let attached = Inbox::new(Arc::new(QueueInbox::new()) as Arc<dyn InboxSource>);
+        let attached = Inbox::attached();
         assert!(format!("{attached:?}").contains("inbox-source"));
     }
 }

@@ -49,8 +49,10 @@ fn chatty_stderr_does_not_deadlock_the_worker() {
         process_groups,
         BTreeMap::new(),
     );
-    let task =
-        WorkerTask::new("stub", WORKER_KIND, "Reply DONE", dir.path()).with_run_token("run-1");
+    let task = WorkerTask {
+        run_token: "run-1".into(),
+        ..WorkerTask::new("stub", WORKER_KIND, "Reply DONE", dir.path())
+    };
 
     // Run on a thread and bound the wall-clock independently of the agent
     // deadline: if the reaper were wedged this guard catches it instead of

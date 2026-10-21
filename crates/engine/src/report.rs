@@ -255,17 +255,6 @@ impl Reporter for NoopReporter {
     }
     fn service_error(&self, _service: &str, _reason: &str) {}
     fn service_crashed(&self, _service: &str, _reason: &str) {}
-    fn service_abandoned(&self, _service: &str, _reason: &str) {}
-    fn quit_requested(&self, _service: &str) {}
-    fn reload_requested(&self, _service: &str) -> Result<(), String> {
-        Ok(())
-    }
-    fn queue_capacity_requested(&self, _service: &str, _queue: &str, _capacity: usize) {}
-    fn draining(&self) {}
-    fn service_next_run(&self, _service: &str, _remaining: Option<Duration>) {}
-    fn queue_waiting(&self, _service: &str, _queue: &str) {}
-    fn check_started(&self, _service: &str) {}
-    fn check_finished(&self, _service: &str) {}
 }
 
 /// The value carried in the [`RunContext`](crate::context::RunContext): a shared

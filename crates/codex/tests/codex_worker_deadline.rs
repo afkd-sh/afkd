@@ -46,7 +46,10 @@ fn a_group_stop_reaches_the_workers_child() {
         BTreeMap::new(),
         SessionStore::at(None),
     );
-    let task = WorkerTask::new("sleeper", WORKER_KIND, "go", dir.path()).with_run_token("run-dl");
+    let task = WorkerTask {
+        run_token: "run-dl".into(),
+        ..WorkerTask::new("sleeper", WORKER_KIND, "go", dir.path())
+    };
 
     // Run on its own thread: the worker blocks on its reaper, as it does under the
     // engine. A plain `thread::spawn` (not a scope) so a panic in the lane surfaces

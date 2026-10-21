@@ -143,13 +143,18 @@ mod tests {
         );
         let staged = scratch.join(SKILL_STAGING_SUBDIR);
 
-        let with_skills = task_at(Path::new("/repo"))
-            .with_scratch_dir(Some(scratch.clone()))
-            .with_skill_staging_dir(Some(staged.clone()));
+        let with_skills = WorkerTask {
+            scratch_dir: Some(scratch.clone()),
+            skill_staging_dir: Some(staged.clone()),
+            ..task_at(Path::new("/repo"))
+        };
         assert_eq!(codex_home(&with_skills), Some(staged.clone()));
 
         // No skill resolved ⇒ no staging dir, but the run still gets its own home.
-        let no_skills = task_at(Path::new("/repo")).with_scratch_dir(Some(scratch));
+        let no_skills = WorkerTask {
+            scratch_dir: Some(scratch),
+            ..task_at(Path::new("/repo"))
+        };
         assert_eq!(codex_home(&no_skills), Some(staged));
 
         // Neither ⇒ the child inherits the host's own CODEX_HOME.

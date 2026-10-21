@@ -22,13 +22,11 @@ use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::fswatch::EventKind;
 use afkd_engine::readiness::HostRequirement;
 use afkd_engine::schedule::{
-    DailySchedule, DayTarget, HourlySchedule, MonthlySchedule, Nth, OrdinalDay,
+    DailySchedule, DayTarget, HourlySchedule, MonthlySchedule, Nth, OrdinalDay, Schedule,
 };
 use afkd_engine::step::Body;
 use afkd_engine::sync::{lock, StopToken};
-use afkd_engine::trigger::{
-    DailyTrigger, HourlyTrigger, IntervalTrigger, ManualTrigger, MonthlyTrigger, Trigger,
-};
+use afkd_engine::trigger::{CalendarTrigger, IntervalTrigger, ManualTrigger, Trigger};
 use afkd_engine::wallclock::Weekday;
 use afkd_engine::watch::{WatchFilter, WatchTrigger};
 use afkd_engine::webhook::WebhookTrigger;
@@ -711,7 +709,7 @@ fn interval_trigger_factory(
 
 /// The built-in `daily` wall-clock trigger's factory (ADR-0016 §2/§7): validate the
 /// `at`/`days`/`timezone` settings through the config layer, lower the day ordinals
-/// to the engine's [`Weekday`], and assemble a [`DailyTrigger`] wired to the real
+/// to the engine's [`Weekday`], and assemble a daily [`CalendarTrigger`] wired to the real
 /// system [`SystemWallClock`] (the composition root is the one place the system
 /// calendar adapter is named).
 fn daily_trigger_factory(
@@ -720,9 +718,13 @@ fn daily_trigger_factory(
     _process_groups: &Arc<ChildProcessGroups>,
 ) -> Result<BuiltTrigger, ConfigError> {
     let cfg = daily_config(settings).map_err(|e| invalid_setting(DAILY_KIND, e))?;
-    let schedule = DailySchedule::new(cfg.at, days_to_weekdays(&cfg.days), cfg.timezone);
+    let schedule = Schedule::Daily(DailySchedule::new(
+        cfg.at,
+        days_to_weekdays(&cfg.days),
+        cfg.timezone,
+    ));
     let base = RunContext::new(&ctx.root, ctx.scratch_root.clone(), RunToken::new("base"));
-    let mut trigger = DailyTrigger::new(schedule, Box::new(SystemWallClock::new()), base)
+    let mut trigger = CalendarTrigger::new(schedule, Box::new(SystemWallClock::new()), base)
         .with_report(ctx.report.clone());
     if let Some(due) = due_tracker(settings, ctx, DAILY_KIND)? {
         trigger = trigger.with_due(due);
@@ -738,21 +740,21 @@ fn daily_trigger_factory(
 
 /// The built-in `hourly` wall-clock trigger's factory (ADR-0016 §2/§7): validate the
 /// `at`/`between`/`days`/`timezone` settings, lower the day ordinals, and assemble an
-/// [`HourlyTrigger`] wired to the real system [`SystemWallClock`].
+/// hourly [`CalendarTrigger`] wired to the real system [`SystemWallClock`].
 fn hourly_trigger_factory(
     settings: &SettingsTree,
     ctx: &ServiceCtx,
     _process_groups: &Arc<ChildProcessGroups>,
 ) -> Result<BuiltTrigger, ConfigError> {
     let cfg = hourly_config(settings).map_err(|e| invalid_setting(HOURLY_KIND, e))?;
-    let schedule = HourlySchedule::new(
+    let schedule = Schedule::Hourly(HourlySchedule::new(
         cfg.at,
         cfg.between,
         days_to_weekdays(&cfg.days),
         cfg.timezone,
-    );
+    ));
     let base = RunContext::new(&ctx.root, ctx.scratch_root.clone(), RunToken::new("base"));
-    let mut trigger = HourlyTrigger::new(schedule, Box::new(SystemWallClock::new()), base)
+    let mut trigger = CalendarTrigger::new(schedule, Box::new(SystemWallClock::new()), base)
         .with_report(ctx.report.clone());
     if let Some(due) = due_tracker(settings, ctx, HOURLY_KIND)? {
         trigger = trigger.with_due(due);
@@ -768,7 +770,7 @@ fn hourly_trigger_factory(
 
 /// The built-in `monthly` wall-clock trigger's factory (ADR-0048, ADR-0054): validate
 /// the `day`/`at`/`timezone` settings through the config layer and assemble a
-/// [`MonthlyTrigger`] wired to the real system [`SystemWallClock`]. A numeric `day`
+/// monthly [`CalendarTrigger`] wired to the real system [`SystemWallClock`]. A numeric `day`
 /// that overshoots short months (`> 28`), or a `fifth-<weekday>` ordinal that does the
 /// same, is accepted but earns a non-fatal [`ConfigWarning::MonthlyDayOvershoot`] /
 /// [`ConfigWarning::MonthlyOrdinalOvershoot`] — built **here**, where the service name
@@ -785,7 +787,13 @@ fn monthly_trigger_factory(
     let overshoot_ordinals = cfg.overshoot_ordinals();
     let day_line = cfg.day_line;
     let ordinals = ordinal_days(&cfg.ordinals);
-    let schedule = MonthlySchedule::new(cfg.at, cfg.days, cfg.last, ordinals, cfg.timezone);
+    let schedule = Schedule::Monthly(MonthlySchedule::new(
+        cfg.at,
+        cfg.days,
+        cfg.last,
+        ordinals,
+        cfg.timezone,
+    ));
     let base = RunContext::new(&ctx.root, ctx.scratch_root.clone(), RunToken::new("base"));
     let mut warnings = Vec::new();
     if !overshoot.is_empty() {
@@ -804,7 +812,7 @@ fn monthly_trigger_factory(
             file: PathBuf::new(),
         });
     }
-    let mut trigger = MonthlyTrigger::new(schedule, Box::new(SystemWallClock::new()), base)
+    let mut trigger = CalendarTrigger::new(schedule, Box::new(SystemWallClock::new()), base)
         .with_report(ctx.report.clone());
     if let Some(due) = due_tracker(settings, ctx, MONTHLY_KIND)? {
         trigger = trigger.with_due(due);

@@ -215,7 +215,7 @@ worker :: service(interval) {
 /// drive loop waits ~1s on the *real* monotonic clock, then runs, so the run is
 /// driven by the overridden civil time landing on the daily `at` boundary with zero
 /// dependence on the suite's real time-of-day. `2026-06-24` is a Wednesday (in
-/// `all_days`) and `UTC` is DST-free, so the run instant is unambiguous everywhere.
+/// `Weekday::ALL`) and `UTC` is DST-free, so the run instant is unambiguous everywhere.
 ///
 /// Kept alongside `hourly_trigger_runs_on_each_hour_boundary`, which shares this
 /// fixture and fake-now instant: what is proven here is the `daily` trigger's

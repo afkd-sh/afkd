@@ -35,7 +35,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use afkd_engine::inbox::{Inbox, InboxSource, QueueInbox};
+use afkd_engine::inbox::Inbox;
 use afkd_engine::jitter;
 use afkd_engine::run::RunGate;
 use afkd_engine::sync::StopToken;
@@ -120,9 +120,6 @@ pub struct Watch {
     /// the thread has joined. Uncontended by construction: the sweep runs after the
     /// join, and nothing else holds this.
     watcher: Arc<Mutex<Box<dyn UnitWatcher>>>,
-    /// The queue behind [`inbox`](Self::inbox), kept so the sweep can count what the
-    /// run left in it.
-    queue: Arc<QueueInbox>,
 }
 
 impl Watch {
@@ -185,7 +182,7 @@ impl Watch {
         }
         // Drain first: `undrained` is then strictly what the polling thread queued and
         // no agent took. Both reads are after the join, so neither can move under us.
-        let undrained = self.queue.drain().len();
+        let undrained = self.inbox.drain().len();
         let swept = crate::lock(&self.watcher).sweep().len();
         Unheard { swept, undrained }
     }
@@ -232,8 +229,7 @@ pub fn run_watch(
     stop: &StopToken,
     diag: &Diagnostics,
 ) -> Watch {
-    let queue = Arc::new(QueueInbox::new());
-    let inbox = Inbox::new(Arc::clone(&queue) as Arc<dyn InboxSource>);
+    let inbox = Inbox::attached();
     // Shared with the thread rather than moved into it: the run-end sweep asks the same
     // watcher, with the same cursor, once the thread has joined.
     let watcher = Arc::new(Mutex::new(watcher));
@@ -243,7 +239,7 @@ pub fn run_watch(
     let gate = Arc::new(RunGate::new());
     let thread = {
         let (stop, diag, gate) = (stop.clone(), diag.clone(), Arc::clone(&gate));
-        let (watcher, queue) = (Arc::clone(&watcher), Arc::clone(&queue));
+        let (watcher, queue) = (Arc::clone(&watcher), inbox.clone());
         std::thread::spawn(move || loop {
             // The same wait the drive loops use: it elapses on the interval, returns
             // early on a `poke` (the doorbell), and drains on a stop. A range is
@@ -271,7 +267,6 @@ pub fn run_watch(
         gate,
         thread: Some(thread),
         watcher,
-        queue,
     }
 }
 

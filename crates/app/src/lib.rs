@@ -43,12 +43,14 @@ use std::sync::Arc;
 
 use afkd_engine::active_runs::ActiveRuns;
 use afkd_engine::context::{RunContext, RunToken};
+use afkd_engine::log::stdio_sink;
 use afkd_engine::queue::{Lane, QueueRegistry};
 use afkd_engine::readiness::HostRequirement;
 use afkd_engine::run_ref;
 use afkd_engine::sandbox::{SandboxPolicy, SandboxStack};
 use afkd_engine::step::Body;
 use afkd_engine::supervisor::SupervisedService;
+use afkd_engine::trace::TraceHandle;
 use afkd_engine::worker::Worker;
 use afkd_lang::ir;
 use afkd_lang::{
@@ -621,7 +623,7 @@ fn collect_wiring_errors(
             scratch_root: scratch_root(config, service),
             service_name: service.name.clone(),
             service_roster: Arc::clone(&roster),
-            sink: SupervisedService::stdio_sink(),
+            sink: stdio_sink(),
             report: afkd_engine::report::ReportHandle::noop(),
             // A default naming clock and no file-log tee (ADR-0050).
             naming_clock: Arc::new(afkd_engine::logclock::EpochLogClock),
@@ -1646,7 +1648,7 @@ fn build_service(
                 )),
                 LogFormat::Console => Arc::new(afkd_engine::log::StampingSink::new(
                     Arc::clone(stamp_clock),
-                    SupervisedService::stdio_sink(),
+                    stdio_sink(),
                 )),
             };
             let tapped = crate::host::tap_log_broadcast(&service.name, base);
@@ -1730,7 +1732,7 @@ fn build_service(
             );
             (Some(sink), handle)
         }
-        None => (None, SupervisedService::noop_trace()),
+        None => (None, TraceHandle::noop()),
     };
 
     // The per-service report handle (ADR-0024), bound to the SAME observer Arc and

@@ -14,12 +14,12 @@ use crate::narrate;
 use crate::signal::Signal;
 use crate::trace::NodeKind;
 
-/// Whether the service `name` a lifecycle action addresses — as a family base when
-/// `family` — includes the service the run is executing under (ADR-0047 decision #8).
-pub(super) fn targets_self(ctx: &RunContext, name: &str, family: bool) -> bool {
+/// Whether the service `name` a lifecycle action addresses — as a family base —
+/// includes the service the run is executing under (ADR-0047 decision #8).
+pub(super) fn targets_self(ctx: &RunContext, name: &str) -> bool {
     ctx.service
         .as_deref()
-        .is_some_and(|me| me == name || (family && instance_base(me) == Some(name)))
+        .is_some_and(|me| me == name || instance_base(me) == Some(name))
 }
 
 /// The [`ServiceControl`] a lifecycle `action` on the service `name` sends.
@@ -267,14 +267,13 @@ impl Interpreter<'_> {
         });
     }
 
-    /// Sends the lifecycle `action` on the service `name` — every live copy of it when
-    /// `family` — and waits for it per `wait`, bounded by `timeout` (ADR-0052 §4/§5a):
+    /// Sends the lifecycle `action` on the service `name` — every live copy of it — and
+    /// waits for it per `wait`, bounded by `timeout` (ADR-0052 §4/§5a):
     /// `None` when it was queued without waiting, else how the wait ended.
     pub(super) fn lifecycle(
         &self,
         action: LifecycleAction,
         name: String,
-        family: bool,
         wait: Option<bool>,
         timeout: Option<Duration>,
         ctx: &RunContext,
@@ -298,29 +297,20 @@ impl Interpreter<'_> {
         // as `bosse.2`, a stop of `bosse` fans out over a family that contains
         // `bosse.2`, so a default `wait true` would park this thread on its own
         // join, which could only ever report `Interrupted`.
-        let targets_self = targets_self(ctx, &name, family);
+        let targets_self = targets_self(ctx, &name);
         let command = control_of(action, name.clone());
         if !wait.unwrap_or(!targets_self) {
             // One `OK` line, not a `RUN`/`OK` pair: the action has no duration to
             // bracket — it hands the command off and returns.
             self.narrate(ctx, "OK", &format!("{keyword} {name} (queued)"));
-            if family {
-                ctx.control.send_family(command);
-            } else {
-                ctx.control.send(command);
-            }
+            ctx.control.send_family(command);
             return None;
         }
         // A waiting action narrates once, when it resolves — there is nothing to
         // report until then. A detached handle has no supervisor to answer, so the
         // command is `Undelivered` and the action proceeds (`ControlHandle`'s
         // "inert, never fatal" contract).
-        let sent = if family {
-            ctx.control.send_family_awaiting(command, &ctx.stop)
-        } else {
-            ctx.control.send_awaiting(command, &ctx.stop)
-        };
-        let outcome = match sent {
+        let outcome = match ctx.control.send_family_awaiting(command, &ctx.stop) {
             Some(waiter) => waiter.wait(self.clock, &ctx.stop, timeout),
             None => LifecycleOutcome::Undelivered,
         };
@@ -734,8 +724,8 @@ mod tests {
     struct Dispatched {
         outcome: Option<LifecycleOutcome>,
         sent: Vec<ServiceControl>,
-        /// One per `sent` entry — [`ControlScope::Family`] for a family operand (the base
-        /// addresses every live copy, ADR-0047 decision #8), else `One`.
+        /// One per `sent` entry — how it was addressed: a lifecycle operand is a family
+        /// base, which addresses every live copy (ADR-0047 decision #8).
         scopes: Vec<ControlScope>,
         /// One per `sent` entry: whether the request carried an ack, i.e. whether the
         /// send waited. The tell for the `wait` default, read off the request rather than
@@ -744,7 +734,7 @@ mod tests {
         lines: Vec<String>,
     }
 
-    /// Send `action` on `name` (as a family when `family`, waiting per `wait`) from a run
+    /// Send `action` on `name` (as a family, waiting per `wait`) from a run
     /// of `service` against an attached handle, **draining** the control channel on a
     /// helper thread that resolves every ack with `resolved`.
     ///
@@ -755,7 +745,6 @@ mod tests {
     fn dispatched_resolving(
         action: LifecycleAction,
         name: &str,
-        family: bool,
         wait: Option<bool>,
         service: Option<&str>,
         resolved: LifecycleOutcome,
@@ -789,7 +778,7 @@ mod tests {
         }
         let outcome = p
             .interp()
-            .lifecycle(action, name.to_string(), family, wait, None, &c);
+            .lifecycle(action, name.to_string(), wait, None, &c);
         drop(c);
         let (sent, scopes, awaited) = drainer.join().unwrap();
         Dispatched {
@@ -801,31 +790,10 @@ mod tests {
         }
     }
 
-    /// The service each dispatched command names, whatever verb it is — so a table over
-    /// the four verbs asserts the operand once instead of per variant.
-    fn named(sent: &[ServiceControl]) -> Vec<&str> {
-        sent.iter()
-            .map(|command| match command {
-                ServiceControl::Start { name, .. }
-                | ServiceControl::Restart { name }
-                | ServiceControl::Run { name } => name.as_str(),
-                ServiceControl::Stop(name) | ServiceControl::Force(name) => name.as_str(),
-                other => panic!("not a name-addressed lifecycle command: {other:?}"),
-            })
-            .collect()
-    }
-
     /// [`dispatched_resolving`] for a family operand from a run of `me`, every awaited
     /// request resolving `Completed` — the supervisor's happy path.
     fn dispatched(action: LifecycleAction, name: &str) -> Dispatched {
-        dispatched_resolving(
-            action,
-            name,
-            true,
-            None,
-            Some("me"),
-            LifecycleOutcome::Completed,
-        )
+        dispatched_resolving(action, name, None, Some("me"), LifecycleOutcome::Completed)
     }
 
     /// ADR-0052 §5: each verb maps onto exactly one `ServiceControl`, enqueued onto the
@@ -873,7 +841,6 @@ mod tests {
         let d = dispatched_resolving(
             LifecycleAction::Restart,
             "db",
-            true,
             Some(false),
             Some("me"),
             LifecycleOutcome::Completed,
@@ -891,14 +858,7 @@ mod tests {
             (LifecycleOutcome::NoOp, "(no-op)"),
             (LifecycleOutcome::Superseded, "(superseded)"),
         ] {
-            let d = dispatched_resolving(
-                LifecycleAction::Stop,
-                "db",
-                true,
-                None,
-                Some("me"),
-                resolved,
-            );
+            let d = dispatched_resolving(LifecycleAction::Stop, "db", None, Some("me"), resolved);
             assert_eq!(d.outcome, Some(resolved));
             assert_eq!(d.lines, [format!("[svc] [OK] afkd_stop db {verdict}")]);
         }
@@ -912,7 +872,6 @@ mod tests {
         let d = dispatched_resolving(
             LifecycleAction::Start,
             "db",
-            true,
             None,
             Some("me"),
             LifecycleOutcome::Refused,
@@ -933,7 +892,6 @@ mod tests {
             let d = dispatched_resolving(
                 LifecycleAction::Stop,
                 name,
-                true,
                 None,
                 Some("me"),
                 LifecycleOutcome::Completed,
@@ -953,9 +911,9 @@ mod tests {
     }
 
     /// ADR-0047 decision #8: a family operand addresses the whole instance family, so all
-    /// four verbs send [`ControlScope::Family`] — and one copy naming itself never does.
+    /// four verbs send [`ControlScope::Family`].
     #[test]
-    fn a_named_operand_addresses_the_family_and_self_never_does() {
+    fn a_named_operand_addresses_the_family() {
         for action in [
             LifecycleAction::Start,
             LifecycleAction::Stop,
@@ -965,7 +923,6 @@ mod tests {
             let d = dispatched_resolving(
                 action,
                 "bosse",
-                true,
                 None,
                 Some("deploy"),
                 LifecycleOutcome::Completed,
@@ -976,29 +933,12 @@ mod tests {
                 "{} names a base: the family is the operand",
                 action.keyword()
             );
-
-            let d = dispatched_resolving(
-                action,
-                "bosse.2",
-                false,
-                None,
-                Some("bosse.2"),
-                LifecycleOutcome::Completed,
-            );
-            assert_eq!(
-                d.scopes,
-                [ControlScope::One],
-                "{} on itself: one copy, whatever its siblings are doing",
-                action.keyword()
-            );
-            assert_eq!(named(&d.sent), ["bosse.2"], "{}", action.keyword());
         }
-        // `targets_self` is the same split: a base includes its copies, a copy only itself.
+        // `targets_self` reads the operand as a base, which includes its copies.
         let c = ctx().with_service("bosse.2");
-        assert!(targets_self(&c, "bosse", true));
-        assert!(!targets_self(&c, "bosse", false));
-        assert!(targets_self(&c, "bosse.2", false));
-        assert!(!targets_self(&ctx(), "bosse", true), "no service, no self");
+        assert!(targets_self(&c, "bosse"));
+        assert!(targets_self(&c, "bosse.2"));
+        assert!(!targets_self(&ctx(), "bosse"), "no service, no self");
     }
 
     /// The anti-deadlock half of decision #8: running **as a copy**, a stop of its base
@@ -1011,7 +951,6 @@ mod tests {
             dispatched_resolving(
                 LifecycleAction::Stop,
                 "bosse",
-                true,
                 None,
                 Some(me),
                 LifecycleOutcome::Completed,
@@ -1065,7 +1004,6 @@ mod tests {
         let outcome = p.interp().lifecycle(
             LifecycleAction::Stop,
             "db".into(),
-            true,
             None,
             Some(Duration::from_secs(30)),
             &c,
@@ -1105,9 +1043,9 @@ mod tests {
             }))
             .with_service("me")
             .with_stop(stop);
-        let outcome =
-            p.interp()
-                .lifecycle(LifecycleAction::Stop, "db".into(), true, None, None, &c);
+        let outcome = p
+            .interp()
+            .lifecycle(LifecycleAction::Stop, "db".into(), None, None, &c);
         assert_eq!(outcome, Some(LifecycleOutcome::Interrupted));
         assert_eq!(captured.trimmed(), ["[svc] [OK] afkd_stop db (stopping)"]);
     }
@@ -1118,7 +1056,7 @@ mod tests {
     fn a_detached_wait_narrates_not_delivered_and_proceeds() {
         let p = Parts::new();
         let lines = p.narrated(|interp, c| {
-            let outcome = interp.lifecycle(LifecycleAction::Stop, "db".into(), true, None, None, c);
+            let outcome = interp.lifecycle(LifecycleAction::Stop, "db".into(), None, None, c);
             assert_eq!(outcome, Some(LifecycleOutcome::Undelivered));
         });
         assert_eq!(lines, ["[svc] [OK] afkd_stop db (not delivered)"]);

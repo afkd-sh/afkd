@@ -361,9 +361,9 @@ impl FileSystem for MockFs {
     }
 }
 
-/// A [`Worker`] that replays scripted outcomes, as
-/// [`MockWorker`](crate::worker::MockWorker) does, and records every task it was handed,
-/// so a test can read back the prompt, working dir and run facts a send built.
+/// A [`Worker`] that replays scripted outcomes in order — an exhausted one yields
+/// [`WorkerError::MockExhausted`] — and records every task it was handed, so a test can
+/// read back the prompt, working dir and run facts a send built.
 /// `Mutex`-backed so it is `Sync`, as every seam must be. Each run can be made to take
 /// real time ([`Self::set_dwell`]), so a test can see how many overlap
 /// ([`Self::peak_in_flight`]) and act while one is running ([`Self::wait_for_runs`]).

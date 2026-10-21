@@ -174,7 +174,6 @@ fn write_message(stdin: &mut impl Write, text: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use afkd_engine::inbox::{InboxSource, QueueInbox};
     use std::sync::Arc;
 
     /// A writable sink that records every frame and can be made to fail, standing in
@@ -231,10 +230,9 @@ mod tests {
         }
     }
 
-    fn queue() -> (Arc<QueueInbox>, Inbox) {
-        let q = Arc::new(QueueInbox::new());
-        let inbox = Inbox::new(Arc::clone(&q) as Arc<dyn InboxSource>);
-        (q, inbox)
+    fn queue() -> (Inbox, Inbox) {
+        let inbox = Inbox::attached();
+        (inbox.clone(), inbox)
     }
 
     /// The plain path: nothing ever arrives, so the prompt is the whole conversation
@@ -278,7 +276,7 @@ mod tests {
         let beat = Arc::new(fast_beat());
         let pipe = Pipe::default();
         let producer = {
-            let (q, beat) = (Arc::clone(&q), Arc::clone(&beat));
+            let (q, beat) = (q.clone(), Arc::clone(&beat));
             std::thread::spawn(move || {
                 // The pump is blocked in `wait_past` with no turn yet seen.
                 std::thread::sleep(Duration::from_millis(50));

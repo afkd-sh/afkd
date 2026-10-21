@@ -77,6 +77,17 @@ pub enum Weekday {
 }
 
 impl Weekday {
+    /// Every weekday, Mon→Sun — the default `days` set when the config names none.
+    pub const ALL: [Weekday; 7] = [
+        Weekday::Mon,
+        Weekday::Tue,
+        Weekday::Wed,
+        Weekday::Thu,
+        Weekday::Fri,
+        Weekday::Sat,
+        Weekday::Sun,
+    ];
+
     /// This weekday's Monday-first `0..=6` ordinal — the same index the DSL `days`
     /// flag-list order encodes. The `monthly` ordinal-weekday arithmetic counts
     /// residues mod 7 in this basis (ADR-0054).
@@ -88,15 +99,7 @@ impl Weekday {
     /// schedule arithmetic to step forward day by day looking for the next allowed
     /// `days` slot.
     pub(crate) fn succ(self) -> Weekday {
-        match self {
-            Weekday::Mon => Weekday::Tue,
-            Weekday::Tue => Weekday::Wed,
-            Weekday::Wed => Weekday::Thu,
-            Weekday::Thu => Weekday::Fri,
-            Weekday::Fri => Weekday::Sat,
-            Weekday::Sat => Weekday::Sun,
-            Weekday::Sun => Weekday::Mon,
-        }
+        Self::ALL[(self as usize + 1) % 7]
     }
 }
 

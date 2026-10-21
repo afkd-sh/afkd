@@ -1,5 +1,5 @@
-//! The no-overlap, single-slot run coalescing helper shared by the engine's
-//! `drive` loops (ADR-0016 §4; matches `interval`, ADR-0005).
+//! The no-overlap rule the engine's `drive` loops keep (ADR-0016 §4; matches
+//! `interval`, ADR-0005), and the operator run-now gate they share.
 //!
 //! A service runs its `on_trigger` body **strictly serially**: a run that arrives
 //! while a previous run is in flight does not start a second concurrent run, it sets
@@ -8,16 +8,11 @@
 //! behaviour; no `on_trigger` body or provider reasons about concurrency, and there
 //! is no DSL knob.
 //!
-//! [`RunSlot`] is the pure state machine for that single slot — the **state shape**
-//! of "one run pending," unit-tested in isolation. It is **not** what makes runs
-//! serial: every `drive` loop that uses it (`interval`, `daily`/`hourly`, and
-//! `watch`) is itself single-threaded and synchronous (wait/read → run → wait/read),
-//! so a second run cannot start while one is in flight — the no-overlap guarantee
-//! comes from that synchronous loop, not from the slot being a `Copy bool`. The slot
-//! is just the shared vocabulary for the coalescing rule: the place a loop records a
-//! run that arrives (or was buffered) mid-run so it collapses a burst into exactly
-//! one follow-up. Because each loop owns its slot and never shares it across threads,
-//! a plain `Copy` flag is sufficient and correct.
+//! Nothing here holds that slot: every `drive` loop (`interval`, the calendar
+//! triggers, `watch`, `webhook`) is single-threaded and synchronous (wait/read → run →
+//! wait/read), so a second run cannot start while one is in flight, and whatever
+//! arrives mid-run is buffered by the loop's source and read on its next beat, where it
+//! collapses into exactly one follow-up.
 //!
 //! ## The [`RunGate`]: an operator `[t]` forced run riding the same wake path
 //!
@@ -37,42 +32,9 @@
 //! the pending run on its next beat, so a forced run is at most one sequential extra
 //! run, never a parallel one.
 
-/// A single pending-run slot: holds **at most one** queued run behind an
-/// in-flight run (ADR-0016 §4).
-///
-/// The slot is a boolean flag, not a counter: marking it while it is already set is
-/// a no-op (the burst coalesces). Taking it clears it and reports whether one run
-/// was pending — exactly one follow-up run, then re-evaluate.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RunSlot {
-    pending: bool,
-}
-
-impl RunSlot {
-    /// An empty slot (no run pending).
-    pub(crate) fn new() -> Self {
-        Self { pending: false }
-    }
-
-    /// Mark a run pending. Idempotent: a second mark before [`Self::take`] is a
-    /// no-op, so a burst of runs during one run collapses to the single slot.
-    pub(crate) fn mark(&mut self) {
-        self.pending = true;
-    }
-
-    /// Take the pending run: clear the slot and report whether one was queued. A
-    /// run completing with the slot set runs exactly **one** more time, then
-    /// re-evaluates against a now-empty slot.
-    pub(crate) fn take(&mut self) -> bool {
-        let was = self.pending;
-        self.pending = false;
-        was
-    }
-}
-
 use std::sync::Mutex;
 
-use crate::sync::StopToken;
+use crate::sync::{lock, StopToken};
 
 /// The operator run-now gate for one drive loop (the `[t]` key seam).
 ///
@@ -111,7 +73,7 @@ impl RunGate {
     /// Sets the pending flag (honoured even if no wait is currently installed, so a run
     /// arriving between beats is not lost) and flips the installed wake child, if any.
     pub fn request(&self) {
-        let mut inner = self.lock();
+        let mut inner = lock(&self.inner);
         inner.pending = true;
         if let Some(wake) = &inner.wake {
             wake.stop();
@@ -123,7 +85,7 @@ impl RunGate {
     /// already pending it is born flipped, so the wait returns at once and never misses
     /// a run that arrived between beats (or in the UI-gate race).
     pub(crate) fn begin_wait(&self, stop: &StopToken) -> StopToken {
-        let mut inner = self.lock();
+        let mut inner = lock(&self.inner);
         let child = stop.child();
         if inner.pending {
             child.stop();
@@ -136,22 +98,15 @@ impl RunGate {
     /// `request` before the next [`Self::begin_wait`] still sets the pending flag, so
     /// the run is honoured on the next beat.
     pub(crate) fn end_wait(&self) {
-        self.lock().wake = None;
+        lock(&self.inner).wake = None;
     }
 
     /// Take the pending run: clear the flag and report whether one was queued.
     pub fn take(&self) -> bool {
-        let mut inner = self.lock();
+        let mut inner = lock(&self.inner);
         let was = inner.pending;
         inner.pending = false;
         was
-    }
-
-    /// Lock the inner state, recovering the guard even if a previous holder panicked.
-    /// The gate holds a flag plus a token handle; a poisoned lock carries no torn
-    /// invariant, so recovering keeps the pure crate free of `unwrap` on a fallible path.
-    fn lock(&self) -> std::sync::MutexGuard<'_, GateInner> {
-        self.inner.lock().unwrap_or_else(|p| p.into_inner())
     }
 }
 
@@ -160,55 +115,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_fresh_slot_is_empty() {
-        // However it is built, a slot starts with nothing queued: the first `take` of a
-        // drive loop's first beat reports no run.
-        assert!(!RunSlot::new().take(), "a new slot holds no run");
-        assert!(
-            !RunSlot::default().take(),
-            "and neither does a defaulted one"
-        );
-    }
-
-    #[test]
-    fn mark_then_take_yields_one_run() {
-        // The way every drive loop reads the slot: `mark` queues one run, the `take`
-        // reports it and clears the slot, so the next beat sees an empty slot.
-        let mut slot = RunSlot::new();
-        slot.mark();
-        assert!(slot.take(), "the marked run is pending");
-        assert!(!slot.take(), "and the take cleared the slot");
-    }
-
-    #[test]
-    fn a_burst_of_marks_coalesces_to_one() {
-        // Ten runs during one run set the single slot; taking it yields exactly one
-        // pending follow-up (a flag, not a count).
-        let mut slot = RunSlot::new();
-        for _ in 0..10 {
-            slot.mark();
-        }
-        assert!(slot.take(), "one run is pending after a burst");
-        assert!(!slot.take(), "and only one — the slot is now empty");
-    }
-
-    #[test]
-    fn re_marking_after_take_queues_again() {
-        // After a follow-up run consumes the slot, a fresh run re-queues one more.
-        let mut slot = RunSlot::new();
-        slot.mark();
-        assert!(slot.take());
-        slot.mark();
-        assert!(slot.take());
-    }
-
-    // --- RunGate (operator forced run) ------------------------------------
-
-    #[test]
     fn gate_request_sets_a_pending_run_taken_once() {
         // A `request` (the operator pressed `t`) records one pending run; `take`
         // reports it exactly once, then the gate is empty again — a burst coalesces to
-        // one, mirroring the single slot.
+        // one.
         let gate = RunGate::new();
         gate.request();
         gate.request();

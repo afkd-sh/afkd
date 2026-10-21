@@ -760,10 +760,12 @@ mod tests {
         let worker = ClaudeWorker::with_program("true", process_groups, BTreeMap::new());
 
         let granted = dir.path().join("store");
-        let task = WorkerTask::new("planner", "claude", "do it", dir.path())
-            .with_run_token("run-w")
-            .with_granted_dirs(vec![granted.clone()])
-            .with_sandbox(sandboxed_stack());
+        let task = WorkerTask {
+            run_token: "run-w".into(),
+            granted_dirs: vec![granted.clone()],
+            sandbox: sandboxed_stack(),
+            ..WorkerTask::new("planner", "claude", "do it", dir.path())
+        };
         // Retry past the transient ETXTBSY launch race (see `run_until_launched`):
         // this test execs a freshly-`chmod`'d launcher stub, so a parallel fork can
         // hold its write fd open and make the exec see the file busy.
@@ -802,9 +804,11 @@ mod tests {
             "/home/u/.local/state/afkd/runs/afkd.selfdev/260721-070037-card-1",
         );
         let store = std::path::PathBuf::from("/home/u/git/afkd/.git");
-        let task = WorkerTask::new("planner", "claude", "do it", "/home/u/git/afkd")
-            .with_granted_dirs(vec![store.clone()])
-            .with_scratch_dir(Some(scratch.clone()));
+        let task = WorkerTask {
+            granted_dirs: vec![store.clone()],
+            scratch_dir: Some(scratch.clone()),
+            ..WorkerTask::new("planner", "claude", "do it", "/home/u/git/afkd")
+        };
 
         let args = build_args(
             &ClaudeAgentConfig::default(),
@@ -847,9 +851,11 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let plugin = dir.path().join("claude-plugin");
         let worker = ClaudeWorker::with_program("true", ChildProcessGroups::new(), BTreeMap::new());
-        let task = WorkerTask::new("planner", "claude", "do it", dir.path())
-            .with_run_token("run-skill")
-            .with_skill_staging_dir(Some(plugin.clone()));
+        let task = WorkerTask {
+            run_token: "run-skill".into(),
+            skill_staging_dir: Some(plugin.clone()),
+            ..WorkerTask::new("planner", "claude", "do it", dir.path())
+        };
         let _ = worker.run(&task);
         // The manifest was written into the staged plugin dir's meta subdir.
         let manifest = crate::plugin::manifest_path(&plugin);
@@ -868,9 +874,11 @@ mod tests {
         std::fs::write(&blocker, "not a dir").unwrap();
         let plugin = blocker.join("claude-plugin");
         let worker = ClaudeWorker::with_program("true", ChildProcessGroups::new(), BTreeMap::new());
-        let task = WorkerTask::new("planner", "claude", "do it", dir.path())
-            .with_run_token("run-skill-fail")
-            .with_skill_staging_dir(Some(plugin.clone()));
+        let task = WorkerTask {
+            run_token: "run-skill-fail".into(),
+            skill_staging_dir: Some(plugin.clone()),
+            ..WorkerTask::new("planner", "claude", "do it", dir.path())
+        };
         // The run completes (the stub `true` exits 0 with no JSON ⇒ NoReply), proving
         // the failed manifest write did not abort the spawn.
         let outcome = worker.run(&task).expect("run does not error");
@@ -1187,13 +1195,15 @@ mod tests {
             BTreeMap::new(),
         );
         let captured = RecordingSink::shared();
-        let task = WorkerTask::new("selfdev_critic", "claude", "go", _dir.path())
-            .with_run_token("run-cap")
-            .with_log_capture(Some(afkd_engine::log::CapturedOutput {
+        let task = WorkerTask {
+            run_token: "run-cap".into(),
+            log_capture: Some(afkd_engine::log::CapturedOutput {
                 sink: Arc::clone(&captured) as Arc<dyn afkd_engine::log::LogSink>,
                 prefix: Arc::from(&b"[svc] "[..]),
                 node: None,
-            }));
+            }),
+            ..WorkerTask::new("selfdev_critic", "claude", "go", _dir.path())
+        };
 
         let outcome = run_until_launched(&worker, &task);
 
@@ -1289,7 +1299,10 @@ mod tests {
             ChildProcessGroups::new(),
             BTreeMap::new(),
         );
-        let task = WorkerTask::new("svc", "claude", "go", _dir.path()).with_run_token("run-nocap");
+        let task = WorkerTask {
+            run_token: "run-nocap".into(),
+            ..WorkerTask::new("svc", "claude", "go", _dir.path())
+        };
         assert!(task.log_capture.is_none());
         assert!(matches!(
             run_until_launched(&worker, &task),
@@ -1341,9 +1354,12 @@ mod tests {
             "run_agent: planner".into(),
             String::new(),
         );
-        let task = WorkerTask::new("planner", "claude", "go", _dir.path())
-            .with_run_token("run-trace")
-            .with_trace(Some(handle.clone()), Some(agent_id));
+        let task = WorkerTask {
+            run_token: "run-trace".into(),
+            trace: Some(handle.clone()),
+            trace_parent: Some(agent_id),
+            ..WorkerTask::new("planner", "claude", "go", _dir.path())
+        };
 
         let outcome = run_until_launched(&worker, &task);
         handle.closed(agent_id, NodeStatus::Ok, 0, None, None, None, None);
@@ -1419,9 +1435,11 @@ mod tests {
             session: Some("groom-@{run:thread}".into()),
             ..Default::default()
         };
-        let task = WorkerTask::new("bot", "claude", "go", ".")
-            .with_service_name(Some("groomer".into()))
-            .with_claim(Some("card-42".into()));
+        let task = WorkerTask {
+            service_name: Some("groomer".into()),
+            claim: Some("card-42".into()),
+            ..WorkerTask::new("bot", "claude", "go", ".")
+        };
         let plan = plan_session(&cfg, &task).expect("a session is planned");
         assert_eq!(plan.mode, crate::args::SessionMode::Resume);
         assert_eq!(
@@ -1443,10 +1461,10 @@ mod tests {
             session: Some("shared".into()),
             ..Default::default()
         };
-        let task = |service: &str, agent: &str, claim: Option<&str>| {
-            WorkerTask::new(agent, "claude", "go", ".")
-                .with_service_name(Some(service.into()))
-                .with_claim(claim.map(String::from))
+        let task = |service: &str, agent: &str, claim: Option<&str>| WorkerTask {
+            service_name: Some(service.into()),
+            claim: claim.map(String::from),
+            ..WorkerTask::new(agent, "claude", "go", ".")
         };
         let id = |t: WorkerTask| plan_session(&cfg, &t).map(|plan| plan.id);
         let mine = id(task("site ✓", "builder", Some("card 42")));
@@ -1474,12 +1492,12 @@ mod tests {
             session: Some("@{run:thread}".into()),
             ..Default::default()
         };
-        let task = |run: &str, key: &str| {
-            WorkerTask::new("bot", "claude", "go", ".")
-                .with_run_token(run)
-                .with_service_name(Some("site ✓".into()))
-                .with_claim(Some("card 42".into()))
-                .with_session(Some(key.into()))
+        let task = |run: &str, key: &str| WorkerTask {
+            run_token: run.into(),
+            service_name: Some("site ✓".into()),
+            claim: Some("card 42".into()),
+            session: Some(key.into()),
+            ..WorkerTask::new("bot", "claude", "go", ".")
         };
         let plan = plan_session(&per_claim, &task("run1", "notes ✓")).expect("a plan");
         assert_eq!(plan.mode, crate::args::SessionMode::Resume);
@@ -1511,7 +1529,10 @@ mod tests {
     fn plan_session_is_none_when_absent_or_claimless() {
         // No `session` setting ⇒ no plan (cold). An `@{run:thread}` key on a claimless
         // run ⇒ no plan (the cold-start fallback), never an id over an empty claim.
-        let task = WorkerTask::new("bot", "claude", "go", ".").with_service_name(Some("s".into()));
+        let task = WorkerTask {
+            service_name: Some("s".into()),
+            ..WorkerTask::new("bot", "claude", "go", ".")
+        };
         assert!(plan_session(&ClaudeAgentConfig::default(), &task).is_none());
         let cfg = ClaudeAgentConfig {
             session: Some("@{run:thread}".into()),
@@ -1573,12 +1594,13 @@ done"#,
     fn streamed_task(
         dir: &std::path::Path,
         prompt: &str,
-    ) -> (WorkerTask, Arc<afkd_engine::inbox::QueueInbox>) {
-        use afkd_engine::inbox::{Inbox, InboxSource, QueueInbox};
-        let queue = Arc::new(QueueInbox::new());
-        let task = WorkerTask::new("planner", "claude", prompt, dir)
-            .with_run_token("run-stream")
-            .with_inbox(Inbox::new(Arc::clone(&queue) as Arc<dyn InboxSource>));
+    ) -> (WorkerTask, afkd_engine::inbox::Inbox) {
+        let queue = afkd_engine::inbox::Inbox::attached();
+        let task = WorkerTask {
+            run_token: "run-stream".into(),
+            inbox: queue.clone(),
+            ..WorkerTask::new("planner", "claude", prompt, dir)
+        };
         (task, queue)
     }
 
@@ -1654,8 +1676,10 @@ done"#,
             BTreeMap::new(),
         );
         // No `.with_inbox(…)`: the detached default.
-        let task = WorkerTask::new("planner", "claude", "do the thing", recdir.path())
-            .with_run_token("run-plain");
+        let task = WorkerTask {
+            run_token: "run-plain".into(),
+            ..WorkerTask::new("planner", "claude", "do the thing", recdir.path())
+        };
         let _ = run_until_launched(&worker, &task);
         assert!(
             recorded(&record).is_empty(),
@@ -1689,7 +1713,10 @@ done"#,
             BTreeMap::new(),
         );
         let (task, queue) = streamed_task(recdir.path(), "do the thing");
-        let task = task.with_sandbox(sandboxed_stack());
+        let task = WorkerTask {
+            sandbox: sandboxed_stack(),
+            ..task
+        };
         queue.push("and one more thing");
 
         let outcome = run_until_launched(&worker, &task);

@@ -761,9 +761,11 @@ mod tests {
             session: Some("groom-@{run:thread}".into()),
             ..Default::default()
         };
-        let task = WorkerTask::new("bot", crate::WORKER_KIND, "go", ".")
-            .with_service_name(Some("groomer".into()))
-            .with_claim(Some("card-42".into()));
+        let task = WorkerTask {
+            service_name: Some("groomer".into()),
+            claim: Some("card-42".into()),
+            ..WorkerTask::new("bot", crate::WORKER_KIND, "go", ".")
+        };
         assert_eq!(
             plan_session(&cfg, &task).as_deref(),
             Some("groomer/bot/groom-card-42")
@@ -778,10 +780,10 @@ mod tests {
             session: Some("shared".into()),
             ..Default::default()
         };
-        let task = |service: &str, agent: &str, claim: Option<&str>| {
-            WorkerTask::new(agent, crate::WORKER_KIND, "go", ".")
-                .with_service_name(Some(service.into()))
-                .with_claim(claim.map(String::from))
+        let task = |service: &str, agent: &str, claim: Option<&str>| WorkerTask {
+            service_name: Some(service.into()),
+            claim: claim.map(String::from),
+            ..WorkerTask::new(agent, crate::WORKER_KIND, "go", ".")
         };
         let key = |t: WorkerTask| plan_session(&cfg, &t);
         let mine = key(task("site ✓", "reviewer", Some("card 42")));
@@ -801,12 +803,12 @@ mod tests {
             session: Some("@{run:thread}".into()),
             ..Default::default()
         };
-        let task = |run: &str, key: &str| {
-            WorkerTask::new("reviewer", crate::WORKER_KIND, "go", ".")
-                .with_run_token(run)
-                .with_service_name(Some("site ✓".into()))
-                .with_claim(Some("card 42".into()))
-                .with_session(Some(key.into()))
+        let task = |run: &str, key: &str| WorkerTask {
+            run_token: run.into(),
+            service_name: Some("site ✓".into()),
+            claim: Some("card 42".into()),
+            session: Some(key.into()),
+            ..WorkerTask::new("reviewer", crate::WORKER_KIND, "go", ".")
         };
         let mine = plan_session(&per_claim, &task("run1", "notes ✓"));
         assert_eq!(mine.as_deref(), Some("site ✓/reviewer/notes ✓"));
@@ -827,8 +829,10 @@ mod tests {
         // No `session` setting ⇒ no plan (cold, and nothing is ever recorded). An
         // `@{run:thread}` key on a claimless run ⇒ no plan either (the cold-start
         // fallback), never a conversation keyed on an empty claim.
-        let task = WorkerTask::new("bot", crate::WORKER_KIND, "go", ".")
-            .with_service_name(Some("s".into()));
+        let task = WorkerTask {
+            service_name: Some("s".into()),
+            ..WorkerTask::new("bot", crate::WORKER_KIND, "go", ".")
+        };
         assert!(plan_session(&CodexAgentConfig::default(), &task).is_none());
         let cfg = CodexAgentConfig {
             session: Some("@{run:thread}".into()),
@@ -936,10 +940,12 @@ mod tests {
         );
 
         let granted = dir.path().join("store");
-        let task = WorkerTask::new("planner", crate::WORKER_KIND, "do it", dir.path())
-            .with_run_token("run-w")
-            .with_granted_dirs(vec![granted.clone()])
-            .with_sandbox(sandboxed_stack());
+        let task = WorkerTask {
+            run_token: "run-w".into(),
+            granted_dirs: vec![granted.clone()],
+            sandbox: sandboxed_stack(),
+            ..WorkerTask::new("planner", crate::WORKER_KIND, "do it", dir.path())
+        };
         // Retry past the transient ETXTBSY launch race (see `run_until_launched`):
         // this test execs a freshly-`chmod`'d launcher stub, so a parallel fork can
         // hold its write fd open and make the exec see the file busy.
@@ -981,9 +987,11 @@ mod tests {
         let worker = worker_at(&script);
 
         let scratch = dir.path().join("scratch");
-        let task = WorkerTask::new("planner", crate::WORKER_KIND, "go", dir.path())
-            .with_run_token("run-home")
-            .with_scratch_dir(Some(scratch.clone()));
+        let task = WorkerTask {
+            run_token: "run-home".into(),
+            scratch_dir: Some(scratch.clone()),
+            ..WorkerTask::new("planner", crate::WORKER_KIND, "go", dir.path())
+        };
         assert!(matches!(
             run_until_launched(&worker, &task),
             RunOutcome::Finished { .. }
@@ -1034,9 +1042,11 @@ mod tests {
         std::fs::write(&blocker, "not a dir").unwrap();
         let (_stub_dir, script) = shell_stub(&format!("printf '%s\\n' '{TURN_COMPLETED}'"));
         let worker = worker_at(&script);
-        let task = WorkerTask::new("planner", crate::WORKER_KIND, "go", dir.path())
-            .with_run_token("run-home-fail")
-            .with_scratch_dir(Some(blocker.join("scratch")));
+        let task = WorkerTask {
+            run_token: "run-home-fail".into(),
+            scratch_dir: Some(blocker.join("scratch")),
+            ..WorkerTask::new("planner", crate::WORKER_KIND, "go", dir.path())
+        };
         assert!(matches!(
             run_until_launched(&worker, &task),
             RunOutcome::Finished { .. }
@@ -1057,13 +1067,15 @@ mod tests {
         ));
         let worker = worker_at(&script);
         let captured = RecordingSink::shared();
-        let task = WorkerTask::new("selfdev_critic", crate::WORKER_KIND, "go", _dir.path())
-            .with_run_token("run-cap")
-            .with_log_capture(Some(afkd_engine::log::CapturedOutput {
+        let task = WorkerTask {
+            run_token: "run-cap".into(),
+            log_capture: Some(afkd_engine::log::CapturedOutput {
                 sink: Arc::clone(&captured) as Arc<dyn afkd_engine::log::LogSink>,
                 prefix: Arc::from(&b"[svc] "[..]),
                 node: None,
-            }));
+            }),
+            ..WorkerTask::new("selfdev_critic", crate::WORKER_KIND, "go", _dir.path())
+        };
 
         let outcome = run_until_launched(&worker, &task);
 
@@ -1168,9 +1180,12 @@ mod tests {
             "run_agent: planner".into(),
             String::new(),
         );
-        let task = WorkerTask::new("planner", crate::WORKER_KIND, "go", _dir.path())
-            .with_run_token("run-trace")
-            .with_trace(Some(handle.clone()), Some(agent_id));
+        let task = WorkerTask {
+            run_token: "run-trace".into(),
+            trace: Some(handle.clone()),
+            trace_parent: Some(agent_id),
+            ..WorkerTask::new("planner", crate::WORKER_KIND, "go", _dir.path())
+        };
 
         let outcome = run_until_launched(&worker, &task);
         handle.closed(agent_id, NodeStatus::Ok, 0, None, None, None, None);

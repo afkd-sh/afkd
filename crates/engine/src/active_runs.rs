@@ -19,6 +19,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use crate::sync::lock;
+
 /// The shared service → active-run-token registry. Written by the run path (one
 /// entry per live run) and read by the supervisor's Force arm. `Send + Sync`,
 /// shared as an `Arc` from the single production mint point (`build_first`).
@@ -38,7 +40,7 @@ impl ActiveRuns {
     /// `on_trigger` run never overlap on today's single-threaded drive, but the
     /// registry is a `Vec` so a future overlap is not silently lost).
     pub fn register(&self, service: &str, token: &str) {
-        self.lock()
+        lock(&self.inner)
             .entry(service.to_string())
             .or_default()
             .push(token.to_string());
@@ -49,7 +51,7 @@ impl ActiveRuns {
     /// why Force still finds the token). Removing the whole service entry when it
     /// empties keeps the map from accreting dead keys.
     pub fn deregister(&self, service: &str, token: &str) {
-        let mut inner = self.lock();
+        let mut inner = lock(&self.inner);
         let Some(tokens) = inner.get_mut(service) else {
             return;
         };
@@ -64,11 +66,7 @@ impl ActiveRuns {
     /// The tokens of `service`'s live runs, in registration order. Empty when the
     /// service has nothing in flight (so Force cuts no group).
     pub fn tokens_for(&self, service: &str) -> Vec<String> {
-        self.lock().get(service).cloned().unwrap_or_default()
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Vec<String>>> {
-        self.inner.lock().unwrap_or_else(|p| p.into_inner())
+        lock(&self.inner).get(service).cloned().unwrap_or_default()
     }
 }
 

@@ -103,10 +103,12 @@ fn worker_with(
 }
 
 fn session_task(dir: &std::path::Path) -> WorkerTask {
-    WorkerTask::new("bot", WORKER_KIND, "go", dir)
-        .with_run_token("run-session")
-        .with_service_name(Some("svc".into()))
-        .with_claim(Some("card-42".into()))
+    WorkerTask {
+        run_token: "run-session".into(),
+        service_name: Some("svc".into()),
+        claim: Some("card-42".into()),
+        ..WorkerTask::new("bot", WORKER_KIND, "go", dir)
+    }
 }
 
 /// The recorded thread id for `key` in the store file at `path`.

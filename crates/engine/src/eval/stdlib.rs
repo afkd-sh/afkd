@@ -365,7 +365,7 @@ impl Evaluator<'_, '_> {
             Some(other) => return Err(frame.fault(expected("timeout", "a duration", &other))),
         };
         let label = format!("daemon.{verb} {name}");
-        if targets_self(ctx, &name, true) {
+        if targets_self(ctx, &name) {
             if wait == Some(true) {
                 return Err(
                     frame.fault(format!("daemon.{verb} cannot wait on the running service"))
@@ -395,7 +395,6 @@ impl Evaluator<'_, '_> {
         let outcome = self.seams.lifecycle(
             action,
             name.clone(),
-            true,
             wait,
             Some(timeout),
             &ctx.with_node(id),

@@ -1,13 +1,12 @@
 //! The worker seam: the [`Worker`] trait, the task/outcome value types it
-//! exchanges with the orchestrator, a [`WorkerError`], and a [`MockWorker`] for
-//! tests.
+//! exchanges with the orchestrator, and a [`WorkerError`].
 //!
 //! This module owns no process concerns: a `Worker` is handed a [`WorkerTask`]
 //! (a generic, vendor-blind value) and returns a [`RunOutcome`] classifying how
 //! the run ended. The real launcher that shells out to a worker CLI spawns
 //! processes and owns a process group, so it lives in a vendor provider crate
 //! (ADR-0005 decision 2 / ADR-0006 §3) — **not here**. This module keeps only
-//! the trait, the value types, and the mock, so the pure seam stays free of
+//! the trait and the value types, so the pure seam stays free of
 //! `nix`/process dependencies and names no vendor. It is one of the engine's
 //! core seams (ADR-0006 §8.1/§9 fold the standalone worker crate in here).
 
@@ -146,8 +145,9 @@ pub struct WorkerTask {
 
 impl WorkerTask {
     /// Build a task for the agent named `agent_name` of kind `worker_kind`, with
-    /// `prompt`, running in `working_dir`, and no per-run token / environment /
-    /// granted directories (the builder methods add those).
+    /// `prompt`, running in `working_dir`, and every per-run fact at its default — no
+    /// token, environment, grant, sandbox or seam; a caller sets the ones it has with
+    /// struct-update syntax.
     pub fn new(
         agent_name: impl Into<String>,
         worker_kind: impl Into<String>,
@@ -177,32 +177,6 @@ impl WorkerTask {
         }
     }
 
-    /// Set the run token naming this run.
-    pub fn with_run_token(mut self, token: impl Into<String>) -> Self {
-        self.run_token = token.into();
-        self
-    }
-
-    /// Set the environment merged on top of the child's environment.
-    pub(crate) fn with_extra_env(mut self, extra_env: BTreeMap<String, String>) -> Self {
-        self.extra_env = extra_env;
-        self
-    }
-
-    /// Set the structural directories a confining backend binds read-write.
-    pub fn with_granted_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
-        self.granted_dirs = dirs;
-        self
-    }
-
-    /// Set the per-run scratch directory the agent must be able to reach (ADR-0050).
-    /// Left `None` unless the interpreter's `run_agent` arm stamped `ctx.scratch_dir`
-    /// onto the task.
-    pub fn with_scratch_dir(mut self, dir: Option<PathBuf>) -> Self {
-        self.scratch_dir = dir;
-        self
-    }
-
     /// The directories the **agent** is permitted to reach: the per-run scratch dir
     /// first, then the structural [`Self::granted_dirs`]. A provider maps this onto
     /// its CLI's reachability flag.
@@ -219,84 +193,6 @@ impl WorkerTask {
             .cloned()
             .chain(self.granted_dirs.iter().cloned())
             .collect()
-    }
-
-    /// Set the read-only carve-outs inside the read-write structural grant
-    /// (ADR-0015 §6): subpaths of a granted dir to force read-only.
-    pub(crate) fn with_read_only_carveouts(mut self, carveouts: Vec<PathBuf>) -> Self {
-        self.read_only_carveouts = carveouts;
-        self
-    }
-
-    /// Set the scratch dir where the engine staged this agent's skills (ADR-0017
-    /// Revision §2). Left `None` (no skills staged) unless the skill-prep step
-    /// returned a staged plugin dir.
-    pub fn with_skill_staging_dir(mut self, dir: Option<PathBuf>) -> Self {
-        self.skill_staging_dir = dir;
-        self
-    }
-
-    /// Set the confinement stack applied to this task's spawn (ADR-0011 §7).
-    /// Left empty (unsandboxed) unless the wiring assembled one for the run.
-    pub fn with_sandbox(mut self, sandbox: SandboxStack) -> Self {
-        self.sandbox = sandbox;
-        self
-    }
-
-    /// Set the run-context map the sandbox composer late-binds a `@{run:KEY}` policy path
-    /// against (ADR-0011 §4.3). Left empty unless the interpreter's `run_agent` arm
-    /// stamped `ctx.run_context_map()` onto the task.
-    pub fn with_sandbox_context(mut self, context: BTreeMap<String, String>) -> Self {
-        self.sandbox_context = context;
-        self
-    }
-
-    /// Set the captured-output payload streaming this run's child stdout/stderr to
-    /// the service's sink (ADR-0027). Left `None` (no streaming, console unchanged)
-    /// unless the interactive wiring stamped a capturing sink onto the context.
-    pub fn with_log_capture(mut self, capture: Option<CapturedOutput>) -> Self {
-        self.log_capture = capture;
-        self
-    }
-
-    /// Set the run's trace handle and the parent node id a provider's projected tool
-    /// nodes should hang under (ADR-0068). Left `None`/`None` (no trace projection)
-    /// unless the interpreter's `run_agent` arm stamped its own node onto the task.
-    pub fn with_trace(mut self, trace: Option<TraceHandle>, parent: Option<u64>) -> Self {
-        self.trace = trace;
-        self.trace_parent = parent;
-        self
-    }
-
-    /// Set the run's inbox (`crate::inbox`), carried from the context. Left
-    /// [detached](Inbox::detached) unless the interpreter's `run_agent` arm stamped
-    /// `ctx.inbox` onto the task.
-    pub fn with_inbox(mut self, inbox: Inbox) -> Self {
-        self.inbox = inbox;
-        self
-    }
-
-    /// Set the run's stable claim (ADR-0067), carried from the
-    /// context. Left `None` (no claimed unit) unless the interpreter's `run_agent`
-    /// arm stamped `ctx.claim` onto the task.
-    pub fn with_claim(mut self, claim: Option<String>) -> Self {
-        self.claim = claim;
-        self
-    }
-
-    /// Set the run's service name (ADR-0067), carried from the context. Left `None`
-    /// (no supervised service) unless the interpreter's `run_agent` arm stamped
-    /// `ctx.service` onto the task.
-    pub fn with_service_name(mut self, service_name: Option<String>) -> Self {
-        self.service_name = service_name;
-        self
-    }
-
-    /// Set the conversation key a session value names (lang-v2 §9.5). Left `None` (the
-    /// agent's `session` setting decides) unless a v2 send on a session stamped it.
-    pub fn with_session(mut self, session: Option<String>) -> Self {
-        self.session = session;
-        self
     }
 }
 
@@ -376,7 +272,8 @@ impl RunOutcome {
 /// A fault raised while a [`Worker`] runs a task.
 #[derive(Debug, Error)]
 pub enum WorkerError {
-    /// The mock ran out of scripted outcomes.
+    /// A scripted test worker (`testutil::RecordingWorker`) ran out of scripted
+    /// outcomes.
     #[error("mock worker has no scripted outcome left for this task")]
     MockExhausted,
     /// The provider routed for this task's `worker_kind` exists but cannot serve it on
@@ -414,55 +311,10 @@ pub trait Worker {
     }
 }
 
-/// A worker that replays scripted outcomes, for tests and for driving the
-/// deterministic shell without contacting a model.
-///
-/// Each call to [`Worker::run`] consumes the next scripted result in order; an
-/// exhausted mock yields [`WorkerError::MockExhausted`]. The queue is behind a
-/// [`Mutex`](std::sync::Mutex) (not a `RefCell`) so the mock is `Sync` and can
-/// stand in for the real worker wherever a `Worker` must cross threads.
-#[derive(Debug, Default)]
-pub struct MockWorker {
-    scripted: std::sync::Mutex<std::collections::VecDeque<Result<RunOutcome, WorkerError>>>,
-}
-
-impl MockWorker {
-    /// A mock with no scripted outcomes (every `run` is [`WorkerError::MockExhausted`]).
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Queue an outcome to be returned by a later [`Worker::run`] call.
-    pub fn push(&self, outcome: RunOutcome) {
-        self.lock().push_back(Ok(outcome));
-    }
-
-    /// Queue an error to be returned by a later [`Worker::run`] call.
-    pub fn push_error(&self, error: WorkerError) {
-        self.lock().push_back(Err(error));
-    }
-
-    fn lock(
-        &self,
-    ) -> std::sync::MutexGuard<'_, std::collections::VecDeque<Result<RunOutcome, WorkerError>>>
-    {
-        self.scripted.lock().unwrap_or_else(|p| p.into_inner())
-    }
-}
-
-// The mock has no host dependency, so it does not implement `DeclaresHostNeeds`
-// at all (silence by omission, ADR-0014 §7) — it never declares a host need.
-impl Worker for MockWorker {
-    fn run(&self, _task: &WorkerTask) -> Result<RunOutcome, WorkerError> {
-        self.lock()
-            .pop_front()
-            .unwrap_or(Err(WorkerError::MockExhausted))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::RecordingWorker;
 
     fn sample_task() -> WorkerTask {
         WorkerTask::new("planner", "test-worker", "do it", ".")
@@ -477,9 +329,11 @@ mod tests {
         let scratch =
             PathBuf::from("/home/u/.local/state/afkd/runs/afkd.selfdev/260721-070037-card-1");
         let store = PathBuf::from("/home/u/git/afkd/.git");
-        let task = sample_task()
-            .with_granted_dirs(vec![store.clone()])
-            .with_scratch_dir(Some(scratch.clone()));
+        let task = WorkerTask {
+            granted_dirs: vec![store.clone()],
+            scratch_dir: Some(scratch.clone()),
+            ..sample_task()
+        };
         assert_eq!(task.add_dir_paths(), vec![scratch, store.clone()]);
         assert_eq!(
             task.granted_dirs,
@@ -493,14 +347,17 @@ mod tests {
         // A launcher that carries no scratch reachability (the `None` default) yields
         // the structural grant unchanged — no empty/placeholder entry sneaks in.
         let store = PathBuf::from("/home/u/git/afkd/.git");
-        let task = sample_task().with_granted_dirs(vec![store.clone()]);
+        let task = WorkerTask {
+            granted_dirs: vec![store.clone()],
+            ..sample_task()
+        };
         assert_eq!(task.add_dir_paths(), vec![store]);
         assert!(sample_task().add_dir_paths().is_empty());
     }
 
     #[test]
     fn mock_replays_scripted_outcomes_in_order() {
-        let mock = MockWorker::new();
+        let mock = RecordingWorker::new();
         mock.push(RunOutcome::finished());
         mock.push(RunOutcome::Unfinished);
         mock.push(RunOutcome::CutShort);
@@ -512,14 +369,14 @@ mod tests {
 
     #[test]
     fn mock_scripts_no_reply() {
-        let mock = MockWorker::new();
+        let mock = RecordingWorker::new();
         mock.push(RunOutcome::NoReply);
         assert_eq!(mock.run(&sample_task()).unwrap(), RunOutcome::NoReply);
     }
 
     #[test]
     fn mock_can_script_an_error() {
-        let mock = MockWorker::new();
+        let mock = RecordingWorker::new();
         mock.push_error(WorkerError::MockExhausted);
         assert!(matches!(
             mock.run(&sample_task()),
@@ -529,7 +386,7 @@ mod tests {
 
     #[test]
     fn mock_without_script_is_exhausted() {
-        let mock = MockWorker::new();
+        let mock = RecordingWorker::new();
         assert!(matches!(
             mock.run(&sample_task()),
             Err(WorkerError::MockExhausted)

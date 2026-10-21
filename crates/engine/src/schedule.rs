@@ -1,6 +1,5 @@
 //! Pure schedule arithmetic for the wall-clock triggers (`daily`/`hourly`/`monthly`)
-//! and the shared no-overlap run helper — all engine-side, all fakeable (ADR-0016
-//! §2/§4/§5, ADR-0048).
+//! — all engine-side, all fakeable (ADR-0016 §2/§5, ADR-0048).
 //!
 //! The arithmetic answers one question: given the configured `at`/`days`/`between`/
 //! `day` settings and the current [`CivilTime`] (from the [`WallClock`] seam), how long
@@ -124,17 +123,70 @@ pub struct HourlySchedule {
     tz: String,
 }
 
-/// Every weekday, Mon→Sun — the default `days` set when the config names none.
-pub fn all_days() -> Vec<Weekday> {
-    vec![
-        Weekday::Mon,
-        Weekday::Tue,
-        Weekday::Wed,
-        Weekday::Thu,
-        Weekday::Fri,
-        Weekday::Sat,
-        Weekday::Sun,
-    ]
+/// A validated wall-clock schedule, one per calendar trigger kind: the one schedule a
+/// [`CalendarTrigger`](crate::trigger::CalendarTrigger) runs on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Schedule {
+    /// `daily`: times of day on allowed weekdays.
+    Daily(DailySchedule),
+    /// `hourly`: minutes past each hour, optionally within a window.
+    Hourly(HourlySchedule),
+    /// `monthly`: times of day on days-of-month.
+    Monthly(MonthlySchedule),
+}
+
+impl Schedule {
+    /// The IANA zone name this schedule reads `civil_now` in.
+    pub fn tz(&self) -> &str {
+        match self {
+            Self::Daily(s) => &s.tz,
+            Self::Hourly(s) => &s.tz,
+            Self::Monthly(s) => &s.tz,
+        }
+    }
+
+    /// The gap from `now` to the next run instant.
+    ///
+    /// Edge-triggered: a target exactly at `now`'s minute is not reran (the loop already
+    /// ran it and advanced past it), so every search asks for the next minute strictly
+    /// greater than the current one. Returns a capped, non-reaching step when the true
+    /// gap exceeds [`MAX_WAIT`] or — defensively — when no slot is found in the horizon
+    /// (a degenerate empty-day or all-overshoot set): wait one capped step and
+    /// re-evaluate rather than spin or block forever.
+    pub(crate) fn next_gap(&self, now: &CivilTime) -> NextRun {
+        match self.next_minutes(now) {
+            Some(m) => gap_to_minute_boundary(m, now.seconds_into_minute()),
+            None => NextRun {
+                gap: MAX_WAIT,
+                reached: false,
+            },
+        }
+    }
+
+    /// The **uncapped** remaining to the next run instant, or `None` when no slot is
+    /// reachable in the horizon. Shares [`Self::next_minutes`] with [`Self::next_gap`],
+    /// so the two never disagree about *when* — `next_gap` merely caps the same slot at
+    /// [`MAX_WAIT`] for the drive loop's drift-recheck, while this returns the true
+    /// 4h-out target the dashboard counts down (ADR-0070 §1).
+    pub(crate) fn next_in(&self, now: &CivilTime) -> Option<Duration> {
+        self.next_minutes(now)
+            .map(|m| whole_minutes_to_duration(m, now.seconds_into_minute()))
+    }
+
+    /// The whole-minute gap from `now` to the soonest run instant, or `None` when none is
+    /// reachable in the horizon: the day-stepping search for `daily`/`hourly`, the
+    /// calendar month-walk for `monthly`.
+    fn next_minutes(&self, now: &CivilTime) -> Option<u32> {
+        match self {
+            Self::Daily(s) => next_minutes_over_days(now, &s.days, SEARCH_DAYS, |m, same_day| {
+                s.day_pick(m, same_day)
+            }),
+            Self::Hourly(s) => next_minutes_over_days(now, &s.days, SEARCH_DAYS, |m, same_day| {
+                s.day_pick(m, same_day)
+            }),
+            Self::Monthly(s) => s.next_minutes(now),
+        }
+    }
 }
 
 impl DailySchedule {
@@ -142,47 +194,18 @@ impl DailySchedule {
     /// `targets` is sorted/de-duplicated here so the search is monotonic; `days`
     /// empty is treated as "every day".
     pub fn new(targets: Vec<u32>, days: Vec<Weekday>, tz: String) -> Self {
-        let targets = sorted_unique_u32(targets);
-        let days = if days.is_empty() { all_days() } else { days };
+        let targets = sorted_unique(targets);
+        let days = if days.is_empty() {
+            Weekday::ALL.to_vec()
+        } else {
+            days
+        };
         Self { targets, days, tz }
-    }
-
-    /// The IANA zone name this schedule reads `civil_now` in.
-    pub fn tz(&self) -> &str {
-        &self.tz
-    }
-
-    /// The gap from `now` to the next run instant.
-    ///
-    /// Searches forward from `now`: the soonest target *strictly after* now today
-    /// on an allowed day, else the first target on the next allowed day, capped at a
-    /// week-plus horizon. Edge-triggered: a target exactly at `now`'s minute is not
-    /// reran (the loop already ran it and advanced past it), so the search asks
-    /// for the next minute strictly greater than the current minute-of-day. Returns
-    /// a capped, non-reaching step when the true gap exceeds [`MAX_WAIT`] or —
-    /// defensively — when no slot is found in the horizon.
-    pub(crate) fn next_gap(&self, now: &CivilTime) -> NextRun {
-        next_gap_over_days(now, &self.days, SEARCH_DAYS, |day_minutes, same_day| {
-            self.day_pick(day_minutes, same_day)
-        })
-    }
-
-    /// The **uncapped** remaining to the next run instant, or `None` when no slot is
-    /// reachable in the horizon (a degenerate empty-day set). Shares the same forward
-    /// search and `day_pick` predicate as [`Self::next_gap`], so the two never disagree
-    /// about *when* — `next_gap` merely caps the same slot at [`MAX_WAIT`] for the drive
-    /// loop's drift-recheck, while this returns the true 4h-out target the dashboard
-    /// counts down (ADR-0070 §1).
-    pub(crate) fn next_in(&self, now: &CivilTime) -> Option<Duration> {
-        next_minutes_over_days(now, &self.days, SEARCH_DAYS, |day_minutes, same_day| {
-            self.day_pick(day_minutes, same_day)
-        })
-        .map(|m| whole_minutes_to_duration(m, now.seconds_into_minute()))
     }
 
     /// The soonest run minute-of-day on a candidate day: strictly after the current
     /// minute on the same day, any target on a later day. The single predicate
-    /// [`Self::next_gap`] and [`Self::next_in`] share so they cannot drift.
+    /// [`Schedule::next_gap`] and [`Schedule::next_in`] share so they cannot drift.
     fn day_pick(&self, day_minutes: u32, same_day: bool) -> Option<u32> {
         self.targets
             .iter()
@@ -201,8 +224,12 @@ impl HourlySchedule {
         days: Vec<Weekday>,
         tz: String,
     ) -> Self {
-        let minutes = sorted_unique_u8(minutes);
-        let days = if days.is_empty() { all_days() } else { days };
+        let minutes = sorted_unique(minutes);
+        let days = if days.is_empty() {
+            Weekday::ALL.to_vec()
+        } else {
+            days
+        };
         Self {
             minutes,
             window,
@@ -211,38 +238,9 @@ impl HourlySchedule {
         }
     }
 
-    /// The IANA zone name this schedule reads `civil_now` in.
-    pub fn tz(&self) -> &str {
-        &self.tz
-    }
-
-    /// The gap from `now` to the next run instant.
-    ///
-    /// Like [`DailySchedule::next_gap`], but the targets are the per-hour minutes
-    /// expanded across every hour of the day, each kept only if it falls inside the
-    /// active `between` window (when one is set). Edge-triggered: a run exactly at
-    /// `now` is skipped; the search asks for the next minute-of-day strictly greater
-    /// than the current one.
-    pub(crate) fn next_gap(&self, now: &CivilTime) -> NextRun {
-        next_gap_over_days(now, &self.days, SEARCH_DAYS, |day_minutes, same_day| {
-            self.day_pick(day_minutes, same_day)
-        })
-    }
-
-    /// The **uncapped** remaining to the next run instant, or `None` when no slot is
-    /// reachable in the horizon. Shares the same search and `day_pick` predicate as
-    /// [`Self::next_gap`] (see [`DailySchedule::next_in`]).
-    pub(crate) fn next_in(&self, now: &CivilTime) -> Option<Duration> {
-        next_minutes_over_days(now, &self.days, SEARCH_DAYS, |day_minutes, same_day| {
-            self.day_pick(day_minutes, same_day)
-        })
-        .map(|m| whole_minutes_to_duration(m, now.seconds_into_minute()))
-    }
-
     /// The soonest run minute-of-day on a candidate day, drawn from the per-hour
     /// minutes expanded across the day and window-filtered: strictly after the current
-    /// minute on the same day, any target on a later day. The single predicate
-    /// [`Self::next_gap`] and [`Self::next_in`] share so they cannot drift.
+    /// minute on the same day, any target on a later day.
     fn day_pick(&self, day_minutes: u32, same_day: bool) -> Option<u32> {
         self.day_targets()
             .into_iter()
@@ -352,11 +350,9 @@ impl MonthlySchedule {
         ordinals: Vec<OrdinalDay>,
         tz: String,
     ) -> Self {
-        let at = sorted_unique_u32(at);
-        let days = sorted_unique_u8(days);
-        let mut ordinals = ordinals;
-        ordinals.sort_unstable();
-        ordinals.dedup();
+        let at = sorted_unique(at);
+        let days = sorted_unique(days);
+        let ordinals = sorted_unique(ordinals);
         Self {
             at,
             days,
@@ -366,46 +362,15 @@ impl MonthlySchedule {
         }
     }
 
-    /// The IANA zone name this schedule reads `civil_now` in.
-    pub fn tz(&self) -> &str {
-        &self.tz
-    }
-
-    /// The gap from `now` to the next run instant.
-    ///
-    /// Walks forward **month by month** over a bounded [`SEARCH_MONTHS`] horizon: for
-    /// each month it resolves that month's real run days ([`Self::run_days`]), then
-    /// for each run day (ascending) × each `at` (ascending) computes the whole-minute
-    /// gap via a serial day-number and takes the **first candidate strictly after now**
-    /// (edge-skipping a target exactly at `now`, matching daily's `t > day_minutes`).
-    /// A month lacking a configured day is simply skipped — no clamp, no shift
-    /// (ADR-0048). Returns a capped, non-reaching step when the true gap exceeds
-    /// [`MAX_WAIT`] or — defensively — when no day is reachable in the horizon.
-    pub(crate) fn next_gap(&self, now: &CivilTime) -> NextRun {
-        match self.next_minutes(now) {
-            Some(m) => gap_to_minute_boundary(m, now.seconds_into_minute()),
-            // No reachable day inside the horizon (a degenerate all-overshoot set with no
-            // `last`): wait one capped step and re-evaluate rather than loop forever.
-            None => NextRun {
-                gap: MAX_WAIT,
-                reached: false,
-            },
-        }
-    }
-
-    /// The **uncapped** remaining to the next run instant, or `None` when no day is
-    /// reachable in the [`SEARCH_MONTHS`] horizon. Shares the calendar month-walk of
-    /// [`Self::next_gap`] via [`Self::next_minutes`], so the capped drive wait and this
-    /// uncapped target agree on the same instant (ADR-0070 §1).
-    pub(crate) fn next_in(&self, now: &CivilTime) -> Option<Duration> {
-        self.next_minutes(now)
-            .map(|m| whole_minutes_to_duration(m, now.seconds_into_minute()))
-    }
-
     /// The whole-minute gap from `now` to the soonest run instant, or `None` when no
-    /// day is reachable in the horizon. The shared calendar walk both [`Self::next_gap`]
-    /// (which caps it) and [`Self::next_in`] (which converts it uncapped) call, so the
-    /// two cannot disagree about *when*.
+    /// day is reachable in the [`SEARCH_MONTHS`] horizon.
+    ///
+    /// Walks forward **month by month**: for each month it resolves that month's real
+    /// run days ([`Self::run_days`]), then for each run day (ascending) × each `at`
+    /// (ascending) computes the whole-minute gap via a serial day-number and takes the
+    /// **first candidate strictly after now** (edge-skipping a target exactly at `now`,
+    /// matching daily's `t > day_minutes`). A month lacking a configured day is simply
+    /// skipped — no clamp, no shift (ADR-0048).
     fn next_minutes(&self, now: &CivilTime) -> Option<u32> {
         let now_serial = days_from_civil(now.year, now.month, now.day);
         let now_minutes = i64::from(now.minutes_of_day());
@@ -576,41 +541,14 @@ pub(crate) fn target_instant(now: &CivilTime, until: Duration) -> i64 {
     instant_serial(now) + minutes_ahead as i64
 }
 
-/// The shared forward search both schedules use: starting at `now`, find the next
-/// allowed-day slot whose `pick` yields a run minute-of-day, and return the gap
-/// from `now` to it (capped at [`MAX_WAIT`]).
-///
-/// `pick(day_minutes, same_day)` returns the soonest run minute-of-day on a
-/// candidate day: on the first (same) day it must be strictly after the current
-/// minute (`same_day == true`), on later days any target qualifies
-/// (`same_day == false`). The walk steps weekday by weekday up to `horizon` days,
-/// skipping disallowed weekdays, and accounts for the seconds already elapsed into
-/// the current minute so the gap lands on the target minute boundary.
-fn next_gap_over_days(
-    now: &CivilTime,
-    days: &[Weekday],
-    horizon: u32,
-    pick: impl Fn(u32, bool) -> Option<u32>,
-) -> NextRun {
-    match next_minutes_over_days(now, days, horizon, pick) {
-        Some(whole_minutes) => gap_to_minute_boundary(whole_minutes, now.seconds_into_minute()),
-        // No slot inside the horizon (e.g. a degenerate empty-day set): wait one capped
-        // step and re-evaluate rather than spin or block forever — never reaching.
-        None => NextRun {
-            gap: MAX_WAIT,
-            reached: false,
-        },
-    }
-}
-
 /// The whole-minute gap from `now` to the next allowed-day slot the shared day-stepping
-/// search finds, or `None` when no slot falls inside `horizon` days. The uncapped core
-/// [`next_gap_over_days`] (which caps it into a [`NextRun`]) and the schedules'
-/// `next_in` (which converts it to an uncapped [`Duration`]) both call, so the drive
-/// loop's capped wait and the dashboard's uncapped target derive *when* from one place.
+/// search finds, or `None` when no slot falls inside `horizon` days.
 ///
-/// `pick(day_minutes, same_day)` yields the soonest run minute-of-day on a candidate
-/// day; see [`next_gap_over_days`] for the same_day semantics. The returned gap is always
+/// `pick(day_minutes, same_day)` returns the soonest run minute-of-day on a candidate
+/// day: on the first (same) day it must be strictly after the current minute
+/// (`same_day == true`), on later days any target qualifies (`same_day == false`). The
+/// walk steps weekday by weekday up to `horizon` days, skipping disallowed weekdays. The
+/// returned gap is always
 /// `>= 1` whole minute (the same-day pick is strictly after `now`), so a caller's
 /// seconds-into-minute subtraction never underflows.
 fn next_minutes_over_days(
@@ -662,36 +600,24 @@ fn gap_to_minute_boundary(whole_minutes: u32, seconds_into_minute: u32) -> NextR
     let elapsed = u64::from(seconds_into_minute);
     let remaining = total_secs.saturating_sub(elapsed);
     let cap = MAX_WAIT.as_secs();
-    if remaining == 0 {
-        // Already at/just past the boundary: re-poll, do not run.
+    if remaining == 0 || remaining > cap {
+        // Already at/just past the boundary (re-poll, do not run), or still far (take
+        // one capped step toward it without running).
         NextRun {
             gap: MAX_WAIT,
             reached: false,
         }
-    } else if remaining <= cap {
+    } else {
         // The target is within one wait: this wait reaches it.
         NextRun {
             gap: Duration::from_secs(remaining),
             reached: true,
         }
-    } else {
-        // Still far: take one capped step toward it without running.
-        NextRun {
-            gap: MAX_WAIT,
-            reached: false,
-        }
     }
 }
 
-/// Sort and de-duplicate a `u32` target list, keeping the schedule search monotonic.
-fn sorted_unique_u32(mut v: Vec<u32>) -> Vec<u32> {
-    v.sort_unstable();
-    v.dedup();
-    v
-}
-
-/// Sort and de-duplicate a `u8` minute list.
-fn sorted_unique_u8(mut v: Vec<u8>) -> Vec<u8> {
+/// Sort and de-duplicate a target list, keeping the schedule search monotonic.
+fn sorted_unique<T: Ord>(mut v: Vec<T>) -> Vec<T> {
     v.sort_unstable();
     v.dedup();
     v
@@ -732,6 +658,42 @@ mod tests {
         }
     }
 
+    /// Each kind's schedule read through the [`Schedule`] it is wrapped in, as the
+    /// calendar trigger reads it.
+    trait AsSchedule: Clone {
+        fn schedule(&self) -> Schedule;
+
+        fn next_gap(&self, now: &CivilTime) -> NextRun {
+            self.schedule().next_gap(now)
+        }
+
+        fn next_in(&self, now: &CivilTime) -> Option<Duration> {
+            self.schedule().next_in(now)
+        }
+
+        fn tz(&self) -> String {
+            self.schedule().tz().to_owned()
+        }
+    }
+
+    impl AsSchedule for DailySchedule {
+        fn schedule(&self) -> Schedule {
+            Schedule::Daily(self.clone())
+        }
+    }
+
+    impl AsSchedule for HourlySchedule {
+        fn schedule(&self) -> Schedule {
+            Schedule::Hourly(self.clone())
+        }
+    }
+
+    impl AsSchedule for MonthlySchedule {
+        fn schedule(&self) -> Schedule {
+            Schedule::Monthly(self.clone())
+        }
+    }
+
     // --- daily -------------------------------------------------------------
 
     #[test]
@@ -739,7 +701,7 @@ mod tests {
         // 09:00 13:30 17:00, now Mon 10:00:00 → next is 13:30 = 3h30m, capped & not
         // reaching (the loop will re-poll toward it). `next_in` pins *which* target the
         // search picked: capped() alone cannot tell 13:30 from 17:00 or tomorrow.
-        let sched = DailySchedule::new(vec![540, 810, 1020], all_days(), String::new());
+        let sched = DailySchedule::new(vec![540, 810, 1020], Weekday::ALL.to_vec(), String::new());
         let now = civ(Weekday::Mon, 10, 0, 0);
         assert_eq!(sched.next_gap(&now), capped());
         assert_eq!(
@@ -751,21 +713,21 @@ mod tests {
     #[test]
     fn daily_imminent_target_returns_exact_sub_cap_gap() {
         // now Mon 12:59:30, target 13:00 (=780): 30s away, under the cap → reaching.
-        let sched = DailySchedule::new(vec![780], all_days(), String::new());
+        let sched = DailySchedule::new(vec![780], Weekday::ALL.to_vec(), String::new());
         assert_eq!(sched.next_gap(&civ(Weekday::Mon, 12, 59, 30)), reaching(30));
     }
 
     #[test]
     fn daily_seconds_into_minute_are_subtracted() {
         // now 12:58:15, target 13:00: 1m45s = 105s — over the 60s cap → not reaching.
-        let sched = DailySchedule::new(vec![780], all_days(), String::new());
+        let sched = DailySchedule::new(vec![780], Weekday::ALL.to_vec(), String::new());
         assert_eq!(sched.next_gap(&civ(Weekday::Mon, 12, 58, 15)), capped());
     }
 
     #[test]
     fn daily_sub_cap_with_seconds_subtracted_reaches() {
         // now 12:59:15, target 13:00: 45s — under the cap, seconds subtracted.
-        let sched = DailySchedule::new(vec![780], all_days(), String::new());
+        let sched = DailySchedule::new(vec![780], Weekday::ALL.to_vec(), String::new());
         assert_eq!(sched.next_gap(&civ(Weekday::Mon, 12, 59, 15)), reaching(45));
     }
 
@@ -786,7 +748,7 @@ mod tests {
         // 09:00 only; now Mon 10:00 → no target left today, wraps to Tue 09:00. The
         // uncapped remaining (23h) is the assertion that makes "tomorrow" a fact: the
         // capped step is identical for a target a week out.
-        let sched = DailySchedule::new(vec![540], all_days(), String::new());
+        let sched = DailySchedule::new(vec![540], Weekday::ALL.to_vec(), String::new());
         let now = civ(Weekday::Mon, 10, 0, 0);
         assert_eq!(sched.next_gap(&now), capped());
         assert_eq!(sched.next_in(&now), Some(Duration::from_secs(23 * 3600)));
@@ -796,32 +758,36 @@ mod tests {
     fn daily_target_at_exactly_now_is_edge_skipped() {
         // now Mon 09:00:00, target 09:00 (=540) and 17:00 (=1020). The 09:00 target
         // equals now's minute — edge-triggered, it is skipped; next is 17:00 (8h).
-        let sched = DailySchedule::new(vec![540, 1020], all_days(), String::new());
+        let sched = DailySchedule::new(vec![540, 1020], Weekday::ALL.to_vec(), String::new());
         assert_eq!(sched.next_gap(&civ(Weekday::Mon, 9, 0, 0)), capped());
     }
 
     #[test]
     fn daily_target_at_now_with_no_later_today_wraps() {
         // now Mon 09:00:00, only target 09:00. Skipped today (edge), next is tomorrow.
-        let sched = DailySchedule::new(vec![540], all_days(), String::new());
+        let sched = DailySchedule::new(vec![540], Weekday::ALL.to_vec(), String::new());
         assert_eq!(sched.next_gap(&civ(Weekday::Mon, 9, 0, 0)), capped());
     }
 
     #[test]
     fn daily_empty_days_defaults_to_every_day() {
         let sched = DailySchedule::new(vec![780], Vec::new(), String::new());
-        assert_eq!(sched.days, all_days());
+        assert_eq!(sched.days, Weekday::ALL.to_vec());
     }
 
     #[test]
     fn daily_targets_are_sorted_and_deduped() {
-        let sched = DailySchedule::new(vec![780, 540, 780, 540], all_days(), String::new());
+        let sched = DailySchedule::new(
+            vec![780, 540, 780, 540],
+            Weekday::ALL.to_vec(),
+            String::new(),
+        );
         assert_eq!(sched.targets, vec![540, 780]);
     }
 
     #[test]
     fn daily_tz_is_carried() {
-        let sched = DailySchedule::new(vec![540], all_days(), "America/Chicago".into());
+        let sched = DailySchedule::new(vec![540], Weekday::ALL.to_vec(), "America/Chicago".into());
         assert_eq!(sched.tz(), "America/Chicago");
     }
 
@@ -830,7 +796,7 @@ mod tests {
     #[test]
     fn hourly_next_minute_this_hour() {
         // :15 :45, now 10:10:30 → next is 10:15 = 4m30s = 270s, over the cap → capped.
-        let sched = HourlySchedule::new(vec![15, 45], None, all_days(), String::new());
+        let sched = HourlySchedule::new(vec![15, 45], None, Weekday::ALL.to_vec(), String::new());
         assert_eq!(sched.next_gap(&civ(Weekday::Mon, 10, 10, 30)), capped());
     }
 
@@ -838,7 +804,7 @@ mod tests {
     fn hourly_rolls_to_next_hour() {
         // :15 only, now 10:20 → next is 11:15 = 55m, capped. `next_in` pins the roll to
         // the *next* hour rather than any later one the capped step would also produce.
-        let sched = HourlySchedule::new(vec![15], None, all_days(), String::new());
+        let sched = HourlySchedule::new(vec![15], None, Weekday::ALL.to_vec(), String::new());
         let now = civ(Weekday::Mon, 10, 20, 0);
         assert_eq!(sched.next_gap(&now), capped());
         assert_eq!(sched.next_in(&now), Some(Duration::from_secs(55 * 60)));
@@ -848,28 +814,38 @@ mod tests {
     fn hourly_window_excludes_minutes_outside_it() {
         // :15 within 08:00..20:00; now 20:10 → 20:15 is outside the window (end is
         // exclusive at 20:00=1200), so next is tomorrow 08:15. Far, capped.
-        let sched = HourlySchedule::new(vec![15], Some((480, 1200)), all_days(), String::new());
+        let sched = HourlySchedule::new(
+            vec![15],
+            Some((480, 1200)),
+            Weekday::ALL.to_vec(),
+            String::new(),
+        );
         assert_eq!(sched.next_gap(&civ(Weekday::Mon, 20, 10, 0)), capped());
     }
 
     #[test]
     fn hourly_window_start_is_inclusive_end_exclusive() {
         // Window [08:00, 09:00). :00 → 08:00 runs (inclusive), 09:00 does not.
-        let sched = HourlySchedule::new(vec![0], Some((480, 540)), all_days(), String::new());
+        let sched = HourlySchedule::new(
+            vec![0],
+            Some((480, 540)),
+            Weekday::ALL.to_vec(),
+            String::new(),
+        );
         assert_eq!(sched.day_targets(), vec![480]); // only 08:00; 09:00 excluded
     }
 
     #[test]
     fn hourly_imminent_minute_returns_sub_cap_gap() {
         // :00, now 10:59:30 → 11:00 is 30s away → reaching.
-        let sched = HourlySchedule::new(vec![0], None, all_days(), String::new());
+        let sched = HourlySchedule::new(vec![0], None, Weekday::ALL.to_vec(), String::new());
         assert_eq!(sched.next_gap(&civ(Weekday::Mon, 10, 59, 30)), reaching(30));
     }
 
     #[test]
     fn hourly_edge_skips_the_current_minute() {
         // :00, now exactly 10:00:00 → the 10:00 run is edge-skipped; next is 11:00.
-        let sched = HourlySchedule::new(vec![0], None, all_days(), String::new());
+        let sched = HourlySchedule::new(vec![0], None, Weekday::ALL.to_vec(), String::new());
         assert_eq!(sched.next_gap(&civ(Weekday::Mon, 10, 0, 0)), capped()); // 1h
     }
 
@@ -882,20 +858,21 @@ mod tests {
 
     #[test]
     fn hourly_minutes_sorted_and_deduped() {
-        let sched = HourlySchedule::new(vec![45, 15, 45], None, all_days(), String::new());
+        let sched =
+            HourlySchedule::new(vec![45, 15, 45], None, Weekday::ALL.to_vec(), String::new());
         assert_eq!(sched.minutes, vec![15, 45]);
     }
 
     #[test]
     fn hourly_tz_is_carried() {
-        let sched = HourlySchedule::new(vec![15], None, all_days(), "UTC".into());
+        let sched = HourlySchedule::new(vec![15], None, Weekday::ALL.to_vec(), "UTC".into());
         assert_eq!(sched.tz(), "UTC");
     }
 
     #[test]
     fn hourly_no_window_keeps_every_hour() {
         // Without a window, every hour's :30 is a target (24 of them).
-        let sched = HourlySchedule::new(vec![30], None, all_days(), String::new());
+        let sched = HourlySchedule::new(vec![30], None, Weekday::ALL.to_vec(), String::new());
         assert_eq!(sched.day_targets().len(), 24);
     }
 
@@ -1508,7 +1485,7 @@ mod tests {
         // the true run instant, not an off-by-a-day approximation.
 
         // Daily, same day: 12:59:30 → 13:00 (=780).
-        let daily = DailySchedule::new(vec![780], all_days(), String::new());
+        let daily = DailySchedule::new(vec![780], Weekday::ALL.to_vec(), String::new());
         let now = civ(Weekday::Mon, 12, 59, 30);
         let next = daily.next_gap(&now);
         assert!(next.reached);
@@ -1518,7 +1495,7 @@ mod tests {
         );
 
         // Daily, cross-midnight: 23:59:30 → next-day 00:00 (=0).
-        let midnight = DailySchedule::new(vec![0], all_days(), String::new());
+        let midnight = DailySchedule::new(vec![0], Weekday::ALL.to_vec(), String::new());
         let now = civ_on(2026, 6, 24, 23, 59, 30);
         let next = midnight.next_gap(&now);
         assert!(next.reached);
@@ -1547,14 +1524,14 @@ mod tests {
         // `next_in`'s uncapped remaining names the instant the loop is really waiting for.
 
         // Reaching, same day: 12:59:30 → 13:00.
-        let daily = DailySchedule::new(vec![780], all_days(), String::new());
+        let daily = DailySchedule::new(vec![780], Weekday::ALL.to_vec(), String::new());
         let now = civ(Weekday::Mon, 12, 59, 30);
         let next = daily.next_gap(&now);
         assert!(next.reached);
         assert_eq!(target_instant(&now, next.gap), run_instant(&now, &next));
 
         // Reaching, cross-midnight: 23:59:30 → next-day 00:00.
-        let midnight = DailySchedule::new(vec![0], all_days(), String::new());
+        let midnight = DailySchedule::new(vec![0], Weekday::ALL.to_vec(), String::new());
         let now = civ_on(2026, 6, 24, 23, 59, 30);
         let next = midnight.next_gap(&now);
         assert!(next.reached);
@@ -1563,7 +1540,7 @@ mod tests {
         // Capped and cross-midnight: Mon 23:00 with a 02:00 target. The gap is a 60s
         // drift step, so `run_instant` names a minute that is not a run instant at
         // all; the uncapped `next_in` lands on tomorrow's 02:00.
-        let overnight = DailySchedule::new(vec![120], all_days(), String::new());
+        let overnight = DailySchedule::new(vec![120], Weekday::ALL.to_vec(), String::new());
         let now = civ_on(2026, 6, 22, 23, 0, 0);
         let next = overnight.next_gap(&now);
         assert!(!next.reached, "the 3h target is a capped drift step");
@@ -1635,12 +1612,13 @@ mod tests {
     #[test]
     fn no_allowed_day_degrades_to_capped_repoll() {
         // An empty allowed-days slice (cannot arise from the constructor, which
-        // defaults to every day, but the search must terminate regardless) yields a
-        // capped, non-reaching wait, never an infinite loop.
+        // defaults to every day, but the search must terminate regardless) finds no
+        // slot, which `next_gap` turns into a capped, non-reaching wait, never an
+        // infinite loop.
         let now = civ(Weekday::Mon, 10, 0, 0);
         assert_eq!(
-            next_gap_over_days(&now, &[], SEARCH_DAYS, |_, _| Some(0)),
-            capped()
+            next_minutes_over_days(&now, &[], SEARCH_DAYS, |_, _| Some(0)),
+            None
         );
     }
 
@@ -1665,7 +1643,7 @@ mod tests {
         // capped 60s drift step (the drive loop re-reads the clock, does not run), while
         // `next_in` is the true 4h31m out — 16260s. The two derive *when* from the same
         // search, so a capped wait and an uncapped target never disagree about the instant.
-        let sched = DailySchedule::new(vec![180], all_days(), String::new()); // 03:00
+        let sched = DailySchedule::new(vec![180], Weekday::ALL.to_vec(), String::new()); // 03:00
         let now = civ(Weekday::Mon, 22, 29, 0);
         assert_eq!(sched.next_gap(&now), capped());
         assert_eq!(sched.next_in(&now), Some(Duration::from_secs(16_260)));
@@ -1676,7 +1654,7 @@ mod tests {
         // When the wait reaches (sub-cap), the capped `next_gap.gap` and the uncapped
         // `next_in` are the *same* remaining — the shared search guarantees agreement at
         // the boundary, not just far out. 12:59:15 → 13:00 is 45s (seconds subtracted).
-        let sched = DailySchedule::new(vec![780], all_days(), String::new());
+        let sched = DailySchedule::new(vec![780], Weekday::ALL.to_vec(), String::new());
         let now = civ(Weekday::Mon, 12, 59, 15);
         let next = sched.next_gap(&now);
         assert!(next.reached);
@@ -1687,7 +1665,7 @@ mod tests {
     fn hourly_next_in_is_the_uncapped_target() {
         // :15, now 10:10:30 → the capped `next_gap` is a 60s drift step, `next_in` is the
         // true 4m30s (270s) to 10:15.
-        let sched = HourlySchedule::new(vec![15], None, all_days(), String::new());
+        let sched = HourlySchedule::new(vec![15], None, Weekday::ALL.to_vec(), String::new());
         let now = civ(Weekday::Mon, 10, 10, 30);
         assert_eq!(sched.next_gap(&now), capped());
         assert_eq!(sched.next_in(&now), Some(Duration::from_secs(270)));

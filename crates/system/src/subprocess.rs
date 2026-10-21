@@ -226,7 +226,7 @@ impl SpawnSpec {
     /// Build the real `Command` for this spec, applying `plan`'s launcher prefix:
     /// the spawned program becomes `plan.launcher ++ [program] ++ args` and the
     /// plan's env additions are folded into the child's environment. An identity
-    /// plan ([`LaunchPlan::is_identity`]) prepends nothing, so the default /
+    /// plan (an empty launcher) prepends nothing, so the default /
     /// no-policy path builds exactly the `Command` the call site described — no
     /// behavior change.
     ///

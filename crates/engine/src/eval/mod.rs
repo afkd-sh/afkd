@@ -342,10 +342,10 @@ impl<'a> Interpreter<'a> {
             return RunFacts::none();
         };
         let flow = match body.sandbox() {
-            None => self.code_flow(code, ctx),
+            None => run_code(self, code, ctx),
             Some(name) => {
                 self.traced(Some(sandbox_node(name)), ctx, |ctx| {
-                    self.sandbox_scope(name, ctx, |inner| self.code_flow(code, inner))
+                    self.sandbox_scope(name, ctx, |inner| run_code(self, code, inner))
                 })
                 .0
             }
@@ -353,37 +353,18 @@ impl<'a> Interpreter<'a> {
         RunFacts {
             outcome: flow.signal,
             duration: Duration::ZERO,
-            cost: flow.cost,
-            turns: flow.turns,
-            tokens: flow.tokens,
+            cost: flow.usage.cost,
+            turns: flow.usage.turns,
+            tokens: flow.usage.tokens,
             run_id: None,
         }
     }
-
-    /// Runs `code` as a [`Flow`] carrying its sends' usage, so a node around it closes
-    /// with that usage.
-    fn code_flow(&self, code: &ir::Code, ctx: &RunContext) -> Flow {
-        let ran = run_code(self, code, ctx);
-        Flow {
-            cost: ran.cost,
-            turns: ran.turns,
-            tokens: ran.tokens,
-            ..Flow::of(ran.signal)
-        }
-    }
 }
 
-/// How a code slot ended, and the usage of the sends it made.
-struct Ran {
-    signal: Signal,
-    cost: f64,
-    turns: Option<u32>,
-    tokens: Option<u64>,
-}
-
-/// The summed usage of a run's sends, folded as the interpreter folds `run_agent`'s.
+/// The agent usage of one send — its envelope's cost, turns and tokens — or the sum of
+/// the sends under a node or a run.
 #[derive(Debug, Clone, Copy, Default)]
-struct Usage {
+pub(crate) struct Usage {
     cost: f64,
     turns: Option<u32>,
     tokens: Option<u64>,
@@ -435,9 +416,10 @@ fn unpack(frame: &Frame, value: Val, n: usize) -> Result<Vec<Val>, Fault> {
 }
 
 /// Runs a code slot's body in `ctx`: [`Signal::Proceed`] when it ends or returns,
-/// [`Signal::Fault`] with a located reason when it fails. The actions it deferred on
-/// its own service are sent once it has ended, either way.
-fn run_code(interp: &Interpreter<'_>, code: &ir::Code, ctx: &RunContext) -> Ran {
+/// [`Signal::Fault`] with a located reason when it fails, carrying its sends' usage so
+/// a node around it closes with that usage. The actions it deferred on its own service
+/// are sent once it has ended, either way.
+fn run_code(interp: &Interpreter<'_>, code: &ir::Code, ctx: &RunContext) -> Flow {
     let evaluator = Evaluator {
         seams: interp,
         usage: Mutex::default(),
@@ -476,11 +458,9 @@ fn run_code(interp: &Interpreter<'_>, code: &ir::Code, ctx: &RunContext) -> Ran 
         }
     }
     let usage = *lock(&evaluator.usage);
-    Ran {
-        signal,
-        cost: usage.cost,
-        turns: usage.turns,
-        tokens: usage.tokens,
+    Flow {
+        usage,
+        ..Flow::of(signal)
     }
 }
 
@@ -947,12 +927,12 @@ impl Evaluator<'_, '_> {
     }
 
     /// Folds a send's usage into the run's.
-    fn fold_usage(&self, cost: f64, turns: Option<u32>, tokens: Option<u64>) {
+    fn fold_usage(&self, sent: Usage) {
         let mut usage = lock(&self.usage);
         *usage = Usage {
-            cost: usage.cost + cost,
-            turns: add_opt(usage.turns, turns),
-            tokens: add_opt(usage.tokens, tokens),
+            cost: usage.cost + sent.cost,
+            turns: add_opt(usage.turns, sent.turns, u32::saturating_add),
+            tokens: add_opt(usage.tokens, sent.tokens, u64::saturating_add),
         };
     }
 

@@ -1403,7 +1403,8 @@ mod tests {
         let fs = MockFs::new();
         plant(&fs, "/root1", "a/b");
         plant(&fs, "/root1", "a\\b"); // both flatten to `a-b` → a collision warning
-        let ctx = ctx().with_log(Arc::clone(&captured) as Arc<dyn LogSink>);
+        let mut ctx = ctx();
+        ctx.log = Arc::clone(&captured) as Arc<dyn LogSink>;
         let _ = prepare_skills(
             &prep(&["/root1"]),
             "w",

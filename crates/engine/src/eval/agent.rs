@@ -22,7 +22,7 @@ use afkd_lang::Value;
 use super::frame::Frame;
 use super::node::Flow;
 use super::value::{dollars, Reply, Session, Val};
-use super::{expected, ms, spelled, Evaluator, Fault, Interpreter};
+use super::{expected, ms, spelled, Evaluator, Fault, Interpreter, Usage};
 use crate::context::RunContext;
 use crate::narrate;
 use crate::signal::Signal;
@@ -66,7 +66,7 @@ impl Evaluator<'_, '_> {
                 self.seams.send(&identity, prompt, Some(key), ctx)
             }
         };
-        self.fold_usage(sent.cost, sent.turns, sent.tokens);
+        self.fold_usage(sent.usage);
         let duration_ms = ms(sent.elapsed);
         let error = match sent.end {
             AgentEnd::Ran {
@@ -177,9 +177,7 @@ pub(crate) enum AgentEnd {
 pub(crate) struct Sent {
     pub(crate) end: AgentEnd,
     pub(crate) elapsed: Duration,
-    pub(crate) cost: f64,
-    pub(crate) turns: Option<u32>,
-    pub(crate) tokens: Option<u64>,
+    pub(crate) usage: Usage,
     /// [`Worker::blank_reply_fields`](crate::worker::Worker::blank_reply_fields) of the
     /// agent's kind; empty for an unknown agent.
     pub(crate) blank_fields: BTreeMap<String, Value>,
@@ -216,9 +214,7 @@ impl Interpreter<'_> {
         Sent {
             end,
             elapsed,
-            cost: flow.cost,
-            turns: flow.turns,
-            tokens: flow.tokens,
+            usage: flow.usage,
             blank_fields,
         }
     }
@@ -271,7 +267,7 @@ impl Interpreter<'_> {
         // The scratch dir is NOT granted (ADR-0011 §4.3): a sandbox reaches it
         // only by naming it `read_write "@{run:scratch_dir}"`, resolved at
         // spawn. It travels on the task as the agent-reachability fact instead
-        // (`with_scratch_dir`), which is what the provider's reachability flag
+        // (`scratch_dir`), which is what the provider's reachability flag
         // is built from. Skills inherit that (ADR-0062 amendment): they are
         // copied into scratch rather than granted separately, so under a policy
         // that names scratch they are reachable and under one that does not,
@@ -279,66 +275,69 @@ impl Interpreter<'_> {
         // already holds the agent's validated vendor settings (ADR-0006 §5).
         let granted = ctx.backing_store.read_write.to_vec();
         let carveouts = ctx.backing_store.read_only.clone();
-        let task = WorkerTask::new(
-            &agent.name,
-            &agent.worker_kind,
-            prompt,
-            ctx.working_dir.clone(),
-        )
-        .with_run_token(ctx.run_token.as_str())
-        .with_extra_env(ctx.extra_env.clone())
-        .with_granted_dirs(granted)
-        .with_scratch_dir(Some(ctx.scratch_dir.clone()))
-        .with_read_only_carveouts(carveouts)
-        // Hand the provider the staged skill plugin dir under scratch
-        // (vendor-blind: the engine names no plugin/--plugin-dir literal,
-        // ADR-0017 Revision §2). `None` when no skill resolved.
-        .with_skill_staging_dir(skill_staging_dir)
-        // Carry the run's confinement stack onto the task, beside the
-        // other structural facts, so the worker spawn reaches the same
-        // chokepoint a command does (ADR-0011 §7).
-        .with_sandbox(ctx.sandbox.clone())
-        // …and the run-context map beside it, so a policy naming
-        // `read_write "@{run:scratch_dir}"` late-binds to this run's scratch dir
-        // at the agent spawn exactly as it does at the shell spawn (ADR-0011 §4.3).
-        .with_sandbox_context(ctx.run_context_map())
-        // Carry the per-run captured-output payload (ADR-0027): in
-        // interactive mode the wiring stamped a capturing sink + prefix
-        // onto the context, so the worker streams its child pipes into the
-        // service's scrollback. `None` headless/in unit tests ⇒ unchanged.
-        // Tag the capture with this send's own node (ADR-0068), so the
-        // streamed agent output scopes under it on an attached observer's tree.
-        .with_log_capture(
-            ctx.captured_output
+        let task = WorkerTask {
+            run_token: ctx.run_token.as_str().to_string(),
+            extra_env: ctx.extra_env.clone(),
+            granted_dirs: granted,
+            scratch_dir: Some(ctx.scratch_dir.clone()),
+            read_only_carveouts: carveouts,
+            // Hand the provider the staged skill plugin dir under scratch
+            // (vendor-blind: the engine names no plugin/--plugin-dir literal,
+            // ADR-0017 Revision §2). `None` when no skill resolved.
+            skill_staging_dir,
+            // Carry the run's confinement stack onto the task, beside the
+            // other structural facts, so the worker spawn reaches the same
+            // chokepoint a command does (ADR-0011 §7).
+            sandbox: ctx.sandbox.clone(),
+            // …and the run-context map beside it, so a policy naming
+            // `read_write "@{run:scratch_dir}"` late-binds to this run's scratch dir
+            // at the agent spawn exactly as it does at the shell spawn (ADR-0011 §4.3).
+            sandbox_context: ctx.run_context_map(),
+            // Carry the per-run captured-output payload (ADR-0027): in
+            // interactive mode the wiring stamped a capturing sink + prefix
+            // onto the context, so the worker streams its child pipes into the
+            // service's scrollback. `None` headless/in unit tests ⇒ unchanged.
+            // Tag the capture with this send's own node (ADR-0068), so the
+            // streamed agent output scopes under it on an attached observer's tree.
+            log_capture: ctx
+                .captured_output
                 .clone()
                 .map(|c| c.with_node(ctx.trace_node)),
-        )
-        // Hand the provider the run's trace handle and this send's own node
-        // as the parent for any tool call it projects (ADR-0068). `send`
-        // opened this send's `Agent` node and ran us under
-        // `with_node`, so `ctx.trace_node` IS that node — the correct parent
-        // for the agent's tool nodes. Drawing ids from this handle keeps them
-        // in the same per-service sequence the interpreter uses.
-        .with_trace(Some(ctx.trace.clone()), ctx.trace_node)
-        // Carry the run's inbox onto the task (`crate::inbox`), beside the
-        // other per-run seams: a trigger watching its claimed unit stamped a
-        // producing handle on the context, and a provider whose CLI accepts
-        // mid-run input delivers what arrives into the live conversation.
-        // Detached ⇒ nothing to collect, the pre-inbox behaviour.
-        .with_inbox(ctx.inbox.clone())
-        // Carry the pre-run claim onto the task (ADR-0067), exactly as
-        // `with_log_capture` mirrors its context field: `None` outside a
-        // claim-bearing run; the claude `session` derivation resolves an
-        // `@{run:thread}` key against it.
-        .with_claim(ctx.claim.clone())
-        // Carry the service name onto the task (ADR-0067), beside the claim:
-        // the claude `session` id folds `<service>/<agent>/<key>`, so two
-        // services grooming one unit never share a conversation. `None` outside
-        // a supervised service.
-        .with_service_name(ctx.service.clone())
-        // A send on a session value (lang-v2 §9.5) names its conversation's key, which
-        // the provider prefers over the agent's `session` setting; `None` otherwise.
-        .with_session(session);
+            // Hand the provider the run's trace handle and this send's own node
+            // as the parent for any tool call it projects (ADR-0068). `send`
+            // opened this send's `Agent` node and ran us under
+            // `with_node`, so `ctx.trace_node` IS that node — the correct parent
+            // for the agent's tool nodes. Drawing ids from this handle keeps them
+            // in the same per-service sequence the interpreter uses.
+            trace: Some(ctx.trace.clone()),
+            trace_parent: ctx.trace_node,
+            // Carry the run's inbox onto the task (`crate::inbox`), beside the
+            // other per-run seams: a trigger watching its claimed unit stamped a
+            // producing handle on the context, and a provider whose CLI accepts
+            // mid-run input delivers what arrives into the live conversation.
+            // Detached ⇒ nothing to collect, the pre-inbox behaviour.
+            inbox: ctx.inbox.clone(),
+            // Carry the pre-run claim onto the task (ADR-0067), exactly as
+            // `log_capture` mirrors its context field: `None` outside a
+            // claim-bearing run; the claude `session` derivation resolves an
+            // `@{run:thread}` key against it.
+            claim: ctx.claim.clone(),
+            // Carry the service name onto the task (ADR-0067), beside the claim:
+            // the claude `session` id folds `<service>/<agent>/<key>`, so two
+            // services grooming one unit never share a conversation. `None` outside
+            // a supervised service.
+            service_name: ctx.service.clone(),
+            // A send on a session value (lang-v2 §9.5) names its conversation's key,
+            // which the provider prefers over the agent's `session` setting; `None`
+            // otherwise.
+            session,
+            ..WorkerTask::new(
+                &agent.name,
+                &agent.worker_kind,
+                prompt,
+                ctx.working_dir.clone(),
+            )
+        };
         // Emit the start before the deadline race; measure the span across it through
         // the `Clock` seam so a fake clock drives a deterministic duration.
         self.narrate(ctx, "RUN", &label);
@@ -347,6 +346,16 @@ impl Interpreter<'_> {
             .run_within_deadline(&task, agent.timeout, ctx.run_token.as_str())
             .map_err(|err| err.to_string());
         let dur = self.clock.now().saturating_duration_since(start);
+        // A send that did not finish: its `ERR` line names `detail` beside the span, and
+        // its fault names the agent, then `why`.
+        let failed = |detail: &str, why: &str| {
+            let line = format!("{label} ({detail}, {})", narrate::format_duration(dur));
+            self.narrate(ctx, "ERR", &line);
+            Flow::of(Signal::Fault(format!(
+                "agent '{name}' did not finish its run{why}"
+            )))
+            .timed(dur)
+        };
         let flow = match &outcome {
             &Ok(RunOutcome::Finished {
                 turns,
@@ -375,56 +384,27 @@ impl Interpreter<'_> {
                 // per send, so a multi-agent run accumulates naturally.
                 ctx.report.agent_finished(turns, tokens, cost);
                 Flow {
-                    signal: Signal::Proceed,
-                    cost: cost.unwrap_or(0.0),
                     // Carry the same envelope-confirmed turns/tokens the
                     // observer just received; they fold up the tree beside
                     // cost — no second read, no new measurement.
-                    turns,
-                    tokens,
-                    node_status: None,
-                    // The agent node closes with the same span the narration
-                    // reported — the measured `dur`, not a bracket re-read.
-                    node_elapsed: Some(dur),
+                    usage: Usage {
+                        cost: cost.unwrap_or(0.0),
+                        turns,
+                        tokens,
+                    },
+                    ..Flow::proceed()
                 }
-            }
-            Ok(RunOutcome::Unfinished) => {
-                self.narrate(
-                    ctx,
-                    "ERR",
-                    &format!("{label} (turn limit, {})", narrate::format_duration(dur)),
-                );
-                Flow::of(Signal::Fault(format!(
-                    "agent '{name}' did not finish its run (Unfinished)"
-                )))
+                // The agent node closes with the same span the narration
+                // reported — the measured `dur`, not a bracket re-read.
                 .timed(dur)
             }
+            Ok(RunOutcome::Unfinished) => failed("turn limit", " (Unfinished)"),
             Ok(RunOutcome::Abandoned { pending }) => {
                 let noun = if *pending == 1 { "task" } else { "tasks" };
-                self.narrate(
-                    ctx,
-                    "ERR",
-                    &format!(
-                        "{label} (ended with {pending} background {noun} running, {})",
-                        narrate::format_duration(dur)
-                    ),
-                );
-                Flow::of(Signal::Fault(format!(
-                    "agent '{name}' did not finish its run (Abandoned)"
-                )))
-                .timed(dur)
+                let detail = format!("ended with {pending} background {noun} running");
+                failed(&detail, " (Abandoned)")
             }
-            Ok(RunOutcome::NoReply) => {
-                self.narrate(
-                    ctx,
-                    "ERR",
-                    &format!("{label} (no reply, {})", narrate::format_duration(dur)),
-                );
-                Flow::of(Signal::Fault(format!(
-                    "agent '{name}' did not finish its run (NoReply)"
-                )))
-                .timed(dur)
-            }
+            Ok(RunOutcome::NoReply) => failed("no reply", " (NoReply)"),
             Ok(RunOutcome::CutShort) => {
                 // The deadline-reason rides a SEPARATE prior `[wf]` line at
                 // the point afkd initiated the kill (where it knows the reason);
@@ -453,17 +433,7 @@ impl Interpreter<'_> {
                 .timed(dur)
                 .status(NodeStatus::Killed)
             }
-            Err(err) => {
-                self.narrate(
-                    ctx,
-                    "ERR",
-                    &format!("{label} (no reply, {})", narrate::format_duration(dur)),
-                );
-                Flow::of(Signal::Fault(format!(
-                    "agent '{name}' did not finish its run: {err}"
-                )))
-                .timed(dur)
-            }
+            Err(err) => failed("no reply", &format!(": {err}")),
         };
         (
             flow,
@@ -785,7 +755,7 @@ mod tests {
         let events = p.traced(|interp, c| {
             let sent = interp.send("coder", "fix — 修正".into(), None, c);
             assert_eq!(
-                (sent.cost, sent.turns, sent.tokens),
+                (sent.usage.cost, sent.usage.turns, sent.usage.tokens),
                 (0.05, Some(3), Some(1234))
             );
         });

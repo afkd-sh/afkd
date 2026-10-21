@@ -149,7 +149,7 @@ pub struct RunContext {
     /// a step enqueues is **never re-entrant** — enqueue-and-return keeps the dispatch off
     /// this thread — but it is not deferred past this run either: the select loop and the
     /// service thread are concurrent (ADR-0052 §6, as amended). A `wait true` step blocks
-    /// on the completion handle [`ControlHandle::send_awaiting`] hands back.
+    /// on the completion handle [`ControlHandle::send_family_awaiting`] hands back.
     pub control: ControlHandle,
     /// The **name of the service this run belongs to** (ADR-0052 §6), so a step can name
     /// its own service — the `self` operand of the per-service lifecycle verbs — when it
@@ -328,16 +328,6 @@ impl RunContext {
         }
     }
 
-    /// A copy of this context carrying `log` as the run's log sink (ADR-0027). The
-    /// wiring stamps the per-service capturing sink here so a per-run diagnostic (e.g.
-    /// the skill-prepare warnings) routes into the service's scrollback in interactive
-    /// mode; left the console [`stdio_sink`](crate::log::stdio_sink) unless stamped, so a
-    /// headless diagnostic still reaches the terminal.
-    pub(crate) fn with_log(mut self, log: Arc<dyn LogSink>) -> Self {
-        self.log = log;
-        self
-    }
-
     /// A copy of this context carrying `narration` as the run's per-service narration
     /// channel (the service-log overhaul). The per-service runner stamps the same
     /// stamped sink it hands the command runner here — in **both** modes — so the
@@ -387,14 +377,6 @@ impl RunContext {
     /// run with no watcher behaves exactly as it did before the seam existed.
     pub fn with_inbox(mut self, inbox: Inbox) -> Self {
         self.inbox = inbox;
-        self
-    }
-
-    /// A copy of this context carrying `actions` as the trigger child its plugin's
-    /// actions go to (lang-v2 §16.3). Left [`ActionHandle::noop`] unless a
-    /// plugin trigger running one of its attempts or hooks stamps it.
-    pub fn with_actions(mut self, actions: ActionHandle) -> Self {
-        self.actions = actions;
         self
     }
 
@@ -482,16 +464,6 @@ impl RunContext {
         sandbox.0.push(policy);
         Self {
             sandbox,
-            ..self.clone()
-        }
-    }
-
-    /// A copy of this context with the working directory switched to `dir`
-    /// (used when a worktree body runs inside an isolated copy; the scratch
-    /// directory deliberately still points outside it).
-    pub(crate) fn with_working_dir(&self, dir: impl Into<PathBuf>) -> Self {
-        Self {
-            working_dir: dir.into(),
             ..self.clone()
         }
     }
@@ -728,7 +700,7 @@ mod tests {
         // the request, so there is no waiter to hand back.
         assert!(c
             .control
-            .send_awaiting(crate::control::ServiceControl::Stop("svc".into()), &c.stop)
+            .send_family_awaiting(crate::control::ServiceControl::Stop("svc".into()), &c.stop)
             .is_none());
         // A no-op: does not panic, reaches no supervisor.
         c.control

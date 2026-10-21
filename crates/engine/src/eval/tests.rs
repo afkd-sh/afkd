@@ -3610,20 +3610,20 @@ fn a_send_is_an_agent_node_whose_usage_folds_into_the_run() {
 }
 
 /// Parity: a `claude.Reply`'s `cost` reads exactly the run's folded cost as a float,
-/// and its `turns` as v1's `@{run:turns}` renders the same run's facts, over one fixture
-/// of adversarial envelopes: rounding edges, absent fields, a huge count. v1's
-/// `@{run:cost}` over those facts keeps its own `$0.42` spelling.
+/// and its `turns` the same run's folded turns (`0` when no envelope confirmed a count),
+/// over one fixture of adversarial envelopes: rounding edges, absent fields, a huge
+/// count.
 #[test]
 fn reply_cost_and_turns_read_as_the_runs_cost_and_turns() {
     let envelopes = [
-        (Some(0.4219), Some(7), "$0.42"),
-        (None, None, "$0.00"),
-        (Some(0.005), Some(1), "$0.01"),
-        (Some(0.0), Some(0), "$0.00"),
-        (Some(12_345.678_9), Some(u32::MAX), "$12345.68"),
-        (Some(1e-9), None, "$0.00"),
+        (Some(0.4219), Some(7)),
+        (None, None),
+        (Some(0.005), Some(1)),
+        (Some(0.0), Some(0)),
+        (Some(12_345.678_9), Some(u32::MAX)),
+        (Some(1e-9), None),
     ];
-    for (cost, turns, display) in envelopes {
+    for (cost, turns) in envelopes {
         let h = Harness::new(
             "r := builder <- \"go\"\n$ echo #{r.cost} #{r.turns}",
             AGENTS,
@@ -3631,13 +3631,8 @@ fn reply_cost_and_turns_read_as_the_runs_cost_and_turns() {
         h.worker.push(finished(turns, cost, "", None));
         let facts = h.facts(&h.ctx());
         let folded = afkd_lang::Float::new(facts.cost).unwrap();
-        let v1 = run_ref::substitute(&format!("echo '{folded}' '@{{run:turns}}'"), &facts);
-        assert_eq!(h.commands.seen(), [v1], "{cost:?} {turns:?}");
-        assert_eq!(
-            run_ref::substitute("@{run:cost}", &facts),
-            display,
-            "{cost:?}"
-        );
+        let expected = format!("echo '{folded}' '{}'", facts.turns.unwrap_or(0));
+        assert_eq!(h.commands.seen(), [expected], "{cost:?} {turns:?}");
     }
 }
 
@@ -5217,7 +5212,8 @@ fn a_hooks_actions_reach_its_plugin_in_written_order() {
         ),
     )]);
     let plugin = RecordingActions::refusing("comment", "board is read-only — 読み取り専用");
-    let ctx = h.ctx().with_actions(ActionHandle::new(plugin.clone()));
+    let mut ctx = h.ctx();
+    ctx.actions = ActionHandle::new(plugin.clone());
     assert_eq!(h.run_hook("on_claim", &ctx), Signal::Proceed);
     let text = |t: &str| Value::Str(t.into());
     assert_eq!(
@@ -5268,7 +5264,8 @@ fn an_enum_argument_reaches_its_plugin_as_its_members_name() {
         ),
     )]);
     let plugin = RecordingActions::refusing("comment", "unused");
-    let ctx = h.ctx().with_actions(ActionHandle::new(plugin.clone()));
+    let mut ctx = h.ctx();
+    ctx.actions = ActionHandle::new(plugin.clone());
     assert_eq!(h.run_hook("on_claim", &ctx), Signal::Proceed);
     let text = |t: &str| Value::Str(t.into());
     assert_eq!(
@@ -5295,7 +5292,8 @@ fn an_unused_failed_action_lets_the_hook_continue() {
         ),
     )]);
     let plugin = RecordingActions::refusing("comment", "no such card");
-    let ctx = h.ctx().with_actions(ActionHandle::new(plugin));
+    let mut ctx = h.ctx();
+    ctx.actions = ActionHandle::new(plugin);
     assert_eq!(h.run_hook("on_done", &ctx), Signal::Proceed);
     assert_eq!(h.commands.seen(), ["echo after"]);
 
@@ -5307,7 +5305,8 @@ fn an_unused_failed_action_lets_the_hook_continue() {
         ),
     )]);
     let plugin = RecordingActions::refusing("comment", "no such card");
-    let ctx = checked.ctx().with_actions(ActionHandle::new(plugin));
+    let mut ctx = checked.ctx();
+    ctx.actions = ActionHandle::new(plugin);
     assert_eq!(
         checked.run_hook("on_done", &ctx),
         checked.fault("fail(", "kanban.comment: no such card")
@@ -5329,7 +5328,8 @@ fn what_the_plugin_cannot_take_fails_the_hook() {
         ),
     )]);
     let plugin = RecordingActions::refusing("move_to", "the board is held — 保持中");
-    let ctx = h.ctx().with_actions(ActionHandle::new(plugin.clone()));
+    let mut ctx = h.ctx();
+    ctx.actions = ActionHandle::new(plugin.clone());
     assert_eq!(
         h.run_hook("on_claim", &ctx),
         h.fault("kanban.frobnicate", "@test/kanban has no action frobnicate")
@@ -5522,14 +5522,16 @@ fn a_triggers_own_plugin_goes_to_its_child_and_another_plugin_to_the_seam() {
 
     // The service's own trigger child serves its plugin: the call goes over it.
     let own = Arc::new(RecordingActions::default());
-    let ctx = h.ctx().with_actions(ActionHandle::new(own.clone()));
+    let mut ctx = h.ctx();
+    ctx.actions = ActionHandle::new(own.clone());
     assert_eq!(h.run_hook("on_claim", &ctx), Signal::Proceed);
     assert_eq!(own.calls().len(), 1);
     assert!(h.per_calls().is_empty(), "{:?}", h.per_calls());
 
     // A trigger child of another plugin does not: the call gets a child of its own.
     let other = RecordingActions::serving("@test/other");
-    let ctx = h.ctx().with_actions(ActionHandle::new(other.clone()));
+    let mut ctx = h.ctx();
+    ctx.actions = ActionHandle::new(other.clone());
     assert_eq!(h.run_hook("on_claim", &ctx), Signal::Proceed);
     assert!(other.calls().is_empty(), "{:?}", other.calls());
     let calls = h.per_calls();
@@ -5693,11 +5695,9 @@ impl Harness {
     /// [`Self::ctx`] as `@test/kanban`'s trigger stamps it: [`scope_card`] its payload, and
     /// `plugin` the trigger child its actions and scopes go over.
     fn carded(&self, plugin: &Arc<RecordingActions>) -> RunContext {
-        self.ctx()
-            .with_payload(scope_card())
-            .with_actions(ActionHandle::new(
-                Arc::clone(plugin) as Arc<dyn PluginActions>
-            ))
+        let mut ctx = self.ctx().with_payload(scope_card());
+        ctx.actions = ActionHandle::new(Arc::clone(plugin) as Arc<dyn PluginActions>);
+        ctx
     }
 }
 

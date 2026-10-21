@@ -874,9 +874,9 @@ impl StepsRunner for ServiceRunner {
 mod tests {
     use super::*;
     use afkd_engine::testutil::{
-        call_stmt, code_body, send_stmt, shell_body, shell_stmt, worktree_stmt,
+        call_stmt, code_body, send_stmt, shell_body, shell_stmt, worktree_stmt, RecordingWorker,
     };
-    use afkd_engine::worker::{MockWorker, RunOutcome};
+    use afkd_engine::worker::RunOutcome;
     use afkd_lang::SettingsTree;
     use std::time::Duration;
     use tempfile::TempDir;
@@ -932,7 +932,7 @@ mod tests {
     fn run_once_drives_a_real_command_and_creates_scratch() {
         let dir = TempDir::new().unwrap();
         let runner = ServiceRunner::new(
-            Arc::new(MockWorker::new()),
+            Arc::new(RecordingWorker::new()),
             ChildProcessGroups::new(),
             dir.path(),
             ServiceDef {
@@ -1001,7 +1001,7 @@ mod tests {
     fn a_caller_prepared_run_stamps_the_dir_the_vendor_prepared() {
         let dir = TempDir::new().unwrap();
         let runner = ServiceRunner::with_scratch_policy(
-            Arc::new(MockWorker::new()),
+            Arc::new(RecordingWorker::new()),
             ChildProcessGroups::new(),
             dir.path(),
             ServiceDef {
@@ -1038,7 +1038,7 @@ mod tests {
     /// `persist_runs` reaping tests below.
     fn reaping_runner(dir: &TempDir, body: Body) -> ServiceRunner {
         ServiceRunner::new(
-            Arc::new(MockWorker::new()),
+            Arc::new(RecordingWorker::new()),
             ChildProcessGroups::new(),
             dir.path(),
             ServiceDef {
@@ -1138,8 +1138,10 @@ mod tests {
     /// events.
     #[test]
     fn persist_runs_false_still_runs_busy_to_idle_under_the_reporting_runner() {
-        use afkd_engine::supervisor::{ReportingRunner, SupervisedService};
+        use afkd_engine::log::stdio_sink;
+        use afkd_engine::supervisor::ReportingRunner;
         use afkd_engine::testutil::RecordingReporter;
+        use afkd_engine::trace::TraceHandle;
 
         let dir = TempDir::new().unwrap();
         let inner = reaping_runner(&dir, shell_body("true")).with_persist_runs(false);
@@ -1147,10 +1149,10 @@ mod tests {
         let runner = ReportingRunner::new(
             Arc::new(inner),
             rec.handle("probe"),
-            SupervisedService::stdio_sink(),
+            stdio_sink(),
             afkd_engine::control::ControlHandle::noop(),
             "probe".into(),
-            SupervisedService::noop_trace(),
+            TraceHandle::noop(),
             false,
         );
 
@@ -1657,7 +1659,7 @@ mod tests {
     fn an_ephemeral_base_is_ignored_on_the_caller_prepared_path() {
         let dir = TempDir::new().unwrap();
         let runner = ServiceRunner::with_scratch_policy(
-            Arc::new(MockWorker::new()),
+            Arc::new(RecordingWorker::new()),
             ChildProcessGroups::new(),
             dir.path(),
             ServiceDef {
@@ -1707,7 +1709,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let sink = Arc::new(JsonlTraceSink::new());
         let runner = ServiceRunner::new(
-            Arc::new(MockWorker::new()),
+            Arc::new(RecordingWorker::new()),
             ChildProcessGroups::new(),
             dir.path(),
             ServiceDef {
@@ -1772,7 +1774,7 @@ mod tests {
 
         // No sink wired: nothing to arm even on the keyless path.
         let keyless_no_sink = ServiceRunner::new(
-            Arc::new(MockWorker::new()),
+            Arc::new(RecordingWorker::new()),
             ChildProcessGroups::new(),
             dir.path(),
             def(),
@@ -1783,7 +1785,7 @@ mod tests {
         // CallerPrepared: the vendor path owns its open/close, so nothing is armed here
         // even with a sink wired.
         let caller_prepared = ServiceRunner::with_scratch_policy(
-            Arc::new(MockWorker::new()),
+            Arc::new(RecordingWorker::new()),
             ChildProcessGroups::new(),
             dir.path(),
             def(),
@@ -1807,7 +1809,7 @@ mod tests {
         let release = dir.path().join("release");
         let active_runs = ActiveRuns::new();
         let runner = ServiceRunner::new(
-            Arc::new(MockWorker::new()),
+            Arc::new(RecordingWorker::new()),
             ChildProcessGroups::new(),
             dir.path(),
             ServiceDef {
@@ -1860,7 +1862,7 @@ mod tests {
         // No registry wired: `install_active_run` is a no-op (the token minted here is
         // irrelevant — nothing records it), so the `validate`/`doctor`/test builds are inert.
         let unwired = ServiceRunner::new(
-            Arc::new(MockWorker::new()),
+            Arc::new(RecordingWorker::new()),
             ChildProcessGroups::new(),
             dir.path(),
             ServiceDef {
@@ -1881,7 +1883,7 @@ mod tests {
     #[test]
     fn run_once_drives_an_agent_via_the_injected_worker() {
         let dir = TempDir::new().unwrap();
-        let mock = MockWorker::new();
+        let mock = RecordingWorker::new();
         mock.push(RunOutcome::finished());
         let runner = ServiceRunner::new(
             Arc::new(mock),
@@ -1906,7 +1908,7 @@ mod tests {
         // the outcome is `Proceed`. `duration` stays ZERO here — only the wrapping
         // `ReportingRunner` stamps the run span.
         let dir = TempDir::new().unwrap();
-        let mock = MockWorker::new();
+        let mock = RecordingWorker::new();
         mock.push(RunOutcome::Finished {
             turns: Some(2),
             cost: Some(0.05),
@@ -1959,7 +1961,7 @@ mod tests {
         std::fs::create_dir_all(root.join("code/review")).unwrap();
         std::fs::write(root.join("code/review/SKILL.md"), "do review").unwrap();
 
-        let mock = MockWorker::new();
+        let mock = RecordingWorker::new();
         mock.push(RunOutcome::finished());
         let mut subdirs = HashMap::new();
         subdirs.insert("test-worker".to_string(), PathBuf::from("plugin"));
@@ -2023,7 +2025,7 @@ mod tests {
             ScratchPolicy::CallerPrepared,
         ] {
             let runner = ServiceRunner::with_scratch_policy(
-                Arc::new(MockWorker::new()),
+                Arc::new(RecordingWorker::new()),
                 ChildProcessGroups::new(),
                 dir.path(),
                 ServiceDef {
@@ -2069,7 +2071,7 @@ mod tests {
             ScratchPolicy::CallerPrepared,
         ] {
             let runner = ServiceRunner::with_scratch_policy(
-                Arc::new(MockWorker::new()),
+                Arc::new(RecordingWorker::new()),
                 ChildProcessGroups::new(),
                 dir.path(),
                 ServiceDef {
@@ -2099,7 +2101,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let base = base_in(&dir);
         let runner = ServiceRunner::with_scratch_policy(
-            Arc::new(MockWorker::new()),
+            Arc::new(RecordingWorker::new()),
             ChildProcessGroups::new(),
             dir.path(),
             ServiceDef {
@@ -2132,7 +2134,7 @@ mod tests {
         let mut base = base_in(&dir);
         base.working_dir = PathBuf::from("@{run:scratch_dir}/work-@{run:name}");
         let runner = ServiceRunner::with_scratch_policy(
-            Arc::new(MockWorker::new()),
+            Arc::new(RecordingWorker::new()),
             ChildProcessGroups::new(),
             dir.path(),
             ServiceDef {
@@ -2192,7 +2194,7 @@ mod tests {
         let mut base = base_in(&dir);
         base.working_dir = PathBuf::from("@{run:scratch_dir}/checkout");
         let runner = ServiceRunner::with_scratch_policy(
-            Arc::new(MockWorker::new()),
+            Arc::new(RecordingWorker::new()),
             ChildProcessGroups::new(),
             dir.path(),
             ServiceDef {
@@ -2237,7 +2239,7 @@ mod tests {
         use afkd_engine::testutil::RecordingReporter;
 
         let dir = TempDir::new().unwrap();
-        let mock = MockWorker::new();
+        let mock = RecordingWorker::new();
         mock.push(RunOutcome::finished());
         let runner = ServiceRunner::new(
             Arc::new(mock),
@@ -2274,7 +2276,7 @@ mod tests {
 
         let dir = TempDir::new().unwrap();
         let runner = ServiceRunner::new(
-            Arc::new(MockWorker::new()),
+            Arc::new(RecordingWorker::new()),
             ChildProcessGroups::new(),
             dir.path(),
             ServiceDef {
@@ -2315,7 +2317,7 @@ mod tests {
 
         let dir = TempDir::new().unwrap();
         let runner = ServiceRunner::with_scratch_policy(
-            Arc::new(MockWorker::new()),
+            Arc::new(RecordingWorker::new()),
             ChildProcessGroups::new(),
             dir.path(),
             ServiceDef {
@@ -2364,7 +2366,7 @@ mod tests {
             let dir = TempDir::new().unwrap();
             let captured = RecordingSink::shared();
             let runner = ServiceRunner::with_scratch_policy(
-                Arc::new(MockWorker::new()),
+                Arc::new(RecordingWorker::new()),
                 ChildProcessGroups::new(),
                 dir.path(),
                 ServiceDef {
@@ -2407,7 +2409,7 @@ mod tests {
             let captured = afkd_engine::testutil::RecordingSink::shared();
             let sink: Arc<dyn afkd_engine::log::LogSink> = captured.clone();
             let runner = ServiceRunner::with_scratch_policy(
-                Arc::new(MockWorker::new()),
+                Arc::new(RecordingWorker::new()),
                 ChildProcessGroups::new(),
                 dir.path(),
                 ServiceDef {
@@ -2463,7 +2465,7 @@ mod tests {
         // so each run still gets a fresh, distinct scratch dir without a counter.
         let dir = TempDir::new().unwrap();
         let runner = ServiceRunner::new(
-            Arc::new(MockWorker::new()),
+            Arc::new(RecordingWorker::new()),
             ChildProcessGroups::new(),
             dir.path(),
             ServiceDef {
@@ -2494,7 +2496,7 @@ mod tests {
             env: Vec::new(),
         };
         let manual = ServiceRunner::with_scratch_policy(
-            Arc::new(MockWorker::new()),
+            Arc::new(RecordingWorker::new()),
             ChildProcessGroups::new(),
             dir.path(),
             def(),
@@ -2506,7 +2508,7 @@ mod tests {
         assert!(dir.path().join(format!("scratch/{FIXED_NAME}-m")).exists());
         // The interval trigger, same instant, mints the suffix-less name.
         let interval = ServiceRunner::new(
-            Arc::new(MockWorker::new()),
+            Arc::new(RecordingWorker::new()),
             ChildProcessGroups::new(),
             dir.path(),
             def(),
@@ -2528,7 +2530,7 @@ mod tests {
         let tee = Arc::new(RunFileTee::new(fixed_clock(), stdio_sink()));
         let sink = Arc::clone(&tee) as Arc<dyn afkd_engine::log::LogSink>;
         let runner = ServiceRunner::new(
-            Arc::new(MockWorker::new()),
+            Arc::new(RecordingWorker::new()),
             ChildProcessGroups::new(),
             dir.path(),
             ServiceDef {
@@ -2604,7 +2606,7 @@ mod tests {
         let captured = afkd_engine::testutil::RecordingSink::shared();
         let sink: Arc<dyn afkd_engine::log::LogSink> = captured.clone();
         let runner = ServiceRunner::new(
-            Arc::new(MockWorker::new()),
+            Arc::new(RecordingWorker::new()),
             ChildProcessGroups::new(),
             dir.path(),
             ServiceDef {
@@ -2666,7 +2668,7 @@ mod tests {
             let captured = afkd_engine::testutil::RecordingSink::shared();
             let sink: Arc<dyn afkd_engine::log::LogSink> = captured.clone();
             let runner = ServiceRunner::new(
-                Arc::new(MockWorker::new()),
+                Arc::new(RecordingWorker::new()),
                 ChildProcessGroups::new(),
                 dir.path(),
                 ServiceDef {
@@ -2762,7 +2764,7 @@ mod tests {
     fn site_runner(work: &TempDir, config: &afkd_lang::Config) -> ServiceRunner {
         let site = config.services.iter().find(|s| s.name == "site").unwrap();
         ServiceRunner::new(
-            Arc::new(MockWorker::new()),
+            Arc::new(RecordingWorker::new()),
             ChildProcessGroups::new(),
             work.path(),
             ServiceDef {

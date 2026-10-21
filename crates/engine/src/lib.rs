@@ -9,8 +9,8 @@
 //! goes through a [`clock::Clock`] the tests fake. The dependency arrow points
 //! *into* this crate, so effectful code physically cannot leak back in — the
 //! interpreter, triggers, and supervisor are unit-testable with mock seams, a
-//! [`worker::MockWorker`], a fake clock, and a scripted signal source,
-//! with zero real-world effects.
+//! scripted worker, a fake clock, and a scripted signal source, with zero
+//! real-world effects.
 //!
 //! Modules form a one-way internal DAG, leaves first:
 //! - [`signal`] — the [`signal::Signal`] control-flow result vocabulary (leaf).
@@ -75,7 +75,7 @@
 //! - the concept seams the adapters implement (sit above the leaves):
 //!   [`command`], [`filesystem`], [`worktree`], [`clock`], [`interrupt`],
 //!   [`process`], the per-run [`step::StepsRunner`], and the [`worker`] seam
-//!   ([`worker::Worker`] + [`worker::MockWorker`], folded in from the former
+//!   ([`worker::Worker`] and its task/outcome types, folded in from the former
 //!   `afkd-worker` crate per ADR-0006 §8.1).
 //! - [`skills`] — the pure skill-preparation step (ADR-0017 §5/§6, Revision §2):
 //!   resolve named skills against the search roots through the
@@ -93,8 +93,8 @@
 //!   §2/§5, ADR-0048): given the configured `at`/`days`/`between`/`day` and a
 //!   [`wallclock::CivilTime`], the [`std::time::Duration`] to the next run instant,
 //!   fakeable and unit-tested.
-//! - [`run`] — the no-overlap single-slot [`run::RunSlot`] the `drive` loops use
-//!   to coalesce a burst of runs into one follow-up run (ADR-0016 §4).
+//! - [`run`] — the no-overlap rule the `drive` loops keep (a burst of runs coalesces
+//!   into one follow-up run, ADR-0016 §4) and their operator run-now [`run::RunGate`].
 //! - [`queue`] — the named cross-service mutual-exclusion lane (`queue NAME`): the
 //!   priority-ordered [`queue::QueueSlot`] of the lane's declared capacity (1 by
 //!   default), the [`queue::QueueRegistry`] sharing
@@ -108,8 +108,8 @@
 //!   [`watch::WatchFilter`] plus the trailing-debounce state machine over the
 //!   [`fswatch::FsWatch`] source (ADR-0016 §3/§6).
 //! - [`trigger`] — the [`trigger::Trigger`] seam and the [`trigger::IntervalTrigger`],
-//!   [`trigger::DailyTrigger`], [`trigger::HourlyTrigger`], [`trigger::MonthlyTrigger`]
-//!   (ADR-0048), and [`trigger::ManualTrigger`] (ADR-0028) implementations.
+//!   [`trigger::CalendarTrigger`] (`daily`/`hourly`/`monthly`, ADR-0048), and
+//!   [`trigger::ManualTrigger`] (ADR-0028) implementations.
 //! - [`quit`] — the order a graceful quit stops services in: the [`quit::RunTimes`]
 //!   lookup, the run-time bands slowest first, and the detached keepers last
 //!   (ADR-0026's 2026-10-07 amendment).

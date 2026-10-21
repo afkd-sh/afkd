@@ -6,10 +6,10 @@
 //! [`WebhookSource`](crate::webhooksource::WebhookSource) (defined in engine,
 //! satisfied in `afkd-system` over a shared HTTP server, faked in tests) exactly the
 //! way `watch` blocks on an [`FsWatch`](crate::fswatch::FsWatch), and it reuses the
-//! same [`RunGate`]/[`RunSlot`] machinery for the operator `[t]` forced run and the
-//! §4 single-slot no-overlap rule. There is **no debounce**: each authenticated
-//! delivery is one run, and a delivery that lands mid-run coalesces to exactly one
-//! follow-up via the [`RunSlot`], so — unlike `watch` — the loop needs no
+//! same [`RunGate`] for the operator `[t]` forced run and keeps the same §4
+//! single-slot no-overlap rule. There is **no debounce**: each authenticated
+//! delivery is one run, and a delivery that lands mid-run waits in the source for
+//! the next beat, so — unlike `watch` — the loop needs no
 //! [`Clock`] and no quiet-window timer.
 //!
 //! **The request rides along.** A delivery carries the [`WebhookRequest`] that rang it,
@@ -28,7 +28,7 @@
 use crate::clock::Clock;
 use crate::context::RunContext;
 use crate::payload::Payload;
-use crate::run::{RunGate, RunSlot};
+use crate::run::RunGate;
 use crate::step::StepsRunner;
 use crate::sync::StopToken;
 use crate::trigger::{DriveOutcome, Trigger};
@@ -61,12 +61,28 @@ impl WebhookTrigger {
         }
     }
 
+    /// The base context of a run passed `request`, under `stop`.
+    fn run_context(&self, request: WebhookRequest, stop: &StopToken) -> RunContext {
+        self.base
+            .clone()
+            .with_payload(Payload::Request(request))
+            .with_stop(stop.clone())
+    }
+}
+
+impl Trigger for WebhookTrigger {
     /// Run the webhook loop until `stop` is flipped (a [`DriveOutcome::Drained`]) or the
     /// source loses its endpoint (a [`DriveOutcome::Faulted`]). Each authenticated
-    /// delivery runs once; a delivery buffered during an in-flight run coalesces into
-    /// the single [`RunSlot`] and runs exactly once more (ADR-0016 §4).
-    fn run(&self, runner: &(dyn StepsRunner + Sync), stop: &StopToken) -> DriveOutcome {
-        let mut slot = RunSlot::new();
+    /// delivery runs once; a delivery buffered during an in-flight run is read on the
+    /// next beat and runs once more (ADR-0016 §4).
+    fn drive(
+        &self,
+        runner: &(dyn StepsRunner + Sync),
+        _clock: &dyn Clock,
+        stop: &StopToken,
+    ) -> DriveOutcome {
+        // No clock: a webhook has no debounce timer, so the supervisor's `&dyn Clock`
+        // is unused (the doorbell runs on delivery, not on elapsed time).
         loop {
             if stop.is_stopped() {
                 // A real stop drains a still-pending forced run — a shutdown is not a run.
@@ -87,10 +103,7 @@ impl WebhookTrigger {
             self.gate.end_wait();
             match outcome {
                 DeliveryOutcome::Delivered(request) => {
-                    slot.mark();
-                    if slot.take() {
-                        let _ = runner.run_once(&self.run_context(request, stop));
-                    }
+                    let _ = runner.run_once(&self.run_context(request, stop));
                 }
                 DeliveryOutcome::Interrupted => {
                     // Distinguish a forced run (the wake child flipped, but not the real
@@ -111,27 +124,6 @@ impl WebhookTrigger {
                 }
             }
         }
-    }
-
-    /// The base context of a run passed `request`, under `stop`.
-    fn run_context(&self, request: WebhookRequest, stop: &StopToken) -> RunContext {
-        self.base
-            .clone()
-            .with_payload(Payload::Request(request))
-            .with_stop(stop.clone())
-    }
-}
-
-impl Trigger for WebhookTrigger {
-    fn drive(
-        &self,
-        runner: &(dyn StepsRunner + Sync),
-        _clock: &dyn Clock,
-        stop: &StopToken,
-    ) -> DriveOutcome {
-        // No clock: a webhook has no debounce timer, so the supervisor's `&dyn Clock`
-        // is unused (the doorbell runs on delivery, not on elapsed time).
-        self.run(runner, stop)
     }
 
     fn run_now(&self) {

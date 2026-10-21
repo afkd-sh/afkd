@@ -49,11 +49,21 @@ impl RunKind<'_> {
 /// is inserted immediately after `hhmmss` — before the kind/`-m` suffix — and that
 /// name is returned instead. The conflict rule is uniform across every kind.
 pub fn run_id(now: StampTime, kind: &RunKind<'_>, exists: impl Fn(&str) -> bool) -> String {
-    let stem = format!("{}-{}", now.date6(), now.time6());
+    // Filesystem-safe (ADR-0050 §5): fixed-width, no colons or spaces, unlike the log
+    // stamp.
+    let stem = format!(
+        "{:02}{:02}{:02}-{:02}{:02}{:02}",
+        now.year.rem_euclid(100),
+        now.month,
+        now.day,
+        now.hour,
+        now.minute,
+        now.second
+    );
     let suffix = kind.suffix();
     let natural = format!("{stem}{suffix}");
     if exists(&natural) {
-        format!("{stem}-{}{suffix}", now.millis3())
+        format!("{stem}-{:03}{suffix}", now.millis % 1000)
     } else {
         natural
     }
@@ -172,6 +182,16 @@ mod tests {
             ),
             "260708-065212-503-card-9Ywonlbz-1"
         );
+    }
+
+    /// Every component renders fixed-width with no colons or spaces (ADR-0050 §5),
+    /// distinct from the colon-bearing log stamp.
+    #[test]
+    fn run_id_components_are_filesystem_safe() {
+        let id = conflicted(at(9, 5, 3, 42), &RunKind::Interval);
+        assert_eq!(id, "260708-090503-042");
+        // No colon or space anywhere — safe as a path component.
+        assert!(!id.contains(':') && !id.contains(' '));
     }
 
     #[test]

@@ -36,7 +36,7 @@ use crate::control::{
 };
 use crate::duejournal::DueJournal;
 use crate::interrupt::{Interrupt, SignalSource};
-use crate::log::{stdio_sink, LogSink, LogStream};
+use crate::log::{LogSink, LogStream};
 use crate::process::ProcessGroups;
 use crate::queue::{Lane, QueuedRunner};
 use crate::quit::{family_key, typical, Member, NoRunTimes, QuitOrder, RunTimes};
@@ -114,17 +114,18 @@ pub struct SupervisedService {
     pub host_requirements: Vec<crate::readiness::HostRequirement>,
     /// Where this service's `init`/`cleanup`-fault diagnostics go (ADR-0027). The
     /// default [`StdioSink`](crate::log::StdioSink) (via
-    /// [`SupervisedService::stdio_sink`]) `eprintln!`-equivalents them to the console;
-    /// the interactive wiring installs this service's capturing sink so a fault line
-    /// never corrupts the alternate screen. Per-service so the supervisor routes each
-    /// fault to the right service's scrollback without parsing the `[name]` prefix.
+    /// [`stdio_sink`](crate::log::stdio_sink)) `eprintln!`-equivalents them to the
+    /// console; the interactive wiring installs this service's capturing sink so a
+    /// fault line never corrupts the alternate screen. Per-service so the supervisor
+    /// routes each fault to the right service's scrollback without parsing the `[name]`
+    /// prefix.
     pub sink: Arc<dyn LogSink>,
     /// The service's trace observer handle (ADR-0068), stamped onto every run/lifecycle
     /// context by [`ReportingRunner::stamp`] beside the report handle. The default
-    /// zero-cost [`TraceHandle::noop`] (via [`SupervisedService::noop_trace`]) observes
-    /// nothing; the run wiring installs a per-service handle over a `JsonlTraceSink` so a
-    /// run's node tree is written to `trace.jsonl`. Per-service so each run's nodes are
-    /// allocated from one monotonic id source.
+    /// zero-cost [`TraceHandle::noop`] observes nothing; the run wiring installs a
+    /// per-service handle over a `JsonlTraceSink` so a run's node tree is written to
+    /// `trace.jsonl`. Per-service so each run's nodes are allocated from one monotonic
+    /// id source.
     pub trace: TraceHandle,
     /// The cross-service mutual-exclusion lane this service runs its **runs** through
     /// (`queue NAME`), or `None` when it names none — byte-for-byte today's service.
@@ -137,24 +138,6 @@ pub struct SupervisedService {
     /// slot is this service's own, and decides who the lane goes to next when several
     /// runs are waiting.
     pub queue: Option<Lane>,
-}
-
-impl SupervisedService {
-    /// The default fault sink — the console [`StdioSink`](crate::log::StdioSink) — for
-    /// constructing a [`SupervisedService`] whose faults print as before (headless
-    /// `run` and every existing test). The interactive wiring overrides it with a
-    /// per-service capturing sink.
-    pub fn stdio_sink() -> Arc<dyn LogSink> {
-        stdio_sink()
-    }
-
-    /// The default no-op trace handle — for constructing a [`SupervisedService`] whose
-    /// runs observe no trace (headless `run` without the run-log wiring, and every
-    /// existing test). The run wiring overrides it with a per-service handle over a
-    /// `JsonlTraceSink`.
-    pub fn noop_trace() -> TraceHandle {
-        TraceHandle::noop()
-    }
 }
 
 /// How a supervised run wound down — the binary maps this to an exit code.
@@ -241,12 +224,14 @@ impl ReportingRunner {
     /// it. Shared by [`run_once`](StepsRunner::run_once) and
     /// [`run_body`](StepsRunner::run_body) so the two injection sites cannot drift.
     fn stamp(&self, base: &RunContext) -> RunContext {
-        base.clone()
-            .with_report(self.handle.clone())
-            .with_trace(self.trace.clone())
-            .with_log(Arc::clone(&self.sink))
-            .with_control(self.control.clone())
-            .with_service(self.service.clone())
+        RunContext {
+            report: self.handle.clone(),
+            trace: self.trace.clone(),
+            log: Arc::clone(&self.sink),
+            control: self.control.clone(),
+            service: Some(self.service.clone()),
+            ..base.clone()
+        }
     }
 }
 
@@ -692,18 +677,15 @@ impl Supervisor {
         // Phase 1 — Running: dispatch control (including off-loaded `Stop`s) until the
         // first interrupt arrives. The reporter is threaded through so a recipe-carrying
         // `Insert`/`Start` can build a retained spec the same way `arm_all` does.
-        if run_until_interrupt(
-            &rx,
-            &tx,
-            &mut services,
-            &self.reporter,
-            &self_tx,
+        let cx = Dispatch {
+            tx: &tx,
+            reporter: &self.reporter,
+            control: &self_tx,
             groups,
-            &self.active_runs,
+            active_runs: &self.active_runs,
             due,
-        )
-        .is_none()
-        {
+        };
+        if run_until_interrupt(&rx, &mut services, &cx).is_none() {
             // Every sender gone without an interrupt (cannot happen while a forwarder
             // holds a sender): treat as a completed drain.
             return Shutdown::Graceful;
@@ -723,18 +705,7 @@ impl Supervisor {
         // second interrupt. Either way it ends the run — `Graceful` when every service
         // settles, `Forced` when a second interrupt escalates to `kill_all`. The drain
         // serves some controls, so it takes everything the dispatch does.
-        drain_or_force(
-            &rx,
-            &tx,
-            &mut services,
-            &self.reporter,
-            &self_tx,
-            groups,
-            &self.active_runs,
-            self.run_times.as_ref(),
-            notify,
-            due,
-        )
+        drain_or_force(&rx, &mut services, &cx, self.run_times.as_ref(), notify)
     }
 }
 
@@ -948,47 +919,42 @@ fn spawn_control_forwarder(
         });
 }
 
+/// The collaborators a control dispatch reaches, borrowed from [`Supervisor::run`] for
+/// the whole run: the select channel's sender, the observer, the supervisor's own control
+/// channel (seeded into a re-armed spec), the process groups and live runs a `Force`
+/// kills, and the durable due records a park clears.
+#[derive(Clone, Copy)]
+struct Dispatch<'a> {
+    tx: &'a mpsc::Sender<Event>,
+    reporter: &'a Arc<dyn Reporter>,
+    control: &'a ControlSender,
+    groups: &'a dyn ProcessGroups,
+    active_runs: &'a Arc<ActiveRuns>,
+    due: Option<&'a dyn DueJournal>,
+}
+
 /// Phase 1 — Running: dispatch control commands (and the off-loaded `Stop` joiner's
 /// `Stopped` events) until the **first** interrupt arrives. Returns `Some(())` when an
 /// interrupt broke the loop (proceed to drain), or `None` when every sender is gone
 /// without an interrupt (treat as a completed drain). The loop stays continuously in
 /// `rx.recv()`, so even while a service is `Stopping` an interrupt is processed
 /// promptly (P0-A).
-// One pass-through per collaborator the dispatch needs; bundling them into a context
-// struct would churn every call site and the test helper for no behavioural gain.
-#[allow(clippy::too_many_arguments)]
 fn run_until_interrupt(
     rx: &mpsc::Receiver<Event>,
-    tx: &mpsc::Sender<Event>,
     services: &mut HashMap<String, Service>,
-    reporter: &Arc<dyn Reporter>,
-    control: &ControlSender,
-    groups: &dyn ProcessGroups,
-    active_runs: &Arc<ActiveRuns>,
-    due: Option<&dyn DueJournal>,
+    cx: &Dispatch<'_>,
 ) -> Option<()> {
     loop {
         // Block indefinitely for the next event: a cooperative stop is unbounded, so an
         // in-flight `Stopping`/`Restarting` service settles exactly when its off-loaded
         // joiner posts `Event::Stopped`, however long the run takes (ADR-0026).
         match rx.recv() {
-            Ok(Event::Control(request)) => {
-                dispatch_control(
-                    request,
-                    services,
-                    tx,
-                    reporter,
-                    control,
-                    groups,
-                    active_runs,
-                    due,
-                );
-            }
+            Ok(Event::Control(request)) => dispatch_control(request, services, cx),
             // An off-loaded control-`Stop`'s (or a resumed-from-abort drain's) join
             // completed: finish the transition — parking a `Stopping` service, re-arming a
             // `Restarting` one. Phase 1 tracks no count, so the settle return is ignored.
             Ok(Event::Stopped(name)) => {
-                finish_stop(&name, services, due);
+                finish_stop(&name, services, cx.due);
             }
             // The first interrupt, of either kind: move to draining.
             Ok(Event::Interrupt(_)) => return Some(()),
@@ -1043,26 +1009,21 @@ fn run_until_interrupt(
 /// [`Interrupt::Request`] (another `daemon.quit()`, a second self-update) changes nothing:
 /// the quit it asks for is under way. `rx`/`tx` are shared by reference.
 ///
-/// `due` is threaded only so the settles below reach [`finish_stop`]'s park clear: a
+/// `cx.due` reaches the settles below only for [`finish_stop`]'s park clear: a
 /// control-`Stop` whose join lands inside the drain must still forget its record. The drain
 /// itself raises `forget_due_on_settle` on nobody, so a shutdown clears **nothing** by
 /// construction — only *afkd not running* earns a `catch_up` make-up, so a drain must leave
 /// every record standing.
-// The dispatch's pass-throughs plus the quit's own collaborators; bundling them into a
-// context struct would churn every call site for no behavioural gain.
-#[allow(clippy::too_many_arguments)]
 fn drain_or_force(
     rx: &mpsc::Receiver<Event>,
-    tx: &mpsc::Sender<Event>,
     services: &mut HashMap<String, Service>,
-    reporter: &Arc<dyn Reporter>,
-    control: &ControlSender,
-    groups: &dyn ProcessGroups,
-    active_runs: &Arc<ActiveRuns>,
+    cx: &Dispatch<'_>,
     run_times: &dyn RunTimes,
     notify: &dyn Fn(&str),
-    due: Option<&dyn DueJournal>,
 ) -> Shutdown {
+    let Dispatch {
+        tx, groups, due, ..
+    } = *cx;
     for service in services.values_mut() {
         // Only a pending restart changes here: the drain intent wins over it, so the
         // terminal `Stopped` parks the service instead of re-arming it — a shutdown never
@@ -1109,18 +1070,7 @@ fn drain_or_force(
             // A control mid-quit: served, refused, or dropped by the stage it targets. A
             // served one can settle a stage (a `Force` abandoning its last member).
             Ok(Event::Control(request)) => {
-                quit_control(
-                    request,
-                    &order,
-                    services,
-                    tx,
-                    reporter,
-                    control,
-                    groups,
-                    active_runs,
-                    notify,
-                    due,
-                );
+                quit_control(request, &order, services, cx, notify);
                 if advance(&mut order, services, tx, notify) {
                     return Shutdown::Graceful;
                 }
@@ -1259,19 +1209,12 @@ fn downgrade_restart(service: &mut Service) {
 /// answer, it writes the refusal on the target's own log sink when the target is known —
 /// so the service's scrollback says why it did not start — and always writes a line to
 /// the daemon log through `notify`, so it is never silent.
-// The dispatch's pass-throughs plus the quit's own; see `drain_or_force`.
-#[allow(clippy::too_many_arguments)]
 fn quit_control(
     request: ControlRequest,
     order: &QuitOrder,
     services: &mut HashMap<String, Service>,
-    tx: &mpsc::Sender<Event>,
-    reporter: &Arc<dyn Reporter>,
-    control: &ControlSender,
-    groups: &dyn ProcessGroups,
-    active_runs: &Arc<ActiveRuns>,
+    cx: &Dispatch<'_>,
     notify: &dyn Fn(&str),
-    due: Option<&dyn DueJournal>,
 ) {
     if order.begun_all() && stage_settled(order, services) {
         return;
@@ -1289,16 +1232,7 @@ fn quit_control(
         | ServiceControl::Remove(_) => None,
     };
     let Some((verb, name)) = refused else {
-        dispatch_control(
-            request,
-            services,
-            tx,
-            reporter,
-            control,
-            groups,
-            active_runs,
-            due,
-        );
+        dispatch_control(request, services, cx);
         return;
     };
     let name = name.clone();
@@ -1495,35 +1429,14 @@ fn spawn_join_notifier(
     });
 }
 
-/// The five verbs a [`Family`](ControlScope::Family) request may fan out — the ones an
-/// operator or a lifecycle step addresses **by name** (ADR-0047 decision #8).
-///
-/// Split from the name it carries because [`ServiceControl`] is not `Clone` (it holds
-/// trait objects), so each member's command is rebuilt rather than copied.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FanVerb {
-    Start,
-    Stop,
-    Restart,
-    Run,
-    Force,
-}
+/// Builds one family member's command from its name.
+type Fan = fn(String) -> ServiceControl;
 
-impl FanVerb {
-    /// This verb's command for one family member.
-    fn command(self, name: String) -> ServiceControl {
-        match self {
-            FanVerb::Start => ServiceControl::Start { name, recipe: None },
-            FanVerb::Stop => ServiceControl::Stop(name),
-            FanVerb::Restart => ServiceControl::Restart { name },
-            FanVerb::Run => ServiceControl::Run { name },
-            FanVerb::Force => ServiceControl::Force(name),
-        }
-    }
-}
-
-/// The verb and base name a `Family` request fans out over, or `None` for a command that
-/// must **never** fan out however it was addressed.
+/// The base name a `Family` request fans out over and the command it rebuilds for each
+/// member, or `None` for a command that must **never** fan out however it was addressed.
+/// The five that fan out are the ones an operator or a lifecycle step addresses **by
+/// name** (ADR-0047 decision #8). Each member's command is rebuilt rather than copied
+/// because [`ServiceControl`] is not `Clone` (it holds trait objects).
 ///
 /// Everything not in the five is engine-internal plumbing aimed at exactly one entry:
 /// reconcile's `Insert`/`Remove`/`Restage` and its recipe-bearing `Start` each carry one
@@ -1531,13 +1444,15 @@ impl FanVerb {
 /// `Family` request carrying one of those is a programming error — it is dispatched as a
 /// [`One`](ControlScope::One) and left at that, since fanning a recipe across a family
 /// would arm every copy onto one copy's spec.
-fn fanned(command: &ServiceControl) -> Option<(FanVerb, &str)> {
+fn fanned(command: &ServiceControl) -> Option<(&str, Fan)> {
     match command {
-        ServiceControl::Start { name, recipe: None } => Some((FanVerb::Start, name)),
-        ServiceControl::Stop(name) => Some((FanVerb::Stop, name)),
-        ServiceControl::Restart { name } => Some((FanVerb::Restart, name)),
-        ServiceControl::Run { name } => Some((FanVerb::Run, name)),
-        ServiceControl::Force(name) => Some((FanVerb::Force, name)),
+        ServiceControl::Start { name, recipe: None } => {
+            Some((name, |name| ServiceControl::Start { name, recipe: None }))
+        }
+        ServiceControl::Stop(name) => Some((name, ServiceControl::Stop)),
+        ServiceControl::Restart { name } => Some((name, |name| ServiceControl::Restart { name })),
+        ServiceControl::Run { name } => Some((name, |name| ServiceControl::Run { name })),
+        ServiceControl::Force(name) => Some((name, ServiceControl::Force)),
         _ => None,
     }
 }
@@ -1572,26 +1487,19 @@ fn fold_outcomes(outcomes: impl Iterator<Item = LifecycleOutcome>) -> LifecycleO
         .unwrap_or(LifecycleOutcome::NoOp)
 }
 
-/// Dispatch `verb` once per family member, and — when the caller is waiting — fold the
+/// Dispatch `fan`'s command once per family member, and — when the caller is waiting — fold the
 /// members' acks into its one (ADR-0047 decision #8).
 ///
 /// Each member goes through [`dispatch_control`] as an ordinary `One` request with its
 /// **own** `AckSender`, so the existing parking machinery (the `acks` vec on
 /// `Stopping`/`Restarting`) is reused unchanged and every arm's decision is byte for byte
 /// the single-service one.
-// The same pass-throughs `dispatch_control` takes, for the same reason.
-#[allow(clippy::too_many_arguments)]
 fn dispatch_family(
-    verb: FanVerb,
+    fan: Fan,
     ack: Option<AckSender>,
     members: Vec<String>,
     services: &mut HashMap<String, Service>,
-    tx: &mpsc::Sender<Event>,
-    reporter: &Arc<dyn Reporter>,
-    sender: &ControlSender,
-    groups: &dyn ProcessGroups,
-    active_runs: &Arc<ActiveRuns>,
-    due: Option<&dyn DueJournal>,
+    cx: &Dispatch<'_>,
 ) {
     // The fan-in waits on the **base's** retained clock — the injected `Clock` seam every
     // other supervisor wait rides — taken before the member dispatches so this signature
@@ -1606,18 +1514,13 @@ fn dispatch_family(
                 scope: ControlScope::One,
             },
             services,
-            tx,
-            reporter,
-            sender,
-            groups,
-            active_runs,
-            due,
+            cx,
         );
     };
     // Fire and forget: nothing to fan back in, so this is the whole of it.
     let Some(ack) = ack else {
         for name in members {
-            dispatch(verb.command(name), None);
+            dispatch(fan(name), None);
         }
         return;
     };
@@ -1636,7 +1539,7 @@ fn dispatch_family(
     for name in members {
         let (member_ack, waiter) = AckWaiter::pair(&token);
         waiters.push(waiter);
-        dispatch(verb.command(name), Some(member_ack));
+        dispatch(fan(name), Some(member_ack));
     }
     // Fold on a short-lived thread ([`spawn_join_notifier`]'s idiom): a member's ack parks
     // on its `Stopping`/`Restarting` state until the join lands, and the select loop must
@@ -1728,26 +1631,26 @@ fn dispatch_family(
 /// the family is read off the live table's own keys and the command is re-dispatched, once
 /// per member, as an ordinary [`One`](ControlScope::One) — so not one arm below knows the
 /// word `instances`, and a service with no copies takes today's path byte for byte.
-// One pass-through per collaborator an arm needs; bundling them into a context struct
-// would churn every call site and the test helper for no behavioural gain.
-#[allow(clippy::too_many_arguments)]
 fn dispatch_control(
     request: ControlRequest,
     services: &mut HashMap<String, Service>,
-    tx: &mpsc::Sender<Event>,
-    reporter: &Arc<dyn Reporter>,
-    sender: &ControlSender,
-    groups: &dyn ProcessGroups,
-    active_runs: &Arc<ActiveRuns>,
-    due: Option<&dyn DueJournal>,
+    cx: &Dispatch<'_>,
 ) {
+    let Dispatch {
+        tx,
+        reporter,
+        control: sender,
+        groups,
+        active_runs,
+        due,
+    } = *cx;
     let ControlRequest {
         command,
         ack,
         scope,
     } = request;
     if scope == ControlScope::Family {
-        if let Some((verb, base)) = fanned(&command) {
+        if let Some((base, fan)) = fanned(&command) {
             let members = instance_family(base, services.keys().map(String::as_str));
             // The operand alone is an ordinary service, which takes the single dispatch
             // unchanged. **No** member means no copy 0 is in the table — a family is
@@ -1760,18 +1663,7 @@ fn dispatch_control(
             // the operand's own name.
             let alone = members.len() == 1 && fold_name(&members[0]) == fold_name(base);
             if !members.is_empty() && !alone {
-                dispatch_family(
-                    verb,
-                    ack,
-                    members,
-                    services,
-                    tx,
-                    reporter,
-                    sender,
-                    groups,
-                    active_runs,
-                    due,
-                );
+                dispatch_family(fan, ack, members, services, cx);
                 return;
             }
         }
@@ -2313,6 +2205,7 @@ mod tests {
 
     use crate::context::{RunContext, RunToken};
     use crate::duejournal::DueTracker;
+    use crate::log::stdio_sink;
     use crate::queue::QueueSlot;
     use crate::sync::lock;
     use crate::testutil::{
@@ -2357,8 +2250,8 @@ mod tests {
             lifecycle_base: base(),
             // The supervisor ignores readiness data (a `doctor`-only concern).
             host_requirements: Vec::new(),
-            sink: SupervisedService::stdio_sink(),
-            trace: SupervisedService::noop_trace(),
+            sink: stdio_sink(),
+            trace: TraceHandle::noop(),
             queue: None,
         }
     }
@@ -2434,8 +2327,8 @@ mod tests {
             cleanup: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
-            sink: SupervisedService::stdio_sink(),
-            trace: SupervisedService::noop_trace(),
+            sink: stdio_sink(),
+            trace: TraceHandle::noop(),
             queue: None,
         }
     }
@@ -2456,8 +2349,8 @@ mod tests {
             cleanup: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
-            sink: SupervisedService::stdio_sink(),
-            trace: SupervisedService::noop_trace(),
+            sink: stdio_sink(),
+            trace: TraceHandle::noop(),
             queue: None,
         }
     }
@@ -2577,8 +2470,8 @@ mod tests {
             cleanup,
             lifecycle_base,
             host_requirements: Vec::new(),
-            sink: SupervisedService::stdio_sink(),
-            trace: SupervisedService::noop_trace(),
+            sink: stdio_sink(),
+            trace: TraceHandle::noop(),
             queue: None,
         }
     }
@@ -2610,8 +2503,8 @@ mod tests {
             cleanup,
             lifecycle_base,
             host_requirements: Vec::new(),
-            sink: SupervisedService::stdio_sink(),
-            trace: SupervisedService::noop_trace(),
+            sink: stdio_sink(),
+            trace: TraceHandle::noop(),
             queue: None,
         }
     }
@@ -3002,8 +2895,8 @@ mod tests {
     use std::time::Duration;
 
     use crate::clock::{Clock, WaitOutcome};
+    use crate::testutil::RecordingWorker;
     use crate::testutil::{FakeUnixClock, MockCommands, MockFs, MockWorktrees};
-    use crate::worker::MockWorker;
     use afkd_lang::{Agent, Workflow};
 
     /// A [`Clock`] that delegates to a [`FakeClock`] and records the resolved
@@ -3064,7 +2957,7 @@ mod tests {
     struct InterpRunner {
         commands: MockCommands,
         fs: StdArc<MockFs>,
-        worker: MockWorker,
+        worker: RecordingWorker,
         worktrees: MockWorktrees,
         process: MockProcessGroups,
         clock: RecordingClock,
@@ -3088,7 +2981,7 @@ mod tests {
             Self {
                 commands: MockCommands::new(),
                 fs,
-                worker: MockWorker::new(),
+                worker: RecordingWorker::new(),
                 worktrees: MockWorktrees::new(),
                 process: MockProcessGroups::new(),
                 clock,
@@ -3159,8 +3052,8 @@ mod tests {
             cleanup,
             lifecycle_base: base(),
             host_requirements: Vec::new(),
-            sink: SupervisedService::stdio_sink(),
-            trace: SupervisedService::noop_trace(),
+            sink: stdio_sink(),
+            trace: TraceHandle::noop(),
             queue: None,
         }
     }
@@ -3297,8 +3190,8 @@ mod tests {
             cleanup: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
-            sink: SupervisedService::stdio_sink(),
-            trace: SupervisedService::noop_trace(),
+            sink: stdio_sink(),
+            trace: TraceHandle::noop(),
             queue: None,
         };
         let supervisor = Supervisor::new(vec![svc]).with_reporter(reporter);
@@ -3682,7 +3575,7 @@ mod tests {
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: Arc::clone(sink) as Arc<dyn LogSink>,
-            trace: SupervisedService::noop_trace(),
+            trace: TraceHandle::noop(),
             queue: None,
         }
     }
@@ -4052,8 +3945,8 @@ mod tests {
             cleanup: StepLogRunner::body(&["cleanup"]),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
-            sink: SupervisedService::stdio_sink(),
-            trace: SupervisedService::noop_trace(),
+            sink: stdio_sink(),
+            trace: TraceHandle::noop(),
             queue: None,
         }
     }
@@ -5330,8 +5223,8 @@ mod tests {
             cleanup: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
-            sink: SupervisedService::stdio_sink(),
-            trace: SupervisedService::noop_trace(),
+            sink: stdio_sink(),
+            trace: TraceHandle::noop(),
             queue: None,
         };
         let (sender, inbox) = control_channel();
@@ -5412,8 +5305,8 @@ mod tests {
             cleanup: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
-            sink: SupervisedService::stdio_sink(),
-            trace: SupervisedService::noop_trace(),
+            sink: stdio_sink(),
+            trace: TraceHandle::noop(),
             queue: None,
         };
         let reporter = Arc::new(RecordingReporter::new());
@@ -5520,8 +5413,8 @@ mod tests {
             cleanup: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
-            sink: SupervisedService::stdio_sink(),
-            trace: SupervisedService::noop_trace(),
+            sink: stdio_sink(),
+            trace: TraceHandle::noop(),
             queue: None,
         };
         // B is `Running`: it arms, parks on UntilStop (no run), and drains when the
@@ -5706,8 +5599,8 @@ mod tests {
             cleanup: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
-            sink: SupervisedService::stdio_sink(),
-            trace: SupervisedService::noop_trace(),
+            sink: stdio_sink(),
+            trace: TraceHandle::noop(),
             queue: None,
         };
         let b = recording_service(
@@ -6668,8 +6561,8 @@ mod tests {
             cleanup: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
-            sink: SupervisedService::stdio_sink(),
-            trace: SupervisedService::noop_trace(),
+            sink: stdio_sink(),
+            trace: TraceHandle::noop(),
             queue: None,
         };
         let reporter = Arc::new(StoppingRecorder::new());
@@ -6752,8 +6645,8 @@ mod tests {
             cleanup: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
-            sink: SupervisedService::stdio_sink(),
-            trace: SupervisedService::noop_trace(),
+            sink: stdio_sink(),
+            trace: TraceHandle::noop(),
             queue: None,
         };
         let reporter = Arc::new(StoppingRecorder::new());
@@ -6820,8 +6713,8 @@ mod tests {
             cleanup: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
-            sink: SupervisedService::stdio_sink(),
-            trace: SupervisedService::noop_trace(),
+            sink: stdio_sink(),
+            trace: TraceHandle::noop(),
             queue: None,
         };
         let reporter = Arc::new(StoppingRecorder::new());
@@ -6916,8 +6809,8 @@ mod tests {
             cleanup: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
-            sink: SupervisedService::stdio_sink(),
-            trace: SupervisedService::noop_trace(),
+            sink: stdio_sink(),
+            trace: TraceHandle::noop(),
             queue: None,
         };
         let reporter = Arc::new(RecordingReporter::new());
@@ -7093,8 +6986,8 @@ mod tests {
             cleanup: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
-            sink: SupervisedService::stdio_sink(),
-            trace: SupervisedService::noop_trace(),
+            sink: stdio_sink(),
+            trace: TraceHandle::noop(),
             queue: None,
         };
         let reporter = Arc::new(RecordingReporter::new());
@@ -7320,8 +7213,8 @@ mod tests {
             cleanup: RecordingRunner::body("cleanup"),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
-            sink: SupervisedService::stdio_sink(),
-            trace: SupervisedService::noop_trace(),
+            sink: stdio_sink(),
+            trace: TraceHandle::noop(),
             queue: None,
         };
         let reporter = Arc::new(RecordingReporter::new());
@@ -7475,8 +7368,8 @@ mod tests {
             cleanup: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
-            sink: SupervisedService::stdio_sink(),
-            trace: SupervisedService::noop_trace(),
+            sink: stdio_sink(),
+            trace: TraceHandle::noop(),
             queue: None,
         }
     }
@@ -7768,8 +7661,8 @@ mod tests {
             cleanup: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
-            sink: SupervisedService::stdio_sink(),
-            trace: SupervisedService::noop_trace(),
+            sink: stdio_sink(),
+            trace: TraceHandle::noop(),
             queue: None,
         }
     }
@@ -7807,12 +7700,14 @@ mod tests {
                 scope: ControlScope::One,
             },
             services,
-            tx,
-            reporter,
-            sender,
-            &MockProcessGroups::new(),
-            &ActiveRuns::new(),
-            Some(due),
+            &Dispatch {
+                tx,
+                reporter,
+                control: sender,
+                groups: &MockProcessGroups::new(),
+                active_runs: &ActiveRuns::new(),
+                due: Some(due),
+            },
         );
     }
 
@@ -8306,15 +8201,17 @@ mod tests {
         let (control, _inbox) = control_channel();
         drain_or_force(
             rx,
-            tx,
             services,
-            &reporter,
-            &control,
-            groups,
-            &ActiveRuns::new(),
+            &Dispatch {
+                tx,
+                reporter: &reporter,
+                control: &control,
+                groups,
+                active_runs: &ActiveRuns::new(),
+                due,
+            },
             &NoRunTimes,
             &|_| {},
-            due,
         )
     }
 
@@ -8596,12 +8493,14 @@ mod tests {
                 scope: ControlScope::One,
             },
             services,
-            tx,
-            reporter,
-            sender,
-            &MockProcessGroups::new(),
-            &ActiveRuns::new(),
-            None,
+            &Dispatch {
+                tx,
+                reporter,
+                control: sender,
+                groups: &MockProcessGroups::new(),
+                active_runs: &ActiveRuns::new(),
+                due: None,
+            },
         );
         // The fixture's own service threads announce `armed` from *their* thread whenever
         // their `init` finishes, which is not a dispatch edge and can land at any moment.
@@ -8770,12 +8669,14 @@ mod tests {
                 scope: ControlScope::One,
             },
             services,
-            tx,
-            reporter,
-            sender,
-            &MockProcessGroups::new(),
-            &ActiveRuns::new(),
-            None,
+            &Dispatch {
+                tx,
+                reporter,
+                control: sender,
+                groups: &MockProcessGroups::new(),
+                active_runs: &ActiveRuns::new(),
+                due: None,
+            },
         );
     }
 
@@ -8997,7 +8898,7 @@ mod tests {
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink,
-            trace: SupervisedService::noop_trace(),
+            trace: TraceHandle::noop(),
             queue: None,
         }
     }
@@ -9094,7 +8995,7 @@ mod tests {
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: Arc::clone(&sink) as Arc<dyn LogSink>,
-            trace: SupervisedService::noop_trace(),
+            trace: TraceHandle::noop(),
             queue: None,
         };
         let supervisor = Supervisor::new(vec![svc]).with_reporter(reporter);
@@ -9217,7 +9118,7 @@ mod tests {
         // inits, runs, and cleans up normally, and the supervisor drains gracefully.
         let bad_runner = StepLogRunner::new();
         let bad_log = bad_runner.log();
-        let bad = drive_faulting_service("bad", bad_runner, 1, SupervisedService::stdio_sink());
+        let bad = drive_faulting_service("bad", bad_runner, 1, stdio_sink());
 
         let good = RecordingRunner::new();
         let good_log = good.log();
@@ -10053,8 +9954,8 @@ mod tests {
             cleanup: RecordingRunner::body("cleanup"),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
-            sink: SupervisedService::stdio_sink(),
-            trace: SupervisedService::noop_trace(),
+            sink: stdio_sink(),
+            trace: TraceHandle::noop(),
             queue: None,
         }
     }
@@ -10066,7 +9967,7 @@ mod tests {
     /// cannot perturb the event assertions these tests turn on.
     fn attached(base: &RunContext) -> bool {
         base.control
-            .send_awaiting(
+            .send_family_awaiting(
                 ServiceControl::Run {
                     name: "__attachment_probe__".into(),
                 },
@@ -10164,8 +10065,8 @@ mod tests {
             cleanup: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
-            sink: SupervisedService::stdio_sink(),
-            trace: SupervisedService::noop_trace(),
+            sink: stdio_sink(),
+            trace: TraceHandle::noop(),
             queue: None,
         };
         let reporter = Arc::new(RecordingReporter::new());
@@ -10290,7 +10191,8 @@ mod tests {
     }
 
     /// Send `command` with a completion handle attached and block on the answer — what
-    /// `ControlHandle::send_awaiting` + `AckWaiter::wait` do inside a `wait true` step.
+    /// `ControlHandle::send_family_awaiting` + `AckWaiter::wait` do inside a `wait true`
+    /// step.
     fn awaited(
         sender: &ControlSender,
         command: ServiceControl,
@@ -11189,7 +11091,7 @@ mod tests {
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: Arc::clone(&sink) as Arc<dyn LogSink>,
-            trace: SupervisedService::noop_trace(),
+            trace: TraceHandle::noop(),
             queue: None,
         };
         let reporter = Arc::new(RecordingReporter::new());
@@ -11482,12 +11384,14 @@ mod tests {
                     scope: ControlScope::Family,
                 },
                 services,
-                &tx,
-                &reporter,
-                &sender,
-                &MockProcessGroups::new(),
-                &ActiveRuns::new(),
-                None,
+                &Dispatch {
+                    tx: &tx,
+                    reporter: &reporter,
+                    control: &sender,
+                    groups: &MockProcessGroups::new(),
+                    active_runs: &ActiveRuns::new(),
+                    due: None,
+                },
             );
             (waiter, conn)
         };
@@ -11719,8 +11623,8 @@ mod tests {
             cleanup,
             lifecycle_base: base(),
             host_requirements: Vec::new(),
-            sink: SupervisedService::stdio_sink(),
-            trace: SupervisedService::noop_trace(),
+            sink: stdio_sink(),
+            trace: TraceHandle::noop(),
             // These fixtures assert exclusion, not order, so every one of them joins
             // the lane at the default level (`Lane::from`) — which is exactly what a
             // bare `queue NAME` buys. The priority ordering is asserted in `queue.rs`,
