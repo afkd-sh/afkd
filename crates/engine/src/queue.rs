@@ -1078,7 +1078,7 @@ mod tests {
         // still grants — so an abandoned waiter left no ticket wedging the head. Without
         // this, a daemon told to quit with a paused lane full of parked members would
         // hang on its own drain.
-        let slot = QueueSlot::with_parallelism("ops::媒体-heavy", 0);
+        let slot = QueueSlot::with_parallelism("ops.媒体-heavy", 0);
         let stop = StopToken::new();
         thread::scope(|scope| {
             let waiters: Vec<_> = [QueuePriority::High, QueuePriority::Normal]
@@ -1211,7 +1211,7 @@ mod tests {
         // otherwise **free** — `held == 0`, no holder anywhere — because `is_next`'s
         // `held < capacity` is the whole of the counting. That is what separates a pause
         // from a full lane, and it is why no new mechanism was needed for one.
-        let slot = QueueSlot::with_parallelism("ops::媒体-heavy", 0);
+        let slot = QueueSlot::with_parallelism("ops.媒体-heavy", 0);
         let stop = StopToken::new();
         let notices = Arc::new(AtomicUsize::new(0));
         let notice = {
@@ -1255,7 +1255,7 @@ mod tests {
         // A member of a paused lane still runs its lifecycle bodies (they never take the
         // lane), announces its wait exactly once, and its RUN does not reach the inner
         // runner until the lane is widened.
-        let slot = QueueSlot::with_parallelism("ops::媒体-heavy", 0);
+        let slot = QueueSlot::with_parallelism("ops.媒体-heavy", 0);
         let inner = Arc::new(Recorder::new());
         let runs = Arc::clone(&inner.runs);
         let reporter = RecordingReporter::shared();
@@ -1297,7 +1297,7 @@ mod tests {
         );
         assert_eq!(
             reporter.snapshot(),
-            vec!["queued:svc:ops::媒体-heavy".to_string()],
+            vec!["queued:svc:ops.媒体-heavy".to_string()],
             "a run held by a pause names its lane exactly once, as a full lane's wait does"
         );
     }
@@ -1428,9 +1428,9 @@ mod tests {
         // The announcement is the **wait**, not the run: a run that genuinely parks
         // names the lane it is parked on, once, before it has run a step — while a
         // lifecycle body, which never takes the lane at all, has no wait to announce.
-        // The lane name is namespaced, since that is what the resolver stamps on a
-        // cross-namespace reference and what the info view has to render.
-        let slot = QueueSlot::new("ops::heavy");
+        // The lane name is packaged (`pkg.name`), since that is what the resolver stamps
+        // on a cross-package reference and what the info view has to render.
+        let slot = QueueSlot::new("ops.heavy");
         let inner = Arc::new(Recorder::new());
         let runs = Arc::clone(&inner.runs);
         let reporter = RecordingReporter::shared();
@@ -1484,7 +1484,7 @@ mod tests {
         );
         assert_eq!(
             reporter.snapshot(),
-            vec!["queued:svc:ops::heavy".to_string()],
+            vec!["queued:svc:ops.heavy".to_string()],
             "a waiting run names its lane exactly once, and nothing else does"
         );
     }
@@ -1498,7 +1498,7 @@ mod tests {
         // cannot be delayed in arming or in a `[r]` restart. The run that follows is the
         // only thing that parks, and it names its lane exactly once.
         for priority in [QueuePriority::Low, QueuePriority::High] {
-            let slot = QueueSlot::new("ops::媒体-heavy");
+            let slot = QueueSlot::new("ops.媒体-heavy");
             let inner = Arc::new(Recorder::new());
             let runs = Arc::clone(&inner.runs);
             let reporter = RecordingReporter::shared();
@@ -1560,7 +1560,7 @@ mod tests {
             );
             assert_eq!(
                 reporter.snapshot(),
-                vec!["queued:svc:ops::媒体-heavy".to_string()],
+                vec!["queued:svc:ops.媒体-heavy".to_string()],
                 "a waiting {priority:?} run names its lane exactly once, and nothing else does"
             );
         }
@@ -1571,13 +1571,13 @@ mod tests {
         // Two lane-mates at different levels over ONE slot: the exclusion is the slot's
         // and the level is each service's own, which is exactly why the registry keys on
         // the name alone. `From` is the default-level shortcut the fixtures use.
-        let slot = QueueSlot::new("ops::heavy");
+        let slot = QueueSlot::new("ops.heavy");
         let hotfix = Lane::new(Arc::clone(&slot), QueuePriority::High);
         let reindex = Lane::new(Arc::clone(&slot), QueuePriority::Low);
         assert!(Arc::ptr_eq(hotfix.slot(), reindex.slot()));
         assert_eq!(hotfix.priority(), QueuePriority::High);
         assert_eq!(reindex.priority(), QueuePriority::Low);
-        assert_eq!(hotfix.name(), "ops::heavy");
+        assert_eq!(hotfix.name(), "ops.heavy");
         assert_eq!(
             Lane::from(Arc::clone(&slot)).priority(),
             QueuePriority::Normal
@@ -1592,10 +1592,10 @@ mod tests {
     fn a_wide_lane_runs_its_parallelism_of_runs_at_once_and_queues_the_rest() {
         // The feature: at parallelism 3, three runs hold the lane together and the
         // fourth waits — reading `Queued` on the dashboard, which is the
-        // `queue_waiting` announcement and nothing else. The lane name is namespaced
-        // and non-ASCII, since that is what the resolver stamps on a cross-namespace
+        // `queue_waiting` announcement and nothing else. The lane name is packaged
+        // and non-ASCII, since that is what the resolver stamps on a cross-package
         // reference and what the announcement has to carry.
-        let slot = QueueSlot::with_parallelism("ops::媒体-heavy", 3);
+        let slot = QueueSlot::with_parallelism("ops.媒体-heavy", 3);
         let inner = Arc::new(GatedRecorder::new());
         let runs = Arc::clone(&inner.runs);
         let max = Arc::clone(&inner.max);
@@ -1624,7 +1624,7 @@ mod tests {
         assert_eq!(slot.held(), 0, "a slot was left held");
         assert_eq!(
             reporter.snapshot(),
-            vec!["queued:svc:ops::媒体-heavy".to_string()],
+            vec!["queued:svc:ops.媒体-heavy".to_string()],
             "exactly the one run that waited names its lane, exactly once"
         );
     }
@@ -1692,7 +1692,7 @@ mod tests {
         // widen that releases them grants by the same `best_ticket` scan: both `high`s
         // first, in arrival order, then both `low`s in theirs. Widening one step at a time
         // so each assertion observes a single grant rather than a cascade.
-        let slot = QueueSlot::with_parallelism("ops::媒体-heavy", 0);
+        let slot = QueueSlot::with_parallelism("ops.媒体-heavy", 0);
         let order = Arc::new(Mutex::new(Vec::new()));
         let stage = Arc::new(AtomicUsize::new(0));
         let stop = StopToken::new();
@@ -1824,7 +1824,7 @@ mod tests {
         // **all the way to `held == 0`** the waiter is STILL parked, because there is no
         // width left for it to fit in. That is what "nothing new is admitted after it
         // drops" means, and it is the difference between a pause and a narrow.
-        let slot = QueueSlot::with_parallelism("ops::媒体-heavy", 3);
+        let slot = QueueSlot::with_parallelism("ops.媒体-heavy", 3);
         let finished = Arc::new(Mutex::new(Vec::new()));
         let granted = Arc::new(AtomicUsize::new(0));
         let stage = Arc::new(AtomicUsize::new(0));
@@ -2030,7 +2030,7 @@ mod tests {
         // gone. They give up after a bounded grace, so a regression reds on the elapsed
         // assertion instead of deadlocking the suite.
         for parallelism in [1, 3] {
-            let slot = QueueSlot::with_parallelism("ops::媒体-heavy", parallelism);
+            let slot = QueueSlot::with_parallelism("ops.媒体-heavy", parallelism);
             let inner = Arc::new(Recorder::new());
             let runs = Arc::clone(&inner.runs);
             let runner = QueuedRunner::new(
@@ -2084,7 +2084,7 @@ mod tests {
             &registry.slot("heavy"),
             &registry.slot("light")
         ));
-        assert_eq!(registry.slot("ops::heavy").name(), "ops::heavy");
+        assert_eq!(registry.slot("ops.heavy").name(), "ops.heavy");
     }
 
     #[test]
@@ -2098,14 +2098,14 @@ mod tests {
         let orphan = registry.slot("retired");
         assert_eq!(live.parallelism(), 1, "a bare mint is a lane of one");
 
-        registry.apply_parallelism(&[declared("heavy", 3), declared("ops::媒体-gpu", 2)]);
+        registry.apply_parallelism(&[declared("heavy", 3), declared("ops.媒体-gpu", 2)]);
         assert_eq!(live.parallelism(), 3);
         assert!(
             Arc::ptr_eq(&live, &registry.slot("heavy")),
             "the lane was re-minted rather than retuned"
         );
         // A declared lane with no slot yet is minted at its declared width, not at 1.
-        assert_eq!(registry.slot("ops::媒体-gpu").parallelism(), 2);
+        assert_eq!(registry.slot("ops.媒体-gpu").parallelism(), 2);
 
         // The reload that drops the key: `heavy` goes back to one, and the lane the
         // config no longer mentions is left alone.
@@ -2120,8 +2120,8 @@ mod tests {
         registry.apply_parallelism(&[declared("heavy", 2)]);
         assert_eq!(live.parallelism(), 2);
         // …including onto a lane the registry mints for the first time already paused.
-        registry.apply_parallelism(&[declared("ops::媒体-cold", 0)]);
-        assert_eq!(registry.slot("ops::媒体-cold").parallelism(), 0);
+        registry.apply_parallelism(&[declared("ops.媒体-cold", 0)]);
+        assert_eq!(registry.slot("ops.媒体-cold").parallelism(), 0);
     }
 
     #[test]
@@ -2134,7 +2134,7 @@ mod tests {
             "nothing is declared before an apply"
         );
 
-        registry.apply_parallelism(&[declared("heavy", 3), declared("ops::媒体-gpu", 2)]);
+        registry.apply_parallelism(&[declared("heavy", 3), declared("ops.媒体-gpu", 2)]);
         let widths = |registry: &QueueRegistry| -> Vec<(String, usize)> {
             registry
                 .declared()
@@ -2144,7 +2144,7 @@ mod tests {
         };
         assert_eq!(
             widths(&registry),
-            [("heavy".to_string(), 3), ("ops::媒体-gpu".to_string(), 2)]
+            [("heavy".to_string(), 3), ("ops.媒体-gpu".to_string(), 2)]
         );
 
         registry.apply_parallelism(&[declared("heavy", 1)]);
@@ -2157,7 +2157,7 @@ mod tests {
         // declares, and it means **paused**. Both write paths take it verbatim — the mint
         // and the set — and a paused lane grants to nobody, which `hold` (a pre-flipped
         // stop, so it never parks) reports by panicking rather than by hanging.
-        let slot = QueueSlot::with_parallelism("ops::媒体-heavy", 0);
+        let slot = QueueSlot::with_parallelism("ops.媒体-heavy", 0);
         assert_eq!(slot.parallelism(), 0);
         let held = std::panic::catch_unwind(|| drop(slot.hold()));
         assert!(
@@ -2166,7 +2166,7 @@ mod tests {
         );
 
         // …and the set path is the same, from a lane that was wide.
-        let live = QueueSlot::with_parallelism("ops::媒体-heavy", 3);
+        let live = QueueSlot::with_parallelism("ops.媒体-heavy", 3);
         live.set_parallelism(0);
         assert_eq!(live.parallelism(), 0);
         assert_eq!(
@@ -2177,7 +2177,7 @@ mod tests {
 
         // A bare `queue NAME` names no width, so its slot still mints **1**: a default of
         // 0 would be a pause nobody asked for.
-        assert_eq!(QueueSlot::new("ops::媒体-heavy").parallelism(), 1);
+        assert_eq!(QueueSlot::new("ops.媒体-heavy").parallelism(), 1);
     }
 
     #[test]
@@ -2186,27 +2186,27 @@ mod tests {
         // able to tell "there is no such lane" from "there is one, at 1" — which `slot()`
         // cannot, because asking it the question creates the lane.
         let registry = QueueRegistry::new();
-        assert!(registry.existing("ops::媒体-gpu").is_none());
+        assert!(registry.existing("ops.媒体-gpu").is_none());
         // …and the miss left nothing behind: a second look is still a miss.
-        assert!(registry.existing("ops::媒体-gpu").is_none());
+        assert!(registry.existing("ops.媒体-gpu").is_none());
 
-        registry.apply_parallelism(&[declared("ops::媒体-gpu", 3)]);
+        registry.apply_parallelism(&[declared("ops.媒体-gpu", 3)]);
         let found = registry
-            .existing("ops::媒体-gpu")
+            .existing("ops.媒体-gpu")
             .expect("the declared lane is minted");
         assert_eq!(found.parallelism(), 3);
         // The same slot, not a copy: a widen through one handle is visible through the other.
         found.set_parallelism(2);
-        assert_eq!(registry.slot("ops::媒体-gpu").parallelism(), 2);
+        assert_eq!(registry.slot("ops.媒体-gpu").parallelism(), 2);
         // A near-miss on the resolved name is still a miss — the registry keys on the exact
         // canonical string, so no prefix or unqualified spelling sneaks in.
         assert!(registry.existing("媒体-gpu").is_none());
-        assert!(registry.existing("ops::媒体-gp").is_none());
+        assert!(registry.existing("ops.媒体-gp").is_none());
     }
 
     #[test]
     fn a_slots_debug_reports_how_full_it_is() {
-        let slot = QueueSlot::with_parallelism("ops::媒体-heavy", 3);
+        let slot = QueueSlot::with_parallelism("ops.媒体-heavy", 3);
         let held = slot.hold();
         let printed = format!("{slot:?}");
         assert!(printed.contains("held: 1"), "{printed}");

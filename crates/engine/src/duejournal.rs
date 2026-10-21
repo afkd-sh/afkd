@@ -115,7 +115,7 @@ mod tests {
     #[test]
     fn a_tracker_forwards_every_call_under_its_bound_owner() {
         let journal = Arc::new(RecordingJournal::default());
-        let tracker = DueTracker::new(Arc::clone(&journal) as Arc<dyn DueJournal>, "afkd::report");
+        let tracker = DueTracker::new(Arc::clone(&journal) as Arc<dyn DueJournal>, "afkd.report");
 
         assert_eq!(tracker.due_in(), None, "nothing recorded yet");
         tracker.set_due_in(Duration::from_secs(3600));
@@ -124,9 +124,9 @@ mod tests {
         assert_eq!(
             journal.calls(),
             vec![
-                "due_in:afkd::report",
-                "set:afkd::report:3600s",
-                "due_in:afkd::report",
+                "due_in:afkd.report",
+                "set:afkd.report:3600s",
+                "due_in:afkd.report",
             ],
             "every call carries the bound owner, never a bare gap",
         );
@@ -165,7 +165,7 @@ mod tests {
         // trigger hand a copy to its drive loop without the record landing under a
         // different (or empty) owner.
         let journal = Arc::new(RecordingJournal::default());
-        let tracker = DueTracker::new(Arc::clone(&journal) as Arc<dyn DueJournal>, "afkd::report");
+        let tracker = DueTracker::new(Arc::clone(&journal) as Arc<dyn DueJournal>, "afkd.report");
         let clone = tracker.clone();
         clone.set_due_in(Duration::from_secs(90));
         assert_eq!(tracker.due_in(), Some(Duration::from_secs(90)));

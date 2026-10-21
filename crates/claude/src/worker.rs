@@ -796,10 +796,10 @@ mod tests {
         // from `add_dir_paths()`, not from the sandbox bind set — so the run's scratch
         // dir (where `task.md` and the staged skills live) is reachable while
         // `granted_dirs`, which a confining backend binds, stays scratch-free. Realistic
-        // paths: a stamped central run dir with a `::`-namespaced service, and a
+        // paths: a stamped central run dir with a packaged `pkg.name` service, and a
         // worktree backing store.
         let scratch = std::path::PathBuf::from(
-            "/home/u/.local/state/afkd/runs/afkd::selfdev/260721-070037-card-1",
+            "/home/u/.local/state/afkd/runs/afkd.selfdev/260721-070037-card-1",
         );
         let store = std::path::PathBuf::from("/home/u/git/afkd/.git");
         let task = WorkerTask::new("planner", "claude", "do it", "/home/u/git/afkd")

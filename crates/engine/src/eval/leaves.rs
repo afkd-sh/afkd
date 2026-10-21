@@ -686,15 +686,15 @@ mod tests {
     #[test]
     fn afkd_queue_applies_and_proceeds_without_blocking() {
         // ADR-0052 §11: the width goes to the front-end, which applies it inline, and the
-        // leaf returns at once — no wait, nothing to time out. A namespaced lane, as the
+        // leaf returns at once — no wait, nothing to time out. A packaged lane, as the
         // lowering names it: the engine's lookup is a literal one, so the canonical name
         // is what travels.
         let p = Parts::new();
         let (c, events) = reported(RecordingReporter::new());
-        p.interp().set_queue_parallelism("ops::build", 3, &c);
+        p.interp().set_queue_parallelism("ops.build", 3, &c);
         assert_eq!(
             *events.lock().unwrap(),
-            vec!["queue_parallelism_requested:svc:ops::build:3".to_string()],
+            vec!["queue_parallelism_requested:svc:ops.build:3".to_string()],
         );
     }
 
@@ -706,11 +706,11 @@ mod tests {
         // the lane it moved, with the width as its detail.
         let p = Parts::new();
         assert_eq!(
-            p.narrated(|interp, c| interp.set_queue_parallelism("ops::媒体-lane", 12, c)),
-            vec!["[svc] [OK] afkd_queue ops::媒体-lane (parallelism 12)"],
+            p.narrated(|interp, c| interp.set_queue_parallelism("ops.媒体-lane", 12, c)),
+            vec!["[svc] [OK] afkd_queue ops.媒体-lane (parallelism 12)"],
         );
         let opened: Vec<(NodeKind, String, String)> = p
-            .traced(|interp, c| interp.set_queue_parallelism("ops::媒体-lane", 12, c))
+            .traced(|interp, c| interp.set_queue_parallelism("ops.媒体-lane", 12, c))
             .into_iter()
             .filter_map(|ev| match ev {
                 TraceEvent::Opened { node, .. } => Some((node.kind, node.label, node.detail)),
@@ -721,7 +721,7 @@ mod tests {
             opened,
             vec![(
                 NodeKind::Lifecycle,
-                "afkd_queue ops::媒体-lane".to_string(),
+                "afkd_queue ops.媒体-lane".to_string(),
                 "parallelism 12".to_string(),
             )],
         );

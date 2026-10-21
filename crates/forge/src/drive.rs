@@ -3523,7 +3523,7 @@ mod tests {
         // poll witness reads `high` first, so the hotfix service is served ahead of the
         // reindexing one however late it came due. A third trigger on **no** lane polls
         // immediately, while the lane is still held, and so is unaffected by any of it.
-        let slot = QueueSlot::new("ops::媒体-heavy");
+        let slot = QueueSlot::new("ops.媒体-heavy");
         let polls = poll_log();
         let low = Script::tagged("low", &polls);
         low.queue([ScriptUnit::new("acme/widgets", 7)]);
@@ -3808,8 +3808,8 @@ mod tests {
         // tick and the block sits outside any run bracket, so nothing else marks it.
         // One line per wait — not one per `STOP_POLL` wake — on stdout, so a service
         // waiting its turn is not painted as faulting. The lane's name is its resolved
-        // canonical spelling, which is what a namespaced `queue ops::heavy` stamps.
-        let slot = QueueSlot::new("ops::heavy");
+        // canonical spelling, which is what a packaged `queue ops.heavy` stamps.
+        let slot = QueueSlot::new("ops.heavy");
         let script = Script::shared();
         script.queue([ScriptUnit::new("acme/widgets", 7)]);
         let h = Harness::new(Arc::clone(&script));
@@ -3845,7 +3845,7 @@ mod tests {
             waits,
             vec![(
                 LogStream::Stdout,
-                "afkd: waiting for queue ops::heavy\n".to_string()
+                "afkd: waiting for queue ops.heavy\n".to_string()
             )],
             "the whole capture was {:?}",
             h.capture.stream_texts()
@@ -3856,7 +3856,7 @@ mod tests {
         assert_eq!(
             lane_edges(h.recorder.snapshot()),
             vec![
-                "queued:svc:ops::heavy".to_string(),
+                "queued:svc:ops.heavy".to_string(),
                 "checking:svc".to_string(),
                 "check_done:svc".to_string(),
             ],
@@ -3869,7 +3869,7 @@ mod tests {
         let hf = Harness::new(Arc::clone(&free));
         let free_trigger = hf
             .trigger
-            .with_queue(Some(Lane::from(QueueSlot::new("ops::heavy"))));
+            .with_queue(Some(Lane::from(QueueSlot::new("ops.heavy"))));
         free_trigger.drive(
             &ScriptRunner::new([Signal::Proceed]),
             &FakeClock::interrupting([Tick::Elapsed]),

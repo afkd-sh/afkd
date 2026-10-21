@@ -4870,17 +4870,21 @@ mod tests {
         // one run of the recipe it is ACTUALLY driving (the old one), with no `Restart` in
         // between. Pre-fix the restage swapped `spec`, so the run requested the replacement's
         // brand-new gate — which nobody waits on — and was silently dropped.
+        //
+        // Two `manual` services with packaged names, each with its own
+        // runner, so a stray run cannot be miscounted: `manual` never runs on its own, so every run
+        // below came from a `Run` routed through a real `ManualTrigger`'s real `RunGate`.
         let staged_runner = Arc::new(CountingRunner::new());
         let plain_runner = Arc::new(CountingRunner::new());
         let replacement_runner = Arc::new(CountingRunner::new());
-        let replacement = manual_service("afkd::discuss", &replacement_runner);
+        let replacement = manual_service("afkd.discuss", &replacement_runner);
 
         let reporter = Arc::new(RecordingReporter::new());
         let events = reporter.events();
         let (sender, inbox) = control_channel();
         let supervisor = Supervisor::new(vec![
-            manual_service("afkd::discuss", &staged_runner),
-            manual_service("afkd::triage", &plain_runner),
+            manual_service("afkd.discuss", &staged_runner),
+            manual_service("afkd.triage", &plain_runner),
             probe_service(),
         ])
         .with_reporter(reporter)
@@ -4894,19 +4898,19 @@ mod tests {
         let run =
             thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
-        wait_for(&events, "armed:afkd::discuss");
-        wait_for(&events, "armed:afkd::triage");
+        wait_for(&events, "armed:afkd.discuss");
+        wait_for(&events, "armed:afkd.triage");
 
         // The reload's staging edge: the changed running service is staged, not bounced.
         sender.send(ServiceControl::Restage {
-            name: "afkd::discuss".into(),
+            name: "afkd.discuss".into(),
             recipe: Box::new(replacement),
         });
 
         // `[t]` while staged: exactly one run lands, and it is the LIVE recipe's — the staged
         // one stays inert until an adoption.
         sender.send(ServiceControl::Run {
-            name: "afkd::discuss".into(),
+            name: "afkd.discuss".into(),
         });
         wait_for_runs(&staged_runner, 1);
         // FIFO barrier: `probe` settling proves the whole control stream up to here has
@@ -4925,7 +4929,7 @@ mod tests {
 
         // The unstaged sibling is unaffected — the restage leaked into nothing.
         sender.send(ServiceControl::Run {
-            name: "afkd::triage".into(),
+            name: "afkd.triage".into(),
         });
         wait_for_runs(&plain_runner, 1);
         assert_eq!(
@@ -4937,11 +4941,11 @@ mod tests {
         // The staged run neither consumed nor invalidated the staging: the operator's
         // `Restart` still adopts it, and the adopted generation's gate is then the live one.
         sender.send(ServiceControl::Restart {
-            name: "afkd::discuss".into(),
+            name: "afkd.discuss".into(),
         });
-        wait_for_count(&events, "armed:afkd::discuss", 2);
+        wait_for_count(&events, "armed:afkd.discuss", 2);
         sender.send(ServiceControl::Run {
-            name: "afkd::discuss".into(),
+            name: "afkd.discuss".into(),
         });
         wait_for_runs(&replacement_runner, 1);
         assert_eq!(
@@ -7775,8 +7779,8 @@ mod tests {
     /// The two services every stop-edge test drives, and the gap their records hold — a
     /// `daily` service half a day from its next instant, plus a sibling that must be left
     /// alone by every clear.
-    const DUE_OWNER: &str = "lunchbox::reports";
-    const DUE_SIBLING: &str = "lunchbox::sweep";
+    const DUE_OWNER: &str = "lunchbox.reports";
+    const DUE_SIBLING: &str = "lunchbox.sweep";
     const DUE_GAP: std::time::Duration = std::time::Duration::from_secs(12 * 3600);
 
     /// A journal holding a record for both services, as a previous run left it.
@@ -7900,7 +7904,7 @@ mod tests {
 
         // An unknown name is reached only through the same clear, and must not fault.
         dispatch_due(
-            ServiceControl::Stop("lunchbox::gone".into()),
+            ServiceControl::Stop("lunchbox.gone".into()),
             &mut services,
             &tx,
             &reporter,
@@ -8638,7 +8642,7 @@ mod tests {
         let reporter: Arc<dyn Reporter> = recorder;
         let (sender, _inbox) = control_channel();
         let (tx, _rx) = mpsc::channel();
-        let name = "lunchbox::develop";
+        let name = "lunchbox.develop";
         let mut services = armed_table(&[name], &reporter, &sender);
 
         // `stop` at a live service: announced synchronously at the token flip, and the ack
@@ -8779,12 +8783,12 @@ mod tests {
     fn an_init_fault_parks_the_service_so_a_start_re_arms_it() {
         // Now the crashed arm announces itself, the supervisor joins it and parks the entry
         // `Stopped`, and a `Start` genuinely re-arms: the operator fixes the dependency the
-        // `init` needed and starts the service again. The name is a qualified one, `::` and
-        // all.
+        // `init` needed and starts the service again. The name is in its packaged `pkg.name`
+        // form.
         let runner = RecordingRunner::faulting_once_on("init");
         let log = runner.log();
         let svc = recording_service(
-            "lunchbox::develop",
+            "lunchbox.develop",
             runner,
             // The second arm's `init` succeeds, so its drive parks until the shutdown.
             vec![Tick::UntilStop],
@@ -8809,7 +8813,7 @@ mod tests {
 
         // The first arm crashed on its `init` — the alarm the operator sees, emitted the
         // instant the fault lands, while the crashed thread is still in its `cleanup`.
-        let crash = "crashed:lunchbox::develop:scripted fault in init";
+        let crash = "crashed:lunchbox.develop:scripted fault in init";
         wait_for(&events, crash);
 
         // The **park** re-announces that same crash once the thread is joined — and it is
@@ -8820,10 +8824,10 @@ mod tests {
         // thread, so the entry never leaves `Running`. That is the regression value.
         wait_for_count(&events, crash, 2);
         sender.send(ServiceControl::Start {
-            name: "lunchbox::develop".into(),
+            name: "lunchbox.develop".into(),
             recipe: None,
         });
-        wait_for(&events, "armed:lunchbox::develop");
+        wait_for(&events, "armed:lunchbox.develop");
 
         // The second `init` can only follow the first `cleanup`: the re-arm rode a genuine
         // join of the crashed thread, not a second thread spawned over a live one.
@@ -8838,9 +8842,9 @@ mod tests {
         // The re-arm's own edge — and NOT `paused(true)`: the park never reports the crashed
         // service as merely paused, so the card keeps its `Crashed` alarm (and `afkd status`
         // its `crashed` word) right up to the re-arm.
-        assert!(count_of(&events, "paused:lunchbox::develop:false") >= 1);
+        assert!(count_of(&events, "paused:lunchbox.develop:false") >= 1);
         assert_eq!(
-            count_of(&events, "paused:lunchbox::develop:true"),
+            count_of(&events, "paused:lunchbox.develop:true"),
             0,
             "the crash park must not fold the alarm to stopped; saw {:?}",
             *events.lock().unwrap()
@@ -9286,7 +9290,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
 
         let spec = build_retained(
-            self_terminating_service("lunchbox::develop"),
+            self_terminating_service("lunchbox.develop"),
             &reporter,
             &sender,
         );
@@ -9294,7 +9298,7 @@ mod tests {
         let armed = handle.thread().id();
         let mut services = HashMap::new();
         services.insert(
-            "lunchbox::develop".to_string(),
+            "lunchbox.develop".to_string(),
             Service {
                 forget_due_on_settle: false,
                 spec,
@@ -9304,12 +9308,12 @@ mod tests {
         );
         // The arm's own `service_armed` is this test's only pre-existing event; wait it out
         // so what the dispatches below emit can be read exactly.
-        wait_for(&events, "armed:lunchbox::develop");
+        wait_for(&events, "armed:lunchbox.develop");
 
         // A stale notice — this is the *test's* thread, not the armed one — parks nothing.
         dispatch(
             ServiceControl::Crashed {
-                name: "lunchbox::develop".into(),
+                name: "lunchbox.develop".into(),
                 reason: INIT_FAULT.into(),
                 thread: thread::current().id(),
             },
@@ -9320,7 +9324,7 @@ mod tests {
         );
         assert!(
             matches!(
-                services["lunchbox::develop"].state,
+                services["lunchbox.develop"].state,
                 ServiceState::Running { .. }
             ),
             "a notice naming another thread must not park the live arm",
@@ -9329,7 +9333,7 @@ mod tests {
         // The matching notice: the join is off-loaded and the entry goes `Crashing`.
         dispatch(
             ServiceControl::Crashed {
-                name: "lunchbox::develop".into(),
+                name: "lunchbox.develop".into(),
                 reason: INIT_FAULT.into(),
                 thread: armed,
             },
@@ -9339,7 +9343,7 @@ mod tests {
             &sender,
         );
         assert!(matches!(
-            services["lunchbox::develop"].state,
+            services["lunchbox.develop"].state,
             ServiceState::Crashing { .. }
         ));
 
@@ -9349,14 +9353,14 @@ mod tests {
         let Ok(Event::Stopped(name)) = rx.recv() else {
             panic!("the crash park must off-load a joiner that reports the join");
         };
-        assert_eq!(name, "lunchbox::develop");
+        assert_eq!(name, "lunchbox.develop");
         assert!(finish_stop(&name, &mut services, None));
         assert!(matches!(services[&name].state, ServiceState::Stopped));
         assert_eq!(
             *events.lock().unwrap(),
             vec![
-                "armed:lunchbox::develop".to_string(),
-                format!("crashed:lunchbox::develop:{INIT_FAULT}"),
+                "armed:lunchbox.develop".to_string(),
+                format!("crashed:lunchbox.develop:{INIT_FAULT}"),
             ],
             "the park re-announces the crash and nothing else",
         );
@@ -9379,7 +9383,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
 
         let spec = build_retained(
-            self_terminating_service("lunchbox::develop"),
+            self_terminating_service("lunchbox.develop"),
             &reporter,
             &sender,
         );
@@ -9387,7 +9391,7 @@ mod tests {
         let armed = handle.thread().id();
         let mut services = HashMap::new();
         services.insert(
-            "lunchbox::develop".to_string(),
+            "lunchbox.develop".to_string(),
             Service {
                 forget_due_on_settle: false,
                 spec,
@@ -9397,14 +9401,14 @@ mod tests {
         );
 
         // The arm's own `service_armed` is this test's only pre-existing event.
-        wait_for(&events, "armed:lunchbox::develop");
+        wait_for(&events, "armed:lunchbox.develop");
 
         // `[s]` inside the crash window: the notice has not been dispatched yet, so this
         // meets `Running` and is refused without a word — the card is now stranded in its
         // optimistic `Starting`, waiting for an edge that must come from the park.
         dispatch(
             ServiceControl::Start {
-                name: "lunchbox::develop".into(),
+                name: "lunchbox.develop".into(),
                 recipe: None,
             },
             &mut services,
@@ -9414,14 +9418,14 @@ mod tests {
         );
         assert_eq!(
             *events.lock().unwrap(),
-            vec!["armed:lunchbox::develop".to_string()],
+            vec!["armed:lunchbox.develop".to_string()],
             "a Start refused mid-crash emits nothing",
         );
 
         // `cleanup` finished: the notice lands, the thread is joined, and the settle speaks.
         dispatch(
             ServiceControl::Crashed {
-                name: "lunchbox::develop".into(),
+                name: "lunchbox.develop".into(),
                 reason: INIT_FAULT.into(),
                 thread: armed,
             },
@@ -9441,8 +9445,8 @@ mod tests {
         assert_eq!(
             *events.lock().unwrap(),
             vec![
-                "armed:lunchbox::develop".to_string(),
-                format!("crashed:lunchbox::develop:{INIT_FAULT}"),
+                "armed:lunchbox.develop".to_string(),
+                format!("crashed:lunchbox.develop:{INIT_FAULT}"),
             ],
         );
         assert!(matches!(services[&name].state, ServiceState::Stopped));

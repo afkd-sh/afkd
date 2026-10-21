@@ -403,7 +403,7 @@ mod tests {
             ],
         );
         assert_eq!(family_key("Pool.1"), "pool");
-        assert_eq!(family_key("ops::worker.3"), "ops::worker");
+        assert_eq!(family_key("ops.worker.3"), "ops.worker");
         assert_eq!(family_key("v1.2.x"), "v1.2.x", "not instance-shaped");
     }
 

@@ -1984,8 +1984,8 @@ mod tests {
     /// never reaches its first run).
     const DAY: Duration = Duration::from_secs(24 * 3600);
 
-    /// The service name every record below is keyed on — namespaced, as a real one is.
-    const OWNER: &str = "afkd::reports";
+    /// The service name every record below is keyed on — packaged, as a real one is.
+    const OWNER: &str = "afkd.reports";
 
     /// An `every 24h` interval trigger bound to `journal`'s record for [`OWNER`].
     fn interval_with_due(journal: &Arc<RecordingDueJournal>) -> IntervalTrigger {

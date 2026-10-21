@@ -528,7 +528,7 @@ mod tests {
         handle.service_abandoned("force-stopped; thread abandoned");
         handle.next_run(Some(Duration::from_millis(1800)));
         handle.next_run(None);
-        handle.queue_waiting("ops::heavy");
+        handle.queue_waiting("ops.heavy");
         handle.check_started();
         handle.check_finished();
         assert_eq!(
@@ -549,7 +549,7 @@ mod tests {
                 "next_run:svc:Some(1800)",
                 "next_run:svc:None",
                 // The lane forwards verbatim, with the bound service stamped onto it.
-                "queued:svc:ops::heavy",
+                "queued:svc:ops.heavy",
                 // The check pair carries no lane — only the bound service, on both edges.
                 "checking:svc",
                 "check_done:svc",
@@ -580,7 +580,7 @@ mod tests {
         reporter.draining();
         reporter.service_next_run("svc", Some(Duration::from_millis(1800)));
         reporter.service_next_run("svc", None);
-        reporter.queue_waiting("svc", "ops::heavy");
+        reporter.queue_waiting("svc", "ops.heavy");
         reporter.check_started("svc");
         reporter.check_finished("svc");
     }
@@ -620,31 +620,31 @@ mod tests {
         let unaware = Unaware(Mutex::new(Vec::new()));
         let reporter: &dyn Reporter = &unaware;
         reporter.service_abandoned(
-            "lunchbox::develop",
+            "lunchbox.develop",
             "force-stopped; thread abandoned — it reclaims once the thread finishes",
         );
-        reporter.quit_requested("lunchbox::develop");
+        reporter.quit_requested("lunchbox.develop");
         assert_eq!(
-            reporter.reload_requested("lunchbox::develop"),
+            reporter.reload_requested("lunchbox.develop"),
             Ok(()),
             "the default queues the reload",
         );
         reporter.draining();
-        reporter.service_next_run("lunchbox::develop", Some(Duration::from_secs(16_260)));
-        reporter.service_next_run("lunchbox::develop", None);
-        reporter.queue_waiting("lunchbox::develop", "lunchbox::heavy");
-        reporter.check_started("lunchbox::develop");
-        reporter.check_finished("lunchbox::develop");
+        reporter.service_next_run("lunchbox.develop", Some(Duration::from_secs(16_260)));
+        reporter.service_next_run("lunchbox.develop", None);
+        reporter.queue_waiting("lunchbox.develop", "lunchbox.heavy");
+        reporter.check_started("lunchbox.develop");
+        reporter.check_finished("lunchbox.develop");
         assert!(
             unaware.0.lock().unwrap().is_empty(),
             "a defaulted arm is inert: it reaches nothing the reporter did override",
         );
         // And the one method it *did* override still works — the inertia above is the
         // defaults, not a dead reporter.
-        reporter.service_armed("lunchbox::develop");
+        reporter.service_armed("lunchbox.develop");
         assert_eq!(
             *unaware.0.lock().unwrap(),
-            vec!["armed:lunchbox::develop".to_string()]
+            vec!["armed:lunchbox.develop".to_string()]
         );
     }
 

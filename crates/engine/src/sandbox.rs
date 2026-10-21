@@ -348,12 +348,12 @@ mod tests {
         // it was, so chaining them cannot silently drop the earlier one. Realistic
         // operands: a worktree copy plus its `.git` backing store, the read-only
         // carve-outs the worktree adapter forces inside a read-write grant, and a
-        // populated `@{run:…}` context map (a namespaced, stamped run dir).
+        // populated `@{run:…}` context map (a packaged, stamped run dir).
         let base = SpawnDirs::new(
             Some(PathBuf::from("/wt/260722-141802-card-IZBI0GeQ-1")),
             vec![
                 PathBuf::from(
-                    "/home/u/.local/state/afkd/runs/afkd::selfdev/260722-141802-card-IZBI0GeQ-1",
+                    "/home/u/.local/state/afkd/runs/afkd.selfdev/260722-141802-card-IZBI0GeQ-1",
                 ),
                 PathBuf::from("/home/u/git/afkd/.git"),
             ],
@@ -365,7 +365,7 @@ mod tests {
         let context = BTreeMap::from([
             (
                 "scratch_dir".to_string(),
-                "/home/u/.local/state/afkd/runs/afkd::selfdev/260722-141802-card-IZBI0GeQ-1"
+                "/home/u/.local/state/afkd/runs/afkd.selfdev/260722-141802-card-IZBI0GeQ-1"
                     .to_string(),
             ),
             (

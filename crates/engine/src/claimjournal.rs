@@ -236,10 +236,8 @@ mod tests {
     #[test]
     fn a_tracker_forwards_every_call_under_its_bound_owner() {
         let journal = Arc::new(RecordingJournal::default());
-        let tracker = ClaimTracker::new(
-            Arc::clone(&journal) as Arc<dyn ClaimJournal>,
-            "afkd::triage",
-        );
+        let tracker =
+            ClaimTracker::new(Arc::clone(&journal) as Arc<dyn ClaimJournal>, "afkd.triage");
 
         tracker.claim("acme/widgets#42");
         assert_eq!(tracker.in_flight(), vec!["acme/widgets#42".to_string()]);
@@ -254,13 +252,13 @@ mod tests {
         assert_eq!(
             journal.calls(),
             vec![
-                "claim:afkd::triage:acme/widgets#42",
-                "in_flight:afkd::triage",
-                "abandon:afkd::triage:acme/widgets#42",
-                "abandon:afkd::triage:acme/widgets#42",
-                "in_flight:afkd::triage",
-                "release:afkd::triage:acme/widgets#42",
-                "in_flight:afkd::triage",
+                "claim:afkd.triage:acme/widgets#42",
+                "in_flight:afkd.triage",
+                "abandon:afkd.triage:acme/widgets#42",
+                "abandon:afkd.triage:acme/widgets#42",
+                "in_flight:afkd.triage",
+                "release:afkd.triage:acme/widgets#42",
+                "in_flight:afkd.triage",
             ],
             "every call carries the bound owner, never a bare key",
         );
@@ -272,8 +270,8 @@ mod tests {
         // so a reap by one must never release the other's live claim — including when
         // both hold the *same* unit key.
         let journal = Arc::new(RecordingJournal::default()) as Arc<dyn ClaimJournal>;
-        let triage = ClaimTracker::new(Arc::clone(&journal), "afkd::triage");
-        let develop = ClaimTracker::new(Arc::clone(&journal), "afkd::develop");
+        let triage = ClaimTracker::new(Arc::clone(&journal), "afkd.triage");
+        let develop = ClaimTracker::new(Arc::clone(&journal), "afkd.develop");
 
         triage.claim("acme/widgets#42");
         develop.claim("acme/widgets#42");
@@ -302,10 +300,8 @@ mod tests {
         // lets a trigger hand a copy to its per-unit work without the copy's claims
         // landing under a different (or empty) owner.
         let journal = Arc::new(RecordingJournal::default());
-        let tracker = ClaimTracker::new(
-            Arc::clone(&journal) as Arc<dyn ClaimJournal>,
-            "afkd::triage",
-        );
+        let tracker =
+            ClaimTracker::new(Arc::clone(&journal) as Arc<dyn ClaimJournal>, "afkd.triage");
         let clone = tracker.clone();
         clone.claim("acme/widgets#42");
         assert_eq!(tracker.in_flight(), vec!["acme/widgets#42".to_string()]);

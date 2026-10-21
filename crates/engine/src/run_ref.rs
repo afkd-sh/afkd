@@ -336,13 +336,13 @@ mod tests {
     #[test]
     fn substitute_renders_the_run_id_beside_the_other_keys() {
         // The documented idiom: a lifecycle comment that points a reader at the
-        // finishing run's own artefacts, under a namespaced service directory.
+        // finishing run's own artefacts, under a packaged service's directory.
         assert_eq!(
             substitute(
-                "landed in @{run:duration} — log: .afkd/runs/afkd::selfdev/@{run:name}/run.log",
+                "landed in @{run:duration} — log: .afkd/runs/afkd.selfdev/@{run:name}/run.log",
                 &facts()
             ),
-            "landed in 5.00s — log: .afkd/runs/afkd::selfdev/260722-141802-card-IZBI0GeQ-1/run.log"
+            "landed in 5.00s — log: .afkd/runs/afkd.selfdev/260722-141802-card-IZBI0GeQ-1/run.log"
         );
     }
 
@@ -350,13 +350,13 @@ mod tests {
     fn substitute_renders_a_missing_run_id_as_unknown() {
         // Off a real run (a claim-time dispatch, a zero-attempt vendor loop) the name
         // is honestly `unknown` rather than an empty string that would collapse the
-        // documented path into `.../runs/afkd::selfdev//run.log`.
+        // documented path into `.../runs/afkd.selfdev//run.log`.
         assert_eq!(
             substitute(
-                "log: .afkd/runs/afkd::selfdev/@{run:name}/run.log",
+                "log: .afkd/runs/afkd.selfdev/@{run:name}/run.log",
                 &RunFacts::none()
             ),
-            "log: .afkd/runs/afkd::selfdev/unknown/run.log"
+            "log: .afkd/runs/afkd.selfdev/unknown/run.log"
         );
     }
 
@@ -418,9 +418,9 @@ mod tests {
         // set, and must render the same string over one run — the run dir's leaf. The
         // fixture pins the invariant `RunFacts::run_id` and `ctx.scratch_dir`'s leaf are
         // the same by construction: the runner stamps the fact FROM the dir the context
-        // carries. Over one realistic namespaced, stamped run dir, the two renderers agree.
+        // carries. Over one realistic packaged, stamped run dir, the two renderers agree.
         use crate::context::{RunContext, RunToken};
-        let run_dir = "/home/u/.local/state/afkd/runs/afkd::selfdev/260722-141802-card-IZBI0GeQ-1";
+        let run_dir = "/home/u/.local/state/afkd/runs/afkd.selfdev/260722-141802-card-IZBI0GeQ-1";
         let leaf = "260722-141802-card-IZBI0GeQ-1";
         let ctx = RunContext::new("/work", run_dir, RunToken::new(leaf));
         let facts = RunFacts {

@@ -475,7 +475,7 @@ mod tests {
         // structural grant. Realistic paths: a stamped central run dir and a worktree
         // backing store, as `eval/agent.rs` builds them.
         let scratch =
-            PathBuf::from("/home/u/.local/state/afkd/runs/afkd::selfdev/260721-070037-card-1");
+            PathBuf::from("/home/u/.local/state/afkd/runs/afkd.selfdev/260721-070037-card-1");
         let store = PathBuf::from("/home/u/git/afkd/.git");
         let task = sample_task()
             .with_granted_dirs(vec![store.clone()])

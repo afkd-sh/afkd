@@ -198,11 +198,11 @@ mod tests {
     #[test]
     fn the_temp_file_is_consumed_and_keys_hold_adversarial_text() {
         // The rename consumed the sibling temp (no `.json.tmp` litter), and a key
-        // carrying a namespaced service, unicode and a `/`-bearing claim round-trips
+        // carrying a packaged service, unicode and a `/`-bearing claim round-trips
         // through the JSON exactly — the realistic shape of `<service>/<agent>/<key>`.
         let dir = tempfile::tempdir().unwrap();
         let (store, path) = store_at(dir.path());
-        let key = "afkd::selfdev/デプロイ bot/groom-cards/1OW0pvbF#2";
+        let key = "afkd.selfdev/デプロイ bot/groom-cards/1OW0pvbF#2";
         store.record(key, "0199a213-81c0-7800-8aa1-bbab2a035a53");
         assert_eq!(
             store.get(key).as_deref(),

@@ -137,7 +137,7 @@ mod tests {
     fn codex_home_prefers_the_staged_dir_and_derives_from_scratch() {
         // Both inputs name the SAME directory — the engine stages under
         // `<scratch>/<staging-subdir>` — so the two branches must agree. A realistic
-        // stamped run dir under a `::`-namespaced service.
+        // stamped run dir under a packaged `pkg.name` service.
         let scratch = PathBuf::from(
             "/home/u/.local/state/afkd/runs/afkd.selfdev/260813-210913-card-1OW0pvbF-1",
         );
