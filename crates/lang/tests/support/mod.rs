@@ -20,8 +20,9 @@ use afkd_lang::schema::{
 };
 use afkd_lang::types;
 use afkd_lang::{
-    lex, load, parse, parse_settings, resolve, CheckOptions, InstalledPlugin, LoadOptions,
-    PluginShape, Program, ResolveOptions, Resolved, Segment, SourceFile, Span, Token, TokenKind,
+    lex, load, parse, parse_settings, resolve, CheckOptions, FileDiagnostic, InstalledPlugin,
+    LoadOptions, PluginShape, Program, ResolveOptions, Resolved, Segment, SourceFile, Span, Token,
+    TokenKind,
 };
 use tempfile::TempDir;
 
@@ -1042,7 +1043,7 @@ pub(crate) fn check(dir: &Path, installed: &[InstalledPlugin], vars: &[(&str, &s
     let program = load_dir(dir, installed);
     let env = env_of(vars);
     let resolved = resolve(&program, &with_env(installed, &env));
-    program.render_diagnostics() + &resolved.render_diagnostics(&program)
+    program.render_diagnostics() + &rendered(&program, &resolved.diagnostics)
 }
 
 /// Asserts that `dir`'s config, resolved under the environment `vars`, reports exactly
@@ -1323,8 +1324,17 @@ pub(crate) fn typecheck(
     };
     let checked = afkd_lang::check(&program, &resolved, &opts);
     program.render_diagnostics()
-        + &resolved.render_diagnostics(&program)
-        + &checked.render_diagnostics(&program)
+        + &rendered(&program, &resolved.diagnostics)
+        + &rendered(&program, &checked.diagnostics)
+}
+
+/// `diagnostics`, which point into `program`'s files, in the §18.1 text form, back to
+/// back.
+pub(crate) fn rendered(program: &Program, diagnostics: &[FileDiagnostic]) -> String {
+    diagnostics
+        .iter()
+        .map(|d| d.diagnostic.render(program.source(d.file)))
+        .collect()
 }
 
 /// The checker's diagnostics for `dir`'s `daemon.afkd`, with no plugins installed and

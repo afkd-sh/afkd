@@ -119,8 +119,8 @@ use std::sync::Arc;
 
 use crate::ast::{
     self, Arg, BinaryOp, Block, Body, DeclValue, DefKind, Definition, Else, Expr, ExprKind,
-    FieldInit, ForHead, ForIter, ForStmt, Ident, IfStmt, Item, MapEntry, Member, ParallelBody,
-    Proc, QName, SettingValue, Stmt, StmtKind, StrLit, StrPart, UnaryOp,
+    FieldInit, ForHead, ForIter, ForStmt, Ident, IfStmt, Item, Member, ParallelBody, Proc, QName,
+    SettingValue, Stmt, StmtKind, StrLit, StrPart, UnaryOp,
 };
 use crate::collection::{self, StdType};
 use crate::consts::{self, Value};
@@ -128,11 +128,11 @@ use crate::diag::{Diagnostic, Severity, Span};
 use crate::frames::{Frames, Named};
 use crate::ir;
 use crate::lexer::{self, is_identifier, Keyword, TokenKind};
-use crate::package::{FileDiagnostic, FileId, InstalledPlugin, PluginShape, Program};
+use crate::package::{settle, FileDiagnostic, FileId, InstalledPlugin, PluginShape, Program};
 use crate::parser::MAX_DEPTH;
 use crate::resolve::{
-    flatten, identity, member_key, member_span, reads, slot_identity, type_not_value, Origin,
-    Resolved, Target, INSTANCE_FIXED, PRELUDE,
+    and_list, flatten, identity, member_key, member_span, reads, slot_identity, type_not_value,
+    Origin, Resolved, Target, INSTANCE_FIXED, PRELUDE,
 };
 use crate::schema::{
     or_list, CallSchema, ParamType, PluginSchema, Schemas, ValueType, AGENT_KINDS, HANDLE_CORE,
@@ -153,23 +153,6 @@ pub struct Checked {
     /// The callee of each call through a value of a proc type (§8.1), by file and span:
     /// what tells the IR builder, which has no types, `c.run()` from a schema slot's call.
     pub(crate) value_calls: HashSet<(FileId, Span)>,
-}
-
-impl Checked {
-    /// Every diagnostic in the §18.1 text form, back to back.
-    pub fn render_diagnostics(&self, program: &Program) -> String {
-        self.diagnostics
-            .iter()
-            .map(|d| d.diagnostic.render(program.source(d.file)))
-            .collect()
-    }
-
-    /// Whether any diagnostic is an error.
-    pub fn has_errors(&self) -> bool {
-        self.diagnostics
-            .iter()
-            .any(|d| d.diagnostic.severity == Severity::Error)
-    }
 }
 
 /// What [`check`] needs besides the program.
@@ -467,22 +450,18 @@ impl<'a> Scope<'a> {
         self.frames.get(name)
     }
 
-    /// The type a read of `local` has here: its `T` where it is narrowed, else the type
-    /// it was declared with.
-    fn local_ty(&self, local: &Local<'a>) -> Type {
+    /// The type a read of `name` has, when it is a local: its `T` where it is narrowed,
+    /// else the type it was declared with.
+    fn local_read(&self, name: &str) -> Option<Type> {
+        let local = self.local(name)?;
         let narrowed = self
             .narrowed
             .iter()
             .any(|n| n.live && n.name == local.name && n.at == local.span);
-        match &local.ty {
+        Some(match &local.ty {
             Type::Optional(inner) if narrowed => (**inner).clone(),
             ty => ty.clone(),
-        }
-    }
-
-    /// The type a read of `name` has, when it is a local.
-    fn local_read(&self, name: &str) -> Option<Type> {
-        self.local(name).map(|local| self.local_ty(local))
+        })
     }
 
     /// Ends every narrowing of local `name` from here on (§5.7): it was assigned.
@@ -942,17 +921,6 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Local definition `decl` (§4.4), checked as a top-level one is: at its site, in a
-    /// scope of its own that holds none of the code's locals. One the resolver did not
-    /// register, having reported it, is skipped.
-    fn local_decl(&mut self, decl: &'a ast::Decl) {
-        if !self.sites.contains_key(&key(decl)) {
-            return;
-        }
-        let mut sc = self.site_scope(decl, Site::LoadTime);
-        self.decl(&mut sc, decl);
-    }
-
     /// Runs `f` in `code` at `site`, outside any `parallel` branch or `for`.
     fn in_code<R>(
         &mut self,
@@ -1322,18 +1290,7 @@ impl<'a> Checker<'a> {
             params: built
                 .params
                 .iter()
-                .map(|p| {
-                    let ty = match &p.ty {
-                        ParamTy::Is(ty) => ty.clone(),
-                        ParamTy::Sized
-                        | ParamTy::AnyMap
-                        | ParamTy::Key
-                        | ParamTy::AnyList
-                        | ParamTy::Item
-                        | ParamTy::Command => Type::Unknown,
-                    };
-                    (p.name.clone(), ty)
-                })
+                .map(|p| (p.name.clone(), p.ty.ty()))
                 .collect(),
             rets: built.rets.clone(),
         });
@@ -1351,13 +1308,13 @@ impl<'a> Checker<'a> {
         };
         match self
             .resolved
-            .schema_named(self.program, site.file, &instance.schema)
+            .decl_named(self.program, site.file, &instance.schema)
         {
-            Some((pkg, schema)) => Type::Schema {
+            Some((pkg, schema)) if matches!(schema.value, DeclValue::Schema(_)) => Type::Schema {
                 pkg: pkg.to_string(),
                 name: schema.name.name.clone(),
             },
-            None => Type::Unknown,
+            _ => Type::Unknown,
         }
     }
 
@@ -1501,21 +1458,7 @@ impl<'a> Checker<'a> {
                 .iter()
                 .zip(&sig.params)
                 .filter(|(param, _)| param.name.name != "_")
-                .map(|(param, sig)| Local {
-                    name: &param.name.name,
-                    ty: match &sig.ty {
-                        ParamTy::Is(ty) => ty.clone(),
-                        ParamTy::Sized
-                        | ParamTy::AnyMap
-                        | ParamTy::Key
-                        | ParamTy::AnyList
-                        | ParamTy::Item
-                        | ParamTy::Command => Type::Unknown,
-                    },
-                    branch: 0,
-                    span: param.name.span,
-                    loop_var: false,
-                })
+                .map(|(param, sig)| param_local(&param.name, sig.ty.ty()))
                 .collect();
             sc.frames.push(params);
             this.block(sc, &proc.body);
@@ -1611,21 +1554,24 @@ impl<'a> Checker<'a> {
     ///
     /// [`StdBindings::std_type`]: crate::collection::StdBindings::std_type
     fn named_type(&self, file: FileId, name: &QName) -> Type {
-        if let Some((pkg, decl)) = self.resolved.struct_named(self.program, file, name) {
-            return Type::Struct {
-                pkg: pkg.to_string(),
-                name: decl.name.name.clone(),
-                local: self.local_key(file, decl),
-            };
-        }
-        if let Some((pkg, decl)) = self.resolved.enum_named(self.program, file, name) {
-            return enum_type(pkg, decl, self.local_key(file, decl));
-        }
-        if let Some((pkg, decl)) = self.resolved.schema_named(self.program, file, name) {
-            return Type::Schema {
-                pkg: pkg.to_string(),
-                name: decl.name.name.clone(),
-            };
+        if let Some((pkg, decl)) = self.resolved.decl_named(self.program, file, name) {
+            match decl.value {
+                DeclValue::Struct(_) => {
+                    return Type::Struct {
+                        pkg: pkg.to_string(),
+                        name: decl.name.name.clone(),
+                        local: self.local_key(file, decl),
+                    }
+                }
+                DeclValue::Enum(_) => return enum_type(pkg, decl, self.local_key(file, decl)),
+                DeclValue::Schema(_) => {
+                    return Type::Schema {
+                        pkg: pkg.to_string(),
+                        name: decl.name.name.clone(),
+                    }
+                }
+                _ => {}
+            }
         }
         let Some(scope) = self.resolved.files.get(&file) else {
             return Type::Unknown;
@@ -1943,7 +1889,7 @@ impl<'a> Checker<'a> {
                 warned = true;
             }
             self.stmt(sc, stmt);
-            ended = ended.or_else(|| ends(stmt));
+            ended = ended.or_else(|| ends(stmt, true));
         }
         sc.narrowed.truncate(narrowed);
         sc.frames.pop();
@@ -2077,7 +2023,15 @@ impl<'a> Checker<'a> {
             }
             StmtKind::Block(block) => self.block(sc, block),
             StmtKind::Expr(value) => self.expr_stmt(sc, value),
-            StmtKind::Decl(decl) => self.local_decl(decl),
+            // A local definition (§4.4), checked as a top-level one is: at its site, in
+            // a scope of its own that holds none of the code's locals. One the resolver
+            // did not register, having reported it, is skipped.
+            StmtKind::Decl(decl) => {
+                if self.sites.contains_key(&key(decl)) {
+                    let mut sc = self.site_scope(decl, Site::LoadTime);
+                    self.decl(&mut sc, decl);
+                }
+            }
         }
     }
 
@@ -2156,22 +2110,10 @@ impl<'a> Checker<'a> {
     }
 
     fn assign(&mut self, sc: &mut Scope<'a>, target: &'a Expr, op: ast::AssignOp, value: &'a Expr) {
-        // A bare local or parameter is noted where it is declared, with its type.
-        let declared = match &target.kind {
-            ExprKind::Name(name) => sc.local(name).map(|local| (local.name, local.span)),
-            _ => None,
-        };
-        let mut dots = Vec::new();
-        let (mut ty, root) = self.place(sc, target, &mut dots);
-        if let Some((name, span)) = root {
-            self.outer_assign(sc, target, name, span);
-        }
-        if !dots.is_empty() {
-            let shown = bracketed(self.text(sc.file, target.span), target.span.start, &dots);
-            let value_shown = snippet(self.text(sc.file, value.span));
-            let hint = format!("write {shown} {} {value_shown}", op.as_str());
-            self.push(sc.file, key_dot(target.span, hint));
-        }
+        let value_text = self.text(sc.file, value.span);
+        let (mut ty, declared) = self.assigned_place(sc, target, |shown| {
+            format!("write {shown} {} {}", op.as_str(), snippet(value_text))
+        });
         match (&target.kind, op) {
             // `x = v` may put `nil` back: `x` is its declared `T?` from here on.
             (ExprKind::Name(name), ast::AssignOp::Set) => {
@@ -2226,14 +2168,33 @@ impl<'a> Checker<'a> {
         ty: &Type,
         declared: Option<(&'a str, Span)>,
     ) {
-        let why = match declared {
-            Some((name, span)) => Why::Declared {
-                what: name.to_string(),
-                at: (sc.file, span),
-            },
-            None => Why::Plain,
+        self.expect(sc, value, ty, VALUE, assigned_why(sc.file, declared));
+    }
+
+    /// The type of the place assignment target `target` names, and the local it is when
+    /// it is a bare local or parameter, which is noted where it is declared, with its
+    /// type. A `parallel` branch assigning an outer local is reported, and so is each map
+    /// key it writes with a dot, with `hint` of the target written with brackets.
+    fn assigned_place(
+        &mut self,
+        sc: &mut Scope<'a>,
+        target: &'a Expr,
+        hint: impl FnOnce(String) -> String,
+    ) -> (Type, Option<(&'a str, Span)>) {
+        let declared = match &target.kind {
+            ExprKind::Name(name) => sc.local(name).map(|local| (local.name, local.span)),
+            _ => None,
         };
-        self.expect(sc, value, ty, VALUE, why);
+        let mut dots = Vec::new();
+        let (ty, root) = self.place(sc, target, &mut dots);
+        if let Some((name, span)) = root {
+            self.outer_assign(sc, target, name, span);
+        }
+        if !dots.is_empty() {
+            let shown = bracketed(self.text(sc.file, target.span), target.span.start, &dots);
+            self.push(sc.file, key_dot(target.span, hint(shown)));
+        }
+        (ty, declared)
     }
 
     /// Reports `target`, rooted at `name` declared at `span` outside the `parallel`
@@ -2253,33 +2214,14 @@ impl<'a> Checker<'a> {
 
     /// One target of `a, b = value`, assigned the value of type `ty`.
     fn assign_value(&mut self, sc: &mut Scope<'a>, target: &'a Expr, value: &'a Expr, ty: &Type) {
-        let declared = match &target.kind {
-            ExprKind::Name(name) => sc.local(name).map(|local| (local.name, local.span)),
-            _ => None,
-        };
-        let mut dots = Vec::new();
-        let (expected, root) = self.place(sc, target, &mut dots);
-        if let Some((name, span)) = root {
-            self.outer_assign(sc, target, name, span);
-        }
-        if !dots.is_empty() {
-            let shown = bracketed(self.text(sc.file, target.span), target.span.start, &dots);
-            self.push(sc.file, key_dot(target.span, format!("write {shown}")));
-        }
+        let (expected, declared) =
+            self.assigned_place(sc, target, |shown| format!("write {shown}"));
         if let ExprKind::Name(name) = &target.kind {
             sc.kill(name);
         }
-        if ty.fits(&expected) {
-            return;
+        if !ty.fits(&expected) {
+            self.mismatch(sc, value, &expected, ty, assigned_why(sc.file, declared));
         }
-        let why = match declared {
-            Some((name, span)) => Why::Declared {
-                what: name.to_string(),
-                at: (sc.file, span),
-            },
-            None => Why::Plain,
-        };
-        self.mismatch(sc, value, &expected, ty, why);
     }
 
     /// The types of the values `value` gives where several may stand: on the right of
@@ -2679,8 +2621,14 @@ impl<'a> Checker<'a> {
             ExprKind::EnumValue(member) => {
                 self.enum_value(sc, expr, member, expected.map(Type::non_nil))
             }
-            ExprKind::List(items) => self.list(sc, expr.span, items, expected.map(Type::non_nil)),
-            ExprKind::Map(entries) => self.map(sc, expr.span, entries, expected.map(Type::non_nil)),
+            ExprKind::List(items) => {
+                let values = items.iter().collect();
+                self.collection(sc, expr.span, values, expected.map(Type::non_nil), true)
+            }
+            ExprKind::Map(entries) => {
+                let values = entries.iter().map(|e| &e.value).collect();
+                self.collection(sc, expr.span, values, expected.map(Type::non_nil), false)
+            }
             ExprKind::StructLit { name, fields } => self.struct_lit(sc, expr, name, fields),
             ExprKind::Paren(inner) => self.expr(
                 sc,
@@ -3207,44 +3155,36 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn list(
+    /// A list literal's items, or a map literal's values when not `list`: each of the
+    /// expected collection's item type, else of the one type they share.
+    fn collection(
         &mut self,
         sc: &mut Scope<'a>,
         span: Span,
-        items: &'a [Expr],
+        values: Vec<&'a Expr>,
         expected: Option<&Type>,
+        list: bool,
     ) -> Type {
-        if items.is_empty() {
-            return self.empty(sc, span, expected, true);
+        if values.is_empty() {
+            return self.empty(sc, span, expected, list);
         }
-        if let Some(Type::List(item)) = expected {
-            for value in items {
-                self.expect(sc, value, item, VALUE, Why::Plain);
+        let item = match (expected, list) {
+            (Some(Type::List(item)), true) | (Some(Type::Map(item)), false) => {
+                for value in values {
+                    self.expect(sc, value, item, VALUE, Why::Plain);
+                }
+                item.clone()
             }
-            return Type::List(item.clone());
-        }
-        let values: Vec<&'a Expr> = items.iter().collect();
-        Type::List(Box::new(self.common(sc, &values, "list items")))
-    }
-
-    fn map(
-        &mut self,
-        sc: &mut Scope<'a>,
-        span: Span,
-        entries: &'a [MapEntry],
-        expected: Option<&Type>,
-    ) -> Type {
-        if entries.is_empty() {
-            return self.empty(sc, span, expected, false);
-        }
-        if let Some(Type::Map(item)) = expected {
-            for entry in entries {
-                self.expect(sc, &entry.value, item, VALUE, Why::Plain);
+            _ => {
+                let what = if list { "list items" } else { "map values" };
+                Box::new(self.common(sc, &values, what))
             }
-            return Type::Map(item.clone());
+        };
+        if list {
+            Type::List(item)
+        } else {
+            Type::Map(item)
         }
-        let values: Vec<&'a Expr> = entries.iter().map(|e| &e.value).collect();
-        Type::Map(Box::new(self.common(sc, &values, "map values")))
     }
 
     /// The one type `values` share: the first that is not an empty literal or a
@@ -5617,13 +5557,7 @@ impl<'a> Checker<'a> {
     // --- The result -------------------------------------------------------------------
 
     fn finish(mut self) -> Checked {
-        let mut seen = HashSet::new();
-        self.diags.retain(|d| {
-            let span = d.diagnostic.span;
-            seen.insert((d.file, span.start, span.end, d.diagnostic.message.clone()))
-        });
-        self.diags
-            .sort_by_key(|d| (d.file, d.diagnostic.span.start));
+        settle(&mut self.diags);
         Checked {
             diagnostics: self.diags,
             value_calls: self.value_calls,
@@ -5802,6 +5736,18 @@ fn bind_types(ty: &Type, n: usize) -> Option<Vec<Type>> {
     } else {
         vec![key, value]
     })
+}
+
+/// Why a value assigned to a place in `file` must fit its type: the local `declared`
+/// names, when it is a bare local or parameter.
+fn assigned_why<'a>(file: FileId, declared: Option<(&str, Span)>) -> Why<'a> {
+    match declared {
+        Some((name, span)) => Why::Declared {
+            what: name.to_string(),
+            at: (file, span),
+        },
+        None => Why::Plain,
+    }
 }
 
 /// Parameter `name` of type `ty`, outside any `parallel` branch.
@@ -6115,15 +6061,6 @@ fn literal_bool(expr: &Expr) -> Option<bool> {
     }
 }
 
-/// `a, b and c`.
-fn and_list(items: &[&str]) -> String {
-    match items {
-        [] => String::new(),
-        [one] => one.to_string(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
-}
-
 /// The hint for a call or send, written back as `form`, whose `ty` value is never used
 /// (§7.9): a result or reply is checked through `.ok`, an error against `nil`.
 fn unused_hint(ty: &Type, form: &str) -> String {
@@ -6187,22 +6124,7 @@ pub(crate) fn is_nil(expr: &Expr) -> bool {
 
 /// §7.6: whether every path through `block` ends in `return` or `fail`.
 fn terminates(block: &Block) -> bool {
-    block.stmts.iter().any(|stmt| match &stmt.kind {
-        StmtKind::Return(_) => true,
-        StmtKind::Expr(value) => value.fail_call().is_some(),
-        StmtKind::If(stmt) => if_terminates(stmt),
-        StmtKind::With { body, .. } | StmtKind::Block(body) => terminates(body),
-        _ => false,
-    })
-}
-
-fn if_terminates(stmt: &IfStmt) -> bool {
-    terminates(&stmt.then)
-        && match &stmt.else_ {
-            Some(Else::If(next)) => if_terminates(next),
-            Some(Else::Block(block)) => terminates(block),
-            None => false,
-        }
+    block_ends(block, false).is_some()
 }
 
 /// What ended every path through a block, so the code after it never runs (§18.3).
@@ -6227,14 +6149,15 @@ enum EndKind {
 const NEVER_RUNS_HEAD: &str = "code after ";
 const NEVER_RUNS_TAIL: &str = " never runs";
 
-/// What `stmt` ends every path with, if it does: [`terminates`]'s rule, plus `break`.
-fn ends(stmt: &Stmt) -> Option<End> {
+/// What `stmt` ends every path with, if it does: `return` or `fail`, and `break` when
+/// `breaks`.
+fn ends(stmt: &Stmt, breaks: bool) -> Option<End> {
     let kind = match &stmt.kind {
         StmtKind::Return(_) => EndKind::Return,
-        StmtKind::Break => EndKind::Break,
+        StmtKind::Break if breaks => EndKind::Break,
         StmtKind::Expr(value) if value.fail_call().is_some() => EndKind::Fail,
-        StmtKind::If(first) if if_ends(first) => EndKind::If,
-        StmtKind::With { body, .. } | StmtKind::Block(body) => return block_ends(body),
+        StmtKind::If(first) if if_ends(first, breaks) => EndKind::If,
+        StmtKind::With { body, .. } | StmtKind::Block(body) => return block_ends(body, breaks),
         _ => return None,
     };
     Some(End {
@@ -6243,15 +6166,15 @@ fn ends(stmt: &Stmt) -> Option<End> {
     })
 }
 
-fn block_ends(block: &Block) -> Option<End> {
-    block.stmts.iter().find_map(ends)
+fn block_ends(block: &Block, breaks: bool) -> Option<End> {
+    block.stmts.iter().find_map(|stmt| ends(stmt, breaks))
 }
 
-fn if_ends(stmt: &IfStmt) -> bool {
-    block_ends(&stmt.then).is_some()
+fn if_ends(stmt: &IfStmt, breaks: bool) -> bool {
+    block_ends(&stmt.then, breaks).is_some()
         && match &stmt.else_ {
-            Some(Else::If(next)) => if_ends(next),
-            Some(Else::Block(block)) => block_ends(block).is_some(),
+            Some(Else::If(next)) => if_ends(next, breaks),
+            Some(Else::Block(block)) => block_ends(block, breaks).is_some(),
             None => false,
         }
 }

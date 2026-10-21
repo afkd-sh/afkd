@@ -20,7 +20,7 @@ use afkd_lang::{
     check, check_top, load, parse_settings, resolve, CheckOptions, Diagnostic, InstalledPlugin,
     LabelKind, LoadOptions, PluginShape, SettingsFile, Severity, SourceFile,
 };
-use support::{config_dir, env_of, with_env, TestSchemas};
+use support::{config_dir, env_of, rendered, with_env, TestSchemas};
 
 /// The entry file every case's tree has.
 const D: &str = "daemon.afkd";
@@ -156,8 +156,8 @@ impl Case {
             .collect();
         Run {
             text: program.render_diagnostics()
-                + &resolved.render_diagnostics(&program)
-                + &checked.render_diagnostics(&program),
+                + &rendered(&program, &resolved.diagnostics)
+                + &rendered(&program, &checked.diagnostics),
             diagnostics,
         }
     }
@@ -2384,7 +2384,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 322;
+const SITES: usize = 319;
 
 #[test]
 fn the_catalogue_covers_every_site() {

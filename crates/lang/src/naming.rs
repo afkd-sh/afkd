@@ -18,7 +18,7 @@
 //! resolver's to report, so they are skipped here.
 
 use crate::ast::{
-    Block, Body, Decl, DeclValue, Else, File, ForHead, ForStmt, Ident, IfStmt, ImportKind, Item,
+    Block, Body, Decl, DeclValue, Else, File, ForStmt, Ident, IfStmt, ImportKind, Item,
     ParallelBody, SettingValue, StmtKind,
 };
 use crate::diag::Diagnostic;
@@ -113,30 +113,22 @@ pub(crate) fn is_package_name(name: &str) -> bool {
 pub fn check(file: &File) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     for import in &file.imports {
-        match (import.kind, &import.alias) {
-            (ImportKind::Package, Some(alias)) => {
-                misnamed(&mut diags, alias, "package name", Case::Lower);
-            }
-            (ImportKind::Plugin, Some(alias)) => {
-                misnamed(&mut diags, alias, "plugin name", Case::Lower);
-            }
-            (ImportKind::Std, Some(alias)) => {
-                misnamed(&mut diags, alias, "std package name", Case::Lower);
-            }
-            _ => {}
+        if let Some(alias) = &import.alias {
+            let noun = match import.kind {
+                ImportKind::Package => "package name",
+                ImportKind::Plugin => "plugin name",
+                ImportKind::Std => "std package name",
+            };
+            misnamed(&mut diags, alias, noun, Case::Lower);
         }
     }
     for item in &file.items {
-        item_names(&mut diags, item);
+        match item {
+            Item::Decl(decl) => decl_names(&mut diags, decl),
+            Item::Daemon(daemon) => body_names(&mut diags, &daemon.body),
+        }
     }
     diags
-}
-
-fn item_names(diags: &mut Vec<Diagnostic>, item: &Item) {
-    match item {
-        Item::Decl(decl) => decl_names(diags, decl),
-        Item::Daemon(daemon) => body_names(diags, &daemon.body),
-    }
 }
 
 /// A declaration's names, top-level or local (§4.4).
@@ -211,7 +203,9 @@ fn body_names(diags: &mut Vec<Diagnostic>, body: &Body) {
 }
 
 fn for_names(diags: &mut Vec<Diagnostic>, stmt: &ForStmt) {
-    binds(diags, &stmt.head);
+    for bind in &stmt.head.binds {
+        misnamed(diags, bind, "loop variable", Case::Lower);
+    }
     block_names(diags, &stmt.body);
 }
 
@@ -253,12 +247,6 @@ fn if_names(diags: &mut Vec<Diagnostic>, stmt: &IfStmt) {
         Some(Else::If(next)) => if_names(diags, next),
         Some(Else::Block(block)) => block_names(diags, block),
         None => {}
-    }
-}
-
-fn binds(diags: &mut Vec<Diagnostic>, head: &ForHead) {
-    for bind in &head.binds {
-        misnamed(diags, bind, "loop variable", Case::Lower);
     }
 }
 

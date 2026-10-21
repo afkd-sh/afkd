@@ -81,11 +81,12 @@ use crate::ast::{
 };
 use crate::collection::{self, StdBindings, StdFix, StdFixKey, StdPackage, StdType};
 use crate::consts::{Memo, ReadBudget, Size, Value};
-use crate::diag::{Diagnostic, Severity, Span};
+use crate::diag::{Diagnostic, Span};
 use crate::frames::{Folded, Frames, Named};
 use crate::naming;
 use crate::package::{
-    FileDiagnostic, FileId, InstalledPlugin, LoadedFile, PackageOrigin, PluginShape, Program,
+    leaf, settle, FileDiagnostic, FileId, InstalledPlugin, LoadedFile, PackageOrigin, PluginShape,
+    Program, MAIN,
 };
 use crate::schema::{listed_scratch, AGENT_KINDS, TRIGGER_KINDS};
 use crate::stdlib;
@@ -139,8 +140,6 @@ const RESERVED: [&str; 30] = [
     "float",
     "fail",
 ];
-
-const MAIN: &str = "main";
 
 /// The primitive types, which a bare word in a type position may also name (§5.1).
 const PRIMITIVES: [&str; 5] = ["int", "float", "bool", "string", "duration"];
@@ -231,23 +230,6 @@ pub(crate) struct LocalDef<'p> {
     pub(crate) size: Size,
 }
 
-impl Resolved<'_> {
-    /// Every diagnostic in the §18.1 text form, back to back.
-    pub fn render_diagnostics(&self, program: &Program) -> String {
-        self.diagnostics
-            .iter()
-            .map(|d| d.diagnostic.render(program.source(d.file)))
-            .collect()
-    }
-
-    /// Whether any diagnostic is an error.
-    pub fn has_errors(&self) -> bool {
-        self.diagnostics
-            .iter()
-            .any(|d| d.diagnostic.severity == Severity::Error)
-    }
-}
-
 /// One package's top-level names.
 #[derive(Debug, Default)]
 pub struct PackageNames<'p> {
@@ -283,6 +265,42 @@ pub struct FileScope {
     pub plugins: BTreeMap<String, ImportedPlugin>,
     /// The std packages, each under the name the file uses.
     pub std: StdBindings,
+}
+
+impl FileScope {
+    /// What `name` names among the file's imports (§3.5), after its package's own
+    /// names: an imported package, a plugin, a std package or a std namespace whose
+    /// package it does not import ([`StdFix`]), else a prelude function.
+    pub(crate) fn target<'p>(&self, program: &'p Program, name: &str) -> Option<Target<'p>> {
+        if let Some(package) = self.packages.get(name) {
+            return Some(match program.packages.get_key_value(package) {
+                _ if self.unloaded.contains(name) => Target::Unknown,
+                Some((pkg, _)) if pkg != MAIN => Target::Package(pkg),
+                _ => Target::Unknown,
+            });
+        }
+        if let Some(plugin) = self.plugins.get(name) {
+            return Some(match plugin.shape {
+                Some(PluginShape::Provider) => Target::Plugin,
+                None | Some(PluginShape::Companion) => Target::Unknown,
+                // A pack whose package clashed was not loaded, which the loader reported.
+                Some(PluginShape::ConfPack) => program
+                    .packages
+                    .iter()
+                    .find(|(_, p)| {
+                        matches!(&p.origin, PackageOrigin::ConfPack { plugin: install } if *install == plugin.install)
+                    })
+                    .map_or(Target::Unknown, |(pkg, _)| Target::Package(pkg)),
+            });
+        }
+        if let Some((ns, _)) = self.std.value_target(name) {
+            return Some(Target::Std(ns));
+        }
+        PRELUDE
+            .iter()
+            .find(|p| **p == name)
+            .map(|p| Target::Prelude(p))
+    }
 }
 
 /// A plugin as one file imports it.
@@ -539,6 +557,8 @@ pub(crate) struct Resolver<'p, 'o> {
     /// Each loaded file's package.
     pub(crate) file_pkg: HashMap<FileId, &'p str>,
     names: HashMap<FileId, FileNames<'p>>,
+    /// Each file's imports as [`Resolved::files`] keeps them, which every lookup reads.
+    files: BTreeMap<FileId, FileScope>,
     /// Each package's top-level names.
     pub(crate) tables: HashMap<&'p str, BTreeMap<&'p str, Top<'p>>>,
     /// Each package's top-level names by their ASCII lowercase, to the least of them:
@@ -577,6 +597,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
             opts,
             file_pkg,
             names: HashMap::new(),
+            files: BTreeMap::new(),
             tables: HashMap::new(),
             folded: HashMap::new(),
             memo: Memo::default(),
@@ -659,20 +680,10 @@ impl<'p, 'o> Resolver<'p, 'o> {
                 // An empty or interpolated path, which the parser reported.
                 continue;
             }
-            if let Some(&first) = paths.get(path) {
-                let note = format!("the first is here {}", self.at(id, first));
-                self.push(
-                    id,
-                    Diagnostic::error(
-                        import.path_span,
-                        format!("package \"{path}\" is imported twice in this file"),
-                    )
-                    .note(note)
-                    .hint("delete this import"),
-                );
+            let what = || format!("package \"{path}\"");
+            if self.imported_twice(id, &mut paths, path, import.path_span, what) {
                 continue;
             }
-            paths.insert(path, import.path_span);
             let (bound, span) = match &import.alias {
                 Some(alias) => {
                     if is_reserved_word(&alias.name) {
@@ -730,20 +741,10 @@ impl<'p, 'o> Resolver<'p, 'o> {
         let mut seen: HashMap<&str, Span> = HashMap::new();
         for import in &file.imports.plugins {
             let install = import.name.as_str();
-            if let Some(&first) = seen.get(install) {
-                let note = format!("the first is here {}", self.at(id, first));
-                self.push(
-                    id,
-                    Diagnostic::error(
-                        import.path_span,
-                        format!("\"{install}\" is imported twice in this file"),
-                    )
-                    .note(note)
-                    .hint("delete this import"),
-                );
+            let what = || format!("\"{install}\"");
+            if self.imported_twice(id, &mut seen, install, import.path_span, what) {
                 continue;
             }
-            seen.insert(install, import.path_span);
             let leaf = leaf(install);
             let (used, used_span) = match &import.alias {
                 Some(alias) => {
@@ -817,7 +818,52 @@ impl<'p, 'o> Resolver<'p, 'o> {
             );
         }
         self.bind_std(id, file, &mut names);
+        let scope = FileScope {
+            packages: names
+                .packages
+                .iter()
+                .map(|(name, p)| (name.to_string(), p.pkg.to_string()))
+                .collect(),
+            unloaded: names.unloaded.iter().map(|n| n.to_string()).collect(),
+            std: names.std.clone(),
+            plugins: names
+                .plugins
+                .iter()
+                .map(|(name, p)| {
+                    let plugin = ImportedPlugin {
+                        install: p.install.to_string(),
+                        shape: p.index.map(|i| installed[i].shape),
+                    };
+                    (name.to_string(), plugin)
+                })
+                .collect(),
+        };
+        self.files.insert(id, scope);
         self.names.insert(id, names);
+    }
+
+    /// Records the import of `key`, its path or install name, at `span` of file `id`;
+    /// a second import of it is the error naming it as `what` says, and is skipped.
+    fn imported_twice(
+        &mut self,
+        id: FileId,
+        seen: &mut HashMap<&'p str, Span>,
+        key: &'p str,
+        span: Span,
+        what: impl FnOnce() -> String,
+    ) -> bool {
+        let Some(&first) = seen.get(key) else {
+            seen.insert(key, span);
+            return false;
+        };
+        let note = format!("the first is here {}", self.at(id, first));
+        self.push(
+            id,
+            Diagnostic::error(span, format!("{} is imported twice in this file", what()))
+                .note(note)
+                .hint("delete this import"),
+        );
+        true
     }
 
     /// Binds the std imports of `file` in `names`, after its packages and plugins: each
@@ -834,20 +880,10 @@ impl<'p, 'o> Resolver<'p, 'o> {
                 // A path the collection lacks, which the loader reported.
                 None => continue,
             };
-            if let Some(&first) = paths.get(path) {
-                let note = format!("the first is here {}", self.at(id, first));
-                self.push(
-                    id,
-                    Diagnostic::error(
-                        import.path_span,
-                        format!("\"{path}\" is imported twice in this file"),
-                    )
-                    .note(note)
-                    .hint("delete this import"),
-                );
+            let what = || format!("\"{path}\"");
+            if self.imported_twice(id, &mut paths, path, import.path_span, what) {
                 continue;
             }
-            paths.insert(path, import.path_span);
             let Some(package) = import.package else {
                 names.std.import_retired();
                 retired = Some(import.span);
@@ -935,37 +971,26 @@ impl<'p, 'o> Resolver<'p, 'o> {
         for (pkg, package) in &program.packages {
             for file in &package.files {
                 let names = &self.names[&file.id];
-                // Each with the hint that renames one of the two.
-                let mut clashes: Vec<(String, Span, String)> = names
+                // Each with what it imports and the rename that frees its name.
+                let mut clashes: Vec<(String, Span, &str, String)> = names
                     .packages
                     .iter()
-                    .map(|(name, p)| {
-                        let hint = format!(
-                            "rename the declaration, or import the package under another name: {}",
-                            package_rename(p.path)
-                        );
-                        (name.to_string(), p.span, hint)
-                    })
+                    .map(|(name, p)| (name.to_string(), p.span, "package", package_rename(p.path)))
                     .chain(names.plugins.iter().map(|(name, p)| {
-                        let hint = format!(
-                            "rename the declaration, or import the plugin under another name: {}",
-                            plugin_rename(p.install)
-                        );
-                        (name.to_string(), p.span, hint)
+                        (name.to_string(), p.span, "plugin", plugin_rename(p.install))
                     }))
                     .chain(names.std.names().filter_map(|name| {
                         let package = names.std.bound(name)?;
                         let span = names.std.span_of(name)?;
-                        let hint = format!(
-                            "rename the declaration, or import the std package under another name: {}",
-                            std_rename(package)
-                        );
-                        Some((name.to_string(), span, hint))
+                        Some((name.to_string(), span, "std package", std_rename(package)))
                     }))
                     .filter(|(name, ..)| self.tables[pkg.as_str()].contains_key(name.as_str()))
                     .collect();
-                clashes.sort_by_key(|(_, span, _)| span.start);
-                for (name, span, hint) in clashes {
+                clashes.sort_by_key(|(_, span, ..)| span.start);
+                for (name, span, noun, rename) in clashes {
+                    let hint = format!(
+                        "rename the declaration, or import the {noun} under another name: {rename}"
+                    );
                     let top = &self.tables[pkg.as_str()][name.as_str()];
                     let note = format!("the declaration is here {}", self.at(top.file, top.span));
                     self.push(
@@ -1053,40 +1078,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
                 decl: top.decl,
             });
         }
-        let names = &self.names[&file];
-        if let Some(package) = names.packages.get(name) {
-            return Some(match self.program.packages.get_key_value(package.pkg) {
-                _ if names.unloaded.contains(name) => Target::Unknown,
-                Some((pkg, _)) if pkg != MAIN => Target::Package(pkg),
-                _ => Target::Unknown,
-            });
-        }
-        if let Some(plugin) = names.plugins.get(name) {
-            let install = plugin.install;
-            let Some(index) = plugin.index else {
-                return Some(Target::Unknown);
-            };
-            return Some(match self.opts.installed[index].shape {
-                PluginShape::Provider => Target::Plugin,
-                PluginShape::Companion => Target::Unknown,
-                // A pack whose package clashed was not loaded, which the loader reported.
-                PluginShape::ConfPack => self
-                    .program
-                    .packages
-                    .iter()
-                    .find(|(_, p)| {
-                        matches!(&p.origin, PackageOrigin::ConfPack { plugin } if *plugin == install)
-                    })
-                    .map_or(Target::Unknown, |(pkg, _)| Target::Package(pkg)),
-            });
-        }
-        if let Some((ns, _)) = names.std.value_target(name) {
-            return Some(Target::Std(ns));
-        }
-        PRELUDE
-            .iter()
-            .find(|p| **p == name)
-            .map(|p| Target::Prelude(p))
+        self.files[&file].target(self.program, name)
     }
 
     /// The local definition `name` names in the current scope, innermost first.
@@ -1127,8 +1119,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
 impl<'p> Resolved<'p> {
     /// What `name`, written at `span` of `file` of `program`, names, locals aside:
     /// [`Resolver::lookup`]'s §3.5 order read off the finished tables, for the checker
-    /// and the IR builder, a local definition by the use the resolver recorded. The two
-    /// must agree, so a change to one is a change to both.
+    /// and the IR builder, a local definition by the use the resolver recorded.
     pub(crate) fn lookup<'r>(
         &'r self,
         program: &'r Program,
@@ -1156,71 +1147,7 @@ impl<'p> Resolved<'p> {
                 decl: declared.decl,
             });
         }
-        let scope = self.files.get(&file)?;
-        if let Some(package) = scope.packages.get(name) {
-            return Some(match program.packages.get_key_value(package) {
-                _ if scope.unloaded.contains(name) => Target::Unknown,
-                Some((pkg, _)) if pkg != MAIN => Target::Package(pkg),
-                _ => Target::Unknown,
-            });
-        }
-        if let Some(plugin) = scope.plugins.get(name) {
-            return Some(match plugin.shape {
-                Some(PluginShape::Provider) => Target::Plugin,
-                None | Some(PluginShape::Companion) => Target::Unknown,
-                Some(PluginShape::ConfPack) => program
-                    .packages
-                    .iter()
-                    .find(|(_, p)| {
-                        matches!(&p.origin, PackageOrigin::ConfPack { plugin: install } if *install == plugin.install)
-                    })
-                    .map_or(Target::Unknown, |(pkg, _)| Target::Package(pkg)),
-            });
-        }
-        if let Some((ns, _)) = scope.std.value_target(name) {
-            return Some(Target::Std(ns));
-        }
-        PRELUDE
-            .iter()
-            .find(|p| **p == name)
-            .map(|p| Target::Prelude(p))
-    }
-
-    /// The struct `name` names in `file` of `program`, with its package:
-    /// [`Resolver::struct_named`] read off the finished tables, for the checker and the
-    /// IR builder.
-    pub(crate) fn struct_named<'r>(
-        &'r self,
-        program: &'r Program,
-        file: FileId,
-        name: &QName,
-    ) -> Option<(&'r str, &'r ast::Decl)> {
-        self.decl_named(program, file, name)
-            .filter(|(_, decl)| matches!(decl.value, DeclValue::Struct(_)))
-    }
-
-    /// The enum `name` names in `file` of `program`, with its package, as
-    /// [`Resolved::struct_named`] reads a struct.
-    pub(crate) fn enum_named<'r>(
-        &'r self,
-        program: &'r Program,
-        file: FileId,
-        name: &QName,
-    ) -> Option<(&'r str, &'r ast::Decl)> {
-        self.decl_named(program, file, name)
-            .filter(|(_, decl)| matches!(decl.value, DeclValue::Enum(_)))
-    }
-
-    /// The schema `name` names in `file` of `program`, with its package, as
-    /// [`Resolved::struct_named`] reads a struct.
-    pub(crate) fn schema_named<'r>(
-        &'r self,
-        program: &'r Program,
-        file: FileId,
-        name: &QName,
-    ) -> Option<(&'r str, &'r ast::Decl)> {
-        self.decl_named(program, file, name)
-            .filter(|(_, decl)| matches!(decl.value, DeclValue::Schema(_)))
+        self.files.get(&file)?.target(program, name)
     }
 
     /// The local definition `decl`, of `file`, when it is one (§4.4).
@@ -1231,8 +1158,10 @@ impl<'p> Resolved<'p> {
             .filter(|def| std::ptr::eq(def.decl, decl))
     }
 
-    /// The declaration `Name` or `pkg.Name` names in `file` of `program`.
-    fn decl_named<'r>(
+    /// The declaration `Name` or `pkg.Name` names in `file` of `program`, with its
+    /// package: [`Resolver::decl_named`] read off the finished tables, for the checker
+    /// and the IR builder.
+    pub(crate) fn decl_named<'r>(
         &'r self,
         program: &'r Program,
         file: FileId,
@@ -1392,16 +1321,14 @@ impl<'p> Resolver<'p, '_> {
                     at: In::Load,
                 };
                 for item in &file.ast.items {
-                    self.walk_item(&mut walk, item);
+                    match item {
+                        Item::Decl(decl) => self.walk_decl(&mut walk, decl),
+                        Item::Daemon(daemon) => {
+                            self.walk_body(&mut walk, &daemon.body, None, In::Slot)
+                        }
+                    }
                 }
             }
-        }
-    }
-
-    fn walk_item(&mut self, w: &mut Walk<'p>, item: &'p Item) {
-        match item {
-            Item::Decl(decl) => self.walk_decl(w, decl),
-            Item::Daemon(daemon) => self.walk_body(w, &daemon.body, None, In::Slot),
         }
     }
 
@@ -1453,7 +1380,6 @@ impl<'p> Resolver<'p, '_> {
     /// A schema declaration's fields: each type, a slot's parameter and return types,
     /// and each name declared once. A default is resolved as it is evaluated.
     fn walk_schema(&mut self, file: FileId, decl: &'p ast::SchemaDecl) {
-        let mut seen: HashMap<&str, Span> = HashMap::new();
         for field in &decl.fields {
             match field.ty.as_ref().map(|ty| &ty.kind) {
                 Some(TypeKind::Proc(slot)) => {
@@ -1468,46 +1394,37 @@ impl<'p> Resolver<'p, '_> {
                 }
                 None => {}
             }
-            let name = field.name.name.as_str();
-            if let Some(&first) = seen.get(name) {
-                let note = format!("the first is here {}", self.at(file, first));
-                self.push(
-                    file,
-                    Diagnostic::error(
-                        field.name.span,
-                        format!("field \"{name}\" is declared twice"),
-                    )
-                    .note(note)
-                    .hint("delete one"),
-                );
-                continue;
-            }
-            seen.insert(name, field.name.span);
         }
+        self.fields_once(file, decl.fields.iter().map(|f| &f.name));
     }
 
     /// A struct declaration's fields: each type, and each name declared once.
     fn walk_struct(&mut self, file: FileId, decl: &'p ast::StructDecl) {
-        let mut seen: HashMap<&str, Span> = HashMap::new();
         for field in &decl.fields {
             if let Some(ty) = &field.ty {
                 self.walk_type(file, ty, TypeUse::Field);
             }
-            let name = field.name.name.as_str();
-            if let Some(&first) = seen.get(name) {
-                let note = format!("the first is here {}", self.at(file, first));
-                self.push(
-                    file,
-                    Diagnostic::error(
-                        field.name.span,
-                        format!("field \"{name}\" is declared twice"),
-                    )
+        }
+        self.fields_once(file, decl.fields.iter().map(|f| &f.name));
+    }
+
+    /// Reports each of one declaration's field `names` that an earlier one already
+    /// declared.
+    fn fields_once(&mut self, file: FileId, names: impl Iterator<Item = &'p Ident>) {
+        let mut seen: HashMap<&str, Span> = HashMap::new();
+        for ident in names {
+            let name = ident.name.as_str();
+            let Some(&first) = seen.get(name) else {
+                seen.insert(name, ident.span);
+                continue;
+            };
+            let note = format!("the first is here {}", self.at(file, first));
+            self.push(
+                file,
+                Diagnostic::error(ident.span, format!("field \"{name}\" is declared twice"))
                     .note(note)
                     .hint("delete one"),
-                );
-                continue;
-            }
-            seen.insert(name, field.name.span);
+            );
         }
     }
 
@@ -1557,41 +1474,14 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    /// The struct `name` names in `file` (§5.8): `Repo` of the file's package, or
-    /// `shared.Repo` of a package it imports, with that package. [`Resolved::struct_named`]
-    /// reads the same off the finished tables.
-    pub(crate) fn struct_named(
+    /// The declaration `Name` or `pkg.Name` names in `file`: `Repo` of the file's
+    /// package, or `shared.Repo` of a package it imports, with that package.
+    /// [`Resolved::decl_named`] reads the same off the finished tables.
+    pub(crate) fn decl_named(
         &self,
         file: FileId,
         name: &QName,
     ) -> Option<(&'p str, &'p ast::Decl)> {
-        self.decl_named(file, name)
-            .filter(|(_, decl)| matches!(decl.value, DeclValue::Struct(_)))
-    }
-
-    /// The enum `name` names in `file`, as [`Resolver::struct_named`] reads a struct.
-    pub(crate) fn enum_named(
-        &self,
-        file: FileId,
-        name: &QName,
-    ) -> Option<(&'p str, &'p ast::Decl)> {
-        self.decl_named(file, name)
-            .filter(|(_, decl)| matches!(decl.value, DeclValue::Enum(_)))
-    }
-
-    /// The schema `name` names in `file` (§5.11), as [`Resolver::struct_named`] reads a
-    /// struct.
-    pub(crate) fn schema_named(
-        &self,
-        file: FileId,
-        name: &QName,
-    ) -> Option<(&'p str, &'p ast::Decl)> {
-        self.decl_named(file, name)
-            .filter(|(_, decl)| matches!(decl.value, DeclValue::Schema(_)))
-    }
-
-    /// The declaration `Name` or `pkg.Name` names in `file`.
-    fn decl_named(&self, file: FileId, name: &QName) -> Option<(&'p str, &'p ast::Decl)> {
         match name.segments.as_slice() {
             [ty] => match self.lookup(file, &ty.name)? {
                 Target::Decl { pkg, decl } => Some((pkg, decl)),
@@ -1626,7 +1516,9 @@ impl<'p> Resolver<'p, '_> {
         file: FileId,
         name: &QName,
     ) -> Option<(&'p str, &'p ast::Decl)> {
-        let found = self.struct_named(file, name);
+        let found = self
+            .decl_named(file, name)
+            .filter(|(_, decl)| matches!(decl.value, DeclValue::Struct(_)));
         match (found, name.segments.as_slice()) {
             (Some(_), [ty, ..]) => self.record_use(file, &ty.name, ty.span),
             _ => self.check_type_name(file, name, TypeUse::Literal),
@@ -1716,7 +1608,11 @@ impl<'p> Resolver<'p, '_> {
                 }
                 return;
             }
-            (_, [word], _) if used == TypeUse::Literal && is_type_word(word) => {
+            // A primitive, `list` or `map`: a type that is not a struct.
+            (_, [word], _)
+                if used == TypeUse::Literal
+                    && (PRIMITIVES.contains(word) || matches!(*word, "list" | "map")) =>
+            {
                 self.push(
                     file,
                     Diagnostic::error(name.span, format!("{word} is not a struct"))
@@ -2093,25 +1989,22 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
+    /// A `for`: its iterated value in the scope around it, then its body with the loop
+    /// variables bound.
     fn walk_for(&mut self, w: &mut Walk<'p>, stmt: &'p ForStmt) {
-        self.walk_iter(w, &stmt.head.iter);
-        w.frames.push(Vec::new());
-        for bind in &stmt.head.binds {
-            self.declare(w, bind, Role::Loop);
-        }
-        self.walk_block(w, &stmt.body);
-        w.frames.pop();
-    }
-
-    /// A `for`'s iterated value, in the scope around the `for`.
-    fn walk_iter(&mut self, w: &mut Walk<'p>, iter: &'p ForIter) {
-        match iter {
+        match &stmt.head.iter {
             ForIter::Expr(iter) => self.walk_expr(w, iter, VALUE),
             ForIter::Range { lo, hi } => {
                 self.walk_expr(w, lo, VALUE);
                 self.walk_expr(w, hi, VALUE);
             }
         }
+        w.frames.push(Vec::new());
+        for bind in &stmt.head.binds {
+            self.declare(w, bind, Role::Loop);
+        }
+        self.walk_block(w, &stmt.body);
+        w.frames.pop();
     }
 
     fn walk_str(&mut self, w: &mut Walk<'p>, lit: &'p StrLit) {
@@ -2226,7 +2119,7 @@ impl<'p> Resolver<'p, '_> {
             None => {
                 // A bare word is the schema's, but for a local that a local definition
                 // cannot read.
-                if !enum_word || self.hidden_local(name) {
+                if !enum_word || self.hidden_local(name).is_some() {
                     self.unbound(w, span, name, None);
                 }
                 None
@@ -2257,7 +2150,7 @@ impl<'p> Resolver<'p, '_> {
     /// is a proc that captures nothing.
     fn captured(&self, span: Span, name: &str) -> Option<Diagnostic> {
         let def = self.hidden.last()?;
-        let local = self.hidden_local_named(name)?;
+        let local = self.hidden_local(name)?;
         let (noun, def_name) = (local.role.noun(), def.def);
         Some(if def.proc {
             Diagnostic::error(
@@ -2281,16 +2174,11 @@ impl<'p> Resolver<'p, '_> {
 
     /// The local, parameter or loop variable `name` that the local definitions being
     /// walked set aside, innermost first.
-    fn hidden_local_named(&self, name: &str) -> Option<&Local<'p>> {
+    fn hidden_local(&self, name: &str) -> Option<&Local<'p>> {
         self.hidden
             .iter()
             .rev()
             .find_map(|hidden| hidden.frames.get(name))
-    }
-
-    /// Whether `name` is a local that a local definition being walked cannot read.
-    fn hidden_local(&self, name: &str) -> bool {
-        self.hidden_local_named(name).is_some()
     }
 
     /// Whether `callee` is a bare `sleep` that names nothing, which is reported with
@@ -2700,34 +2588,6 @@ impl<'p> Resolver<'p, '_> {
                 .collect();
             packages.insert(pkg.to_string(), PackageNames { names });
         }
-        let installed = self.opts.installed;
-        let files = self
-            .names
-            .iter()
-            .map(|(&id, names)| {
-                let scope = FileScope {
-                    packages: names
-                        .packages
-                        .iter()
-                        .map(|(name, p)| (name.to_string(), p.pkg.to_string()))
-                        .collect(),
-                    unloaded: names.unloaded.iter().map(|n| n.to_string()).collect(),
-                    std: names.std.clone(),
-                    plugins: names
-                        .plugins
-                        .iter()
-                        .map(|(name, p)| {
-                            let plugin = ImportedPlugin {
-                                install: p.install.to_string(),
-                                shape: p.index.map(|i| installed[i].shape),
-                            };
-                            (name.to_string(), plugin)
-                        })
-                        .collect(),
-                };
-                (id, scope)
-            })
-            .collect();
         let key = |site: &LocalSite<'p>| (site.file, site.decl.name.span.start);
         let defs = self
             .locals
@@ -2750,16 +2610,10 @@ impl<'p> Resolver<'p, '_> {
             .iter()
             .map(|(&at, &id)| (at, key(&self.locals[id])))
             .collect();
-        let mut seen = HashSet::new();
-        self.diags.retain(|d| {
-            let span = d.diagnostic.span;
-            seen.insert((d.file, span.start, span.end, d.diagnostic.message.clone()))
-        });
-        self.diags
-            .sort_by_key(|d| (d.file, d.diagnostic.span.start));
+        settle(&mut self.diags);
         Resolved {
             packages,
-            files,
+            files: self.files,
             diagnostics: self.diags,
             locals: LocalDefs {
                 defs,
@@ -2772,11 +2626,6 @@ impl<'p> Resolver<'p, '_> {
 }
 
 // --- Helpers --------------------------------------------------------------------------
-
-/// Whether a bare `word` names a type that is not a struct: a primitive, `list` or `map`.
-fn is_type_word(word: &str) -> bool {
-    PRIMITIVES.contains(&word) || matches!(word, "list" | "map")
-}
 
 /// `struct "Repo" is a type, not a value`, at `span` where `shown`, declared as `decl`,
 /// is read as one.
@@ -2821,11 +2670,6 @@ pub(crate) fn identity(pkg: &str, name: &str) -> String {
 /// `staging::on_done`, `deploy.staging::on_done`, the proc a written slot is.
 pub(crate) fn slot_identity(instance: &str, slot: &str) -> String {
     format!("{instance}::{slot}")
-}
-
-/// The last segment of a plugin's install name (§16.2).
-fn leaf(install: &str) -> &str {
-    install.rsplit('/').next().unwrap_or(install)
 }
 
 /// An `as` name for `install` that no other plugin shares: its scope and leaf.
@@ -2905,7 +2749,7 @@ fn import_hint(name: &str, installs: &[&str]) -> String {
 }
 
 /// `a, b and c`.
-fn and_list(items: &[&str]) -> String {
+pub(crate) fn and_list(items: &[&str]) -> String {
     match items {
         [] => String::new(),
         [one] => one.to_string(),

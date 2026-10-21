@@ -43,8 +43,8 @@ pub struct StdPackage {
     pub path: &'static str,
     /// The name its import binds when it has no `as`.
     pub binds: &'static str,
-    /// The service kinds it provides (§13).
-    pub kinds: &'static [&'static str],
+    /// The service kind it provides (§13), which is that name.
+    pub kind: Option<&'static str>,
     /// The agent kind it provides (§9.2): a `vendor` package's.
     pub agent: Option<&'static str>,
     /// The types it declares, written `<name>.<Type>`.
@@ -54,144 +54,61 @@ pub struct StdPackage {
     namespace: bool,
 }
 
+/// A `core` package that provides no kind.
+const fn core(
+    path: &'static str,
+    binds: &'static str,
+    types: &'static [&'static str],
+    namespace: bool,
+) -> StdPackage {
+    StdPackage {
+        path,
+        binds,
+        kind: None,
+        agent: None,
+        types,
+        namespace,
+    }
+}
+
+/// A `core` package whose one service kind is the name it binds.
+const fn kind(path: &'static str, binds: &'static str) -> StdPackage {
+    StdPackage {
+        kind: Some(binds),
+        ..core(path, binds, &[], false)
+    }
+}
+
+/// A `vendor` package, which binds its agent kind's name.
+const fn vendor(path: &'static str, kind: &'static str) -> StdPackage {
+    StdPackage {
+        agent: Some(kind),
+        ..core(path, kind, &VENDOR_TYPES, false)
+    }
+}
+
 /// The std collections, `core` first, then `vendor`.
 pub const PACKAGES: [StdPackage; 17] = [
+    core("core", "core", &crate::types::CORE_TYPES, false),
+    core("core:fs", "fs", &["Error"], true),
+    core("core:git", "git", &["Error"], true),
+    core("core:env", "env", &[], true),
+    core("core:daemon", "daemon", &["Error"], true),
+    core("core:time", "time", &["Time"], true),
+    core("core:strconv", "strconv", &["Error"], true),
+    core("core:json", "json", &["Error"], true),
+    kind("core:interval", "interval"),
+    kind("core:daily", "daily"),
+    kind("core:hourly", "hourly"),
+    kind("core:monthly", "monthly"),
+    kind("core:manual", "manual"),
+    kind("core:fswatch", "fswatch"),
     StdPackage {
-        path: "core",
-        binds: "core",
-        kinds: &[],
-        agent: None,
-        types: &crate::types::CORE_TYPES,
-        namespace: false,
-    },
-    StdPackage {
-        path: "core:fs",
-        binds: "fs",
-        kinds: &[],
-        agent: None,
-        types: &["Error"],
-        namespace: true,
-    },
-    StdPackage {
-        path: "core:git",
-        binds: "git",
-        kinds: &[],
-        agent: None,
-        types: &["Error"],
-        namespace: true,
-    },
-    StdPackage {
-        path: "core:env",
-        binds: "env",
-        kinds: &[],
-        agent: None,
-        types: &[],
-        namespace: true,
-    },
-    StdPackage {
-        path: "core:daemon",
-        binds: "daemon",
-        kinds: &[],
-        agent: None,
-        types: &["Error"],
-        namespace: true,
-    },
-    StdPackage {
-        path: "core:time",
-        binds: "time",
-        kinds: &[],
-        agent: None,
-        types: &["Time"],
-        namespace: true,
-    },
-    StdPackage {
-        path: "core:strconv",
-        binds: "strconv",
-        kinds: &[],
-        agent: None,
-        types: &["Error"],
-        namespace: true,
-    },
-    StdPackage {
-        path: "core:json",
-        binds: "json",
-        kinds: &[],
-        agent: None,
-        types: &["Error"],
-        namespace: true,
-    },
-    StdPackage {
-        path: "core:interval",
-        binds: "interval",
-        kinds: &["interval"],
-        agent: None,
-        types: &[],
-        namespace: false,
-    },
-    StdPackage {
-        path: "core:daily",
-        binds: "daily",
-        kinds: &["daily"],
-        agent: None,
-        types: &[],
-        namespace: false,
-    },
-    StdPackage {
-        path: "core:hourly",
-        binds: "hourly",
-        kinds: &["hourly"],
-        agent: None,
-        types: &[],
-        namespace: false,
-    },
-    StdPackage {
-        path: "core:monthly",
-        binds: "monthly",
-        kinds: &["monthly"],
-        agent: None,
-        types: &[],
-        namespace: false,
-    },
-    StdPackage {
-        path: "core:manual",
-        binds: "manual",
-        kinds: &["manual"],
-        agent: None,
-        types: &[],
-        namespace: false,
-    },
-    StdPackage {
-        path: "core:fswatch",
-        binds: "fswatch",
-        kinds: &["fswatch"],
-        agent: None,
-        types: &[],
-        namespace: false,
-    },
-    StdPackage {
-        path: "core:webhook",
-        binds: "webhook",
-        kinds: &["webhook"],
-        agent: None,
         types: &["Request"],
-        namespace: false,
+        ..kind("core:webhook", "webhook")
     },
-    StdPackage {
-        path: "vendor:claude",
-        binds: "claude",
-        kinds: &[],
-        agent: Some("claude"),
-        types: &VENDOR_TYPES,
-        namespace: false,
-    },
-    StdPackage {
-        path: "vendor:codex",
-        binds: "codex",
-        kinds: &[],
-        agent: Some("codex"),
-        types: &VENDOR_TYPES,
-        namespace: false,
-    },
+    vendor("vendor:claude", "claude"),
+    vendor("vendor:codex", "codex"),
 ];
 
 /// The packages of the schedule kinds, in the collection's order (§13).
@@ -224,7 +141,7 @@ fn by_name(name: &str) -> Option<&'static StdPackage> {
 
 /// The std package that provides service kind `kind`.
 fn of_kind(kind: &str) -> Option<&'static StdPackage> {
-    PACKAGES.iter().find(|p| p.kinds.contains(&kind))
+    PACKAGES.iter().find(|p| p.kind == Some(kind))
 }
 
 /// The std package that provides agent kind `kind`.
@@ -362,7 +279,7 @@ fn declares_only(package: &StdPackage, name: &str) -> String {
     let kinds = if package.agent.is_some() {
         Some(format!("agent kind {name}"))
     } else {
-        (!package.kinds.is_empty()).then(|| format!("service kind {name}"))
+        package.kind.map(|_| format!("service kind {name}"))
     };
     let types = match package.types {
         [] => None,
@@ -482,10 +399,21 @@ impl StdBindings {
         name: &str,
         plugin: bool,
     ) -> Option<(&'static str, Option<StdFix>)> {
-        match self.builtin_kind(name) {
-            KindOf::Std(kind) => Some((kind, None)),
-            KindOf::Unimported(kind, fix) if !plugin => Some((kind, Some(fix))),
-            KindOf::Unimported(..) | KindOf::None => None,
+        if let Some(package) = self.bound(name) {
+            return package.kind.map(|kind| (kind, None));
+        }
+        let package = of_kind(name)?;
+        let kind = package.kind?;
+        if self.retired && self.retired_kind(name).is_some() {
+            Some((kind, None))
+        } else if !plugin && !self.imports(package.path) {
+            let fix = StdFix::Import {
+                path: package.path,
+                what: format!("service kind {name}"),
+            };
+            Some((kind, Some(fix)))
+        } else {
+            None
         }
     }
 
@@ -561,29 +489,6 @@ impl StdBindings {
             .into_iter()
             .filter(|path| wanted.contains(path))
             .collect()
-    }
-
-    /// What one-segment `service(name)` is among the std kinds of the file.
-    fn builtin_kind(&self, name: &str) -> KindOf {
-        if let Some(package) = self.bound(name) {
-            return match package.kinds.first() {
-                Some(kind) => KindOf::Std(kind),
-                None => KindOf::None,
-            };
-        }
-        match of_kind(name) {
-            Some(package) if self.retired && self.retired_kind(name).is_some() => {
-                KindOf::Std(kind_in(package, name))
-            }
-            Some(package) if !self.imports(package.path) => KindOf::Unimported(
-                kind_in(package, name),
-                StdFix::Import {
-                    path: package.path,
-                    what: format!("service kind {name}"),
-                },
-            ),
-            _ => KindOf::None,
-        }
     }
 
     /// The std type `segments` name in the file, once they are known to name no struct,
@@ -687,15 +592,6 @@ impl StdBindings {
     }
 }
 
-/// `name` as package `package` spells its kind: the same name, as a `'static` str.
-fn kind_in(package: &'static StdPackage, name: &str) -> &'static str {
-    package
-        .kinds
-        .iter()
-        .find(|k| **k == name)
-        .expect("the package provides the kind")
-}
-
 /// The checked type of `package`'s type `ty`.
 fn type_of(package: &StdPackage, ty: &str) -> Option<Type> {
     if !package.types.contains(&ty) {
@@ -712,7 +608,8 @@ fn type_of(package: &StdPackage, ty: &str) -> Option<Type> {
         "core" => Type::core(ty),
         "core:webhook" => Some(Type::WebhookRequest),
         "core:time" => Some(Type::Time),
-        path => ErrorOf::std(path.trim_start_matches("core:")).map(Type::Error),
+        // fs, git, daemon, strconv and json, whose one type is their error.
+        _ => Some(Type::Error(ErrorOf::Std(package.binds))),
     }
 }
 
@@ -740,18 +637,6 @@ pub(crate) enum StdType {
     Unknown(String),
     /// Not a std type's spelling.
     NotStd,
-}
-
-/// What a one-segment service kind is among the std kinds of a file.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum KindOf {
-    /// A kind of a std package the file imports; it wins over a plugin of that name.
-    Std(&'static str),
-    /// A kind of a std package the file does not import under any name: a plugin of
-    /// that name wins over it.
-    Unimported(&'static str, StdFix),
-    /// No std kind.
-    None,
 }
 
 /// A std name a file uses without its import, or an old spelling of one: an error whose
@@ -881,10 +766,7 @@ mod tests {
             crate::schema::AGENT_KINDS,
             "every compiled agent kind has one vendor package"
         );
-        let kinds: Vec<&str> = PACKAGES
-            .iter()
-            .flat_map(|p| p.kinds.iter().copied())
-            .collect();
+        let kinds: Vec<&str> = PACKAGES.iter().filter_map(|p| p.kind).collect();
         let mut compiled = crate::schema::TRIGGER_KINDS.to_vec();
         compiled.sort_unstable();
         let mut sorted = kinds.clone();
@@ -896,8 +778,8 @@ mod tests {
         for path in SCHEDULE_PACKAGES {
             let package = known(path);
             assert_eq!(
-                (package.kinds, package.agent, package.namespace),
-                (&[package.binds][..], None, false),
+                (package.kind, package.agent, package.namespace),
+                (Some(package.binds), None, false),
                 "{path} is core:fswatch's shape"
             );
         }
@@ -1105,26 +987,26 @@ mod tests {
             ("core:interval", "every"),
             ("core:webhook", "hook"),
         ]);
-        assert_eq!(kinds.builtin_kind("daily"), KindOf::Std("daily"));
-        assert_eq!(kinds.builtin_kind("every"), KindOf::Std("interval"));
-        assert_eq!(kinds.builtin_kind("hook"), KindOf::Std("webhook"));
-        assert_eq!(kinds.builtin_kind("webhook"), KindOf::None);
-        assert_eq!(kinds.builtin_kind("interval"), KindOf::None);
+        assert_eq!(kinds.service_kind("daily", false), Some(("daily", None)));
+        assert_eq!(kinds.service_kind("every", false), Some(("interval", None)));
+        assert_eq!(kinds.service_kind("hook", false), Some(("webhook", None)));
+        assert_eq!(kinds.service_kind("webhook", false), None);
+        assert_eq!(kinds.service_kind("interval", false), None);
         assert!(matches!(
-            none.builtin_kind("fswatch"),
-            KindOf::Unimported("fswatch", _)
+            none.service_kind("fswatch", false),
+            Some(("fswatch", Some(_)))
         ));
         assert!(matches!(
-            none.builtin_kind("hourly"),
-            KindOf::Unimported(
+            none.service_kind("hourly", false),
+            Some((
                 "hourly",
-                StdFix::Import {
+                Some(StdFix::Import {
                     path: "core:hourly",
                     ..
-                }
-            )
+                })
+            ))
         ));
-        assert_eq!(none.builtin_kind("nightly"), KindOf::None);
+        assert_eq!(none.service_kind("nightly", false), None);
         assert!(none
             .service_kind("fswatch", false)
             .is_some_and(|(_, s)| s.is_some()));
@@ -1146,17 +1028,20 @@ mod tests {
     fn the_retired_schedule_import_stands_for_the_kinds_written_bare() {
         let mut retired = bindings(&[("core:manual", "manual"), ("core:interval", "every")]);
         retired.import_retired();
-        assert_eq!(retired.builtin_kind("daily"), KindOf::Std("daily"));
+        assert_eq!(retired.service_kind("daily", false), Some(("daily", None)));
         assert_eq!(retired.service_kind("daily", true), Some(("daily", None)));
-        assert_eq!(retired.builtin_kind("manual"), KindOf::Std("manual"));
         assert_eq!(
-            retired.builtin_kind("interval"),
-            KindOf::None,
+            retired.service_kind("manual", false),
+            Some(("manual", None))
+        );
+        assert_eq!(
+            retired.service_kind("interval", false),
+            None,
             "imported under another name"
         );
         assert!(matches!(
-            retired.builtin_kind("fswatch"),
-            KindOf::Unimported("fswatch", _)
+            retired.service_kind("fswatch", false),
+            Some(("fswatch", Some(_)))
         ));
         assert_eq!(
             retired.retired_imports(["manual", "monthly", "daily", "daily", "fswatch", "interval"]),

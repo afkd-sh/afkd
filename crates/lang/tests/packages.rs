@@ -17,7 +17,7 @@ use afkd_lang::{
     load, load_from, resolve, InstalledPlugin, LoadOptions, LoadedPackage, PackageOrigin,
     PluginShape, Program, Tree,
 };
-use support::{env_of, values, with_env};
+use support::{env_of, rendered, values, with_env};
 use tempfile::TempDir;
 
 /// A `.afkd` file that is an error wherever it is read.
@@ -176,7 +176,7 @@ fn a_tree_without_package_lines_loads() {
     // Identities are `package.name`, the package being the directory's name (§3.6).
     let env = env_of(&[]);
     let resolved = resolve(&program, &with_env(&[], &env));
-    assert_eq!(resolved.render_diagnostics(&program), "");
+    assert_eq!(rendered(&program, &resolved.diagnostics), "");
     assert_eq!(
         values(&resolved, "shared"),
         r#"develop [shared.develop] = -
@@ -462,7 +462,7 @@ fn a_conf_pack_imported_under_as_keeps_its_identity() {
     let env = env_of(&[]);
     let resolved = resolve(&program, &with_env(&installed, &env));
     assert_eq!(
-        program.render_diagnostics() + &resolved.render_diagnostics(&program),
+        program.render_diagnostics() + &rendered(&program, &resolved.diagnostics),
         ""
     );
     assert_eq!(packages(&program), ["main", "notes"]);

@@ -58,7 +58,7 @@ use std::sync::Arc;
 use crate::ast::{self, TypeKind};
 use crate::diag::Span;
 use crate::naming::Case;
-use crate::package::FileId;
+use crate::package::{leaf, FileId};
 
 /// A checked type.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -418,10 +418,7 @@ impl AgentKind {
                 install,
                 kind,
                 main,
-            } => {
-                let leaf = install.rsplit('/').next().unwrap_or(install);
-                format!("{leaf}.{}", worker_type(kind, *main, suffix))
-            }
+            } => format!("{}.{}", leaf(install), worker_type(kind, *main, suffix)),
         }
     }
 }
@@ -448,16 +445,8 @@ pub(crate) const VENDOR_TYPES: [&str; 3] = ["Agent", "Reply", "Session"];
 /// Whose error type a [`Type::Error`] is (§5.4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ErrorOf {
-    /// `fs.Error`: `message` and the `path` the call was given.
-    Fs,
-    /// `git.Error`: `message`.
-    Git,
-    /// `daemon.Error`: `message` and the `service` the call named.
-    Daemon,
-    /// `strconv.Error`: `message`.
-    Strconv,
-    /// `json.Error`: `message` and the `path` the call was given.
-    Json,
+    /// A std package's `<name>.Error`: `fs`, `git`, `daemon`, `strconv` or `json`.
+    Std(&'static str),
     /// A plugin's `<leaf>.Error`, which afkd provides for every imported provider.
     Plugin {
         /// The plugin's install name, `@scope/name`.
@@ -465,32 +454,12 @@ pub enum ErrorOf {
     },
 }
 
-impl ErrorOf {
-    /// The std package `ns`'s error, if it owns one.
-    pub fn std(ns: &str) -> Option<ErrorOf> {
-        Some(match ns {
-            "fs" => ErrorOf::Fs,
-            "git" => ErrorOf::Git,
-            "daemon" => ErrorOf::Daemon,
-            "strconv" => ErrorOf::Strconv,
-            "json" => ErrorOf::Json,
-            _ => return None,
-        })
-    }
-}
-
 /// The owning package as a file writes it: `fs`, or a plugin's leaf.
 impl fmt::Display for ErrorOf {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ErrorOf::Fs => f.write_str("fs"),
-            ErrorOf::Git => f.write_str("git"),
-            ErrorOf::Daemon => f.write_str("daemon"),
-            ErrorOf::Strconv => f.write_str("strconv"),
-            ErrorOf::Json => f.write_str("json"),
-            ErrorOf::Plugin { install } => {
-                f.write_str(install.rsplit('/').next().unwrap_or(install))
-            }
+            ErrorOf::Std(ns) => f.write_str(ns),
+            ErrorOf::Plugin { install } => f.write_str(leaf(install)),
         }
     }
 }
@@ -544,10 +513,7 @@ impl fmt::Display for Type {
             Type::Outcome => f.write_str("core.Outcome"),
             Type::WebhookRequest => f.write_str("webhook.Request"),
             Type::Time => f.write_str("time.Time"),
-            Type::Handle { install, name } => {
-                let leaf = install.rsplit('/').next().unwrap_or(install);
-                write!(f, "{leaf}.{name}")
-            }
+            Type::Handle { install, name } => write!(f, "{}.{name}", leaf(install)),
             Type::Struct { name, .. } | Type::Schema { name, .. } => f.write_str(name),
             Type::Error(of) => write!(f, "{of}.Error"),
             Type::ProcessResult => f.write_str("core.Process_Result"),
@@ -633,9 +599,9 @@ pub(crate) fn builtin_field(
         ),
         Type::Error(of) => {
             let fields: &[&str] = match of {
-                ErrorOf::Fs | ErrorOf::Json => &FS_ERROR_FIELDS,
-                ErrorOf::Daemon => &DAEMON_ERROR_FIELDS,
-                ErrorOf::Git | ErrorOf::Strconv | ErrorOf::Plugin { .. } => &ERROR_FIELDS,
+                ErrorOf::Std("fs" | "json") => &FS_ERROR_FIELDS,
+                ErrorOf::Std("daemon") => &DAEMON_ERROR_FIELDS,
+                ErrorOf::Std(_) | ErrorOf::Plugin { .. } => &ERROR_FIELDS,
             };
             (fields.contains(&name).then_some(Type::String), fields)
         }
@@ -768,6 +734,22 @@ pub(crate) enum ParamTy {
     Command,
 }
 
+impl ParamTy {
+    /// The type a proc's parameter of it has as a local or in its proc value's type:
+    /// `Unknown` for a kind that is no one type, which only std functions take.
+    pub(crate) fn ty(&self) -> Type {
+        match self {
+            ParamTy::Is(ty) => ty.clone(),
+            ParamTy::Sized
+            | ParamTy::AnyMap
+            | ParamTy::Key
+            | ParamTy::AnyList
+            | ParamTy::Item
+            | ParamTy::Command => Type::Unknown,
+        }
+    }
+}
+
 /// Whether a call may leave a parameter out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Presence {
@@ -863,8 +845,8 @@ mod tests {
             main: true,
         })));
         assert!(Type::Unknown.fits(&claude));
-        assert!(Type::Error(ErrorOf::Fs).fits(&Type::Unknown));
-        assert!(!Type::Error(ErrorOf::Fs).fits(&Type::Error(ErrorOf::Daemon)));
+        assert!(Type::Error(ErrorOf::Std("fs")).fits(&Type::Unknown));
+        assert!(!Type::Error(ErrorOf::Std("fs")).fits(&Type::Error(ErrorOf::Std("daemon"))));
         assert!(!Type::Int.fits(&Type::Duration));
     }
 
@@ -932,11 +914,11 @@ mod tests {
             install: "@acme/kanban".into(),
         };
         let shown: Vec<String> = [
-            ErrorOf::Fs,
-            ErrorOf::Git,
-            ErrorOf::Daemon,
-            ErrorOf::Strconv,
-            ErrorOf::Json,
+            ErrorOf::Std("fs"),
+            ErrorOf::Std("git"),
+            ErrorOf::Std("daemon"),
+            ErrorOf::Std("strconv"),
+            ErrorOf::Std("json"),
             kanban,
         ]
         .into_iter()
@@ -953,25 +935,24 @@ mod tests {
                 "kanban.Error"
             ]
         );
-        assert_eq!(with_article(&Type::Error(ErrorOf::Fs)), "an fs.Error");
         assert_eq!(
-            with_article(&Type::optional(Type::Error(ErrorOf::Daemon))),
+            with_article(&Type::Error(ErrorOf::Std("fs"))),
+            "an fs.Error"
+        );
+        assert_eq!(
+            with_article(&Type::optional(Type::Error(ErrorOf::Std("daemon")))),
             "a daemon.Error?"
         );
         assert_eq!(
-            with_article(&Type::optional(Type::Error(ErrorOf::Strconv))),
+            with_article(&Type::optional(Type::Error(ErrorOf::Std("strconv")))),
             "a strconv.Error?"
         );
         assert_eq!(
-            with_article(&Type::optional(Type::Error(ErrorOf::Json))),
+            with_article(&Type::optional(Type::Error(ErrorOf::Std("json")))),
             "a json.Error?"
         );
-        assert!(!Type::Error(ErrorOf::Fs).comparable());
-        assert!(!Type::Error(ErrorOf::Fs).interpolates());
-        assert_eq!(ErrorOf::std("daemon"), Some(ErrorOf::Daemon));
-        assert_eq!(ErrorOf::std("strconv"), Some(ErrorOf::Strconv));
-        assert_eq!(ErrorOf::std("json"), Some(ErrorOf::Json));
-        assert_eq!(ErrorOf::std("afkd"), None);
+        assert!(!Type::Error(ErrorOf::Std("fs")).comparable());
+        assert!(!Type::Error(ErrorOf::Std("fs")).interpolates());
     }
 
     #[test]
@@ -1100,15 +1081,15 @@ mod tests {
         );
         assert_eq!(builtin_field(&card, "id"), None);
         assert_eq!(
-            builtin_field(&Type::Error(ErrorOf::Fs), "code").map(|(ty, _)| ty),
+            builtin_field(&Type::Error(ErrorOf::Std("fs")), "code").map(|(ty, _)| ty),
             Some(None)
         );
         assert_eq!(
-            builtin_field(&Type::Error(ErrorOf::Daemon), "service"),
+            builtin_field(&Type::Error(ErrorOf::Std("daemon")), "service"),
             Some((Some(Type::String), &DAEMON_ERROR_FIELDS[..]))
         );
         assert_eq!(
-            builtin_field(&Type::Error(ErrorOf::Git), "path").map(|(ty, _)| ty),
+            builtin_field(&Type::Error(ErrorOf::Std("git")), "path").map(|(ty, _)| ty),
             Some(None)
         );
         assert_eq!(

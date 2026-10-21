@@ -7,7 +7,7 @@ mod support;
 
 use std::path::Path;
 
-use afkd_lang::{resolve, ImportedPlugin, PluginShape};
+use afkd_lang::{resolve, ImportedPlugin, PluginShape, Severity};
 use support::{assert_check, config_dir, env_of, load_dir, provider, typecheck, with_env};
 
 /// The main file of a tree whose package `apps` holds the files under test.
@@ -212,7 +212,10 @@ fn an_as_equal_to_the_default_name_binds_as_without_it() {
     let program = load_dir(dir.path(), &[]);
     let env = env_of(&[]);
     let resolved = resolve(&program, &with_env(&[], &env));
-    assert!(!resolved.has_errors());
+    assert!(resolved
+        .diagnostics
+        .iter()
+        .all(|d| d.diagnostic.severity != Severity::Error));
     assert_eq!(
         resolved.packages["main"].names["LIMIT"]
             .value

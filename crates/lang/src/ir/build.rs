@@ -859,7 +859,10 @@ impl<'a> Builder<'a> {
         fields: &[FieldInit],
     ) -> Option<Value> {
         let resolved = self.resolved;
-        let Some((pkg, decl)) = resolved.struct_named(self.program, cx.file, name) else {
+        let struct_decl = resolved
+            .decl_named(self.program, cx.file, name)
+            .filter(|(_, decl)| matches!(decl.value, DeclValue::Struct(_)));
+        let Some((pkg, decl)) = struct_decl else {
             self.not_known(cx.file, span);
             return None;
         };

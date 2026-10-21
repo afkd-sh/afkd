@@ -94,7 +94,7 @@ pub struct InstalledPlugin {
 impl InstalledPlugin {
     /// The last segment of the name (§16.2), which names a conf pack's package.
     pub fn leaf(&self) -> &str {
-        self.name.rsplit('/').next().unwrap_or(&self.name)
+        leaf(&self.name)
     }
 
     /// The plugin config file beside the install directory, `plugins/@scope/name.afkd`
@@ -125,6 +125,17 @@ pub struct FileDiagnostic {
     pub file: FileId,
     /// The diagnostic.
     pub diagnostic: Diagnostic,
+}
+
+/// Drops each repeat of a diagnostic, the same message at the same span of the same
+/// file, and sorts the rest by file and position.
+pub(crate) fn settle(diags: &mut Vec<FileDiagnostic>) {
+    let mut seen = HashSet::new();
+    diags.retain(|d| {
+        let span = d.diagnostic.span;
+        seen.insert((d.file, span.start, span.end, d.diagnostic.message.clone()))
+    });
+    diags.sort_by_key(|d| (d.file, d.diagnostic.span.start));
 }
 
 /// What [`load`] returns: the loaded packages and every diagnostic of the load.
@@ -380,7 +391,7 @@ pub const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 /// `main` is at depth 0, a package it imports at 1.
 pub const MAX_IMPORT_DEPTH: usize = 64;
 
-const MAIN: &str = "main";
+pub(crate) const MAIN: &str = "main";
 
 /// The extension of every file in the language (§2.1).
 const EXT: &str = "afkd";
@@ -618,15 +629,11 @@ impl<'a> Loader<'a> {
         let Some(entries) = self.list(&root) else {
             return;
         };
-        let mut paths = Vec::new();
-        for file in entries {
-            if file.kind != EntryKind::File || file.hidden() {
-                continue;
-            }
-            if file.is_package_file() && file.name != TOP_FILE && Some(&*file.name) != entry_name {
-                paths.push(file.path);
-            }
-        }
+        let paths = entries
+            .into_iter()
+            .filter(|f| f.is_package_file() && f.name != TOP_FILE && Some(&*f.name) != entry_name)
+            .map(|f| f.path)
+            .collect();
         let files = self.read_package(paths);
         let main = self.tree.get_mut(MAIN).expect("the entry file made main");
         main.files.extend(files);
@@ -1138,8 +1145,9 @@ fn has_ext(path: &Path, ext: &str) -> bool {
     path.extension() == Some(OsStr::new(ext))
 }
 
-/// The last segment of an import path, the package's name (§3.1).
-fn leaf(path: &str) -> &str {
+/// The last segment of an import path, the package's name (§3.1), or of a plugin's
+/// install name (§16.2).
+pub(crate) fn leaf(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 

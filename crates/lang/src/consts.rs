@@ -916,7 +916,7 @@ impl<'p> Resolver<'p, '_> {
         instance: &'p InstanceDecl,
         identity: String,
     ) -> Option<Value> {
-        let (pkg, decl) = self.schema_named(cx.file, &instance.schema)?;
+        let (pkg, decl) = self.decl_named(cx.file, &instance.schema)?;
         let DeclValue::Schema(schema) = &decl.value else {
             return None;
         };
@@ -1029,7 +1029,9 @@ impl<'p> Resolver<'p, '_> {
                 ok.then(|| Value::Map(Entries::first_wins(map)))
             }
             (TypeKind::Named(name), ExprKind::Name(word))
-                if self.enum_named(schema_file, name).is_some() =>
+                if self
+                    .decl_named(schema_file, name)
+                    .is_some_and(|(_, d)| matches!(d.value, DeclValue::Enum(_))) =>
             {
                 Some(Value::Str(word.clone()))
             }

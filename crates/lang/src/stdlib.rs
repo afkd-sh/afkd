@@ -36,16 +36,8 @@ enum StdTy {
     Sandbox,
     Service,
     Queue,
-    /// `fs.Error?`
-    FsError,
-    /// `daemon.Error?`
-    DaemonError,
-    /// `strconv.Error?`
-    StrconvError,
-    /// `json.Error?`
-    JsonError,
-    /// `git.Error?`
-    GitError,
+    /// The std package's `<name>.Error?`: `fs.Error?`.
+    Error(&'static str),
     /// `string?`
     OptStr,
     /// `bool?`
@@ -105,11 +97,7 @@ impl StdTy {
             StdTy::Sandbox => Type::Sandbox,
             StdTy::Service => Type::Service,
             StdTy::Queue => Type::Queue,
-            StdTy::FsError => Type::optional(Type::Error(ErrorOf::Fs)),
-            StdTy::DaemonError => Type::optional(Type::Error(ErrorOf::Daemon)),
-            StdTy::StrconvError => Type::optional(Type::Error(ErrorOf::Strconv)),
-            StdTy::JsonError => Type::optional(Type::Error(ErrorOf::Json)),
-            StdTy::GitError => Type::optional(Type::Error(ErrorOf::Git)),
+            StdTy::Error(ns) => Type::optional(Type::Error(ErrorOf::Std(ns))),
             StdTy::OptStr => Type::optional(Type::String),
             StdTy::OptBool => Type::optional(Type::Bool),
             StdTy::OptInt => Type::optional(Type::Int),
@@ -240,19 +228,19 @@ const fn fun(
 /// A strconv parse's failure (§14.9): the number beside it is `0`, and there is no one-value
 /// form.
 const PARSE_ERROR: ErrorValue = ErrorValue {
-    error: StdTy::StrconvError,
+    error: StdTy::Error("strconv"),
     name: "n",
 };
 
 /// A json single getter's failure (§14.10): the value beside it is `nil`.
 const JSON_ONE: ErrorValue = ErrorValue {
-    error: StdTy::JsonError,
+    error: StdTy::Error("json"),
     name: "value",
 };
 
 /// A json list getter's failure (§14.10): the list beside it is empty.
 const JSON_LIST: ErrorValue = ErrorValue {
-    error: StdTy::JsonError,
+    error: StdTy::Error("json"),
     name: "values",
 };
 
@@ -314,7 +302,7 @@ static FUNCTIONS: &[StdFn] = &[
     // §14.2
     StdFn {
         error_value: Some(ErrorValue {
-            error: StdTy::FsError,
+            error: StdTy::Error("fs"),
             name: "text",
         }),
         ..fun(
@@ -328,7 +316,7 @@ static FUNCTIONS: &[StdFn] = &[
         Some("fs"),
         "write_file",
         &[pos("path", StdTy::Str), pos("text", StdTy::Str)],
-        Some(StdTy::FsError),
+        Some(StdTy::Error("fs")),
     ),
     fun(
         Some("fs"),
@@ -355,7 +343,7 @@ static FUNCTIONS: &[StdFn] = &[
             pos("path", StdTy::Str),
             named("parents", StdTy::Bool, Presence::Default),
         ],
-        Some(StdTy::FsError),
+        Some(StdTy::Error("fs")),
     ),
     fun(
         Some("fs"),
@@ -364,7 +352,7 @@ static FUNCTIONS: &[StdFn] = &[
             pos("path", StdTy::Str),
             named("force", StdTy::Bool, Presence::Default),
         ],
-        Some(StdTy::FsError),
+        Some(StdTy::Error("fs")),
     ),
     fun(
         Some("fs"),
@@ -374,47 +362,47 @@ static FUNCTIONS: &[StdFn] = &[
             named("recursive", StdTy::Bool, Presence::Default),
             named("force", StdTy::Bool, Presence::Default),
         ],
-        Some(StdTy::FsError),
+        Some(StdTy::Error("fs")),
     ),
     // §14.3
     fun(
         Some("daemon"),
         "start",
         SERVICE_ACTION,
-        Some(StdTy::DaemonError),
+        Some(StdTy::Error("daemon")),
     ),
     fun(
         Some("daemon"),
         "stop",
         SERVICE_ACTION,
-        Some(StdTy::DaemonError),
+        Some(StdTy::Error("daemon")),
     ),
     fun(
         Some("daemon"),
         "restart",
         SERVICE_ACTION,
-        Some(StdTy::DaemonError),
+        Some(StdTy::Error("daemon")),
     ),
     fun(
         Some("daemon"),
         "run",
         SERVICE_ACTION,
-        Some(StdTy::DaemonError),
+        Some(StdTy::Error("daemon")),
     ),
     // §14.4
-    fun(Some("daemon"), "reload", &[], Some(StdTy::DaemonError)),
-    fun(Some("daemon"), "quit", &[], Some(StdTy::DaemonError)),
+    fun(Some("daemon"), "reload", &[], Some(StdTy::Error("daemon"))),
+    fun(Some("daemon"), "quit", &[], Some(StdTy::Error("daemon"))),
     fun(
         Some("daemon"),
         "set_capacity",
         &[pos("q", StdTy::Queue), pos("capacity", StdTy::Int)],
-        Some(StdTy::DaemonError),
+        Some(StdTy::Error("daemon")),
     ),
     fun(
         Some("daemon"),
         "reset_capacity",
         &[pos("q", StdTy::Queue)],
-        Some(StdTy::DaemonError),
+        Some(StdTy::Error("daemon")),
     ),
     // §14.5
     fun(
@@ -425,7 +413,7 @@ static FUNCTIONS: &[StdFn] = &[
     ),
     StdFn {
         error_value: Some(ErrorValue {
-            error: StdTy::GitError,
+            error: StdTy::Error("git"),
             name: "merged",
         }),
         ..fun(
@@ -718,14 +706,14 @@ mod tests {
         assert!(is_merged.params[1].named_only);
         assert_eq!(
             is_merged.rets,
-            [Type::Bool, Type::optional(Type::Error(ErrorOf::Git))]
+            [Type::Bool, Type::optional(Type::Error(ErrorOf::Std("git")))]
         );
     }
 
     #[test]
     fn fs_read_file_hands_back_its_error() {
         let read = lookup(Some("fs"), "read_file").unwrap().signature();
-        let fs_error = Type::optional(Type::Error(ErrorOf::Fs));
+        let fs_error = Type::optional(Type::Error(ErrorOf::Std("fs")));
         assert_eq!(read.rets, [Type::String, fs_error.clone()]);
         let write = lookup(Some("fs"), "write_file").unwrap().signature();
         assert_eq!(write.rets, std::slice::from_ref(&fs_error));
@@ -739,7 +727,10 @@ mod tests {
         let remove_dir = lookup(Some("fs"), "remove_dir").unwrap().signature();
         assert_eq!(remove_dir.rets, [fs_error]);
         let reload = lookup(Some("daemon"), "reload").unwrap().signature();
-        assert_eq!(reload.rets, [Type::optional(Type::Error(ErrorOf::Daemon))]);
+        assert_eq!(
+            reload.rets,
+            [Type::optional(Type::Error(ErrorOf::Std("daemon")))]
+        );
         let erring: Vec<_> = FUNCTIONS
             .iter()
             .filter_map(|f| Some((f.ns, f.name, f.error_value?.name)))
@@ -786,7 +777,7 @@ mod tests {
 
     #[test]
     fn strconv_parses_return_a_number_and_an_error() {
-        let strconv_error = Type::optional(Type::Error(ErrorOf::Strconv));
+        let strconv_error = Type::optional(Type::Error(ErrorOf::Std("strconv")));
         for (name, ty) in [("parse_int", Type::Int), ("parse_float", Type::Float)] {
             let parse = lookup(Some("strconv"), name).unwrap();
             assert_eq!(parse.error_value.map(|e| e.name), Some("n"), "{name}");
@@ -808,7 +799,7 @@ mod tests {
 
     #[test]
     fn json_getters_take_text_and_a_path() {
-        let json_error = Type::optional(Type::Error(ErrorOf::Json));
+        let json_error = Type::optional(Type::Error(ErrorOf::Std("json")));
         for (name, ty) in [
             ("string", Type::optional(Type::String)),
             ("int", Type::optional(Type::Int)),
