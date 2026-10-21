@@ -4,9 +4,9 @@
 //! exit code explicitly rather than letting a parser library impose its own
 //! help/version/error behavior. Running is the **default action** (ADR-0029):
 //! `validate`, `doctor`, `status`, `top`, `unpack-skills`, `plugins`, `install`, `update`,
-//! `uninstall`, `trace`, `reload`, `runs`, `fmt`,
+//! `uninstall`, `trace`, `reload`, `runs`, `fmt`, `self-uninstall`,
 //! `queue` and the four service control verbs (`start`, `stop`, `restart`, `run`) are the
-//! **eighteen** public command words, and the bare invocation is the only way to start the
+//! **nineteen** public command words, and the bare invocation is the only way to start the
 //! daemon. The fifth service control verb is not a word but a flag: `stop --abandon`
 //! (ADR-0083 §1.4), position-free like every flag and refused beside any other command. Help is
 //! the idiomatic `-h`/`--help` flag, not a command. The **first** bare value is
@@ -15,7 +15,7 @@
 //! `./srvices` and faults on load, and `./validate` names a file). The implicit run,
 //! `validate`, `doctor` and `trace` each accept one optional positional `PATH`, and `runs`
 //! one optional positional *service*;
-//! `status`, `top`, `unpack-skills`, `plugins` and `reload` accept none; each *service* control verb
+//! `status`, `top`, `unpack-skills`, `plugins`, `reload` and `self-uninstall` accept none; each *service* control verb
 //! takes one **required** positional, the service name — `reload` is the asymmetric sixth,
 //! global like the wire command it sends, so it refuses a positional the way `status` does.
 //! The three plugin verbs (ADR-0082 §10) take one positional each, and are the only
@@ -29,7 +29,8 @@
 //! second slot is only ever fillable once its own command word has been read — so no other
 //! command's surplus refusal changes. `fmt` (ADR-0029's 2026-10-02 amendment) takes **any
 //! number** of paths, collected the same way: only once its word has been read. Its one flag,
-//! `--check`, is position-free like every flag and refused beside any other command. A surplus positional — or any positional at all to a
+//! `--check`, is position-free like every flag and refused beside any other command, and so are
+//! `self-uninstall`'s three, `--yes`, `--config` and `--dry-run`. A surplus positional — or any positional at all to a
 //! command that takes none — is unrecognized input, and so are unknown **switches**. The
 //! seven verbs join the reserved set like every command word before them, so a config file
 //! named `stop` is now spelled `./stop` (ADR-0029's escape hatch, unchanged).
@@ -156,6 +157,17 @@ pub(crate) enum Route {
     /// **one required** positional, the plugin name; `None` is a usage line + exit 2. Local
     /// like its two siblings.
     Uninstall(Option<String>),
+    /// Remove everything afkd left on this machine (`afkd self-uninstall`), asking per item
+    /// on a terminal. Takes no positional, no `--log-format` and no `@host` target: it
+    /// removes *this* host's afkd.
+    SelfUninstall {
+        /// Whether `--yes` was given: remove items 1 to 6 without asking.
+        yes: bool,
+        /// Whether `--config` was given: the operator's configuration goes too.
+        config: bool,
+        /// Whether `--dry-run` was given: list, and change nothing.
+        dry_run: bool,
+    },
     /// Render a completed run's tree from its persisted `trace.jsonl`, **offline** (no
     /// daemon, no socket; ADR-0068 decision 5). Takes **one optional** positional — a
     /// `trace.jsonl` path, a run directory, or a `<service>/<run>` under
@@ -274,6 +286,8 @@ enum Command {
     Update,
     /// Remove an installed plugin (`uninstall`, ADR-0082 §10).
     Uninstall,
+    /// Remove afkd itself from this machine (`self-uninstall`).
+    SelfUninstall,
     /// Render a past run's tree from its `trace.jsonl` offline (`trace`, ADR-0068).
     Trace,
     /// One of the five one-shot control verbs (`start`/`stop`/`restart`/`run`, and
@@ -346,6 +360,10 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     // The `--check` flag: `fmt`'s one modifier, resolved once the command word is known like
     // `--abandon`, so it is position-free.
     let mut check_seen = false;
+    // `self-uninstall`'s three flags, resolved like `--check` once the command word is known.
+    let mut yes_seen = false;
+    let mut config_seen = false;
+    let mut dry_run_seen = false;
     let mut unrecognized: Vec<String> = Vec::new();
 
     while let Some(arg) = parser.next()? {
@@ -380,6 +398,9 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
             }
             Long("abandon") => abandon_seen = true,
             Long("check") => check_seen = true,
+            Long("yes") => yes_seen = true,
+            Long("config") => config_seen = true,
+            Long("dry-run") => dry_run_seen = true,
             Value(val) => {
                 let word = val.to_string_lossy().into_owned();
                 // A `/` in the word is what tells a plugin scope from a daemon (ADR-0079
@@ -459,6 +480,10 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                         // config file named `fmt` is spelled `./fmt` — and the one command
                         // taking any number of positionals: the paths to format.
                         "fmt" => command = Some(Command::Fmt),
+                        // Reserved on the same terms — a config file named `self-uninstall` is
+                        // spelled `./self-uninstall` — and taking no positional. Not the plain
+                        // `uninstall`, which is the plugin verb's.
+                        "self-uninstall" => command = Some(Command::SelfUninstall),
                         _ => positional = Some(word),
                     }
                 } else if matches!(command, Some(Command::Fmt)) {
@@ -498,6 +523,18 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     if check_seen && !check {
         unrecognized.push("--check".to_string());
     }
+    // `--yes`, `--config` and `--dry-run` belong to `self-uninstall` alone, refused by name
+    // anywhere else.
+    let self_uninstall = command == Some(Command::SelfUninstall);
+    for (seen, flag) in [
+        (yes_seen, "--yes"),
+        (config_seen, "--config"),
+        (dry_run_seen, "--dry-run"),
+    ] {
+        if seen && !self_uninstall {
+            unrecognized.push(flag.to_string());
+        }
+    }
     // `fmt -` writes the formatted text to stdout, so it formats stdin alone: beside a path —
     // or a second `-` — the text and the changed-path list would share one stream. Every value
     // but the one `-` is refused, with the spelling that works.
@@ -531,6 +568,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                     | Command::Runs
                     | Command::Queue
                     | Command::Fmt
+                    | Command::SelfUninstall
             )
         )
     {
@@ -547,13 +585,12 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
             unrecognized.push("--managed".to_string());
         }
     }
-    // A target names a daemon, so only the daemon-facing commands may consume it: `top`,
-    // `status`, `reload`, `runs`, `queue`, `doctor`, `validate` and the five service control
-    // verbs (ADR-0079 §2a/§2b/§2d/§2e/§2f/§2g). Anywhere else — including the implicit run —
-    // the selector is unrecognized input, refused by the token as typed, sigil included.
-    // Placed before the refusal check below, so `afkd @orion` and `afkd @orion --help`
-    // refuse rather than running or printing help: that precedence is the existing one,
-    // inherited, not re-implemented.
+    // A target names a daemon, so only the daemon-facing commands may consume it: `top`, `status`,
+    // `reload`, `runs`, `queue`, `doctor`, `validate` and the five service control verbs (ADR-0079
+    // §2a/§2b/§2d/§2e/§2f/§2g). Anywhere else — including the implicit run — the selector is
+    // unrecognized input, refused by the token as typed, sigil included. Placed before the refusal
+    // check below, so `afkd @orion` and `afkd @orion --help` refuse rather than running or printing
+    // help: that precedence is the existing one, inherited, not re-implemented.
     let mut host_local = None;
     if !matches!(
         command,
@@ -593,6 +630,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                 | Command::UnpackSkills
                 | Command::Plugins
                 | Command::Reload
+                | Command::SelfUninstall
         )
     ) || (matches!(command, Some(Command::Doctor | Command::Validate)) && target.is_some())
     {
@@ -727,6 +765,13 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
             paths: fmt_paths,
             check,
         }),
+        // `self-uninstall` carries its three flags; a positional and a target were refused
+        // above.
+        Some(Command::SelfUninstall) => Ok(Route::SelfUninstall {
+            yes: yes_seen,
+            config: config_seen,
+            dry_run: dry_run_seen,
+        }),
     }
 }
 
@@ -746,7 +791,7 @@ fn remote_config_word(command: Option<Command>) -> Option<&'static str> {
 
 /// The `→` line for a target given to a **host-local** command (ADR-0079 §2j): the five
 /// verbs that read and write the plugins and skills trees of the machine they run on, and
-/// that no wire command carries. `None` for every other command — `trace` included, whose
+/// that no wire command carries — and `self-uninstall`, which removes afkd from it. `None` for every other command — `trace` included, whose
 /// remote form is its own change, and the bare run, which has no verb to name.
 ///
 /// Five literal sentences rather than one interpolated one: `plugins` *lists* where the
@@ -768,6 +813,9 @@ fn host_local_hint(command: Option<Command>) -> Option<&'static str> {
         }
         Some(Command::UnpackSkills) => {
             Some("unpack-skills writes this host's own skills tree: run it on that host instead")
+        }
+        Some(Command::SelfUninstall) => {
+            Some("self-uninstall removes this host's own afkd: run it on that host instead")
         }
         _ => None,
     }
@@ -2439,5 +2487,86 @@ mod tests {
             route(&["my.conf", "--bogus"]),
             Route::unrecognized(vec!["--bogus".into()])
         );
+    }
+
+    #[test]
+    fn self_uninstall_routes_with_its_flags_anywhere() {
+        let route_of = |yes, config, dry_run| Route::SelfUninstall {
+            yes,
+            config,
+            dry_run,
+        };
+        assert_eq!(route(&["self-uninstall"]), route_of(false, false, false));
+        for args in [
+            &["self-uninstall", "--yes", "--config"][..],
+            &["--config", "self-uninstall", "--yes"],
+            &["--yes", "--config", "self-uninstall"],
+        ] {
+            assert_eq!(route(args), route_of(true, true, false), "{args:?}");
+        }
+        assert_eq!(
+            route(&["self-uninstall", "--dry-run"]),
+            route_of(false, false, true)
+        );
+        assert_eq!(
+            route(&["--dry-run", "self-uninstall", "--yes"]),
+            route_of(true, false, true)
+        );
+        // Only the bare word is the command: a config file of that name is `./self-uninstall`.
+        assert_eq!(
+            route(&["./self-uninstall"]),
+            Route::Run {
+                path: Some("./self-uninstall".into()),
+                json: false,
+                managed: false
+            }
+        );
+    }
+
+    #[test]
+    fn self_uninstall_refuses_what_is_not_its_own() {
+        // Its three flags are its alone, refused by name beside any other command or none.
+        for flag in ["--yes", "--config", "--dry-run"] {
+            for args in [
+                &["fmt", flag][..],
+                &["status", flag],
+                &[flag],
+                &["uninstall", "x", flag],
+            ] {
+                assert_eq!(
+                    route(args),
+                    Route::unrecognized(vec![flag.into()]),
+                    "{args:?}"
+                );
+            }
+        }
+        // No positional: it removes this host's afkd, not a config file's.
+        assert_eq!(
+            route(&["self-uninstall", "daemon.afkd"]),
+            Route::unrecognized(vec!["daemon.afkd".into()])
+        );
+        assert_eq!(
+            route(&["self-uninstall", "--log-format=json"]),
+            Route::unrecognized(vec!["--log-format".into()])
+        );
+        assert_eq!(
+            route(&["self-uninstall", "--managed"]),
+            Route::unrecognized(vec!["--managed".into()])
+        );
+        // A target is refused with the host-local rule, whichever end it is typed at.
+        let hint = "self-uninstall removes this host's own afkd: run it on that host instead";
+        for args in [
+            &["@orion", "self-uninstall"][..],
+            &["self-uninstall", "--yes", "@orion"],
+        ] {
+            assert_eq!(
+                route(args),
+                Route::Unrecognized {
+                    words: vec!["@orion".into()],
+                    hint: Some(hint.into()),
+                },
+                "{args:?}"
+            );
+        }
     }
 }

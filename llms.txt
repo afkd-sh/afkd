@@ -80,6 +80,10 @@ afkd update [NAME]                        advance one installed plugin, or every
                                           afkd itself
 afkd uninstall NAME                       remove an installed plugin: its directory under
                                           plugins/
+afkd self-uninstall [--yes [--config]] [--dry-run]
+                                          remove everything afkd left on this host, asking per
+                                          item; --yes keeps only your config, --config takes it
+                                          too, --dry-run only lists
 afkd [@host[:port]] runs [SERVICE]        list a daemon's run corpus, newest first; the
                                           <svc>/<run> pair feeds afkd trace
 afkd trace <svc>/<run>                    render a completed run's tree offline from its

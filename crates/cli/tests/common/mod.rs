@@ -146,7 +146,7 @@ pub(crate) fn clear_layout_env(cmd: &mut Command) -> &mut Command {
 ///   pdeathsig disposition only for set-uid / set-gid / file-capability images; the
 ///   dev `afkd` is none of those, so the arming outlives the exec — it is not a
 ///   non-bug to be removed.
-fn arm_pdeathsig(cmd: &mut Command) {
+pub(crate) fn arm_pdeathsig(cmd: &mut Command) {
     use std::os::unix::process::CommandExt;
     // SAFETY: the closure runs in the forked child before `execve`, so it must be
     // async-signal-safe — a single `prctl` is. It never touches the parent's memory.

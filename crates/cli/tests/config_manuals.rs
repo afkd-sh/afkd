@@ -4335,17 +4335,27 @@ fn every_option_the_cli_pages_name_is_accepted() {
     // afkd does not know refuses with exit 2 — which makes this one probe both a green
     // and a red. The trailing `console` feeds `--log-format` its value and is a harmless
     // first positional for everything else. A flag scoped to one command is only accepted
-    // beside it, so the probe hands such a flag its owning command word first.
-    const COMMAND_SCOPED_FLAGS: &[(&str, &str)] = &[("--abandon", "stop"), ("--check", "fmt")];
+    // beside it, so the probe hands such a flag its owning command word first — and no
+    // trailing value: every scoped flag is a boolean, and `self-uninstall` refuses any
+    // positional at all.
+    const COMMAND_SCOPED_FLAGS: &[(&str, &str)] = &[
+        ("--abandon", "stop"),
+        ("--check", "fmt"),
+        ("--yes", "self-uninstall"),
+        ("--config", "self-uninstall"),
+        ("--dry-run", "self-uninstall"),
+    ];
     let dir = dir_with_config(NEUTRAL);
     let probe = |flag: &str| {
         let owner = COMMAND_SCOPED_FLAGS
             .iter()
             .find_map(|(scoped, command)| (*scoped == flag).then_some(*command));
+        let value = owner.is_none().then_some(PROBE_VALUE);
         let args: Vec<&str> = ["--help"]
             .into_iter()
             .chain(owner)
-            .chain([flag, PROBE_VALUE])
+            .chain([flag])
+            .chain(value)
             .collect();
         run_subcommand_args(dir.path(), &args).status.code()
     };

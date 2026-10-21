@@ -7,8 +7,8 @@
 //! `validate`/`doctor` modes load configuration through the CLI (ADR-0010/0014); `top`,
 //! `status`, `reload`, `runs`, `queue` and the five service control verbs
 //! (`start`/`stop`/`restart`/`run` and `stop --abandon`, ADR-0079 §2a/§2b/§2d/§2e) read it best-effort
-//! inside `afkd-app` for their client defaults, while `trace`/`unpack-skills` never load
-//! config (they do read the home), and `fmt` reads and writes only the files it is given. The version and help paths resolve entirely from the
+//! inside `afkd-app` for their client defaults, and `self-uninstall` for the directories
+//! its services used, while `trace`/`unpack-skills` never load config (they do read the home), and `fmt` reads and writes only the files it is given. The version and help paths resolve entirely from the
 //! parsed arguments and the compile-time version string, and never touch the filesystem.
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
@@ -18,11 +18,11 @@ mod args;
 mod progress;
 mod render;
 
-use std::io::{self, IsTerminal};
+use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use afkd_app::{default_config_path, plan_run, Outcome, RunPlan};
+use afkd_app::{default_config_path, plan_run, Item, ItemKind, Outcome, RunPlan};
 use anyhow::Result;
 
 use crate::args::Route;
@@ -117,7 +117,142 @@ fn run() -> Result<Outcome> {
             target,
         } => queue_mode(queue, parallelism, target),
         Route::Fmt { paths, check } => fmt_mode(paths, check),
+        Route::SelfUninstall {
+            yes,
+            config,
+            dry_run,
+        } => self_uninstall_mode(yes, config, dry_run),
     }
+}
+
+/// The `afkd self-uninstall` mode: list everything afkd left on this machine, decide what
+/// goes — `--yes`, or one question per item on a terminal — stop the daemon, and remove
+/// it. The survey, the stop and every removal live in `afkd-app`; the CLI only asks and
+/// renders.
+///
+/// Nothing changes, the daemon included, under `--dry-run` (exit 0) or off a terminal
+/// without `--yes` (the list, a usage line, exit 2). Exit 1 when the daemon would not stop
+/// — nothing is removed then — or when anything chosen was left behind.
+fn self_uninstall_mode(yes: bool, config: bool, dry_run: bool) -> Result<Outcome> {
+    let survey = afkd_app::survey_self_uninstall()?;
+    render::self_uninstall_list(&survey);
+    if survey.items.is_empty() {
+        return Ok(Outcome::Success);
+    }
+    let chosen = if dry_run {
+        render::self_uninstall_dry_run(&unattended(&survey.items, config));
+        return Ok(Outcome::Success);
+    } else if yes {
+        unattended(&survey.items, config)
+    } else if io::stdin().is_terminal() {
+        // `--config` turns the configuration's default to yes; every other default is the
+        // item's own.
+        let questions: Vec<(&str, bool)> = survey
+            .items
+            .iter()
+            .map(|item| {
+                let config_yes = config && item.kind == ItemKind::Config;
+                (item.label.as_str(), item.default_yes || config_yes)
+            })
+            .collect();
+        choose(&questions, &mut io::stdin().lock(), &mut io::stderr())
+    } else {
+        render::self_uninstall_usage();
+        return Ok(Outcome::Usage);
+    };
+    if !chosen.contains(&true) {
+        return Ok(Outcome::Success);
+    }
+    if let Err(refusal) = afkd_app::stop_daemon(&survey) {
+        render::self_uninstall_refusal(&refusal);
+        return Ok(Outcome::Failure);
+    }
+
+    let last = |item: &Item| matches!(item.kind, ItemKind::Config | ItemKind::Binary);
+    let picked = |want_last: bool| {
+        survey
+            .items
+            .iter()
+            .zip(&chosen)
+            .filter(move |(item, chosen)| **chosen && last(item) == want_last)
+            .map(|(item, _)| item)
+    };
+    let mut clean = true;
+    // An item the survey did not find is as gone as one removed: the state dir is swept
+    // once neither the history nor the runtime files are left in it.
+    let found = |kind: ItemKind| survey.items.iter().any(|item| item.kind == kind);
+    let (mut history, mut runtime) = (!found(ItemKind::History), !found(ItemKind::Runtime));
+    for item in picked(false) {
+        let removal = afkd_app::remove_item(item);
+        render::self_uninstall_removal(&removal);
+        let whole = removal.skipped.is_empty();
+        clean &= whole;
+        match item.kind {
+            ItemKind::History => history = whole,
+            ItemKind::Runtime => runtime = whole,
+            _ => {}
+        }
+    }
+    if let Some(removal) = afkd_app::sweep_state_dir(&survey, history, runtime) {
+        render::self_uninstall_removal(&removal);
+        clean &= removal.skipped.is_empty();
+    }
+    let mut finale: Vec<&Item> = picked(true).collect();
+    finale.sort_by_key(|item| matches!(item.kind, ItemKind::Binary));
+    for item in finale {
+        let removal = afkd_app::remove_item(item);
+        render::self_uninstall_removal(&removal);
+        clean &= removal.skipped.is_empty();
+    }
+    Ok(match clean {
+        true => Outcome::Success,
+        false => Outcome::Failure,
+    })
+}
+
+/// What `--yes` removes: every item but the configuration, which only `--config` adds.
+fn unattended(items: &[Item], config: bool) -> Vec<bool> {
+    items
+        .iter()
+        .map(|item| config || item.kind != ItemKind::Config)
+        .collect()
+}
+
+/// Ask each `(label, default)` question in turn on `prompt`, reading the answers from
+/// `input`: an empty reply takes the default, `y`/`yes` and `n`/`no` in any case answer
+/// it, and anything else asks again. The end of input answers no for that question and
+/// every one after it.
+fn choose(
+    questions: &[(&str, bool)],
+    input: &mut impl BufRead,
+    prompt: &mut impl Write,
+) -> Vec<bool> {
+    let mut answers = Vec::with_capacity(questions.len());
+    let mut ended = false;
+    for &(label, default) in questions {
+        while !ended {
+            let _ = write!(prompt, "{}", render::self_uninstall_prompt(label, default));
+            let _ = prompt.flush();
+            let mut line = String::new();
+            if input.read_line(&mut line).unwrap_or(0) == 0 {
+                let _ = writeln!(prompt);
+                ended = true;
+                break;
+            }
+            let answer = match line.trim().to_lowercase().as_str() {
+                "" => default,
+                "y" | "yes" => true,
+                "n" | "no" => false,
+                _ => continue,
+            };
+            answers.push(answer);
+            break;
+        }
+        if ended {
+            answers.push(false);
+        }
+    }
+    answers
 }
 
 /// The `afkd fmt` mode: rewrite `.afkd` files in the canonical style, in place — or, under
@@ -733,5 +868,63 @@ fn run_mode(path: Option<String>, format: afkd_app::LogFormat, managed: bool) ->
                 config, &path, format, lock, managed,
             )?)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const QUESTIONS: [(&str, bool); 7] = [
+        ("run worktrees and afkd/run/ branches in /srv/ノート", true),
+        ("run history, logs and daemon state", true),
+        ("installed plugins", true),
+        ("the systemd user unit afkd.service, which runs afkd", false),
+        (
+            "runtime files: the run lock, the control socket and temp scratch",
+            true,
+        ),
+        ("the afkd binary /home/ゆき/.local/bin/afkd", true),
+        ("your configuration in /home/ゆき/.config/afkd", false),
+    ];
+
+    fn answers(questions: &[(&str, bool)], typed: &str) -> (Vec<bool>, String) {
+        let mut prompt = Vec::new();
+        let got = choose(questions, &mut io::Cursor::new(typed), &mut prompt);
+        (got, String::from_utf8(prompt).expect("utf-8 prompt"))
+    }
+
+    #[test]
+    fn an_empty_reply_takes_each_questions_default() {
+        let (got, prompt) = answers(&QUESTIONS, "\n\n\n\n\n\n\n");
+        assert_eq!(got, [true, true, true, false, true, true, false]);
+        assert!(prompt
+            .starts_with("Remove run worktrees and afkd/run/ branches in /srv/ノート? [Y/n] "));
+        assert!(
+            prompt.contains("Remove the systemd user unit afkd.service, which runs afkd? [y/N] ")
+        );
+        assert!(prompt.ends_with("Remove your configuration in /home/ゆき/.config/afkd? [y/N] "));
+    }
+
+    #[test]
+    fn answers_are_case_blind_and_anything_else_asks_again() {
+        let (got, prompt) = answers(&QUESTIONS[..4], "yes\nN\nmaybe\n  \t\nY\n");
+        // `maybe` re-asks the third; the blank (whitespace) reply then takes its default.
+        assert_eq!(got, [true, false, true, true]);
+        assert_eq!(
+            prompt.matches("Remove installed plugins? [Y/n] ").count(),
+            2,
+            "{prompt}"
+        );
+    }
+
+    #[test]
+    fn the_end_of_input_answers_no_for_the_rest() {
+        let (got, prompt) = answers(&QUESTIONS, "y\n");
+        assert_eq!(got, [true, false, false, false, false, false, false]);
+        // Asked once more, then never again.
+        assert_eq!(prompt.matches("Remove ").count(), 2, "{prompt}");
+        let (got, _) = answers(&QUESTIONS[..2], "");
+        assert_eq!(got, [false, false]);
     }
 }

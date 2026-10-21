@@ -113,6 +113,14 @@ pub use install::{
     PluginVerbError, UninstallReport, UpdateOutcome, UpdateReport,
 };
 
+mod selfuninstall;
+// `afkd self-uninstall`: the survey of what afkd left on this machine and the removal of
+// each item of it. Every path, git and systemd rule lives there; the CLI asks and renders.
+pub use selfuninstall::{
+    remove_item, stop_daemon, survey_self_uninstall, sweep_state_dir, Item, ItemKind, Removal,
+    StopRefusal, Survey,
+};
+
 mod pluginworker;
 // The worker half of the plugin provider protocol (ADR-0082 §5), beside the tier that
 // discovers the manifest declaring it. Reached only by `factories`, which constructs it
@@ -2185,8 +2193,13 @@ fn service_roster(config: &Config) -> Vec<String> {
 /// a kept opted-out run is relocated to, via [`scratch_root`]. The service segment is
 /// [`afkd_lang::name_segment`]'s encoding, as on the persistent side.
 fn ephemeral_scratch_root(temp: &Path, service: &Service) -> std::path::PathBuf {
+    ephemeral_runs_base(temp).join(name_segment(&service.name))
+}
+
+/// The shared parent of every [`ephemeral_scratch_root`], `<temp>/afkd/runs`: the one
+/// spelling `self-uninstall` reads to find this home's temp trees by service name.
+pub(crate) fn ephemeral_runs_base(temp: &Path) -> std::path::PathBuf {
     temp.join(TEMP_RUNS_SUBDIR)
-        .join(name_segment(&service.name))
 }
 
 /// Assemble the skill-preparation config the engine resolves/stages/grants an
@@ -2569,7 +2582,7 @@ fn running_instance_pid_at(home: &Path) -> Option<u32> {
 
 /// Read the pid stamped in the run-lock file (best-effort; `None` on any fault or a
 /// blank/garbled file).
-fn read_lock_pid(lock_path: &Path) -> Option<u32> {
+pub(crate) fn read_lock_pid(lock_path: &Path) -> Option<u32> {
     std::fs::read_to_string(lock_path).ok()?.trim().parse().ok()
 }
 

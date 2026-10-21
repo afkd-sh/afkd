@@ -6,8 +6,9 @@ use afkd_app::afkd_lang::{ConfigError, ConfigWarning, Finding};
 use afkd_app::{
     BootstrapError, CardLine, CardRow, DefaultConfigPathError, FmtFault, InstallReport,
     PluginUpdate, PluginVerbError, PluginsReport, ProbeFinding, ProbeOutcome, ReadinessReport,
-    RunsReport, ServiceDescription, StatusReport, TraceReadError, UninstallReport, UnpackReport,
-    UnpackSkillsError, UpdateOutcome, UpdateReport, ValidateCard, ValidationReport,
+    Removal, RunsReport, ServiceDescription, StatusReport, StopRefusal, Survey, TraceReadError,
+    UninstallReport, UnpackReport, UnpackSkillsError, UpdateOutcome, UpdateReport, ValidateCard,
+    ValidationReport,
 };
 use termcolor::{
     BufferedStandardStream, Color, ColorChoice, ColorSpec, StandardStream, WriteColor,
@@ -171,6 +172,12 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     )?;
     row(
         out,
+        "self-uninstall",
+        "Remove everything afkd left on this machine, asking per item; keeps your config.",
+        ITEM_WIDTH,
+    )?;
+    row(
+        out,
         "trace [PATH]",
         "Render a past run's tree from its trace.jsonl (offline; no daemon).",
         ITEM_WIDTH,
@@ -254,6 +261,19 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         out,
         "--check",
         "With fmt: change nothing; list what would change and exit 1.",
+        ITEM_WIDTH,
+    )?;
+    // `self-uninstall`'s three modifiers, as OPTIONS rows for the same reason.
+    row(
+        out,
+        "--yes, --config",
+        "With self-uninstall: remove items 1-6 without asking; --config takes your config too.",
+        ITEM_WIDTH,
+    )?;
+    row(
+        out,
+        "--dry-run",
+        "With self-uninstall: list what would be removed, and change nothing.",
         ITEM_WIDTH,
     )?;
     row(out, "-h, --help", "Show this help.", ITEM_WIDTH)?;
@@ -588,6 +608,120 @@ pub(crate) fn plugin_verb_warnings(warnings: &[String]) {
     for warning in warnings {
         eprintln!("afkd: {warning}");
     }
+}
+
+/// Print the `afkd self-uninstall` survey to stdout: one numbered row per item with its
+/// size, the paths and refs under it, and what is kept or was skipped.
+pub(crate) fn self_uninstall_list(survey: &Survey) {
+    for line in self_uninstall_list_lines(survey) {
+        println!("{line}");
+    }
+}
+
+/// The exact `afkd self-uninstall` survey lines, split from [`self_uninstall_list`] so a
+/// unit test pins them without capturing stdout.
+pub(crate) fn self_uninstall_list_lines(survey: &Survey) -> Vec<String> {
+    let mut lines = Vec::new();
+    if survey.items.is_empty() {
+        lines.push("nothing of afkd's is left on this machine".to_string());
+    } else {
+        lines.push("afkd self-uninstall — what afkd left on this machine:".to_string());
+    }
+    for (index, item) in survey.items.iter().enumerate() {
+        lines.push(format!(
+            "  {}. {} ({})",
+            index + 1,
+            item.label,
+            crate::progress::format_bytes(item.bytes)
+        ));
+        lines.extend(item.details.iter().map(|detail| format!("       {detail}")));
+        lines.extend(item.notes.iter().map(|note| format!("       note: {note}")));
+    }
+    lines.extend(survey.kept.iter().map(|kept| format!("  kept: {kept}")));
+    lines.extend(
+        survey
+            .skipped
+            .iter()
+            .map(|skip| format!("  skipped: {skip}")),
+    );
+    if let Some(pid) = survey.daemon {
+        lines.push(format!(
+            "  daemon: afkd is running (pid {pid}); it is stopped before anything is removed"
+        ));
+    }
+    lines.extend(survey.notes.iter().map(|note| format!("  note: {note}")));
+    lines
+}
+
+/// The question asked for one item on a terminal, written to stderr: the brackets
+/// capitalise the answer an empty reply gives.
+pub(crate) fn self_uninstall_prompt(label: &str, default_yes: bool) -> String {
+    let choices = if default_yes { "[Y/n]" } else { "[y/N]" };
+    format!("Remove {label}? {choices} ")
+}
+
+/// The `--dry-run` verdict, on stdout after the list: which rows `--yes` (with `--config`
+/// when given) would take, which it would keep, and that nothing changed.
+pub(crate) fn self_uninstall_dry_run(chosen: &[bool]) {
+    println!("{}", self_uninstall_dry_run_line(chosen));
+}
+
+/// The exact `--dry-run` verdict line.
+pub(crate) fn self_uninstall_dry_run_line(chosen: &[bool]) -> String {
+    let rows = |want: bool| -> Vec<String> {
+        (1..=chosen.len())
+            .filter(|row| chosen[row - 1] == want)
+            .map(|row| row.to_string())
+            .collect()
+    };
+    let (remove, keep) = (rows(true), rows(false));
+    let mut line = String::from("dry run, nothing changed: this would");
+    if !remove.is_empty() {
+        line.push_str(&format!(" remove {}", remove.join(", ")));
+    }
+    if !keep.is_empty() {
+        if !remove.is_empty() {
+            line.push_str(" and");
+        }
+        line.push_str(&format!(
+            " keep {} (add --config to remove your configuration too)",
+            keep.join(", ")
+        ));
+    }
+    line
+}
+
+/// Print what removing one item did: each removal to stdout, each thing left behind and
+/// each note to stderr.
+pub(crate) fn self_uninstall_removal(removal: &Removal) {
+    for removed in &removal.removed {
+        println!("removed {removed}");
+    }
+    for skipped in &removal.skipped {
+        eprintln!("skipped {skipped}");
+    }
+    for note in &removal.notes {
+        eprintln!("afkd: {note}");
+    }
+}
+
+/// The off-a-terminal refusal: `self-uninstall` asks before it removes anything, so with
+/// no terminal and no `--yes` it removes nothing. The caller exits 2 (usage).
+pub(crate) fn self_uninstall_usage() {
+    eprintln!("{}", self_uninstall_usage_line());
+}
+
+/// The exact off-a-terminal refusal line.
+pub(crate) fn self_uninstall_usage_line() -> String {
+    "afkd: self-uninstall asks before it removes anything, and there is no terminal to ask on: \
+     re-run with --yes (add --config to remove your configuration too)"
+        .to_string()
+}
+
+/// Render why the daemon could not be stopped, in its own words; the caller exits 1 with
+/// nothing removed.
+pub(crate) fn self_uninstall_refusal(refusal: &StopRefusal) {
+    eprintln!("afkd: {refusal}");
 }
 
 /// The `afkd trace` usage line (ADR-0068), written to stderr when no positional was given —
@@ -3029,6 +3163,37 @@ mod tests {
         assert!(
             !line.contains('—'),
             "no em dash in the service line: {line:?}"
+        );
+    }
+
+    #[test]
+    fn the_self_uninstall_lines_are_exact() {
+        assert_eq!(
+            self_uninstall_prompt("installed plugins", true),
+            "Remove installed plugins? [Y/n] "
+        );
+        assert_eq!(
+            self_uninstall_prompt("your configuration in /home/ゆき/.config/afkd", false),
+            "Remove your configuration in /home/ゆき/.config/afkd? [y/N] "
+        );
+        assert_eq!(
+            self_uninstall_usage_line(),
+            "afkd: self-uninstall asks before it removes anything, and there is no terminal to \
+             ask on: re-run with --yes (add --config to remove your configuration too)"
+        );
+        assert_eq!(
+            self_uninstall_dry_run_line(&[true, true, true, true, true, true, false]),
+            "dry run, nothing changed: this would remove 1, 2, 3, 4, 5, 6 and keep 7 (add \
+             --config to remove your configuration too)"
+        );
+        assert_eq!(
+            self_uninstall_dry_run_line(&[true, true]),
+            "dry run, nothing changed: this would remove 1, 2"
+        );
+        assert_eq!(
+            self_uninstall_dry_run_line(&[false]),
+            "dry run, nothing changed: this would keep 1 (add --config to remove your \
+             configuration too)"
         );
     }
 }

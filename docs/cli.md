@@ -31,6 +31,7 @@ run; this page is the reference.
 | `afkd install SOURCE` | a name, a path or a URL | Fetches a plugin from a local path, a git URL, a tarball URL, or a name — flat or scoped `@scope/leaf` — looked up in afkd's published index, validates it, and places it under your config directory. |
 | `afkd update [NAME]` | an optional plugin name | Re-resolves installed plugins' recorded sources and advances them — one named plugin, or every one of them. Updates your *plugins*, not afkd itself. |
 | `afkd uninstall NAME` | one plugin name | Removes an installed plugin: its directory under the plugins root. |
+| `afkd self-uninstall` | nothing | Removes everything afkd left on this machine, asking per item, and keeps your configuration unless told otherwise. |
 | `afkd trace [PATH]` | a run to render | Re-renders a completed run's tree from its persisted trace, offline. |
 | `afkd start SERVICE` | one service name | Re-arms a stopped service on a running daemon, and reports what happened. |
 | `afkd stop SERVICE` | one service name | Parks a service, draining whatever it has in flight. |
@@ -44,7 +45,7 @@ run; this page is the reference.
 Where a command takes an optional `PATH` and none is given, afkd uses the default
 config (`~/.config/afkd/daemon.afkd`). At most one positional argument is accepted:
 a second one is a usage error, and so is any positional at all after `status`,
-`top`, `unpack-skills`, `plugins` or `reload`, which act on the whole directory or on
+`top`, `unpack-skills`, `plugins`, `reload` or `self-uninstall`, which act on the whole directory or on
 a named daemon rather than on one file. `runs` takes one optional positional too, but a
 *service* rather than a file — omit it and every service with runs is listed. The
 five *service* control verbs take one positional too, but a **required** one — the
@@ -931,6 +932,97 @@ and uninstall again.
 The directory is moved aside and cleared from there, so your plugins root never holds
 a half-removed tree.
 
+### `afkd self-uninstall` — remove afkd from this machine
+
+Removes everything afkd created, so that afterwards nothing is left but the
+configuration you wrote. It is not the plain `uninstall`, which removes one plugin.
+It finds, in this order:
+
+1. **run worktrees and `afkd/run/` branches**, one item per repository. The
+   repositories are the ones the run history's `run.log`s record a worktree being cut
+   in, plus each configured service's `work_dir`, so this is surveyed before the history
+   goes;
+2. **run history, logs and daemon state**: the run corpus (and each service's tree
+   under a [`runs_dir`](configuration.md#daemon-and-client), if the config sets one),
+   `daemon.log`, `status.json` and the other state files;
+3. **installed plugins** and the install verbs' staging scratch;
+4. a **systemd user unit** that runs afkd, with its `wants` links and drop-ins;
+5. **runtime files**: the run lock, the control socket, and this home's temp scratch;
+6. **the binary itself**, unlinked at the very end;
+7. **your configuration**, asked last.
+
+On a terminal it lists them with their sizes, then asks once per item. An empty reply
+takes the default, which is yes for every item but the unit and your configuration.
+Answering yes to everything leaves zero trace of afkd.
+
+```text
+afkd self-uninstall — what afkd left on this machine:
+  1. run worktrees and afkd/run/ branches in /srv/shop (412.0 KiB)
+       worktree /srv/shop/.afkd/worktrees/develop/261021-045741 on afkd/run/develop/261021-045741
+       branch afkd/run/develop/261021-045741
+  2. run history, logs and daemon state (38.2 MiB)
+       /home/you/.local/state/afkd/runs
+       /home/you/.local/state/afkd/daemon.log
+  3. installed plugins (1.2 MiB)
+       /home/you/.config/afkd/plugins/@local/linear
+       note: removed even where your configuration still uses them — afkd itself is going away
+       note: their settings files (plugins/<name>.afkd) are configuration, and go only with it
+  ⋮
+Remove run worktrees and afkd/run/ branches in /srv/shop? [Y/n]
+```
+
+Without a terminal it prints the same list and removes nothing, then exits `2`. Pass
+`--yes` to remove items 1 to 6 and keep your configuration; `--yes --config` removes that
+too. `--config` on a terminal makes yes the configuration's default instead. `--dry-run`
+lists what `--yes` would remove and changes nothing.
+
+**It stops the daemon first**, after the questions and before the first removal. It sends
+the same `SIGTERM` drain a service manager does, or has the user manager stop the unit
+when a user unit it found is what runs the daemon (so `Restart=always` does not bring it
+back). It then waits up to 60 seconds for the drain. A daemon still running after that — a
+long agent run — is never forced: the verb removes nothing and exits `1`, and you re-run
+it once the runs finish. A run the drain tears down takes its own worktree and branch with
+it, so the removal reads each repository again after the stop and does not report those
+as left behind.
+
+**It only deletes what afkd made.** In a repository, afkd's are the worktrees under
+`.afkd/worktrees/` on an `afkd/run/` branch, and the branches under `afkd/run/`. Anything
+else there is reported and left. A run worktree with uncommitted or untracked files, or a
+locked one, is reported and left too, along with its branch. Nothing is forced: worktrees go
+without force, and branches through the deleting form that refuses an unmerged branch.
+A leftover branch carrying commits nothing merged is named with the command that would drop
+it:
+
+```text
+skipped branch afkd/run/develop/261021-045741: not merged into /srv/shop's HEAD: git branch -D afkd/run/develop/261021-045741 to drop it
+```
+
+The emptied `.afkd/worktrees` parents go too, but a project's own `.afkd/skills` keeps
+its `.afkd`. A repository that only a since-deleted service ever ran in, and whose runs
+were pruned, is not found.
+
+**Plugins go even while your kept configuration still uses them**, which the plain
+`uninstall` refuses: afkd itself is going away. Their settings files are configuration and
+stay unless your configuration goes.
+
+**Only a user unit is removed**, and only one whose `ExecStart` runs a program named
+`afkd`. A system unit that runs afkd — the reference
+[`packaging/afkd.service`](../packaging/afkd.service), say — is listed as kept: it is the
+operator's to remove.
+
+**Temp scratch.** A `keep_runs on_fail` service runs out of `<temp>/afkd/runs/<service>`,
+and that path names no home. Item 5 takes the trees of the services in this home's
+config, and leaves any other. Two homes that both run such a service under the same name
+share its tree, so the item notes that whenever the tree holds anything.
+
+It honours `$AFKD_HOME` and the `$XDG_*` variables exactly as the daemon does, so it
+cleans the directories that daemon used. Under `$AFKD_HOME`, configuration and state are
+one directory: items 2 to 5 remove their own files from it, and only your configuration
+takes the directory itself. The shared base directories — `~/.config`,
+`~/.local/state`, `~/.local/bin`, `~/.config/systemd/user` — always stay. The binary is
+the file the running `afkd` was started from: a symlink to it (say in `~/.local/bin`) is
+left dangling, to remove yourself.
+
 ### `afkd trace [PATH]` — re-render a past run
 
 Every run persists a `trace.jsonl` beside its `run.log`. This reads one back and
@@ -1136,16 +1228,17 @@ under follow), hidden when everything fits.
 
 | Option | Where | What it does |
 |---|---|---|
-| `@host[:port]` | `afkd top`, `afkd status`, `afkd doctor`, `afkd validate` and the control verbs | Names the daemon to aim at, anywhere in the arguments — `afkd @orion top` and `afkd top @orion` are the same invocation. The port defaults to `8788`. Given to a command with no daemon to name — `unpack-skills`, `plugins`, `install`, `update`, `uninstall`, `trace`, or the bare run — it is unrecognised input. The five verbs that read and write this host's own plugins and skills trees say so: the refusal names the host-local rule and tells you to run the verb on that host instead. |
+| `@host[:port]` | `afkd top`, `afkd status`, `afkd doctor`, `afkd validate` and the control verbs | Names the daemon to aim at, anywhere in the arguments — `afkd @orion top` and `afkd top @orion` are the same invocation. The port defaults to `8788`. Given to a command with no daemon to name — `unpack-skills`, `plugins`, `install`, `update`, `uninstall`, `self-uninstall`, `trace`, or the bare run — it is unrecognised input. The five verbs that read and write this host's own plugins and skills trees, and `self-uninstall`, say so: the refusal names the host-local rule and tells you to run the verb on that host instead. |
 | `--log-format console\|json` | the bare run, `afkd validate` and `afkd doctor` | For the run, the format of afkd's **own** records — the console stream and the daemon log. `console` is the default; `json` emits one object per line, for a journal. Neither format reformats child output, so a run log is unaffected — but what reaches the *terminal* is always rendered as printable cells, so an escape sequence in a log line cannot repaint your screen. For `validate` and `doctor`, `json` writes each config diagnostic as one JSON object per line on stderr — `file`, `line`, `col`, `end_line`, `end_col`, `severity`, `message`, `source`, `hints`, `notes` — in place of the card's rows; the verdict on stdout is unchanged. |
 | `--managed` | the bare run only | Marks the daemon as running under a process manager, which lets it sweep its own control group at exit. The packaged systemd unit sets it; never type it by hand. |
 | `--abandon` | `afkd stop` only | Makes the stop an abandon: `afkd stop --abandon SERVICE` settles a service wedged in a stop and leaks its thread. Anywhere in the arguments, like any option; beside any other command it is unrecognised input. |
 | `--check` | `afkd fmt` only | Changes nothing: lists each file that would change and exits `1` if there is one. Anywhere in the arguments; beside any other command it is unrecognised input. |
+| `--yes`, `--config`, `--dry-run` | `afkd self-uninstall` only | `--yes` removes items 1 to 6 without asking, `--config` adds your configuration, and `--dry-run` only lists. Anywhere in the arguments; beside any other command they are unrecognised input. |
 | `-h`, `--help` | anywhere | Prints the usage screen and exits `0`. |
 | `-V`, `--version` | anywhere | Prints the bare version string and exits `0`. |
 
 `--managed` is run-only, `--log-format` belongs to the run, `validate` and `doctor`,
-and `--check` to `fmt`:
+`--check` to `fmt`, and `--yes`, `--config` and `--dry-run` to `self-uninstall`:
 given alongside any other command word they are unrecognised input, refused by name. Any unknown switch is refused the same way,
 even when the rest of the invocation is valid:
 
@@ -1176,6 +1269,9 @@ user reaches for. A relative or blank value of any of these counts as unset.
 
 Only one daemon may own a given **state** directory at a time, whatever config it
 loads: a second one refuses on the lock.
+
+[`afkd self-uninstall`](#afkd-self-uninstall--remove-afkd-from-this-machine) removes
+all of it but your config family, and that too when asked.
 
 ---
 
@@ -1214,8 +1310,8 @@ prints that transcript where you can see it.
 | Code | Meaning |
 |---|---|
 | `0` | Success — a clean validate, a ready host, a reachable daemon, a control verb the daemon did (or had already done), a reload that went live, a queue lane read or set, every file `fmt` was given formatted, or a run that drained gracefully. |
-| `1` | Failure — the config did not load or construct, a daemon could not be reached, a trace could not be read, a run corpus could not be listed, a readiness pass was refused, a control verb was declined or named a service the daemon does not have, a reload did not go live, a queue lane could not be read or does not exist, a plugin could not be fetched, believed, built, placed or removed — including one already installed, one nobody has installed, one whose kind your config still names, a name the index does not list, an index that could not be reached or read, and a listed name whose own source could not be fetched — a file `fmt` could not parse, read or write, one `fmt --check` would change, or an unexpected fault escaped. |
-| `2` | Usage error — an unknown switch, a surplus positional, a run-only option behind a command word, a `trace` with nothing to render, a control verb with no service, an `install` with no source or an `uninstall` with no plugin, a config path beside a remote `doctor`'s target, a queue's capacity outside the accepted range, `--check` behind any command but `fmt`, or `fmt -` beside a path. |
+| `1` | Failure — the config did not load or construct, a daemon could not be reached, a trace could not be read, a run corpus could not be listed, a readiness pass was refused, a control verb was declined or named a service the daemon does not have, a reload did not go live, a queue lane could not be read or does not exist, a `self-uninstall` that left something it was asked to remove or could not stop the daemon, a plugin could not be fetched, believed, built, placed or removed — including one already installed, one nobody has installed, one whose kind your config still names, a name the index does not list, an index that could not be reached or read, and a listed name whose own source could not be fetched — a file `fmt` could not parse, read or write, one `fmt --check` would change, or an unexpected fault escaped. |
+| `2` | Usage error — an unknown switch, a surplus positional, a run-only option behind a command word, a `trace` with nothing to render, a control verb with no service, an `install` with no source or an `uninstall` with no plugin, a config path beside a remote `doctor`'s target, a queue's capacity outside the accepted range, `--check` behind any command but `fmt`, `fmt -` beside a path, or a `self-uninstall` off a terminal without `--yes`. |
 | `3` | Host not ready — `doctor` only: the config is valid, but a readiness probe failed or could not be determined. Never for a daemon that could not be asked, which is a `1`. |
 | `130` | Forced quit — a second interrupt during the drain. |
 

@@ -5,7 +5,8 @@
 //! **config** dir the operator hand-edits ([`config_dir`]) and the **state** dir afkd
 //! rewrites live ([`state_dir`]), which the run corpus grows under too. This module
 //! owns their resolution — the single place any of the four environment variables is
-//! read ([`family_dir`]) — plus the entry filename
+//! read ([`family_dir`]), and the one place the systemd user-unit directory is resolved
+//! for `self-uninstall` ([`systemd_user_unit_dir`]) — plus the entry filename
 //! ([`ENTRY_FILENAME`]) and the retired one the first-run seed stays away from
 //! ([`RETIRED_ENTRY_FILENAME`]), the user-skills
 //! leaf ([`SKILLS_SUBDIR_LEAF`]), the installed-plugin leaf ([`PLUGINS_SUBDIR_LEAF`]), the
@@ -294,18 +295,6 @@ pub(crate) const PLUGINS_SUBDIR_LEAF: &str = "plugins";
 /// stray empty `$HOME` no longer drops a tree into the CWD). `$HOME` itself keeps only
 /// the blank rule — it is not required to be absolute, as before.
 fn family_dir(family: Family) -> Option<PathBuf> {
-    /// A var's value when it is set and not blank, else `None`.
-    fn non_blank(var: &str) -> Option<PathBuf> {
-        std::env::var_os(var)
-            .filter(|v| !v.to_string_lossy().trim().is_empty())
-            .map(PathBuf::from)
-    }
-    /// A var's value when it is set, non-blank **and absolute**, else `None` — a
-    /// relative anchor is no anchor.
-    fn absolute(var: &str) -> Option<PathBuf> {
-        non_blank(var).filter(|p| p.is_absolute())
-    }
-
     if let Some(flat) = absolute("AFKD_HOME") {
         return Some(flat);
     }
@@ -313,4 +302,50 @@ fn family_dir(family: Family) -> Option<PathBuf> {
         return Some(base.join(AFKD_LEAF));
     }
     non_blank("HOME").map(|home| home.join(family.home_relative()))
+}
+
+/// A var's value when it is set and not blank, else `None`.
+fn non_blank(var: &str) -> Option<PathBuf> {
+    std::env::var_os(var)
+        .filter(|v| !v.to_string_lossy().trim().is_empty())
+        .map(PathBuf::from)
+}
+
+/// A var's value when it is set, non-blank **and absolute**, else `None` — a relative
+/// anchor is no anchor.
+fn absolute(var: &str) -> Option<PathBuf> {
+    non_blank(var).filter(|p| p.is_absolute())
+}
+
+/// The directory a **user** systemd unit is written to, `~/.config/systemd/user` by
+/// default — where `afkd self-uninstall` looks for a unit that runs afkd. It is not one of
+/// afkd's directories, so `$AFKD_HOME` plays no part: systemd itself reads
+/// `$XDG_CONFIG_HOME`, under the same absolute-and-non-blank rule [`family_dir`] applies,
+/// else `$HOME/.config`. `None` with neither set.
+pub(crate) fn systemd_user_unit_dir() -> Option<PathBuf> {
+    user_unit_dir_from(absolute("XDG_CONFIG_HOME"), non_blank("HOME"))
+}
+
+/// The env-free core of [`systemd_user_unit_dir`], over the two already-filtered values.
+fn user_unit_dir_from(xdg_config: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
+    let base = xdg_config.or_else(|| home.map(|home| home.join(".config")))?;
+    Some(base.join("systemd").join("user"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_user_unit_dir_prefers_xdg_config_home_over_home() {
+        assert_eq!(
+            user_unit_dir_from(Some("/xdg/c".into()), Some("/home/tester".into())),
+            Some(PathBuf::from("/xdg/c/systemd/user"))
+        );
+        assert_eq!(
+            user_unit_dir_from(None, Some("/home/tester".into())),
+            Some(PathBuf::from("/home/tester/.config/systemd/user"))
+        );
+        assert_eq!(user_unit_dir_from(None, None), None);
+    }
 }

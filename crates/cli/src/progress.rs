@@ -88,8 +88,9 @@ pub(crate) fn percent(received: u64, total: u64) -> String {
     format!("{whole:>3}%")
 }
 
-/// A byte count: whole bytes under 1 KiB, else KiB or MiB to one rounded decimal. No GiB
-/// step, because a tarball is capped at 64 MiB.
+/// A byte count: whole bytes under 1 KiB, else KiB, MiB or GiB to one rounded decimal. A
+/// tarball is capped at 64 MiB; the GiB step is for `self-uninstall`, whose run history
+/// can outgrow that.
 pub(crate) fn format_bytes(bytes: u64) -> String {
     const KIB: u64 = 1024;
     if bytes < KIB {
@@ -97,13 +98,17 @@ pub(crate) fn format_bytes(bytes: u64) -> String {
     }
     let tenths = |unit: u64| (u128::from(bytes) * 10 + u128::from(unit / 2)) / u128::from(unit);
     // Rounded rather than floored, so a count just shy of 1 MiB would read `1024.0 KiB`;
-    // that is the point at which it is spelled in MiB instead.
+    // that is the point at which it is spelled in MiB instead, and likewise for GiB.
     let kib = tenths(KIB);
     if kib < 10 * 1024 {
         return format!("{}.{} KiB", kib / 10, kib % 10);
     }
     let mib = tenths(KIB * KIB);
-    format!("{}.{} MiB", mib / 10, mib % 10)
+    if mib < 10 * 1024 {
+        return format!("{}.{} MiB", mib / 10, mib % 10);
+    }
+    let gib = tenths(KIB * KIB * KIB);
+    format!("{}.{} GiB", gib / 10, gib % 10)
 }
 
 /// An elapsed time: `Ns` under a minute, else `NmSSs`.
@@ -491,6 +496,8 @@ mod tests {
             (1024 * 1024 - 1, "1.0 MiB"),
             (1_572_864, "1.5 MiB"),
             (CAP, "64.0 MiB"),
+            (1024 * 1024 * 1024 - 1, "1.0 GiB"),
+            (5 * 1024 * 1024 * 1024 / 2, "2.5 GiB"),
         ] {
             assert_eq!(format_bytes(bytes), want, "{bytes}");
         }

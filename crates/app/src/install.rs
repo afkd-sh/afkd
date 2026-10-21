@@ -75,7 +75,7 @@ const BUILD_TIMEOUT: Duration = Duration::from_secs(600);
 /// plugins root would report it as a plugin whose name disagrees with its directory. It is
 /// still on the same filesystem as the plugins root, which is what makes the final
 /// `rename(2)` atomic. The leading dot keeps it out of an operator's `ls`.
-const STAGING_LEAF: &str = ".plugin-staging";
+pub(crate) const STAGING_LEAF: &str = ".plugin-staging";
 
 /// A successful `afkd install`: what was placed, and where it came from.
 ///
@@ -1135,7 +1135,7 @@ fn lexically_normal(path: &Path) -> PathBuf {
 /// not be nagged. A config that exists and does **not** load yields no holders *and* a
 /// warning, and the verb proceeds: a refusal derived from a config nobody can read would be
 /// unfalsifiable.
-fn config_of_record() -> (Option<afkd_lang::Config>, Vec<String>) {
+pub(crate) fn config_of_record() -> (Option<afkd_lang::Config>, Vec<String>) {
     match crate::default_config_path() {
         // The installed tier, faults and all: a v2 config's plugin imports resolve against
         // it, and a broken neighbour is not this verb's business.
