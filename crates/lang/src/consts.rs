@@ -850,11 +850,11 @@ impl<'p> Resolver<'p, '_> {
             ExprKind::StructLit { name, fields } => self.eval_struct(cx, name, fields),
             ExprKind::Unary { op, operand } => {
                 let value = self.eval(cx, operand)?;
-                self.unary(cx, span, *op, value)
+                self.op_result(cx, span, apply_unary(*op, value))
             }
             ExprKind::Binary { op, lhs, rhs, .. } => {
                 let (lhs, rhs) = (self.eval(cx, lhs), self.eval(cx, rhs));
-                self.binary(cx, span, *op, lhs?, rhs?)
+                self.op_result(cx, span, apply_binary(*op, lhs?, rhs?))
             }
             ExprKind::Paren(_) | ExprKind::Field { .. } | ExprKind::Index { .. } => {
                 self.eval_nil_ok(cx, expr, false)
@@ -1389,23 +1389,6 @@ impl<'p> Resolver<'p, '_> {
         ok.then_some(Value::Str(text))
     }
 
-    fn unary(&mut self, cx: Cx, span: Span, op: UnaryOp, value: Value) -> Option<Value> {
-        let result = apply_unary(op, value);
-        self.op_result(cx, span, result)
-    }
-
-    fn binary(
-        &mut self,
-        cx: Cx,
-        span: Span,
-        op: BinaryOp,
-        lhs: Value,
-        rhs: Value,
-    ) -> Option<Value> {
-        let result = apply_binary(op, lhs, rhs);
-        self.op_result(cx, span, result)
-    }
-
     /// An operator's result, its fault reported at `span`.
     fn op_result(
         &mut self,
@@ -1511,6 +1494,59 @@ pub fn apply_binary(op: BinaryOp, lhs: Value, rhs: Value) -> Result<Option<Value
         _ => return Ok(None),
     };
     Ok(Some(value))
+}
+
+/// `expr`'s value at load when it is built from literals: a literal, a negated one, an
+/// interpolated string, a list or map of them, parentheses, and a `??` whose left side is
+/// known. Every other expression is `leaf`'s to value. The settings check and a
+/// settings-only file read values this way; neither reports what has no value.
+pub(crate) fn load_time_value(expr: &Expr, leaf: &dyn Fn(&Expr) -> Option<Value>) -> Option<Value> {
+    let value = |expr: &Expr| load_time_value(expr, leaf);
+    Some(match &expr.kind {
+        ExprKind::Int(n) => Value::Int(*n),
+        ExprKind::Float(n) => Value::Float(*n),
+        ExprKind::Duration { value, unit } => {
+            Value::Duration(i64::try_from(value.checked_mul(unit.millis())?).ok()?)
+        }
+        ExprKind::Bool(b) => Value::Bool(*b),
+        ExprKind::Str(lit) => {
+            let mut text = String::new();
+            for part in &lit.parts {
+                match part {
+                    StrPart::Text(part) => text.push_str(part),
+                    StrPart::Interp(inner) => text.push_str(&value(inner)?.interp_text()?),
+                }
+            }
+            Value::Str(text)
+        }
+        ExprKind::Paren(inner) => value(inner)?,
+        ExprKind::Unary {
+            op: UnaryOp::Neg,
+            operand,
+        } => match value(operand)? {
+            Value::Int(n) => Value::Int(n.checked_neg()?),
+            Value::Float(n) => Value::Float(Float::new(-n.get())?),
+            Value::Duration(ms) => Value::Duration(ms.checked_neg()?),
+            _ => return None,
+        },
+        ExprKind::List(items) => Value::List(items.iter().map(value).collect::<Option<_>>()?),
+        ExprKind::Map(entries) => Value::Map(
+            entries
+                .iter()
+                .map(|e| Some((e.key.name.clone(), value(&e.value)?)))
+                .collect::<Option<_>>()?,
+        ),
+        ExprKind::Binary {
+            op: BinaryOp::Coalesce,
+            lhs,
+            rhs,
+            ..
+        } => match value(lhs)? {
+            Value::Nil => value(rhs)?,
+            left => left,
+        },
+        _ => return leaf(expr),
+    })
 }
 
 /// "constant map {shown} has no key …" at `span`, a literal key missing from a map whose
@@ -1632,7 +1668,7 @@ fn nests_deeper(value: &Value, levels: usize) -> bool {
 
 /// The value of `member` of enum `decl`, its name; `None` when the enum lacks it, which
 /// the checker reports.
-fn enum_member(decl: &ast::Decl, member: &Member) -> Option<Value> {
+pub(crate) fn enum_member(decl: &ast::Decl, member: &Member) -> Option<Value> {
     let DeclValue::Enum(e) = &decl.value else {
         return None;
     };

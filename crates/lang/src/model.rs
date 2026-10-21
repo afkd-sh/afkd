@@ -108,21 +108,6 @@ pub struct TopSetting {
     pub line: usize,
 }
 
-/// A parsed top-level `keys { … }` block: the keybinding overrides as an opaque
-/// [`SettingsTree`] and the block's source line (keybindings slice 1). Stored
-/// **opaquely**, exactly like a [`BindSetting`] — the vendor-blind settings grammar
-/// carries the block body verbatim, and [`crate::keymap::lower_keymap`] interprets it
-/// (resolving scopes/actions/chords and validating collisions) at `validate` time.
-#[derive(Debug, Clone, PartialEq, Eq)]
-// Built by `lower_top` alone, which only the loader calls, and the wasm build has no loader.
-#[cfg_attr(target_family = "wasm", expect(dead_code))]
-pub(crate) struct KeysSetting {
-    /// The block body, opaque to the grammar and interpreted by the keymap lowering.
-    pub settings: SettingsTree,
-    /// Source line of the `keys` keyword.
-    pub line: usize,
-}
-
 /// A parsed top-level `runs_dir` directive: the raw path as written and its
 /// source line. The path is stored verbatim (bare or quoted) and const-substituted
 /// (`@{HOME}`) by the post-merge pass, exactly like a service `work_dir`; the app
@@ -662,10 +647,9 @@ pub struct Queue {
 /// numbers, because a rank's direction has to be memorised while this DSL's numeric
 /// operands are all counts and durations.
 ///
-/// The comparison is defined on [`rank`](Self::rank), **never** on variant order: a
-/// numeric spelling (`priority 60`) would then be a grammar-only change, and the words
-/// keep meaning exactly what they mean today.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// The declaration order **is** the [`Ord`] order the lane compares waiters on:
+/// `Low < Normal < High`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum QueuePriority {
     /// Behind everything else waiting; granted only when no lane-mate wants it.
     Low,
@@ -677,16 +661,6 @@ pub enum QueuePriority {
 }
 
 impl QueuePriority {
-    /// The level's numeric rank, the only thing the lane compares waiters on. Spread out
-    /// (25/50/75) so a future numeric spelling has room on either side and between.
-    pub fn rank(self) -> u8 {
-        match self {
-            QueuePriority::Low => 25,
-            QueuePriority::Normal => 50,
-            QueuePriority::High => 75,
-        }
-    }
-
     /// The level `word` spells, or `None` when it spells none — the grammar's whole
     /// vocabulary for the `priority` prop, kept here so the words have one home.
     pub fn from_word(word: &str) -> Option<Self> {
@@ -707,18 +681,6 @@ impl QueuePriority {
             QueuePriority::Normal => "normal",
             QueuePriority::High => "high",
         }
-    }
-}
-
-impl Ord for QueuePriority {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.rank().cmp(&other.rank())
-    }
-}
-
-impl PartialOrd for QueuePriority {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
     }
 }
 
@@ -808,19 +770,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn queue_priority_orders_on_its_rank_and_defaults_to_normal() {
-        // The ranks are the contract, not the variant order: the lane compares waiters
-        // on `rank()`, so a numeric spelling (`priority 60`) later slots between two
-        // words without moving either. Pinned as values so a re-spacing is a deliberate
-        // edit.
-        assert_eq!(
-            (
-                QueuePriority::Low.rank(),
-                QueuePriority::Normal.rank(),
-                QueuePriority::High.rank()
-            ),
-            (25, 50, 75)
-        );
+    fn queue_priority_orders_low_normal_high_and_defaults_to_normal() {
         assert!(QueuePriority::Low < QueuePriority::Normal);
         assert!(QueuePriority::Normal < QueuePriority::High);
         // A bare `queue NAME` buys this one — the whole compatibility claim.

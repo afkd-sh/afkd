@@ -36,10 +36,9 @@ use afkd_engine::webhooksource::{DeliveryOutcome, WebhookSource};
 use afkd_engine::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
 use afkd_forge::drive::{DisposeRunDir, UnitTrigger};
 use afkd_lang::{
-    daily_config, fswatch_config, hourly_config, interval_config, manual_config, monthly_config,
-    webhook_config, Agent, Config, ConfigError, ConfigWarning, DayTargetToken, EventKindToken,
-    Finding, OrdinalDayToken, OrdinalToken, PluginShape, SettingsError, SettingsSchema,
-    SettingsTree,
+    daily_config, fswatch_config, hourly_config, monthly_config, webhook_config, Agent, Config,
+    ConfigError, ConfigWarning, DayTargetToken, EventKindToken, Finding, OrdinalDayToken,
+    OrdinalToken, PluginShape, SettingsError, SettingsSchema, SettingsTree,
 };
 use afkd_system::{ChildProcessGroups, LazyFsWatch, SystemClock, SystemWallClock, WebhookRegistry};
 
@@ -693,11 +692,6 @@ fn interval_trigger_factory(
     ctx: &ServiceCtx,
     _process_groups: &Arc<ChildProcessGroups>,
 ) -> Result<BuiltTrigger, ConfigError> {
-    // `interval`'s reject seam (ADR-0069): unlike the other kinds it has no typed config
-    // reader, so the whitelist (and `every`'s presence) is applied here, before anything
-    // is read — a misspelled `catch_upp` must not silently keep the old behaviour on the
-    // service that asked to leave it.
-    interval_config(settings).map_err(|e| invalid_setting(INTERVAL_KIND, e))?;
     let every = settings
         .duration_spec("every")
         .map_err(|e| invalid_setting(INTERVAL_KIND, e))?;
@@ -881,16 +875,14 @@ fn fswatch_trigger_factory(
 
 /// The built-in `manual` trigger's factory: a service with **no native trigger source** —
 /// it runs **only** on the operator's `t` key (no schedule, no poll). It takes no
-/// settings, so validation is the trivial reject-unknown seam ([`manual_config`], an unknown
-/// key ⇒ `InvalidSetting`); the [`ManualTrigger`] rides its own [`RunGate`] the supervisor's
+/// settings, and the checker refuses any key written in one; the [`ManualTrigger`] rides its own [`RunGate`] the supervisor's
 /// `Run` routes into. Like the interval trigger it prepares no scratch and raises no
 /// warnings.
 fn manual_trigger_factory(
-    settings: &SettingsTree,
+    _settings: &SettingsTree,
     ctx: &ServiceCtx,
     _process_groups: &Arc<ChildProcessGroups>,
 ) -> Result<BuiltTrigger, ConfigError> {
-    manual_config(settings).map_err(|e| invalid_setting(MANUAL_KIND, e))?;
     let base = RunContext::new(&ctx.root, ctx.scratch_root.clone(), RunToken::new("base"));
     Ok(BuiltTrigger {
         trigger: Arc::new(ManualTrigger::new(base)),
@@ -1870,9 +1862,9 @@ mod tests {
     }
 
     #[test]
-    fn manual_trigger_factory_builds_on_empty_and_rejects_a_key() {
+    fn manual_trigger_factory_builds_on_empty() {
         // A `manual` trigger takes no settings: an empty tree builds (no scratch, no
-        // warnings); an unknown key is an `InvalidSetting` tagged with the `manual` kind.
+        // warnings).
         let groups = ChildProcessGroups::new();
         let built = manual_trigger_factory(&settings(&[]), &ctx("deploy"), &groups)
             .expect("empty manual settings build");
@@ -1880,16 +1872,6 @@ mod tests {
         assert!(built.warnings.is_empty());
         // The one `true`: the on-demand `t` naming signal (ADR-0050 §6a).
         assert!(built.manual);
-
-        match manual_trigger_factory(&settings(&[("nope", "true")]), &ctx("deploy"), &groups) {
-            Err(ConfigError::InvalidSetting { kind, key, .. }) => {
-                assert_eq!(kind, "manual");
-                assert_eq!(key, "nope");
-            }
-            Err(other) => panic!("expected InvalidSetting, got {other:?}"),
-            // The Ok arm carries a `BuiltTrigger` (trait objects, not Debug), so name it.
-            Ok(_) => panic!("an unknown manual key must be refused"),
-        }
     }
 
     /// A settings tree whose entries carry **scalar** values (not the `settings` helper's

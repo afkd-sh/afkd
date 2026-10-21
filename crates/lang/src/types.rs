@@ -531,14 +531,18 @@ impl fmt::Display for Type {
 /// `ty` with its article: `an int`, `a claude.Agent`, `a list[string]`, `an Item`,
 /// `an fs.Error` (said "ef-ess").
 pub(crate) fn with_article(ty: &Type) -> String {
-    let shown = ty.to_string();
-    let vowel = shown.starts_with(['a', 'e', 'i', 'o', 'u', 'A', 'E', 'I', 'O', 'U']);
-    let article = if vowel || shown.starts_with("fs.") {
+    article(&ty.to_string())
+}
+
+/// `word` with its article: `an agent`, `a service`, `an fs.Error`.
+pub(crate) fn article(word: &str) -> String {
+    let vowel = word.starts_with(['a', 'e', 'i', 'o', 'u', 'A', 'E', 'I', 'O', 'U']);
+    let article = if vowel || word.starts_with("fs.") {
         "an"
     } else {
         "a"
     };
-    format!("{article} {shown}")
+    format!("{article} {word}")
 }
 
 /// A kind as written, its segments joined with `.`.

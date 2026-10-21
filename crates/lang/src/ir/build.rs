@@ -273,18 +273,6 @@ fn poisoned() -> Value {
     Value::List(Vec::new())
 }
 
-/// `member` of `decl`, when `decl` is an enum that has it: the member's name.
-fn enum_member(decl: &ast::Decl, member: &Member) -> Option<Expr> {
-    let DeclValue::Enum(e) = &decl.value else {
-        return None;
-    };
-    let key = member_key(member);
-    e.members
-        .iter()
-        .any(|m| m.name.name == key)
-        .then_some(Expr::Value(Value::Str(key)))
-}
-
 /// `value`, a local constant's (§4.4), with each local proc it holds by place named by
 /// its hidden identity; `None` when one is not in `hoisted` for `file`, which the
 /// checker should have kept from happening.
@@ -973,7 +961,7 @@ impl<'a> Builder<'a> {
             }
             // `env.get(name)` is a `string?`: unset is `nil`.
             Expr::EnvGet(name) => match self.settle(file, span, *name)? {
-                Value::Str(name) => self.env(&name).map_or(Value::Nil, Value::Str),
+                Value::Str(name) => (self.opts.env)(&name).map_or(Value::Nil, Value::Str),
                 _ => {
                     self.not_known(file, span);
                     return None;
@@ -995,11 +983,6 @@ impl<'a> Builder<'a> {
             file,
             diagnostic: consts::missing_key(shown, span, key, keys),
         });
-    }
-
-    /// The daemon's variable `name`, when set (§14.6).
-    fn env(&self, name: &str) -> Option<String> {
-        (self.opts.env)(name)
     }
 
     // --- Code (§7) ----------------------------------------------------------------------
@@ -1376,7 +1359,8 @@ impl<'a> Builder<'a> {
                     let key = member_key(first);
                     match resolved.packages[pkg].names.get(&key) {
                         Some(declared) if members.len() > 1 => {
-                            match enum_member(declared.decl, members[1].0) {
+                            match consts::enum_member(declared.decl, members[1].0).map(Expr::Value)
+                            {
                                 Some(member) => (member, 2),
                                 None => (self.declared(file, span, declared), 1),
                             }
@@ -1386,7 +1370,7 @@ impl<'a> Builder<'a> {
                     }
                 }
                 Some(Target::Decl { decl, .. }) if matches!(decl.value, DeclValue::Enum(_)) => {
-                    match enum_member(decl, first) {
+                    match consts::enum_member(decl, first).map(Expr::Value) {
                         Some(member) => (member, 1),
                         None => (self.not_a_value(file, span), members.len()),
                     }

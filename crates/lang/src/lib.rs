@@ -204,9 +204,8 @@ pub use semantic::{semantically_eq, StripSpans};
 pub use settings::{SettingsEntry, SettingsError, SettingsTree, SettingsValue};
 pub use suggest::nearest as nearest_keyword;
 pub use triggers::{
-    daily_config, fswatch_config, hourly_config, interval_config, manual_config, monthly_config,
-    webhook_config, DailyConfig, DayTargetToken, EventKindToken, HourlyConfig, MonthlyConfig,
-    OrdinalDayToken, OrdinalToken, WatchConfig, WebhookConfig, FSWATCH_DURATION_KEYS,
-    INTERVAL_DURATION_KEYS,
+    daily_config, fswatch_config, hourly_config, monthly_config, webhook_config, DailyConfig,
+    DayTargetToken, EventKindToken, HourlyConfig, MonthlyConfig, OrdinalDayToken, OrdinalToken,
+    WatchConfig, WebhookConfig, FSWATCH_DURATION_KEYS, INTERVAL_DURATION_KEYS,
 };
 pub use warning::ConfigWarning;

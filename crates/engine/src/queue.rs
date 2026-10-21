@@ -353,9 +353,8 @@ fn take_ticket(state: &mut SlotState, priority: QueuePriority) -> u64 {
 /// The ticket the lane would go to next: the **highest** priority waiting, ties broken
 /// by the **lowest** (earliest) ticket. `None` when nobody is waiting.
 ///
-/// Ordering on [`QueuePriority::rank`] rather than on variant order is what leaves a
-/// numeric spelling of the level a grammar-only change later. `max_by_key` keeps the
-/// *last* maximum, so the ticket half is reversed to make the earliest arrival win.
+/// `max_by_key` keeps the *last* maximum, so the ticket half is reversed to make the
+/// earliest arrival win.
 fn best_ticket(state: &SlotState) -> Option<u64> {
     state
         .waiting

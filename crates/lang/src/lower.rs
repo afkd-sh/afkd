@@ -44,9 +44,9 @@ use std::time::Duration;
 use crate::ir::{self, Kind};
 use crate::keymap::{lower_keymap, Keymap};
 use crate::model::{
-    instance_name, Agent, BindSetting, Config, EnvBinding, KeysSetting, PluginConfig, PoolSpec,
-    Queue, QueuePriority, QueueRef, RunsDirSetting, Sandbox, Service, TopSetting, Trigger,
-    TriggerHook, Workflow, DEFAULT_ICON, ENV_INSTANCE, HOOK_SLOTS,
+    instance_name, Agent, BindSetting, Config, EnvBinding, PluginConfig, PoolSpec, Queue,
+    QueuePriority, QueueRef, RunsDirSetting, Sandbox, Service, TopSetting, Trigger, TriggerHook,
+    Workflow, DEFAULT_ICON, ENV_INSTANCE, HOOK_SLOTS,
 };
 use crate::report::Finding;
 use crate::settings::{SettingsEntry, SettingsTree, SettingsValue};
@@ -70,19 +70,6 @@ impl fmt::Display for LowerError {
 }
 
 impl std::error::Error for LowerError {}
-
-/// A lowered definition paired with the file it is written in, so a fault the lowering
-/// or the keymap finds in it names that file. [`Service`] and [`KeysSetting`] are public
-/// model types built in fixtures across the workspace; `Located` carries the file beside
-/// them rather than as a field of theirs.
-pub(crate) struct Located<T> {
-    /// The file the definition is written in.
-    // Read by the keymap lowering only, which the wasm build never reaches (keymap.rs).
-    #[cfg_attr(target_family = "wasm", expect(dead_code))]
-    pub file: PathBuf,
-    /// The lowered definition.
-    pub item: T,
-}
 
 /// The opening of a run reference, which lowered text must not hold literally.
 const RUN_REF: &str = "@{run:";
@@ -169,7 +156,7 @@ pub fn lower(program: &ir::Program) -> Result<Config, Vec<LowerError>> {
     let mut instances = HashMap::new();
     for service in &program.services {
         if let Some((service, sizing)) = lowering.service(service, &reserved) {
-            instances.insert(service.item.name.clone(), sizing);
+            instances.insert(service.name.clone(), sizing);
             services.push(service);
         }
     }
@@ -242,12 +229,11 @@ pub fn lower(program: &ir::Program) -> Result<Config, Vec<LowerError>> {
 /// `instances` (keyed by the authored name), defaulting to `Fixed(1)` for any service
 /// not present.
 fn expand_instances(
-    services: Vec<Located<Service>>,
+    services: Vec<Service>,
     instances: &HashMap<String, RawInstances>,
 ) -> Vec<Service> {
     let mut out = Vec::with_capacity(services.len());
-    for located in services {
-        let svc = located.item;
+    for svc in services {
         let sizing = instances
             .get(&svc.name)
             .copied()
@@ -340,30 +326,30 @@ pub(crate) fn lower_top(
             &verbatim,
         ),
     });
-    let blocks: Vec<Located<KeysSetting>> = keys
-        .iter()
-        .filter_map(|setting| match &setting.value {
-            ir::SettingValue::Tree(tree) => Some(Located {
-                file: file.to_path_buf(),
-                item: KeysSetting {
-                    settings: lowering.tree(file, tree, &verbatim, &verbatim),
-                    line: setting.line,
-                },
-            }),
-            _ => None,
-        })
-        .collect();
+    // The check refuses a second `keys`, so there is at most one.
+    let keys = keys.iter().find_map(|setting| match &setting.value {
+        ir::SettingValue::Tree(tree) => Some(lowering.tree(file, tree, &verbatim, &verbatim)),
+        _ => None,
+    });
     let mut faults = TopFaults {
         lower: lowering.errors,
         keys: Vec::new(),
     };
-    // A steal across blocks is a warning the keymap lowering raises between two `keys`
-    // blocks; `top.afkd` has one, so there is nothing to carry.
-    let keymap = lower_keymap(&blocks, &mut faults.keys, &mut Vec::new());
+    // A steal from the stock keymap is a warning the client's model has nowhere to carry.
+    let keymap = lower_keymap(keys.as_ref(), file, &mut faults.keys, &mut Vec::new());
     if faults.lower.is_empty() && faults.keys.is_empty() {
         Ok((top, keymap))
     } else {
         Err(faults)
+    }
+}
+
+/// The key a worker or trigger `kind` routes by: a compiled-in kind's name, or a plugin
+/// kind's `<install>.<kind>`, so two plugins may share a kind name.
+fn kind_key(kind: &Kind) -> String {
+    match kind {
+        Kind::Builtin(kind) => kind.clone(),
+        Kind::Plugin { install, kind } => format!("{install}.{kind}"),
     }
 }
 
@@ -648,12 +634,9 @@ impl Lowering {
 
     fn agent(&mut self, agent: &ir::Agent) -> Agent {
         let origin = &agent.origin;
-        // A plugin kind routes as `<install>.<kind>`, exactly as a service's trigger kind
-        // does, so two plugins may share a kind name.
-        let (worker_kind, claude, plugin) = match &agent.kind {
-            Kind::Builtin(kind) => (kind.clone(), kind == "claude", false),
-            Kind::Plugin { install, kind } => (format!("{install}.{kind}"), false, true),
-        };
+        let worker_kind = kind_key(&agent.kind);
+        let claude = matches!(&agent.kind, Kind::Builtin(kind) if kind == "claude");
+        let plugin = matches!(agent.kind, Kind::Plugin { .. });
         let mut timeout = DEFAULT_TIMEOUT;
         let mut skills = Vec::new();
         for setting in &agent.settings.entries {
@@ -722,13 +705,10 @@ impl Lowering {
         &mut self,
         service: &ir::Service,
         reserved: &[String],
-    ) -> Option<(Located<Service>, RawInstances)> {
+    ) -> Option<(Service, RawInstances)> {
         let origin = &service.origin;
         let errors = self.errors.len();
-        let kind = match &service.kind {
-            Kind::Builtin(kind) => kind.clone(),
-            Kind::Plugin { install, kind } => format!("{install}.{kind}"),
-        };
+        let kind = kind_key(&service.kind);
         let mut lowered = Service {
             name: origin.identity.clone(),
             line: origin.line,
@@ -859,13 +839,7 @@ impl Lowering {
             }
         };
         lowered.trigger.settings = self.tree(&origin.file, &trigger, &rename, &word);
-        (self.errors.len() == errors).then(|| {
-            let located = Located {
-                file: origin.file.clone(),
-                item: lowered,
-            };
-            (located, sizing)
-        })
+        (self.errors.len() == errors).then_some((lowered, sizing))
     }
 
     /// A service's `env` map as its bindings. The map is keyed in byte order, not source

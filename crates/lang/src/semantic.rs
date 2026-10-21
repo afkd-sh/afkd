@@ -14,8 +14,7 @@
 //! reflow, a blank line, a resorted `skills` list, or a reordered `env` block must never
 //! earn that cost.
 //!
-//! [`SettingsTree`] already reaches for this notion (it hand-writes `PartialEq` to
-//! exclude `block_line`) and so does `hash_settings` (it ignores entry lines); this
+//! `hash_settings` already reaches for this notion (it ignores entry lines); this
 //! module is the same idea made total and applied to the whole model.
 //!
 //! An ordered field is canonicalized here only when its order is *documented* as
@@ -42,18 +41,15 @@
 //! `match` the same way. The derive replaces the old hand-written no-`..` destructure —
 //! see [`afkd_lang_derive`] for the codegen and its guarantee.
 //!
-//! The three impls that remain **hand-written below** are the genuinely non-mechanical
+//! The two impls that remain **hand-written below** are the genuinely non-mechanical
 //! ones: [`Service`] and [`Agent`] *sort* an order-insensitive list (env bindings,
-//! skills) as well as erasing spans, and [`SettingsTree`] reaches through opaque
-//! accessors (`clear_block_line`/`entries_mut`) rather than destructuring fields. The
-//! IR code a body carries strips through its own `strip_lines`. Each carries the
+//! skills) as well as erasing spans. The IR code a body carries strips through its own `strip_lines`. Each carries the
 //! reason it is special as its own comment. The three blanket impls (`Vec`/`Option`/
 //! `Box`) below are real generic recursion the derive emits calls against.
 
 use std::sync::Arc;
 
 use crate::model::{Agent, Service};
-use crate::settings::SettingsTree;
 
 /// Reduce a value to its canonical semantic form: erase every source-span field (line
 /// numbers, source-file paths), and sort every list whose order is not semantic (today,
@@ -222,18 +218,6 @@ impl StripSpans for Arc<crate::ir::Code> {
     }
 }
 
-impl StripSpans for SettingsTree {
-    fn strip_spans(&mut self) {
-        // `block_line` is already excluded from `PartialEq`; zero it anyway so
-        // "a stripped value carries no span at all" is total (the Debug backstop
-        // in this module's tests relies on it).
-        self.clear_block_line();
-        for entry in self.entries_mut() {
-            entry.strip_spans();
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     //! Per-type: the span fields are zeroed and nothing but an order-insensitive list
@@ -366,7 +350,7 @@ watch :: service(fswatch) {
     }
 
     /// A stripped kitchen-sink config carries **no** span anywhere: its `Debug` shows
-    /// every `line:` (and `block_line:`) as `0`, no `file:` naming the source, and no
+    /// every `line:` as `0`, no `file:` naming the source, and no
     /// leftover source path. This is the backstop for "arm written, zeroing forgotten".
     #[test]
     fn stripping_erases_every_span_in_a_kitchen_sink_config() {
@@ -382,7 +366,7 @@ watch :: service(fswatch) {
         let stripped = kitchen_sink().stripped();
         let debug = format!("{stripped:?}");
 
-        // Every `line:`/`block_line:` field renders as `0`.
+        // Every `line:` field renders as `0`.
         assert_eq!(
             nonzero_lines(&debug),
             0,
@@ -459,7 +443,6 @@ watch :: service(fswatch) {
         let agent = &cfg.agents[0];
         assert_eq!(agent.line, 0);
         assert_eq!(agent.settings.entries()[0].line, 0);
-        assert_eq!(agent.settings.block_line(), 0);
 
         let wf = &cfg.workflows[0];
         assert_eq!(wf.line, 0);

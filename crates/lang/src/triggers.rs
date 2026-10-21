@@ -4,9 +4,8 @@
 //! These are core triggers, not vendor providers, so — like `interval`'s defaults —
 //! their settings grammar is owned by the config layer rather than a provider crate.
 //! This module reads the ADR-0007 generic [`SettingsTree`] through the typed
-//! accessors and the `reject_unknown` whitelist, validating the time-of-day
-//! (`"HH:MM"`), minute-past-the-hour (`":MM"`), `days`/`events` flag-list, and
-//! `fswatch` path/glob/duration formats, and returns plain typed values (minutes since
+//! accessors, validating the time-of-day (`"HH:MM"`), minute-past-the-hour (`":MM"`),
+//! `days`/`events` flag-list, and `fswatch` path/glob/duration formats, and returns plain typed values (minutes since
 //! midnight, a `0..=6` Monday-first weekday set, an optional window; for `fswatch` the
 //! relative path/glob/ignore string-lists, the event-kind set, and a debounce
 //! duration). It is **hermetic** (load-time, no I/O) and **names no tz library or
@@ -15,91 +14,21 @@
 //! not touch the filesystem here** (the absent-root check is an arm-time concern in
 //! the trigger wiring, not this hermetic validate; ADR-0016 §9, see the app layer).
 //!
+//! The tree comes from a program that checked clean, so `schema::trigger` has already
+//! refused an unknown or repeated key and any word outside the `days`/`events`/`day`
+//! vocabularies; this module checks only the string formats the schema leaves to it.
+//!
 //! The engine's schedule arithmetic / `watch` filter and the app's trigger factory
 //! consume these typed values; the config layer never reasons about run instants.
 
 use std::time::Duration;
 
 use crate::settings::{SettingsError, SettingsTree};
-use crate::suggest;
-
-/// The settings keys a `daily` trigger recognizes (ADR-0016 §3); any other is
-/// rejected with a "did you mean …?" hint (ADR-0004 §3 strictness).
-pub(crate) const DAILY_KEYS: &[&str] = &["at", "days", "timezone", "catch_up"];
-
-/// The `daily` keys that may be written more than once: the two lists it reads as
-/// sequences. `timezone`/`catch_up` are single-valued, so a repeat is a fault.
-pub(crate) const DAILY_REPEATABLE_KEYS: &[&str] = &["at", "days"];
-
-/// The settings keys an `hourly` trigger recognizes (ADR-0016 §3).
-pub(crate) const HOURLY_KEYS: &[&str] = &["at", "between", "days", "timezone", "catch_up"];
-
-/// The `hourly` keys that may be written more than once — **not** `between`.
-/// `between` is read through `list` like `at`/`days`, but it is a two-bound *window*,
-/// not a sequence: [`parse_between`] accepts exactly two `"HH:MM"` bounds, so a second
-/// `between` line can never compose a legal window. Declaring it single-instance earns
-/// the repeat the "set more than once" diagnostic naming both lines, instead of
-/// `parse_between`'s complaint about four times.
-pub(crate) const HOURLY_REPEATABLE_KEYS: &[&str] = &["at", "days"];
-
-/// The settings keys a `monthly` trigger recognizes (ADR-0048); mirrors `daily`
-/// with the weekday `days` swapped for a day-of-month `day` list, whose vocabulary
-/// ADR-0054 widened with `<ordinal>-<weekday>` tokens.
-pub(crate) const MONTHLY_KEYS: &[&str] = &["day", "at", "timezone", "catch_up"];
-
-/// The `monthly` keys that may be written more than once: the day-of-month and
-/// time-of-day lists, mirroring [`DAILY_REPEATABLE_KEYS`].
-pub(crate) const MONTHLY_REPEATABLE_KEYS: &[&str] = &["at", "day"];
-
-/// The settings keys an `interval` trigger recognizes: the `every` gap and the
-/// `catch_up` boolean the four **time** kinds share.
-///
-/// `interval` was for a long time the one trigger with **no** whitelist — an
-/// unrecognized key inside its block was silently ignored. `catch_up` is what made that
-/// untenable: a misspelled `catch_upp yes` would silently keep the old behaviour on
-/// exactly the service that asked not to have it. Per ADR-0069 the old leniency is a
-/// removal, not an alias: a junk key inside `interval` now fails the load with a
-/// did-you-mean hint, like every other kind.
-pub(crate) const INTERVAL_KEYS: &[&str] = &["every", "catch_up"];
-
-/// The `interval` keys that may be written more than once: **none**. Both keys are
-/// single-valued, so `every 1h; every 5m` is a fault rather than an hourly service
-/// that silently ignored the second line.
-pub(crate) const INTERVAL_REPEATABLE_KEYS: &[&str] = &[];
-
-/// The settings keys a `fswatch` trigger recognizes (ADR-0016 §3). Note there is **no
-/// `recursive` key** — depth is the `glob`'s job (`*.md` vs `**/*.md`).
-pub(crate) const FSWATCH_KEYS: &[&str] = &["paths", "events", "glob", "ignore", "debounce"];
-
-/// The `fswatch` keys that may be written more than once: the four lists it reads as
-/// sequences. `debounce` is a single window, so a repeat is a fault.
-pub(crate) const FSWATCH_REPEATABLE_KEYS: &[&str] = &["paths", "events", "glob", "ignore"];
-
-/// The settings keys a `manual` trigger recognizes: **none**. A `manual` service has no
-/// native trigger source — it runs only on the operator's `t` key, so it carries no
-/// schedule and no settings; an empty block is valid and any key inside is rejected.
-pub(crate) const MANUAL_KEYS: &[&str] = &[];
-
-/// The `manual` keys that may be written more than once: vacuously **none**, since it
-/// recognizes no key at all. Declared rather than inlined so every kind states its
-/// cardinality beside its vocabulary.
-pub(crate) const MANUAL_REPEATABLE_KEYS: &[&str] = &[];
-
-/// The settings keys a `webhook` trigger recognizes (ADR-0055): the secret `id` (the
-/// capability-URL path segment that both routes and authenticates the request) and the
-/// optional `listen` address the shared server binds. There is **no `token`/`secret`
-/// key** — the `id` *is* the secret; afkd generates nothing.
-pub(crate) const WEBHOOK_KEYS: &[&str] = &["id", "listen"];
-
-/// The `webhook` keys that may be written more than once: **none**. One secret `id`,
-/// one bind address — a second line of either is a fault, not an override.
-pub(crate) const WEBHOOK_REPEATABLE_KEYS: &[&str] = &[];
 
 /// The `interval` trigger's duration-typed keys, declared for the
 /// [`SettingsSchema`](crate::SettingsSchema) seam (ADR-0028 amendment). `interval` has no
 /// typed *reader* in this module — its `every` is read inline by the app's trigger
-/// factory, which rejects unknown keys through [`interval_config`] first — so the
-/// declaration is written out here, beside the other built-ins' key vocabulary.
+/// factory — so the declaration is written out here, beside the other built-ins' key vocabulary.
 pub const INTERVAL_DURATION_KEYS: &[&str] = &["every"];
 
 /// The `fswatch` trigger's duration-typed keys: the `debounce` window
@@ -107,55 +36,21 @@ pub const INTERVAL_DURATION_KEYS: &[&str] = &["every"];
 pub const FSWATCH_DURATION_KEYS: &[&str] = &["debounce"];
 
 /// The `events` flag-list tokens — the coarse event-kind vocabulary (ADR-0016 §3).
-const EVENT_TOKENS: &[&str] = &["create", "modify", "delete"];
+pub(crate) const EVENT_TOKENS: &[&str] = &["create", "modify", "delete"];
 
 /// The `days` flag-list tokens, in Monday-first order — the index in this list is
 /// the weekday's `0..=6` ordinal the engine maps to its `Weekday`.
-const WEEKDAY_TOKENS: &[&str] = &["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
-
-/// The full weekday names, parallel to [`WEEKDAY_TOKENS`] — never accepted, only used
-/// by the suggester to map a `first-monday` mistake back onto `first-mon`.
-const WEEKDAY_NAMES: &[&str] = &[
-    "monday",
-    "tuesday",
-    "wednesday",
-    "thursday",
-    "friday",
-    "saturday",
-    "sunday",
-];
+pub(crate) const WEEKDAY_TOKENS: &[&str] = &["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
 /// The **class** words a `monthly` `day` ordinal token's second half accepts beside a
 /// named weekday (ADR-0078): `weekday` = any of Mon–Fri. Deliberately its own list and
 /// **not** an entry in [`WEEKDAY_TOKENS`], which is also `daily`/`hourly`'s `days`
 /// vocabulary ([`parse_days`]) — `daily { days weekday }` stays a fault.
-const DAY_CLASS_TOKENS: &[&str] = &["weekday"];
-
-/// The near-miss spellings of the [`DAY_CLASS_TOKENS`] class — never accepted, only used
-/// by the suggester to map a `first-workday` mistake back onto `first-weekday`, exactly
-/// as [`WEEKDAY_NAMES`] does for the named weekdays.
-const DAY_CLASS_ALIASES: &[&str] = &[
-    "weekdays",
-    "workday",
-    "workdays",
-    "workingday",
-    "businessday",
-    "bizday",
-];
-
-/// The **two-word** class spellings, folded to `weekday` before a rejected token is split
-/// (`first-business-day` is three parts after the split, so the structural suggester would
-/// otherwise never see a shape it recognizes). Never accepted, suggester-only.
-const DAY_CLASS_PHRASES: &[&str] = &["business-day", "working-day"];
+pub(crate) const DAY_CLASS_TOKENS: &[&str] = &["weekday"];
 
 /// The ordinal half of a `monthly` `day` list's `<ordinal>-<weekday>` token, in the
 /// order [`OrdinalToken`] declares its variants (ADR-0054).
-const ORDINAL_TOKENS: &[&str] = &["first", "second", "third", "fourth", "fifth", "last"];
-
-/// The numeric ordinal spellings, parallel to [`ORDINAL_TOKENS`] — never accepted (the
-/// spelling is one way only), only used by the suggester to map `1st-mon` back onto
-/// `first-mon`. `last` has no numeric form, so this list is one shorter.
-const ORDINAL_NUMERALS: &[&str] = &["1st", "2nd", "3rd", "4th", "5th"];
+pub(crate) const ORDINAL_TOKENS: &[&str] = &["first", "second", "third", "fourth", "fifth", "last"];
 
 /// A validated `daily` trigger configuration (ADR-0016 §3): run at one or more
 /// times of day, on a set of weekdays, in a named zone.
@@ -251,7 +146,7 @@ pub struct OrdinalDayToken {
 
 impl OrdinalDayToken {
     /// The canonical `first-mon` / `first-weekday` spelling — the one place the token is
-    /// rendered, reused by the overshoot warning and the "did you mean …?" suggester.
+    /// rendered, reused by the overshoot warning.
     pub fn token(&self) -> String {
         format!("{}-{}", self.ordinal.token(), self.target.token())
     }
@@ -374,9 +269,8 @@ impl WatchConfig {
 /// **Hermetic**: no path is touched — the absent-root check lives at arm time
 /// (ADR-0016 §9), not in this load-time validate.
 pub fn fswatch_config(settings: &SettingsTree) -> Result<WatchConfig, SettingsError> {
-    settings.reject_unknown(FSWATCH_KEYS, FSWATCH_REPEATABLE_KEYS)?;
     let paths = settings.list("paths");
-    require_non_empty(&paths, "paths", settings.block_line())?;
+    require_non_empty(&paths, "paths")?;
     reject_leading_tilde(&paths, setting_line(settings, "paths"))?;
     // Presence, not shape: `opt_scalar` reads a list- or block-shaped `debounce` as
     // absent, which would silently default a malformed value instead of faulting.
@@ -388,33 +282,11 @@ pub fn fswatch_config(settings: &SettingsTree) -> Result<WatchConfig, SettingsEr
     };
     Ok(WatchConfig {
         paths,
-        events: parse_events(settings)?,
+        events: parse_events(settings),
         glob: settings.list("glob"),
         ignore: settings.list("ignore"),
         debounce,
     })
-}
-
-/// Validate a `manual` trigger's settings: it takes **no** settings (a `manual` service has
-/// no native trigger source and runs only on the operator's `t` key, carrying no
-/// schedule), so an empty block is valid and any key is rejected with an "unknown
-/// setting" error. There is no typed output — this is purely the reject-unknown seam that
-/// keeps the strictness uniform with the other kinds. With zero valid keys there is no
-/// candidate to suggest, so the rejection carries no "did you mean?" hint.
-pub fn manual_config(settings: &SettingsTree) -> Result<(), SettingsError> {
-    settings.reject_unknown(MANUAL_KEYS, MANUAL_REPEATABLE_KEYS)
-}
-
-/// Validate an `interval` trigger's settings: the reject-unknown seam plus the presence of
-/// `every`, since that one typed key is read inline by the app's trigger factory and
-/// `catch_up` is a plain boolean. There is no typed output — this keeps `interval`'s
-/// strictness uniform with the other kinds (ADR-0069: the old silent-ignore leniency is
-/// removed, not aliased), so a misspelled `evry`/`catch_upp` is a load error with a "did
-/// you mean …?" hint. `every` is required (lang-v2 §13.1): a forgotten one would otherwise
-/// run the service every second, so its absence faults at the block line instead.
-pub fn interval_config(settings: &SettingsTree) -> Result<(), SettingsError> {
-    settings.reject_unknown(INTERVAL_KEYS, INTERVAL_REPEATABLE_KEYS)?;
-    settings.require_present("every")
 }
 
 /// A validated `webhook` trigger configuration (ADR-0055): a service runs when an
@@ -435,25 +307,17 @@ pub struct WebhookConfig {
     pub id_line: usize,
     /// The opaque `host:port` the shared server binds (`None` ⇒ the adapter's default).
     pub listen: Option<String>,
-    /// Source line of the `listen` setting (or the block line when absent), for a
+    /// Source line of the `listen` setting (`0` when absent), for a
     /// bad-address fault's `location()`.
     pub listen_line: usize,
 }
 
 impl WebhookConfig {
-    /// The floor below which an `id` is nudged as weak (ADR-0055). A capability URL's
-    /// only defense is the id's unguessability, so a short id is effectively an
-    /// unauthenticated trigger. 32 characters of random alphanumerics is ~190 bits —
-    /// comfortably infeasible to enumerate. Kept here beside the grammar so the app
-    /// factory that builds the warning does not re-encode the threshold (mirroring
-    /// [`WatchConfig::DEFAULT_DEBOUNCE`]).
-    pub const MIN_STRONG_ID_LEN: usize = 32;
-
-    /// Whether the configured `id` is short enough to nudge as weak (`< 32` chars).
-    /// Counts Unicode scalar values, not bytes, so a multi-byte id is judged by its
-    /// visible length.
+    /// Whether the configured `id` is short enough to nudge as weak (below the
+    /// checker's [`MIN_SECRET_LEN`](crate::schema::MIN_SECRET_LEN)). Counts Unicode
+    /// scalar values, not bytes, so a multi-byte id is judged by its visible length.
     pub fn is_weak_id(&self) -> bool {
-        self.id.chars().count() < Self::MIN_STRONG_ID_LEN
+        self.id.chars().count() < crate::schema::MIN_SECRET_LEN
     }
 }
 
@@ -464,13 +328,12 @@ impl WebhookConfig {
 /// it still works — it earns the app factory's weak-id warning. **Hermetic**: no socket
 /// is touched (the bind and its default live in the system adapter).
 pub fn webhook_config(settings: &SettingsTree) -> Result<WebhookConfig, SettingsError> {
-    settings.reject_unknown(WEBHOOK_KEYS, WEBHOOK_REPEATABLE_KEYS)?;
     let id = settings
         .scalar("id")
         .map_err(|_| {
             bad(
                 "id",
-                settings.block_line(),
+                0,
                 "setting `id` is required (the capability-URL secret that routes and \
                  authenticates the request)"
                     .to_string(),
@@ -494,35 +357,22 @@ pub fn webhook_config(settings: &SettingsTree) -> Result<WebhookConfig, Settings
 }
 
 /// Parse the optional `events` flag-list into [`EventKindToken`]s (absent ⇒ empty,
-/// meaning every kind). Each token must be a known event kind.
-fn parse_events(settings: &SettingsTree) -> Result<Vec<EventKindToken>, SettingsError> {
-    let tokens = settings.list("events");
-    if tokens.is_empty() {
-        return Ok(Vec::new());
-    }
-    let line = setting_line(settings, "events");
-    let mut kinds = Vec::with_capacity(tokens.len());
-    for tok in tokens {
+/// meaning every kind), de-duplicated.
+fn parse_events(settings: &SettingsTree) -> Vec<EventKindToken> {
+    let mut kinds = Vec::new();
+    for tok in settings.list("events") {
+        // `schema::trigger` admits only an `EVENT_TOKENS` word, so none is skipped.
         let kind = match tok.as_str() {
             "create" => EventKindToken::Create,
             "modify" => EventKindToken::Modify,
             "delete" => EventKindToken::Delete,
-            other => {
-                return Err(bad(
-                    "events",
-                    line,
-                    format!(
-                        "`{other}` is not an event kind ({})",
-                        EVENT_TOKENS.join(" ")
-                    ),
-                ));
-            }
+            _ => continue,
         };
         if !kinds.contains(&kind) {
             kinds.push(kind);
         }
     }
-    Ok(kinds)
+    kinds
 }
 
 /// Validate a `daily` trigger's settings into a [`DailyConfig`], or report the first
@@ -530,12 +380,11 @@ fn parse_events(settings: &SettingsTree) -> Result<Vec<EventKindToken>, Settings
 /// `"HH:MM"` time of day; `days` is an optional weekday flag-list; `timezone` is an
 /// optional opaque string.
 pub fn daily_config(settings: &SettingsTree) -> Result<DailyConfig, SettingsError> {
-    settings.reject_unknown(DAILY_KEYS, DAILY_REPEATABLE_KEYS)?;
     let at = parse_times_of_day(settings, "at")?;
-    require_non_empty(&at, "at", settings.block_line())?;
+    require_non_empty(&at, "at")?;
     Ok(DailyConfig {
         at,
-        days: parse_days(settings)?,
+        days: parse_days(settings),
         timezone: settings
             .opt_scalar("timezone")
             .unwrap_or_default()
@@ -548,13 +397,12 @@ pub fn daily_config(settings: &SettingsTree) -> Result<DailyConfig, SettingsErro
 /// a `":MM"` minute past the hour; `between` is an optional `"HH:MM" "HH:MM"`
 /// window; `days`/`timezone` as for `daily`.
 pub fn hourly_config(settings: &SettingsTree) -> Result<HourlyConfig, SettingsError> {
-    settings.reject_unknown(HOURLY_KEYS, HOURLY_REPEATABLE_KEYS)?;
     let at = parse_minutes_past_hour(settings, "at")?;
-    require_non_empty(&at, "at", settings.block_line())?;
+    require_non_empty(&at, "at")?;
     Ok(HourlyConfig {
         at,
         between: parse_between(settings)?,
-        days: parse_days(settings)?,
+        days: parse_days(settings),
         timezone: settings
             .opt_scalar("timezone")
             .unwrap_or_default()
@@ -570,20 +418,19 @@ pub fn hourly_config(settings: &SettingsTree) -> Result<HourlyConfig, SettingsEr
 /// required and non-empty (a `monthly` with no run time, or no day-of-month, can never
 /// run — a fault, not a default).
 pub fn monthly_config(settings: &SettingsTree) -> Result<MonthlyConfig, SettingsError> {
-    settings.reject_unknown(MONTHLY_KEYS, MONTHLY_REPEATABLE_KEYS)?;
     let at = parse_times_of_day(settings, "at")?;
-    require_non_empty(&at, "at", settings.block_line())?;
+    require_non_empty(&at, "at")?;
     let DayTokens {
         days,
         last,
         ordinals,
-    } = parse_days_of_month(settings)?;
+    } = parse_days_of_month(settings);
     // The combined run set (numerics ∪ `last` ∪ ordinals) must be non-empty, like
     // `at`: a `monthly` with no day-of-month can never run.
     if days.is_empty() && !last && ordinals.is_empty() {
         return Err(bad(
             "day",
-            settings.block_line(),
+            0,
             "setting `day` is required and must list at least one day-of-month \
              (1..=31, `last`, or an ordinal weekday like `first-mon`/`first-weekday`)"
                 .to_string(),
@@ -615,13 +462,10 @@ struct DayTokens {
 
 /// Parse the required `day` flag-list into its numeric / `last` / ordinal-weekday
 /// parts. Each token is classified in order: the bare `last` keyword (⇒ set the flag),
-/// a `1..=31` integer, then an `<ordinal>-<weekday>` word (ADR-0054). `0`, `>=32`, and
-/// anything else are faults, each carrying an ADR-0004 §3 "did you mean …?" hint when a
-/// plausible token is near. Numerics and ordinals are de-duplicated and sorted,
-/// mirroring [`parse_days`].
-fn parse_days_of_month(settings: &SettingsTree) -> Result<DayTokens, SettingsError> {
+/// a `1..=31` integer, then an `<ordinal>-<weekday>` word (ADR-0054). Numerics and
+/// ordinals are de-duplicated and sorted, mirroring [`parse_days`].
+fn parse_days_of_month(settings: &SettingsTree) -> DayTokens {
     let tokens = settings.list("day");
-    let line = setting_line(settings, "day");
     let mut days: Vec<u8> = Vec::with_capacity(tokens.len());
     let mut ordinals: Vec<OrdinalDayToken> = Vec::new();
     let mut last = false;
@@ -636,31 +480,20 @@ fn parse_days_of_month(settings: &SettingsTree) -> Result<DayTokens, SettingsErr
             }
             continue;
         }
-        let ordinal = parse_ordinal_day(&tok).ok_or_else(|| {
-            let hint = match suggest_day_token(&tok) {
-                Some(s) => format!("; did you mean `{s}`?"),
-                None => String::new(),
-            };
-            bad(
-                "day",
-                line,
-                format!(
-                    "`{tok}` is not a day-of-month (1..=31, `last`, or an ordinal \
-                     weekday like `first-mon`/`last-fri`/`first-weekday`){hint}"
-                ),
-            )
-        })?;
-        if !ordinals.contains(&ordinal) {
-            ordinals.push(ordinal);
+        // `schema::trigger` admits only `1..=31`, `last` or an ordinal weekday word.
+        if let Some(ordinal) = parse_ordinal_day(&tok) {
+            if !ordinals.contains(&ordinal) {
+                ordinals.push(ordinal);
+            }
         }
     }
     days.sort_unstable();
     ordinals.sort_unstable();
-    Ok(DayTokens {
+    DayTokens {
         days,
         last,
         ordinals,
-    })
+    }
 }
 
 /// Parse one canonical `<ordinal>-<half>` token (`first-mon`, `last-fri`,
@@ -685,99 +518,6 @@ fn parse_ordinal_day(tok: &str) -> Option<OrdinalDayToken> {
         None => return None,
     };
     Some(OrdinalDayToken { ordinal, target })
-}
-
-/// The "did you mean …?" candidate for a rejected `day` token, or `None` when nothing
-/// plausibly matches (the honest no-guess [`suggest::nearest`] documents).
-///
-/// A raw edit-distance call cannot serve this vocabulary: `1st-mon` is two edits from
-/// the *valid* `last-mon` and `mon-first` / `first-monday` are out of its bound
-/// entirely. So the token is classified **structurally** — halves are recognized in
-/// either order, through the numeric (`1st`) and full-name (`monday`) spellings, and an
-/// underscore is read as a hyphen — and only the per-half typo case (`frist-mon`) falls
-/// back to `nearest`.
-fn suggest_day_token(tok: &str) -> Option<String> {
-    let norm = tok.to_ascii_lowercase().replace('_', "-");
-    // A two-word class spelling (`first-business-day`, ADR-0078) is *three* parts after
-    // the split and would fall straight into the no-shape arm, so it is folded onto the
-    // one-word class before the split rather than given its own shape arm.
-    let norm = DAY_CLASS_PHRASES
-        .iter()
-        .fold(norm, |acc, phrase| acc.replace(phrase, DAY_CLASS_TOKENS[0]));
-    let parts: Vec<&str> = norm.split('-').collect();
-    match parts[..] {
-        [a, b] => {
-            for (ord, wd) in [(a, b), (b, a)] {
-                if let (Some(ord), Some(wd)) = (ordinal_like(ord), weekday_like(wd)) {
-                    return Some(format!("{ord}-{wd}"));
-                }
-            }
-            None
-        }
-        // A bare weekday (`day mon`) is the likeliest mistake of all — `daily`'s `days`
-        // sits one section away in the docs — so it is nudged toward the first occurrence.
-        // Spelled **exactly**: a fuzzy match here would read `lst` as the weekday `sat`
-        // and hide the `last` the fallback below finds.
-        [one] => weekday_word(one).map(|wd| format!("first-{wd}")),
-        _ => None,
-    }
-    // Every hyphenated token is reachable structurally above, so the fallback only has
-    // to cover the one bare word in the vocabulary (`lst` ⇒ `last`). Handing `nearest`
-    // the ordinal words here would let it suggest a bare `first`, which is no token.
-    .or_else(|| suggest::nearest(&norm, &["last"]).map(str::to_owned))
-}
-
-/// The ordinal word `part` spells outright: itself, or its numeral form (`1st` ⇒
-/// `first` — never accepted, only suggested). `None` when it is neither.
-fn ordinal_word(part: &str) -> Option<&'static str> {
-    let numeral = || ORDINAL_NUMERALS.iter().position(|n| *n == part);
-    ORDINAL_TOKENS
-        .iter()
-        .position(|o| *o == part)
-        .or_else(numeral)
-        .map(|i| ORDINAL_TOKENS[i])
-}
-
-/// The weekday abbreviation — or class word — `part` spells outright: itself, its full
-/// name (`monday` ⇒ `mon`), or a class alias (`workday` ⇒ `weekday`), none of the latter
-/// two accepted, only suggested. `None` when it is none of them.
-fn weekday_word(part: &str) -> Option<&'static str> {
-    let full_name = || WEEKDAY_NAMES.iter().position(|n| *n == part);
-    WEEKDAY_TOKENS
-        .iter()
-        .position(|w| *w == part)
-        .or_else(full_name)
-        .map(|i| WEEKDAY_TOKENS[i])
-        .or_else(|| class_word(part))
-}
-
-/// The `weekday` class word `part` spells outright: the word itself, or one of the
-/// [`DAY_CLASS_ALIASES`] (ADR-0078). `None` when it is neither.
-fn class_word(part: &str) -> Option<&'static str> {
-    (DAY_CLASS_TOKENS.contains(&part) || DAY_CLASS_ALIASES.contains(&part))
-        .then_some(DAY_CLASS_TOKENS[0])
-}
-
-/// The canonical ordinal word `part` most likely means — [`ordinal_word`] widened by a
-/// near typo (`frist` ⇒ `first`). `None` when it is not ordinal-shaped at all.
-fn ordinal_like(part: &str) -> Option<&'static str> {
-    ordinal_word(part).or_else(|| suggest::nearest(part, ORDINAL_TOKENS))
-}
-
-/// The canonical weekday abbreviation — or class word — `part` most likely means:
-/// [`weekday_word`] widened by a near typo (`mo` ⇒ `mon`, `weekdy` ⇒ `weekday`). `None`
-/// when it is neither shape. Searching both vocabularies at once is safe: `nearest`
-/// bounds at two edits and takes the strict minimum, and `weekday` is four or more edits
-/// from every entry in [`WEEKDAY_TOKENS`], so neither can be dragged onto the other.
-fn weekday_like(part: &str) -> Option<&'static str> {
-    weekday_word(part).or_else(|| {
-        let candidates: Vec<&'static str> = WEEKDAY_TOKENS
-            .iter()
-            .chain(DAY_CLASS_TOKENS)
-            .copied()
-            .collect();
-        suggest::nearest(part, &candidates)
-    })
 }
 
 /// Read `key` as a list of `"HH:MM"` times, each parsed to minutes since midnight.
@@ -851,31 +591,20 @@ fn parse_between(settings: &SettingsTree) -> Result<Option<(u32, u32)>, Settings
 }
 
 /// Parse the optional `days` flag-list into Monday-first `0..=6` ordinals (absent ⇒
-/// empty, meaning every day). Each token must be a known weekday abbreviation.
-fn parse_days(settings: &SettingsTree) -> Result<Vec<u8>, SettingsError> {
-    let tokens = settings.list("days");
-    if tokens.is_empty() {
-        return Ok(Vec::new());
-    }
-    let line = setting_line(settings, "days");
-    let mut days = Vec::with_capacity(tokens.len());
-    for tok in tokens {
-        let idx = WEEKDAY_TOKENS
-            .iter()
-            .position(|w| *w == tok.as_str())
-            .ok_or_else(|| {
-                bad(
-                    "days",
-                    line,
-                    format!("`{tok}` is not a weekday (mon tue wed thu fri sat sun)"),
-                )
-            })?;
-        let ord = idx as u8;
+/// empty, meaning every day), de-duplicated.
+fn parse_days(settings: &SettingsTree) -> Vec<u8> {
+    let mut days = Vec::new();
+    for tok in settings.list("days") {
+        // `schema::trigger` admits only a `WEEKDAY_TOKENS` word, so none is skipped.
+        let Some(ord) = WEEKDAY_TOKENS.iter().position(|w| *w == tok) else {
+            continue;
+        };
+        let ord = ord as u8;
         if !days.contains(&ord) {
             days.push(ord);
         }
     }
-    Ok(days)
+    days
 }
 
 /// Reject the first `paths` entry starting with `~`. afkd expands no tilde anywhere,
@@ -908,13 +637,12 @@ fn reject_leading_tilde(paths: &[String], line: usize) -> Result<(), SettingsErr
 }
 
 /// Reject an empty required list (`at`/`paths`) — a `daily`/`hourly` with no run
-/// time, or a `fswatch` over no path, is a fault, not a default. `block_line` locates
-/// the fault at the trigger block's opening brace when the key is absent (never `0`).
-fn require_non_empty<T>(list: &[T], key: &str, block_line: usize) -> Result<(), SettingsError> {
+/// time, or a `fswatch` over no path, is a fault, not a default.
+fn require_non_empty<T>(list: &[T], key: &str) -> Result<(), SettingsError> {
     if list.is_empty() {
         Err(bad(
             key,
-            block_line,
+            0,
             format!("setting `{key}` is required and must list at least one time"),
         ))
     } else {
@@ -950,14 +678,13 @@ fn parse_colon_minute(s: &str) -> Option<u8> {
     Some(minute)
 }
 
-/// The source line of `key`'s entry, or the **block line** when absent (never a
-/// meaningless `0`) — for diagnostics that point at the setting, else its block.
+/// The source line of `key`'s entry, or `0` when absent.
 fn setting_line(settings: &SettingsTree, key: &str) -> usize {
     settings
         .entries()
         .iter()
         .find(|e| e.key == key)
-        .map_or_else(|| settings.block_line(), |e| e.line)
+        .map_or(0, |e| e.line)
 }
 
 /// Build a [`SettingsError`] for `key` at `line` with `problem`.
@@ -998,101 +725,22 @@ mod tests {
         SettingsTree::from_entries(entries)
     }
 
-    /// A duration declaration names a key its trigger actually recognizes, so a renamed key
-    /// cannot leave a stale declaration behind. Both built-in pairs are checkable from
-    /// here now that `interval` has a whitelist of its own — the vendor crates run the same
-    /// test against their own `ALLOWED_KEYS`.
+    /// A duration declaration names a key its trigger's schema actually has, so a renamed
+    /// key cannot leave a stale declaration behind — the vendor crates run the same test
+    /// against their own `ALLOWED_KEYS`.
     #[test]
     fn watch_declares_a_duration_key_it_recognizes() {
+        for (kind, keys) in [
+            ("fswatch", FSWATCH_DURATION_KEYS),
+            ("interval", INTERVAL_DURATION_KEYS),
+        ] {
+            let schema = crate::schema::trigger(kind).expect("a compiled-in kind");
+            for key in keys {
+                assert!(schema.settings.key(key).is_some(), "{kind} has no `{key}`");
+            }
+        }
         assert_eq!(FSWATCH_DURATION_KEYS, ["debounce"]);
-        assert!(FSWATCH_DURATION_KEYS
-            .iter()
-            .all(|k| FSWATCH_KEYS.contains(k)));
         assert_eq!(INTERVAL_DURATION_KEYS, ["every"]);
-        assert!(INTERVAL_DURATION_KEYS
-            .iter()
-            .all(|k| INTERVAL_KEYS.contains(k)));
-    }
-
-    /// `catch_up` is declared by exactly the four **time** kinds — the ones that can make
-    /// a missed run up — and by no other, so every other kind rejects it for free through
-    /// its own whitelist (with a hint where there is a candidate to suggest).
-    #[test]
-    fn catch_up_is_declared_by_the_four_time_kinds_and_no_other() {
-        for keys in [INTERVAL_KEYS, DAILY_KEYS, HOURLY_KEYS, MONTHLY_KEYS] {
-            assert!(keys.contains(&"catch_up"), "a time kind declares catch_up");
-        }
-        for keys in [FSWATCH_KEYS, WEBHOOK_KEYS, MANUAL_KEYS] {
-            assert!(
-                !keys.contains(&"catch_up"),
-                "only a time kind may declare catch_up",
-            );
-        }
-    }
-
-    /// The `interval` reject seam (ADR-0069's removal of its silent-ignore leniency): the
-    /// two real keys pass, and a misspelling of either is a load error naming the key with
-    /// a "did you mean …?" hint — the whole point of the whitelist, since a swallowed
-    /// `catch_upp` would leave the service on the old behaviour it asked to leave.
-    #[test]
-    fn interval_rejects_an_unknown_key_with_a_hint() {
-        interval_config(&tree(vec![
-            scalar("every", "24h"),
-            scalar("catch_up", "yes"),
-        ]))
-        .expect("every + catch_up are the interval vocabulary");
-        // `every` is required: an empty block, or one setting only `catch_up`, faults on
-        // the missing key rather than running every second.
-        for settings in [Vec::new(), vec![scalar("catch_up", "yes")]] {
-            let err = interval_config(&tree(settings)).expect_err("every is required");
-            assert_eq!(err.key, "every");
-            assert!(
-                err.problem.contains("missing required setting"),
-                "the fault names the missing key; got {}",
-                err.problem
-            );
-        }
-
-        let err = interval_config(&tree(vec![
-            scalar("every", "24h"),
-            scalar("catch_upp", "yes"),
-        ]))
-        .expect_err("a misspelled catch_up is a load error");
-        assert_eq!(err.key, "catch_upp");
-        assert!(
-            err.problem.contains("did you mean `catch_up`"),
-            "the hint names the real key; got {}",
-            err.problem
-        );
-
-        let err = interval_config(&tree(vec![scalar("evry", "24h")]))
-            .expect_err("a misspelled every is a load error");
-        assert!(
-            err.problem.contains("did you mean `every`"),
-            "the hint names the real key; got {}",
-            err.problem
-        );
-    }
-
-    /// `interval` declares **no** repeatable key, so the card's `every 1h; every 5m`
-    /// is a load error rather than a service that silently runs hourly. The fault
-    /// names the key, the repeat's line, and the line that already set it.
-    #[test]
-    fn a_repeated_every_is_rejected() {
-        let mut hourly = scalar("every", "1h");
-        hourly.line = 7;
-        let mut catch_up = scalar("catch_up", "yes");
-        catch_up.line = 8;
-        let mut five_minutely = scalar("every", "5m");
-        five_minutely.line = 9;
-        let err = interval_config(&tree(vec![hourly, catch_up, five_minutely]))
-            .expect_err("a repeated `every` is a load error");
-        assert_eq!(err.key, "every");
-        assert_eq!(err.line, 9, "the repeat's line — the one to delete");
-        assert_eq!(
-            err.problem,
-            "setting `every` is set more than once (line 7 already set it); keep one"
-        );
     }
 
     // --- HH:MM / :MM parsing -----------------------------------------------
@@ -1165,24 +813,6 @@ mod tests {
     }
 
     #[test]
-    fn daily_rejects_a_bad_weekday() {
-        let err = daily_config(&tree(vec![
-            scalar("at", "09:00"),
-            list("days", &["mon", "funday"]),
-        ]))
-        .unwrap_err();
-        assert_eq!(err.key, "days");
-        assert!(err.problem.contains("weekday"), "{}", err.problem);
-    }
-
-    #[test]
-    fn daily_rejects_an_unknown_key() {
-        let err = daily_config(&tree(vec![scalar("at", "09:00"), scalar("att", "x")])).unwrap_err();
-        assert_eq!(err.key, "att");
-        assert!(err.problem.contains("did you mean `at`"), "{}", err.problem);
-    }
-
-    #[test]
     fn daily_dedupes_repeated_days() {
         let cfg = daily_config(&tree(vec![
             scalar("at", "09:00"),
@@ -1234,50 +864,12 @@ mod tests {
     }
 
     #[test]
-    fn monthly_rejects_an_unknown_key() {
-        let err = monthly_config(&tree(vec![
-            scalar("day", "1"),
-            scalar("at", "09:00"),
-            scalar("dya", "x"),
-        ]))
-        .unwrap_err();
-        assert_eq!(err.key, "dya");
-        assert!(
-            err.problem.contains("did you mean `day`"),
-            "{}",
-            err.problem
-        );
-    }
-
-    #[test]
     fn monthly_accepts_day_31() {
         // An overshoot day is legal at parse time (it warns, but does not fault).
         let cfg = monthly_config(&tree(vec![scalar("day", "31"), scalar("at", "09:00")]))
             .expect("day 31 parses");
         assert_eq!(cfg.days, vec![31]);
         assert_eq!(cfg.overshoot_days(), vec![31]);
-    }
-
-    #[test]
-    fn monthly_rejects_day_0_and_32() {
-        let zero =
-            monthly_config(&tree(vec![scalar("day", "0"), scalar("at", "09:00")])).unwrap_err();
-        assert_eq!(zero.key, "day");
-        assert!(zero.problem.contains("day-of-month"), "{}", zero.problem);
-        let over =
-            monthly_config(&tree(vec![scalar("day", "32"), scalar("at", "09:00")])).unwrap_err();
-        assert_eq!(over.key, "day");
-        assert!(over.problem.contains("day-of-month"), "{}", over.problem);
-    }
-
-    #[test]
-    fn monthly_rejects_garbage_day() {
-        let err = monthly_config(&tree(vec![
-            scalar("day", "eleventh"),
-            scalar("at", "09:00"),
-        ]))
-        .unwrap_err();
-        assert_eq!(err.key, "day");
     }
 
     #[test]
@@ -1459,95 +1051,11 @@ mod tests {
         assert!(err.problem.contains("first-mon"), "{}", err.problem);
     }
 
-    /// The spelling is one way only. Each rejected spelling faults **and** earns a
-    /// "did you mean …?" hint naming the valid token — the numeral form, the swapped
-    /// order, the full weekday name, an underscore, and a plain typo. The base message
-    /// keeps the `day-of-month` substring the CLI e2e pins.
-    #[test]
-    fn monthly_rejects_every_misspelled_ordinal_with_a_hint() {
-        for spelling in [
-            "1st-mon",
-            "mon-first",
-            "first-monday",
-            "first_mon",
-            "frist-mon",
-            "mon",
-        ] {
-            let err = monthly_config(&tree(vec![scalar("day", spelling), scalar("at", "09:00")]))
-                .unwrap_err();
-            assert_eq!(err.key, "day");
-            assert!(
-                err.problem.contains("day-of-month"),
-                "{spelling}: {}",
-                err.problem
-            );
-            assert!(
-                err.problem.contains("did you mean `first-mon`?"),
-                "{spelling}: {}",
-                err.problem
-            );
-        }
-    }
-
-    /// A wild token earns **no** guess — the honest-no-suggestion property `suggest.rs`
-    /// documents — while a near-miss on the one bare word still resolves to `last`.
-    #[test]
-    fn monthly_suggests_nothing_for_a_wild_day_token() {
-        let wild =
-            monthly_config(&tree(vec![scalar("day", "xyzzy"), scalar("at", "09:00")])).unwrap_err();
-        assert!(!wild.problem.contains("did you mean"), "{}", wild.problem);
-
-        let near =
-            monthly_config(&tree(vec![scalar("day", "lst"), scalar("at", "09:00")])).unwrap_err();
-        assert!(
-            near.problem.contains("did you mean `last`?"),
-            "{}",
-            near.problem
-        );
-    }
-
-    /// An out-of-range numeric keeps the numeric fault, unchanged and unhinted: `32`/`0`
-    /// are not ordinal-shaped, so the structural suggester declines them.
-    #[test]
-    fn monthly_out_of_range_numerics_carry_no_ordinal_hint() {
-        for spelling in ["0", "32"] {
-            let err = monthly_config(&tree(vec![scalar("day", spelling), scalar("at", "09:00")]))
-                .unwrap_err();
-            assert!(
-                err.problem.contains("day-of-month") && !err.problem.contains("did you mean"),
-                "{spelling}: {}",
-                err.problem
-            );
-        }
-    }
-
-    /// A hyphenated token whose halves are individually meaningless is rejected without a
-    /// guess (`parse_ordinal_day` sees no `-`-split match, the suggester none either).
-    #[test]
-    fn monthly_rejects_an_unknown_ordinal_or_weekday_half() {
-        let bad_wd = monthly_config(&tree(vec![
-            scalar("day", "first-xyz"),
-            scalar("at", "09:00"),
-        ]))
-        .unwrap_err();
-        assert!(
-            !bad_wd.problem.contains("did you mean"),
-            "{}",
-            bad_wd.problem
-        );
-        let bad_ord = monthly_config(&tree(vec![
-            scalar("day", "sixth-mon"),
-            scalar("at", "09:00"),
-        ]))
-        .unwrap_err();
-        assert_eq!(bad_ord.key, "day");
-    }
-
     // --- monthly weekday class (ADR-0078) ----------------------------------
 
     /// Every ordinal word × the `weekday` class parses, and each round-trips back
     /// out through the canonical `token()` spelling — the one seam the overshoot warning
-    /// and the suggester both render through.
+    /// renders through.
     #[test]
     fn monthly_parses_the_weekday_class() {
         let cfg = monthly_config(&tree(vec![
@@ -1647,98 +1155,6 @@ mod tests {
         assert!(quiet.overshoot_ordinals().is_empty());
     }
 
-    /// The class spelling is one way only. Every near-miss faults on `day`, keeps
-    /// the `day-of-month` substring the CLI e2e pins, and carries a hint naming
-    /// `first-weekday` — the numeral ordinal, the swapped halves, an underscore, a
-    /// per-half typo, both two-word phrasings, every never-accepted alias, and the bare
-    /// class word.
-    #[test]
-    fn monthly_rejects_every_misspelled_weekday_class_with_a_hint() {
-        for spelling in [
-            "first-workday",
-            "first-weekdays",
-            "first-business-day",
-            "first-working-day",
-            "first_business_day",
-            "first-workdays",
-            "first-workingday",
-            "first-businessday",
-            "first-bizday",
-            "1st-weekday",
-            "weekday-first",
-            "first_weekday",
-            "frist-weekday",
-            "first-weekdy",
-            "weekday",
-            "workday",
-        ] {
-            let err = monthly_config(&tree(vec![scalar("day", spelling), scalar("at", "09:00")]))
-                .unwrap_err();
-            assert_eq!(err.key, "day");
-            assert!(
-                err.problem.contains("day-of-month"),
-                "{spelling}: {}",
-                err.problem
-            );
-            assert!(
-                err.problem.contains("did you mean `first-weekday`?"),
-                "{spelling}: {}",
-                err.problem
-            );
-        }
-    }
-
-    /// The class word cannot be dragged onto a named weekday, or a named weekday onto
-    /// it: `nearest` bounds at two edits and `weekday` is four or more from every entry
-    /// in `WEEKDAY_TOKENS`. So a `wed` typo still resolves to `wed`, and the class's own
-    /// typos still resolve to the class.
-    #[test]
-    fn a_weekday_typo_is_never_dragged_onto_the_class() {
-        for (spelling, expected) in [
-            ("first-wd", "first-wed"),
-            ("first-wesd", "first-wed"),
-            ("first-weeday", "first-weekday"),
-            ("first-weekay", "first-weekday"),
-        ] {
-            let err = monthly_config(&tree(vec![scalar("day", spelling), scalar("at", "09:00")]))
-                .unwrap_err();
-            assert!(
-                err.problem.contains(&format!("did you mean `{expected}`?")),
-                "{spelling}: {}",
-                err.problem
-            );
-        }
-    }
-
-    /// The class word did **not** leak into the shared weekday vocabulary — `daily`
-    /// and `hourly` reject `days weekday` with their own unchanged text, because
-    /// `DAY_CLASS_TOKENS` is a separate list from `WEEKDAY_TOKENS` (ADR-0078 §5.2).
-    #[test]
-    fn daily_and_hourly_reject_the_monthly_weekday_class() {
-        let daily = daily_config(&tree(vec![
-            scalar("at", "09:00"),
-            scalar("days", "weekday"),
-        ]))
-        .unwrap_err();
-        assert_eq!(daily.key, "days");
-        assert!(
-            daily
-                .problem
-                .contains("`weekday` is not a weekday (mon tue wed thu fri sat sun)"),
-            "{}",
-            daily.problem
-        );
-
-        let hourly =
-            hourly_config(&tree(vec![scalar("at", ":15"), scalar("days", "weekday")])).unwrap_err();
-        assert_eq!(hourly.key, "days");
-        assert!(
-            hourly.problem.contains("is not a weekday"),
-            "{}",
-            hourly.problem
-        );
-    }
-
     /// The required-`day` message names the class beside the named ordinal form, so an
     /// empty `monthly` block points at both halves of the vocabulary.
     #[test]
@@ -1827,25 +1243,6 @@ mod tests {
         assert_eq!(err.key, "between");
     }
 
-    /// `between` is a **window**, not a sequence: two windows can never compose one
-    /// legal window, so it is left out of [`HOURLY_REPEATABLE_KEYS`] and a repeat is
-    /// caught by name, at the line to delete — rather than surfacing downstream as
-    /// `parse_between` complaining that four times are not two.
-    #[test]
-    fn a_repeated_between_is_rejected() {
-        let mut morning = list("between", &["09:00", "13:00"]);
-        morning.line = 12;
-        let mut evening = list("between", &["19:00", "23:00"]);
-        evening.line = 13;
-        let err = hourly_config(&tree(vec![scalar("at", ":15"), morning, evening])).unwrap_err();
-        assert_eq!(err.key, "between");
-        assert_eq!(
-            err.problem,
-            "setting `between` is set more than once (line 12 already set it); keep one"
-        );
-        assert_eq!(err.line, 13, "the repeat's line — the one to delete");
-    }
-
     /// The other side of `hourly`'s cardinality: `at` and `days` **are** sequences,
     /// so an operator may split them across lines and every occurrence is read.
     #[test]
@@ -1861,18 +1258,6 @@ mod tests {
         let cfg = hourly_config(&tree(vec![opening, closing, weekdays, weekend])).unwrap();
         assert_eq!(cfg.at, vec![0, 15, 45]);
         assert_eq!(cfg.days, vec![0, 5, 6]);
-    }
-
-    #[test]
-    fn hourly_rejects_an_unknown_key() {
-        let err =
-            hourly_config(&tree(vec![scalar("at", ":15"), scalar("betwen", "x")])).unwrap_err();
-        assert_eq!(err.key, "betwen");
-        assert!(
-            err.problem.contains("did you mean `between`"),
-            "{}",
-            err.problem
-        );
     }
 
     // --- watch -------------------------------------------------------------
@@ -1918,17 +1303,6 @@ mod tests {
         let err = fswatch_config(&tree(vec![scalar("debounce", "1s")])).unwrap_err();
         assert_eq!(err.key, "paths");
         assert!(err.problem.contains("required"), "{}", err.problem);
-    }
-
-    #[test]
-    fn watch_rejects_a_bad_event_kind() {
-        let err = fswatch_config(&tree(vec![
-            scalar("paths", "content"),
-            list("events", &["create", "touch"]),
-        ]))
-        .unwrap_err();
-        assert_eq!(err.key, "events");
-        assert!(err.problem.contains("event kind"), "{}", err.problem);
     }
 
     #[test]
@@ -2088,39 +1462,6 @@ mod tests {
         assert_eq!(cfg.paths.len(), 5);
     }
 
-    #[test]
-    fn watch_rejects_an_unknown_key() {
-        let err = fswatch_config(&tree(vec![
-            scalar("paths", "content"),
-            scalar("recursive", "true"),
-        ]))
-        .unwrap_err();
-        assert_eq!(err.key, "recursive");
-        assert!(err.problem.contains("unknown setting"), "{}", err.problem);
-    }
-
-    // --- manual ------------------------------------------------------------
-
-    #[test]
-    fn manual_accepts_an_empty_block() {
-        // A `manual` trigger takes no settings: an empty tree validates.
-        assert!(manual_config(&tree(vec![])).is_ok());
-    }
-
-    #[test]
-    fn manual_rejects_any_key() {
-        // Any key is unknown (there are none valid); with no candidate to suggest, the
-        // rejection carries no "did you mean?" hint.
-        let err = manual_config(&tree(vec![scalar("nope", "x")])).unwrap_err();
-        assert_eq!(err.key, "nope");
-        assert!(err.problem.contains("unknown setting"), "{}", err.problem);
-        assert!(
-            !err.problem.contains("did you mean"),
-            "no candidate to suggest: {}",
-            err.problem
-        );
-    }
-
     // --- webhook -----------------------------------------------------------
 
     #[test]
@@ -2147,7 +1488,7 @@ mod tests {
 
     #[test]
     fn webhook_requires_id() {
-        // An absent `id` faults at the block line (a webhook with no secret cannot run).
+        // An absent `id` faults (a webhook with no secret cannot run).
         let err = webhook_config(&tree(vec![scalar("listen", "127.0.0.1:8787")])).unwrap_err();
         assert_eq!(err.key, "id");
         assert!(err.problem.contains("required"), "{}", err.problem);
@@ -2159,17 +1500,6 @@ mod tests {
         let err = webhook_config(&tree(vec![scalar("id", "")])).unwrap_err();
         assert_eq!(err.key, "id");
         assert!(err.problem.contains("must not be empty"), "{}", err.problem);
-    }
-
-    #[test]
-    fn webhook_rejects_an_unknown_key() {
-        let err = webhook_config(&tree(vec![
-            scalar("id", "a-sufficiently-long-random-capability-url"),
-            scalar("idd", "x"),
-        ]))
-        .unwrap_err();
-        assert_eq!(err.key, "idd");
-        assert!(err.problem.contains("did you mean `id`"), "{}", err.problem);
     }
 
     #[test]

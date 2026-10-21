@@ -22,8 +22,6 @@
 //! scalar is never rendered in the TUI, never handed to a provider, and never re-parsed —
 //! which is what makes `<n>ms` an acceptable canonical spelling.
 
-use std::time::Duration;
-
 use crate::duration::parse_duration;
 use crate::model::Config;
 use crate::settings::{SettingsTree, SettingsValue};
@@ -78,21 +76,15 @@ fn canonicalize_tree(tree: &mut SettingsTree, keys: &[&str]) {
             continue;
         }
         if let Some(SettingsValue::Scalar(spelling)) = &mut entry.value {
+            // The canonical spelling is whole milliseconds: `parse_duration` reads whole
+            // milliseconds at the finest, so `as_millis` is exact and injective — two
+            // scalars canonicalize equal **iff** their durations are equal, which is all a
+            // compared-never-re-parsed projection needs.
             if let Some(dur) = parse_duration(spelling) {
-                *spelling = canonical_duration(dur);
+                *spelling = format!("{}ms", dur.as_millis());
             }
         }
     }
-}
-
-/// The canonical spelling of a duration: whole milliseconds.
-///
-/// [`parse_duration`] reads a duration literal, whole milliseconds at the finest, so
-/// `as_millis` is exact and injective over its entire image — two scalars canonicalize
-/// equal **iff** their durations are equal. That is the only property needed, since the
-/// result is compared and never re-parsed.
-fn canonical_duration(dur: Duration) -> String {
-    format!("{}ms", dur.as_millis())
 }
 
 #[cfg(test)]

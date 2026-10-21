@@ -78,7 +78,7 @@ use crate::schema::{
     self, CallSchema, HandleSchema, Key, KindSchema, MapKeys, ParamSchema, ParamType, PluginSchema,
     Schema, SlotParam, SlotSig, Timing, ValueType, HANDLE_CORE,
 };
-use crate::types::{worker_type, Type, AGENT_TYPES, CORE_REPLY};
+use crate::types::{article, worker_type, Type, AGENT_TYPES, CORE_REPLY};
 
 /// The v2 tables of a manifest, read from the same text as its header. Unknown fields are
 /// tolerated, as in the header's `Manifest`.
@@ -421,10 +421,6 @@ fn claim(
     name: &str,
     what: &'static str,
 ) -> Result<(), String> {
-    let article = |what: &str| match what.starts_with(['a', 'e', 'i', 'o', 'u']) {
-        true => format!("an {what}"),
-        false => format!("a {what}"),
-    };
     match names.insert(name.to_string(), what) {
         None => Ok(()),
         Some(other) if other == what => Err(format!("declares {what} `{name}` twice")),
@@ -693,31 +689,21 @@ fn read_slot(
         params.push(SlotParam::new(&param.name, ty));
     }
 
-    // What afkd passes, by position (lang-v2 §12.6): the run, except to a slot run before
-    // the run, which none exists for yet; the item when the kind claims one, whatever its
-    // handle type; and the outcome after the run.
-    let mut want = Vec::new();
-    if timing != Timing::PreRun {
-        want.push(Some(Type::Run));
-    }
-    if claims {
-        want.push(None);
-    }
-    if timing == Timing::PostRun {
-        want.push(Some(Type::Outcome));
-    }
-    let fits = |ty: &Type, want: &Option<Type>| match want {
-        Some(want) => ty == want,
-        None => matches!(ty, Type::Handle { .. }),
+    // What afkd passes, by position (lang-v2 §12.6), the item, when the kind claims one,
+    // standing in as `Unknown` for whatever its handle type is.
+    let want = schema::hook_params(timing, claims.then_some(Type::Unknown));
+    let fits = |ty: &Type, want: &Type| match want {
+        Type::Unknown => matches!(ty, Type::Handle { .. }),
+        want => ty == want,
     };
     let shaped =
-        params.len() == want.len() && params.iter().zip(&want).all(|(p, w)| fits(&p.ty, w));
+        params.len() == want.len() && params.iter().zip(&want).all(|(p, w)| fits(&p.ty, &w.ty));
     if !shaped {
         let wanted: Vec<String> = want
             .iter()
-            .map(|ty| match ty {
-                Some(ty) => ty.to_string(),
-                None => "its item's handle".to_string(),
+            .map(|param| match &param.ty {
+                Type::Unknown => "its item's handle".to_string(),
+                ty => ty.to_string(),
             })
             .collect();
         let when = match timing {

@@ -38,13 +38,12 @@ use super::{
     SchemaFieldOf, Scope, Site, Slot, Why, VALUE,
 };
 use crate::ast::{
-    self, BinaryOp, Block, Body, DefKind, Definition, Expr, ExprKind, Member, QName, Setting,
-    SettingValue, StrPart, Trivia, UnaryOp,
+    self, Block, Body, DefKind, Definition, Expr, ExprKind, Member, QName, Setting, SettingValue,
+    Trivia,
 };
 use crate::collection;
-use crate::consts::{Size, Value};
+use crate::consts::{self, Size, Value};
 use crate::diag::{Diagnostic, Span};
-use crate::float::Float;
 use crate::ir;
 use crate::package::{FileDiagnostic, FileId, PluginShape};
 use crate::resolve::{flatten, member_key, Resolved, Target};
@@ -54,7 +53,8 @@ use crate::schema::{
     MAX_ICON_WIDTH, MIN_SECRET_LEN,
 };
 use crate::suggest::nearest;
-use crate::types::{kind_text, show_types, ParamTy, Type};
+use crate::triggers::WEEKDAY_TOKENS;
+use crate::types::{article, kind_text, show_types, ParamTy, Type};
 
 /// The body of a definition written without one: `name :: queue`.
 static EMPTY: Body = Body {
@@ -181,25 +181,13 @@ impl<'a> SettingsCx<'a> for CheckerCx<'_, 'a> {
             self.checker.slots.len() - 1
         });
         let kind = self.service.map(|s| kind_text(s.kind));
-        let params = match written {
-            Some(written) => {
-                self.checker
-                    .slot_params(self.sc.file, key, sig, written, kind.as_deref())
-            }
-            // Reported as a slot missing its parentheses; its unknown names are Unknown.
-            None => Vec::new(),
-        };
         let code = Code::Slot {
             service: self.service.map(|s| s.decl),
             slot,
             runless: matches!(sig.timing, Timing::Base | Timing::PreRun),
             no_parens: written.is_none(),
         };
-        self.checker.in_code(self.sc, Site::Code, code, |this, sc| {
-            sc.frames.push(params);
-            this.block(sc, block);
-            sc.frames.pop();
-        });
+        self.walk_slot(key, sig, written, kind.as_deref(), code, block);
     }
 
     fn untyped(&mut self, value: &'a SettingValue) {
@@ -221,6 +209,32 @@ impl<'a> SettingsCx<'a> for CheckerCx<'_, 'a> {
 }
 
 impl<'a> CheckerCx<'_, 'a> {
+    /// Slot `key`'s statements `block`, of a service of trigger `kind` or an instance,
+    /// walked as `code` with the parameters `written` names, or none when it is missing
+    /// its parentheses, which is reported.
+    fn walk_slot(
+        &mut self,
+        key: &Key,
+        sig: &SlotSig,
+        written: Option<&'a ast::Slot>,
+        kind: Option<&str>,
+        code: Code<'a>,
+        block: &'a Block,
+    ) {
+        let params = match written {
+            Some(written) => self
+                .checker
+                .slot_params(self.sc.file, key, sig, written, kind),
+            // Reported as a slot missing its parentheses; its unknown names are Unknown.
+            None => Vec::new(),
+        };
+        self.checker.in_code(self.sc, Site::Code, code, |this, sc| {
+            sc.frames.push(params);
+            this.block(sc, block);
+            sc.frames.pop();
+        });
+    }
+
     /// Schema slot `key` of `instance`, its statements `block`, written as `written`, or
     /// without its parentheses, which is reported (§5.11): walked as a proc's body is,
     /// with the parameters its schema gives, and when it returns a value, on every path.
@@ -247,23 +261,12 @@ impl<'a> CheckerCx<'_, 'a> {
         let Some(index) = index else {
             return;
         };
-        let params = match written {
-            Some(written) => self
-                .checker
-                .slot_params(self.sc.file, key, sig, written, None),
-            // Reported as a slot missing its parentheses; its unknown names are Unknown.
-            None => Vec::new(),
-        };
         let code = Code::Called {
             instance,
             slot: index,
             rets: sig.rets.clone(),
         };
-        self.checker.in_code(self.sc, Site::Code, code, |this, sc| {
-            sc.frames.push(params);
-            this.block(sc, block);
-            sc.frames.pop();
-        });
+        self.walk_slot(key, sig, written, None, code, block);
         // An unknown return type is the resolver's.
         let rets = &sig.rets;
         // An unclosed slot has no end to point at, and is the parser's error.
@@ -314,7 +317,11 @@ fn user_schema(fields: &[SchemaFieldOf<'_>]) -> Schema {
                         })
                         .collect();
                     let required = !sig.rets.is_empty();
-                    let sig = SlotSig::new(Timing::Called, params).returning(sig.rets.clone());
+                    let sig = SlotSig {
+                        timing: Timing::Called,
+                        params,
+                        rets: sig.rets.clone(),
+                    };
                     (ValueType::Slot(sig), required)
                 }
                 FieldKind::Value(_) if unread(f.field) => (ValueType::Unread, false),
@@ -528,13 +535,7 @@ impl<'a> Checker<'a> {
         let set = self.body(sc, body, &found.settings, &site, None);
         if let Some(timeout) = expr_of(&set, "timeout") {
             if let Some(Value::Duration(ms)) = self.load_value(sc, timeout) {
-                if ms <= 0 {
-                    self.push(
-                        sc.file,
-                        Diagnostic::error(timeout.span, "timeout must be longer than 0s")
-                            .hint("write a duration above 0s, such as 30m"),
-                    );
-                }
+                self.positive(sc, "timeout", timeout.span, ms);
             }
         }
         if let Some(skills) = expr_of(&set, "skills") {
@@ -831,10 +832,15 @@ impl<'a> Checker<'a> {
             }
             _ => return,
         };
+        self.positive(sc, "every", gap.span, ms);
+    }
+
+    /// §9.1, §13.1: `key`, a duration of `ms` written at `span`, is longer than 0s.
+    fn positive(&mut self, sc: &Scope<'a>, key: &str, span: Span, ms: i64) {
         if ms <= 0 {
             self.push(
                 sc.file,
-                Diagnostic::error(gap.span, "every must be longer than 0s")
+                Diagnostic::error(span, format!("{key} must be longer than 0s"))
                     .hint("write a duration above 0s, such as 30m"),
             );
         }
@@ -869,20 +875,21 @@ impl<'a> Checker<'a> {
 
     /// §13.4, §18.3: a day some months skip.
     fn monthly_day(&mut self, sc: &Scope<'a>, day: &'a Expr) {
-        const WEEKDAYS: [(&str, &str); 7] = [
-            ("mon", "Mondays"),
-            ("tue", "Tuesdays"),
-            ("wed", "Wednesdays"),
-            ("thu", "Thursdays"),
-            ("fri", "Fridays"),
-            ("sat", "Saturdays"),
-            ("sun", "Sundays"),
+        // The plural of each of `WEEKDAY_TOKENS`, in its order.
+        const PLURALS: [&str; 7] = [
+            "Mondays",
+            "Tuesdays",
+            "Wednesdays",
+            "Thursdays",
+            "Fridays",
+            "Saturdays",
+            "Sundays",
         ];
         let message = match &day.kind {
             ExprKind::Name(word) => {
                 let Some((_, days)) = word
                     .strip_prefix("fifth_")
-                    .and_then(|d| WEEKDAYS.iter().find(|(w, _)| *w == d))
+                    .and_then(|d| WEEKDAY_TOKENS.iter().zip(PLURALS).find(|(w, _)| **w == d))
                 else {
                     return;
                 };
@@ -1052,7 +1059,6 @@ impl<'a> Checker<'a> {
     ) -> Option<FoundKind> {
         let fault = match find_kind(self.resolved, self.opts.schemas, file, role, kind) {
             Ok(found) => return Some(found),
-            Err(KindFault::Reported) => return None,
             Err(fault) => fault,
         };
         let first = kind.segments[0].name.as_str();
@@ -1225,47 +1231,13 @@ impl<'a> Checker<'a> {
     /// strings, constants, `pkg.NAME`, `env.get(…)`, `nil` when it is unset, and a `??`
     /// whose left side is known.
     pub(super) fn load_value(&self, sc: &Scope<'a>, expr: &Expr) -> Option<Value> {
-        let expr = super::strip_parens(expr);
+        consts::load_time_value(expr, &|expr| self.load_leaf(sc, expr))
+    }
+
+    /// The value of `expr` that is not built from literals: `env.get(…)`, a constant, or
+    /// `pkg.NAME`.
+    fn load_leaf(&self, sc: &Scope<'a>, expr: &Expr) -> Option<Value> {
         Some(match &expr.kind {
-            ExprKind::Int(n) => Value::Int(*n),
-            ExprKind::Float(n) => Value::Float(*n),
-            ExprKind::Duration { value, unit } => {
-                Value::Duration(i64::try_from(value.checked_mul(unit.millis())?).ok()?)
-            }
-            ExprKind::Bool(b) => Value::Bool(*b),
-            ExprKind::Str(lit) => {
-                let mut text = String::new();
-                for part in &lit.parts {
-                    match part {
-                        StrPart::Text(part) => text.push_str(part),
-                        StrPart::Interp(inner) => {
-                            text.push_str(&self.load_value(sc, inner)?.interp_text()?);
-                        }
-                    }
-                }
-                Value::Str(text)
-            }
-            ExprKind::Unary {
-                op: UnaryOp::Neg,
-                operand,
-            } => match self.load_value(sc, operand)? {
-                Value::Int(n) => Value::Int(n.checked_neg()?),
-                Value::Float(n) => Value::Float(Float::new(-n.get())?),
-                Value::Duration(ms) => Value::Duration(ms.checked_neg()?),
-                _ => return None,
-            },
-            ExprKind::List(items) => Value::List(
-                items
-                    .iter()
-                    .map(|item| self.load_value(sc, item))
-                    .collect::<Option<_>>()?,
-            ),
-            ExprKind::Map(entries) => Value::Map(
-                entries
-                    .iter()
-                    .map(|e| Some((e.key.name.clone(), self.load_value(sc, &e.value)?)))
-                    .collect::<Option<_>>()?,
-            ),
             ExprKind::Call { callee, args } if self.is_env_get(sc, callee) => {
                 let [arg] = args.as_slice() else {
                     return None;
@@ -1275,15 +1247,6 @@ impl<'a> Checker<'a> {
                 };
                 (self.opts.env)(&name).map_or(Value::Nil, Value::Str)
             }
-            ExprKind::Binary {
-                op: BinaryOp::Coalesce,
-                lhs,
-                rhs,
-                ..
-            } => match self.load_value(sc, lhs)? {
-                Value::Nil => self.load_value(sc, rhs)?,
-                value => value,
-            },
             ExprKind::Name(name) if sc.local(name).is_none() => {
                 match self.lookup(sc.file, name, expr.span)? {
                     // A load past its read bound copies no more (§4.1).
@@ -1635,14 +1598,5 @@ fn unknown_plugin_kind(
     match nearest(written, &spellings) {
         Some(near) => diag.hint(format!("did you mean \"{near}\"?")),
         None => diag.hint(format!("write one of {}", schema::or_list(names))),
-    }
-}
-
-/// `a` or `an` before `word`.
-fn article(word: &str) -> String {
-    if word.starts_with(['a', 'e', 'i', 'o', 'u']) {
-        format!("an {word}")
-    } else {
-        format!("a {word}")
     }
 }

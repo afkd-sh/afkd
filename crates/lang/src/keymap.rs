@@ -9,12 +9,11 @@
 //! ([`Keymap::default`] parses it), the **legal action allowlist** (`(scope, action)`
 //! must appear in it), and the scope/sub-scope shape (a `keys { … }` block resolves
 //! its names against it). A `keys` block is always a **patch** onto the default —
-//! it lists only what it changes, and multiple/repeated blocks merge in load order,
-//! last-definition-wins per action.
+//! it lists only what it changes, last-definition-wins per action.
 //!
 //! Validation is static (no fs/env probing, per the `validate` contract): a
-//! within-block key collision is a hard error ([`ConfigError::KeyCollision`]); a
-//! cross-block key steal is a **warning** ([`ConfigWarning::KeySteal`]); an unknown
+//! within-block key collision is a hard error ([`ConfigError::KeyCollision`]); taking
+//! a stock chord is a **warning** ([`ConfigWarning::KeySteal`]); an unknown
 //! scope/action/token, a space-atom sequence, and an unpressable uppercase `ctrl-`
 //! chord ([`ConfigError::KeyCtrlUppercase`]) are hard errors. The collision
 //! "scope" is the set of bindings live at one instant (see [`Ctx`]): an `output`
@@ -37,8 +36,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 use crate::error::ConfigError;
-use crate::lower::Located;
-use crate::model::KeysSetting;
 use crate::report::Finding;
 use crate::settings::{SettingsTree, SettingsValue};
 use crate::warning::ConfigWarning;
@@ -459,24 +456,24 @@ struct Update {
     line: usize,
 }
 
-/// Lower every top-level `keys { … }` block onto the default keymap (ADR keybindings
-/// slice 1). Seeds [`Keymap::default`] and, for each block in load order, walks it
-/// into updates, checks the within-block collisions (a hard error), then merges each
-/// update with steal detection (a warning). Faults push [`Finding`]s located at the
-/// block's file; steals push [`ConfigWarning::KeySteal`]. The returned keymap is
-/// meaningful only on the clean path — the load drops it when any error was raised,
-/// like every other lowered field.
+/// Lower the top-level `keys { … }` block, written in `file`, onto the default keymap
+/// (ADR keybindings slice 1). Seeds [`Keymap::default`], walks the block into updates,
+/// checks the within-block collisions (a hard error), then merges each update with
+/// steal detection (a warning). Faults push [`Finding`]s located at `file`; steals push
+/// [`ConfigWarning::KeySteal`]. The returned keymap is meaningful only on the clean
+/// path — the load drops it when any error was raised, like every other lowered field.
 pub(crate) fn lower_keymap(
-    blocks: &[Located<KeysSetting>],
+    keys: Option<&SettingsTree>,
+    file: &Path,
     errors: &mut Vec<Finding>,
     warnings: &mut Vec<ConfigWarning>,
 ) -> Keymap {
     let mut merger = Merger::seeded();
-    for block in blocks {
-        let updates = walk_block(&block.item.settings, &block.file, errors);
-        check_within_block(&updates, &block.file, errors);
+    if let Some(keys) = keys {
+        let updates = walk_block(keys, file, errors);
+        check_within_block(&updates, file, errors);
         for update in updates {
-            merger.merge(update, &block.file, warnings);
+            merger.merge(update, file, warnings);
         }
     }
     merger.keymap

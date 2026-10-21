@@ -50,25 +50,22 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::ast::{self, Block, Body, Expr, ExprKind, Member, Setting, SettingValue, StrPart};
 use crate::check::{env_field, is_nil, mismatch_hint, strip_parens, NEVER_NIL_HINT};
-use crate::consts::{Entries, Value};
+use crate::consts::{load_time_value, Entries, Value};
 use crate::diag::{Diagnostic, Severity, Span};
-use crate::float::Float;
 use crate::ir;
+use crate::model::{MAX_INSTANCES, MAX_QUEUE_CAPACITY};
 use crate::package::SettingsFile;
 use crate::stdlib;
 use crate::suggest::{boolean_spelling, nearest, null_word, snippet, NO_NULL};
+use crate::triggers::{DAY_CLASS_TOKENS, EVENT_TOKENS, ORDINAL_TOKENS, WEEKDAY_TOKENS};
 use crate::types::{with_article, Type};
 
-/// The most instances a service runs (§12.1, §12.5).
-pub const MAX_INSTANCES: i64 = 10;
 /// The widest `icon`, in display cells (§12.1).
 pub const MAX_ICON_WIDTH: usize = 8;
 /// The longest `description`, in characters (§12.1).
 pub const MAX_DESCRIPTION_LEN: usize = 200;
 /// A webhook `secret` shorter than this warns (§13.6, v1's `is_weak_id`, ADR-0055).
 pub const MIN_SECRET_LEN: usize = 32;
-/// A lane's largest capacity (§11.1).
-pub const MAX_CAPACITY: i64 = 32;
 
 /// The keys one settings body may hold.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -303,12 +300,6 @@ impl SlotSig {
         }
     }
 
-    /// The slot, returning `rets`.
-    pub fn returning(mut self, rets: Vec<Type>) -> Self {
-        self.rets = rets;
-        self
-    }
-
     /// `key(a: T, b: U)`, the slot's whole signature, as a hint writes it.
     pub fn head(&self, key: &str) -> String {
         let params: Vec<String> = self.params.iter().map(SlotParam::shown).collect();
@@ -481,16 +472,13 @@ const SECOND: i64 = 1_000;
 const MINUTE: i64 = 60 * SECOND;
 const HOUR: i64 = 60 * MINUTE;
 
-/// The weekday enum words (§13.2).
-const WEEKDAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
-
 /// `queue { … }` (§11.1).
 pub fn queue() -> Schema {
     Schema::new(vec![Key::new(
         "capacity",
         ValueType::Int {
             min: 0,
-            max: MAX_CAPACITY,
+            max: MAX_QUEUE_CAPACITY as i64,
         },
     )
     .default(Value::Int(1))])
@@ -587,7 +575,7 @@ pub fn service_reserved() -> Schema {
             ValueType::Or(
                 Box::new(ValueType::Int {
                     min: 1,
-                    max: MAX_INSTANCES,
+                    max: MAX_INSTANCES as i64,
                 }),
                 vec!["auto".into()],
             ),
@@ -621,8 +609,8 @@ pub const TRIGGER_KINDS: [&str; 7] = [
 /// `<ordinal>_<weekday>`.
 pub fn monthly_day_words() -> Vec<String> {
     let mut words = vec!["last".to_string()];
-    for ordinal in ["first", "second", "third", "fourth", "fifth", "last"] {
-        for day in WEEKDAYS.iter().chain(&["weekday"]) {
+    for ordinal in ORDINAL_TOKENS {
+        for day in WEEKDAY_TOKENS.iter().chain(DAY_CLASS_TOKENS) {
             words.push(format!("{ordinal}_{day}"));
         }
     }
@@ -633,7 +621,7 @@ pub fn monthly_day_words() -> Vec<String> {
 /// (§12.6). None of them claims.
 pub fn trigger(kind: &str) -> Option<KindSchema> {
     let strings = || ValueType::list(ValueType::string());
-    let days = || Key::new("days", ValueType::list(ValueType::words(&WEEKDAYS)));
+    let days = || Key::new("days", ValueType::list(ValueType::words(WEEKDAY_TOKENS)));
     let timezone = || Key::new("timezone", ValueType::string());
     let catch_up = || Key::new("catch_up", ValueType::Bool).default(Value::Bool(false));
     let at = || Key::new("at", strings()).required();
@@ -665,10 +653,7 @@ pub fn trigger(kind: &str) -> Option<KindSchema> {
         ],
         "fswatch" => vec![
             Key::new("paths", ValueType::list(ValueType::Str(StrRule::Relative))).required(),
-            Key::new(
-                "events",
-                ValueType::list(ValueType::words(&["create", "modify", "delete"])),
-            ),
+            Key::new("events", ValueType::list(ValueType::words(EVENT_TOKENS))),
             Key::new("match", strings()),
             Key::new("ignore", strings()),
             Key::new("debounce", ValueType::Duration).default(ms(500)),
@@ -1136,16 +1121,7 @@ fn or_word<'a, C: SettingsCx<'a>>(
             return true;
         }
     }
-    if base.ty() != Some(Type::String) {
-        if let Some(word) = quoted_word(expr, words) {
-            cx.push(
-                Diagnostic::error(expr.span, format!("{word} is a bare word here"))
-                    .hint(format!("write {word}, without quotes")),
-            );
-            return true;
-        }
-    }
-    false
+    base.ty() != Some(Type::String) && quoted_word(cx, expr, words)
 }
 
 /// A value of a key or item that takes no bare words (beyond `words`): typed against
@@ -1452,11 +1428,7 @@ fn enum_word<'a, C: SettingsCx<'a>>(
             cx.push(word_error(expr.span, key, word, words, takes, write));
         }
         _ => {
-            if let Some(word) = quoted_word(expr, words) {
-                cx.push(
-                    Diagnostic::error(expr.span, format!("{word} is a bare word here"))
-                        .hint(format!("write {word}, without quotes")),
-                );
+            if quoted_word(cx, expr, words) {
                 return;
             }
             if !matches!(expr.kind, ExprKind::Name(_)) {
@@ -1515,17 +1487,20 @@ fn tree<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, body: &'a Body, leaf: &Val
     }
 }
 
-/// A plain string literal's text, when it is one of `words`.
-fn quoted_word<'w>(expr: &Expr, words: &'w [String]) -> Option<&'w str> {
+/// Whether `expr` is a plain string literal of one of `words`, a bare word quoted, which
+/// it reports.
+fn quoted_word<'a, C: SettingsCx<'a>>(cx: &mut C, expr: &Expr, words: &[String]) -> bool {
     let ExprKind::Str(lit) = &expr.kind else {
-        return None;
+        return false;
     };
-    let text = lit.plain()?;
-    words.iter().find(|w| **w == text).map(String::as_str)
-}
-
-fn strs(words: &[String]) -> Vec<&str> {
-    words.iter().map(String::as_str).collect()
+    let Some(word) = lit.plain().filter(|text| words.iter().any(|w| w == text)) else {
+        return false;
+    };
+    cx.push(
+        Diagnostic::error(expr.span, format!("{word} is a bare word here"))
+            .hint(format!("write {word}, without quotes")),
+    );
+    true
 }
 
 /// `key has no value "word"` at `span`, where one of `words` is wanted: the nearest of
@@ -1539,7 +1514,8 @@ pub(crate) fn word_error(
     takes: String,
     write: &str,
 ) -> Diagnostic {
-    let hint = match (nearest(word, &strs(words)), words.first()) {
+    let candidates: Vec<&str> = words.iter().map(String::as_str).collect();
+    let hint = match (nearest(word, &candidates), words.first()) {
         (Some(near), _) => format!("did you mean \"{near}\"?"),
         (None, Some(first)) => format!("write one of its words, such as {write} {first}"),
         (None, None) => format!("{key} takes no bare word"),
@@ -1779,11 +1755,6 @@ impl FileCx<'_> {
         self.diags.push(diag);
     }
 
-    /// A variable's value, when set.
-    fn read(&self, name: &str) -> Option<String> {
-        (self.env)(name)
-    }
-
     fn typed(&mut self, expr: &Expr, expected: Option<&Type>) -> Type {
         match &expr.kind {
             ExprKind::Int(_) => Type::Int,
@@ -1818,46 +1789,10 @@ impl FileCx<'_> {
             {
                 self.typed(operand, None)
             }
-            ExprKind::List(items) => {
-                let item = match expected {
-                    Some(Type::List(item)) => Some((**item).clone()),
-                    _ => None,
-                };
-                // Items of more than one type are not reported: a list typed whole here
-                // is never where a list fits (a list key checks item by item), so the value
-                // holding it is reported instead.
-                let mut common: Option<Type> = None;
-                for value in items {
-                    let ty = self.typed(value, item.as_ref());
-                    common = Some(match common {
-                        None => ty,
-                        Some(c) => c.join(&ty).unwrap_or(c),
-                    });
-                }
-                match (common, expected) {
-                    (Some(ty), _) => Type::List(Box::new(ty)),
-                    (None, Some(ty @ Type::List(_))) => ty.clone(),
-                    (None, _) => Type::List(Box::new(Type::Unknown)),
-                }
-            }
+            ExprKind::List(items) => self.collection(items.iter().collect(), expected, true),
             ExprKind::Map(entries) => {
-                let item = match expected {
-                    Some(Type::Map(item)) => Some((**item).clone()),
-                    _ => None,
-                };
-                let mut common: Option<Type> = None;
-                for entry in entries {
-                    let ty = self.typed(&entry.value, item.as_ref());
-                    common = Some(match common {
-                        None => ty,
-                        Some(c) => c.join(&ty).unwrap_or(c),
-                    });
-                }
-                match (common, expected) {
-                    (Some(ty), _) => Type::Map(Box::new(ty)),
-                    (None, Some(ty @ Type::Map(_))) => ty.clone(),
-                    (None, _) => Type::Map(Box::new(Type::Unknown)),
-                }
+                let values = entries.iter().map(|entry| &entry.value).collect();
+                self.collection(values, expected, false)
             }
             // A variable's value is a string, `nil` when it is unset (§14.6).
             ExprKind::Call { .. } if Self::env_get(expr).is_some() => {
@@ -1915,64 +1850,38 @@ impl FileCx<'_> {
         }
     }
 
+    /// A list literal's items, or a map literal's values when not `list`: each typed
+    /// against the expected collection's item type, the collection of the one type they
+    /// share. Items of more than one type are not reported: a collection typed whole here
+    /// is never where one fits (a list key checks item by item), so the value holding it
+    /// is reported instead.
+    fn collection(&mut self, values: Vec<&Expr>, expected: Option<&Type>, list: bool) -> Type {
+        let item = match (expected, list) {
+            (Some(Type::List(item)), true) | (Some(Type::Map(item)), false) => Some(&**item),
+            _ => None,
+        };
+        let mut common: Option<Type> = None;
+        for value in values {
+            let ty = self.typed(value, item);
+            common = Some(match common {
+                None => ty,
+                Some(c) => c.join(&ty).unwrap_or(c),
+            });
+        }
+        let item = Box::new(common.or_else(|| item.cloned()).unwrap_or(Type::Unknown));
+        if list {
+            Type::List(item)
+        } else {
+            Type::Map(item)
+        }
+    }
+
     fn evaluate(&self, expr: &Expr) -> Option<Value> {
-        Some(match &expr.kind {
-            ExprKind::Int(n) => Value::Int(*n),
-            ExprKind::Float(n) => Value::Float(*n),
-            ExprKind::Duration { value, unit } => {
-                Value::Duration(i64::try_from(value.checked_mul(unit.millis())?).ok()?)
-            }
-            ExprKind::Bool(b) => Value::Bool(*b),
-            ExprKind::Str(lit) => {
-                let mut text = String::new();
-                for part in &lit.parts {
-                    match part {
-                        StrPart::Text(t) => text.push_str(t),
-                        StrPart::Interp(inner) => {
-                            text.push_str(&self.evaluate(inner)?.interp_text()?)
-                        }
-                    }
-                }
-                Value::Str(text)
-            }
-            ExprKind::Paren(inner) => self.evaluate(inner)?,
-            ExprKind::Unary {
-                op: crate::ast::UnaryOp::Neg,
-                operand,
-            } => match self.evaluate(operand)? {
-                Value::Int(n) => Value::Int(n.checked_neg()?),
-                Value::Float(n) => Value::Float(Float::new(-n.get())?),
-                Value::Duration(ms) => Value::Duration(ms.checked_neg()?),
-                _ => return None,
-            },
-            ExprKind::List(items) => Value::List(
-                items
-                    .iter()
-                    .map(|v| self.evaluate(v))
-                    .collect::<Option<_>>()?,
-            ),
-            ExprKind::Map(entries) => Value::Map(
-                entries
-                    .iter()
-                    .map(|e| Some((e.key.name.clone(), self.evaluate(&e.value)?)))
-                    .collect::<Option<_>>()?,
-            ),
-            ExprKind::Call { .. } => {
-                let Value::Str(name) = self.evaluate(Self::env_get(expr)?)? else {
-                    return None;
-                };
-                self.read(&name).map_or(Value::Nil, Value::Str)
-            }
-            ExprKind::Binary {
-                op: crate::ast::BinaryOp::Coalesce,
-                lhs,
-                rhs,
-                ..
-            } => match self.evaluate(lhs)? {
-                Value::Nil => self.evaluate(rhs)?,
-                left => left,
-            },
-            _ => return None,
+        load_time_value(expr, &|expr| {
+            let Value::Str(name) = self.evaluate(Self::env_get(expr)?)? else {
+                return None;
+            };
+            Some((self.env)(&name).map_or(Value::Nil, Value::Str))
         })
     }
 }

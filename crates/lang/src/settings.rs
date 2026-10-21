@@ -27,29 +27,11 @@ use crate::suggest;
 
 /// An ordered settings block: entries in source order (order can be meaningful,
 /// e.g. a lifecycle sequence), each tagged with its source line for diagnostics.
-///
-/// `block_line` is the source line of the block's own opening brace, carried so a
-/// provider can point a **missing required key** diagnostic at the real block line
-/// instead of `0` (an absent key has no line of its own — [`Self::require_present`]).
-/// It is deliberately **not** part of equality: two trees with the same entries are
-/// equal regardless of where the block opened, so a directly-assembled tree (block
-/// line `0`) still compares equal to the same-shaped parsed tree.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, StripSpans)]
 pub struct SettingsTree {
     /// The block's entries, in the order they appeared in the source.
     entries: Vec<SettingsEntry>,
-    /// The source line of the block's opening brace (`0` when unknown — a
-    /// directly-assembled tree). Not compared (see the struct doc).
-    block_line: usize,
 }
-
-impl PartialEq for SettingsTree {
-    fn eq(&self, other: &Self) -> bool {
-        self.entries == other.entries
-    }
-}
-
-impl Eq for SettingsTree {}
 
 /// One `KEY value? block?` statement inside a [`SettingsTree`] (ADR-0007 §3).
 ///
@@ -103,21 +85,7 @@ impl SettingsTree {
     /// it parses each agent/trigger block, and by providers (and their tests)
     /// that assemble a tree directly.
     pub fn from_entries(entries: Vec<SettingsEntry>) -> Self {
-        SettingsTree {
-            entries,
-            block_line: 0,
-        }
-    }
-
-    /// Build a tree from its entries **and** the source line of its opening brace.
-    /// Used by the grammar, which knows where the block opened, so a
-    /// [`Self::require_present`] diagnostic about an absent key can point at the real
-    /// block line rather than `0`.
-    pub fn from_entries_at(entries: Vec<SettingsEntry>, block_line: usize) -> Self {
-        SettingsTree {
-            entries,
-            block_line,
-        }
+        SettingsTree { entries }
     }
 
     /// The block's entries, in source order.
@@ -130,18 +98,6 @@ impl SettingsTree {
     /// Crate-internal: the public read surface stays [`Self::entries`].
     pub(crate) fn entries_mut(&mut self) -> &mut [SettingsEntry] {
         &mut self.entries
-    }
-
-    /// The source line of the block's opening brace (`0` when unknown).
-    pub(crate) fn block_line(&self) -> usize {
-        self.block_line
-    }
-
-    /// Forget where the block opened — the tree's one span field. Crate-internal,
-    /// for [`crate::semantic`]; `block_line` is already excluded from equality, so
-    /// this only makes "a stripped tree carries no span" literally true.
-    pub(crate) fn clear_block_line(&mut self) {
-        self.block_line = 0;
     }
 
     /// Whether the block has no entries.
@@ -346,10 +302,7 @@ impl SettingsTree {
         }
     }
 
-    /// Whether the tree carries an entry named `key`, of any shape.
-    ///
-    /// Distinct from [`Self::flag`], which is true only for a *bare* flag (no
-    /// value and no block); this is true for any entry with the key. It backs the
+    /// Whether the tree carries an entry named `key`, of any shape. It backs the
     /// `opt_*` readers below — "is the key present at all?" — and the providers'
     /// presence checks (e.g. a value-less `author_me` flag).
     pub fn has(&self, key: &str) -> bool {
@@ -372,19 +325,6 @@ impl SettingsTree {
         self.find(key).map_or(0, |e| e.line)
     }
 
-    /// Whether a bare flag with `key` is present: an entry with no value and no
-    /// block (ADR-0007 §3).
-    pub fn flag(&self, key: &str) -> bool {
-        matches!(
-            self.find(key),
-            Some(SettingsEntry {
-                value: None,
-                block: None,
-                ..
-            })
-        )
-    }
-
     /// Reject any key not in `allowed`, with a "did you mean …?" hint — the
     /// ADR-0004 §3 strictness, relocated from the grammar to provider validation.
     /// Reuses the crate's `suggest::nearest` helper so providers inherit the same
@@ -394,8 +334,7 @@ impl SettingsTree {
     /// a block declares its cardinality beside its vocabulary, because the scalar
     /// accessors are first-wins ([`Self::find`]) and would otherwise drop the
     /// repeat in silence. `repeatable` is the keys this block reads as a
-    /// **sequence** — through [`list`](Self::list)/[`take_list`](Self::take_list),
-    /// or every key of a forge lifecycle body, where each entry is one action.
+    /// **sequence** — through [`list`](Self::list), or every key of a forge lifecycle body, where each entry is one action.
     ///
     /// It is deliberately *not* "every key that goes through `list`": `hourly`'s
     /// `between` is read as a list but is a two-bound *window*, so a second
@@ -447,44 +386,6 @@ impl SettingsTree {
         }
         Ok(())
     }
-
-    /// Require that `key` is present (of any shape), or a "missing required setting"
-    /// error located at the **block line** — the mirror of watch's `require_non_empty`
-    /// for a provider's required-credential audit. Unlike [`Self::require`] (which
-    /// reports the absent key at line `0`), this points the diagnostic at the block's
-    /// opening brace, so an omitted required key surfaces a usable `path:line` instead
-    /// of the meaningless `(line 0)`.
-    pub fn require_present(&self, key: &str) -> Result<(), SettingsError> {
-        if self.has(key) {
-            Ok(())
-        } else {
-            Err(SettingsError {
-                key: key.to_string(),
-                line: self.block_line,
-                problem: format!("missing required setting `{key}`"),
-            })
-        }
-    }
-
-    /// Remove every entry named `key` and return their [list](Self::list) value,
-    /// leaving the rest of the tree intact.
-    ///
-    /// This is how the grammar **promotes a generic list key out of the opaque
-    /// settings into a typed core field** (the precedent is `timeout`, a typed
-    /// `Agent` field never carried in `settings`): `skills` is pulled out of a
-    /// parsed `worker { … }` block into [`Agent::skills`](crate::Agent), so the
-    /// vendor settings tree no longer carries it (ADR-0017 §3). A scalar value is
-    /// read as a one-element list and a value-less / block-only entry as empty,
-    /// matching [`list`](Self::list); an absent key yields an empty list and
-    /// changes nothing. Written on **several lines**, every occurrence is removed
-    /// and their values concatenate in source order — so the promotion leaves no
-    /// leftover entry behind for a provider's `reject_unknown` to misreport as an
-    /// unknown setting.
-    pub fn take_list(&mut self, key: &str) -> Vec<String> {
-        let out = self.list(key);
-        self.entries.retain(|e| e.key != key);
-        out
-    }
 }
 
 /// Parse a command-step boolean prop value (ADR-0033 §3): the single shared
@@ -507,7 +408,7 @@ pub(crate) fn parse_bool(s: &str) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     //! Accessor tests: the typed reads providers use against a [`SettingsTree`]
-    //! (scalar/optional/u32/duration/list/block/flag) and the unknown-key
+    //! (scalar/optional/u32/duration/list/block/bool) and the unknown-key
     //! rejection with a typo hint. Trees are assembled directly here — no parsing —
     //! since this module interprets no tokens.
 
@@ -557,7 +458,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_list_scalar_and_flag() {
+    fn settings_list_and_scalar() {
         let t = tree(vec![
             (
                 "skills",
@@ -570,16 +471,12 @@ mod tests {
         // A lone scalar reads as a one-element list; an absent key as an empty one.
         assert_eq!(t.list("model"), vec!["opus".to_string()]);
         assert!(t.list("missing").is_empty());
-        assert!(t.flag("done"));
-        assert!(!t.flag("model"));
-        assert!(!t.flag("missing"));
     }
 
     #[test]
     fn settings_has_reports_presence() {
         // `has` is true for any present key — a scalar or a value-less flag — and
-        // false for an absent one (distinct from `flag`, which the flag-shaped
-        // entry below would also satisfy but the scalar would not).
+        // false for an absent one.
         let t = tree(vec![
             ("model", Some(SettingsValue::Scalar("opus".into()))),
             ("done", None),
@@ -788,8 +685,7 @@ mod tests {
     #[test]
     fn settings_value_and_block_coexist_without_a_fold() {
         // ADR-0007 §2.3: `move_to "Done" { at top }` keeps its scalar value AND its
-        // block as separate parts — no `to` key is folded into the block, and the
-        // entry is therefore not a flag.
+        // block as separate parts — no `to` key is folded into the block.
         let inner = tree(vec![("at", Some(SettingsValue::Scalar("top".into())))]);
         let t = SettingsTree::from_entries(vec![SettingsEntry {
             key: "move_to".into(),
@@ -801,57 +697,6 @@ mod tests {
         let blk = t.block("move_to").expect("move_to carries a block");
         assert_eq!(blk.scalar("at").unwrap(), "top");
         assert!(blk.opt_scalar("to").is_none(), "no `to` key is folded in");
-        assert!(!t.flag("move_to"), "a value+block entry is not a flag");
-    }
-
-    #[test]
-    fn take_list_removes_the_key_and_returns_its_list() {
-        // `take_list` promotes a generic list key out of the opaque settings into a
-        // typed core field (ADR-0017 §3): the entry is removed and its list value
-        // returned. A scalar reads as a one-element list; an absent key is empty
-        // and removes nothing.
-        let mut t = SettingsTree::from_entries(vec![
-            SettingsEntry {
-                key: "skills".into(),
-                line: 1,
-                value: Some(SettingsValue::List(vec![
-                    "code/review".into(),
-                    "git/commit".into(),
-                ])),
-                block: None,
-            },
-            SettingsEntry {
-                key: "model".into(),
-                line: 2,
-                value: Some(SettingsValue::Scalar("opus".into())),
-                block: None,
-            },
-        ]);
-        assert_eq!(t.take_list("skills"), vec!["code/review", "git/commit"]);
-        // The key is gone; the rest of the tree is intact.
-        assert!(t.list("skills").is_empty());
-        assert_eq!(t.scalar("model").unwrap(), "opus");
-        assert_eq!(t.len(), 1);
-
-        // A lone scalar reads as a one-element list.
-        let mut scalar_tree = SettingsTree::from_entries(vec![SettingsEntry {
-            key: "skills".into(),
-            line: 1,
-            value: Some(SettingsValue::Scalar("review".into())),
-            block: None,
-        }]);
-        assert_eq!(scalar_tree.take_list("skills"), vec!["review"]);
-        assert!(scalar_tree.is_empty());
-
-        // An absent key yields an empty list and removes nothing.
-        let mut empty = SettingsTree::from_entries(vec![SettingsEntry {
-            key: "model".into(),
-            line: 1,
-            value: Some(SettingsValue::Scalar("opus".into())),
-            block: None,
-        }]);
-        assert!(empty.take_list("skills").is_empty());
-        assert_eq!(empty.len(), 1);
     }
 
     #[test]
@@ -916,55 +761,6 @@ mod tests {
     }
 
     #[test]
-    fn take_list_drains_every_occurrence() {
-        // The promotion out of the opaque settings takes *every* line of the key,
-        // so nothing is left behind for a provider's `reject_unknown` to misreport
-        // as an unknown setting. The surrounding entries keep their order and lines.
-        let mut t = SettingsTree::from_entries(vec![
-            SettingsEntry {
-                key: "model".into(),
-                line: 2,
-                value: Some(SettingsValue::Scalar("opus".into())),
-                block: None,
-            },
-            SettingsEntry {
-                key: "skills".into(),
-                line: 3,
-                value: Some(SettingsValue::List(vec![
-                    "code/review".into(),
-                    "git/commit".into(),
-                ])),
-                block: None,
-            },
-            SettingsEntry {
-                key: "allowed_tools".into(),
-                line: 4,
-                value: Some(SettingsValue::Scalar("Bash(git *)".into())),
-                block: None,
-            },
-            SettingsEntry {
-                key: "skills".into(),
-                line: 5,
-                value: Some(SettingsValue::Scalar("docs/adr".into())),
-                block: None,
-            },
-        ]);
-        assert_eq!(
-            t.take_list("skills"),
-            vec!["code/review", "git/commit", "docs/adr"]
-        );
-        // No occurrence survives the drain.
-        assert!(t.list("skills").is_empty());
-        assert!(!t.has("skills"));
-        let rest: Vec<(&str, usize)> = t
-            .entries()
-            .iter()
-            .map(|e| (e.key.as_str(), e.line))
-            .collect();
-        assert_eq!(rest, vec![("model", 2), ("allowed_tools", 4)]);
-    }
-
-    #[test]
     fn duplicate_keys_read_find_first_only_where_the_block_declared_it() {
         // G76 (read half), as amended by the cardinality rule: a repeated key is
         // legal only where the block *declared* it repeatable, and there the tree
@@ -995,12 +791,6 @@ mod tests {
             t.list("read_write"),
             vec!["@{run:scratch_dir}".to_string(), "/srv/data".to_string()]
         );
-        let mut drained = t.clone();
-        assert_eq!(
-            drained.take_list("read_write"),
-            vec!["@{run:scratch_dir}".to_string(), "/srv/data".to_string()]
-        );
-        assert!(drained.is_empty(), "take_list drains every occurrence");
         // The very same tree, with the key left *undeclared*, is rejected.
         let err = t
             .reject_unknown(&["network", "read_write"], &[])
@@ -1030,16 +820,13 @@ mod tests {
     /// The fs grants carry the paths that actually turn up — a `@{run:…}` reference,
     /// a wide/unicode directory name, a long nested path.
     fn policy_body(second_network_line: usize) -> SettingsTree {
-        SettingsTree::from_entries_at(
-            vec![
-                entry_at("read_only", 2, scalar_value("/usr/lib/afkd/skills")),
-                entry_at("network", 3, scalar_value("none")),
-                entry_at("read_write", 4, scalar_value("@{run:scratch_dir}")),
-                entry_at("read_write", 5, scalar_value("/home/dev/Ünïcødé 空間/📦")),
-                entry_at("network", second_network_line, scalar_value("host")),
-            ],
-            1,
-        )
+        SettingsTree::from_entries(vec![
+            entry_at("read_only", 2, scalar_value("/usr/lib/afkd/skills")),
+            entry_at("network", 3, scalar_value("none")),
+            entry_at("read_write", 4, scalar_value("@{run:scratch_dir}")),
+            entry_at("read_write", 5, scalar_value("/home/dev/Ünïcødé 空間/📦")),
+            entry_at("network", second_network_line, scalar_value("host")),
+        ])
     }
 
     #[test]
@@ -1065,15 +852,12 @@ mod tests {
     fn reject_unknown_allows_a_declared_repeatable_key() {
         // The declared half of the either/or: the same body without the second
         // `network` loads, and *every* occurrence of the repeated grant is read.
-        let t = SettingsTree::from_entries_at(
-            vec![
-                entry_at("read_only", 2, scalar_value("/usr/lib/afkd/skills")),
-                entry_at("network", 3, scalar_value("none")),
-                entry_at("read_write", 4, scalar_value("@{run:scratch_dir}")),
-                entry_at("read_write", 5, scalar_value("/home/dev/Ünïcødé 空間/📦")),
-            ],
-            1,
-        );
+        let t = SettingsTree::from_entries(vec![
+            entry_at("read_only", 2, scalar_value("/usr/lib/afkd/skills")),
+            entry_at("network", 3, scalar_value("none")),
+            entry_at("read_write", 4, scalar_value("@{run:scratch_dir}")),
+            entry_at("read_write", 5, scalar_value("/home/dev/Ünïcødé 空間/📦")),
+        ]);
         assert!(t
             .reject_unknown(
                 &["network", "read_only", "read_write"],
@@ -1160,26 +944,6 @@ mod tests {
         // would otherwise make a legal repeat fault. Every provider's own tests
         // exercise it for free against their real declarations.
         let _ = SettingsTree::default().reject_unknown(&["network"], &["netwrok"]);
-    }
-
-    #[test]
-    fn require_present_faults_at_the_block_line_when_absent() {
-        // A present key of any shape passes; an absent one faults at the BLOCK line
-        // (never a meaningless `0`) so a missing required setting points at its block.
-        let t = SettingsTree::from_entries_at(
-            vec![SettingsEntry {
-                key: "board".into(),
-                line: 6,
-                value: Some(SettingsValue::Scalar("x".into())),
-                block: None,
-            }],
-            5,
-        );
-        assert!(t.require_present("board").is_ok());
-        let err = t.require_present("token").unwrap_err();
-        assert_eq!(err.key, "token");
-        assert_eq!(err.line, 5, "the block line, not 0");
-        assert!(err.problem.contains("missing required setting"));
     }
 
     #[test]
