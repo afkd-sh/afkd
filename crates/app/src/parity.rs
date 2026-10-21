@@ -1368,8 +1368,7 @@ fn namespaced_service_writes_and_reads_one_segment() {
 pub(crate) const STOPPED_ORPHAN: &str = "older::chore";
 
 /// The dashboard the stop-edge drop is folded against, as the daemon would replay it:
-/// a three-member `gamla` group (one member in a **nested** `gamla::djup` sub-namespace,
-/// so the header's `members` is a transitive rollup, not a direct child count), a *second*
+/// a three-member `gamla` group (one of them a wide-unicode leaf), a *second*
 /// group whose name has `gamla` as a prefix and whose member has the orphan's leaf name,
 /// and one bare un-namespaced service that belongs to no group at all.
 ///
@@ -1420,15 +1419,8 @@ pub(crate) fn orphan_group_snapshot() -> Vec<ServiceState> {
         ),
         // Its prefix-sharing sibling, still configured — it must survive the drop.
         entry("older::chore_backup", "gamla", "🔹", "Daily", "idle", false),
-        // A nested member, wide unicode leaf: `gamla`'s count has to roll it up.
-        entry(
-            "gamla::djup::清理",
-            "gamla::djup",
-            "🧹",
-            "Filesystem",
-            "idle",
-            false,
-        ),
+        // A third member, wide unicode leaf: `gamla`'s count has to roll it up.
+        entry("gamla::清理", "gamla", "🧹", "Filesystem", "idle", false),
         // A different group that has `gamla` as a *name prefix*, holding the orphan's leaf.
         entry("gamlaste::rutin", "gamlaste", "📦", "Manual", "idle", false),
         // A bare, un-namespaced service: a root peer row under no header.
@@ -1463,8 +1455,8 @@ fn orphan_group_model() -> DashboardModel {
     }
     // The board boots **flat** (ADR-0066 amendment), which has no group headers at all, and this
     // parity reads the group rollups — so park the fixture in the grouped tree. The cards arrive
-    // as post-seed `Added` folds, so nothing seeded the collapse set; the rollup count is
-    // transitive either way.
+    // as post-seed `Added` folds, so nothing seeded the collapse set; the rollup count is the
+    // same either way.
     model.apply_intent(afkd_tui::model::UiIntent::ViewToggle);
     model
 }
@@ -1498,7 +1490,7 @@ fn a_stop_edge_drop_folds_like_a_reload_drop_on_both_surfaces() {
     assert_eq!(
         group_members(&before, "gamla"),
         Some(3),
-        "the fixture's group rolls up its nested member too"
+        "the fixture's group rolls up all three of its members"
     );
 
     let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
@@ -1540,7 +1532,7 @@ fn a_stop_edge_drop_folds_like_a_reload_drop_on_both_surfaces() {
 
     // Parity, half two: every group's rollup, including the untouched neighbours — and the
     // task's own criterion, that the count *drops by one*, read the same way before and after.
-    for group in ["gamla", "gamla::djup", "gamlaste"] {
+    for group in ["gamla", "gamlaste"] {
         assert_eq!(
             group_members(&stop_edge, group),
             group_members(&reload, group),
@@ -1598,7 +1590,7 @@ fn a_pool_spawn_folds_like_a_reload_add_on_both_surfaces() {
         STOPPED_ORPHAN.to_string(),
         "older::chore_backup".to_string(),
         copy.name.clone(),
-        "gamla::djup::清理".to_string(),
+        "gamla::清理".to_string(),
         "gamlaste::rutin".to_string(),
         "solo".to_string(),
     ];
@@ -1651,7 +1643,7 @@ fn a_pool_spawn_folds_like_a_reload_add_on_both_surfaces() {
     // joins its base's group rather than minting a group of its own off the `.1` suffix, and
     // there it joins its base's **row**: the base and its copy are one multi-copy family
     // (ADR-0047 #8, as amended 2026-10-20), so the group still counts one service for them.
-    for group in ["gamla", "gamla::djup", "gamlaste"] {
+    for group in ["gamla", "gamlaste"] {
         assert_eq!(
             group_members(&spawn, group),
             group_members(&reload, group),
@@ -2302,8 +2294,8 @@ pub(crate) fn reload_fixture(outcome: ReloadOutcome) -> (Frame, String) {
         outcome,
         added: seeds(vec![minted_copy()]),
         changed: seeds(vec![ServiceState {
-            group: "gamla::djup".to_string(),
-            ..entry("gamla::djup::清理")
+            group: "gamla".to_string(),
+            ..entry("gamla::清理")
         }]),
         orphaned: names(&[STOPPED_ORPHAN]),
         adopted: names(&["gamlaste::rutin"]),
@@ -2312,7 +2304,7 @@ pub(crate) fn reload_fixture(outcome: ReloadOutcome) -> (Frame, String) {
         order: names(&[
             "older::chore_backup",
             "older::chore_backup.1",
-            "gamla::djup::清理",
+            "gamla::清理",
             "gamlaste::rutin",
         ]),
         warnings: if outcome == ReloadOutcome::Applied {

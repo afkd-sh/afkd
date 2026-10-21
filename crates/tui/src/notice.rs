@@ -467,7 +467,7 @@ impl Notice {
 #[cfg(test)]
 fn sample(kind: NoticeKind) -> Notice {
     /// The namespaced, wide-glyph service the layout fixtures use.
-    const WIDE: &str = "lunchbox::デプロイ";
+    const WIDE: &str = "lunchbox.デプロイ";
     /// A combining-mark name, the other half of the adversarial pair.
     const MARKS: &str = "café_wörker";
     match kind {
@@ -483,11 +483,11 @@ fn sample(kind: NoticeKind) -> Notice {
         }),
         NoticeKind::AckReload => Notice::Ack(Ack::Reload),
         NoticeKind::Lane => Notice::Lane {
-            queue: "ops::heavy".to_string(),
+            queue: "ops.heavy".to_string(),
             parallelism: 4,
         },
         NoticeKind::LanePaused => Notice::Lane {
-            queue: "ops::heavy".to_string(),
+            queue: "ops.heavy".to_string(),
             parallelism: 0,
         },
         NoticeKind::Reload => Notice::Reload {
@@ -516,7 +516,7 @@ fn sample(kind: NoticeKind) -> Notice {
                 verb: Verb::Start,
             },
             RefusalKind::LaneNotService => Refusal::LaneNotService {
-                lane: "ops::heavy".to_string(),
+                lane: "ops.heavy".to_string(),
             },
             RefusalKind::NotOnAQueue => Refusal::NotOnAQueue {
                 service: WIDE.to_string(),
@@ -820,7 +820,7 @@ mod tests {
     /// service's own spelling should change.
     #[test]
     fn a_wide_or_combining_name_survives_verbatim() {
-        for name in ["lunchbox::デプロイ", "café_wörker", "München::清理"] {
+        for name in ["lunchbox.デプロイ", "café_wörker", "München.清理"] {
             let ack = Notice::Ack(Ack::Service {
                 verb: Verb::Restart,
                 service: name.to_string(),

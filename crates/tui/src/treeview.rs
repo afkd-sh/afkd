@@ -2703,7 +2703,7 @@ mod tests {
         // latest run that *has* content — ancestors nested, tool leaves rolling — not one bare
         // row per remembered run.
         let mut tree = two_finished_runs();
-        tree.apply(opened_kind(21, None, NodeKind::Sandbox, "noodles::sandbox"));
+        tree.apply(opened_kind(21, None, NodeKind::Sandbox, "noodles.sandbox"));
 
         assert_eq!(
             tree.peek_container(),

@@ -327,7 +327,7 @@ fn overview_rows(card: &CardModel, model: &DashboardModel, now: Instant) -> Vec<
     // value is the daemon's **resolved** canonical name, rendered verbatim: two cards reading
     // the same string are provably on the same lane. It sits under `Group` so the namespace
     // bucket and the exclusion bucket read as a pair. The lane carries the **level** it
-    // waits at as a parenthetical (`ops::heavy (high)`, the shape `Next run`/`Last run`
+    // waits at as a parenthetical (`ops.heavy (high)`, the shape `Next run`/`Last run`
     // already use), because a place on a lane is the pair: the level is what decides when a
     // waiting service actually gets its turn, so it is the fact that explains a long
     // `Queued` dwell. Shown for `normal` too — a bare `queue NAME` *is* normal, and hiding
@@ -1212,13 +1212,13 @@ mod tests {
         // nearest guard (`docs/tui-style.md`), it does not get an exemption. The row's *value*
         // carries the level word, which stays lowercase: it is config data echoed verbatim
         // (the §1 exemption the structured trigger sub-field values already take), not a label.
-        let queued = model_on_lane_at("ops::heavy", "high");
+        let queued = model_on_lane_at("ops.heavy", "high");
         let v = info_view_stock(&queued, queued.started).unwrap();
         assert_eq!(
             section_labels(&v, "Overview"),
             vec!["State", "Group", "Queue", "Next run"],
         );
-        assert_eq!(row_value(&v, "Queue"), "ops::heavy (high)");
+        assert_eq!(row_value(&v, "Queue"), "ops.heavy (high)");
         let mut names: Vec<&str> = v.sections.iter().map(|s| s.header.as_str()).collect();
         names.extend(v.rows().map(|(l, _)| l.as_str()));
         crate::legend::assert_title_case_labels(&names);
@@ -1563,11 +1563,11 @@ mod tests {
             .iter_mut()
             .find(|c| c.name == "deploy_stage")
             .unwrap()
-            .queue = "ops::heavy".to_string();
+            .queue = "ops.heavy".to_string();
         m.apply(
             ServiceEvent::Queued {
                 service: "deploy_stage".into(),
-                queue: "ops::heavy".into(),
+                queue: "ops.heavy".into(),
             },
             t,
         );
@@ -1587,7 +1587,7 @@ mod tests {
         let state = row_value(&info_view_stock(&m, now).unwrap(), "State");
         assert_eq!(
             state,
-            format!("Queued for {badge_elapsed} (waiting on ops::heavy)"),
+            format!("Queued for {badge_elapsed} (waiting on ops.heavy)"),
             "both surfaces fold the one anchor through the one formatter"
         );
         assert_eq!(badge_elapsed, "1h 13m", "…and it is the real dwell");
@@ -1605,11 +1605,11 @@ mod tests {
             .iter_mut()
             .find(|c| c.name == "deploy_stage")
             .unwrap()
-            .queue = "ops::heavy".to_string();
+            .queue = "ops.heavy".to_string();
         m.apply(
             ServiceEvent::Queued {
                 service: "deploy_stage".into(),
-                queue: "ops::heavy".into(),
+                queue: "ops.heavy".into(),
             },
             t,
         );
@@ -1867,9 +1867,9 @@ mod tests {
         // lane crosses the *real* `Changed` fold, so this drives the reducer, not a poked field.
         // The lane is named with the **level** it waits at, the pair being what decides when
         // a waiting service gets its turn.
-        let m = model_on_lane_at("ops::heavy", "high");
+        let m = model_on_lane_at("ops.heavy", "high");
         let v = info_view_stock(&m, m.started).unwrap();
-        assert_eq!(row_value(&v, "Queue"), "ops::heavy (high)");
+        assert_eq!(row_value(&v, "Queue"), "ops.heavy (high)");
         assert_eq!(
             section_labels(&v, "Overview"),
             vec!["State", "Group", "Queue", "Next run"],
@@ -1879,19 +1879,19 @@ mod tests {
         // A bare `queue NAME` *is* `normal` (the config default), and the row says so rather
         // than hiding it — otherwise the operator has to guess whether the daemon knows the
         // level or the service simply has none.
-        let m = model_on_lane("ops::heavy");
+        let m = model_on_lane("ops.heavy");
         let v = info_view_stock(&m, m.started).unwrap();
-        assert_eq!(row_value(&v, "Queue"), "ops::heavy (normal)");
+        assert_eq!(row_value(&v, "Queue"), "ops.heavy (normal)");
 
         // The value is the lane identity, rendered **verbatim** — it is not trimmed against the
         // card's group, prettified, or case-folded. Driven with the names a real config
-        // produces: a deep namespace walk, a unicode/wide namespace, and a long
+        // produces: a packaged lane, a unicode/wide package, and a long
         // hyphen/underscore lane, none of which the pure layer may touch.
         for lane in [
-            "ops::heavy",
-            "infra::eu-west::batch::heavy_io",
-            "インフラ::重いキュー",
-            "platform::release::a-very-long-serialising-lane-name-for-one-runner",
+            "ops.heavy",
+            "batch.heavy_io",
+            "インフラ.重いキュー",
+            "release.a-very-long-serialising-lane-name-for-one-runner",
         ] {
             let m = model_on_lane(lane);
             let v = info_view_stock(&m, m.started).unwrap();
@@ -1945,9 +1945,9 @@ mod tests {
         // from a live `Queued` event and has no config metadata to read a level from. Both
         // render the bare lane: no `()`, no `(unknown)`, no invented default.
         for lane in [
-            "ops::heavy",
-            "インフラ::重いキュー",
-            "platform::release::a-very-long-serialising-lane-name-for-one-runner",
+            "ops.heavy",
+            "インフラ.重いキュー",
+            "release.a-very-long-serialising-lane-name-for-one-runner",
         ] {
             let m = model_on_lane_at(lane, "");
             let v = info_view_stock(&m, m.started).unwrap();
@@ -1964,7 +1964,7 @@ mod tests {
         m.apply(
             ServiceEvent::Queued {
                 service: "deploy_stage".into(),
-                queue: "ops::heavy".into(),
+                queue: "ops.heavy".into(),
             },
             m.started,
         );
@@ -1972,7 +1972,7 @@ mod tests {
         let v = info_view_stock(&m, m.started).unwrap();
         assert_eq!(
             row_value(&v, "Queue"),
-            "ops::heavy",
+            "ops.heavy",
             "a lane learned live carries no level"
         );
     }
@@ -1981,9 +1981,9 @@ mod tests {
     fn the_queue_row_suffixes_the_lanes_parallelism_and_never_a_stray_separator() {
         // The `Queue` row's third datum: how many runs the lane admits at once, which is
         // what the operator aims at before pressing `+`/`-`. Three shapes over one
-        // wide-glyph, `::`-qualified lane name — the row composes three optional parts and
+        // wide-glyph, package-qualified lane name — the row composes three optional parts and
         // each seam has to hold on its own.
-        let lane = "ops::媒体-gpu";
+        let lane = "ops.媒体-gpu";
 
         // (a) The full shape — lane, level, parallelism — in that order, ` · ` between the
         // lane pair and the number (the connector `docs/tui-style.md` §6 fixes).
@@ -1991,14 +1991,14 @@ mod tests {
         let v = info_view_stock(&m, m.started).unwrap();
         assert_eq!(
             row_value(&v, "Queue"),
-            "ops::媒体-gpu (high) · parallelism 2"
+            "ops.媒体-gpu (high) · parallelism 2"
         );
 
         // (b) Lane + parallelism, no level: the degraded pair still suffixes the number, and
         // the missing level leaves no empty parenthetical behind.
         let m = model_on_lane_sized(lane, "", Some(4));
         let v = info_view_stock(&m, m.started).unwrap();
-        assert_eq!(row_value(&v, "Queue"), "ops::媒体-gpu · parallelism 4");
+        assert_eq!(row_value(&v, "Queue"), "ops.媒体-gpu · parallelism 4");
         assert!(
             !row_value(&v, "Queue").contains('('),
             "no empty parenthetical when only the level is missing"
@@ -2010,7 +2010,7 @@ mod tests {
         let v = info_view_stock(&m, m.started).unwrap();
         assert_eq!(
             row_value(&v, "Queue"),
-            "ops::媒体-gpu (normal) · parallelism 0"
+            "ops.媒体-gpu (normal) · parallelism 0"
         );
 
         // (d) `None` — the daemon sent none (wire skew, or a husk with no live slot behind
@@ -2019,7 +2019,7 @@ mod tests {
         let m = model_on_lane_sized(lane, "normal", None);
         let v = info_view_stock(&m, m.started).unwrap();
         let bare = row_value(&v, "Queue");
-        assert_eq!(bare, "ops::媒体-gpu (normal)");
+        assert_eq!(bare, "ops.媒体-gpu (normal)");
         assert!(
             !bare.contains('·') && !bare.contains("parallelism") && bare == bare.trim_end(),
             "an absent parallelism leaves no dangling separator: {bare:?}"
@@ -2208,7 +2208,7 @@ mod tests {
         for width in [7u32, 2] {
             m.apply(
                 ServiceEvent::QueueParallelism {
-                    queue: "ops::gpu".into(),
+                    queue: "ops.gpu".into(),
                     parallelism: width,
                 },
                 m.started,
@@ -2217,7 +2217,7 @@ mod tests {
             let row = crate::layout::list_view(&m, m.started, stock())
                 .rows
                 .into_iter()
-                .find(|r| r.name == "ops::gpu")
+                .find(|r| r.name == "ops.gpu")
                 .expect("the lane row");
             let crate::layout::RowKind::Queue { parallelism, .. } = row.kind else {
                 panic!("the lane row carries its width");
@@ -2227,7 +2227,7 @@ mod tests {
             let members: Vec<String> = m
                 .cards
                 .iter()
-                .filter(|c| c.queue == "ops::gpu")
+                .filter(|c| c.queue == "ops.gpu")
                 .map(|c| c.name.clone())
                 .collect();
             assert!(members.len() > 1, "the lane has several members");

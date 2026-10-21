@@ -581,7 +581,7 @@ mod tests {
             "lunchbox.conf",
             Instant::now(),
             vec![CardModel::seed(
-                "lunchbox::stäubchen-north",
+                "lunchbox.stäubchen-north",
                 "Every 5m",
                 false,
             )],
@@ -599,8 +599,8 @@ mod tests {
             "root.conf",
             Instant::now(),
             vec![
-                CardModel::seed("lunchbox::stäubchen-north", "Every 5m", false),
-                CardModel::seed("lunchbox::deploy", "Manual", false),
+                CardModel::seed("lunchbox.stäubchen-north", "Every 5m", false),
+                CardModel::seed("lunchbox.deploy", "Manual", false),
             ],
         );
         for card in &mut m.cards {
@@ -655,13 +655,13 @@ mod tests {
             "lunchbox.conf",
             Instant::now(),
             vec![CardModel::seed(
-                "lunchbox::stäubchen-north",
+                "lunchbox.stäubchen-north",
                 "Every 5m",
                 false,
             )],
         );
         m.cards[0].badge = Badge::Idle;
-        m.cards[0].queue = "ops::gpu".to_string();
+        m.cards[0].queue = "ops.gpu".to_string();
         m.cards[0].queue_parallelism = Some(3);
         m.select_initial();
         m.apply_intent(UiIntent::SelectLast);
@@ -871,7 +871,7 @@ mod tests {
         // stays one atom on the same row as the key after it, in order and with no injected
         // separator, and a trailing one (the `(esc)` affordance, the only side any footer
         // still supplies) stays welded to the key before it.
-        let leading = Hint::bare("🔷 lunchbox::stäubchen-north · ");
+        let leading = Hint::bare("🔷 lunchbox.stäubchen-north · ");
         let hints = vec![
             leading.clone(),
             Hint::key("x", "stop"),
@@ -885,7 +885,7 @@ mod tests {
         // Rendered, the leading run reads back as one unbroken string — no two-space gap crept
         // in between the atom's ` · ` connector and the key it hugs.
         assert!(
-            render_text(&rows[0]).starts_with("🔷 lunchbox::stäubchen-north · x stop"),
+            render_text(&rows[0]).starts_with("🔷 lunchbox.stäubchen-north · x stop"),
             "the leading run is one atom: {:?}",
             render_text(&rows[0])
         );
@@ -1319,7 +1319,7 @@ mod tests {
                     "lunchbox.conf",
                     Instant::now(),
                     vec![CardModel::seed(
-                        "lunchbox::stäubchen-north",
+                        "lunchbox.stäubchen-north",
                         "Every 5m",
                         false,
                     )],
@@ -1513,7 +1513,7 @@ mod tests {
                 "lunchbox.conf",
                 Instant::now(),
                 vec![CardModel::seed(
-                    "lunchbox::stäubchen-north",
+                    "lunchbox.stäubchen-north",
                     "Every 5m",
                     false,
                 )],

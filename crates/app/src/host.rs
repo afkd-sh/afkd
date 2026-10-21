@@ -4456,7 +4456,7 @@ mod tests {
     /// config by the same `effective_def` — not a stand-in — so the stash under test holds
     /// what the daemon's really holds. Each stashed name carries the one def a loaded
     /// service has: the stash is keyed by name, and the shared orphan-group snapshot's
-    /// n-level `::` identities (`gamla::djup::清理`) are names no config spells now.
+    /// `::` identities (`gamla::清理`) are names no config spells now.
     fn stop_edge(stashed: &[&str]) -> StopEdge {
         let config = crate::testconfig::load_src(
             "import \"core\"; import \"core:interval\"\n\nrutin :: service(interval) {\n  \
@@ -4516,7 +4516,7 @@ mod tests {
             "older::chore",
             "older::chore_backup",
             "older::chore_backup.1",
-            "gamla::djup::清理",
+            "gamla::清理",
             "gamlaste::rutin",
             "solo",
         ]
@@ -4576,7 +4576,7 @@ mod tests {
             vec![
                 "older::chore",
                 "older::chore_backup",
-                "gamla::djup::清理",
+                "gamla::清理",
                 "gamlaste::rutin",
                 "solo",
             ],
@@ -4619,7 +4619,7 @@ mod tests {
             registry_names(&fx.host),
             vec![
                 "older::chore_backup",
-                "gamla::djup::清理",
+                "gamla::清理",
                 "gamlaste::rutin",
                 "solo",
             ],
@@ -4733,7 +4733,7 @@ mod tests {
         for name in [
             STOPPED_ORPHAN,
             "older::chore_backup",
-            "gamla::djup::清理",
+            "gamla::清理",
             "gamlaste::rutin",
         ] {
             fx.observer.service_paused(name, true);
@@ -4758,7 +4758,7 @@ mod tests {
         );
         assert_eq!(
             registry_names(&fx.host),
-            vec!["older::chore_backup", "gamla::djup::清理", "solo"],
+            vec!["older::chore_backup", "gamla::清理", "solo"],
             "only the orphans left the registry"
         );
 

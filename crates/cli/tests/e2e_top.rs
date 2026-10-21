@@ -4562,10 +4562,11 @@ fn top_group_key_fans_out_to_every_member() {
 /// service a top-level, fully-qualified row, no header — and `v` flips to the grouped tree and
 /// back. The fixture is the ambiguity the flat view exists for: `lunchbox.refine` and
 /// `internal.refine` share the leaf `refine`, so a leaf-only spelling could not tell them apart
-/// — plus a bare service in package main. The first `v` renders the tree with
-/// **every group expanded** (the boot seed, no `L` needed) and a footer that reads `v flat`; `v`
-/// again returns to the flat board with `v grouped`. `q` detaches cleanly and the daemon drains on
-/// SIGINT.
+/// — plus a bare service in package main. The flat rows draw the `.` like the rest of the name,
+/// never dimmed. The first `v` renders the tree with **every group expanded** (the boot seed, no
+/// `L` needed), each member spelling only its leaf under its package's header, and a footer that
+/// reads `v flat`; `v` again returns to the flat board with `v grouped`. `q` detaches cleanly and
+/// the daemon drains on SIGINT.
 #[test]
 fn top_v_toggles_the_grouped_tree() {
     let dir = dir_with_tree(
@@ -4601,6 +4602,41 @@ fn top_v_toggles_the_grouped_tree() {
             "the flat boot board paints no group header; last screen:\n{boot}"
         );
     }
+    // The `.` between a package and its name is drawn like the rest of the name: the same fg
+    // and the same weight as the cells either side of it, never receded. Read off the grid,
+    // since the screen text drops every attribute.
+    for name in ["lunchbox.refine", "internal.refine"] {
+        let row = boot
+            .lines()
+            .position(|line| line.contains(name))
+            .unwrap_or_else(|| panic!("no row names {name}; last screen:\n{boot}"));
+        let row = u16::try_from(row).expect("a screen row");
+        let cells = tui.row_cells(row);
+        let at = (0..cells.len())
+            .find(|&c| {
+                cells[c..]
+                    .iter()
+                    .take(name.len())
+                    .map(|(text, _)| text.as_str())
+                    .collect::<String>()
+                    == name
+            })
+            .unwrap_or_else(|| panic!("{name} is not on the grid of row {row}"));
+        let dot = at + name.find('.').expect("a qualified name");
+        assert_eq!(cells[dot].0, ".", "{name}: the separator cell");
+        assert!(
+            !tui.cell_is_dim(row, dot),
+            "{name}: the `.` is dimmed; last screen:\n{boot}"
+        );
+        for side in [dot - 1, dot + 1] {
+            assert_eq!(
+                (cells[dot].1, tui.cell_is_dim(row, dot)),
+                (cells[side].1, tui.cell_is_dim(row, side)),
+                "{name}: the `.` is styled apart from {:?} beside it",
+                cells[side].0
+            );
+        }
+    }
 
     // `v` enters the grouped tree **expanded** — both headers open with their members under them,
     // with no `L` — and the footer flips to name flat as the destination.
@@ -4620,6 +4656,37 @@ fn top_v_toggles_the_grouped_tree() {
         "the first entry into grouped view opens every group; last screen:\n{}",
         tui.screen()
     );
+    // Each member spells only its leaf under its package's header — so the two `refine`s read
+    // alike, told apart by the header above them — and no list row spells a whole identity.
+    // The list rows are the lines under the column-header row down to the blank line that
+    // ends the list, so the footer is not counted; a row's name cell is its text up to the
+    // gap before `State`.
+    let grouped = tui.screen();
+    let names: Vec<&str> = grouped
+        .lines()
+        .skip_while(|line| !line.starts_with("Service"))
+        .skip(1)
+        .take_while(|line| !line.trim().is_empty())
+        .map(|line| line.trim().split("  ").next().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "⊟ 📦 internal",
+            "└─ 🔹 refine",
+            "⊟ 📦 lunchbox",
+            "├─ 🔹 refine",
+            "└─ 🔹 promo",
+            "🔹 standalone",
+        ],
+        "the grouped list's name cells; last screen:\n{grouped}"
+    );
+    for identity in ["lunchbox.refine", "lunchbox.promo", "internal.refine"] {
+        assert!(
+            !names.iter().any(|name| name.contains(identity)),
+            "a grouped row spells {identity} whole; last screen:\n{grouped}"
+        );
+    }
 
     // `v` again returns to the flat board — byte-for-byte the one it booted on.
     tui.send(b"v");

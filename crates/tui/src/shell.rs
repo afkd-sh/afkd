@@ -474,7 +474,7 @@ const HEARTBEAT_CADENCE: Duration = Duration::from_secs(1);
 /// row needs before it will keep one more fixed column. 22 cells: 2 of the grouped tree's
 /// top-level lead-in (`layout::TREE_TOP_LEVEL_INDENT`, the widest of the two boards — the flat
 /// overview flushes to column 0) + 2 for the wide status icon + 2 for the gap after it + a
-/// 16-cell `ns::leaf`, i.e. today's widest real row (`  🔷  lunchbox::digest`, a grouped-board
+/// 16-cell `package.leaf`, a real row's width (`  🔷  lunchbox.digests`, a grouped-board
 /// row). Folded through [`column_reserve`] it puts the
 /// [`visible_columns`] rungs at **90** (all five), **71** (no `Trigger`) and **60** (no
 /// `Next Run`), below which only `Service`+`State` remain — and 90 is exactly the width
@@ -2852,7 +2852,7 @@ fn queue_lane_spans(
 ///     so there is no false split.
 ///
 /// The content run is one raw span: nothing inside the name is styled apart, so a qualified
-/// name — its `.` or `::` included — reads at the weight of the rest of the content.
+/// name — its `.` included — reads at the weight of the rest of the content.
 ///
 /// Under `!color` the guide is plain and `row_line_style` is neutral, so the two adjacent
 /// same-style spans re-join to a flat cell byte-for-byte. **Pure**.
@@ -5425,7 +5425,7 @@ mod tests {
             "lunchbox.conf",
             Instant::now(),
             vec![CardModel::seed(
-                "lunchbox::stäubchen-north",
+                "lunchbox.stäubchen-north",
                 "every 5m",
                 false,
             )],
@@ -5433,7 +5433,7 @@ mod tests {
         // Make the one service busy (so `x stop` is live) and confirm a filter matching it.
         m.apply(
             ServiceEvent::RunStarted {
-                service: "lunchbox::stäubchen-north".into(),
+                service: "lunchbox.stäubchen-north".into(),
             },
             m.started,
         );
@@ -5887,7 +5887,7 @@ mod tests {
             "lunchbox.conf",
             Instant::now(),
             vec![CardModel::seed(
-                "lunchbox::stäubchen-north",
+                "lunchbox.stäubchen-north",
                 "Every 5m",
                 false,
             )],
@@ -5895,7 +5895,7 @@ mod tests {
         m.select_initial();
         m.apply(
             ServiceEvent::Armed {
-                service: "lunchbox::stäubchen-north".into(),
+                service: "lunchbox.stäubchen-north".into(),
             },
             m.started,
         );
@@ -6558,13 +6558,13 @@ mod tests {
         );
     }
 
-    /// The `::` board — v1 namespaces, the shape the flat/grouped lead-in tests below measure.
-    /// Deliberately adversarial rather than `foo::bar`:
+    /// The package board, the shape the flat/grouped lead-in tests below measure. Deliberately
+    /// adversarial rather than `foo.bar`:
     ///
-    /// - `lunchbox::digest` — a two-level name under its group header (so its *row* spells the
-    ///   leaf, while flat view spells it in full),
-    /// - `lunchbox::promo::develop` — an n-level name (ADR-0073) with **two** separators,
-    /// - `harbour::夜間_backup` — a wide-unicode leaf on an **orphan** (ADR-0028) whose group is
+    /// - `lunchbox.digest` — a member under its group header (so its *row* spells the leaf,
+    ///   while flat view spells it in full),
+    /// - `promo.develop` — a second package's member,
+    /// - `harbour.夜間_backup` — a wide-unicode leaf on an **orphan** (ADR-0028) whose group is
     ///   gone, so it is a *top-level* qualified row and its cell carries the 🪦 marker ahead of
     ///   the name: the composed prefix a naive whole-cell split would misread.
     fn namespaced_fixture() -> crate::model::DashboardModel {
@@ -6580,9 +6580,9 @@ mod tests {
             "lunchbox.conf",
             Instant::now(),
             vec![
-                card("lunchbox::digest", "lunchbox", false),
-                card("lunchbox::promo::develop", "lunchbox::promo", false),
-                card("harbour::夜間_backup", "", true),
+                card("lunchbox.digest", "lunchbox", false),
+                card("promo.develop", "promo", false),
+                card("harbour.夜間_backup", "", true),
             ],
         )
     }
@@ -6605,8 +6605,9 @@ mod tests {
 
     #[test]
     fn no_part_of_a_name_is_dimmed() {
-        // Nothing in a qualified name is styled apart — a v2 `.` and a v1 `::` are
-        // drawn like the rest of the name. Over both boards, in both views and both palettes:
+        // Nothing in a qualified name is styled apart — its `.` is drawn like the
+        // rest of the name. Over both package boards (family copies, a grouped orphan and a
+        // wide-unicode leaf among them), in both views and both palettes:
         // every service row's spans are the connector peel and one raw content run holding the
         // **whole** displayed name, with no fg and no DIM of its own, and they partition the
         // cell so the measured `Service` width is what renders.
@@ -7104,8 +7105,8 @@ mod tests {
         // operator is looking at trades the cue for legibility (it still says "off" by shape:
         // `□ Stopped`, the ▪️ icon, the blank `Next Run`). Asserted as a scan of the **whole**
         // row — no cell carrying `DIM` or a `DarkGray` fg — which is sound for this fixture
-        // precisely because it holds none of the three cells the non-goals leave receding on a
-        // selected row: no `::` in the name, a fresh age, and a blank `Next`.
+        // precisely because it holds neither of the cells the non-goals leave receding on a
+        // selected row: its age is fresh and its `Next` is blank.
         let mut m = stopped_row_fixture();
         let stopped = STOPPED_MEMBER_HEAD;
         while m.selected_card().map(|c| c.name.as_str()) != Some(STOPPED_MEMBER) {
@@ -8581,9 +8582,9 @@ mod tests {
             "jitter.conf",
             now,
             vec![
-                CardModel::seed("weather::keep_alive", "Every 100ms..500ms", false),
+                CardModel::seed("weather.keep_alive", "Every 100ms..500ms", false),
                 // Exactly at the budget: the boundary must render whole, with no `…`.
-                CardModel::seed("lunchbox::announcer", "Monthly at 09:15", false),
+                CardModel::seed("lunchbox.announcer", "Monthly at 09:15", false),
             ],
         );
         // The stretch floor: the narrowest terminal that shows all five columns, and the last
@@ -8825,7 +8826,7 @@ mod tests {
         // **computed** from the column widths + `SERVICE_COL_WANT` via `column_reserve`
         // (`shed_rung`), so widening any column makes this test say the new number instead of a
         // bare set mismatch scattered across the six guards that drive `shed_rung(n)`. 90 is
-        // also exactly where the five-column layout stops truncating a real `ns::leaf` name
+        // also exactly where the five-column layout stops truncating a real `package.leaf` name
         // today, so no terminal that renders correctly now changes.
         let reserve = column_reserve(COLUMN_ORDER.into_iter());
         let top = shed_rung(0);
@@ -9253,7 +9254,7 @@ mod tests {
         // reserve` budget. Before the shed this row read `  🔷  h   ▶ Bus`: a 6-cell name stub
         // and a badge cut mid-word, because all five `Length`s were crushed together.
         use crate::model::{Badge, CardModel, DashboardModel};
-        const NAME: &str = "lunchbox::digest"; // a real 16-cell `ns::leaf`
+        const NAME: &str = "lunchbox.digests"; // a real 16-cell `package.leaf`
         let (w, h) = (40u16, 24u16);
         let mut m = DashboardModel::seed(
             "afkd.conf",
@@ -9295,7 +9296,7 @@ mod tests {
         let shown = &NAME[..avail as usize - prefix_w];
         assert_eq!(
             shown,
-            "lunchbox::diges",
+            "lunchbox.digest",
             "{avail} cells − the {prefix_w}-cell `🔷 ` prefix = {} name chars",
             shown.len(),
         );
@@ -9404,7 +9405,7 @@ mod tests {
         // fixture carrying a distinctive value in each shedding column, ONE expectation
         // predicate, asserted on both rendered surfaces — not two hand-written strings.
         use crate::model::{Badge, CardModel, DashboardModel};
-        const NAME: &str = "lunchbox::deploy";
+        const NAME: &str = "lunchbox.deploy";
         let mut m = DashboardModel::seed(
             "afkd.conf",
             Instant::now(),
@@ -9454,7 +9455,7 @@ mod tests {
                 ("interval·1h", w >= shed_rung(0)),
                 ("45m", w >= shed_rung(1)),
                 ("2m 5s", w >= shed_rung(2)),
-                ("lunchbox::", true),
+                ("lunchbox.", true),
                 ("● Idle", true),
             ];
             for (needle, expected) in want {
@@ -9751,14 +9752,14 @@ mod tests {
         // emoji + diacritics) `Idle` group-mate, so the lens hides the widest name — the shape
         // that reflowed the whole fixed cluster on one keypress. Both board shapes.
         use crate::model::{Badge, CardModel, DashboardModel, UiIntent};
-        const BUSY: &str = "lunchbox::vakt";
+        const BUSY: &str = "lunchbox.vakt";
         // Two leaves, same adversarial mix (emoji + Latin diacritics + wide CJK), sized for the
         // two regimes: the short one fits the 4-column band's 40-cell budget one below the
         // stretch floor, so the column there is genuinely content-fit; the long one is the
         // stretch side's real name.
         const QUIET_LEAVES: [(u16, &str); 2] = [
-            (89, "lunchbox::kväll_📈_宽字"),
-            (160, "lunchbox::reports_📈_début_för_långa_宽字符"),
+            (89, "lunchbox.kväll_📈_宽字"),
+            (160, "lunchbox.reports_📈_début_för_långa_宽字符"),
         ];
         let h = 16u16;
 
@@ -9768,7 +9769,7 @@ mod tests {
         {
             // The leaf the grouped board spells, and a substring of the flat board's qualified
             // name — one needle that reads both views.
-            let quiet_leaf = quiet.strip_prefix("lunchbox::").expect("a qualified name");
+            let quiet_leaf = quiet.strip_prefix("lunchbox.").expect("a qualified name");
             let mut m = DashboardModel::seed(
                 "root.conf",
                 Instant::now(),
@@ -10187,7 +10188,7 @@ mod tests {
         let m = DashboardModel::seed(
             "jitter.conf",
             now,
-            vec![CardModel::seed("weather::keep_alive", CADENCE, false)],
+            vec![CardModel::seed("weather.keep_alive", CADENCE, false)],
         );
         let want = CADENCE.width() as u16;
         assert!(
@@ -11893,7 +11894,7 @@ mod tests {
         use crate::model::{CardModel, DashboardModel};
         use ratatui::backend::TestBackend;
         let (w, h) = (78u16, 24u16);
-        let names: Vec<String> = (0..5).map(|i| format!("lunchbox::worker_{i}")).collect();
+        let names: Vec<String> = (0..5).map(|i| format!("lunchbox.worker_{i}")).collect();
         let cards: Vec<CardModel> = names
             .iter()
             .map(|n| CardModel::seed(n, "kanban", false))
@@ -12141,13 +12142,13 @@ mod tests {
             "afkd.conf",
             Instant::now(),
             vec![
-                card("watch::監視サービス", "watch", Badge::Busy),
+                card("watch.監視サービス", "watch", Badge::Busy),
                 card(
-                    "watch::groom_backlog_and_reconcile_kanban",
+                    "watch.groom_backlog_and_reconcile_kanban",
                     "watch",
                     Badge::Stopped,
                 ),
-                card("watch::café_wörker", "watch", Badge::Crashed),
+                card("watch.café_wörker", "watch", Badge::Crashed),
                 card("reindex", "", Badge::Idle),
             ],
         );
@@ -12205,7 +12206,7 @@ mod tests {
             let mut force = recede_fixture();
             force.request_confirm(
                 ConfirmVerb::Force,
-                vec!["watch::監視サービス".into(), "watch::café_wörker".into()],
+                vec!["watch.監視サービス".into(), "watch.café_wörker".into()],
             );
             let mut help = recede_fixture();
             help.apply_intent(UiIntent::HelpToggle);
@@ -12357,15 +12358,15 @@ mod tests {
             "afkd.conf",
             Instant::now(),
             vec![
-                card("watch::監視サービス", "watch", Badge::Busy),
+                card("watch.監視サービス", "watch", Badge::Busy),
                 card(
-                    "watch::groom_backlog_and_reconcile_kanban",
+                    "watch.groom_backlog_and_reconcile_kanban",
                     "watch",
                     Badge::Stopped,
                 ),
-                card("watch::café_wörker", "watch", Badge::Crashed),
-                card("watch::arming_probe", "watch", Badge::Starting),
-                card("watch::待機_worker", "watch", Badge::Queued),
+                card("watch.café_wörker", "watch", Badge::Crashed),
+                card("watch.arming_probe", "watch", Badge::Starting),
+                card("watch.待機_worker", "watch", Badge::Queued),
                 card("reindex", "", Badge::Idle),
             ],
         );
@@ -12449,7 +12450,7 @@ mod tests {
             let mut confirm = depth_fixture();
             confirm.request_confirm(
                 ConfirmVerb::Force,
-                vec!["watch::監視サービス".into(), "watch::café_wörker".into()],
+                vec!["watch.監視サービス".into(), "watch.café_wörker".into()],
             );
             vec![
                 ("list+footer", plain),
@@ -15501,9 +15502,9 @@ mod tests {
                 "the `Service` header starts at column 0 at {w} cols",
             );
             for (needle, name) in [
-                ("lunchbox::d", "lunchbox::digest"),
-                ("lunchbox::p", "lunchbox::promo::develop"),
-                ("harbour", "harbour::夜間_backup"),
+                ("lunchbox.d", "lunchbox.digest"),
+                ("promo.d", "promo.develop"),
+                ("harbour", "harbour.夜間_backup"),
             ] {
                 let (x, painted) = origin(buf, w, needle);
                 assert_eq!(x, 0, "the `{name}` row opens at column 0 at {w} cols");
@@ -16868,8 +16869,8 @@ mod tests {
             "afkd.conf",
             Instant::now(),
             vec![
-                CardModel::seed("lunchbox::デプロイ", "manual", false),
-                CardModel::seed("lunchbox::café_wörker", "manual", false),
+                CardModel::seed("lunchbox.デプロイ", "manual", false),
+                CardModel::seed("lunchbox.café_wörker", "manual", false),
             ],
         );
         for card in &mut m.cards {
@@ -16903,7 +16904,7 @@ mod tests {
         let (w, h) = (120u16, 30u16);
         let mut m = status_line_model();
         let t0 = m.started;
-        let name = "lunchbox::デプロイ";
+        let name = "lunchbox.デプロイ";
         let painted = |m: &DashboardModel, at: Instant| {
             bottom_row(
                 render_list_buf_at(m, at, w, h, Palette::Plain)
@@ -16922,7 +16923,7 @@ mod tests {
             }),
             t0,
         );
-        assert_eq!(painted(&m, t0), painted_line("Stopping lunchbox::デプロイ"));
+        assert_eq!(painted(&m, t0), painted_line("Stopping lunchbox.デプロイ"));
         m.flash(
             Notice::Ack(Ack::Fanout {
                 verb: Verb::ForceStop,
@@ -16942,7 +16943,7 @@ mod tests {
         );
         assert_eq!(
             painted(&m, t0),
-            painted_line("✕ lunchbox::デプロイ is stopped")
+            painted_line("✕ lunchbox.デプロイ is stopped")
         );
 
         // (c) `ControlNoOp` through the reducer: the optimistic `Starting` edge `s` folds,
@@ -16963,7 +16964,7 @@ mod tests {
         assert_eq!(m.cards[0].badge, Badge::Stopped, "the edge was taken back");
         assert_eq!(
             painted(&m, t1),
-            painted_line("✕ lunchbox::デプロイ is already stopped")
+            painted_line("✕ lunchbox.デプロイ is already stopped")
         );
         // …and a second no-op, with no edge left to revert, has no badge to name.
         let t2 = t1 + Duration::from_millis(40);
@@ -16975,7 +16976,7 @@ mod tests {
         );
         assert_eq!(
             painted(&m, t2),
-            painted_line("✕ lunchbox::デプロイ has nothing to do")
+            painted_line("✕ lunchbox.デプロイ has nothing to do")
         );
 
         // (d) The drain refusal.
@@ -16999,10 +17000,10 @@ mod tests {
         let notices = [
             Notice::Ack(Ack::Service {
                 verb: Verb::Restart,
-                service: "lunchbox::デプロイ".into(),
+                service: "lunchbox.デプロイ".into(),
             }),
             Notice::Refused(Refusal::NothingToDo {
-                service: "lunchbox::café_wörker".into(),
+                service: "lunchbox.café_wörker".into(),
             }),
         ];
         let timeout = crate::model::FLASH_TIMEOUT;
@@ -17417,10 +17418,10 @@ mod tests {
             "afkd.conf",
             Instant::now(),
             vec![
-                card("autochill::develop", Badge::Queued, false),
-                card("autochill::discuss", Badge::Idle, false),
-                card("watch::監視サービス", Badge::Busy, false),
-                card("watch::café_wörker", Badge::Idle, stale),
+                card("autochill.develop", Badge::Queued, false),
+                card("autochill.discuss", Badge::Idle, false),
+                card("watch.監視サービス", Badge::Busy, false),
+                card("watch.café_wörker", Badge::Idle, stale),
             ],
         );
         m.select_initial();
@@ -17743,78 +17744,78 @@ mod tests {
         m
     }
 
-    /// The queue fixture whose `ops::io` lane is renamed to something far longer than any
+    /// The queue fixture whose `ops.io` lane is renamed to something far longer than any
     /// service name on the board — the shape that used to hold the `Service` column at its cap,
     /// and the one the decoupling has to leave alone.
     fn long_lane_board(w: u16) -> crate::model::DashboardModel {
         let mut m = stamped_queue_board(w);
-        for card in m.cards.iter_mut().filter(|c| c.queue == "ops::io") {
-            card.queue = "ops::an-extremely-long-lane-name-indeed-yes".to_string();
+        for card in m.cards.iter_mut().filter(|c| c.queue == "ops.io") {
+            card.queue = "ops.an-extremely-long-lane-name-indeed-yes".to_string();
         }
         m
     }
 
-    /// The queue fixture whose `ops::gpu` lane — the one lane that draws all three runs — is
-    /// renamed to a **separator-less** name, the way `long_lane_board` renames `ops::io`, so
-    /// the bar's hues are read on a plain lane name as well as a `::`-qualified one.
+    /// The queue fixture whose `ops.gpu` lane — the one lane that draws all three runs — is
+    /// renamed to a **separator-less** name, the way `long_lane_board` renames `ops.io`, so
+    /// the bar's hues are read on a plain lane name as well as a package-qualified one.
     fn sepless_lane_board(w: u16) -> crate::model::DashboardModel {
         let mut m = stamped_queue_board(w);
-        for card in m.cards.iter_mut().filter(|c| c.queue == "ops::gpu") {
+        for card in m.cards.iter_mut().filter(|c| c.queue == "ops.gpu") {
             card.queue = "bulk".to_string();
         }
         m
     }
 
-    /// The queue fixture whose `ops::io` lane is **paused** — `parallelism 0` (65c087f6), a
+    /// The queue fixture whose `ops.io` lane is **paused** — `parallelism 0` (65c087f6), a
     /// width the lane really holds, so the number reads `0` and only the bar goes. No fixture
     /// on the board carries one otherwise, and it is the second of the two bar-less shapes.
     fn paused_lane_board(w: u16) -> crate::model::DashboardModel {
         let mut m = stamped_queue_board(w);
-        for card in m.cards.iter_mut().filter(|c| c.queue == "ops::io") {
+        for card in m.cards.iter_mut().filter(|c| c.queue == "ops.io") {
             card.queue_parallelism = Some(0);
         }
         m
     }
 
     /// [`paused_lane_board`]'s sibling, with its one lane-mate badged `▷ Queued` too: a paused
-    /// lane held `0`, waiting `1`. The board's `ops::io` members are all `Idle` otherwise, so
+    /// lane held `0`, waiting `1`. The board's `ops.io` members are all `Idle` otherwise, so
     /// no other fixture puts a waiter behind a bar-less lane — the shape this change is about.
     fn paused_lane_with_waiters_board(w: u16) -> crate::model::DashboardModel {
         let mut m = stamped_queue_board(w);
-        for card in m.cards.iter_mut().filter(|c| c.queue == "ops::io") {
+        for card in m.cards.iter_mut().filter(|c| c.queue == "ops.io") {
             card.queue_parallelism = Some(0);
             card.badge = Badge::Queued;
         }
         m
     }
 
-    /// The queue fixture whose `ops::gpu` lane is **narrowed under its holders** — the two
+    /// The queue fixture whose `ops.gpu` lane is **narrowed under its holders** — the two
     /// members the board badges `▶ Busy`/`◎ Checking` still hold it while `parallelism` has
     /// dropped to `1`, the shape `QueueSlot::set_parallelism` leaves behind ("narrowing never
     /// touches a live guard"). No other fixture on the board is over its width, and it is the
     /// one shape whose bar runs past the capacity the lane declares.
     fn over_held_lane_board(w: u16) -> crate::model::DashboardModel {
         let mut m = stamped_queue_board(w);
-        for card in m.cards.iter_mut().filter(|c| c.queue == "ops::gpu") {
+        for card in m.cards.iter_mut().filter(|c| c.queue == "ops.gpu") {
             card.queue_parallelism = Some(1);
         }
         m
     }
 
-    /// The queue fixture whose `ops::io` lane has **no width at all** — every member reports
+    /// The queue fixture whose `ops.io` lane has **no width at all** — every member reports
     /// `None` (wire skew, or a card that learned its lane from a live `Queued` event), so the
     /// lane reads `?` under `Parallelism`. The first of the two bar-less shapes, and the one no
     /// other fixture on the board carries.
     fn no_width_lane_board(w: u16) -> crate::model::DashboardModel {
         let mut m = stamped_queue_board(w);
-        for card in m.cards.iter_mut().filter(|c| c.queue == "ops::io") {
+        for card in m.cards.iter_mut().filter(|c| c.queue == "ops.io") {
             card.queue_parallelism = None;
         }
         m
     }
 
     /// The row index and row of `lane`'s **lane** row in `view` — matched by identity **and**
-    /// kind, never `row_index_of`, whose `service.contains` would land on the `ops::gpu-render`
+    /// kind, never `row_index_of`, whose `service.contains` would land on the `ops.gpu-render`
     /// *service* row first.
     fn lane_row<'v>(view: &'v ListView, lane: &str) -> (usize, &'v Row) {
         view.rows
@@ -17894,12 +17895,12 @@ mod tests {
         // it recedes; the `╎` fence between the two runs is nothing either, so it recedes with
         // them. Every expectation is **asked** from the helper production asks, never re-typed
         // as a colour, and the three that must differ are asserted pairwise-distinct in the
-        // same row so a whole-line tint cannot pass. Driven over a `::`-qualified lane **and** a
-        // separator-less one.
+        // same row so a whole-line tint cannot pass. Driven over a package-qualified lane
+        // **and** a separator-less one.
         let (w, h) = (110u16, 21u16);
         let run = |glyph: char, n: usize| -> String { std::iter::repeat_n(glyph, n).collect() };
         for (m, lane) in [
-            (stamped_queue_board(w), "ops::gpu"),
+            (stamped_queue_board(w), "ops.gpu"),
             (sepless_lane_board(w), "bulk"),
         ] {
             let view = list_view(&m, m.started, stock());
@@ -18000,7 +18001,7 @@ mod tests {
         // **asked** from `capacity_roles`, so a re-hued `▶ Busy` moves this with production.
         let (w, h) = (110u16, 21u16);
         let run = |glyph: char, n: usize| -> String { std::iter::repeat_n(glyph, n).collect() };
-        let (m, lane) = (over_held_lane_board(w), "ops::gpu");
+        let (m, lane) = (over_held_lane_board(w), "ops.gpu");
         let view = list_view(&m, m.started, stock());
         let (d, row) = lane_row(&view, lane);
         let capacity = lane_capacity(row);
@@ -18094,11 +18095,11 @@ mod tests {
         // drops its fg and cancels the row's BOLD. Both legs are **asked** from the helpers
         // with `selected = true`, so neither is re-spelled and a change to `recede_style` moves
         // the test with production. The lane is picked by index rather than `SelectLast`,
-        // because `ops::gpu` is the one lane on the fixture that draws all four runs — the last
+        // because `ops.gpu` is the one lane on the fixture that draws all four runs — the last
         // lane, `wide`, has nobody waiting, so it draws neither fence nor pip.
         let (w, h) = (110u16, 21u16);
         let mut m = stamped_queue_board(w);
-        let d = lane_row(&list_view(&m, m.started, stock()), "ops::gpu").0;
+        let d = lane_row(&list_view(&m, m.started, stock()), "ops.gpu").0;
         m.select_index(d);
         let view = list_view(&m, m.started, stock());
         assert_eq!(view.selected, Some(d), "the cursor sits on the lane row");
@@ -18162,11 +18163,11 @@ mod tests {
                 );
             } else {
                 // `Plain` has no colour bar to drop an fg onto, so `recede_style` takes its
-                // ungated muted leg — the same fg the `::` on this very line keeps.
+                // ungated muted leg.
                 assert_eq!(
                     free.0,
                     palette.always_hue(Hue::Muted),
-                    "under Plain the free cell dropped the muted leg the `::` beside it keeps"
+                    "under Plain the free cell dropped its muted leg"
                 );
             }
         }
@@ -18179,7 +18180,7 @@ mod tests {
         // (`parallelism 0`), each holding nothing — draw no bar, and with nobody standing
         // behind them no door and no pip either, so all four runs are empty at the field's own
         // offset and there is nothing to hue. It is *holding nothing* that empties the field
-        // and not the pause: `queue_board`'s only `ops::io` member is badged `Idle`, so neither
+        // and not the pause: `queue_board`'s only `ops.io` member is badged `Idle`, so neither
         // fixture has a holder, and a paused lane that still does draws its cell
         // (`an_over_held_lane_hues_its_extra_cell_like_the_one_beside_it`). The waiting leg is
         // `a_paused_lane_with_waiters_hues_its_door_and_its_pips` below. The line paints
@@ -18188,8 +18189,8 @@ mod tests {
         // bar, not nothing.
         let (w, h) = (110u16, 21u16);
         for (m, lane) in [
-            (no_width_lane_board(w), "ops::io"),
-            (paused_lane_board(w), "ops::io"),
+            (no_width_lane_board(w), "ops.io"),
+            (paused_lane_board(w), "ops.io"),
         ] {
             let view = list_view(&m, m.started, stock());
             let (d, row) = lane_row(&view, lane);
@@ -18250,7 +18251,7 @@ mod tests {
         // bar runs are asserted empty by range instead of driven through it.
         let (w, h) = (110u16, 21u16);
         let run = |glyph: char, n: usize| -> String { std::iter::repeat_n(glyph, n).collect() };
-        let (m, lane) = (paused_lane_with_waiters_board(w), "ops::io");
+        let (m, lane) = (paused_lane_with_waiters_board(w), "ops.io");
         let view = list_view(&m, m.started, stock());
         let (d, row) = lane_row(&view, lane);
         let capacity = lane_capacity(row);
@@ -18473,18 +18474,18 @@ mod tests {
             "the section stopped short of the screen: {section:?}"
         );
         // The three lanes, in order, each as one whole composed line at column 0 — the name
-        // column fit to the board's own `ops::gpu`, the slack spent on `Capacity` alone, and every
+        // column fit to the board's own `ops.gpu`, the slack spent on `Capacity` alone, and every
         // count flush at its own header's first letter: `wide`'s two-digit `12` opens in the
-        // same screen column as `ops::gpu`'s one-digit `3` above it. `wide` is the case —
+        // same screen column as `ops.gpu`'s one-digit `3` above it. `wide` is the case —
         // capacity 12, where the field painted **blank** before this change and now
         // draws one cell per unit of capacity with room to spare. Read off the buffer, so
         // the two-cell 🧵 lead shows here as the glyph plus the blank cell it covers plus its
         // own single space — three columns, exactly as the layout composes them
         // ([`as_painted`]).
         for (i, want) in [
-            "🧵  ops::gpu   ▮▮▯ ╎ ∙                                                             3             2      1",
-            "🧵  ops::io    ▯                                                                   1             0      0",
-            "🧵  wide       ▯▯▯▯▯▯▯▯▯▯▯▯                                                        12            0      0",
+            "🧵  ops.gpu   ▮▮▯ ╎ ∙                                                              3             2      1",
+            "🧵  ops.io    ▯                                                                    1             0      0",
+            "🧵  wide      ▯▯▯▯▯▯▯▯▯▯▯▯                                                         12            0      0",
         ]
         .into_iter()
         .enumerate()
@@ -18700,7 +18701,7 @@ mod tests {
         let lane = after
             .rows
             .iter()
-            .find(|r| r.name == "ops::an-extremely-long-lane-name-indeed-yes")
+            .find(|r| r.name == "ops.an-extremely-long-lane-name-indeed-yes")
             .expect("the renamed lane row");
         assert_eq!(
             service_cell_content_width(lane),
@@ -18746,7 +18747,7 @@ mod tests {
     #[test]
     fn a_painted_lane_row_draws_its_name_at_full_weight() {
         // Read off the **buffer**, where `render_queue_rows` overpaints the whole line: nothing
-        // in a lane name is styled apart, so every cell of `ops::gpu` — its `::` included —
+        // in a lane name is styled apart, so every cell of `ops.gpu` — its `.` included —
         // paints unreceded, in the look of the name's first glyph.
         let (w, h) = (110u16, 21u16);
         let m = stamped_queue_board(w);
@@ -18755,14 +18756,14 @@ mod tests {
             .rows
             .iter()
             .enumerate()
-            .find(|(_, r)| r.name == "ops::gpu")
-            .expect("the `ops::gpu` lane row");
-        assert_eq!(&row.service[row.name_range.clone()], "ops::gpu");
+            .find(|(_, r)| r.name == "ops.gpu")
+            .expect("the `ops.gpu` lane row");
+        assert_eq!(&row.service[row.name_range.clone()], "ops.gpu");
         // The name's cells as the **composed** line lays them: a byte offset is not a screen
         // column (🧵 is 4 bytes over 2 cells), and the *dump* is not one either — it carries a
         // filler space for the cell the wide lead covers.
         let start = row.service[..row.name_range.start].width();
-        let cols = start..start + "ops::gpu".width();
+        let cols = start..start + "ops.gpu".width();
         for palette in [Palette::Ansi, Palette::Plain] {
             let terminal = render_list_buf(&m, w, h, palette);
             let buf = terminal.backend().buffer();
@@ -18784,7 +18785,7 @@ mod tests {
                 );
             }
             let painted: String = cols.clone().map(|x| glyph(buf, x as u16, y)).collect();
-            assert_eq!(painted, "ops::gpu", "{palette:?}: the name paints whole");
+            assert_eq!(painted, "ops.gpu", "{palette:?}: the name paints whole");
         }
     }
 
@@ -18797,7 +18798,7 @@ mod tests {
         let styled = Style::default().add_modifier(Modifier::BOLD);
         let spans = || {
             vec![
-                Span::raw("🧵 ops::gpu   ".to_string()),
+                Span::raw("🧵 ops.gpu   ".to_string()),
                 Span::styled("▮▮", styled),
                 Span::raw("▯ ╎ ∙".to_string()),
             ]

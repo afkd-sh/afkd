@@ -7254,10 +7254,10 @@ mod tests {
         // A group with no eligible member refuses as the group, with the verb it found
         // nothing to do for.
         let mut group = model_with(
-            ["lunchbox::nightly::デプロイ", "lunchbox::nightly::reindex"]
+            ["lunchbox.デプロイ", "lunchbox.reindex"]
                 .map(|n| {
                     let mut c = card(n, Badge::Idle);
-                    c.group = "lunchbox::nightly".to_string();
+                    c.group = "lunchbox".to_string();
                     c
                 })
                 .to_vec(),
@@ -7265,7 +7265,7 @@ mod tests {
         group.apply_intent(UiIntent::ViewToggle);
         group.apply_intent(UiIntent::GroupCollapseAll);
         group.apply_intent(UiIntent::SelectFirst);
-        // Collapsed, the cursor rests on the outermost header, whose subtree is the target.
+        // Collapsed, the cursor rests on the header, whose members are the target.
         assert_eq!(group.selected_group(), Some("lunchbox"));
         assert_eq!(
             refused(&mut group, Control::StartSelected),
@@ -7517,44 +7517,40 @@ mod tests {
     }
 
     #[test]
-    fn a_group_x_on_a_nested_header_fans_out_over_the_whole_subtree() {
-        // ADR-0073: a group operator key on a **nested** header acts on every descendant,
-        // not just the services parked directly in that bucket — the confirm lists the whole
-        // subtree, and `y` writes one command per listed member. A sibling namespace whose leaf
-        // happens to share the name (`ops::api` vs. the root `api`) is untouched.
+    fn a_group_x_on_a_header_fans_out_over_every_member() {
+        // A group operator key on a header acts on every member of its package — the
+        // confirm lists them all, and `y` writes one command per listed member. A package
+        // whose name merely starts with this one's (`afkdx` vs. `afkd`) is untouched.
         let mut cards = vec![
-            card("afkd::selfdev::builder", Badge::Idle),
-            card("afkd::selfdev::critic", Badge::Busy),
-            card("afkd::top", Badge::Idle),
-            card("api::solo", Badge::Idle),
+            card("afkd.builder", Badge::Idle),
+            card("afkd.critic", Badge::Busy),
+            card("afkd.top", Badge::Idle),
+            card("afkdx.solo", Badge::Idle),
         ];
-        for (c, group) in cards
-            .iter_mut()
-            .zip(["afkd::selfdev", "afkd::selfdev", "afkd", "api"])
-        {
+        for (c, group) in cards.iter_mut().zip(["afkd", "afkd", "afkd", "afkdx"]) {
             c.group = group.to_string();
         }
         let mut model = model_with(cards);
         // The board boots flat (ADR-0066 amendment), where there are no headers to fan out from;
         // flip into the grouped tree this test is about.
         model.apply_intent(UiIntent::ViewToggle);
-        model.apply_intent(UiIntent::SelectFirst); // the `afkd` root header
+        model.apply_intent(UiIntent::SelectFirst); // the `afkd` header
         let recorded = dispatch_recording(Control::StopSelected, &mut model);
         assert!(recorded.is_empty(), "the first x writes no stop");
         let pending = model.pending_confirm().expect("the stop modal is up");
         assert_eq!(
             pending.verb,
             ConfirmVerb::Stop { skipped: 0 },
-            "every descendant is stoppable"
+            "every member is stoppable"
         );
         assert_eq!(
             pending.targets,
             [
-                "afkd::selfdev::builder".to_string(),
-                "afkd::selfdev::critic".to_string(),
-                "afkd::top".to_string(),
+                "afkd.builder".to_string(),
+                "afkd.critic".to_string(),
+                "afkd.top".to_string(),
             ],
-            "the whole subtree, two levels deep — and nothing from `api`"
+            "every member of the package — and nothing from `afkdx`"
         );
         let recorded = dispatch_recording(Control::ConfirmAccepted, &mut model);
         assert_eq!(recorded.iter().filter_map(command_service).count(), 3);

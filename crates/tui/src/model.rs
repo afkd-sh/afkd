@@ -966,23 +966,22 @@ pub enum UiIntent {
 /// [`selected_card`]: DashboardModel::selected_card
 #[derive(Debug, Clone, Copy)]
 pub enum VisibleRow<'a> {
-    /// A group header: its **full path**, how deep it sits, how many services its whole
-    /// subtree holds under the active filter, and whether it is collapsed. A group name is
-    /// never empty — an empty-group service (bare, un-namespaced) is a
-    /// [`VisibleRow::Service`] root row, not a header.
+    /// A group header: its package's name, how deep it sits, how many services the group
+    /// holds under the active filter, and whether it is collapsed. A group name is never
+    /// empty — a service in `main` (no package) is a [`VisibleRow::Service`] root row, not a
+    /// header.
     Group {
-        /// The group's **full path** (`a::b`, always non-empty) — the identity the collapse
-        /// set, the rollup and the fan-out all key on. The renderer displays only its last
-        /// segment; the ancestors are the indent.
+        /// The package (`selfdev`, always non-empty) — the identity the collapse set, the
+        /// rollup and the fan-out all key on, and the name the header displays.
         name: &'a str,
-        /// How deep this header sits: `0` for a root namespace, one more per `::` segment.
+        /// How deep this header sits: always `0`, since packages are flat (lang-v2 §20.3).
         depth: usize,
-        /// How many **visible** (filtered) services the whole subtree holds — transitive, so a
-        /// parent's rollup, a group operator's fan-out and the blast radius the confirm modal
-        /// titles (`Start 4 services?`) all describe one set. Nothing in the list spells the
+        /// How many **visible** (filtered) services the group holds — so its rollup, a group
+        /// operator's fan-out and the blast radius the confirm modal titles
+        /// (`Start 4 services?`) all describe one set. Nothing in the list spells the
         /// number: neither the header row nor the footer draws a count.
         members: usize,
-        /// Whether the group is collapsed (its whole subtree hidden).
+        /// Whether the group is collapsed (its members hidden).
         collapsed: bool,
         /// Whether this is the last visible child of its parent, so the renderer draws a
         /// `└─` connector instead of `├─`. Moot (and `true`) at `depth == 0`.
@@ -1061,7 +1060,7 @@ pub enum VisibleRow<'a> {
     ///
     /// [`queue_lanes`]: DashboardModel::queue_lanes
     Queue {
-        /// The lane's canonical name (`ops::gpu`), borrowed from a member card's
+        /// The lane's canonical name (`ops.gpu`), borrowed from a member card's
         /// [`queue`](CardModel::queue) — the row's identity across a reload.
         lane: &'a str,
         /// The lane's live parallelism, the `max` over its members'
@@ -1543,28 +1542,11 @@ fn full_page(viewport: usize) -> usize {
     viewport.max(1)
 }
 
-/// The namespace separator a group path is built from (ADR-0072/ADR-0073): the boundary
-/// [`build_rows`](DashboardModel::build_rows) buckets on, [`in_subtree`] tests against, and
-/// the ancestor walks step back over.
-pub(crate) const SEP: &str = "::";
-
 /// The v2 separator between a member's package and its name (`alpha.svc`, lang-v2 §3.6). The
-/// package is the member's whole group path: packages are flat (§20.3), so this separator only
-/// ever follows a whole group and never splits one. A pool copy's `.N` suffix (§12.5,
-/// `selfdev.develop.0`) is therefore part of the leaf, never a group level.
+/// package is the member's whole group: packages are flat (§20.3), so a group is one level, matched
+/// whole, and this separator only ever follows it and never splits one. A pool copy's `.N` suffix
+/// (§12.5, `selfdev.develop.0`) is therefore part of the leaf, never a group level.
 pub(crate) const PACKAGE_SEP: char = '.';
-
-/// Whether the group path `group` lies in the subtree rooted at the group path `path` — the
-/// node itself, or any descendant (`a::b` is in `a`'s subtree; `ab` is not). The single
-/// predicate behind every transitive fold, so a header's rollup
-/// ([`group_rollup`](DashboardModel::group_rollup)) and a group operator's fan-out
-/// ([`selected_targets`](DashboardModel::selected_targets)) can never describe different sets.
-fn in_subtree(group: &str, path: &str) -> bool {
-    group == path
-        || group
-            .strip_prefix(path)
-            .is_some_and(|rest| rest.starts_with(SEP))
-}
 
 /// Whether a flattened list row is a **selectable** selection target: a group header, a
 /// service or a queue-lane row, but **not** an activity peek ([`VisibleRow::Peek`]), the
@@ -1587,7 +1569,7 @@ fn is_selectable(row: &VisibleRow) -> bool {
 /// The **identity** of a selectable list row (ADR-0025) — what the list cursor holds
 /// instead of an index, so a row-count change *above* it (a heartbeat peek refresh, a
 /// reload, a filter's force-expand) cannot move it onto another service. `Group` carries
-/// the group's **full path** (`a::b`, the spelling [`UiState::expanded`] keys on);
+/// the group's **package name** (`selfdev`, the spelling [`UiState::expanded`] keys on);
 /// `Service` carries the card's **qualified** name (globally unique — leaf names are not).
 /// `Queue` carries the lane's canonical name, so the cursor holds a lane across a reload
 /// exactly as it holds a service. An activity peek ([`VisibleRow::Peek`]), the section's
@@ -1596,7 +1578,7 @@ fn is_selectable(row: &VisibleRow) -> bool {
 /// them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RowKey {
-    /// A group header, keyed by its full path.
+    /// A group header, keyed by its package name.
     Group(String),
     /// A service row, keyed by its qualified name.
     Service(String),
@@ -1727,10 +1709,9 @@ pub struct UiState {
     /// wholesale, so a fresh `UiState` is born `false` and the overlay clears with no
     /// explicit teardown. Defaults connected (`false`).
     disconnected: bool,
-    /// The set of **expanded** group **paths** in the collapsible tree view (ADR-0066): the
-    /// full `a::b` identity of a header, so a nested namespace and a same-named root group
-    /// fold independently, and a descendant's remembered state survives its ancestor's fold
-    /// (absent ⇒ collapsed, so a subtree is only visible while every ancestor is expanded).
+    /// The set of **expanded** groups in the collapsible tree view (ADR-0066): a header's
+    /// package name, so each group folds independently (absent ⇒ collapsed, so a group's
+    /// members are only visible while it is expanded).
     /// Client-owned and never persisted to disk, never seeded from config — but, under
     /// `afkd top`, **daemon-held across a reconnect** (ADR-0066 amendment): the app pushes
     /// the set to the daemon whenever it changes ([`view_state`](DashboardModel::view_state))
@@ -1759,8 +1740,8 @@ pub struct UiState {
     /// persists, so re-expanding the group restores the peeks. Mutated only through
     /// [`toggle_peek`](Self::toggle_peek); queried through [`is_peeked`](Self::is_peeked).
     peeked: BTreeSet<String>,
-    /// Whether the overview renders the **grouped** tree — one header per namespace segment
-    /// over its members — instead of the default flat list, in which every service is a
+    /// Whether the overview renders the **grouped** tree — one header per package over its
+    /// members — instead of the default flat list, in which every service is a
     /// top-level row spelled fully qualified with no group headers at all. A pure display
     /// choice read by [`build_rows`](DashboardModel::build_rows), so both the visible set and
     /// the [`expanded_rows`](DashboardModel::expanded_rows) measurement follow it. `false`
@@ -2327,8 +2308,8 @@ impl DashboardModel {
     /// [`restore_view_state`](Self::restore_view_state) simply replaces it with the fold the
     /// operator left.
     ///
-    /// The paths are enumerated from the cards — each non-empty `group` plus every `::`
-    /// prefix, exactly the set [`build_rows`](Self::build_rows)' `insert` find-or-creates —
+    /// The paths are enumerated from the cards — each non-empty `group`, exactly the set
+    /// [`build_rows`](Self::build_rows) find-or-creates a header for —
     /// and **not** from [`expanded_rows`](Self::expanded_rows) the way
     /// [`expand_all_groups`](Self::expand_all_groups) does: that measurement follows the view
     /// flag, so under the flat default it yields no `Group` row at all and would expand
@@ -2345,12 +2326,7 @@ impl DashboardModel {
             .cards
             .iter()
             .filter(|card| !card.group.is_empty())
-            .flat_map(|card| {
-                card.group
-                    .match_indices(SEP)
-                    .map(|(i, _)| card.group[..i].to_string())
-                    .chain(std::iter::once(card.group.clone()))
-            })
+            .map(|card| card.group.clone())
             .collect();
         for path in paths {
             self.ui.set_collapsed(path, false);
@@ -2689,7 +2665,7 @@ impl DashboardModel {
     /// `Queues` section's whole data source, folded from the cards that name a lane.
     ///
     /// Deliberately over **`self.cards`**, not [`visible_cards`](Self::visible_cards): the
-    /// section ignores the `/` needle and the busy lens, because hiding `ops::gpu` when no
+    /// section ignores the `/` needle and the busy lens, because hiding `ops.gpu` when no
     /// *service* name matched would hide the very lever the operator went looking for. That
     /// is also what makes the section identical in [`visible_rows`](Self::visible_rows) and
     /// [`expanded_rows`](Self::expanded_rows), so both render passes list the same lanes.
@@ -2732,8 +2708,8 @@ impl DashboardModel {
                 }),
             }
         }
-        // By canonical name — byte order, which for the resolved `a::b` spellings is the
-        // operator-visible alphabetical order.
+        // By canonical name — byte order, which for the resolved `package.name` spellings is
+        // the operator-visible alphabetical order.
         lanes.sort_unstable_by_key(|l| l.lane);
         lanes
     }
@@ -2743,10 +2719,9 @@ impl DashboardModel {
     /// [`VisibleRow::Service`] in config order — no headers at all, the collapse set neither
     /// read nor written — each still followed by its peek block. The opt-in **grouped** view:
     /// one [`VisibleRow::Group`]
-    /// header per namespace **segment**, followed — unless the group is collapsed — by its
-    /// children (sub-namespace headers and member services alike, ADR-0073), in config
-    /// order. Groups appear in **first-member config order** (no sorting) *per level*;
-    /// members keep config order within a level. An
+    /// header per package, followed — unless the group is collapsed — by its member services
+    /// in config order. Groups appear in **first-member config order** (no sorting); members
+    /// keep config order within a group. An
     /// **empty-group** card (un-namespaced, ADR-0066 amendment) is instead a **root
     /// peer row** — a bare [`VisibleRow::Service`] with `depth: 0` and no header
     /// above it, taking its place in the same first-appearance sequence (so an un-namespaced
@@ -2797,7 +2772,7 @@ impl DashboardModel {
         self.build_rows(self.needle_cards(), true)
     }
 
-    /// Bucket `cards` (config order) into the nested group/service row sequence shared by
+    /// Bucket `cards` (config order) into the group/service row sequence shared by
     /// [`visible_rows`](Self::visible_rows) (the view) and a filtered view's force-expand.
     ///
     /// Unless [`UiState::grouped`] is set the bucketing is skipped entirely: every card is
@@ -2805,20 +2780,18 @@ impl DashboardModel {
     /// callers go through here, so the view flag reaches the render *and* the measurement at
     /// once.
     ///
-    /// Two phases over one pass of `cards`. **Insert**: each card walks the `::` boundaries
-    /// of its group, find-or-creating a node per *prefix path* at each level (the same linear
-    /// find-or-create the one-level bucketing did, keyed on the path rather than the whole
-    /// group), and lands as a leaf in the deepest node; a bare (un-namespaced) card lands
-    /// straight at the root. Find-or-create appends on first sight, so children keep
-    /// first-appearance config order **per level**, with sub-namespaces and direct services
-    /// interleaved in one sequence (ADR-0073 §5). **Flatten**: a DFS pre-order walk that
-    /// stamps each row's `depth` and `last`, and gives a header the *transitive* service
-    /// count of its subtree.
+    /// Two phases over one pass of `cards`. **Insert**: each card find-or-creates the root
+    /// entry for its group — its package, which is flat (lang-v2 §20.3), so a group is one
+    /// level and never nests — and lands among that group's members; a card in `main` (no
+    /// group) lands straight at the root. Find-or-create appends on first sight, so the root
+    /// keeps first-appearance config order, with groups and bare services interleaved in one
+    /// sequence (ADR-0073 §5), and a group's members keep config order beneath it.
+    /// **Flatten**: headers and bare services at depth 0, members at depth 1 with `last` on
+    /// the final one, and a header's `members` is its group's service count.
     ///
     /// When `all_expanded` is set (measurement, or a filtered view force-expanding survivors)
-    /// the collapse set is ignored and every group emits its subtree; otherwise a collapsed
-    /// group emits only its header and its whole subtree — descendant headers included — is
-    /// skipped.
+    /// the collapse set is ignored and every group emits its members; otherwise a collapsed
+    /// group emits only its header.
     fn build_rows<'a>(
         &'a self,
         cards: impl Iterator<Item = &'a CardModel>,
@@ -2843,93 +2816,73 @@ impl DashboardModel {
             self.push_queue_rows(&mut rows);
             return rows;
         }
-        /// One child of a level: a sub-namespace node, or a service that lives directly here.
+        /// One root entry: a group (its package name, a borrow of a member card's `group`
+        /// so the rows stay `Copy` borrows, and its members in config order), or a service
+        /// with no group.
         enum Entry<'a> {
-            Group(Node<'a>),
+            Group {
+                path: &'a str,
+                members: Vec<&'a CardModel>,
+            },
             Service(&'a CardModel),
-        }
-        /// A namespace node: its **full path** (a borrow of a member card's `group`, so the
-        /// rows stay `Copy` borrows) and its children in first-appearance order.
-        struct Node<'a> {
-            path: &'a str,
-            children: Vec<Entry<'a>>,
-        }
-        /// Insert `card` under the `::` segments of `group` still left at byte offset `at`,
-        /// find-or-creating one node per prefix path on the way down.
-        fn insert<'a>(level: &mut Vec<Entry<'a>>, group: &'a str, at: usize, card: &'a CardModel) {
-            if at >= group.len() {
-                level.push(Entry::Service(card));
-                return;
-            }
-            let end = group[at..].find(SEP).map_or(group.len(), |i| at + i);
-            let path = &group[..end];
-            let idx = level
-                .iter()
-                .position(|e| matches!(e, Entry::Group(node) if node.path == path))
-                .unwrap_or_else(|| {
-                    level.push(Entry::Group(Node {
-                        path,
-                        children: Vec::new(),
-                    }));
-                    level.len() - 1
-                });
-            let Entry::Group(node) = &mut level[idx] else {
-                unreachable!("the index came from a Group match")
-            };
-            insert(&mut node.children, group, end + SEP.len(), card);
-        }
-        /// How many services the subtree rooted at `level` holds, at any depth — the
-        /// transitive count a header's `members` carries.
-        fn count_services(level: &[Entry<'_>]) -> usize {
-            level
-                .iter()
-                .map(|e| match e {
-                    Entry::Service(_) => 1,
-                    Entry::Group(node) => count_services(&node.children),
-                })
-                .sum()
-        }
-        /// DFS pre-order flatten of one level, stamping `depth`/`last` from the walk.
-        fn flatten<'a>(
-            model: &'a DashboardModel,
-            rows: &mut Vec<VisibleRow<'a>>,
-            level: Vec<Entry<'a>>,
-            depth: usize,
-            all_expanded: bool,
-        ) {
-            let n = level.len();
-            for (i, entry) in level.into_iter().enumerate() {
-                // A root row draws no connector, so its `last` is moot — pinned `true`, the
-                // spelling a bare top-level service has always carried.
-                let last = depth == 0 || i + 1 == n;
-                match entry {
-                    Entry::Service(card) => {
-                        rows.push(VisibleRow::Service { card, depth, last });
-                        model.push_peek_rows(rows, card, depth, last);
-                    }
-                    Entry::Group(node) => {
-                        let collapsed = !all_expanded && model.ui.is_collapsed(node.path);
-                        rows.push(VisibleRow::Group {
-                            name: node.path,
-                            depth,
-                            members: count_services(&node.children),
-                            collapsed,
-                            last,
-                        });
-                        if !collapsed {
-                            flatten(model, rows, node.children, depth + 1, all_expanded);
-                        }
-                    }
-                }
-            }
         }
 
         let mut roots: Vec<Entry<'_>> = Vec::new();
         for card in cards {
-            insert(&mut roots, card.group.as_str(), 0, card);
+            let group = card.group.as_str();
+            if group.is_empty() {
+                roots.push(Entry::Service(card));
+                continue;
+            }
+            match roots
+                .iter_mut()
+                .find(|e| matches!(e, Entry::Group { path, .. } if *path == group))
+            {
+                Some(Entry::Group { members, .. }) => members.push(card),
+                _ => roots.push(Entry::Group {
+                    path: group,
+                    members: vec![card],
+                }),
+            }
         }
         let mut rows = Vec::new();
-        flatten(self, &mut rows, roots, 0, all_expanded);
+        for entry in roots {
+            match entry {
+                // A root row draws no connector, so its `last` is moot — pinned `true`, the
+                // spelling a bare top-level service has always carried.
+                Entry::Service(card) => {
+                    rows.push(VisibleRow::Service {
+                        card,
+                        depth: 0,
+                        last: true,
+                    });
+                    self.push_peek_rows(&mut rows, card, 0, true);
+                }
+                Entry::Group { path, members } => {
+                    let collapsed = !all_expanded && self.ui.is_collapsed(path);
+                    rows.push(VisibleRow::Group {
+                        name: path,
+                        depth: 0,
+                        members: members.len(),
+                        collapsed,
+                        last: true,
+                    });
+                    if collapsed {
+                        continue;
+                    }
+                    let n = members.len();
+                    for (i, card) in members.into_iter().enumerate() {
+                        let last = i + 1 == n;
+                        rows.push(VisibleRow::Service {
+                            card,
+                            depth: 1,
+                            last,
+                        });
+                        self.push_peek_rows(&mut rows, card, 1, last);
+                    }
+                }
+            }
+        }
         self.push_queue_rows(&mut rows);
         rows
     }
@@ -3005,21 +2958,17 @@ impl DashboardModel {
         }
     }
 
-    /// Fold the **visible** members of the group whose path is `name` into a [`GroupRollup`]
-    /// (ADR-0066/ADR-0064). **Transitive** (ADR-0073): every service in the subtree counts, so
-    /// a parent header reflects the state of every descendant — a crash three levels down
-    /// still surfaces on the root header that hides it. A group path is never empty — an
-    /// un-namespaced service is a root row, not a member of any group, so it contributes to no
+    /// Fold the **visible** members of the group `name` into a [`GroupRollup`]
+    /// (ADR-0066/ADR-0064): every service whose package is `name` counts, so a header
+    /// reflects the state of every member it hides when folded. A group name is never empty —
+    /// a service in `main` is a root row, not a member of any group, so it contributes to no
     /// rollup. Re-derived from the model
     /// by path rather than carried on [`VisibleRow::Group`] (which stays `Copy`, holding
     /// only the member count), matching `visible_rows`'s recompute-per-call posture — N is
     /// small. See [`GroupRollup`] for the aggregation rules (notably the earliest-in-flight
     /// instant that gates the group `Last Activity` cell's leaf-freeze).
     pub fn group_rollup(&self, name: &str) -> GroupRollup {
-        let members: Vec<&CardModel> = self
-            .visible_cards()
-            .filter(|c| in_subtree(&c.group, name))
-            .collect();
+        let members: Vec<&CardModel> = self.visible_cards().filter(|c| c.group == name).collect();
         let mut any_crashed = false;
         let mut latest_activity: Option<Instant> = None;
         let mut oldest_in_flight_since: Option<Instant> = None;
@@ -3061,26 +3010,23 @@ impl DashboardModel {
     /// cursor can move it. The result is always in bounds and always
     /// [`is_selectable`] (never a peek row).
     ///
-    /// The key names a path to walk: `Service(name)` walks that card's `group`,
-    /// `Group(path)` walks `path` itself. The cascade, in order:
+    /// The key names a group: `Service(name)` that card's `group`, `Group(path)` `path`
+    /// itself. The cascade, in order:
     ///
     /// 1. **The row itself.** A `VisibleRow::Service` carrying that qualified name. (A
-    ///    still-visible header needs no leg of its own: step 2's first prefix *is* the full
-    ///    path.)
-    /// 2. **The nearest visible ancestor header** — the path's prefixes longest-first
-    ///    (`a::b::c`, `a::b`, `a`), first one on screen wins. This is the *hidden* case: a
-    ///    member folded away by `H`/`h`, or a nested header folded under its parent, lands on
-    ///    the header it disappeared into.
-    /// 3. **The subtree's first visible service.** No header on the path survives at all —
-    ///    flat view, where headers cease to exist — so land on the group's first member, the
-    ///    row that sat directly beneath the header in grouped view.
+    ///    still-visible header needs no leg of its own: step 2 *is* its row.)
+    /// 2. **The group's header.** This is the *hidden* case: a member folded away by
+    ///    `H`/`h` lands on the header it disappeared into.
+    /// 3. **The group's first visible service.** The header does not survive — flat view,
+    ///    where headers cease to exist — so land on the group's first member, the row that
+    ///    sat directly beneath the header in grouped view.
     /// 4. **Positional last resort**: [`nearest_selectable`] from the key's *last known* row
     ///    (clamped), preferring upward. The row is genuinely **gone** — filtered out by `/`,
     ///    or its service dropped by a reload — so there is no identity left to follow and the
     ///    cursor holds its place in the list.
     ///
     /// Steps 2–3 are gated on the key still being **alive** in [`visible_cards`](Self::visible_cards)
-    /// (a card of that name; for a group, any card in that subtree). That gate is the whole
+    /// (a card of that name; for a group, any card in that group). That gate is the whole
     /// difference between *hidden* and *gone*: without it a `/` needle that filters the
     /// selected service out would jump the cursor onto its still-rendered group header, when a
     /// filtered-out row should behave as removed, not folded.
@@ -3101,7 +3047,7 @@ impl DashboardModel {
             return positional();
         };
         // 1. the row itself — the overwhelmingly common case, so it is tried before the
-        // card lookup the ancestor walk needs.
+        // card lookup the header fallback needs.
         if let RowKey::Service(name) = key {
             if let Some(idx) = rows.iter().position(
                 |row| matches!(row, VisibleRow::Service { card, .. } if card.name == *name),
@@ -3110,7 +3056,7 @@ impl DashboardModel {
             }
         }
         // A lane row resolves the same way, by identity — which is what keeps the cursor on
-        // `ops::gpu` across a reload that adds or removes services, and across a filter that
+        // `ops.gpu` across a reload that adds or removes services, and across a filter that
         // hides every one of its members (the section ignores both axes).
         if let RowKey::Queue(lane) = key {
             if let Some(idx) = rows
@@ -3120,8 +3066,8 @@ impl DashboardModel {
                 return idx;
             }
         }
-        // The path to walk, gated on the key's referent still existing at all. An alive
-        // `Service` key with an **empty** path is a bare (un-namespaced) card whose row is
+        // The group to fall back into, gated on the key's referent still existing at all. An
+        // alive `Service` key with an **empty** group is a bare (`main`) card whose row is
         // gone from the *rows* while surviving the filter — there is no header to climb to,
         // so it falls through to the positional resort with the dead keys.
         let path = match key {
@@ -3129,29 +3075,22 @@ impl DashboardModel {
                 Some(card) if !card.group.is_empty() => card.group.clone(),
                 _ => return positional(),
             },
-            RowKey::Group(path) if self.visible_cards().any(|c| in_subtree(&c.group, path)) => {
-                path.clone()
-            }
+            RowKey::Group(path) if self.visible_cards().any(|c| c.group == *path) => path.clone(),
             RowKey::Group(_) => return positional(),
-            // A lane whose row is gone (its last member left the config) has no ancestry to
-            // climb — no header above it and no subtree below — so it falls through to the
+            // A lane whose row is gone (its last member left the config) has no group to
+            // fall back into — no header above it and no members below — so it falls through to the
             // positional resort, exactly as a bare un-namespaced service does.
             RowKey::Queue(_) => return positional(),
         };
-        // 2. the nearest visible ancestor header, then 3. the subtree's first member.
-        std::iter::successors(Some(path.as_str()), |p| {
-            p.rsplit_once(SEP).map(|(head, _)| head)
-        })
-        .find_map(|p| {
-            rows.iter()
-                .position(|row| matches!(row, VisibleRow::Group { name, .. } if *name == p))
-        })
-        .or_else(|| {
-            rows.iter().position(
-                |row| matches!(row, VisibleRow::Service { card, .. } if in_subtree(&card.group, &path)),
-            )
-        })
-        .unwrap_or_else(positional)
+        // 2. the group's header, then 3. the group's first member.
+        rows.iter()
+            .position(|row| matches!(row, VisibleRow::Group { name, .. } if *name == path))
+            .or_else(|| {
+                rows.iter().position(
+                    |row| matches!(row, VisibleRow::Service { card, .. } if card.group == path),
+                )
+            })
+            .unwrap_or_else(positional)
     }
 
     /// Whether the user is mid-typing a filter (the shell routes keystrokes to it
@@ -3210,11 +3149,10 @@ impl DashboardModel {
     /// The cards an operator key acts on given the current selection (ADR-0064) — the seam
     /// that turns "the selected row" into "the cards a group op targets". A selected
     /// **service** row is its one card (including a top-level un-namespaced row — its own
-    /// target); a selected **group** header is every service in its **subtree**, re-derived by
-    /// path through the same [`in_subtree`] predicate
-    /// [`group_rollup`](Self::group_rollup) folds over (so a key on a nested header acts on
-    /// the whole subtree, and it holds for a **collapsed** group — collapse hides rows, never
-    /// [`visible_cards`](Self::visible_cards)); an empty model is `vec![]`.
+    /// target); a selected **group** header is every service in its group, re-derived by name
+    /// exactly as [`group_rollup`](Self::group_rollup) folds over them (so it holds for a
+    /// **collapsed** group — collapse hides rows, never [`visible_cards`](Self::visible_cards));
+    /// an empty model is `vec![]`.
     /// Single-service selection stays 1-element, so the per-service dispatch is the
     /// 1-member case of the same call — the client then fans out one wire command per card.
     ///
@@ -3227,7 +3165,7 @@ impl DashboardModel {
             Some(VisibleRow::Service { card, .. }) => self.copies_of(card),
             Some(VisibleRow::Group { name, .. }) => self
                 .visible_cards()
-                .filter(|c| in_subtree(&c.group, name))
+                .filter(|c| c.group == name)
                 .flat_map(|c| self.copies_of(c))
                 .collect(),
             // A **lane** row is not a card and names no set of services: every operator key
@@ -3741,14 +3679,13 @@ impl DashboardModel {
     }
 
     /// Expand **every** group (`L`, ADR-0066): insert each group path into the `expanded` set.
-    /// Sources its paths from [`expanded_rows`](Self::expanded_rows), **not** the visible set: a
-    /// descendant header currently hidden under a collapsed ancestor must be expanded too, or
-    /// `L` leaves the tree half-open (ADR-0073). Since that set reads the needle axis alone, `L`
-    /// under the busy lens also expands the groups whose members are all quiet — deliberate: the
-    /// lens is display-only everywhere else in the model (it never mutates the collapse set), so
-    /// it has no business shaping a persistent write either, and the alternative leaves a tree
-    /// that reads half-open the moment the lens comes off. The write is purely additive
-    /// (`set_collapsed(…, false)`), so nothing can regress through it.
+    /// Sources its paths from [`expanded_rows`](Self::expanded_rows), **not** the visible set.
+    /// Since that set reads the needle axis alone, `L` under the busy lens also expands the
+    /// groups whose members are all quiet — deliberate: the lens is display-only everywhere else
+    /// in the model (it never mutates the collapse set), so it has no business shaping a
+    /// persistent write either, and the alternative leaves a tree that reads half-open the
+    /// moment the lens comes off. The write is purely additive (`set_collapsed(…, false)`), so
+    /// nothing can regress through it.
     fn expand_all_groups(&mut self) {
         let names: Vec<String> = self
             .expanded_rows()
@@ -3769,7 +3706,7 @@ impl DashboardModel {
 
     /// Collapse **every** group (`H`, ADR-0066): clear the `expanded` set (empty ⇒ all
     /// collapsed). A member row hidden by the fold *renders* on its group header — its
-    /// identity resolves there by the ancestor walk — without the cursor forgetting the
+    /// identity resolves there by the header fallback — without the cursor forgetting the
     /// member, so a following `L` puts it back where it was.
     fn collapse_all_groups(&mut self) {
         self.ui.collapse_all_groups();
@@ -5023,7 +4960,7 @@ impl DashboardModel {
 
 #[cfg(test)]
 pub(crate) mod testkit {
-    //! Shared **nested-namespace** fixture for the tree tests (ADR-0073). One definition,
+    //! Shared **grouped** fixtures for the tree tests. One definition,
     //! reachable from both surfaces that render it — the pure row flatten here and the
     //! `layout` render/footer assertions — the pattern `crates/app/src/parity.rs` and
     //! [`crate::keys::testkit`] established, so the two never assert over different trees.
@@ -5032,43 +4969,38 @@ pub(crate) mod testkit {
 
     use super::{Badge, CardModel, DashboardModel};
 
-    /// Six services across mixed namespace depths (ADR-0073), deliberately adversarial: the
-    /// `afkd` bucket holds both a **sub-namespace** and a **direct** service; the sibling order
-    /// is not alphabetical (and the sub-namespace is written *first*, so it is not last and its
-    /// children draw a `│` continuation); a bare service is interleaved between namespaces; one
-    /// branch runs three levels deep and ends in a **wide CJK** leaf; and the root group
-    /// `selfdev` collides by name with the nested `afkd::selfdev`.
+    /// Six services across four packages and `main`, deliberately adversarial: the `afkd`
+    /// group holds three members, so a member is both a middle child (a `├─` connector) and the
+    /// last one (`└─`); the order is not alphabetical; a bare (`main`) service is interleaved
+    /// between groups; and one group's only member is a **wide CJK** leaf.
     ///
-    /// Config order: `afkd::selfdev::builder`, `afkd::selfdev::critic`, `afkd::top`, `loose`,
-    /// `ops::db::backup::夜間`, `selfdev::standalone`. The fixture parks **grouped and
+    /// Config order: `afkd.builder`, `afkd.critic`, `afkd.top`, `loose`,
+    /// `backup.夜間`, `selfdev.standalone`. The fixture parks **grouped and
     /// collapsed** — it stamps `group` *after* `DashboardModel::seed`, so
     /// [`seed_expanded_groups`](DashboardModel::seed_expanded_groups) saw no groups and the one
     /// [`ViewToggle`](super::UiIntent::ViewToggle) below lands on an empty collapse set. That
     /// is the fixture's own choice, not the boot default (which is flat, ADR-0066 amendment) —
     /// see [`namespaced_boot`] for the production boot path. A test that wants rows expands
     /// what it needs.
-    pub(crate) fn nested() -> DashboardModel {
+    pub(crate) fn grouped_board() -> DashboardModel {
         let mut m = DashboardModel::seed(
             "root.conf",
             Instant::now(),
             vec![
-                CardModel::seed("afkd::selfdev::builder", "manual", false),
-                CardModel::seed("afkd::selfdev::critic", "manual", false),
-                CardModel::seed("afkd::top", "manual", false),
+                CardModel::seed("afkd.builder", "manual", false),
+                CardModel::seed("afkd.critic", "manual", false),
+                CardModel::seed("afkd.top", "manual", false),
                 CardModel::seed("loose", "manual", false),
-                CardModel::seed("ops::db::backup::夜間", "manual", false),
-                CardModel::seed("selfdev::standalone", "manual", false),
+                CardModel::seed("backup.夜間", "manual", false),
+                CardModel::seed("selfdev.standalone", "manual", false),
             ],
         );
-        // The group is the full parent path the config lowering derives (ADR-0072 step 1).
-        for (card, group) in m.cards.iter_mut().zip([
-            "afkd::selfdev",
-            "afkd::selfdev",
-            "afkd",
-            "",
-            "ops::db::backup",
-            "selfdev",
-        ]) {
+        // The group is the package the config lowering derives.
+        for (card, group) in m
+            .cards
+            .iter_mut()
+            .zip(["afkd", "afkd", "afkd", "", "backup", "selfdev"])
+        {
             card.group = group.to_string();
         }
         m.apply_intent(super::UiIntent::ViewToggle);
@@ -5159,34 +5091,33 @@ pub(crate) mod testkit {
         )
     }
 
-    /// Five services whose **leaves collide across namespaces** — the ambiguity the flat view
-    /// exists to resolve: `lunchbox::refine` and `internal::refine` share the leaf `refine`, so
-    /// a leaf-only spelling names two different services. Deliberately adversarial beyond that:
-    /// config order is not alphabetical, a bare (un-namespaced) card sits between namespaces,
-    /// and the longest name is a **three-level, wide-CJK** one (`ops::db::backup::夜間`) whose
-    /// qualified spelling is far wider than its leaf — the case the flat `Service` column has
-    /// to measure. Parks **grouped and collapsed** for the same reason [`nested`] does (a
-    /// post-seed `group` stamp, so the one `ViewToggle` finds an empty collapse set); the
-    /// production boot path is [`namespaced_boot`].
+    /// Five services whose **leaves collide across packages** — the ambiguity the flat view exists
+    /// to resolve: `lunchbox.refine` and `internal.refine` share the leaf `refine`, so a leaf-only
+    /// spelling names two different services. Deliberately adversarial beyond that: config order is
+    /// not alphabetical, a bare (`main`) card sits between packages, and one name is a **wide-CJK**
+    /// one (`backup.夜間`) whose qualified spelling is wider than its leaf — the case the flat
+    /// `Service` column has to measure. Parks **grouped and collapsed** for the same reason
+    /// [`grouped_board`] does (a post-seed `group` stamp, so the one `ViewToggle` finds an empty
+    /// collapse set); the production boot path is [`namespaced_boot`].
     ///
-    /// Config order: `lunchbox::refine`, `lunchbox::promo`, `internal::refine`, `standalone`,
-    /// `ops::db::backup::夜間`.
+    /// Config order: `lunchbox.refine`, `lunchbox.promo`, `internal.refine`, `standalone`,
+    /// `backup.夜間`.
     pub(crate) fn ambiguous_leaves() -> DashboardModel {
         let mut m = DashboardModel::seed(
             "root.conf",
             Instant::now(),
             vec![
-                CardModel::seed("lunchbox::refine", "manual", false),
-                CardModel::seed("lunchbox::promo", "manual", false),
-                CardModel::seed("internal::refine", "manual", false),
+                CardModel::seed("lunchbox.refine", "manual", false),
+                CardModel::seed("lunchbox.promo", "manual", false),
+                CardModel::seed("internal.refine", "manual", false),
                 CardModel::seed("standalone", "manual", false),
-                CardModel::seed("ops::db::backup::夜間", "manual", false),
+                CardModel::seed("backup.夜間", "manual", false),
             ],
         );
-        for (card, group) in
-            m.cards
-                .iter_mut()
-                .zip(["lunchbox", "lunchbox", "internal", "", "ops::db::backup"])
+        for (card, group) in m
+            .cards
+            .iter_mut()
+            .zip(["lunchbox", "lunchbox", "internal", "", "backup"])
         {
             card.group = group.to_string();
         }
@@ -5196,22 +5127,22 @@ pub(crate) mod testkit {
     }
 
     /// The same adversarial name set as [`ambiguous_leaves`] — colliding leaves
-    /// (`lunchbox::refine`/`internal::refine`), a bare `standalone` between namespaces, and a
-    /// three-level wide-CJK `ops::db::backup::夜間` — but with `group` stamped on each
+    /// (`lunchbox.refine`/`internal.refine`), a bare `standalone` between packages, and a
+    /// wide-CJK `backup.夜間` — but with `group` stamped on each
     /// [`CardModel`] **before** `DashboardModel::seed`, so what the test reads is the real
     /// production boot path: the flat default *and*
     /// [`seed_expanded_groups`](DashboardModel::seed_expanded_groups)'s expansion of every group
     /// path. No intent is applied, so `visible_rows()` here is literally frame one.
     ///
-    /// Config order: `lunchbox::refine`, `lunchbox::promo`, `internal::refine`, `standalone`,
-    /// `ops::db::backup::夜間`.
+    /// Config order: `lunchbox.refine`, `lunchbox.promo`, `internal.refine`, `standalone`,
+    /// `backup.夜間`.
     pub(crate) fn namespaced_boot() -> DashboardModel {
         let cards = [
-            ("lunchbox::refine", "lunchbox"),
-            ("lunchbox::promo", "lunchbox"),
-            ("internal::refine", "internal"),
+            ("lunchbox.refine", "lunchbox"),
+            ("lunchbox.promo", "lunchbox"),
+            ("internal.refine", "internal"),
             ("standalone", ""),
-            ("ops::db::backup::夜間", "ops::db::backup"),
+            ("backup.夜間", "backup"),
         ]
         .into_iter()
         .map(|(name, group)| {
@@ -5227,18 +5158,18 @@ pub(crate) mod testkit {
     /// assertions and the `shell` render/style ones — deliberately adversarial across every
     /// axis the `Queues` section has:
     ///
-    /// - **three lanes**, so the band's fixed fields are held against more than one: `ops::gpu`
+    /// - **three lanes**, so the band's fixed fields are held against more than one: `ops.gpu`
     ///   at parallelism 3 with one `Busy`, one `Checking` (a claim-bearing poll, which *holds*
     ///   its lane) and one `Queued` member — so a lane drawing both a bar and a waiting pip is
-    ///   live; `ops::io` at 1 with an idle member, drawing a shorter bar and no pip at all;
+    ///   live; `ops.io` at 1 with an idle member, drawing a shorter bar and no pip at all;
     ///   and `wide` at 12 — a bar longer than the field's own floor, so the fitted fold and its
     ///   `+N` are live on the fixture, into the same columns;
-    /// - one member of `ops::gpu` carrying **no width at all**, so the lane's `max` fold is
+    /// - one member of `ops.gpu` carrying **no width at all**, so the lane's `max` fold is
     ///   exercised rather than assumed;
     /// - lanes named **out of alphabetical order** in config order (`wide` first), so the
-    ///   sort is not vacuous, and a lane name spelling a `::`;
+    ///   sort is not vacuous, and lane names spelling a package's `.`;
     /// - a **grouped** board with a long, wide-CJK service name that sets the `Service`
-    ///   column, a nested member and a bare un-namespaced service — so the lane rows' column
+    ///   column, a group member and a bare un-namespaced service — so the lane rows' column
     ///   origin is measured against a real top-level row rather than a lone flush one;
     /// - a **lane-less** service, so "a card naming no lane joins no lane" is live.
     ///
@@ -5247,23 +5178,23 @@ pub(crate) mod testkit {
         let cards = [
             // (name, group, lane, parallelism, badge)
             (
-                "ops::db::backup::夜間",
-                "ops::db::backup",
+                "backup.夜間",
+                "backup",
                 "wide",
                 Some(12),
                 super::Badge::Idle,
             ),
             (
-                "ops::gpu-render",
+                "ops.gpu-render",
                 "ops",
-                "ops::gpu",
+                "ops.gpu",
                 Some(3),
                 super::Badge::Busy,
             ),
             (
-                "ops::gpu-encode",
+                "ops.gpu-encode",
                 "ops",
-                "ops::gpu",
+                "ops.gpu",
                 Some(3),
                 super::Badge::Checking,
             ),
@@ -5271,16 +5202,16 @@ pub(crate) mod testkit {
             // saw config metadata, so it reports no width. The lane's `max` keeps the row
             // at 3.
             (
-                "ops::gpu-thumb",
+                "ops.gpu-thumb",
                 "ops",
-                "ops::gpu",
+                "ops.gpu",
                 None,
                 super::Badge::Queued,
             ),
             (
-                "shipping::io-sync",
+                "shipping.io-sync",
                 "shipping",
-                "ops::io",
+                "ops.io",
                 Some(1),
                 super::Badge::Idle,
             ),
@@ -5306,7 +5237,7 @@ pub(crate) mod testkit {
 
 #[cfg(test)]
 mod tests {
-    use super::testkit::{ambiguous_leaves, namespaced_boot, nested, queue_board};
+    use super::testkit::{ambiguous_leaves, grouped_board, namespaced_boot, queue_board};
     use super::*;
     use std::time::Duration;
 
@@ -7560,12 +7491,12 @@ mod tests {
         // card whose `queue` matches, which is what makes the number the same whichever
         // member service the operator had selected when they pressed `+`.
         //
-        // Over a realistic mixed board: three members of one wide-glyph, `::`-qualified lane
+        // Over a realistic mixed board: three members of one wide-glyph, package-qualified lane
         // at different badges, one member of a *different* lane, and one lane-less card. Two
         // of the three arrive on their lane by different seams — a config `Changed` and a
         // live `Queued` husk fold — because the two are what a real board holds and the fold
         // must not care which one wrote the name.
-        let lane = "ops::媒体-gpu";
+        let lane = "ops.媒体-gpu";
         let mut m = DashboardModel::seed(
             "afkd.conf",
             Instant::now(),
@@ -7606,7 +7537,7 @@ mod tests {
             t,
         );
         // A second lane, and a card on none at all — neither may move.
-        on_lane(&mut m, "mailer", "ops::mail", Some(2));
+        on_lane(&mut m, "mailer", "ops.mail", Some(2));
         let badge_before: Vec<Badge> = m.cards.iter().map(|c| c.badge).collect();
 
         m.apply(
@@ -7644,7 +7575,7 @@ mod tests {
         // reducer arm has, and the shape a client on a board that dropped the lane sees.
         m.apply(
             ServiceEvent::QueueParallelism {
-                queue: "ops::gone".into(),
+                queue: "ops.gone".into(),
                 parallelism: 9,
             },
             t,
@@ -7867,7 +7798,7 @@ mod tests {
         m.apply(
             ServiceEvent::Queued {
                 service: "svc".into(),
-                queue: "ops::heavy".into(),
+                queue: "ops.heavy".into(),
             },
             t0,
         );
@@ -8191,8 +8122,8 @@ mod tests {
             "root.conf",
             Instant::now(),
             vec![
-                CardModel::seed("ops::a", "manual", false),
-                CardModel::seed("ops::b", "manual", false),
+                CardModel::seed("ops.a", "manual", false),
+                CardModel::seed("ops.b", "manual", false),
             ],
         );
         // Both services share the one namespace-derived bucket.
@@ -8206,8 +8137,8 @@ mod tests {
         match rows.as_slice() {
             [VisibleRow::Group { name: "ops", .. }, VisibleRow::Service { card: a, .. }, VisibleRow::Service { card: b, .. }] =>
             {
-                assert_eq!(a.name, "ops::a");
-                assert_eq!(b.name, "ops::b");
+                assert_eq!(a.name, "ops.a");
+                assert_eq!(b.name, "ops.b");
             }
             other => panic!("namespace group did not render as a header: {other:?}"),
         }
@@ -8254,43 +8185,15 @@ mod tests {
             .collect()
     }
 
-    /// Expand every group at every depth (`L`), the starting point for the nested tests that
-    /// need the whole tree on screen.
+    /// Expand every group (`L`), the starting point for the grouped tests that need the
+    /// whole tree on screen.
     fn expand_every_group(m: &mut DashboardModel) {
         m.apply_intent(UiIntent::GroupExpandAll);
     }
 
     #[test]
-    fn nested_namespaces_flatten_to_a_depth_tagged_tree() {
-        // An `a::b::c` config flattens to a DFS pre-order tree — one header per segment,
-        // children in first-appearance config order **per level** with a sub-namespace and a
-        // direct service interleaved (`selfdev` before `top`), a bare service keeping its own
-        // root slot between namespaces, and a three-level branch nesting all the way down.
-        // `last` marks the final child at every depth (a root row is moot-`last`).
-        let mut m = nested();
-        expand_every_group(&mut m);
-        assert_eq!(
-            shape(&m.visible_rows()),
-            [
-                "G afkd d0 (3) last",
-                "G afkd::selfdev d1 (2)",
-                "S afkd::selfdev::builder d2",
-                "S afkd::selfdev::critic d2 last",
-                "S afkd::top d1 last",
-                "S loose d0 last",
-                "G ops d0 (1) last",
-                "G ops::db d1 (1) last",
-                "G ops::db::backup d2 (1) last",
-                "S ops::db::backup::夜間 d3 last",
-                "G selfdev d0 (1) last",
-                "S selfdev::standalone d1 last",
-            ]
-        );
-    }
-
-    #[test]
-    fn a_parent_header_counts_its_whole_subtree() {
-        let mut m = nested();
+    fn a_header_counts_its_members() {
+        let mut m = grouped_board();
         expand_every_group(&mut m);
         let counts: Vec<(&str, usize)> = m
             .visible_rows()
@@ -8300,42 +8203,35 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(
-            counts,
-            [
-                ("afkd", 3),
-                ("afkd::selfdev", 2),
-                ("ops", 1),
-                ("ops::db", 1),
-                ("ops::db::backup", 1),
-                ("selfdev", 1),
-            ]
-        );
+        assert_eq!(counts, [("afkd", 3), ("backup", 1), ("selfdev", 1)]);
     }
 
     #[test]
-    fn collapsing_a_parent_hides_its_whole_subtree() {
-        // Folding a root header hides every descendant — sub-namespace headers included,
-        // not just the services — and expanding it restores the subtree exactly. A re-render
+    fn collapsing_a_header_hides_its_members_and_their_peeks() {
+        // Folding a header hides every member — and a member's open peek with it, not
+        // just the service rows — and expanding it restores the group exactly. A re-render
         // is identical, so the shape is a function of the collapse set, not of how often it
         // was drawn.
-        let mut m = nested();
+        let mut m = grouped_board();
         expand_every_group(&mut m);
+        m.ui.toggle_peek("afkd.critic".to_string());
         let open = shape(&m.visible_rows());
+        assert!(
+            open.iter().any(|row| row.starts_with("P ")),
+            "the open group shows the member's peek: {open:?}"
+        );
         m.ui.set_collapsed("afkd".to_string(), true);
         assert_eq!(
             shape(&m.visible_rows()),
             [
                 "G afkd d0 (3) collapsed last",
                 "S loose d0 last",
-                "G ops d0 (1) last",
-                "G ops::db d1 (1) last",
-                "G ops::db::backup d2 (1) last",
-                "S ops::db::backup::夜間 d3 last",
+                "G backup d0 (1) last",
+                "S backup.夜間 d1 last",
                 "G selfdev d0 (1) last",
-                "S selfdev::standalone d1 last",
+                "S selfdev.standalone d1 last",
             ],
-            "a collapsed parent hides its descendant headers too"
+            "a collapsed header hides its members and their peeks"
         );
         // `visible_rows` is a pure read of `&self`, so the shape is a function of the collapse
         // set alone; that it does not depend on how often it was drawn is proven below by the
@@ -8345,88 +8241,47 @@ mod tests {
     }
 
     #[test]
-    fn a_descendants_collapse_state_survives_its_ancestors_fold() {
-        // Collapse state is per-node. Fold the child, fold the parent, re-open the
-        // parent — the child is still folded (its own state was remembered, not reset by the
-        // ancestor that hid it).
-        let mut m = nested();
-        expand_every_group(&mut m);
-        m.ui.set_collapsed("afkd::selfdev".to_string(), true);
-        m.ui.set_collapsed("afkd".to_string(), true);
-        m.ui.set_collapsed("afkd".to_string(), false);
-        assert_eq!(
-            shape(&m.visible_rows())[..3],
-            [
-                "G afkd d0 (3) last",
-                "G afkd::selfdev d1 (2) collapsed",
-                "S afkd::top d1 last",
-            ]
-        );
-    }
-
-    #[test]
-    fn collapse_keys_are_full_paths() {
-        // The collapse set keys on the **path**, so the nested `afkd::selfdev` and the
-        // root `selfdev` — same leaf, different nodes — fold independently.
-        let mut m = nested();
+    fn collapse_keys_are_package_names() {
+        // The collapse set keys on the group's package name, so folding `selfdev` hides
+        // its member alone and `afkd` stays open.
+        let mut m = grouped_board();
         expand_every_group(&mut m);
         m.ui.set_collapsed("selfdev".to_string(), true);
         let rows = shape(&m.visible_rows());
         assert!(
-            rows.contains(&"G afkd::selfdev d1 (2)".to_string()),
-            "the nested namespace stays open: {rows:?}"
+            rows.contains(&"S afkd.top d1 last".to_string()),
+            "another group stays open: {rows:?}"
         );
         assert!(
             rows.contains(&"G selfdev d0 (1) collapsed last".to_string()),
-            "the same-named root group folds: {rows:?}"
+            "the named group folds: {rows:?}"
         );
         assert!(
-            !rows.contains(&"S selfdev::standalone d1 last".to_string()),
-            "the folded root's member is hidden: {rows:?}"
+            !rows.contains(&"S selfdev.standalone d1 last".to_string()),
+            "the folded group's member is hidden: {rows:?}"
         );
     }
 
     #[test]
-    fn expand_all_opens_every_depth() {
-        // D5: `L` from the fully-collapsed boot state must open descendant headers too —
-        // they are not in `visible_rows()` yet (their ancestors hide them), so sourcing the
-        // names from the *fully expanded* row set is what keeps the tree from opening
-        // half-way.
-        let mut m = nested();
-        assert_eq!(
-            m.visible_rows().len(),
-            4,
-            "boot is fully collapsed: three root headers plus the bare service"
-        );
-        m.apply_intent(UiIntent::GroupExpandAll);
-        assert_eq!(shape(&m.visible_rows()).len(), 12, "every depth is open");
-        assert!(
-            shape(&m.visible_rows()).contains(&"S ops::db::backup::夜間 d3 last".to_string()),
-            "the depth-3 leaf is on screen"
-        );
-    }
-
-    #[test]
-    fn bulk_fold_settles_on_the_nearest_visible_ancestor() {
-        // D6: `H` from a depth-3 leaf collapses everything, so neither the leaf nor its two
-        // intermediate headers survive — the cursor walks the anchored path's prefixes
-        // (`ops::db::backup`, `ops::db`, `ops`) and lands on the root header that is still on
-        // screen, rather than on whatever row inherited the index.
-        let mut m = nested();
+    fn bulk_fold_settles_on_the_members_header() {
+        // D6: `H` from a middle member collapses everything, so the member does not survive —
+        // the cursor lands on its own group's header, rather than on whatever row inherited
+        // the index (`afkd.critic`'s row 2 is `backup`'s header once every group folds).
+        let mut m = grouped_board();
         expand_every_group(&mut m);
-        let leaf = m
+        let member = m
             .visible_rows()
             .iter()
             .position(
-                |r| matches!(r, VisibleRow::Service { card, .. } if card.name.ends_with("夜間")),
+                |r| matches!(r, VisibleRow::Service { card, .. } if card.name == "afkd.critic"),
             )
-            .expect("the depth-3 leaf is visible");
-        m.select_index(leaf);
+            .expect("the member is visible");
+        m.select_index(member);
         m.apply_intent(UiIntent::GroupCollapseAll);
         assert!(
             matches!(
                 m.visible_rows().get(m.selected_index()),
-                Some(VisibleRow::Group { name: "ops", .. })
+                Some(VisibleRow::Group { name: "afkd", .. })
             ),
             "settled on {:?}",
             shape(&m.visible_rows())[m.selected_index()]
@@ -8434,36 +8289,39 @@ mod tests {
     }
 
     #[test]
-    fn rollup_is_transitive_over_the_whole_subtree() {
-        // A crash (and the activity/in-flight/open-leaf facets) on a depth-2 member
-        // surfaces on the depth-0 header that hides it, while a sibling subtree's header
-        // stays clean — health is the one thing that must survive a collapse (ADR-0064).
-        let mut m = nested();
+    fn a_header_rolls_up_its_members() {
+        // A crash (and the activity/in-flight facets) on a member surfaces on the header
+        // that hides it, while a sibling group's header stays clean — health is the one thing
+        // that must survive a collapse (ADR-0064).
+        let mut m = grouped_board();
         let now = Instant::now();
-        let card = m.card_mut("afkd::selfdev::critic").unwrap();
+        let card = m.card_mut("afkd.critic").unwrap();
         card.badge = Badge::Crashed;
         card.last_activity_at = Some(now);
         card.in_flight_since = Some(now);
-        for path in ["afkd", "afkd::selfdev"] {
-            let rollup = m.group_rollup(path);
-            assert!(rollup.any_crashed, "{path} rolls up the crash");
-            assert_eq!(
-                rollup.latest_activity,
-                Some(now),
-                "{path} rolls up activity"
-            );
-            assert_eq!(
-                rollup.oldest_in_flight_since,
-                Some(now),
-                "{path} rolls up the in-flight instant"
-            );
+        let rollup = m.group_rollup("afkd");
+        assert!(rollup.any_crashed, "afkd rolls up the crash");
+        assert_eq!(rollup.latest_activity, Some(now), "afkd rolls up activity");
+        assert_eq!(
+            rollup.oldest_in_flight_since,
+            Some(now),
+            "afkd rolls up the in-flight instant"
+        );
+        for path in ["backup", "selfdev"] {
+            let clean = m.group_rollup(path);
+            assert!(!clean.any_crashed, "{path}: a sibling group stays clean");
+            assert_eq!(clean.latest_activity, None);
         }
-        let clean = m.group_rollup("ops");
-        assert!(!clean.any_crashed, "a sibling subtree stays clean");
-        assert_eq!(clean.latest_activity, None);
-        // `ab` is not `a`'s child — the prefix test is on the `::` boundary, not on bytes.
+        // A group is matched whole: `afkdx` is not `afkd`, though one spells the other's
+        // prefix, so neither rolls up the other's crash.
+        let mut m = grouped_board();
+        let mut lookalike = CardModel::seed("afkdx.svc", "manual", false);
+        lookalike.group = "afkdx".to_string();
+        lookalike.badge = Badge::Crashed;
+        m.cards.push(lookalike);
+        assert!(m.group_rollup("afkdx").any_crashed);
         assert!(
-            !in_subtree("afkdx::svc", "afkd"),
+            !m.group_rollup("afkd").any_crashed,
             "no bare-prefix false match"
         );
     }
@@ -8475,7 +8333,7 @@ mod tests {
         // projected is real — the service rows of the fully-open tree are exactly
         // `visible_cards()`, once each, in config order, with every group row at every depth
         // skipped.
-        let mut m = nested();
+        let mut m = grouped_board();
         expand_every_group(&mut m);
         let rows = m.visible_rows();
         let services: Vec<&str> = rows
@@ -8490,22 +8348,22 @@ mod tests {
         assert_eq!(
             services,
             [
-                "afkd::selfdev::builder",
-                "afkd::selfdev::critic",
-                "afkd::top",
+                "afkd.builder",
+                "afkd.critic",
+                "afkd.top",
                 "loose",
-                "ops::db::backup::夜間",
-                "selfdev::standalone",
+                "backup.夜間",
+                "selfdev.standalone",
             ]
         );
     }
 
     #[test]
-    fn selected_targets_on_a_nested_header_is_the_whole_subtree() {
-        // A group operator key on a nested header fans out over every descendant —
-        // whether the subtree is expanded or collapsed (a collapse hides rows, never targets)
-        // — and never leaks into a sibling or a same-named root group.
-        let mut m = nested();
+    fn selected_targets_on_a_header_are_exactly_its_groups_cards() {
+        // A group operator key on a header fans out over every member — whether the group
+        // is expanded or collapsed (a collapse hides rows, never targets) — and never leaks
+        // into a sibling group.
+        let mut m = grouped_board();
         expand_every_group(&mut m);
         for collapsed in [false, true] {
             m.ui.set_collapsed("afkd".to_string(), collapsed);
@@ -8513,7 +8371,7 @@ mod tests {
                 .visible_rows()
                 .iter()
                 .position(|r| matches!(r, VisibleRow::Group { name: "afkd", .. }))
-                .expect("the root header is always visible");
+                .expect("the header is always visible");
             m.select_index(idx);
             let targets: Vec<&str> = m
                 .selected_targets()
@@ -8522,15 +8380,11 @@ mod tests {
                 .collect();
             assert_eq!(
                 targets,
-                [
-                    "afkd::selfdev::builder",
-                    "afkd::selfdev::critic",
-                    "afkd::top"
-                ],
+                ["afkd.builder", "afkd.critic", "afkd.top"],
                 "collapsed={collapsed}"
             );
         }
-        // The same-named root group targets only its own member, not the nested namespace's.
+        // A sibling group targets only its own member, not `afkd`'s.
         let idx = m
             .visible_rows()
             .iter()
@@ -8550,7 +8404,7 @@ mod tests {
                 .iter()
                 .map(|c| c.name.as_str())
                 .collect::<Vec<_>>(),
-            ["selfdev::standalone"]
+            ["selfdev.standalone"]
         );
     }
 
@@ -9286,7 +9140,7 @@ mod tests {
         let before = m.selected_card().map(|c| c.name.clone());
 
         // Run B opens a bare container — nothing in it yet, so run A's tail stays on screen.
-        topen_kind(&mut m, "s1", 8, None, NodeKind::Sandbox, "s1::sandbox");
+        topen_kind(&mut m, "s1", 8, None, NodeKind::Sandbox, "s1.sandbox");
         assert_eq!(
             peek_texts(&m).len(),
             1 + PEEK_LINES,
@@ -9487,8 +9341,8 @@ mod tests {
             shape(&m.visible_rows())
         );
 
-        // (b) Step 2, the ancestor walk from a *service* key — `H` hides the cursor's member
-        // under its group header, and the cursor renders there without forgetting the member.
+        // (b) Step 2 from a *service* key — `H` hides the cursor's member under its group
+        // header, and the cursor renders there without forgetting the member.
         let mut m = grouped();
         m.select_index(1); // s1
         m.apply_intent(UiIntent::GroupCollapseAll);
@@ -9501,24 +9355,23 @@ mod tests {
                     ..
                 }
             ),
-            "a hidden member resolves onto its visible ancestor header"
+            "a hidden member resolves onto its group header"
         );
 
-        // (c) Step 2, the ancestor walk from a *group* key — the leg a service-only walk
-        // would drop: the cursor is on the **nested** `ops::db` header, `H` hides it under
-        // `ops`, and it must land on `ops` rather than snapping positionally.
-        let mut m = nested();
+        // (c) Step 3 from a *group* key — the leg a service-only cascade would drop: the
+        // cursor is on the `backup` header, `v` flips to flat where no header exists, and it
+        // must land on the group's first member rather than snapping positionally (the
+        // header's row 5 is `selfdev.standalone` on the flat board).
+        let mut m = grouped_board();
         expand_every_group(&mut m);
-        select_row(&mut m, "group ops::db d");
-        m.apply_intent(UiIntent::GroupCollapseAll);
+        select_row(&mut m, "group backup d");
+        m.apply_intent(UiIntent::ViewToggle);
         selectable(&m);
-        assert!(
-            matches!(
-                m.visible_rows()[m.selected_index()],
-                VisibleRow::Group { name: "ops", .. }
-            ),
-            "a hidden nested header resolves onto its visible ancestor: {:?}",
-            shape(&m.visible_rows())[m.selected_index()]
+        assert_eq!(
+            m.selected_card().map(|c| c.name.as_str()),
+            Some("backup.夜間"),
+            "a header with no row resolves onto its group's first member: {:?}",
+            shape(&m.visible_rows())
         );
 
         // (d) Step 4 again, via a removal — a reload drops the selected service.
@@ -9681,7 +9534,7 @@ mod tests {
         // the flat board (ADR-0066 amendment): one `depth: 0` service row per card, in config
         // order, spelled fully qualified, with no group header anywhere. Over the production boot
         // path (`namespaced_boot` stamps `group` before `seed`) and an adversarial name set: two
-        // leaves that collide across namespaces (`lunchbox::refine` / `internal::refine`, which a
+        // leaves that collide across namespaces (`lunchbox.refine` / `internal.refine`, which a
         // leaf-only spelling could not tell apart), a bare service between namespaces, and a
         // three-level wide-CJK name.
         let m = namespaced_boot();
@@ -9700,11 +9553,11 @@ mod tests {
         assert_eq!(
             service_names(&m),
             [
-                "lunchbox::refine",
-                "lunchbox::promo",
-                "internal::refine",
+                "lunchbox.refine",
+                "lunchbox.promo",
+                "internal.refine",
                 "standalone",
-                "ops::db::backup::夜間",
+                "backup.夜間",
             ],
             "config order, fully qualified — the colliding `refine`s are distinguishable",
         );
@@ -9718,7 +9571,7 @@ mod tests {
         assert_eq!(m.selected_index(), 0);
         assert_eq!(
             m.selected_card().map(|c| c.name.as_str()),
-            Some("lunchbox::refine"),
+            Some("lunchbox.refine"),
             "boot selects the first config service",
         );
     }
@@ -9726,8 +9579,8 @@ mod tests {
     #[test]
     fn view_toggle_enters_an_expanded_grouped_tree() {
         // One `v` on the boot board gives the grouped tree with **every** group already open
-        // — headers *and* their members on screen, including the depth-3 `ops::db::backup` branch
-        // — with no `L`, because `seed` seeded `expanded` with every group path the cards imply. A
+        // — headers *and* their members on screen, the wide-CJK `backup` member included —
+        // with no `L`, because `seed` seeded `expanded` with every group the cards imply. A
         // second `v` returns to the flat board, and the selected service is the same one
         // throughout.
         let mut m = namespaced_boot();
@@ -9742,17 +9595,15 @@ mod tests {
             labels,
             vec![
                 "[lunchbox]",
-                "lunchbox::refine",
-                "lunchbox::promo",
+                "lunchbox.refine",
+                "lunchbox.promo",
                 "[internal]",
-                "internal::refine",
+                "internal.refine",
                 "standalone",
-                "[ops]",
-                "[ops::db]",
-                "[ops::db::backup]",
-                "ops::db::backup::夜間",
+                "[backup]",
+                "backup.夜間",
             ],
-            "every group opens on the first entry — headers and members both, three levels deep",
+            "every group opens on the first entry — headers and members both",
         );
         assert!(
             m.visible_rows().iter().all(|row| !matches!(
@@ -9793,8 +9644,8 @@ mod tests {
         let collapsed = row_labels(&m);
         assert_eq!(
             collapsed,
-            vec!["[lunchbox]", "[internal]", "standalone", "[ops]"],
-            "`H` folds the tree to its top-level headers plus the bare service",
+            vec!["[lunchbox]", "[internal]", "standalone", "[backup]"],
+            "`H` folds the tree to its headers plus the bare service",
         );
         let expanded = m.view_state().expanded;
         assert!(expanded.is_empty(), "`H` clears the set: {expanded:?}");
@@ -9892,8 +9743,8 @@ mod tests {
         );
     }
 
-    /// A realistic grouped board for the fold-state tests: a nested namespace three levels
-    /// deep, a unicode/emoji group path with a non-ascii member, an implausibly long path,
+    /// A realistic grouped board for the fold-state tests: two plain groups, a unicode/emoji
+    /// group name with a non-ascii member, an implausibly long group name,
     /// and a bare (un-namespaced) top-level service whose collapse key is inert — the shapes
     /// that break a naive name round-trip, not `foo`/`bar`. Parks **grouped and collapsed**:
     /// it stamps `group` after `seed`, so `seed_expanded_groups` saw no groups and the
@@ -9902,11 +9753,11 @@ mod tests {
     fn folded_fixture() -> DashboardModel {
         let names = [
             ("api", "infra"),
-            ("replica-01", "infra::db::replicas"),
+            ("replica-01", "replicas"),
             ("wörker", "研究 · агенты 🧪"),
             (
                 "nightly",
-                "a-very-long-group-path-an-operator-actually-typed::with::three::levels",
+                "a-very-long-group-path-an-operator-actually-typed_with_three_levels",
             ),
             ("loose", ""),
         ];
@@ -9984,14 +9835,9 @@ mod tests {
         // cards and only restores A's `view_state()`. The two boards must then be the same
         // board.
         let mut a = folded_fixture();
-        // Expand the nested namespace all the way down (each level is its own key), open the
-        // unicode group, and open a peek on a member and on the bare top-level service.
-        for path in [
-            "infra",
-            "infra::db",
-            "infra::db::replicas",
-            "研究 · агенты 🧪",
-        ] {
+        // Expand two plain groups and the unicode one (each is its own key), and open a peek
+        // on a member and on the bare top-level service.
+        for path in ["infra", "replicas", "研究 · агенты 🧪"] {
             select_row(&mut a, &format!("group {path} d"));
             a.apply_intent(UiIntent::ToggleCollapse);
         }
@@ -10003,13 +9849,8 @@ mod tests {
         let view = a.view_state();
         assert_eq!(
             view.expanded,
-            vec![
-                "infra",
-                "infra::db",
-                "infra::db::replicas",
-                "研究 · агенты 🧪"
-            ],
-            "the expanded set carries full group paths, sorted",
+            vec!["infra", "replicas", "研究 · агенты 🧪"],
+            "the expanded set carries the group names, sorted",
         );
         assert_eq!(view.peeked, vec!["loose", "wörker"]);
 
@@ -10068,7 +9909,7 @@ mod tests {
             expanded: vec![
                 "infra".into(),
                 "deleted.conf".into(),
-                "研究 · агенты 🧪::gone".into(),
+                "研究 · агенты 🧪.gone".into(),
                 "x".repeat(4096),
             ],
             peeked: vec!["a-service-the-config-dropped".into(), "🧪".into()],
@@ -10213,11 +10054,11 @@ mod tests {
         assert_eq!(
             service_names(&m),
             [
-                "lunchbox::refine",
-                "lunchbox::promo",
-                "internal::refine",
+                "lunchbox.refine",
+                "lunchbox.promo",
+                "internal.refine",
                 "standalone",
-                "ops::db::backup::夜間",
+                "backup.夜間",
             ]
         );
     }
@@ -10228,16 +10069,10 @@ mod tests {
         // in the same order, still sits directly beneath the service that owns it.
         let mut m = ambiguous_leaves();
         m.apply_intent(UiIntent::GroupExpandAll);
-        topen(
-            &mut m,
-            "ops::db::backup::夜間",
-            1,
-            None,
-            "夜間 バックアップ",
-        );
+        topen(&mut m, "backup.夜間", 1, None, "夜間 バックアップ");
         // One run (the vacuum runs inside the nightly backup), so the peek is root + leaf.
-        topen(&mut m, "ops::db::backup::夜間", 2, Some(1), "vacuum --full");
-        select_row(&mut m, "service ops::db::backup::夜間 d");
+        topen(&mut m, "backup.夜間", 2, Some(1), "vacuum --full");
+        select_row(&mut m, "service backup.夜間 d");
         m.apply_intent(UiIntent::ToggleCollapse); // a service row toggles its peek
         let peeks = peek_texts(&m);
         assert_eq!(peeks.len(), 2, "the fixture peek really has lines");
@@ -10264,13 +10099,13 @@ mod tests {
         // The grouped board after a round trip is the board from before it — same
         // collapse state, same peeks, same row order, same cursor. The toggle neither reads
         // nor writes the collapse set, so there is nothing for it to lose.
-        let mut m = nested();
-        for path in ["afkd", "afkd::selfdev"] {
+        let mut m = grouped_board();
+        for path in ["afkd", "selfdev"] {
             select_row(&mut m, &format!("group {path} d"));
             m.apply_intent(UiIntent::ToggleCollapse);
         }
-        select_row(&mut m, "service afkd::selfdev::critic d");
-        topen(&mut m, "afkd::selfdev::critic", 1, None, "cargo test");
+        select_row(&mut m, "service afkd.critic d");
+        topen(&mut m, "afkd.critic", 1, None, "cargo test");
         m.apply_intent(UiIntent::ToggleCollapse); // peek it
         let (shape, view, selected) = (fold_shape(&m), m.view_state(), m.selected_index());
 
@@ -10285,15 +10120,15 @@ mod tests {
     fn flat_toggle_keeps_the_selected_service() {
         // The card's "decide the selection and prove it", case 1: a selected service survives
         // the flip by name, in both directions — including one whose *leaf* is ambiguous
-        // (`internal::refine` vs `lunchbox::refine`), which a leaf-keyed settle would confuse.
+        // (`internal.refine` vs `lunchbox.refine`), which a leaf-keyed settle would confuse.
         let mut m = ambiguous_leaves();
         m.apply_intent(UiIntent::GroupExpandAll);
-        select_row(&mut m, "service internal::refine d");
+        select_row(&mut m, "service internal.refine d");
 
         m.apply_intent(UiIntent::ViewToggle);
-        assert_eq!(m.selected_card().unwrap().name, "internal::refine");
+        assert_eq!(m.selected_card().unwrap().name, "internal.refine");
         m.apply_intent(UiIntent::ViewToggle);
-        assert_eq!(m.selected_card().unwrap().name, "internal::refine");
+        assert_eq!(m.selected_card().unwrap().name, "internal.refine");
     }
 
     #[test]
@@ -10303,7 +10138,7 @@ mod tests {
         let mut m = ambiguous_leaves();
         select_row(&mut m, "group lunchbox d");
         m.apply_intent(UiIntent::ViewToggle);
-        assert_eq!(m.selected_card().unwrap().name, "lunchbox::refine");
+        assert_eq!(m.selected_card().unwrap().name, "lunchbox.refine");
     }
 
     #[test]
@@ -10316,7 +10151,7 @@ mod tests {
         m.apply_intent(UiIntent::GroupExpandAll);
 
         // `H` then `L`: the member is hidden onto its header, then comes back to itself.
-        select_row(&mut m, "service ops::db::backup::夜間 d");
+        select_row(&mut m, "service backup.夜間 d");
         m.apply_intent(UiIntent::GroupCollapseAll);
         assert!(
             m.selected_card().is_none(),
@@ -10325,7 +10160,7 @@ mod tests {
         m.apply_intent(UiIntent::GroupExpandAll);
         assert_eq!(
             m.selected_card().map(|c| c.name.clone()),
-            Some("ops::db::backup::夜間".to_string()),
+            Some("backup.夜間".to_string()),
             "L returned the cursor to the member H folded away"
         );
 
@@ -10335,7 +10170,7 @@ mod tests {
         m.apply_intent(UiIntent::ViewToggle);
         assert_eq!(
             m.selected_card().map(|c| c.name.clone()),
-            Some("lunchbox::refine".to_string()),
+            Some("lunchbox.refine".to_string()),
             "flat view lands the header on its first member"
         );
         m.apply_intent(UiIntent::ViewToggle);
@@ -10353,7 +10188,7 @@ mod tests {
 
         // `h` is the contrast: it *moves* the cursor onto the parent header and re-stamps, so
         // a following `l` leaves it there rather than diving back to the member.
-        select_row(&mut m, "service lunchbox::refine d");
+        select_row(&mut m, "service lunchbox.refine d");
         m.apply_intent(UiIntent::GroupCollapse);
         m.apply_intent(UiIntent::GroupExpand);
         assert!(
@@ -10370,24 +10205,23 @@ mod tests {
     }
 
     #[test]
-    fn returning_to_grouped_falls_back_to_a_visible_ancestor_header() {
+    fn returning_to_grouped_falls_back_to_the_members_header() {
         // Case 3: flat view shows services their collapsed groups hide, so coming back the
-        // anchored service may have no row. It settles on the nearest **visible ancestor
-        // header** (`ops`, three levels up) — and the collapse set is not rewritten to make
-        // the service visible instead.
+        // anchored service may have no row. It settles on its own group's header (`backup`)
+        // — and the collapse set is not rewritten to make the service visible instead.
         let mut m = ambiguous_leaves();
         let collapsed = m.view_state();
         m.apply_intent(UiIntent::ViewToggle);
-        select_row(&mut m, "service ops::db::backup::夜間 d");
+        select_row(&mut m, "service backup.夜間 d");
 
         m.apply_intent(UiIntent::ViewToggle);
         assert!(m.selected_card().is_none(), "the cursor is on a header");
         assert!(
             matches!(
                 m.visible_rows().get(m.selected_index()),
-                Some(VisibleRow::Group { name: "ops", .. })
+                Some(VisibleRow::Group { name: "backup", .. })
             ),
-            "the nearest visible ancestor: {:?}",
+            "the member's own header: {:?}",
             fold_shape(&m)
         );
         assert_eq!(m.view_state(), collapsed, "the collapse set is untouched");
@@ -10422,9 +10256,9 @@ mod tests {
             "root.conf",
             Instant::now(),
             vec![
-                CardModel::seed("Afkd::Develop", "manual", false),
-                CardModel::seed("Afkd::Discuss", "manual", false),
-                CardModel::seed("MÜNCHEN::Bereitstellung", "manual", false),
+                CardModel::seed("Afkd.Develop", "manual", false),
+                CardModel::seed("Afkd.Discuss", "manual", false),
+                CardModel::seed("MÜNCHEN.Bereitstellung", "manual", false),
             ],
         );
         m.cards[0].group = "Afkd".to_string();
@@ -10440,26 +10274,26 @@ mod tests {
             fold_shape(&m),
             [
                 "group Afkd d0 n2 collapsed=false last=true",
-                "service Afkd::Develop d1 last=false",
-                "service Afkd::Discuss d1 last=true",
+                "service Afkd.Develop d1 last=false",
+                "service Afkd.Discuss d1 last=true",
                 "group MÜNCHEN d0 n1 collapsed=false last=true",
-                "service MÜNCHEN::Bereitstellung d1 last=true",
+                "service MÜNCHEN.Bereitstellung d1 last=true",
             ]
         );
 
         // A lowercase needle matches the PascalCase service name…
         type_needle(&mut m, "develop");
-        assert_eq!(service_names(&m), ["Afkd::Develop"]);
+        assert_eq!(service_names(&m), ["Afkd.Develop"]);
 
         // …and a lowercase needle matches the group name, surfacing both its members.
         m.apply_intent(UiIntent::FilterClear);
         type_needle(&mut m, "afkd");
-        assert_eq!(service_names(&m), ["Afkd::Develop", "Afkd::Discuss"]);
+        assert_eq!(service_names(&m), ["Afkd.Develop", "Afkd.Discuss"]);
 
         // …including a non-ASCII one, which an ASCII-only lowercase would miss.
         m.apply_intent(UiIntent::FilterClear);
         type_needle(&mut m, "münchen");
-        assert_eq!(service_names(&m), ["MÜNCHEN::Bereitstellung"]);
+        assert_eq!(service_names(&m), ["MÜNCHEN.Bereitstellung"]);
     }
 
     #[test]
@@ -10492,7 +10326,7 @@ mod tests {
         // the folds it left, so toggling back to grouped lands on the board it left.
         let mut m = ambiguous_leaves();
         m.apply_intent(UiIntent::GroupExpandAll);
-        select_row(&mut m, "service lunchbox::promo d");
+        select_row(&mut m, "service lunchbox.promo d");
         m.apply_intent(UiIntent::ToggleCollapse); // a service row toggles its peek
         let (grouped_shape, grouped_view) = (fold_shape(&m), m.view_state());
         assert!(grouped_view.grouped);
@@ -10533,11 +10367,11 @@ mod tests {
     /// `printouts`. Its members are deliberately awkward — a wide/emoji name and a long one —
     /// so the ordering pass is exercised on real names rather than `s1`/`s2`.
     const RELOADED_ORDER: [&str; 6] = [
-        "afkd::selfdev",
-        "afkd::prune_runs",
-        "lunchbox::develop",
-        "lunchbox::reports_📈_début",
-        "lunchbox::print_weekly_résumé_for_every_subscribers",
+        "afkd.selfdev",
+        "afkd.prune_runs",
+        "lunchbox.develop",
+        "lunchbox.reports_📈_début",
+        "lunchbox.print_weekly_résumé_for_every_subscribers",
         "printouts",
     ];
 
@@ -10549,8 +10383,8 @@ mod tests {
             "afkd.conf",
             Instant::now(),
             vec![
-                CardModel::seed("afkd::selfdev", "interval 30s", false),
-                CardModel::seed("afkd::prune_runs", "cron 0 4 * * *", false),
+                CardModel::seed("afkd.selfdev", "interval 30s", false),
+                CardModel::seed("afkd.prune_runs", "cron 0 4 * * *", false),
                 CardModel::seed("printouts", "manual", false),
             ],
         );
@@ -10615,7 +10449,7 @@ mod tests {
         add_lunchbox(&mut m);
         assert_eq!(
             row_labels(&m).last().map(String::as_str),
-            Some("lunchbox::print_weekly_résumé_for_every_subscribers"),
+            Some("lunchbox.print_weekly_résumé_for_every_subscribers"),
             "the fold appended the added group past the top-level service",
         );
 
@@ -10626,12 +10460,12 @@ mod tests {
             row_labels(&m),
             vec![
                 "[afkd]",
-                "afkd::selfdev",
-                "afkd::prune_runs",
+                "afkd.selfdev",
+                "afkd.prune_runs",
                 "[lunchbox]",
-                "lunchbox::develop",
-                "lunchbox::reports_📈_début",
-                "lunchbox::print_weekly_résumé_for_every_subscribers",
+                "lunchbox.develop",
+                "lunchbox.reports_📈_début",
+                "lunchbox.print_weekly_résumé_for_every_subscribers",
                 "printouts",
             ],
             "the reload-added group renders at its config position, not appended",
@@ -10684,7 +10518,7 @@ mod tests {
         // row 3 before the added group lands and row 7 after it.
         let mut m = pre_reload_dashboard();
         add_lunchbox(&mut m);
-        grow_peek(&mut m, "afkd::selfdev");
+        grow_peek(&mut m, "afkd.selfdev");
         let printouts = row_labels(&m)
             .iter()
             .position(|l| l == "printouts")
@@ -11186,29 +11020,29 @@ mod tests {
     }
 
     /// A board carrying **all eight** badges at once, over the names a real config produces:
-    /// nested namespaces, a wide-CJK leaf, an emoji/Cyrillic group, a long Swedish service
+    /// several packages, a wide-CJK leaf, an emoji/Cyrillic group, a long Swedish service
     /// name, and one bare top-level service. Config order is deliberately neither alphabetical
     /// nor badge-ordered, so a lens that quietly re-sorted the board would be visible. Parks
     /// **grouped**, with every group expanded, because the lens's group behaviour is half of
     /// what it does; a test that wants folds collapses what it needs.
     fn every_badge_board() -> DashboardModel {
         let cards = [
-            ("lunchbox::reports_📈_début", "lunchbox", Badge::Idle),
-            ("ops::db::backup::夜間", "ops::db::backup", Badge::Busy),
-            ("afkd::selfdev::builder", "afkd::selfdev", Badge::Queued),
-            ("internal::refine", "internal", Badge::Checking),
+            ("lunchbox.reports_📈_début", "lunchbox", Badge::Idle),
+            ("backup.夜間", "backup", Badge::Busy),
+            ("afkd.builder", "afkd", Badge::Queued),
+            ("internal.refine", "internal", Badge::Checking),
             ("printouts", "", Badge::Crashed),
             (
-                "lunchbox::print_weekly_résumé_for_every_subscribers",
+                "lunchbox.print_weekly_résumé_for_every_subscribers",
                 "lunchbox",
                 Badge::Stopping,
             ),
             (
-                "研究 · агенты 🧪::wörker",
+                "研究 · агенты 🧪.wörker",
                 "研究 · агенты 🧪",
                 Badge::Starting,
             ),
-            ("internal::deploy", "internal", Badge::Stopped),
+            ("internal.deploy", "internal", Badge::Stopped),
         ];
         let mut m = DashboardModel::seed(
             "root.conf",
@@ -11254,10 +11088,10 @@ mod tests {
         assert_eq!(
             visible_names(&m),
             [
-                "ops::db::backup::夜間",                               // Busy
-                "printouts",                                           // Crashed
-                "lunchbox::print_weekly_résumé_for_every_subscribers", // Stopping
-                "研究 · агенты 🧪::wörker",                            // Starting
+                "backup.夜間",                                        // Busy
+                "printouts",                                          // Crashed
+                "lunchbox.print_weekly_résumé_for_every_subscribers", // Stopping
+                "研究 · агенты 🧪.wörker",                            // Starting
             ],
             "the lens keeps the four services running something plus the alarm, in config \
              order",
@@ -11272,8 +11106,8 @@ mod tests {
         // vendor whether there is any work at all. A board of pollers lives in these two, so
         // keeping them is what made the lens separate nothing.
         for (parked, why) in [
-            ("afkd::selfdev::builder", "Queued: waiting at a lane's door"),
-            ("internal::refine", "Checking: a vendor poll, not its work"),
+            ("afkd.builder", "Queued: waiting at a lane's door"),
+            ("internal.refine", "Checking: a vendor poll, not its work"),
         ] {
             assert!(
                 !visible_names(&m).iter().any(|n| n == parked),
@@ -11358,8 +11192,8 @@ mod tests {
         assert_eq!(
             visible_names(&m),
             [
-                "lunchbox::reports_📈_début",
-                "lunchbox::print_weekly_résumé_for_every_subscribers",
+                "lunchbox.reports_📈_début",
+                "lunchbox.print_weekly_résumé_for_every_subscribers",
             ],
             "the needle alone keeps both members",
         );
@@ -11368,7 +11202,7 @@ mod tests {
         m.apply_intent(UiIntent::FilterBusyToggle);
         assert_eq!(
             visible_names(&m),
-            ["lunchbox::print_weekly_résumé_for_every_subscribers"],
+            ["lunchbox.print_weekly_résumé_for_every_subscribers"],
             "with the lens on, a card must match the needle *and* be working",
         );
         assert_eq!(
@@ -11394,8 +11228,8 @@ mod tests {
         // no surviving member, and force-expands the ones that survive so a working member
         // inside a folded group is actually shown — display-only, so clearing the lens gives
         // the folds back. `lunchbox` straddles the lens (an `Idle` `reports` and a `Stopping`
-        // promo); `internal` (`Checking` + `Stopped`) and both `afkd` levels (`Queued`) drop
-        // out whole; the ops and 研究 groups survive whole.
+        // promo); `internal` (`Checking` + `Stopped`) and `afkd` (`Queued`) drop out whole;
+        // the backup and 研究 groups survive whole.
         let mut m = every_badge_board();
         m.apply_intent(UiIntent::GroupCollapseAll);
         for path in ["lunchbox", "internal", "研究 · агенты 🧪"] {
@@ -11427,9 +11261,7 @@ mod tests {
         assert_eq!(
             groups,
             [
-                ("ops", 1, false),
-                ("ops::db", 1, false),
-                ("ops::db::backup", 1, false),
+                ("backup", 1, false),
                 ("lunchbox", 1, false),
                 ("研究 · агенты 🧪", 1, false),
             ],
@@ -11443,11 +11275,11 @@ mod tests {
             })
             .collect();
         assert!(
-            services.contains(&"lunchbox::print_weekly_résumé_for_every_subscribers"),
+            services.contains(&"lunchbox.print_weekly_résumé_for_every_subscribers"),
             "the working member inside the folded group is on screen: {services:?}",
         );
         assert!(
-            !services.contains(&"lunchbox::reports_📈_début"),
+            !services.contains(&"lunchbox.reports_📈_début"),
             "its idle group-mate is not: {services:?}",
         );
 
@@ -11475,7 +11307,7 @@ mod tests {
         // `Idle` and watches its whole ancestor chain go with it — not just the leaf group.
         let mut m = every_badge_board();
         for card in &mut m.cards {
-            if card.name == "ops::db::backup::夜間" {
+            if card.name == "backup.夜間" {
                 card.badge = Badge::Idle;
             }
         }
@@ -11488,7 +11320,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        for path in ["ops", "ops::db", "ops::db::backup"] {
+        for path in ["ops", "ops.db", "backup"] {
             assert!(
                 !headers.contains(&path),
                 "a group with no survivor emits no header, {path} included: {headers:?}",
@@ -11503,7 +11335,7 @@ mod tests {
         // model — the reconnect reseed — comes back lensed, and a second toggle is itself a
         // pushable change.
         let mut m = every_badge_board();
-        select_row(&mut m, "service 研究 · агенты 🧪::wörker d");
+        select_row(&mut m, "service 研究 · агенты 🧪.wörker d");
         m.apply_intent(UiIntent::ToggleCollapse); // a service row toggles its peek
         let unlensed = m.view_state();
         assert!(!unlensed.busy_only, "the board starts on the whole set");
@@ -11555,19 +11387,10 @@ mod tests {
         m.apply_intent(UiIntent::FilterBusyToggle);
         m.apply_intent(UiIntent::GroupExpandAll);
 
-        // Every group path on the board, the ancestors of a deep namespace included. `afkd`,
-        // `afkd::selfdev` (its only member is `Queued`) and `internal` (`Checking` + `Stopped`)
-        // have no member the lens keeps — they are the ones the old set never reached.
-        for path in [
-            "lunchbox",
-            "ops",
-            "ops::db",
-            "ops::db::backup",
-            "afkd",
-            "afkd::selfdev",
-            "internal",
-            "研究 · агенты 🧪",
-        ] {
+        // Every group on the board. `afkd` (its only member is `Queued`) and `internal`
+        // (`Checking` + `Stopped`) have no member the lens keeps — they are the ones the old
+        // set never reached.
+        for path in ["lunchbox", "backup", "afkd", "internal", "研究 · агенты 🧪"] {
             assert!(
                 !m.ui.is_collapsed(path),
                 "`L` under the lens expanded {path} too",
@@ -11608,7 +11431,7 @@ mod tests {
         assert!(m.is_busy_only(), "the lens did not");
         // As each thread joins the engine settles its card `Stopped`, and the lens drops it
         // the moment it does — a service still tearing down reads `Stopping` and stays.
-        let draining = "lunchbox::print_weekly_résumé_for_every_subscribers";
+        let draining = "lunchbox.print_weekly_résumé_for_every_subscribers";
         assert!(
             visible_names(&m).iter().any(|n| n == draining),
             "a service still draining is on the lensed quitting board",
@@ -12000,10 +11823,10 @@ mod tests {
 
         // The exact shape a boot sandbox enter/leave takes: the `[sbox]` narration line, and
         // the `Sandbox` node the lifecycle opens and closes under id 1.
-        m.apply_log(log_line("poll_inbox", "[sbox] enter lunchbox::sandbox"));
+        m.apply_log(log_line("poll_inbox", "[sbox] enter lunchbox.sandbox"));
         topen_kind(&mut m, "poll_inbox", 1, None, NodeKind::Sandbox, "sbox");
         tclose(&mut m, "poll_inbox", 1, NodeStatus::Ok);
-        m.apply_log(log_line("poll_inbox", "[sbox] leave lunchbox::sandbox"));
+        m.apply_log(log_line("poll_inbox", "[sbox] leave lunchbox.sandbox"));
         assert_eq!(
             card(&m, "poll_inbox").last_activity_at,
             Some(seeded),
@@ -12015,7 +11838,7 @@ mod tests {
         );
 
         // The same narration on a never-seeded card leaves it blank, not `0s`.
-        m.apply_log(log_line("deploy_stage", "[sbox] enter afkd::sandbox"));
+        m.apply_log(log_line("deploy_stage", "[sbox] enter afkd.sandbox"));
         topen_kind(&mut m, "deploy_stage", 1, None, NodeKind::Sandbox, "sbox");
         assert!(
             card(&m, "deploy_stage").last_activity_at.is_none(),
@@ -12506,12 +12329,12 @@ mod tests {
     }
 
     /// A model holding one card under the real namespaced name the strand was reported
-    /// against (`lunchbox::develop`), seeded at `at` so the timing anchors are known.
+    /// against (`lunchbox.develop`), seeded at `at` so the timing anchors are known.
     fn no_op_model(at: Instant) -> DashboardModel {
         DashboardModel::seed(
             "afkd.conf",
             at,
-            vec![CardModel::seed("lunchbox::develop", "interval 30s", false)],
+            vec![CardModel::seed("lunchbox.develop", "interval 30s", false)],
         )
     }
 
@@ -12524,31 +12347,31 @@ mod tests {
         let mut m = no_op_model(stopped_at);
         m.apply(
             ServiceEvent::Paused {
-                service: "lunchbox::develop".into(),
+                service: "lunchbox.develop".into(),
                 paused: true,
             },
             stopped_at,
         );
         m.begin_quitting(stopped_at);
-        let before = card(&m, "lunchbox::develop").clone();
+        let before = card(&m, "lunchbox.develop").clone();
         assert_eq!(before.badge, Badge::Stopped);
 
         let pressed_at = stopped_at + Duration::from_secs(95);
         m.apply(
             ServiceEvent::Starting {
-                service: "lunchbox::develop".into(),
+                service: "lunchbox.develop".into(),
             },
             pressed_at,
         );
-        assert_eq!(card(&m, "lunchbox::develop").badge, Badge::Starting);
+        assert_eq!(card(&m, "lunchbox.develop").badge, Badge::Starting);
         m.apply(
             ServiceEvent::ControlRefused {
-                service: "lunchbox::develop".into(),
+                service: "lunchbox.develop".into(),
                 message: "The daemon is shutting down".into(),
             },
             pressed_at + Duration::from_millis(4),
         );
-        let after = card(&m, "lunchbox::develop");
+        let after = card(&m, "lunchbox.develop");
         assert_eq!(
             after.badge,
             Badge::Stopped,
@@ -12574,13 +12397,13 @@ mod tests {
         let mut m = no_op_model(crashed_at);
         m.apply(
             ServiceEvent::Crashed {
-                service: "lunchbox::develop".into(),
+                service: "lunchbox.develop".into(),
                 reason: "on_start faulted: test -f ready".into(),
                 poisoned: false,
             },
             crashed_at,
         );
-        let before = card(&m, "lunchbox::develop").clone();
+        let before = card(&m, "lunchbox.develop").clone();
         assert_eq!(before.badge, Badge::Crashed);
 
         // The keypress lands eleven minutes later, so a revert that re-`enter`ed the badge
@@ -12588,19 +12411,19 @@ mod tests {
         let pressed_at = crashed_at + Duration::from_secs(681);
         m.apply(
             ServiceEvent::Starting {
-                service: "lunchbox::develop".into(),
+                service: "lunchbox.develop".into(),
             },
             pressed_at,
         );
-        assert_eq!(card(&m, "lunchbox::develop").badge, Badge::Starting);
+        assert_eq!(card(&m, "lunchbox.develop").badge, Badge::Starting);
 
         m.apply(
             ServiceEvent::ControlNoOp {
-                service: "lunchbox::develop".into(),
+                service: "lunchbox.develop".into(),
             },
             pressed_at + Duration::from_millis(3),
         );
-        let after = card(&m, "lunchbox::develop");
+        let after = card(&m, "lunchbox.develop");
         assert_eq!(
             after.badge,
             Badge::Crashed,
@@ -12619,7 +12442,7 @@ mod tests {
         assert_eq!(
             m.flash_message(pressed_at + Duration::from_millis(3))
                 .as_deref(),
-            Some("✕ lunchbox::develop is already crashed"),
+            Some("✕ lunchbox.develop is already crashed"),
         );
     }
 
@@ -12632,32 +12455,32 @@ mod tests {
         let mut m = no_op_model(armed_at);
         m.apply(
             ServiceEvent::Armed {
-                service: "lunchbox::develop".into(),
+                service: "lunchbox.develop".into(),
             },
             armed_at,
         );
         let next = armed_at + Duration::from_secs(30);
-        m.stamp_next_run("lunchbox::develop", Some(next));
-        let before = card(&m, "lunchbox::develop").clone();
+        m.stamp_next_run("lunchbox.develop", Some(next));
+        let before = card(&m, "lunchbox.develop").clone();
         assert_eq!(before.badge, Badge::Idle);
 
         let pressed_at = armed_at + Duration::from_secs(7);
         m.apply(
             ServiceEvent::Stopping {
-                service: "lunchbox::develop".into(),
+                service: "lunchbox.develop".into(),
             },
             pressed_at,
         );
-        assert_eq!(card(&m, "lunchbox::develop").badge, Badge::Stopping);
-        assert_eq!(card(&m, "lunchbox::develop").next_run_at, None);
+        assert_eq!(card(&m, "lunchbox.develop").badge, Badge::Stopping);
+        assert_eq!(card(&m, "lunchbox.develop").next_run_at, None);
 
         m.apply(
             ServiceEvent::ControlNoOp {
-                service: "lunchbox::develop".into(),
+                service: "lunchbox.develop".into(),
             },
             pressed_at + Duration::from_millis(3),
         );
-        let after = card(&m, "lunchbox::develop");
+        let after = card(&m, "lunchbox.develop");
         assert_eq!(after.badge, Badge::Idle);
         assert_eq!(after.state_entered_at, before.state_entered_at);
         assert_eq!(
@@ -12668,7 +12491,7 @@ mod tests {
         assert_eq!(
             m.flash_message(pressed_at + Duration::from_millis(3))
                 .as_deref(),
-            Some("✕ lunchbox::develop is already idle"),
+            Some("✕ lunchbox.develop is already idle"),
         );
     }
 
@@ -12682,33 +12505,33 @@ mod tests {
         let mut m = no_op_model(at);
         m.apply(
             ServiceEvent::Armed {
-                service: "lunchbox::develop".into(),
+                service: "lunchbox.develop".into(),
             },
             at,
         );
         m.apply(
             ServiceEvent::Stopping {
-                service: "lunchbox::develop".into(),
+                service: "lunchbox.develop".into(),
             },
             at + Duration::from_secs(1),
         );
         m.apply(
             ServiceEvent::Paused {
-                service: "lunchbox::develop".into(),
+                service: "lunchbox.develop".into(),
                 paused: true,
             },
             at + Duration::from_secs(2),
         );
-        assert_eq!(card(&m, "lunchbox::develop").badge, Badge::Stopped);
+        assert_eq!(card(&m, "lunchbox.develop").badge, Badge::Stopped);
 
         m.apply(
             ServiceEvent::ControlNoOp {
-                service: "lunchbox::develop".into(),
+                service: "lunchbox.develop".into(),
             },
             at + Duration::from_secs(3),
         );
         assert_eq!(
-            card(&m, "lunchbox::develop").badge,
+            card(&m, "lunchbox.develop").badge,
             Badge::Stopped,
             "a settled card keeps the daemon's truth",
         );
@@ -12724,14 +12547,14 @@ mod tests {
         let mut m = no_op_model(at);
         m.apply(
             ServiceEvent::Armed {
-                service: "lunchbox::develop".into(),
+                service: "lunchbox.develop".into(),
             },
             at,
         );
-        let before = card(&m, "lunchbox::develop").clone();
+        let before = card(&m, "lunchbox.develop").clone();
         m.apply(
             ServiceEvent::ControlNoOp {
-                service: "lunchbox::staging".into(),
+                service: "lunchbox.staging".into(),
             },
             at + Duration::from_secs(1),
         );
@@ -12742,18 +12565,18 @@ mod tests {
         );
         m.apply(
             ServiceEvent::ControlNoOp {
-                service: "lunchbox::develop".into(),
+                service: "lunchbox.develop".into(),
             },
             at + Duration::from_secs(1),
         );
-        let after = card(&m, "lunchbox::develop");
+        let after = card(&m, "lunchbox.develop");
         assert_eq!(after.badge, before.badge);
         assert_eq!(after.state_entered_at, before.state_entered_at);
         // With no edge there is no badge to name: the line says the daemon found nothing to
         // do, stamped at the frame's instant.
         assert_eq!(
             m.flash_message(at + Duration::from_secs(1)).as_deref(),
-            Some("✕ lunchbox::develop has nothing to do"),
+            Some("✕ lunchbox.develop has nothing to do"),
         );
     }
 
@@ -12770,23 +12593,23 @@ mod tests {
             let mut m = no_op_model(at);
             let event = match badge {
                 Badge::Busy => ServiceEvent::RunStarted {
-                    service: "lunchbox::develop".into(),
+                    service: "lunchbox.develop".into(),
                 },
                 _ => ServiceEvent::Draining {
-                    service: "lunchbox::develop".into(),
+                    service: "lunchbox.develop".into(),
                 },
             };
             m.apply(event, at);
-            let before = format!("{:?}", card(&m, "lunchbox::develop"));
-            assert_eq!(card(&m, "lunchbox::develop").badge, badge);
+            let before = format!("{:?}", card(&m, "lunchbox.develop"));
+            assert_eq!(card(&m, "lunchbox.develop").badge, badge);
             m.apply(
                 ServiceEvent::ControlNoOp {
-                    service: "lunchbox::develop".into(),
+                    service: "lunchbox.develop".into(),
                 },
                 at + Duration::from_secs(4),
             );
             assert_eq!(
-                format!("{:?}", card(&m, "lunchbox::develop")),
+                format!("{:?}", card(&m, "lunchbox.develop")),
                 before,
                 "the {badge:?} card moved under a no-op it has no edge for"
             );
@@ -12794,14 +12617,14 @@ mod tests {
         // Non-vacuity: the same fixture *does* move when the event carries real news, so
         // the equality above is not passing on an inert model.
         let mut m = no_op_model(at);
-        let before = format!("{:?}", card(&m, "lunchbox::develop"));
+        let before = format!("{:?}", card(&m, "lunchbox.develop"));
         m.apply(
             ServiceEvent::Draining {
-                service: "lunchbox::develop".into(),
+                service: "lunchbox.develop".into(),
             },
             at,
         );
-        assert_ne!(format!("{:?}", card(&m, "lunchbox::develop")), before);
+        assert_ne!(format!("{:?}", card(&m, "lunchbox.develop")), before);
     }
 
     #[test]
@@ -12817,7 +12640,7 @@ mod tests {
         // **start**'s edge.
         let at = Instant::now();
         let mut m = no_op_model(at);
-        let svc = || "lunchbox::develop".to_string();
+        let svc = || "lunchbox.develop".to_string();
         m.apply(ServiceEvent::Armed { service: svc() }, at);
         m.apply(
             ServiceEvent::Stopping { service: svc() },
@@ -12830,18 +12653,18 @@ mod tests {
             },
             at + Duration::from_secs(2),
         );
-        assert_eq!(card(&m, "lunchbox::develop").badge, Badge::Stopped);
+        assert_eq!(card(&m, "lunchbox.develop").badge, Badge::Stopped);
         m.apply(
             ServiceEvent::Starting { service: svc() },
             at + Duration::from_secs(3),
         );
-        assert_eq!(card(&m, "lunchbox::develop").badge, Badge::Starting);
+        assert_eq!(card(&m, "lunchbox.develop").badge, Badge::Starting);
         m.apply(
             ServiceEvent::ControlNoOp { service: svc() },
             at + Duration::from_secs(4),
         );
         assert_eq!(
-            card(&m, "lunchbox::develop").badge,
+            card(&m, "lunchbox.develop").badge,
             Badge::Stopped,
             "the stop's late no-op took the start's optimistic badge back",
         );
@@ -12858,7 +12681,7 @@ mod tests {
             ServiceEvent::Armed { service: svc() },
             at + Duration::from_secs(6),
         );
-        assert_eq!(card(&m, "lunchbox::develop").badge, Badge::Idle);
+        assert_eq!(card(&m, "lunchbox.develop").badge, Badge::Idle);
     }
 
     #[test]
@@ -13404,7 +13227,7 @@ mod tests {
         let mut m = model();
         let t0 = Instant::now();
         let lane = || Notice::Lane {
-            queue: "ops::heavy".into(),
+            queue: "ops.heavy".into(),
             parallelism: 0,
         };
         m.flash(lane(), t0);
@@ -13412,7 +13235,7 @@ mod tests {
         // hard-coded duration literal).
         assert_eq!(
             m.flash_message(t0).as_deref(),
-            Some("Queue ops::heavy paused")
+            Some("Queue ops.heavy paused")
         );
         assert_eq!(
             m.flash_message(t0 + FLASH_TIMEOUT - Duration::from_millis(1)),
@@ -13511,12 +13334,12 @@ mod tests {
                     .all(|r| matches!(r, VisibleRow::Queue { .. })),
                 "{view}: the section is the board's tail"
             );
-            // Sorted by name; the stale `0` member does not blank `ops::gpu`'s width (the
+            // Sorted by name; the stale `0` member does not blank `ops.gpu`'s width (the
             // lane's `max` holds it at 3), a `Checking` mate counts held beside the `Busy`
             // one, and the `Queued` one waits.
             assert_eq!(
                 lane_rows(&m),
-                ["ops::gpu p3 h2 w1", "ops::io p1 h0 w0", "wide p12 h0 w0",],
+                ["ops.gpu p3 h2 w1", "ops.io p1 h0 w0", "wide p12 h0 w0",],
                 "{view}"
             );
             m.apply_intent(UiIntent::ViewToggle);
@@ -13529,7 +13352,12 @@ mod tests {
         // not even the header — so the row set is exactly the services it always was. (The
         // byte-for-byte half of the promise is carried by the existing lane-less render
         // goldens, which this change leaves untouched.)
-        for m in [nested(), ambiguous_leaves(), namespaced_boot(), model()] {
+        for m in [
+            grouped_board(),
+            ambiguous_leaves(),
+            namespaced_boot(),
+            model(),
+        ] {
             assert!(m.queue_lanes().is_empty(), "the fixture names no lane");
             let rows = m.visible_rows();
             assert!(
@@ -13671,7 +13499,7 @@ mod tests {
         );
         assert_eq!(
             lane_rows(&m),
-            ["ops::gpu p3 h2 w1", "ops::io p1 h0 w0", "wide p12 h0 w0"],
+            ["ops.gpu p3 h2 w1", "ops.io p1 h0 w0", "wide p12 h0 w0"],
             "the needle does not reach the lanes"
         );
     }
@@ -13708,7 +13536,7 @@ mod tests {
             header + 1,
             "`j` steps over the header onto the first lane"
         );
-        assert_eq!(m.selected_queue().map(|(l, _)| l), Some("ops::gpu"));
+        assert_eq!(m.selected_queue().map(|(l, _)| l), Some("ops.gpu"));
         m.apply_intent(UiIntent::SelectUp);
         assert_eq!(m.selected_index(), last_service, "`k` steps back over it");
         assert!(m.selected_queue().is_none(), "a service row names no lane");
@@ -13762,7 +13590,7 @@ mod tests {
 
     #[test]
     fn the_needle_and_the_busy_lens_leave_the_lane_rows_untouched() {
-        // The section reads the cards, not the filtered set — hiding `ops::gpu` because
+        // The section reads the cards, not the filtered set — hiding `ops.gpu` because
         // no *service* name matched would hide the very lever the operator went looking for.
         // A needle matching nothing therefore leaves the section as the only thing on board.
         let mut m = queue_board();
@@ -13788,13 +13616,13 @@ mod tests {
     #[test]
     fn the_cursor_holds_its_lane_across_a_reload_and_a_broadcast_moves_the_row() {
         // The cursor is an identity, so a reload that adds and removes services keeps it on
-        // `ops::io` — and a `QueueParallelism` frame arriving with no keypress here (a second
+        // `ops.io` — and a `QueueParallelism` frame arriving with no keypress here (a second
         // dashboard pressing `l`) re-stamps every member, so the row the fold derives from
         // them moves too.
         let mut m = queue_board();
         m.apply_intent(UiIntent::SelectLast);
         m.apply_intent(UiIntent::SelectUp);
-        assert_eq!(m.selected_queue(), Some(("ops::io", Some(1))));
+        assert_eq!(m.selected_queue(), Some(("ops.io", Some(1))));
 
         let now = m.started;
         m.apply(
@@ -13805,7 +13633,7 @@ mod tests {
         );
         m.apply(
             ServiceEvent::Added {
-                service: "shipping::io-drain".to_string(),
+                service: "shipping.io-drain".to_string(),
                 trigger_label: "Every 1m".to_string(),
                 trigger_detail: String::new(),
                 trigger_fields: Vec::new(),
@@ -13822,24 +13650,24 @@ mod tests {
         );
         assert_eq!(
             m.selected_queue(),
-            Some(("ops::io", Some(1))),
+            Some(("ops.io", Some(1))),
             "the cursor holds the lane, not the row index"
         );
 
         m.apply(
             ServiceEvent::QueueParallelism {
-                queue: "ops::io".to_string(),
+                queue: "ops.io".to_string(),
                 parallelism: 4,
             },
             now,
         );
         assert_eq!(
             m.selected_queue(),
-            Some(("ops::io", Some(4))),
+            Some(("ops.io", Some(4))),
             "a broadcast moves the row with no keypress here"
         );
         // …and every member moved with it — the row is derived from them, never stamped apart.
-        for card in m.cards.iter().filter(|c| c.queue == "ops::io") {
+        for card in m.cards.iter().filter(|c| c.queue == "ops.io") {
             assert_eq!(card.queue_parallelism, Some(4), "{} moved too", card.name);
         }
     }
@@ -13854,7 +13682,7 @@ mod tests {
         assert_eq!(m.selected_queue().map(|(l, _)| l), Some("wide"));
         m.apply(
             ServiceEvent::Dropped {
-                service: "ops::db::backup::夜間".to_string(),
+                service: "backup.夜間".to_string(),
             },
             m.started,
         );

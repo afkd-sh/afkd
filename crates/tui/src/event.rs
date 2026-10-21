@@ -512,7 +512,7 @@ mod tests {
         reporter.agent_finished("svc", Some(3), Some(20_078), Some(0.05));
         reporter.service_paused("svc", true);
         reporter.service_stopping("svc");
-        reporter.queue_waiting("svc", "ops::heavy");
+        reporter.queue_waiting("svc", "ops.heavy");
         reporter.check_started("svc");
         reporter.check_finished("svc");
         reporter.service_error("svc", "board unreachable");
@@ -560,7 +560,7 @@ mod tests {
                 // vendor window names only the service, on both edges.
                 ServiceEvent::Queued {
                     service: "svc".into(),
-                    queue: "ops::heavy".into()
+                    queue: "ops.heavy".into()
                 },
                 ServiceEvent::Checking {
                     service: "svc".into()

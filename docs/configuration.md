@@ -527,12 +527,12 @@ Service       State                 Trigger
 
 🔹 render     ▶ Busy 12s            Every 1h
 
-Queue         Capacity           Parallelism   Held   Waiting
-🧵 ops::gpu   ▮▮▯ ╎ ∙            3             2      1
-🧵 ops::cpu   ▮▮ ╎ ∙∙∙∙∙         1             2      5
-🧵 ops::io    ▮ ╎ ∙∙∙∙∙∙∙∙∙      1             1      9
-🧵 ops::nfs   ╎ ∙∙∙∙∙            0             0      5
-🧵 bulk       ▯▯▯▯ +28           32            0      0
+Queue        Capacity           Parallelism   Held   Waiting
+🧵 ops.gpu   ▮▮▯ ╎ ∙            3             2      1
+🧵 ops.cpu   ▮▮ ╎ ∙∙∙∙∙         1             2      5
+🧵 ops.io    ▮ ╎ ∙∙∙∙∙∙∙∙∙      1             1      9
+🧵 ops.nfs   ╎ ∙∙∙∙∙            0             0      5
+🧵 bulk      ▯▯▯▯ +28           32            0      0
 ```
 
 Under `Capacity`, a tall solid cell is a run **holding** the lane and a tall hollow one free

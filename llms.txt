@@ -547,18 +547,18 @@ Service       State                 Trigger
 
 🔹 render     ▶ Busy 12s            Every 1h
 
-Queue         Capacity           Parallelism   Held   Waiting
-🧵 ops::gpu   ▮▮▯ ╎ ∙            3             2      1
-🧵 ops::cpu   ▮▮ ╎ ∙∙∙∙∙         1             2      5
-🧵 ops::io    ▮ ╎ ∙∙∙∙∙∙∙∙∙      1             1      9
-🧵 ops::nfs   ╎ ∙∙∙∙∙            0             0      5
-🧵 bulk       ▯▯▯▯ +28           32            0      0
+Queue        Capacity           Parallelism   Held   Waiting
+🧵 ops.gpu   ▮▮▯ ╎ ∙            3             2      1
+🧵 ops.cpu   ▮▮ ╎ ∙∙∙∙∙         1             2      5
+🧵 ops.io    ▮ ╎ ∙∙∙∙∙∙∙∙∙      1             1      9
+🧵 ops.nfs   ╎ ∙∙∙∙∙            0             0      5
+🧵 bulk      ▯▯▯▯ +28           32            0      0
 ```
 
 Under `Capacity`, a tall solid cell is a run holding the lane and a hollow one free
 capacity; each `∙` past the `╎` door is one service waiting. There is one solid cell per
 run holding the lane, so a narrowed lane still draining shows more than its capacity (the
-`ops::cpu` row: capacity 1, two held). A run the field cannot hold whole ends in ` +N`, and
+`ops.cpu` row: capacity 1, two held). A run the field cannot hold whole ends in ` +N`, and
 the numbers to the right — the `Parallelism` column is the lane's capacity — are always
 exact. A paused lane holding nothing draws no bar but still stacks its waiters behind the
 door.

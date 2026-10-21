@@ -18,7 +18,7 @@ use crate::keys::{act, Keys};
 use crate::legend::{Hint, HELP_LABEL};
 use crate::model::{
     Badge, CardModel, DashboardModel, Filter, HostLoad, RunState, VisibleRow, PACKAGE_SEP,
-    PEEK_EMPTY, SEP,
+    PEEK_EMPTY,
 };
 use crate::tracetree::NodeStatus;
 use crate::treeview::{Connector, Guide};
@@ -207,19 +207,19 @@ impl Column {
 pub struct Row {
     /// The service cell: `<icon> <name>` prefixed by the tree connector (a group header
     /// leads it with the collapse chevron + [`group_icon`]). Under a group header the name
-    /// is the **leaf** — the header already spells the namespace out ([`NameStyle`]).
+    /// is the **leaf** — the header already spells the package out ([`NameStyle`]).
     pub service: String,
-    /// The **fully qualified** service name (`namespace::leaf`), carried alongside
+    /// The **fully qualified** service name (`package.leaf`), carried alongside
     /// [`service`](Self::service) so selection, control dispatch, run-dir paths and every
     /// `name ==` match read the identity, never the displayed leaf — and so none of them has
     /// to split the connector + variable-width icon back off the composed cell.
-    /// For a **group header** it is the group's full path (`a::b`), which is likewise its
-    /// identity and likewise not what the cell displays (the cell shows the leaf under its
-    /// tree indent): `selected_targets` and every operator key read the group from here, so
-    /// none has to strip connectors back off a rendered cell. Empty for a peek sub-row.
+    /// For a **group header** it is the package (`selfdev`), which is likewise its identity
+    /// and likewise not the whole cell (the cell leads it with the chevron and icon):
+    /// `selected_targets` and every operator key read the group from here, so none has to
+    /// strip those back off a rendered cell. Empty for a peek sub-row.
     pub name: String,
     /// The byte range, inside [`service`](Self::service), that the **displayed** name occupies
-    /// — `lunchbox::digest` on a qualified row, `digest` on a leaf one, a group header's own
+    /// — `lunchbox.digest` on a qualified row, `digest` on a leaf one, a group header's own
     /// label segment, empty (`0..0`) for a peek, which names nothing. A multi-copy family's
     /// ` ×N` count follows the name and lies outside the range. Computed *by
     /// construction* from the composed prefix's length, never by searching the cell, so it
@@ -1079,13 +1079,12 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                 // folded from its visible members (ADR-0066/ADR-0064): the
                 // longest-running member's elapsed with the most-recent member's age. The
                 // rollup is re-derived from the model by path (VisibleRow::Group carries only
-                // the member count), matching `visible_rows`'s recompute posture, and is
-                // transitive — a nested header rolls up its whole subtree (ADR-0073).
+                // the member count), matching `visible_rows`'s recompute posture.
                 let rollup = model.group_rollup(name);
-                // A nested header is a tree node like its members: the ancestor guide columns
-                // then its own `├─`/`└─`, drawn by the run tree's shared `connector_prefix` so
-                // there is one box-drawing implementation, not two. A root header draws
-                // neither — it is the tree's own top level (ADR-0073).
+                // A header draws its connector through the run tree's shared
+                // `connector_prefix`, so there is one box-drawing implementation, not two. A
+                // header sits at the root (packages are flat), so that prefix is empty — it is
+                // the tree's own top level.
                 let prefix = crate::treeview::connector_prefix(guides, tree_connector(depth, last));
                 // The group `Last Activity` cell folds the same rollup instants a service row
                 // folds its own anchors — the shared seam, so the header inherits the identical
@@ -1096,20 +1095,17 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                     rollup.any_leaf_open,
                     now,
                 );
-                // The row's group label: chevron + folder icon + name — `⊟ 📜 web.conf` — and
-                // where its display name sits inside it. The header spells only the **leaf**
-                // segment (`selfdev`, not `afkd::selfdev`): its ancestors are the indent it
-                // hangs off, exactly as a member row drops the namespace its header already
-                // carries.
-                let (label, name_range) = group_row_label(collapsed, leaf_segment(name));
+                // The row's group label: chevron + folder icon + name — `⊟ 📦 selfdev` — and
+                // where its display name sits inside it. The header spells its whole package,
+                // the prefix each member row drops.
+                let (label, name_range) = group_row_label(collapsed, name);
                 Row {
                     // The tree connector leads the label, so the name's range shifts with it.
                     name_range: prefix.len() + name_range.start..prefix.len() + name_range.end,
                     service: format!("{prefix}{label}"),
-                    // The group's **full path** — the row's identity, what
-                    // `selected_targets` and every operator key dispatch off, never the
-                    // displayed leaf (two `selfdev` headers under different parents read
-                    // alike in the tree but are two distinct targets).
+                    // The group's package name — the row's identity, what `selected_targets`
+                    // and every operator key dispatch off, and the key `UiState::expanded`
+                    // folds on.
                     name: name.to_string(),
                     // A group belongs to no single member, so it has no trigger — empty, like
                     // `next` two lines down.
@@ -1155,7 +1151,7 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                     crate::treeview::connector_prefix(guides, tree_connector(depth, last))
                 };
                 // Off the same depth: a member sits under a group header that
-                // already spells its namespace out, so the row shows only the leaf; a
+                // already spells its package out, so the row shows only the leaf; a
                 // root row has no header above it and keeps its whole name.
                 let style = if depth == 0 {
                     NameStyle::Qualified
@@ -1379,25 +1375,22 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
 /// selection, control dispatch, run-dir paths and every `name ==` match are unaffected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NameStyle {
-    /// Just the leaf (`self_develop`) — for a row rendered **under its group header**,
-    /// which already spells the namespace out, making the `afkd::` prefix pure noise.
+    /// Just the leaf (`develop`) — for a row rendered **under its group header**, which
+    /// already spells the package out, making the `selfdev.` prefix pure noise.
     Leaf,
-    /// The whole `namespace::leaf` — for a row that stands alone, with no group header
-    /// above it to supply the namespace: a top-level (bare) list row, and the run view's
+    /// The whole `package.leaf`, as written — for a row that stands alone, with no group
+    /// header above it to supply the package: a top-level (bare) list row, and the run view's
     /// pinned header, which is the only thing naming the service in that view.
     Qualified,
 }
 
 /// The name [`service_row`] renders for `card` under `style`. The redundant prefix is
-/// exactly the card's group plus its separator — [`SEP`] after a v1 `::` path, [`PACKAGE_SEP`]
-/// after a v2 package (`alpha.svc`) — since ADR-0072 the group *is* the namespace, so that
-/// is the header text sitting above the row. Under ADR-0073 that group is the **full**
-/// ancestor path (`a::b` for `a::b::svc`), so a nested row strips every ancestor, not one
-/// segment, and the result is the [`leaf_segment`] the headers above it stop at (the two are
-/// pinned together by `a_nested_row_shows_only_its_leaf_segment`). A v2 package is a single
-/// flat group, so the strip leaves a pool copy's `.N` on its leaf (`selfdev.develop.0` reads
-/// `develop.0`). Anything else (an empty group, or a group that isn't the name's prefix) falls
-/// back to the full name rather than guessing at a segment.
+/// exactly the card's group plus [`PACKAGE_SEP`] (`claude.brownout` under `claude`): the
+/// group *is* the package, so that is the header text sitting above the row. A package is a
+/// single flat group, so only it is stripped and a pool copy's `.N` stays on its leaf
+/// (`selfdev.develop.0` reads `develop.0`, never `0`). Anything else (an empty group, or a
+/// group that isn't the name's prefix) falls back to the full name rather than guessing at a
+/// segment.
 fn displayed_name(card: &CardModel, style: NameStyle) -> &str {
     match style {
         NameStyle::Qualified => &card.name,
@@ -1405,10 +1398,7 @@ fn displayed_name(card: &CardModel, style: NameStyle) -> &str {
         NameStyle::Leaf => card
             .name
             .strip_prefix(&card.group)
-            .and_then(|rest| {
-                rest.strip_prefix(SEP)
-                    .or_else(|| rest.strip_prefix(PACKAGE_SEP))
-            })
+            .and_then(|rest| rest.strip_prefix(PACKAGE_SEP))
             .unwrap_or(&card.name),
     }
 }
@@ -1858,32 +1848,19 @@ pub(crate) fn group_icon(name: &str) -> &'static str {
     }
 }
 
-/// The **leaf** of a `::`-qualified group path — everything after the last [`SEP`], or the
-/// whole string when there is none: the segment a nested group header spells, its ancestors
-/// being the tree indent. A v2 package holds no separator (packages are flat, lang-v2 §20.3),
-/// so its header spells the whole package. A member row's leaf is [`displayed_name`]'s strip
-/// of its group instead — the one rule that also keeps a pool copy's `.N`; on a `::` path the
-/// two agree, pinned by `a_nested_row_shows_only_its_leaf_segment`.
-pub(crate) fn leaf_segment(name: &str) -> &str {
-    name.rsplit_once(SEP).map_or(name, |(_, leaf)| leaf)
-}
-
 /// The label a group header is spelled with (ADR-0073): the [`group_icon`] and the header's
-/// display name — `📦 selfdev`. No count rides the name. Since ADR-0073 the tree is n-level and a
-/// header's count is *transitive*, so a parenthesized number would spend a pair per level
-/// restating what the rows directly beneath already show — and it would cost that width on every
-/// header at every depth, the Service column being content-fit. Nothing else draws one either:
+/// display name — `📦 selfdev`. No count rides the name: a parenthesized number would restate
+/// what the rows directly beneath already show, and it would cost that width on every header,
+/// the Service column being content-fit. Nothing else draws one either:
 /// an expanded group shows its members as rows, and a group operator's blast radius is stated
 /// where it matters, in the confirm modal's title.
 ///
-/// The one caller is [`group_row_label`], which always hands it the **leaf** segment — a
-/// header's ancestors are the tree indent it hangs off, which that wrapper prefixes with a
-/// connector.
+/// The one caller is [`group_row_label`], which hands it the whole package name.
 ///
 /// Returns the label **and** the byte range `display` occupies inside it — the group's
 /// [`Row::name_range`], composed the same way a service row's is (from the prefix's length, not
-/// a search), so the shell can dim a name's `::` separators without touching the icon. With
-/// nothing trailing the name, that range runs to the label's end.
+/// a search), so the shell can address the name without touching the icon. With nothing
+/// trailing the name, that range runs to the label's end.
 fn group_label(display: &str) -> (String, Range<usize>) {
     let prefix = format!("{} ", group_icon(display));
     let label = format!("{prefix}{display}");
@@ -2159,7 +2136,7 @@ pub(crate) struct QueueCols {
 }
 
 /// What the section costs past its name column with `Capacity` at its own floor: the four other
-/// columns plus the four gaps between the five — **50** cells, so a lane named `ops::gpu`
+/// columns plus the four gaps between the five — **50** cells, so a lane named `ops.gpu`
 /// needs `11 + 50` columns for its row to paint whole. Folded from [`QUEUE_COLUMN_ORDER`]
 /// rather than typed, so a sixth column cannot leave a stale constant behind. The fold passes
 /// a **literal** pair, never [`queue_cols`]'s — which is derived from this, and would recurse.
@@ -2258,7 +2235,7 @@ pub(crate) fn queue_header_line(cols: QueueCols) -> String {
 ///
 /// ```text
 /// Queue         Capacity           Parallelism   Held   Waiting
-/// 🧵 ops::gpu   ▮▮▯ ╎ ∙            3             2      1
+/// 🧵 ops.gpu   ▮▮▯ ╎ ∙            3             2      1
 /// 🧵 bulk       ▯▯▯▯ +28           32            0      0
 /// ```
 ///
@@ -3685,19 +3662,19 @@ mod tests {
         m
     }
 
-    /// A post-ADR-0072 **namespaced** seed: one `afkd` namespace over three members whose
-    /// qualified names all lead with `afkd::` — a plain leaf, a leaf that repeats the
-    /// namespace as a substring (`afkd_selfdev`, so a sloppier "cut at the first `::`" or a
-    /// `replace` would show), and a wide-unicode leaf. Expanded and parked, so the members
+    /// A **packaged** seed: one `afkd` package over three members whose qualified names all
+    /// lead with `afkd.` — a plain leaf, a leaf that repeats the package as a substring
+    /// (`afkd_selfdev`, so a sloppier "cut at the first `afkd`" or a `replace` would show),
+    /// and a wide-unicode leaf. Expanded and parked, so the members
     /// render as small 🔹 rows under their header.
     fn namespaced() -> DashboardModel {
         let mut m = DashboardModel::seed(
             "afkd.conf",
             Instant::now(),
             vec![
-                CardModel::seed("afkd::self_develop", "Kanban", false),
-                CardModel::seed("afkd::afkd_selfdev", "Manual", false),
-                CardModel::seed("afkd::宽字符服务_夜间构建", "Every 6h", true),
+                CardModel::seed("afkd.self_develop", "Kanban", false),
+                CardModel::seed("afkd.afkd_selfdev", "Manual", false),
+                CardModel::seed("afkd.宽字符服务_夜间构建", "Every 6h", true),
             ],
         );
         for card in &mut m.cards {
@@ -3723,7 +3700,7 @@ mod tests {
 
         assert!(
             v.rows[0].service.ends_with("afkd"),
-            "the header still carries the namespace: {:?}",
+            "the header still carries the package: {:?}",
             v.rows[0].service
         );
         let sr = service_rows(&v);
@@ -3738,12 +3715,12 @@ mod tests {
                 row.service
             );
             assert!(
-                !row.service.contains("afkd::"),
-                "no namespace prefix survives in the cell: {:?}",
+                !row.service.contains("afkd."),
+                "no package prefix survives in the cell: {:?}",
                 row.service
             );
             // The identity the rest of the app matches on is untouched.
-            assert_eq!(row.name, format!("afkd::{leaf}"));
+            assert_eq!(row.name, format!("afkd.{leaf}"));
         }
     }
 
@@ -3751,7 +3728,7 @@ mod tests {
     fn a_top_level_service_renders_its_full_name() {
         // A bare, un-namespaced service has no group header above it to supply a
         // namespace, so it renders its whole name — including a long one and a wide-unicode
-        // one, neither of which carries a `::` to strip — straight after its icon, the model
+        // one, neither of which carries a package to strip — straight after its icon, the model
         // being on the flat board, which spends no top-level lead-in.
         let mut m = DashboardModel::seed(
             "afkd.conf",
@@ -3787,17 +3764,17 @@ mod tests {
         let m = namespaced();
         let header = service_row(&m, &m.cards[0], "", NameStyle::Qualified, m.started);
         assert!(
-            header.service.ends_with(" afkd::self_develop"),
+            header.service.ends_with(" afkd.self_develop"),
             "the pinned header carries the qualified name: {:?}",
             header.service
         );
         let v = view(&m, m.started);
         let list_row = service_rows(&v)
             .into_iter()
-            .find(|r| r.name == "afkd::self_develop")
+            .find(|r| r.name == "afkd.self_develop")
             .expect("the member's list row");
         assert!(
-            list_row.service.ends_with(" self_develop") && !list_row.service.contains("::"),
+            list_row.service.ends_with(" self_develop") && !list_row.service.contains("afkd."),
             "the list row under the header shows only the leaf: {:?}",
             list_row.service
         );
@@ -3882,10 +3859,10 @@ mod tests {
 
     /// The short-named `Busy` card of [`a_busy_card_beside_a_long_quiet_one`] — the whole
     /// lensed board, and the narrow measurement a lens-reading column would collapse to.
-    const LENS_BUSY: &str = "lunchbox::vakt";
+    const LENS_BUSY: &str = "lunchbox.vakt";
     /// Its long, wide-unicode `Idle` group-mate: the widest Service cell on the board, and
     /// the one the lens hides.
-    const LENS_QUIET: &str = "lunchbox::reports_📈_début_för_långa_abonnemang_宽字符";
+    const LENS_QUIET: &str = "lunchbox.reports_📈_début_för_långa_abonnemang_宽字符";
 
     /// Two cards in one group for the busy-lens measurement tests: a short-named `Busy`
     /// service beside a long, wide-unicode (CJK + emoji) `Idle` one. The lens keeps the busy
@@ -4333,9 +4310,9 @@ mod tests {
         // optimistic edge plus the engine's settle) over the namespaced tree, so each glyph
         // rides the service cell the list actually renders — including the wide-CJK row.
         let mut m = namespaced();
-        let clean = "afkd::self_develop";
-        let faulty = "afkd::afkd_selfdev";
-        let wide = "afkd::宽字符服务_夜间构建";
+        let clean = "afkd.self_develop";
+        let faulty = "afkd.afkd_selfdev";
+        let wide = "afkd.宽字符服务_夜间构建";
         let fold = |m: &mut DashboardModel, ev: ServiceEvent| m.apply(ev, m.started);
 
         // Armed ⇒ 🔹, then stopped ⇒ ▪️: the same card, the two states now distinguishable.
@@ -4482,7 +4459,7 @@ mod tests {
         let mut m = namespaced();
         m.cards[0].icon = DEFAULT_ICON.to_string(); // a current daemon resolves the default
         m.cards[2].icon = String::new(); // an older daemon's `#[serde(default)]` blank
-        for name in ["afkd::self_develop", "afkd::宽字符服务_夜间构建"] {
+        for name in ["afkd.self_develop", "afkd.宽字符服务_夜间构建"] {
             for ev in [
                 ServiceEvent::Stopping {
                     service: name.into(),
@@ -4498,19 +4475,19 @@ mod tests {
 
         // (a) the grouped list, both icon spellings.
         assert_eq!(
-            only_glyph(&view(&m, m.started), "afkd::self_develop"),
+            only_glyph(&view(&m, m.started), "afkd.self_develop"),
             STOPPED_ICON,
             "the resolved-🔹 card stops to ▪️"
         );
         assert_eq!(
-            only_glyph(&view(&m, m.started), "afkd::宽字符服务_夜间构建"),
+            only_glyph(&view(&m, m.started), "afkd.宽字符服务_夜间构建"),
             STOPPED_ICON,
             "the blank-icon card stops to ▪️ through the same fallback"
         );
         // The armed, idle sibling on the same board still wears 🔹 — the column now answers
         // "is anything switched off?" precisely because the two differ.
         assert_eq!(
-            only_glyph(&view(&m, m.started), "afkd::afkd_selfdev"),
+            only_glyph(&view(&m, m.started), "afkd.afkd_selfdev"),
             DEFAULT_ICON
         );
 
@@ -4524,8 +4501,8 @@ mod tests {
                 .any(|r| matches!(r.kind, RowKind::Group { .. })),
             "flat view carries no group header"
         );
-        assert_eq!(only_glyph(&flat, "afkd::self_develop"), STOPPED_ICON);
-        assert_eq!(only_glyph(&flat, "afkd::宽字符服务_夜间构建"), STOPPED_ICON);
+        assert_eq!(only_glyph(&flat, "afkd.self_develop"), STOPPED_ICON);
+        assert_eq!(only_glyph(&flat, "afkd.宽字符服务_夜间构建"), STOPPED_ICON);
         m.apply_intent(crate::model::UiIntent::ViewToggle);
 
         // (c) the run view's pinned header, through the shared `service_row` seam — and its
@@ -4717,13 +4694,13 @@ mod tests {
             "afkd.conf",
             now,
             vec![
-                CardModel::seed("afkd::宽字符服务_夜间构建", "Every 6h", true),
+                CardModel::seed("afkd.宽字符服务_夜间构建", "Every 6h", true),
                 CardModel::seed(
-                    "afkd::a_very_long_leaf_name_that_outruns_the_service_column",
+                    "afkd.a_very_long_leaf_name_that_outruns_the_service_column",
                     "Filesystem",
                     false,
                 ),
-                CardModel::seed("afkd::afkd_selfdev", "Kanban", false),
+                CardModel::seed("afkd.afkd_selfdev", "Kanban", false),
             ],
         );
         for card in &mut m.cards {
@@ -5011,18 +4988,18 @@ mod tests {
         assert!(TREE_TOP_LEVEL_INDENT.chars().all(|c| c == ' '));
     }
 
-    /// The shared nested fixture (`crate::model::testkit::nested`), parked and fully expanded —
-    /// the state every nested render assertion below reads. Parking pins the small 🔹 so the
-    /// rendered cells can be asserted byte for byte.
-    fn nested_open() -> DashboardModel {
-        let mut m = crate::model::testkit::nested();
+    /// The shared grouped fixture (`crate::model::testkit::grouped_board`), parked and fully
+    /// expanded — the state every grouped render assertion below reads. Parking pins the small 🔹 so
+    /// the rendered cells can be asserted byte for byte.
+    fn grouped_open() -> DashboardModel {
+        let mut m = crate::model::testkit::grouped_board();
         park(&mut m);
         m.apply_intent(crate::model::UiIntent::GroupExpandAll);
         m
     }
 
-    /// Select the row whose `Row::name` identity is `name` (a service's qualified name, or —
-    /// since ADR-0073 — a group header's full path) by **driving the real cursor keys**, and
+    /// Select the row whose `Row::name` identity is `name` (a service's qualified name, or a
+    /// group header's package) by **driving the real cursor keys**, and
     /// return the fresh view.
     fn select_named(m: &mut DashboardModel, name: &str) -> ListView {
         let idx = view(m, m.started)
@@ -5040,31 +5017,24 @@ mod tests {
     }
 
     #[test]
-    fn nested_group_connectors_indent_one_level_per_segment() {
-        // The whole nested tree, rendered. One header per segment spelling only its own
-        // leaf and nothing after it — no count at any of the four depths, which is what a
-        // transitive `ops`/`db`/`backup` chain would otherwise restate once per level.
-        // One connector step per level, and a `│` continuation under a parent that still
-        // has a sibling below it (`selfdev` is followed by `top`, so its members carry the
-        // bar; `db` is last under `ops`, so its subtree carries the blank). The bare `loose`
-        // row keeps today's connector-less top-level indent, and the depth-3 wide-CJK leaf
-        // lands three connectors in.
-        let m = nested_open();
+    fn group_members_hang_one_connector_under_their_header() {
+        // The whole grouped tree, rendered. One header per package spelling its name and
+        // nothing after it — no count. Its members hang one connector in, `├─` down to the
+        // last one's `└─`, each spelling only its leaf; the bare `loose` row keeps the
+        // connector-less top-level indent, and the wide-CJK leaf lands one connector in.
+        let m = grouped_open();
         let v = view(&m, m.started);
         let cells: Vec<&str> = v.rows.iter().map(|r| r.service.as_str()).collect();
         assert_eq!(
             cells,
             [
                 "⊟ 📦 afkd",
-                "├─ ⊟ 📦 selfdev",
-                "│  ├─ 🔹 builder",
-                "│  └─ 🔹 critic",
+                "├─ 🔹 builder",
+                "├─ 🔹 critic",
                 "└─ 🔹 top",
                 "  🔹 loose",
-                "⊟ 📦 ops",
-                "└─ ⊟ 📦 db",
-                "   └─ ⊟ 📦 backup",
-                "      └─ 🔹 夜間",
+                "⊟ 📦 backup",
+                "└─ 🔹 夜間",
                 "⊟ 📦 selfdev",
                 "└─ 🔹 standalone",
             ]
@@ -5077,7 +5047,7 @@ mod tests {
         // row's prefix is exactly what the run tree's own `connector_prefix` paints for that
         // row's guides + connector (the mirror of `treeview::gutter_reuses_connector_prefix`),
         // with one `TREE_GUIDE_W` column per strict ancestor below the root.
-        let m = nested_open();
+        let m = grouped_open();
         let rows = m.visible_rows();
         let guides = tree_guides(&rows);
         let v = view(&m, m.started);
@@ -5114,44 +5084,6 @@ mod tests {
                 "the service tree uses the run tree's fixed guide columns"
             );
         }
-    }
-
-    #[test]
-    fn a_nested_row_shows_only_its_leaf_segment() {
-        // On a `::` path both display surfaces agree on the leaf — a member row's
-        // name (through `displayed_name`'s `Leaf` style, which strips the card's whole ancestor
-        // path since the group *is* that path) and a header's own segment (through
-        // `leaf_segment`, the header rule, via `group_row_label`) — so a depth-3 leaf loses all
-        // three ancestors, not one.
-        let m = nested_open();
-        let v = view(&m, m.started);
-        for card in m.visible_cards().filter(|c| !c.group.is_empty()) {
-            assert_eq!(
-                displayed_name(card, NameStyle::Leaf),
-                leaf_segment(&card.name),
-                "the row name and the shared leaf rule agree for {}",
-                card.name
-            );
-        }
-        let deep = m
-            .visible_cards()
-            .find(|c| c.name.ends_with("夜間"))
-            .expect("the depth-3 card");
-        assert_eq!(displayed_name(deep, NameStyle::Leaf), "夜間");
-        // The header spells its own leaf too — and its identity keeps the full path.
-        let header = v
-            .rows
-            .iter()
-            .find(|r| r.name == "ops::db::backup")
-            .expect("the depth-2 header");
-        assert!(header
-            .service
-            .ends_with(&group_row_label(false, leaf_segment("ops::db::backup")).0));
-        assert!(
-            !header.service.contains("::"),
-            "no ancestor path leaks into the cell: {:?}",
-            header.service
-        );
     }
 
     #[test]
@@ -5237,18 +5169,18 @@ mod tests {
 
     #[test]
     fn name_range_addresses_the_displayed_name() {
-        // `Row::name_range` locates the displayed name by construction, so its one invariant —
-        // it addresses *exactly* the displayed name inside the composed cell — has to hold on
-        // every row kind, in both views. Driven over the nested fixture (a
-        // three-level wide-CJK leaf, a bare top-level row, nested group headers) with the
-        // deepest card marked an **orphan**, so its cell carries the 🪦 marker immediately
-        // before the name — the composed prefix a search-based range would trip over. Slicing with
-        // `[..]` is itself the char-boundary proof: a mid-codepoint range panics here.
-        let mut m = nested_open();
+        // `Row::name_range` locates the displayed name by construction, so its one invariant — it
+        // addresses *exactly* the displayed name inside the composed cell — has to hold on every
+        // row kind, in both views. Driven over the grouped fixture (a wide-CJK leaf, a bare
+        // top-level row, group headers) with the wide-CJK card marked an **orphan**, so its cell
+        // carries the 🪦 marker immediately before the name — the composed prefix a search-based
+        // range would trip over. Slicing with `[..]` is itself the char-boundary proof: a
+        // mid-codepoint range panics here.
+        let mut m = grouped_open();
         m.cards
             .iter_mut()
-            .find(|c| c.name == "ops::db::backup::夜間")
-            .expect("the depth-3 card")
+            .find(|c| c.name == "backup.夜間")
+            .expect("the wide-CJK card")
             .orphan = true;
         for flat in [false, true] {
             if flat {
@@ -5291,16 +5223,9 @@ mod tests {
                     RowKind::Group { .. } => {
                         headers += 1;
                         assert_eq!(
-                            displayed,
-                            leaf_segment(&row.name),
-                            "flat={flat}: the header's range addresses its own leaf segment: {:?}",
+                            displayed, row.name,
+                            "flat={flat}: the header's range addresses its package: {:?}",
                             row.service
-                        );
-                        // Since ADR-0073 a header spells only its leaf (pinned by
-                        // `a_nested_row_shows_only_its_leaf_segment`), never its path.
-                        assert!(
-                            !displayed.contains("::"),
-                            "a header spells no path today: {displayed:?}"
                         );
                         // Nothing trails a header's name any more, so its range ends at the
                         // cell's end — exactly the shape the service arm asserts above.
@@ -5318,7 +5243,7 @@ mod tests {
                     }
                     // A lane row's range addresses the lane's displayed name — which, unlike
                     // a service's and a header's, is **not** the cell's tail: the section's
-                    // four number columns follow it on the same composed line. The nested
+                    // four number columns follow it on the same composed line. The grouped
                     // fixture holds no lane, so the live pass is the stamped `queue_board`
                     // below.
                     RowKind::Queue { .. } => {
@@ -5336,11 +5261,11 @@ mod tests {
             );
             assert_eq!(
                 headers,
-                if flat { 0 } else { 6 },
+                if flat { 0 } else { 3 },
                 "flat view emits no group headers"
             );
         }
-        // The lane arm, driven for real: the nested fixture carries no queue, so run the same
+        // The lane arm, driven for real: the grouped fixture carries no queue, so run the same
         // invariant over the queue fixture — width-stamped, or the name column would floor at
         // its minimum and every lane name would render elided (which the invariant still
         // holds for, but vacuously against the *canonical* name it is meant to address).
@@ -5388,7 +5313,7 @@ mod tests {
     fn flat_rows_render_fully_qualified_names_with_no_group_row() {
         // Every flat row is a bare top-level service cell — the icon flush at
         // the cell's own column 0 (flat view reserves nothing for a chevron it never draws) then
-        // the **whole** `a::b::c` name, so the two `refine` services are told apart. No header,
+        // the **whole** `package.name`, so the two `refine` services are told apart. No header,
         // no chevron, no `📜`/`📦` group icon, no tree connector.
         let m = flat_open();
         let v = view(&m, m.started);
@@ -5396,11 +5321,11 @@ mod tests {
         assert_eq!(
             cells,
             [
-                "🔹 lunchbox::refine",
-                "🔹 lunchbox::promo",
-                "🔹 internal::refine",
+                "🔹 lunchbox.refine",
+                "🔹 lunchbox.promo",
+                "🔹 internal.refine",
                 "🔹 standalone",
-                "🔹 ops::db::backup::夜間",
+                "🔹 backup.夜間",
             ]
         );
         for row in &v.rows {
@@ -5423,7 +5348,7 @@ mod tests {
     fn flat_service_column_fits_the_qualified_names() {
         // The content-fit column is measured through `expanded_rows`, which follows the
         // flat flag — so it reserves the *qualified* spelling that actually renders (wider than
-        // the grouped view's leaves, and wider still for the depth-3 wide-CJK name).
+        // the grouped view's leaves, and wider still for the wide-CJK name).
         let flat = flat_open();
         let width = view(&flat, flat.started).service_content_width;
         let widest = view(&flat, flat.started)
@@ -5469,14 +5394,14 @@ mod tests {
         grouped.apply_intent(crate::model::UiIntent::GroupExpandAll);
         let header = select_named(&mut grouped, "lunchbox").footer_text();
         assert!(header.contains("v flat"), "group-row footer: {header:?}");
-        let service = select_named(&mut grouped, "lunchbox::refine").footer_text();
+        let service = select_named(&mut grouped, "lunchbox.refine").footer_text();
         assert!(
             service.contains("v flat"),
             "service-row footer: {service:?}"
         );
 
         let mut m = flat_open();
-        let flat = select_named(&mut m, "ops::db::backup::夜間").footer_text();
+        let flat = select_named(&mut m, "backup.夜間").footer_text();
         assert!(flat.contains("v grouped"), "flat footer: {flat:?}");
         assert!(!flat.contains("v flat"), "flat footer: {flat:?}");
     }
@@ -5489,7 +5414,7 @@ mod tests {
         let mut m = crate::model::testkit::ambiguous_leaves();
         park(&mut m);
         m.apply_intent(crate::model::UiIntent::GroupExpandAll);
-        for name in ["lunchbox", "lunchbox::refine"] {
+        for name in ["lunchbox", "lunchbox.refine"] {
             select_named(&mut m, name);
             let footer =
                 crate::legend::render_text(&list_view(&m, m.started, Keys::from(&keymap)).footer);
@@ -5504,7 +5429,7 @@ mod tests {
         // datum through the *same* `Keys` table, so they must never disagree about the glyph or
         // the destination they advertise. Asserted over one shared fixture — the production boot
         // model (`testkit::namespaced_boot`, colliding leaves, a bare service between namespaces
-        // and a depth-3 wide-CJK name) — read on both sides of one `ViewToggle`, rather than two
+        // and a wide-CJK name) — read on both sides of one `ViewToggle`, rather than two
         // hand-written expected strings.
         let mut m = crate::model::testkit::namespaced_boot();
         park(&mut m);
@@ -5526,7 +5451,7 @@ mod tests {
             // Boot lands on the first service, so the service arm of the footer is up without a
             // navigation step; in grouped view re-seat the cursor on a *service* so both passes
             // read the same footer arm (the header arm has its own literal label).
-            select_named(&mut m, "lunchbox::refine");
+            select_named(&mut m, "lunchbox.refine");
             let footer = view(&m, m.started).footer_text();
             let legend = crate::legend::render_text(&crate::help::help_lines(
                 m.ui.view(),
@@ -5563,11 +5488,11 @@ mod tests {
 
     #[test]
     fn the_footer_reports_the_lens_state_on_every_arm() {
-        // The lens's state rides its own key cell — `b busy ○` off, `b busy ●` on, never
-        // both — on the service-row, group-header **and** no-selection arms, and always as the
-        // last cell of the movement/view category, immediately before `/ find`. Over the
-        // adversarial namespaced fixture (colliding leaves, a bare service, a depth-3 wide-CJK
-        // name), so the arms are reached the way a real board reaches them.
+        // The lens's state rides its own key cell — `b busy ○` off, `b busy ●` on, never both
+        // — on the service-row, group-header **and** no-selection arms, and always as the last cell
+        // of the movement/view category, immediately before `/ find`. Over the adversarial packaged
+        // fixture (colliding leaves, a bare service, a wide-CJK name), so the arms are reached the
+        // way a real board reaches them.
         let mut m = crate::model::testkit::ambiguous_leaves();
         park(&mut m);
         m.apply_intent(crate::model::UiIntent::GroupExpandAll);
@@ -5575,8 +5500,8 @@ mod tests {
         // `Crashed` alarm — so the group-header and service-row arms are reachable with the
         // lens both off and on, and the lens is really hiding the other three rather than
         // being a no-op over the fixture.
-        m.cards[0].badge = Badge::Busy; // lunchbox::refine
-        m.cards[4].badge = Badge::Crashed; // ops::db::backup::夜間
+        m.cards[0].badge = Badge::Busy; // lunchbox.refine
+        m.cards[4].badge = Badge::Crashed; // backup.夜間
 
         // The three arms: a group header, a service row, and no selection at all (a needle
         // nothing matches, which is also the board a lens can empty).
@@ -5585,7 +5510,7 @@ mod tests {
                 select_named(m, "lunchbox");
             }),
             ("service row", |m| {
-                select_named(m, "ops::db::backup::夜間");
+                select_named(m, "backup.夜間");
             }),
             ("no selection", |m| {
                 m.apply_intent(crate::model::UiIntent::FilterBegin);
@@ -5668,7 +5593,7 @@ mod tests {
             other => panic!("the lens hint is a pressable key: {other:?}"),
         };
         for want_footer in ["busy ○", "busy ●"] {
-            select_named(&mut m, "lunchbox::refine");
+            select_named(&mut m, "lunchbox.refine");
             let footer = view(&m, m.started).footer_text();
             let legend = crate::legend::render_text(&crate::help::help_lines(
                 m.ui.view(),
@@ -5706,7 +5631,7 @@ mod tests {
                 select_named(m, "lunchbox");
             }),
             ("service row", |m| {
-                select_named(m, "ops::db::backup::夜間");
+                select_named(m, "backup.夜間");
             }),
             ("no selection", |m| {
                 m.apply_intent(crate::model::UiIntent::FilterBegin);
@@ -5751,7 +5676,7 @@ mod tests {
         // The lane keys gate on the **selection naming a lane**, not on its badge: the two
         // cells are always present (the footer's shape is a constant of the arm) and only
         // their weight moves. Three selections over the adversarial name set — a service on a
-        // wide-glyph `::`-qualified lane, a service on none, and a group header, which is not
+        // wide-glyph package-qualified lane, a service on none, and a group header, which is not
         // a card and so can never take them.
         let mut m = crate::model::testkit::ambiguous_leaves();
         park(&mut m);
@@ -5761,14 +5686,14 @@ mod tests {
         let on_lane = m
             .cards
             .iter_mut()
-            .find(|c| c.name == "lunchbox::refine")
+            .find(|c| c.name == "lunchbox.refine")
             .expect("the fixture holds it");
-        on_lane.queue = "ops::媒体-gpu".to_string();
+        on_lane.queue = "ops.媒体-gpu".to_string();
         on_lane.queue_parallelism = Some(2);
 
         for (what, name, live) in [
-            ("a card on a lane", "lunchbox::refine", true),
-            ("a card on no lane", "lunchbox::promo", false),
+            ("a card on a lane", "lunchbox.refine", true),
+            ("a card on no lane", "lunchbox.promo", false),
             ("a group header", "lunchbox", false),
         ] {
             select_named(&mut m, name);
@@ -5796,10 +5721,10 @@ mod tests {
         m.apply_intent(crate::model::UiIntent::GroupExpandAll);
         m.cards
             .iter_mut()
-            .find(|c| c.name == "ops::db::backup::夜間")
+            .find(|c| c.name == "backup.夜間")
             .expect("the fixture holds it")
-            .queue = "ops::媒体-gpu".to_string();
-        select_named(&mut m, "ops::db::backup::夜間");
+            .queue = "ops.媒体-gpu".to_string();
+        select_named(&mut m, "backup.夜間");
 
         let legend_of = |keys: Keys<'_>| {
             crate::legend::render_text(&crate::help::help_lines(m.ui.view(), m.is_flat(), keys))
@@ -5878,7 +5803,7 @@ mod tests {
         }
         m.begin_quitting(m.started);
         m.apply_intent(crate::model::UiIntent::FilterBusyToggle);
-        select_named(&mut m, "lunchbox::refine");
+        select_named(&mut m, "lunchbox.refine");
         let v = view(&m, m.started);
         assert_eq!(
             v.footer_cell("b busy ●"),
@@ -5902,49 +5827,12 @@ mod tests {
         assert_eq!(
             painted,
             [
-                "lunchbox::refine", // Stopping — still tearing down
-                "internal::refine", // Busy
-                "standalone",       // Crashed — the alarm stays
+                "lunchbox.refine", // Stopping — still tearing down
+                "internal.refine", // Busy
+                "standalone",      // Crashed — the alarm stays
             ],
             "the lensed quitting board is exactly what has not settled Stopped",
         );
-    }
-
-    #[test]
-    fn a_nested_services_peek_descends_through_every_ancestor_guide() {
-        // The activity peek is indented by the same reconstructed columns its parent row is:
-        // one per ancestor, then the parent's own (a `│` while a sibling still follows below,
-        // else blank), then the icon reserve and the `▏` body bar. A depth-2 member under a
-        // non-last parent therefore reads `│  │  ` before its bar, and the depth-3 leaf under
-        // two last-children reads two blanks.
-        let mut m = nested_open();
-        m.set_list_content_width(120); // a real peek line budgets its rail against this
-        for (svc, want) in [
-            // `afkd::selfdev` still has `top` below it (bar), and `builder` still has
-            // `critic` below it (bar) — two continuations.
-            ("afkd::selfdev::builder", "│  │  "),
-            // Same ancestor bar, but `critic` is the last member — its own column blanks.
-            ("afkd::selfdev::critic", "│     "),
-            // Three last-children deep (`db`, `backup`, the leaf): three blank columns.
-            ("ops::db::backup::夜間", "         "),
-        ] {
-            open_cmd(&mut m, svc, 1);
-            select_named(&mut m, svc);
-            m.apply_intent(crate::model::UiIntent::ToggleCollapse); // peek the service
-            let v = view(&m, m.started);
-            let idx = v.rows.iter().position(|r| r.name == svc).unwrap();
-            let peek = &v.rows[idx + 1];
-            assert!(
-                matches!(peek.kind, RowKind::Peek { .. }),
-                "{svc}: a peek row"
-            );
-            assert!(
-                peek.service.starts_with(&format!("{want} {TREE_BODY_BAR}")),
-                "{svc}: peek gutter {:?} does not lead with {want:?}",
-                peek.service
-            );
-            m.apply_intent(crate::model::UiIntent::ToggleCollapse); // close it again
-        }
     }
 
     #[test]
@@ -6491,12 +6379,12 @@ mod tests {
         m.cards[0].next_run_at = Some(t0 + Duration::from_secs(30 * 60));
         // A namespaced lane, which is what the resolver stamps on a cross-namespace
         // reference — the shape the info view has to render.
-        m.cards[0].queue = "ops::heavy".to_string();
+        m.cards[0].queue = "ops.heavy".to_string();
 
         m.apply(
             crate::event::ServiceEvent::Queued {
                 service: "svc".into(),
-                queue: "ops::heavy".into(),
+                queue: "ops.heavy".into(),
             },
             t0,
         );
@@ -6512,7 +6400,7 @@ mod tests {
             card.in_flight_since, None,
             "nothing is in flight: the wait is not a run"
         );
-        assert_eq!(card.queue, "ops::heavy", "the lane the engine named");
+        assert_eq!(card.queue, "ops.heavy", "the lane the engine named");
         assert!(!card.is_executing(), "a parked run is not executing");
         assert_eq!(m.in_flight_count(), 0, "the header must not count it busy");
 
@@ -7750,7 +7638,7 @@ mod tests {
                     "lunchbox.conf",
                     Instant::now(),
                     vec![CardModel::seed(
-                        "lunchbox::stäubchen-north",
+                        "lunchbox.stäubchen-north",
                         "Every 5m",
                         false,
                     )],
@@ -7765,7 +7653,7 @@ mod tests {
                 if matches!(badge, Badge::Busy) {
                     m.apply(
                         ServiceEvent::RunStarted {
-                            service: "lunchbox::stäubchen-north".into(),
+                            service: "lunchbox.stäubchen-north".into(),
                         },
                         m.started,
                     );
@@ -7775,13 +7663,13 @@ mod tests {
                 match config_state {
                     Some("orphan") => m.apply(
                         ServiceEvent::Orphaned {
-                            service: "lunchbox::stäubchen-north".into(),
+                            service: "lunchbox.stäubchen-north".into(),
                         },
                         m.started,
                     ),
                     Some("stale") => m.apply(
                         ServiceEvent::Staled {
-                            service: "lunchbox::stäubchen-north".into(),
+                            service: "lunchbox.stäubchen-north".into(),
                         },
                         m.started,
                     ),
@@ -7848,7 +7736,7 @@ mod tests {
                 let ft = v.footer_text();
                 for absent in [
                     want_icon.to_string(),
-                    "lunchbox::stäubchen-north".to_string(),
+                    "lunchbox.stäubchen-north".to_string(),
                     "stäubchen".to_string(),
                     "(orphan)".to_string(),
                     "(stale)".to_string(),
@@ -7873,15 +7761,15 @@ mod tests {
 
     #[test]
     fn group_selected_footer_opens_at_a_key_and_names_nothing() {
-        // Selecting a nested header opens the
-        // footer at a key too — no folder icon, no full path, no leaf, no worded member count,
-        // and (it is not a tree row) no connector, guide or chevron. The row itself keeps all
-        // of those, and the collapse hint words the chevron's state.
-        let mut m = nested_open();
-        for path in ["afkd", "afkd::selfdev", "ops"] {
+        // Selecting a header opens the footer at
+        // a key too — no folder icon, no package name, no worded member count, and (it is not
+        // a tree row) no connector, guide or chevron. The row itself keeps all of those, and
+        // the collapse hint words the chevron's state.
+        let mut m = grouped_open();
+        for path in ["afkd", "backup", "selfdev"] {
             let v = select_named(&mut m, path);
             // The group arm's four operator cells are fixed too, so its opening hint is the
-            // same constant — dim here, since a nested header's members are all `Starting`.
+            // same constant — dim here, since a header's members are all `Starting`.
             assert_eq!(
                 v.footer.first(),
                 Some(&Hint::dim_key("s", "start")),
@@ -7889,7 +7777,7 @@ mod tests {
                 v.footer_cells()
             );
             let ft = v.footer_text();
-            for absent in ["📦", "📜", path, leaf_segment(path), "service"] {
+            for absent in ["📦", "📜", path, "service"] {
                 assert!(
                     !ft.contains(absent),
                     "{path}: the footer names {absent:?}: {ft:?}"
@@ -7904,8 +7792,8 @@ mod tests {
             // The row it describes is the tree, and keeps every one of them.
             let row = &v.rows[m.selected_index()];
             assert!(
-                row.service.contains(leaf_segment(path)) && row.service.contains('⊟'),
-                "{path}: the row still spells its leaf under a chevron: {:?}",
+                row.service.contains(path) && row.service.contains('⊟'),
+                "{path}: the row still spells its package under a chevron: {:?}",
                 row.service
             );
         }
@@ -7958,7 +7846,7 @@ mod tests {
         m.apply(
             ServiceEvent::Queued {
                 service: "deploy_stage".into(),
-                queue: "ops::heavy".into(),
+                queue: "ops.heavy".into(),
             },
             m.started,
         );
@@ -8068,7 +7956,7 @@ mod tests {
                 "lunchbox.conf",
                 Instant::now(),
                 vec![CardModel::seed(
-                    "lunchbox::stäubchen-north",
+                    "lunchbox.stäubchen-north",
                     "Every 5m",
                     false,
                 )],
@@ -8770,13 +8658,13 @@ mod tests {
     /// `s` would post it.
     fn a_flash() -> Notice {
         Notice::Refused(crate::notice::Refusal::CardState {
-            service: "lunchbox::デプロイ".into(),
+            service: "lunchbox.デプロイ".into(),
             badge: Badge::Idle,
         })
     }
 
     /// [`a_flash`]'s line.
-    const A_FLASH: &str = "✕ lunchbox::デプロイ is idle";
+    const A_FLASH: &str = "✕ lunchbox.デプロイ is idle";
 
     #[test]
     fn flash_loses_to_typing() {
@@ -11439,7 +11327,7 @@ mod tests {
     }
 
     /// The queue fixture stamped at the section's **own content floor** — the width at which
-    /// the widest lane name (`ops::gpu`) exactly fits past the floor's 50, the very number
+    /// the widest lane name (`ops.gpu`) exactly fits past the floor's 50, the very number
     /// ADR-0025 quotes. Here the section has no slack at all, so `Capacity` sits at
     /// `QUEUE_CAPACITY_MIN` and every golden below is the section's narrow-end picture
     /// (`the_stretch_is_purely_additive_below_its_floor` pins that it is the pre-stretch one,
@@ -11449,7 +11337,7 @@ mod tests {
     fn stamped_queue_board() -> DashboardModel {
         let mut m = crate::model::testkit::queue_board();
         m.set_list_content_width(
-            QUEUE_LANE_PREFIX_W + UnicodeWidthStr::width("ops::gpu") + queue_floor_cols(),
+            QUEUE_LANE_PREFIX_W + UnicodeWidthStr::width("ops.gpu") + queue_floor_cols(),
         );
         m
     }
@@ -11474,13 +11362,13 @@ mod tests {
         // waiter, a lane of capacity 1 with nine stacked behind it, and a 32-wide lane whose bar
         // the floor's field has to cut — so both marks are documented.
         let cols = queue_cols(
-            QUEUE_LANE_PREFIX_W + UnicodeWidthStr::width("ops::gpu") + queue_floor_cols(),
-            UnicodeWidthStr::width("ops::gpu"),
+            QUEUE_LANE_PREFIX_W + UnicodeWidthStr::width("ops.gpu") + queue_floor_cols(),
+            UnicodeWidthStr::width("ops.gpu"),
         );
         assert_eq!(
             cols,
             QueueCols {
-                name: 11,
+                name: 10,
                 capacity: QUEUE_CAPACITY_MIN
             }
         );
@@ -11488,11 +11376,11 @@ mod tests {
             queue_lane_line(cols, lane, parallelism, held, waiting).0
         };
         let header = queue_header_line(cols);
-        let gpu = line("ops::gpu", Some(3), 2, 1);
+        let gpu = line("ops.gpu", Some(3), 2, 1);
         // The over-held lane: capacity 1, two runs holding it, five stacked behind — the
         // bar past its own width, so neither manual's mock can drift back to a clamped one.
-        let cpu = line("ops::cpu", Some(1), 2, 5);
-        let io = line("ops::io", Some(1), 1, 9);
+        let cpu = line("ops.cpu", Some(1), 2, 5);
+        let io = line("ops.io", Some(1), 1, 9);
         let bulk = line("bulk", Some(32), 0, 0);
         let configuration = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -11518,15 +11406,15 @@ mod tests {
         let v = view(&m, m.started);
         assert_eq!(
             queue_header(&v),
-            "Queue         Capacity           Parallelism   Held   Waiting"
+            "Queue        Capacity           Parallelism   Held   Waiting"
         );
         let lines: Vec<String> = queue_cells(&v).into_iter().map(|(_, l)| l).collect();
         assert_eq!(
             lines,
             [
-                "🧵 ops::gpu   ▮▮▯ ╎ ∙            3             2      1",
-                "🧵 ops::io    ▯                  1             0      0",
-                "🧵 wide       ▯▯▯▯▯ +7           12            0      0",
+                "🧵 ops.gpu   ▮▮▯ ╎ ∙            3             2      1",
+                "🧵 ops.io    ▯                  1             0      0",
+                "🧵 wide      ▯▯▯▯▯ +7           12            0      0",
             ]
         );
     }
@@ -11714,32 +11602,32 @@ mod tests {
     /// The widths the stretch is swept over, the first three folded from the section's own
     /// floor rather than picked: `QUEUE_NAME_COL_MIN + queue_floor_cols()` (**56**, the absolute
     /// floor, where the name column sits at its minimum and the two arms of the `max` swap),
-    /// `QUEUE_LANE_PREFIX_W + width("ops::gpu") + queue_floor_cols()` (**61**, the fixture's own
+    /// `QUEUE_LANE_PREFIX_W + width("ops.gpu") + queue_floor_cols()` (**61**, the fixture's own
     /// content floor) and one column above it (**62**); then a stock terminal, the shell
     /// fixtures' 110, and two wide ones — 200 and a 400-column ultrawide, where the slack is
     /// larger than the whole rest of the table. They stay literals so the sweep reads as a
     /// ladder; the folds above are the recipe the next floor move follows.
     const STRETCH_WIDTHS: [usize; 7] = [56, 61, 62, 80, 110, 200, 400];
 
-    /// The queue fixture stamped at content width `w`, with its `ops::io` lane renamed to
+    /// The queue fixture stamped at content width `w`, with its `ops.io` lane renamed to
     /// `lane` — how the adversarial lane names (long, wide-CJK, one cell) are put through the
     /// whole fold → view → row path rather than only through the composer.
     fn queue_board_named(w: usize, lane: &str) -> DashboardModel {
         let mut m = crate::model::testkit::queue_board();
-        for card in m.cards.iter_mut().filter(|c| c.queue == "ops::io") {
+        for card in m.cards.iter_mut().filter(|c| c.queue == "ops.io") {
             card.queue = lane.to_string();
         }
         m.set_list_content_width(w);
         m
     }
 
-    /// The lane names the section has to lay whatever its width: the fixture's own `::`-bearing
-    /// and short ones, a name far longer than any column, a **wide-CJK** one whose every char
-    /// is two cells, and a single-cell one.
+    /// The lane names the section has to lay whatever its width: the fixture's own
+    /// package-qualified and short ones, a name far longer than any column, a **wide-CJK** one
+    /// whose every char is two cells, and a single-cell one.
     const ADVERSARIAL_LANES: [&str; 4] = [
-        "ops::io",
-        "ops::an-extremely-long-lane-name-indeed-yes",
-        "ops::監視サービス夜間",
+        "ops.io",
+        "ops.an-extremely-long-lane-name-indeed-yes",
+        "ops.監視サービス夜間",
         "q",
     ];
 
@@ -11803,7 +11691,7 @@ mod tests {
         // One column below the floor the section still overruns its width, exactly as it did
         // before the stretch: the floor is a floor, not a second regime — the name column
         // squeezes to its own minimum and `Capacity` stops at its.
-        let cols = queue_cols(55, UnicodeWidthStr::width("ops::gpu"));
+        let cols = queue_cols(55, UnicodeWidthStr::width("ops.gpu"));
         assert_eq!(
             cols,
             QueueCols {
@@ -11827,31 +11715,31 @@ mod tests {
         // draw a short line into a full-width band and nothing else on the screen would notice.
         const FIXED_SCREEN: usize = 97;
         let mut m = stretched_at(FIXED_SCREEN);
-        // A second member for the one-wide `ops::io` lane, so its slot has someone to hand to.
-        let mut backfill = CardModel::seed("shipping::io-backfill", "Every 5m", false);
+        // A second member for the one-wide `ops.io` lane, so its slot has someone to hand to.
+        let mut backfill = CardModel::seed("shipping.io-backfill", "Every 5m", false);
         backfill.group = "shipping".to_string();
-        backfill.queue = "ops::io".to_string();
+        backfill.queue = "ops.io".to_string();
         backfill.queue_parallelism = Some(1);
         m.cards.push(backfill);
         let run = Duration::from_secs(42);
         let reel = [
             ServiceEvent::RunStarted {
-                service: "shipping::io-sync".to_string(),
+                service: "shipping.io-sync".to_string(),
             },
             ServiceEvent::Queued {
-                service: "shipping::io-backfill".to_string(),
-                queue: "ops::io".to_string(),
+                service: "shipping.io-backfill".to_string(),
+                queue: "ops.io".to_string(),
             },
             // The handover gap: the slot is free and one member is still waiting at the door.
             ServiceEvent::RunOk {
-                service: "shipping::io-sync".to_string(),
+                service: "shipping.io-sync".to_string(),
                 elapsed: run,
             },
             ServiceEvent::RunStarted {
-                service: "shipping::io-backfill".to_string(),
+                service: "shipping.io-backfill".to_string(),
             },
             ServiceEvent::RunOk {
-                service: "shipping::io-backfill".to_string(),
+                service: "shipping.io-backfill".to_string(),
                 elapsed: run,
             },
         ];
@@ -11886,18 +11774,18 @@ mod tests {
             let io = m
                 .queue_lanes()
                 .iter()
-                .find(|l| l.lane == "ops::io")
+                .find(|l| l.lane == "ops.io")
                 .map(|l| (l.held, l.waiting))
-                .expect("the ops::io lane");
+                .expect("the ops.io lane");
             let (_, line) = lanes
                 .iter()
-                .find(|(name, _)| name == "ops::io")
-                .expect("an ops::io row");
+                .find(|(name, _)| name == "ops.io")
+                .expect("an ops.io row");
             for (col, want) in [(QueueColumn::Held, io.0), (QueueColumn::Waiting, io.1)] {
                 assert_eq!(
                     queue_number(line, cols, col),
                     want.to_string(),
-                    "{step}: ops::io's {col:?} count: {line:?}"
+                    "{step}: ops.io's {col:?} count: {line:?}"
                 );
             }
             held_waiting.push(io);
@@ -11924,7 +11812,7 @@ mod tests {
         // `COLUMN_SPACING`, and on a real line every count opens at its column's first cell
         // whatever the slack.
         let spacing = crate::shell::COLUMN_SPACING as usize;
-        let widest = UnicodeWidthStr::width("ops::gpu");
+        let widest = UnicodeWidthStr::width("ops.gpu");
         for w in STRETCH_WIDTHS {
             let m = stretched_at(w);
             assert_eq!(widest_lane(&m), widest, "the fixture's widest lane");
@@ -11963,7 +11851,7 @@ mod tests {
             }
             // …and on a real line every count begins at its own column's first cell — the
             // retired two-cell field would leave a one-digit one a column right of it.
-            let (line, _, _) = queue_lane_line(cols, "ops::gpu", Some(3), 2, 1);
+            let (line, _, _) = queue_lane_line(cols, "ops.gpu", Some(3), 2, 1);
             for (col, want) in [
                 (QueueColumn::Parallelism, "3"),
                 (QueueColumn::Held, "2"),
@@ -12023,13 +11911,13 @@ mod tests {
         let base_cols = cols_of(&base);
         let (header, want) = lines(&base);
 
-        let renamed_lane = queue_board_named(w, "ops::a-lane-name-fully-forty-two-cells-wide");
+        let renamed_lane = queue_board_named(w, "ops.a-lane-name-fully-forty-two-cells-wide");
         let mut dropped = stretched_at(w);
-        dropped.cards.retain(|c| c.queue != "ops::io");
+        dropped.cards.retain(|c| c.queue != "ops.io");
         let mut added = stretched_at(w);
-        let mut extra = CardModel::seed("ops::new-hand", "Every 5m", false);
+        let mut extra = CardModel::seed("ops.new-hand", "Every 5m", false);
         extra.group = "ops".to_string();
-        extra.queue = "ops::an-added-lane".to_string();
+        extra.queue = "ops.an-added-lane".to_string();
         extra.queue_parallelism = Some(4);
         added.cards.push(extra);
         let mut renamed_service = stretched_at(w);
@@ -12192,14 +12080,14 @@ mod tests {
             (None, 0),
         ] {
             for waiting in [0, 1, QUEUE_WAIT_MAX, QUEUE_WAIT_MAX + 1, 9] {
-                let (line, name, _) = queue_lane_line(cols, "ops::gpu", parallelism, held, waiting);
-                assert_eq!(&line[name], "ops::gpu", "{line:?}");
+                let (line, name, _) = queue_lane_line(cols, "ops.gpu", parallelism, held, waiting);
+                assert_eq!(&line[name], "ops.gpu", "{line:?}");
                 // Slicing at the column origins the order folds yields each cell's own value —
                 // which *is* the claim that every cell stands at the same column on every lane,
                 // whatever the widths and however many wait.
                 assert_eq!(
                     queue_cell(&line, cols, QueueColumn::Queue).trim_end(),
-                    format!("{QUEUE_LANE_GLYPH} ops::gpu")
+                    format!("{QUEUE_LANE_GLYPH} ops.gpu")
                 );
                 let width = match parallelism {
                     Some(n) => n.to_string(),
@@ -12233,7 +12121,7 @@ mod tests {
         // A count of three or more digits is the one deliberate exception: it widens its **own**
         // row's tail and nothing before it, because folding the section's widest count back in
         // would reintroduce the very float this removes.
-        let (long, _, _) = queue_lane_line(cols, "ops::gpu", Some(4), 1, 128);
+        let (long, _, _) = queue_lane_line(cols, "ops.gpu", Some(4), 1, 128);
         assert_eq!(
             cell_at(&long, "128"),
             queue_col_x(cols, QueueColumn::Waiting),
@@ -12258,7 +12146,7 @@ mod tests {
             capacity: QUEUE_CAPACITY_MIN,
         };
         let cells = |parallelism: Option<u32>, held: usize, waiting: usize, col: QueueColumn| {
-            let (line, _, _) = queue_lane_line(cols, "ops::gpu", parallelism, held, waiting);
+            let (line, _, _) = queue_lane_line(cols, "ops.gpu", parallelism, held, waiting);
             queue_cell(&line, cols, col).trim_end().to_string()
         };
         // The fold itself: all of them when they fit, as many as fit beside their own count
@@ -12376,7 +12264,7 @@ mod tests {
                 for held in [0usize, 1, 2, 5, 40] {
                     for waiting in [0, 1, 9, 1_000] {
                         let (line, _, r) =
-                            queue_lane_line(cols, "ops::gpu", parallelism, held, waiting);
+                            queue_lane_line(cols, "ops.gpu", parallelism, held, waiting);
                         let solid = line[r.held.clone()].chars().count();
                         assert!(
                             solid <= held,
@@ -12411,7 +12299,7 @@ mod tests {
             let cols = QueueCols { name: 12, capacity };
             for parallelism in [None, Some(0), Some(1), Some(8), Some(12), Some(32)] {
                 for waiting in [0, 1, 4, 9, 40, 1_000] {
-                    let (line, _, r) = queue_lane_line(cols, "ops::gpu", parallelism, 2, waiting);
+                    let (line, _, r) = queue_lane_line(cols, "ops.gpu", parallelism, 2, waiting);
                     let field = UnicodeWidthStr::width(&line[r.held.start..r.waiting.end]);
                     assert!(
                         field <= capacity,
@@ -12438,7 +12326,7 @@ mod tests {
         );
         for parallelism in [None, Some(0), Some(1), Some(12), Some(32)] {
             for waiting in [0, 1, 5, 20, 1_000] {
-                let (line, _, _) = queue_lane_line(floor, "ops::gpu", parallelism, 1, waiting);
+                let (line, _, _) = queue_lane_line(floor, "ops.gpu", parallelism, 1, waiting);
                 assert_eq!(
                     UnicodeWidthStr::width(queue_cell(&line, floor, QueueColumn::Capacity).as_str()),
                     floor.capacity,
@@ -12449,7 +12337,7 @@ mod tests {
         // The queue behind a lane
         // moves on every frame a run is queued or admitted, and none of that redraws the bar.
         let bar_of = |waiting: usize| {
-            let (line, _, r) = queue_lane_line(cols, "ops::gpu", Some(12), 3, waiting);
+            let (line, _, r) = queue_lane_line(cols, "ops.gpu", Some(12), 3, waiting);
             line[r.held.start..r.free.end].to_string()
         };
         for waiting in [1, 4, 5, 40, 1_000] {
@@ -12480,7 +12368,7 @@ mod tests {
         // A count wider than the `Waiting` label outgrows its own column and widens its **own**
         // row's tail — the section's one deliberate exception, so it is read off the line's
         // end, not its column. `Waiting` is the last column, so nothing stands right of it.
-        let (long, _, _) = queue_lane_line(cols, "ops::gpu", Some(8), 8, 128);
+        let (long, _, _) = queue_lane_line(cols, "ops.gpu", Some(8), 8, 128);
         assert!(long.ends_with("128"), "{long:?}");
     }
 
@@ -12520,32 +12408,32 @@ mod tests {
         // with the lead door and stack their waiters behind it. The lines are pinned whole, so
         // the two bar-less ones are told apart by a byte rather than by inference.
         let cols = QueueCols {
-            name: 11,
+            name: 10,
             capacity: QUEUE_CAPACITY_MIN,
         };
-        let (draining, _, _) = queue_lane_line(cols, "ops::gpu", Some(2), 4, 1);
+        let (draining, _, _) = queue_lane_line(cols, "ops.gpu", Some(2), 4, 1);
         assert_eq!(
             draining,
-            "🧵 ops::gpu   ▮▮▮▮ ╎ ∙           2             4      1"
+            "🧵 ops.gpu   ▮▮▮▮ ╎ ∙           2             4      1"
         );
         // Paused at `0` and still holding one: the run is on the row where it used to be
         // invisible, and the three-cell door after it is what says the pips are not bar cells.
-        let (held_paused, _, _) = queue_lane_line(cols, "ops::gpu", Some(0), 1, 5);
+        let (held_paused, _, _) = queue_lane_line(cols, "ops.gpu", Some(0), 1, 5);
         assert_eq!(
             held_paused,
-            "🧵 ops::gpu   ▮ ╎ ∙∙∙∙∙          0             1      5"
+            "🧵 ops.gpu   ▮ ╎ ∙∙∙∙∙          0             1      5"
         );
         // An unknown width holding two: the cell still says it does not know, and the bar still
         // says what the lane holds — the `?` and the holders are independent facts.
-        let (held_unknown, _, _) = queue_lane_line(cols, "ops::gpu", None, 2, 1);
+        let (held_unknown, _, _) = queue_lane_line(cols, "ops.gpu", None, 2, 1);
         assert_eq!(
             held_unknown,
-            "🧵 ops::gpu   ▮▮ ╎ ∙             ?             2      1"
+            "🧵 ops.gpu   ▮▮ ╎ ∙             ?             2      1"
         );
-        let (unknown, _, _) = queue_lane_line(cols, "ops::gpu", None, 0, 5);
+        let (unknown, _, _) = queue_lane_line(cols, "ops.gpu", None, 0, 5);
         assert_eq!(
             unknown,
-            "🧵 ops::gpu   ╎ ∙∙∙∙∙            ?             0      5"
+            "🧵 ops.gpu   ╎ ∙∙∙∙∙            ?             0      5"
         );
         assert_eq!(queue_number(&unknown, cols, QueueColumn::Parallelism), "?");
         assert_eq!(
@@ -12556,10 +12444,10 @@ mod tests {
         // A width of zero, with five waiting on it: the number is the width, the `Capacity` field
         // is the door and five pips with nothing inside it, and `Waiting` still carries the
         // whole count.
-        let (zero, _, _) = queue_lane_line(cols, "ops::gpu", Some(0), 0, 5);
+        let (zero, _, _) = queue_lane_line(cols, "ops.gpu", Some(0), 0, 5);
         assert_eq!(
             zero,
-            "🧵 ops::gpu   ╎ ∙∙∙∙∙            0             0      5"
+            "🧵 ops.gpu   ╎ ∙∙∙∙∙            0             0      5"
         );
         assert_eq!(
             queue_number(&zero, cols, QueueColumn::Parallelism),
@@ -12582,10 +12470,10 @@ mod tests {
         );
         // The one case the field is still exactly blank: no bar **and** nobody waiting, so
         // there is no door standing on its own.
-        let (idle, _, _) = queue_lane_line(cols, "ops::gpu", Some(0), 0, 0);
+        let (idle, _, _) = queue_lane_line(cols, "ops.gpu", Some(0), 0, 0);
         assert_eq!(
             idle,
-            "🧵 ops::gpu                      0             0      0"
+            "🧵 ops.gpu                      0             0      0"
         );
         assert_eq!(
             queue_cell(&idle, cols, QueueColumn::Capacity).trim_end(),
@@ -12620,7 +12508,7 @@ mod tests {
         let none = String::new();
         // A wide-CJK lane name rides every case, so the offsets are checked past a multi-byte,
         // double-width prefix — the exact input a byte-counted `find` gets wrong.
-        for lane in ["ops::gpu", "監視サービス"] {
+        for lane in ["ops.gpu", "監視サービス"] {
             for (parallelism, held, waiting, want_held, want_free, want_fence, want_pips) in [
                 // The stock lane: two held, one free, one waiting.
                 (
@@ -12818,9 +12706,9 @@ mod tests {
         // A bar-less lane **nobody waits on** collapses all four runs onto the field's own
         // offset, which is exactly where a lane that *does* draw a bar starts — the empty
         // ranges are in the right place, not at 0.
-        let (drawn, _, bar) = queue_lane_line(cols, "ops::gpu", Some(3), 2, 1);
+        let (drawn, _, bar) = queue_lane_line(cols, "ops.gpu", Some(3), 2, 1);
         for parallelism in [None, Some(0)] {
-            let (line, _, capacity) = queue_lane_line(cols, "ops::gpu", parallelism, 0, 0);
+            let (line, _, capacity) = queue_lane_line(cols, "ops.gpu", parallelism, 0, 0);
             let at = bar.held.start;
             assert_eq!(
                 (
@@ -12836,7 +12724,7 @@ mod tests {
         // …and with waiters only its two **bar** runs do: the door opens the field at that
         // same offset and the pips stand behind it.
         for parallelism in [None, Some(0)] {
-            let (line, _, capacity) = queue_lane_line(cols, "ops::gpu", parallelism, 0, 5);
+            let (line, _, capacity) = queue_lane_line(cols, "ops.gpu", parallelism, 0, 5);
             let at = bar.held.start;
             assert_eq!(
                 (capacity.held.clone(), capacity.free.clone()),
@@ -12864,8 +12752,8 @@ mod tests {
         // Both pairs carry the **same** `Capacity` width: the comparison is about the name column,
         // and letting the sink differ between them would quietly make it one about the sink.
         for lane in [
-            "ops::an-extremely-long-lane-name-indeed-yes",
-            "ops::監視サービス夜間",
+            "ops.an-extremely-long-lane-name-indeed-yes",
+            "ops.監視サービス夜間",
         ] {
             let roomy = QueueCols {
                 name: 60,
@@ -13057,7 +12945,7 @@ mod tests {
             name: 40,
             capacity: QUEUE_CAPACITY_MIN,
         };
-        let (line, name_range, _) = queue_lane_line(cols, "ops::gpu", Some(3), 2, 1);
+        let (line, name_range, _) = queue_lane_line(cols, "ops.gpu", Some(3), 2, 1);
         let lead = &line[..name_range.start];
         for icon in [
             DEFAULT_ICON,
@@ -13081,14 +12969,14 @@ mod tests {
 
     #[test]
     fn a_lane_row_puts_exactly_one_space_between_its_lead_and_its_name() {
-        // Over the lane names that actually break things — a bare word, a `::`-qualified name,
-        // a CJK-wide one whose cells outrun its chars, and one long enough that
-        // `truncate_width` elides it into the narrow column.
+        // Over the lane names that actually break things — a bare word, a package-qualified name,
+        // a CJK-wide one whose cells outrun its chars, and one long enough that `truncate_width`
+        // elides it into the narrow column.
         for lane in [
             "bulk",
-            "ops::gpu",
-            "週次::レポート",
-            "ops::gpu::render::preview::thumbnails",
+            "ops.gpu",
+            "週次.レポート",
+            "ops.gpu_render_preview_thumbnails",
         ] {
             for name in [12, 40] {
                 let cols = QueueCols {
@@ -13125,14 +13013,14 @@ mod tests {
                 .rows
                 .iter()
                 .find_map(|row| match (&row.kind, row.name.as_str()) {
-                    (RowKind::Queue { parallelism, .. }, "ops::gpu") => Some(*parallelism),
+                    (RowKind::Queue { parallelism, .. }, "ops.gpu") => Some(*parallelism),
                     _ => None,
                 })
         };
         assert_eq!(parallelism(&m), Some(Some(3)));
         m.apply(
             ServiceEvent::QueueParallelism {
-                queue: "ops::gpu".to_string(),
+                queue: "ops.gpu".to_string(),
                 parallelism: 7,
             },
             m.started,
@@ -13140,7 +13028,7 @@ mod tests {
         assert_eq!(parallelism(&m), Some(Some(7)));
         assert_eq!(
             queue_cells(&view(&m, m.started))[0].1,
-            "🧵 ops::gpu   ▮▮▯▯▯▯▯ ╎ ∙        7             2      1",
+            "🧵 ops.gpu   ▮▮▯▯▯▯▯ ╎ ∙        7             2      1",
             "the bar grew with the width"
         );
     }
@@ -13156,7 +13044,7 @@ mod tests {
         assert_eq!(before.len(), 3, "the fixture's three lanes");
         m.apply(
             ServiceEvent::QueueParallelism {
-                queue: "ops::gpu".to_string(),
+                queue: "ops.gpu".to_string(),
                 parallelism: 8,
             },
             m.started,
@@ -13176,14 +13064,14 @@ mod tests {
         // and the fold-over-lane-names-only are both for.
         m.apply(
             ServiceEvent::Queued {
-                service: "shipping::io-sync".to_string(),
-                queue: "ops::io".to_string(),
+                service: "shipping.io-sync".to_string(),
+                queue: "ops.io".to_string(),
             },
             m.started,
         );
         m.apply(
             ServiceEvent::RunStarted {
-                service: "ops::gpu-thumb".to_string(),
+                service: "ops.gpu-thumb".to_string(),
             },
             m.started,
         );
@@ -13304,12 +13192,12 @@ mod tests {
         // no inspect key (`o`/`i`/`Enter`), and no lane name: the selection bar says which row
         // it describes.
         let mut m = queue_board();
-        // Onto `ops::gpu`, the lane whose name a footer naming its selection could not hide
+        // Onto `ops.gpu`, the lane whose name a footer naming its selection could not hide
         // inside a label (unlike `wide`, which lives inside the word `widen`).
         m.apply_intent(crate::model::UiIntent::SelectLast);
         m.apply_intent(crate::model::UiIntent::SelectUp);
         m.apply_intent(crate::model::UiIntent::SelectUp);
-        assert_eq!(m.selected_queue().map(|(l, _)| l), Some("ops::gpu"));
+        assert_eq!(m.selected_queue().map(|(l, _)| l), Some("ops.gpu"));
         let v = view(&m, m.started);
         let cells = v.footer_cells();
         assert_eq!(
@@ -13323,7 +13211,7 @@ mod tests {
         );
         let ft = v.footer_text();
         for absent in [
-            "start", "stop", "run now", "restart", "output", "info", "peek", "Queues", "ops::",
+            "start", "stop", "run now", "restart", "output", "info", "peek", "Queues", "ops.",
         ] {
             assert!(
                 !ft.contains(absent),
