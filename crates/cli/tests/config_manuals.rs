@@ -3465,8 +3465,9 @@ fn v1_service_words(doc: &str) -> Vec<(usize, String)> {
 fn concepts_names_no_v1_service_identity_or_lane_parallelism() {
     // The concepts page is where a reader first learns what a service *is*. v1 taught
     // `::`-namespaced names and a lane's `parallelism`; v2 has `<package>.<name>`
-    // identities, a package being a directory, and a lane sized by `capacity`. Neither v1
-    // word holds a retired-word gate of its own, so this one keeps them off the page.
+    // identities, a package being a directory, and a lane sized by `capacity`. The `::`
+    // name holds no retired-word gate of its own, so this one keeps it off the page, and
+    // keeps `parallelism` off it beside `no_retired_words.rs`, which reads every page.
     let offenders: Vec<String> = v1_service_words(CONCEPTS_MD)
         .into_iter()
         .map(|(line, word)| format!("docs/concepts.md:{line}: {word}"))

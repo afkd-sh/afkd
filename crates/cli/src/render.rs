@@ -25,10 +25,10 @@ const TAGLINE: &str = "Turn tasks from a configurable source into AI-driven chan
 const DOCS_URL: &str = "https://afkd.sh";
 
 /// Label-column width for the `COMMANDS`/`OPTIONS` two-column rows. Two clear of the longest
-/// label the sections ship (`queue [NAME] [WIDTH]`, 20), so every description starts at one
+/// label the sections ship (`queue [NAME] [CAPACITY]`, 23), so every description starts at one
 /// column — a label at or past this width pushes its own out, which
 /// `the_commands_section_lists_every_control_verb_in_one_column` holds the block to.
-const ITEM_WIDTH: usize = 22;
+const ITEM_WIDTH: usize = 25;
 
 /// Label-column width for the (wider) `EXAMPLES` invocations.
 const EXAMPLE_WIDTH: usize = 24;
@@ -190,7 +190,7 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     )?;
     // The five one-shot control verbs (ADR-0079 §2a). `SERVICE` is bare, not `<SERVICE>`:
     // brackets mean *optional* in this file and the positional is required. The longest label
-    // in the column is `queue [NAME] [WIDTH]` below, whose two optional positionals do take
+    // in the column is `queue [NAME] [CAPACITY]` below, whose two optional positionals do take
     // brackets.
     row(
         out,
@@ -228,8 +228,8 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     // optional, so both are bracketed — no lane lists them all, a lane alone reads one.
     row(
         out,
-        "queue [NAME] [WIDTH]",
-        "Read or set a queue lane's parallelism on a running daemon.",
+        "queue [NAME] [CAPACITY]",
+        "Read or set a queue lane's capacity on a running daemon.",
         ITEM_WIDTH,
     )?;
     writeln!(out)?;
@@ -747,11 +747,11 @@ pub(crate) fn control_usage_line(verb: afkd_app::ControlVerb) -> String {
     )
 }
 
-/// The usage line for `afkd queue NAME WIDTH` given a width that is not a whole number in
-/// `0..=MAX_QUEUE_PARALLELISM` (ADR-0079 §2h), written to stderr before anything dials. The
+/// The usage line for `afkd queue NAME CAPACITY` given a capacity that is not a whole number in
+/// `0..=MAX_QUEUE_CAPACITY` (ADR-0079 §2h), written to stderr before anything dials. The
 /// [`control_usage`] twin: plain `afkd: <message>`; the caller exits 2 (usage).
 ///
-/// Refusing here is not a duplicated validation. The daemon *clamps* an out-of-range width
+/// Refusing here is not a duplicated validation. The daemon *clamps* an out-of-range capacity
 /// into the accepted band and answers with what the lane ended up holding, so
 /// `afkd queue heavy 99` would otherwise quietly do 32 — a number the operator did not ask
 /// for, and one a script would go on to trust.
@@ -759,14 +759,14 @@ pub(crate) fn queue_usage() {
     eprintln!("{}", queue_usage_line());
 }
 
-/// The exact `afkd queue` width refusal, split from [`queue_usage`] so a unit test pins the
+/// The exact `afkd queue` capacity refusal, split from [`queue_usage`] so a unit test pins the
 /// wording without capturing process stderr (the [`control_usage_line`] idiom). The bound is
-/// **interpolated** from `MAX_QUEUE_PARALLELISM`, never restated, so it cannot drift from the
+/// **interpolated** from `MAX_QUEUE_CAPACITY`, never restated, so it cannot drift from the
 /// band the config layer and the daemon enforce.
 pub(crate) fn queue_usage_line() -> String {
-    let max = afkd_app::afkd_lang::MAX_QUEUE_PARALLELISM;
+    let max = afkd_app::afkd_lang::MAX_QUEUE_CAPACITY;
     format!(
-        "afkd: queue parallelism must be a whole number from 0 to {max}: \
+        "afkd: queue capacity must be a whole number from 0 to {max}: \
          afkd queue NAME [0-{max}]"
     )
 }
@@ -1653,12 +1653,12 @@ mod tests {
     #[test]
     fn the_boundary_width_labels_separate_from_their_descriptions() {
         // A *shipped* label on each width boundary, so the min-gutter rule is exercised by
-        // the real help screen and not only by `row`'s synthetic tests: `queue [NAME] [WIDTH]`
+        // the real help screen and not only by `row`'s synthetic tests: `queue [NAME] [CAPACITY]`
         // sits 2 short of ITEM_WIDTH (the exactly-2 gutter, the role `validate [PATH]` played
         // against the old 17) and the `trace` example overruns EXAMPLE_WIDTH (the clamped-to-2
         // gutter, which only starts at a 23-character label).
         let text = plain("0.1.0");
-        assert!(text.contains("queue [NAME] [WIDTH]  Read"), "{text}");
+        assert!(text.contains("queue [NAME] [CAPACITY]  Read"), "{text}");
         assert!(text.contains("afkd trace svc/260714-...  Render"), "{text}");
     }
 
@@ -1731,7 +1731,7 @@ mod tests {
         // The alignment property `ITEM_WIDTH` exists for, which nothing pinned before: every
         // row's description starts at the same column. A label at or past the width silently
         // pushes its own description out (`row` clamps the gutter to 2), so the block would
-        // misalign with no test failing — `queue [NAME] [WIDTH]` is 20 and clears 22 by two.
+        // misalign with no test failing — `queue [NAME] [CAPACITY]` is 23 and clears 25 by two.
         for section in [("COMMANDS", "OPTIONS"), ("OPTIONS", "EXAMPLES")] {
             let rows = section_rows(&text, section.0, section.1);
             let columns: std::collections::BTreeSet<usize> =
@@ -1783,10 +1783,10 @@ mod tests {
             .map(|(label, _)| label)
             .collect();
         assert!(
-            labels.contains(&"queue [NAME] [WIDTH]".to_string()),
-            "`queue [NAME] [WIDTH]` is not a COMMANDS row: {labels:?}"
+            labels.contains(&"queue [NAME] [CAPACITY]".to_string()),
+            "`queue [NAME] [CAPACITY]` is not a COMMANDS row: {labels:?}"
         );
-        for wrong in ["queue", "queue NAME", "queue NAME WIDTH"] {
+        for wrong in ["queue", "queue NAME", "queue NAME CAPACITY"] {
             assert!(
                 !labels.contains(&wrong.to_string()),
                 "`{wrong}` misstates the verb's grammar: {labels:?}"
@@ -1947,14 +1947,14 @@ mod tests {
     #[test]
     fn the_queue_usage_line_names_its_bound_from_the_constant() {
         // The `runs [SERVICE]` row's rule, applied to a refusal: the accepted band is
-        // **rebuilt** from `MAX_QUEUE_PARALLELISM` rather than restated, so a bound changed in
+        // **rebuilt** from `MAX_QUEUE_CAPACITY` rather than restated, so a bound changed in
         // one constant cannot leave the CLI refusing by the old number. A hard-coded `32`
         // here would not catch that, so the expectation is composed the same way.
-        let max = afkd_app::afkd_lang::MAX_QUEUE_PARALLELISM;
+        let max = afkd_app::afkd_lang::MAX_QUEUE_CAPACITY;
         assert_eq!(
             queue_usage_line(),
             format!(
-                "afkd: queue parallelism must be a whole number from 0 to {max}: \
+                "afkd: queue capacity must be a whole number from 0 to {max}: \
                  afkd queue NAME [0-{max}]"
             )
         );

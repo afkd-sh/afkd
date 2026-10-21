@@ -604,7 +604,7 @@ impl Lowering {
 
     fn queue(&mut self, queue: &ir::Queue, order: usize) -> Queue {
         let origin = &queue.origin;
-        let mut parallelism = 1;
+        let mut capacity = 1;
         for setting in &queue.settings.entries {
             let at = At {
                 file: &origin.file,
@@ -612,7 +612,7 @@ impl Lowering {
             };
             match (&*setting.key, &setting.value) {
                 ("capacity", ir::SettingValue::Value(Value::Int(n))) => match usize::try_from(*n) {
-                    Ok(n) => parallelism = n,
+                    Ok(n) => capacity = n,
                     Err(_) => self.error(at, format!("capacity: {n} is not a lane capacity")),
                 },
                 (key, _) => self.error(at, format!("queue setting `{key}` is not lowered")),
@@ -621,7 +621,7 @@ impl Lowering {
         Queue {
             name: origin.identity.clone(),
             namespace: namespace(origin),
-            parallelism,
+            capacity,
             line: origin.line,
             file: origin.file.clone(),
             order,

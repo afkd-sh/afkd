@@ -1,5 +1,5 @@
 //! The **one owner** of every line the status line can show (ADR-0025's footer, precedence
-//! 2). A [`Notice`] carries *data* — a verb, a count, a badge, a lane's width, the daemon's
+//! 2). A [`Notice`] carries *data* — a verb, a count, a badge, a lane's capacity, the daemon's
 //! own prose — and [`Notice::text`] is the single renderer that turns it into the line;
 //! [`DashboardModel::flash`](crate::model::DashboardModel::flash) takes nothing else, so no
 //! caller anywhere in the tree can mint a raw status string.
@@ -10,7 +10,7 @@
 //!   modal's `{Verb} {count} {noun}` shape off the same [`Verb`] table, with the count being
 //!   the dispatched (post-gate) set: `Starting deploy`, `Force-stopping 2 stuck services`.
 //! - **Report** — a fact about the daemon, not about a press. Subject-first, Title case:
-//!   `Queue ops · parallelism set to 4`, `Config reloaded · 1 added, 2 changed`.
+//!   `Queue ops · capacity set to 4`, `Config reloaded · 1 added, 2 changed`.
 //! - **Refusal** — nothing happened. Opens with `✕ ` (the glyph the poisoned-card footer
 //!   note already opens a line with), then a sentence-case clause — or the service / lane
 //!   name it opens on, verbatim (ADR-0032's lowercase-data exemption). A state word inside
@@ -38,14 +38,14 @@ pub enum Notice {
     /// Nothing happened (class **Refusal**) — a gate swallowed the key, or the daemon
     /// no-op'd it after all.
     Refused(Refusal),
-    /// A lane's live width, after any key that moved it or a reload that put it back
-    /// (class **Report**). `parallelism` is the width the lane *holds* — the daemon's
+    /// A lane's live capacity, after any key that moved it or a reload that put it back
+    /// (class **Report**). `capacity` is the capacity the lane *holds* — the daemon's
     /// answer after its clamp — so `0` is a declared pause and reads as one.
     Lane {
         /// The lane's name.
         queue: String,
-        /// The width it now holds; `0` is a pause.
-        parallelism: u32,
+        /// The capacity it now holds; `0` is a pause.
+        capacity: u32,
     },
     /// The daemon's own reload verdict, passed through (class **Report**, or **Refusal**
     /// when `failed`). The client reads the failure from the frame's structured
@@ -227,13 +227,10 @@ impl Notice {
             Notice::Ack(ack) => ack.text(),
             Notice::Refused(refusal) => format!("{REFUSED}{}", refusal.text()),
             // `0` is a *declared pause* with its own semantics in the engine's lane
-            // (`queue.rs`), not a width of zero — so it is named, not printed.
-            Notice::Lane {
-                queue,
-                parallelism: 0,
-            } => format!("Queue {queue} paused"),
-            Notice::Lane { queue, parallelism } => {
-                format!("Queue {queue} · parallelism set to {parallelism}")
+            // (`queue.rs`), not a capacity of zero — so it is named, not printed.
+            Notice::Lane { queue, capacity: 0 } => format!("Queue {queue} paused"),
+            Notice::Lane { queue, capacity } => {
+                format!("Queue {queue} · capacity set to {capacity}")
             }
             // Passed through verbatim: the daemon owns this sentence, and it is the same
             // bytes a scripted `afkd reload` reads off stderr. Only the class glyph is ours.
@@ -343,7 +340,7 @@ pub(crate) enum NoticeKind {
     AckFanout,
     /// `Reloading config`.
     AckReload,
-    /// `Queue ops · parallelism set to 4`.
+    /// `Queue ops · capacity set to 4`.
     Lane,
     /// `Queue ops paused` — the same variant, the other line shape.
     LanePaused,
@@ -440,7 +437,7 @@ impl Notice {
             Notice::Ack(Ack::Service { .. }) => NoticeKind::AckService,
             Notice::Ack(Ack::Fanout { .. }) => NoticeKind::AckFanout,
             Notice::Ack(Ack::Reload) => NoticeKind::AckReload,
-            Notice::Lane { parallelism: 0, .. } => NoticeKind::LanePaused,
+            Notice::Lane { capacity: 0, .. } => NoticeKind::LanePaused,
             Notice::Lane { .. } => NoticeKind::Lane,
             Notice::Reload { failed: true, .. } => NoticeKind::ReloadFailed,
             Notice::Reload { failed: false, .. } => NoticeKind::Reload,
@@ -484,15 +481,15 @@ fn sample(kind: NoticeKind) -> Notice {
         NoticeKind::AckReload => Notice::Ack(Ack::Reload),
         NoticeKind::Lane => Notice::Lane {
             queue: "ops.heavy".to_string(),
-            parallelism: 4,
+            capacity: 4,
         },
         NoticeKind::LanePaused => Notice::Lane {
             queue: "ops.heavy".to_string(),
-            parallelism: 0,
+            capacity: 0,
         },
         NoticeKind::Reload => Notice::Reload {
             message: "Config reloaded · 1 added, 2 changed · 1 queue restored to declared \
-                      parallelism"
+                      capacity"
                 .to_string(),
             failed: false,
         },
@@ -558,7 +555,7 @@ mod tests {
     }
 
     /// Anti-vacuity: a `sample` arm that builds the wrong shape (a `LanePaused` sample with
-    /// `parallelism: 4`, say) would silently render the *other* line and leave its own
+    /// `capacity: 4`, say) would silently render the *other* line and leave its own
     /// unguarded. The census's kinds must equal `ALL`, in order, with no duplicates.
     #[test]
     fn the_census_covers_every_kind() {
@@ -674,14 +671,14 @@ mod tests {
             (
                 Notice::Lane {
                     queue: svc("ops"),
-                    parallelism: 4,
+                    capacity: 4,
                 },
-                "Queue ops · parallelism set to 4",
+                "Queue ops · capacity set to 4",
             ),
             (
                 Notice::Lane {
                     queue: svc("ops"),
-                    parallelism: 0,
+                    capacity: 0,
                 },
                 "Queue ops paused",
             ),
@@ -832,7 +829,7 @@ mod tests {
             assert_eq!(refused.text(), format!("✕ {name} has nothing to do"));
             let lane = Notice::Lane {
                 queue: name.to_string(),
-                parallelism: 0,
+                capacity: 0,
             };
             assert_eq!(lane.text(), format!("Queue {name} paused"));
         }

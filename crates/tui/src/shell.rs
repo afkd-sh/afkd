@@ -44,7 +44,7 @@ use crate::infoview::{
 };
 use crate::keys::{self, act, Keys};
 use crate::layout::{
-    self, card_icon, list_view, plan_header, Align, CapacityRanges, Column, ListView, Row, RowKind,
+    self, card_icon, list_view, plan_header, Align, Column, ListView, Row, RowKind, UsageRanges,
     COLUMN_ORDER, TREE_BODY_BAR, TREE_CONNECTOR_LAST, TREE_CONNECTOR_MID,
 };
 use crate::legend::{self, Hint};
@@ -108,13 +108,13 @@ pub enum Control {
     /// (`cancel_confirm`); nothing reaches the wire.
     ConfirmCancelled,
     /// `+`: widen the **selected** service's queue lane by one. Neutral — no lane type
-    /// reaches the shell: the app resolves the selected card's lane and the parallelism it is
-    /// currently showing, and sends one absolute `Command::QueueParallelism`. A selection that
+    /// reaches the shell: the app resolves the selected card's lane and the capacity it is
+    /// currently showing, and sends one absolute `Command::QueueCapacity`. A selection that
     /// names no lane (a lane-less service, a group header) is a gated no-op app-side.
     QueueWiden,
     /// `-`: narrow the **selected** service's queue lane by one — [`QueueWiden`]'s twin, on
     /// the same terms. Narrowing never stops an in-flight run; the lane simply admits nobody
-    /// new until it is back under the new parallelism.
+    /// new until it is back under the new capacity.
     ///
     /// [`QueueWiden`]: Control::QueueWiden
     QueueNarrow,
@@ -1558,13 +1558,13 @@ fn render_peek_rails(
 /// section therefore borrows no geometry from the table above it, in either direction.
 ///
 /// A lane's line carries one style axis besides the selection bar, built by
-/// [`queue_lane_spans`]: the `Capacity` field's three runs hued from the badge roles the two
+/// [`queue_lane_spans`]: the `Usage` field's three runs hued from the badge roles the two
 /// rows above already state — held is `▶ Busy`'s accent, a waiting pip `▷ Queued`'s pre-run
 /// step, a free cell the muted recede. The header's line carries [`Modifier::BOLD`] instead,
 /// the same weight [`render_list`] gives the list's own column-header row. Both ride **here**
 /// rather than in a cell because the whole line escapes the grid: the spans are built from the
 /// composed string and only then clipped span-wise ([`elide_spans`]), never the other way
-/// around — eliding the string first would invalidate the byte offsets [`CapacityRanges`]
+/// around — eliding the string first would invalidate the byte offsets [`UsageRanges`]
 /// address and silently flatten the line back to one raw span.
 ///
 /// Each row keeps `row_style(selected, palette)`, the neutral selection style its row takes
@@ -1581,12 +1581,12 @@ fn render_queue_rows(
     for (d, row) in view.rows.iter().enumerate() {
         // The section's two kinds, and which of them is the header: the one that spells no
         // bar to hue, and carries its own weight instead.
-        let capacity = match &row.kind {
+        let usage = match &row.kind {
             RowKind::QueuesHeader => None,
-            RowKind::Queue { capacity, .. } => Some(capacity),
+            RowKind::Queue { usage, .. } => Some(usage),
             _ => continue,
         };
-        let header = capacity.is_none();
+        let header = usage.is_none();
         // Only rows in the visible window (below the scroll offset, above the body floor). The
         // header eats the first body row, so a row's screen offset is `1 + (d - offset)`.
         if d < offset {
@@ -1602,9 +1602,9 @@ fn render_queue_rows(
             ..table
         };
         let selected = Some(d) == view.selected;
-        let spans = match capacity {
+        let spans = match usage {
             None => vec![Span::raw(row.service.clone())],
-            Some(capacity) => queue_lane_spans(row.service.as_str(), capacity, selected, palette),
+            Some(usage) => queue_lane_spans(row.service.as_str(), usage, selected, palette),
         };
         let mut style = row_style(selected, palette);
         if header {
@@ -1622,8 +1622,8 @@ fn render_queue_rows(
 /// the last cell on a single trailing `…`), and nothing after it.
 ///
 /// Clipping the spans rather than the string is what lets [`render_queue_rows`] compose the
-/// line, split its `Capacity` runs off it, and only *then* fit it to the rect: the shared
-/// helper returns a **new** `String`, so eliding first would leave [`CapacityRanges`]
+/// line, split its `Usage` runs off it, and only *then* fit it to the rect: the shared
+/// helper returns a **new** `String`, so eliding first would leave [`UsageRanges`]
 /// addressing a string that no longer exists and [`styled_partition`] would degrade the whole
 /// line to one flat span — the bar's hues lost silently, at exactly the widths where part of
 /// it still paints.
@@ -2793,7 +2793,7 @@ fn styled_partition(cell: &str, runs: &[(Range<usize>, Style)]) -> Vec<Span<'sta
 }
 
 /// Split a **lane** row's composed line ([`layout::queue_lane_line`]) into its styled runs: the
-/// four runs of its `Capacity` field take the roles they already mean two rows above — a held `▮`
+/// four runs of its `Usage` field take the roles they already mean two rows above — a held `▮`
 /// is a lane-mate badged `▶ Busy`, a waiting `∙` one badged `▷ Queued`, and a free `▯` is
 /// nothing, so it recedes. The `╎` fence between the two runs is nothing either, so it recedes
 /// with the free cells; each run's own `+N` rides that run's style, which is what keeps two
@@ -2806,25 +2806,25 @@ fn styled_partition(cell: &str, runs: &[(Range<usize>, Style)]) -> Vec<Span<'sta
 /// lane's `Busy`/`Checking` members and any still draining a run, and the bar is a count, not
 /// a census, so there is no cell *i* to match against member *i* (ADR-0025).
 ///
-/// The [`CapacityRanges`] come down from the layout that composed them — the shell never scans the
+/// The [`UsageRanges`] come down from the layout that composed them — the shell never scans the
 /// rendered line for `▮`/`▯`/`╎`/`∙`, because a lane name is user-supplied and could spell one.
 /// The name itself is drawn raw at full weight, its separators included. **Pure**.
 fn queue_lane_spans(
     cell: &str,
-    capacity: &CapacityRanges,
+    usage: &UsageRanges,
     selected: bool,
     palette: Palette,
 ) -> Vec<Span<'static>> {
     let recede = recede_style(true, selected, palette);
     let runs = [
         (
-            capacity.held.clone(),
+            usage.held.clone(),
             badge_style(Badge::Busy, selected, palette),
         ),
-        (capacity.free.clone(), recede),
-        (capacity.fence.clone(), recede),
+        (usage.free.clone(), recede),
+        (usage.fence.clone(), recede),
         (
-            capacity.waiting.clone(),
+            usage.waiting.clone(),
             badge_style(Badge::Queued, selected, palette),
         ),
     ];
@@ -3018,7 +3018,7 @@ fn row_cell<'a>(
             // separator has nothing to spell in any column. The `Queues` section's header and
             // its lane rows are emptied for the same reason as the real peek: both lines
             // escape the grid whole and are overpainted from column 0 by
-            // [`render_queue_rows`], which is also where the lane's `Capacity` hues live.
+            // [`render_queue_rows`], which is also where the lane's `Usage` hues live.
             RowKind::Peek { status: Some(_) }
             | RowKind::Spacer
             | RowKind::QueuesHeader
@@ -4420,7 +4420,7 @@ mod tests {
         assert_eq!(list_with(&none, key('+')), Control::Continue);
         assert_eq!(list_with(&none, key('-')), Control::Continue);
 
-        // A quit serves a lane width (ADR-0026, 2026-10-07): a lane whose services' band has
+        // A quit serves a capacity change (ADR-0026, 2026-10-07): a lane whose services' band has
         // not been reached still runs work, so `quitting_refuses` lets both through — the
         // display side's `REFUSED_WHILE_QUITTING` and the dispatch gate read one table.
         assert!(!quitting_refuses(&Control::QueueWiden));
@@ -12457,7 +12457,7 @@ mod tests {
                 ("help overlay", help),
                 ("confirm modal", confirm),
                 // The `Queues` section, which `depth_fixture` sets no lane on at all: its
-                // capacity bar's three hues are coloured cells the other three cases never paint.
+                // usage bar's three hues are coloured cells the other three cases never paint.
                 ("queues section", stamped_queue_board(w)),
             ]
         };
@@ -17766,13 +17766,13 @@ mod tests {
         m
     }
 
-    /// The queue fixture whose `ops.io` lane is **paused** — `parallelism 0` (65c087f6), a
-    /// width the lane really holds, so the number reads `0` and only the bar goes. No fixture
+    /// The queue fixture whose `ops.io` lane is **paused** — `capacity 0` (65c087f6), a
+    /// capacity the lane really holds, so the number reads `0` and only the bar goes. No fixture
     /// on the board carries one otherwise, and it is the second of the two bar-less shapes.
     fn paused_lane_board(w: u16) -> crate::model::DashboardModel {
         let mut m = stamped_queue_board(w);
         for card in m.cards.iter_mut().filter(|c| c.queue == "ops.io") {
-            card.queue_parallelism = Some(0);
+            card.queue_capacity = Some(0);
         }
         m
     }
@@ -17783,33 +17783,33 @@ mod tests {
     fn paused_lane_with_waiters_board(w: u16) -> crate::model::DashboardModel {
         let mut m = stamped_queue_board(w);
         for card in m.cards.iter_mut().filter(|c| c.queue == "ops.io") {
-            card.queue_parallelism = Some(0);
+            card.queue_capacity = Some(0);
             card.badge = Badge::Queued;
         }
         m
     }
 
     /// The queue fixture whose `ops.gpu` lane is **narrowed under its holders** — the two
-    /// members the board badges `▶ Busy`/`◎ Checking` still hold it while `parallelism` has
-    /// dropped to `1`, the shape `QueueSlot::set_parallelism` leaves behind ("narrowing never
-    /// touches a live guard"). No other fixture on the board is over its width, and it is the
+    /// members the board badges `▶ Busy`/`◎ Checking` still hold it while `capacity` has
+    /// dropped to `1`, the shape `QueueSlot::set_capacity` leaves behind ("narrowing never
+    /// touches a live guard"). No other fixture on the board is over its capacity, and it is the
     /// one shape whose bar runs past the capacity the lane declares.
     fn over_held_lane_board(w: u16) -> crate::model::DashboardModel {
         let mut m = stamped_queue_board(w);
         for card in m.cards.iter_mut().filter(|c| c.queue == "ops.gpu") {
-            card.queue_parallelism = Some(1);
+            card.queue_capacity = Some(1);
         }
         m
     }
 
-    /// The queue fixture whose `ops.io` lane has **no width at all** — every member reports
+    /// The queue fixture whose `ops.io` lane has **no capacity at all** — every member reports
     /// `None` (wire skew, or a card that learned its lane from a live `Queued` event), so the
-    /// lane reads `?` under `Parallelism`. The first of the two bar-less shapes, and the one no
+    /// lane reads `?` under `Capacity`. The first of the two bar-less shapes, and the one no
     /// other fixture on the board carries.
-    fn no_width_lane_board(w: u16) -> crate::model::DashboardModel {
+    fn no_capacity_lane_board(w: u16) -> crate::model::DashboardModel {
         let mut m = stamped_queue_board(w);
         for card in m.cards.iter_mut().filter(|c| c.queue == "ops.io") {
-            card.queue_parallelism = None;
+            card.queue_capacity = None;
         }
         m
     }
@@ -17825,15 +17825,15 @@ mod tests {
             .unwrap_or_else(|| panic!("the `{lane}` lane row"))
     }
 
-    /// The [`CapacityRanges`] a lane row carries, for a test that has already matched its kind.
-    fn lane_capacity(row: &Row) -> &CapacityRanges {
+    /// The [`UsageRanges`] a lane row carries, for a test that has already matched its kind.
+    fn lane_usage(row: &Row) -> &UsageRanges {
         match &row.kind {
-            RowKind::Queue { capacity, .. } => capacity,
+            RowKind::Queue { usage, .. } => usage,
             other => panic!("not a lane row: {other:?}"),
         }
     }
 
-    /// Assert every cell of the `Capacity` run at `range` paints what the composed `line` put
+    /// Assert every cell of the `Usage` run at `range` paints what the composed `line` put
     /// there, in exactly the style `want` asks for over a row painted `row` — and hand back the
     /// `(fg, modifier)` pair observed, for the caller's pairwise-distinctness fold.
     ///
@@ -17841,7 +17841,7 @@ mod tests {
     /// the range's byte start, so a range that missed its glyphs fails here rather than passing
     /// on a neighbour's cells: this checks the layout's arithmetic as much as the paint. An
     /// empty run panics rather than passing vacuously.
-    fn assert_capacity_run(
+    fn assert_usage_run(
         buf: &ratatui::buffer::Buffer,
         y: u16,
         line: &str,
@@ -17873,12 +17873,12 @@ mod tests {
         (fg, modifier)
     }
 
-    /// The four runs of a lane row's `Capacity` field, each with the helper production asks for
+    /// The four runs of a lane row's `Usage` field, each with the helper production asks for
     /// its style. One list, so a render assertion and a selected-row assertion cannot drift
     /// into two vocabularies — and so a re-hued badge moves both. The fence is nothing, like
     /// the free cells it stands beside, so it takes their recede — which is why the pairwise
     /// distinctness fold below runs over the **three** roles that must differ, not over this.
-    fn capacity_roles(selected: bool, palette: Palette) -> [(&'static str, Style); 4] {
+    fn usage_roles(selected: bool, palette: Palette) -> [(&'static str, Style); 4] {
         [
             ("held", badge_style(Badge::Busy, selected, palette)),
             ("free", recede_style(true, selected, palette)),
@@ -17889,7 +17889,7 @@ mod tests {
 
     #[test]
     fn a_painted_lane_row_hues_its_held_free_and_waiting_runs() {
-        // The four runs inside a lane's `Capacity` field
+        // The four runs inside a lane's `Usage` field
         // take the roles the badges two rows above already state — a held `▮` is a lane-mate
         // badged `▶ Busy`, a waiting `∙` one badged `▷ Queued`, and a free `▯` is nothing, so
         // it recedes; the `╎` fence between the two runs is nothing either, so it recedes with
@@ -17905,16 +17905,16 @@ mod tests {
         ] {
             let view = list_view(&m, m.started, stock());
             let (d, row) = lane_row(&view, lane);
-            let capacity = lane_capacity(row);
+            let usage = lane_usage(row);
             // The ranges slice the glyph runs they claim — built from the constants, not typed
             // — so the render half below cannot be reading the wrong cells, and the counts are
             // the fixture's own (`▮▮▯ ╎ ∙`: two runs holding a lane of capacity 3, one run waiting).
             assert_eq!(
                 (
-                    &row.service[capacity.held.clone()],
-                    &row.service[capacity.free.clone()],
-                    &row.service[capacity.fence.clone()],
-                    &row.service[capacity.waiting.clone()]
+                    &row.service[usage.held.clone()],
+                    &row.service[usage.free.clone()],
+                    &row.service[usage.fence.clone()],
+                    &row.service[usage.waiting.clone()]
                 ),
                 (
                     run(crate::layout::QUEUE_CELL_HELD, 2).as_str(),
@@ -17929,17 +17929,12 @@ mod tests {
                 let terminal = render_list_buf(&m, w, h, palette);
                 let buf = terminal.backend().buffer();
                 let y = LIST_TITLE_ROWS + 1 + d as u16;
-                let ranges = [
-                    &capacity.held,
-                    &capacity.free,
-                    &capacity.fence,
-                    &capacity.waiting,
-                ];
-                let seen: Vec<(Color, Modifier)> = capacity_roles(false, palette)
+                let ranges = [&usage.held, &usage.free, &usage.fence, &usage.waiting];
+                let seen: Vec<(Color, Modifier)> = usage_roles(false, palette)
                     .into_iter()
                     .zip(ranges)
                     .map(|((what, want), range)| {
-                        assert_capacity_run(
+                        assert_usage_run(
                             buf,
                             y,
                             &row.service,
@@ -17974,7 +17969,7 @@ mod tests {
                 // …and the four-run partition still reconstructs the composed line byte for
                 // byte: a run out of order degrades the whole cell to one flat, colourless
                 // span behind a `debug_assert`, which is a silent loss of every hue above.
-                let spans = queue_lane_spans(&row.service, capacity, false, palette);
+                let spans = queue_lane_spans(&row.service, usage, false, palette);
                 let rebuilt: String = spans.iter().map(|s| s.content.as_ref()).collect();
                 assert_eq!(
                     rebuilt, row.service,
@@ -17991,28 +17986,28 @@ mod tests {
     #[test]
     fn an_over_held_lane_hues_its_extra_cell_like_the_one_beside_it() {
         // A lane draining a narrow draws one `▮` per holder, the
-        // one past its declared width included, and that extra cell is the **same** glyph in
-        // the **same** style as the one inside the width — the field gains no fourth glyph and
-        // no new hue, and what tells the two apart is the `Parallelism` count beside it. Its
+        // one past its declared capacity included, and that extra cell is the **same** glyph in
+        // the **same** style as the one inside the capacity — the field gains no fourth glyph and
+        // no new hue, and what tells the two apart is the `Capacity` count beside it. Its
         // free run is structurally empty (the bar's target is the holder count, so every cell
         // is held), which is why this is a sibling of
         // `a_painted_lane_row_hues_its_held_free_and_waiting_runs` rather than a leg inside its
-        // four-range loop — `assert_capacity_run` panics on an empty run. Every expectation is
-        // **asked** from `capacity_roles`, so a re-hued `▶ Busy` moves this with production.
+        // four-range loop — `assert_usage_run` panics on an empty run. Every expectation is
+        // **asked** from `usage_roles`, so a re-hued `▶ Busy` moves this with production.
         let (w, h) = (110u16, 21u16);
         let run = |glyph: char, n: usize| -> String { std::iter::repeat_n(glyph, n).collect() };
         let (m, lane) = (over_held_lane_board(w), "ops.gpu");
         let view = list_view(&m, m.started, stock());
         let (d, row) = lane_row(&view, lane);
-        let capacity = lane_capacity(row);
+        let usage = lane_usage(row);
         // The ranges first, built from the constants: two held cells for the fixture's two
         // holders on a one-wide lane, no free cell at all, then the door and its one pip.
         assert_eq!(
             (
-                &row.service[capacity.held.clone()],
-                &row.service[capacity.free.clone()],
-                &row.service[capacity.fence.clone()],
-                &row.service[capacity.waiting.clone()]
+                &row.service[usage.held.clone()],
+                &row.service[usage.free.clone()],
+                &row.service[usage.fence.clone()],
+                &row.service[usage.waiting.clone()]
             ),
             (
                 run(crate::layout::QUEUE_CELL_HELD, 2).as_str(),
@@ -18023,8 +18018,8 @@ mod tests {
             "{lane}: the ranges do not address an over-held bar: {:?}",
             row.service
         );
-        // …and the fixture really is over its width: the model's own fold reads a width of `1`
-        // holding `2`, so the two `▮` above are the `Held` count and the `Parallelism` cell
+        // …and the fixture really is over its capacity: the model's own fold reads a capacity of `1`
+        // holding `2`, so the two `▮` above are the `Held` count and the `Capacity` cell
         // beside them is what resolves them against a full two-wide lane.
         let fold = m
             .queue_lanes()
@@ -18032,26 +18027,26 @@ mod tests {
             .find(|l| l.lane == lane)
             .expect("the fixture's own lane");
         assert_eq!(
-            (fold.parallelism, fold.held),
+            (fold.capacity, fold.held),
             (Some(1), 2),
-            "{lane}: the fixture is not over its width"
+            "{lane}: the fixture is not over its capacity"
         );
         for palette in [Palette::Ansi, Palette::Rgb, Palette::Plain] {
             let terminal = render_list_buf(&m, w, h, palette);
             let buf = terminal.backend().buffer();
             let y = LIST_TITLE_ROWS + 1 + d as u16;
-            let roles = capacity_roles(false, palette);
-            // `assert_capacity_run` holds **every** cell of the run to one style, so driving the
-            // whole two-cell `▮` run through it *is* the claim that the cell past the width
+            let roles = usage_roles(false, palette);
+            // `assert_usage_run` holds **every** cell of the run to one style, so driving the
+            // whole two-cell `▮` run through it *is* the claim that the cell past the capacity
             // paints like the one inside it.
             let seen: Vec<(Color, Modifier)> = [
-                (&roles[0], &capacity.held),
-                (&roles[2], &capacity.fence),
-                (&roles[3], &capacity.waiting),
+                (&roles[0], &usage.held),
+                (&roles[2], &usage.fence),
+                (&roles[3], &usage.waiting),
             ]
             .into_iter()
             .map(|((what, want), range)| {
-                assert_capacity_run(
+                assert_usage_run(
                     buf,
                     y,
                     &row.service,
@@ -18075,7 +18070,7 @@ mod tests {
             // …and the partition still reconstructs the composed line byte for byte with an
             // empty free run between the bar and the door: out of order it would degrade to
             // one flat, colourless span behind a `debug_assert`.
-            let spans = queue_lane_spans(&row.service, capacity, false, palette);
+            let spans = queue_lane_spans(&row.service, usage, false, palette);
             let rebuilt: String = spans.iter().map(|s| s.content.as_ref()).collect();
             assert_eq!(
                 rebuilt, row.service,
@@ -18104,22 +18099,17 @@ mod tests {
         let view = list_view(&m, m.started, stock());
         assert_eq!(view.selected, Some(d), "the cursor sits on the lane row");
         let row = &view.rows[d];
-        let capacity = lane_capacity(row).clone();
+        let usage = lane_usage(row).clone();
         for palette in [Palette::Ansi, Palette::Rgb, Palette::Plain] {
             let terminal = render_list_buf(&m, w, h, palette);
             let buf = terminal.backend().buffer();
             let y = LIST_TITLE_ROWS + 1 + d as u16;
-            let ranges = [
-                &capacity.held,
-                &capacity.free,
-                &capacity.fence,
-                &capacity.waiting,
-            ];
-            let seen: Vec<(Color, Modifier)> = capacity_roles(true, palette)
+            let ranges = [&usage.held, &usage.free, &usage.fence, &usage.waiting];
+            let seen: Vec<(Color, Modifier)> = usage_roles(true, palette)
                 .into_iter()
                 .zip(ranges)
                 .map(|((what, want), range)| {
-                    assert_capacity_run(
+                    assert_usage_run(
                         buf,
                         y,
                         &row.service,
@@ -18176,8 +18166,8 @@ mod tests {
     #[test]
     fn a_barless_or_paused_lane_paints_no_hued_cell() {
         // The two shapes with neither capacity nor a holder to
-        // picture — a lane whose width the daemon has not sent (`?`) and a **paused** one
-        // (`parallelism 0`), each holding nothing — draw no bar, and with nobody standing
+        // picture — a lane whose capacity the daemon has not sent (`?`) and a **paused** one
+        // (`capacity 0`), each holding nothing — draw no bar, and with nobody standing
         // behind them no door and no pip either, so all four runs are empty at the field's own
         // offset and there is nothing to hue. It is *holding nothing* that empties the field
         // and not the pause: `queue_board`'s only `ops.io` member is badged `Idle`, so neither
@@ -18189,25 +18179,25 @@ mod tests {
         // bar, not nothing.
         let (w, h) = (110u16, 21u16);
         for (m, lane) in [
-            (no_width_lane_board(w), "ops.io"),
+            (no_capacity_lane_board(w), "ops.io"),
             (paused_lane_board(w), "ops.io"),
         ] {
             let view = list_view(&m, m.started, stock());
             let (d, row) = lane_row(&view, lane);
-            let capacity = lane_capacity(row);
-            let empty = capacity.held.start..capacity.held.start;
+            let usage = lane_usage(row);
+            let empty = usage.held.start..usage.held.start;
             assert_eq!(
                 (
-                    capacity.held.clone(),
-                    capacity.free.clone(),
-                    capacity.fence.clone(),
-                    capacity.waiting.clone()
+                    usage.held.clone(),
+                    usage.free.clone(),
+                    usage.fence.clone(),
+                    usage.waiting.clone()
                 ),
                 (empty.clone(), empty.clone(), empty.clone(), empty),
                 "{lane}: a lane with no capacity and no holder has runs off the field's offset"
             );
             assert!(
-                row.service.get(capacity.waiting.clone()).is_some(),
+                row.service.get(usage.waiting.clone()).is_some(),
                 "{lane}: an absent run must still be `get`-able: {:?}",
                 row.service
             );
@@ -18242,32 +18232,32 @@ mod tests {
 
     #[test]
     fn a_paused_lane_with_waiters_hues_its_door_and_its_pips() {
-        // A lane paused at `parallelism 0` with a
-        // lane-mate badged `▷ Queued` behind it opens its `Capacity` field with the door and
+        // A lane paused at `capacity 0` with a
+        // lane-mate badged `▷ Queued` behind it opens its `Usage` field with the door and
         // stacks its pips behind it — nothing inside. The door wears the muted recede the free
-        // cells take and the pips `▷ Queued`'s own step, both **asked** from `capacity_roles` so a
+        // cells take and the pips `▷ Queued`'s own step, both **asked** from `usage_roles` so a
         // re-hued badge moves this with it, and no cell on the line wears a held cell's weight
-        // because there is no held cell. `assert_capacity_run` panics on an empty run, so the two
+        // because there is no held cell. `assert_usage_run` panics on an empty run, so the two
         // bar runs are asserted empty by range instead of driven through it.
         let (w, h) = (110u16, 21u16);
         let run = |glyph: char, n: usize| -> String { std::iter::repeat_n(glyph, n).collect() };
         let (m, lane) = (paused_lane_with_waiters_board(w), "ops.io");
         let view = list_view(&m, m.started, stock());
         let (d, row) = lane_row(&view, lane);
-        let capacity = lane_capacity(row);
+        let usage = lane_usage(row);
         // The ranges first, built from the constants: `held` and `free` empty at the field's
         // own offset, the door opening it, one pip for the fixture's one waiter.
-        let empty = capacity.held.start..capacity.held.start;
+        let empty = usage.held.start..usage.held.start;
         assert_eq!(
-            (capacity.held.clone(), capacity.free.clone()),
+            (usage.held.clone(), usage.free.clone()),
             (empty.clone(), empty),
             "{lane}: a paused lane drew a bar run: {:?}",
             row.service
         );
         assert_eq!(
             (
-                &row.service[capacity.fence.clone()],
-                &row.service[capacity.waiting.clone()]
+                &row.service[usage.fence.clone()],
+                &row.service[usage.waiting.clone()]
             ),
             (
                 crate::layout::QUEUE_FENCE_LEAD,
@@ -18284,12 +18274,12 @@ mod tests {
             let terminal = render_list_buf(&m, w, h, palette);
             let buf = terminal.backend().buffer();
             let y = LIST_TITLE_ROWS + 1 + d as u16;
-            let roles = capacity_roles(false, palette);
+            let roles = usage_roles(false, palette);
             let seen: Vec<(Color, Modifier)> =
-                [(&roles[2], &capacity.fence), (&roles[3], &capacity.waiting)]
+                [(&roles[2], &usage.fence), (&roles[3], &usage.waiting)]
                     .into_iter()
                     .map(|((what, want), range)| {
-                        assert_capacity_run(
+                        assert_usage_run(
                             buf,
                             y,
                             &row.service,
@@ -18307,8 +18297,8 @@ mod tests {
             // No held cell was drawn, so no cell on the line may wear one's weight — and the
             // `DIM` the door and the pips do wear is confined to the field they were composed
             // into, never smeared over a number beside it.
-            let field = row.service[..capacity.fence.start].width()
-                ..row.service[..capacity.waiting.end].width();
+            let field =
+                row.service[..usage.fence.start].width()..row.service[..usage.waiting.end].width();
             let line = row_text(buf, y, w);
             for x in 0..row.service.width() {
                 let cell = buf.cell((x as u16, y)).expect("a painted cell");
@@ -18330,7 +18320,7 @@ mod tests {
                 as_painted(&row.service).trim_end(),
                 "{lane} ({palette:?}): the line moved"
             );
-            let spans = queue_lane_spans(&row.service, capacity, false, palette);
+            let spans = queue_lane_spans(&row.service, usage, false, palette);
             let rebuilt: String = spans.iter().map(|s| s.content.as_ref()).collect();
             assert_eq!(
                 rebuilt, row.service,
@@ -18474,7 +18464,7 @@ mod tests {
             "the section stopped short of the screen: {section:?}"
         );
         // The three lanes, in order, each as one whole composed line at column 0 — the name
-        // column fit to the board's own `ops.gpu`, the slack spent on `Capacity` alone, and every
+        // column fit to the board's own `ops.gpu`, the slack spent on `Usage` alone, and every
         // count flush at its own header's first letter: `wide`'s two-digit `12` opens in the
         // same screen column as `ops.gpu`'s one-digit `3` above it. `wide` is the case —
         // capacity 12, where the field painted **blank** before this change and now
@@ -18483,9 +18473,9 @@ mod tests {
         // own single space — three columns, exactly as the layout composes them
         // ([`as_painted`]).
         for (i, want) in [
-            "🧵  ops.gpu   ▮▮▯ ╎ ∙                                                              3             2      1",
-            "🧵  ops.io    ▯                                                                    1             0      0",
-            "🧵  wide      ▯▯▯▯▯▯▯▯▯▯▯▯                                                         12            0      0",
+            "🧵  ops.gpu   ▮▮▯ ╎ ∙                                                                 3          2      1",
+            "🧵  ops.io    ▯                                                                       1          0      0",
+            "🧵  wide      ▯▯▯▯▯▯▯▯▯▯▯▯                                                            12         0      0",
         ]
         .into_iter()
         .enumerate()
@@ -18495,7 +18485,7 @@ mod tests {
         // Every column of every lane line starts under its header's label — measured off the
         // painted screen, not off the composer, so a rect that started anywhere but column 0
         // fails here.
-        for label in ["Queue", "Capacity", "Parallelism", "Held", "Waiting"] {
+        for label in ["Queue", "Usage", "Capacity", "Held", "Waiting"] {
             let at = section.find(label).expect("the label");
             assert_eq!(
                 painted[header].find(label),
@@ -18506,11 +18496,11 @@ mod tests {
         // …and nothing of the list's own grid reaches the section: the section's second column
         // stands on **its own** ladder — the board's longest lane name plus one gutter — and
         // lands on none of the list's own column origins. Asserted in that shape rather than as
-        // "`State` sits right of `Capacity`", which was only ever true of the widths the two
+        // "`State` sits right of `Usage`", which was only ever true of the widths the two
         // ladders happened to hold: both tables stretch now, and either may pass the other.
-        let capacity_x = section.find("Capacity").expect("the Capacity label");
+        let usage_x = section.find("Usage").expect("the Usage label");
         assert_eq!(
-            capacity_x,
+            usage_x,
             cols.name + COLUMN_SPACING as usize,
             "the section's second column is off its own ladder: {section:?}"
         );
@@ -18518,7 +18508,7 @@ mod tests {
         for label in ["Service", "State", "Trigger", "Last Activity", "Next Run"] {
             assert_ne!(
                 head.find(label).expect("a list column header"),
-                capacity_x,
+                usage_x,
                 "the section is still pinned to the list's grid at {label:?}: {head:?}"
             );
         }
@@ -18679,7 +18669,7 @@ mod tests {
             );
             for line in &lines {
                 // Every lane line ends with its `Waiting` count now that the pips ride in the
-                // `Capacity` field, so a surviving digit at the end *is* the surviving number
+                // `Usage` field, so a surviving digit at the end *is* the surviving number
                 // cell — a stronger claim than the two-glyph allowlist the split placement
                 // needed.
                 assert!(
@@ -18730,7 +18720,7 @@ mod tests {
                 .expect("the section's header row")
         };
         let (renamed_head, plain_head) = (section(&renamed), section(&plain));
-        for label in ["Parallelism", "Held", "Waiting"] {
+        for label in ["Capacity", "Held", "Waiting"] {
             assert_eq!(
                 renamed_head.find(label),
                 plain_head.find(label),
@@ -18738,8 +18728,8 @@ mod tests {
             );
         }
         assert_ne!(
-            renamed_head.find("Capacity"),
-            plain_head.find("Capacity"),
+            renamed_head.find("Usage"),
+            plain_head.find("Usage"),
             "the bar did not follow the lane name it belongs to: {renamed_head:?}"
         );
     }
@@ -18853,7 +18843,7 @@ mod tests {
     #[test]
     fn the_painted_lane_spans_partition_the_composed_line() {
         // The spans
-        // `render_queue_rows` builds — the name's recede, the three capacity runs, then the width
+        // `render_queue_rows` builds — the name's recede, the three usage runs, then the width
         // clip — concatenate back to `Row::service` byte for byte whenever the rect holds the
         // whole line. That is what makes `row.service[row.name_range]` still exactly the lane
         // name on screen, and what a string-first elision would silently break. It holds over
@@ -18867,12 +18857,8 @@ mod tests {
         {
             for palette in [Palette::Ansi, Palette::Rgb, Palette::Plain] {
                 for selected in [false, true] {
-                    let spans = queue_lane_spans(
-                        row.service.as_str(),
-                        lane_capacity(row),
-                        selected,
-                        palette,
-                    );
+                    let spans =
+                        queue_lane_spans(row.service.as_str(), lane_usage(row), selected, palette);
                     let clipped = elide_spans(spans, 110);
                     let text: String = clipped.iter().map(|s| s.content.to_string()).collect();
                     assert_eq!(text, row.service, "{palette:?}: the spans lost a byte");
@@ -18907,8 +18893,8 @@ mod tests {
                 "🔹  selfdev.review              ● Idle                  Every 1h",
                 "🔷  harbour.夜 間 _backup ×1      ▶ Busy 1/1 2m 10s       Every 1h",
                 "",
-                "Queue    Capacity           Parallelism   Held   Waiting",
-                "🧵  se…   ▮▮                 2             2      0",
+                "Queue    Usage              Capacity   Held   Waiting",
+                "🧵  se…   ▮▮                 2          2      0",
             ]
         );
         let mut grouped = flat.clone();
@@ -18966,7 +18952,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
-                queue_parallelism: None,
+                queue_capacity: None,
                 is_poller: false,
             },
             m.started,

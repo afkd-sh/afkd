@@ -335,13 +335,13 @@ fn overview_rows(card: &CardModel, model: &DashboardModel, now: Instant) -> Vec<
     // lane is known but whose level is not (wire skew, or a husk that learned its lane from
     // a live `Queued` event) renders the bare lane, with no empty parenthetical.
     //
-    // The lane's **parallelism** — how many runs it admits at once — follows on a ` · `
+    // The lane's **capacity** — how many runs it admits at once — follows on a ` · `
     // suffix, because it is the operator's aim before pressing `+`/`-`: the keys send an
-    // absolute target computed from this very number. It is the daemon's *live* width, not
+    // absolute target computed from this very number. It is the daemon's *live* capacity, not
     // the declared one, so a lane widened at runtime reads what it currently is. A card whose
     // daemon sent **none** (wire skew, or a lane with no live slot) renders the bare lane with
-    // no trailing separator, exactly as a missing level renders no parenthetical. A width of
-    // `0` is not that case — it is a width the lane holds, so it reads `· parallelism 0`
+    // no trailing separator, exactly as a missing level renders no parenthetical. A capacity of
+    // `0` is not that case — it is a capacity the lane holds, so it reads `· capacity 0`
     // (ADR-0079 §2h).
     if !card.queue.is_empty() {
         let mut lane = if card.queue_priority.is_empty() {
@@ -349,8 +349,8 @@ fn overview_rows(card: &CardModel, model: &DashboardModel, now: Instant) -> Vec<
         } else {
             format!("{} ({})", card.queue, card.queue_priority)
         };
-        if let Some(parallelism) = card.queue_parallelism {
-            lane.push_str(&format!(" · parallelism {parallelism}"));
+        if let Some(capacity) = card.queue_capacity {
+            lane.push_str(&format!(" · capacity {capacity}"));
         }
         rows.push(Row::Field(("Queue".to_string(), lane)));
     }
@@ -1815,16 +1815,16 @@ mod tests {
 
     /// [`model_on_lane`] with the **level** named too, for the cases the level is the
     /// variable: an explicit `priority high`, or the degraded `""` a client whose daemon
-    /// sent none carries. The lane's parallelism stays `None` — "the daemon sent none" — so
+    /// sent none carries. The lane's capacity stays `None` — "the daemon sent none" — so
     /// the level is the only thing moving. Everything else is the card's stock metadata.
     fn model_on_lane_at(lane: &str, priority: &str) -> DashboardModel {
         model_on_lane_sized(lane, priority, None)
     }
 
-    /// [`model_on_lane_at`] with the lane's **parallelism** named too — the third variable of
+    /// [`model_on_lane_at`] with the lane's **capacity** named too — the third variable of
     /// the `Queue` row, and the one a runtime `+`/`-` moves. `None` is the degraded "the
-    /// daemon sent none" value; `Some(0)` is a lane of width zero.
-    fn model_on_lane_sized(lane: &str, priority: &str, parallelism: Option<u32>) -> DashboardModel {
+    /// daemon sent none" value; `Some(0)` is a lane of capacity zero.
+    fn model_on_lane_sized(lane: &str, priority: &str, capacity: Option<u32>) -> DashboardModel {
         let mut m = five();
         m.apply(
             ServiceEvent::Changed {
@@ -1838,7 +1838,7 @@ mod tests {
                 description: String::new(),
                 queue: lane.to_string(),
                 queue_priority: priority.to_string(),
-                queue_parallelism: parallelism,
+                queue_capacity: capacity,
                 is_poller: false,
             },
             m.started,
@@ -1978,40 +1978,34 @@ mod tests {
     }
 
     #[test]
-    fn the_queue_row_suffixes_the_lanes_parallelism_and_never_a_stray_separator() {
+    fn the_queue_row_suffixes_the_lanes_capacity_and_never_a_stray_separator() {
         // The `Queue` row's third datum: how many runs the lane admits at once, which is
         // what the operator aims at before pressing `+`/`-`. Three shapes over one
         // wide-glyph, package-qualified lane name — the row composes three optional parts and
         // each seam has to hold on its own.
         let lane = "ops.媒体-gpu";
 
-        // (a) The full shape — lane, level, parallelism — in that order, ` · ` between the
+        // (a) The full shape — lane, level, capacity — in that order, ` · ` between the
         // lane pair and the number (the connector `docs/tui-style.md` §6 fixes).
         let m = model_on_lane_sized(lane, "high", Some(2));
         let v = info_view_stock(&m, m.started).unwrap();
-        assert_eq!(
-            row_value(&v, "Queue"),
-            "ops.媒体-gpu (high) · parallelism 2"
-        );
+        assert_eq!(row_value(&v, "Queue"), "ops.媒体-gpu (high) · capacity 2");
 
-        // (b) Lane + parallelism, no level: the degraded pair still suffixes the number, and
+        // (b) Lane + capacity, no level: the degraded pair still suffixes the number, and
         // the missing level leaves no empty parenthetical behind.
         let m = model_on_lane_sized(lane, "", Some(4));
         let v = info_view_stock(&m, m.started).unwrap();
-        assert_eq!(row_value(&v, "Queue"), "ops.媒体-gpu · parallelism 4");
+        assert_eq!(row_value(&v, "Queue"), "ops.媒体-gpu · capacity 4");
         assert!(
             !row_value(&v, "Queue").contains('('),
             "no empty parenthetical when only the level is missing"
         );
 
-        // (c) A width of **zero** is a width, not silence (ADR-0079 §2h): it suffixes like
+        // (c) A capacity of **zero** is a capacity, not silence (ADR-0079 §2h): it suffixes like
         // every other number rather than dropping out of the row.
         let m = model_on_lane_sized(lane, "normal", Some(0));
         let v = info_view_stock(&m, m.started).unwrap();
-        assert_eq!(
-            row_value(&v, "Queue"),
-            "ops.媒体-gpu (normal) · parallelism 0"
-        );
+        assert_eq!(row_value(&v, "Queue"), "ops.媒体-gpu (normal) · capacity 0");
 
         // (d) `None` — the daemon sent none (wire skew, or a husk with no live slot behind
         // its lane): the row is exactly what it renders without the field, with **no trailing
@@ -2021,27 +2015,27 @@ mod tests {
         let bare = row_value(&v, "Queue");
         assert_eq!(bare, "ops.媒体-gpu (normal)");
         assert!(
-            !bare.contains('·') && !bare.contains("parallelism") && bare == bare.trim_end(),
-            "an absent parallelism leaves no dangling separator: {bare:?}"
+            !bare.contains('·') && !bare.contains("capacity") && bare == bare.trim_end(),
+            "an absent capacity leaves no dangling separator: {bare:?}"
         );
-        // …and with neither level nor parallelism, the row is the bare lane and nothing else.
+        // …and with neither level nor capacity, the row is the bare lane and nothing else.
         let m = model_on_lane_sized(lane, "", None);
         let v = info_view_stock(&m, m.started).unwrap();
         assert_eq!(row_value(&v, "Queue"), lane);
 
         // The row stays in its place whatever the suffix — the `Group`/`Queue`/`Next run`
-        // order the Overview block promises does not track the lane's width.
+        // order the Overview block promises does not track the lane's capacity.
         assert_eq!(
             section_labels(&v, "Overview"),
             vec!["State", "Group", "Queue", "Next run"],
         );
 
-        // A **lane-less** card is unmoved by a parallelism: nothing conjures the row.
+        // A **lane-less** card is unmoved by a capacity: nothing conjures the row.
         let m = model_on_lane_sized("", "", Some(8));
         let v = info_view_stock(&m, m.started).unwrap();
         assert!(
             v.rows().all(|(l, _)| l != "Queue"),
-            "a parallelism cannot conjure a `Queue` row: {:?}",
+            "a capacity cannot conjure a `Queue` row: {:?}",
             v.sections
         );
     }
@@ -2195,21 +2189,21 @@ mod tests {
         );
     }
     #[test]
-    fn the_lane_row_and_every_members_queue_row_read_one_parallelism() {
+    fn the_lane_row_and_every_members_queue_row_read_one_capacity() {
         // Parity across a duplicated surface: the `Queues` row and the info view's `Queue`
-        // row both render the lane's live width. One adversarial fixture, two readings, no
-        // hand-written expected string on either side — after a `QueueParallelism` fold the
+        // row both render the lane's live capacity. One adversarial fixture, two readings, no
+        // hand-written expected string on either side — after a `QueueCapacity` fold the
         // number the lane row shows is the number **every** member's info view shows.
         //
         // Anchored on the fold deliberately: before it the two legitimately differ, since a
-        // member holding `None` renders no parallelism at all while the lane row shows the
+        // member holding `None` renders no capacity at all while the lane row shows the
         // `max` over its members — and the fold is the only way the number moves.
         let mut m = crate::model::testkit::queue_board();
-        for width in [7u32, 2] {
+        for target in [7u32, 2] {
             m.apply(
-                ServiceEvent::QueueParallelism {
+                ServiceEvent::QueueCapacity {
                     queue: "ops.gpu".into(),
-                    parallelism: width,
+                    capacity: target,
                 },
                 m.started,
             );
@@ -2219,10 +2213,10 @@ mod tests {
                 .into_iter()
                 .find(|r| r.name == "ops.gpu")
                 .expect("the lane row");
-            let crate::layout::RowKind::Queue { parallelism, .. } = row.kind else {
-                panic!("the lane row carries its width");
+            let crate::layout::RowKind::Queue { capacity, .. } = row.kind else {
+                panic!("the lane row carries its capacity");
             };
-            assert_eq!(parallelism, Some(width));
+            assert_eq!(capacity, Some(target));
             // The info view's reading, once per member of the lane.
             let members: Vec<String> = m
                 .cards
@@ -2246,9 +2240,9 @@ mod tests {
                     .find(|(label, _)| label == "Queue")
                     .map(|(_, value)| value)
                     .unwrap_or_else(|| panic!("{name} shows a Queue row"));
-                let parallelism = parallelism.expect("the fold gave the lane a width");
+                let capacity = capacity.expect("the fold gave the lane a capacity");
                 assert!(
-                    queue_row.ends_with(&format!(" · parallelism {parallelism}")),
+                    queue_row.ends_with(&format!(" · capacity {capacity}")),
                     "{name}: the info view reads the lane row's number, got {queue_row:?}"
                 );
             }

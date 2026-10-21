@@ -4513,13 +4513,13 @@ fn daemon_set_capacity_sets_a_lanes_capacity() {
         .reporter
         .snapshot()
         .into_iter()
-        .filter(|e| e.starts_with("queue_parallelism_requested"))
+        .filter(|e| e.starts_with("queue_capacity_requested"))
         .collect();
     assert_eq!(
         requested,
         [
-            "queue_parallelism_requested:site:heavy:1",
-            "queue_parallelism_requested:site:heavy:0",
+            "queue_capacity_requested:site:heavy:1",
+            "queue_capacity_requested:site:heavy:0",
         ]
     );
     assert_eq!(h.closed("afkd_queue heavy").0, NodeStatus::Ok);
@@ -4532,7 +4532,7 @@ fn daemon_reset_capacity_restores_the_declared_capacity() {
         HEAVY,
     );
     assert_eq!(h.run(), Signal::Proceed);
-    assert!(h.reporter.saw("queue_parallelism_requested:site:heavy:3"));
+    assert!(h.reporter.saw("queue_capacity_requested:site:heavy:3"));
     assert_eq!(h.commands.seen(), ["echo 'true'"]);
 
     // An interpreter given no lanes cannot restore one.
@@ -4546,7 +4546,7 @@ fn daemon_reset_capacity_restores_the_declared_capacity() {
         h.commands.seen(),
         ["echo [''] 'no queue heavy is declared'", "echo after"]
     );
-    assert!(!h.reporter.saw("queue_parallelism_requested"));
+    assert!(!h.reporter.saw("queue_capacity_requested"));
 }
 
 #[test]

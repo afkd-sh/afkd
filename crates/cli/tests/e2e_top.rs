@@ -2226,9 +2226,7 @@ fn top_default_icon_grows_the_diamond_while_a_run_executes() {
 /// spells. `trim_start`-anchored rather than a column-0 equality, because the list pane's x is
 /// not the terminal's in every layout `e2e_top` drives.
 fn is_queue_header(line: &str) -> bool {
-    line.trim_start().starts_with("Queue ")
-        && line.contains("Parallelism")
-        && line.contains("Waiting")
+    line.trim_start().starts_with("Queue ") && line.contains("Capacity") && line.contains("Waiting")
 }
 
 /// The section's column-header line on `screen`, if the board has drawn it.
@@ -2279,7 +2277,7 @@ fn queue_cell(header: &str, line: &str, label: &str, cells: usize) -> String {
 /// construction, so no read changes and the last literal goes.
 fn queue_col_cells(header: &str, label: &str) -> usize {
     use unicode_width::UnicodeWidthStr;
-    const LABELS: [&str; 5] = ["Queue", "Capacity", "Parallelism", "Held", "Waiting"];
+    const LABELS: [&str; 5] = ["Queue", "Usage", "Capacity", "Held", "Waiting"];
     let x = |l: &str| {
         let at = header
             .find(l)
@@ -2297,7 +2295,7 @@ fn queue_col_cells(header: &str, label: &str) -> usize {
 }
 
 /// Every lane's three numbers on `screen`, read at the columns the section's own header puts
-/// them at: `(lane, parallelism, held, waiting)`. Empty before the section has drawn.
+/// them at: `(lane, capacity, held, waiting)`. Empty before the section has drawn.
 fn lane_numbers(screen: &str) -> Vec<(String, String, String, String)> {
     let Some(header) = queue_header_line(screen) else {
         return Vec::new();
@@ -2315,7 +2313,7 @@ fn lane_numbers(screen: &str) -> Vec<(String, String, String, String)> {
                 .to_string();
             (
                 name,
-                queue_cell(&header, line, "Parallelism", 2),
+                queue_cell(&header, line, "Capacity", 2),
                 queue_cell(&header, line, "Held", 2),
                 queue_cell(&header, line, "Waiting", 2),
             )
@@ -2331,8 +2329,8 @@ fn lane_numbers(screen: &str) -> Vec<(String, String, String, String)> {
 ///
 /// The run: the section appears under the services with its bar and its counts; `G` lands the
 /// cursor on the lane row; `h` narrows it and the footer flashes the daemon's effective value;
-/// a second `h` **pauses** the lane — there is no floor left, so `h` at 1 writes `0`, the width
-/// cell reads `0` and the capacity bar empties; `l` widens it and the member service's own info
+/// a second `h` **pauses** the lane — there is no floor left, so `h` at 1 writes `0`, the capacity
+/// cell reads `0` and the usage bar empties; `l` widens it and the member service's own info
 /// view reads the same number back.
 #[test]
 fn top_lists_the_queue_lanes_and_moves_the_one_under_the_cursor() {
@@ -2437,7 +2435,7 @@ archive :: service(interval) {
          screen:\n{}",
         tui.screen()
     );
-    // Counted inside the header's own `Capacity` column, whose width is read off the header rather
+    // Counted inside the header's own `Usage` column, whose width is read off the header rather
     // than typed, so nothing here rots the next time the floor moves. The lane is idle, so every
     // cell is free and no mark is needed at this width.
     assert!(
@@ -2445,7 +2443,7 @@ archive :: service(interval) {
             let lanes: Vec<&str> = s.lines().filter(|l| l.contains("🧵")).collect();
             let bar = queue_header_line(s).and_then(|h| {
                 lane_line(s, "bulk")
-                    .map(|l| queue_cell(&h, &l, "Capacity", queue_col_cells(&h, "Capacity")))
+                    .map(|l| queue_cell(&h, &l, "Usage", queue_col_cells(&h, "Usage")))
             });
             lanes.len() == 2
                 && lanes[0].contains("🧵 bulk")
@@ -2457,7 +2455,7 @@ archive :: service(interval) {
                         && !b.contains('╎')
                 })
         }),
-        "the wide lane never drew its whole 32-cell bar inside the `Capacity` column; last line \
+        "the wide lane never drew its whole 32-cell bar inside the `Usage` column; last line \
          {:?}; screen:\n{}",
         lane_line(&tui.screen(), "bulk"),
         tui.screen()
@@ -2496,7 +2494,7 @@ archive :: service(interval) {
     // the row moves with it — bar included.
     tui.send(b"h");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Queue heavy · parallelism set to 1")),
+        tui.wait_until(BUDGET, |s| s.contains("Queue heavy · capacity set to 1")),
         "`h` never flashed the daemon's narrowed lane; last screen:\n{}",
         tui.screen()
     );
@@ -2528,7 +2526,7 @@ archive :: service(interval) {
     // so the second one is a fresh answer and not the first one still on screen — and it now
     // carries a *different* number, which makes that unambiguous.
     assert!(
-        tui.wait_until(BUDGET, |s| !s.contains("Queue heavy · parallelism")),
+        tui.wait_until(BUDGET, |s| !s.contains("Queue heavy · capacity")),
         "the first lane flash never expired; last screen:\n{}",
         tui.screen()
     );
@@ -2545,19 +2543,19 @@ archive :: service(interval) {
             "0".to_string(),
             "0".to_string(),
         )),
-        "the paused lane's width cell never reached 0; last screen:\n{}",
+        "the paused lane's capacity cell never reached 0; last screen:\n{}",
         tui.screen()
     );
-    // …and this lane's `Capacity` field is bar-less, because it is paused **and holding nothing**
+    // …and this lane's `Usage` field is bar-less, because it is paused **and holding nothing**
     // — its `Held` cell reads `0`, asserted one screen above. `queue_bar_cells` targets
     // `max(capacity, held)`, so with neither there is no bar and neither an empty nor a filled
-    // cell is drawn, where the width-1 arm above asserted exactly one `▯`. (A pause with a run
+    // cell is drawn, where the capacity-1 arm above asserted exactly one `▯`. (A pause with a run
     // still in flight would draw that run's `▮`; this lane has none.) This is the one
     // genuinely new dashboard observable the pause ships.
     assert!(
         tui.wait_until(BUDGET, |s| lane_line(s, "heavy")
             .is_some_and(|l| !l.contains('▯') && !l.contains('▮'))),
-        "the paused lane still paints a capacity bar; last screen:\n{}",
+        "the paused lane still paints a usage bar; last screen:\n{}",
         tui.screen()
     );
 
@@ -2604,7 +2602,7 @@ archive :: service(interval) {
     let heavy_width = |s: &str, want: &str| {
         lane_numbers(s)
             .iter()
-            .any(|(lane, parallelism, ..)| lane == "heavy" && parallelism == want)
+            .any(|(lane, capacity, ..)| lane == "heavy" && capacity == want)
     };
     // The lane starts **paused** here, since that is where the `h` arm above left it, so
     // `+` releases it to 1 and `-` pauses it again — two real moves, which proves the keys
@@ -2639,14 +2637,14 @@ archive :: service(interval) {
     );
     tui.send(b"l");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Queue bulk · parallelism set to 32")),
-        "`l` at the ceiling never flashed the width the lane already held; last screen:\n{}",
+        tui.wait_until(BUDGET, |s| s.contains("Queue bulk · capacity set to 32")),
+        "`l` at the ceiling never flashed the capacity the lane already held; last screen:\n{}",
         tui.screen()
     );
     assert!(
         lane_numbers(&tui.screen())
             .iter()
-            .any(|(lane, parallelism, ..)| lane == "bulk" && parallelism == "32"),
+            .any(|(lane, capacity, ..)| lane == "bulk" && capacity == "32"),
         "the lane climbed past its ceiling; last screen:\n{}",
         tui.screen()
     );
@@ -2654,18 +2652,18 @@ archive :: service(interval) {
     // Back down to `heavy`, widen it — twice, since the `-` arm above left it **paused**, so
     // the first `l` releases it and the second takes it past the default — and read the number
     // off the **member service's own info view**: one lane, two surfaces, no disagreement. A
-    // width of `2` rather than `1` is deliberate, so a surface that had fallen back to the
+    // capacity of `2` rather than `1` is deliberate, so a surface that had fallen back to the
     // default lane of one could not agree by accident.
     tui.send(b"j");
     tui.send(b"l");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Queue heavy · parallelism set to 1")),
+        tui.wait_until(BUDGET, |s| s.contains("Queue heavy · capacity set to 1")),
         "`l` never released the paused lane; last screen:\n{}",
         tui.screen()
     );
     tui.send(b"l");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Queue heavy · parallelism set to 2")),
+        tui.wait_until(BUDGET, |s| s.contains("Queue heavy · capacity set to 2")),
         "`l` never widened the lane past the default; last screen:\n{}",
         tui.screen()
     );
@@ -2673,7 +2671,7 @@ archive :: service(interval) {
     tui.send(b"i");
     assert!(
         tui.wait_until(BUDGET, |s| s.lines().any(
-            |l| l.contains("Queue") && l.contains("heavy (normal) · parallelism 2")
+            |l| l.contains("Queue") && l.contains("heavy (normal) · capacity 2")
         )),
         "the member's info view never agreed with the lane row; last screen:\n{}",
         tui.screen()
@@ -2796,10 +2794,10 @@ waiter :: service(interval) {
         tui.screen()
     );
     // The `Queues` section, in the same frame and on the same live board: the lane's capacity of
-    // one is **held** and the wait behind it is **one pip**, both inside the same `Capacity` cell —
+    // one is **held** and the wait behind it is **one pip**, both inside the same `Usage` cell —
     // the picture the row's prose has always spelled in words. This is the only place a real
     // daemon puts a waiter on a lane, so it is the only place the pip can be observed rather
-    // than composed. Read out of the header's own `Capacity` column, so the observation is of the
+    // than composed. Read out of the header's own `Usage` column, so the observation is of the
     // *cell*, not of a line's tail.
     assert!(
         tui.wait_until(BUDGET, |s| queue_header_line(s).is_some_and(|h| lane_line(
@@ -2808,8 +2806,8 @@ waiter :: service(interval) {
         .is_some_and(|l| queue_cell(
             &h,
             &l,
-            "Capacity",
-            queue_col_cells(&h, "Capacity")
+            "Usage",
+            queue_col_cells(&h, "Usage")
         ) == "▮ ╎ ∙"))
             && lane_numbers(s).contains(&(
                 "heavy".to_string(),
@@ -10465,14 +10463,14 @@ alarm :: service(interval) {{
 ///
 /// Four claims, each observed on the painted screen:
 ///
-/// 1. the info view's `Queue` row names the lane's parallelism beside the level it already
+/// 1. the info view's `Queue` row names the lane's capacity beside the level it already
 ///    named, and it is the *live* number — it moves when the key is pressed;
-/// 2. the parallelism is the **lane's**, not the card's: pressing `+` on one member and then
+/// 2. the capacity is the **lane's**, not the card's: pressing `+` on one member and then
 ///    on a *different* member of the same lane counts 1 → 2 → 3, and either member's info page
 ///    reads the same value;
-/// 3. `-` at parallelism 1 **pauses** the lane: the client owns no bound, so it writes `0`,
+/// 3. `-` at capacity 1 **pauses** the lane: the client owns no bound, so it writes `0`,
 ///    and the daemon — which no longer floors — answers `0`. The daemon answers with the
-///    effective width, so the client never guesses at a bound;
+///    effective capacity, so the client never guesses at a bound;
 /// 4. a selection that names no lane renders both hints **dim** and sends nothing.
 ///
 /// Deterministic by construction: every service is on a one-hour cadence and nothing is ever
@@ -10495,14 +10493,14 @@ fn top_widens_and_narrows_a_queue_lane_from_the_dashboard() {
         tui.screen()
     );
 
-    // (1) The declared width, read off the live registry through the attach snapshot. The
+    // (1) The declared capacity, read off the live registry through the attach snapshot. The
     // board boots flat in config order — packages by name, so main's `b` and `loner` sit above
     // `ops.a` — with the cursor on `b`.
     tui.send(b"i");
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("afkd › b")
-            && s.contains("ops.heavy (high) · parallelism 1")),
-        "the info view never named the lane's parallelism beside its level; last screen:\n{}",
+            && s.contains("ops.heavy (high) · capacity 1")),
+        "the info view never named the lane's capacity beside its level; last screen:\n{}",
         tui.screen()
     );
     tui.send(b"i");
@@ -10522,13 +10520,13 @@ fn top_widens_and_narrows_a_queue_lane_from_the_dashboard() {
         tui.screen()
     );
 
-    // (2) `+` on `b` — the daemon answers with the effective width and every client
+    // (2) `+` on `b` — the daemon answers with the effective capacity and every client
     // flashes it, so the footer states the lane and the number it now holds.
     tui.send(b"+");
     assert!(
         tui.wait_until(BUDGET, |s| s
-            .contains("Queue ops.heavy · parallelism set to 2")),
-        "`+` never flashed the lane's new parallelism; last screen:\n{}",
+            .contains("Queue ops.heavy · capacity set to 2")),
+        "`+` never flashed the lane's new capacity; last screen:\n{}",
         tui.screen()
     );
     // …and again from a **different member** of the same lane, which is the claim that the
@@ -10540,16 +10538,16 @@ fn top_widens_and_narrows_a_queue_lane_from_the_dashboard() {
     tui.send(b"+");
     assert!(
         tui.wait_until(BUDGET, |s| s
-            .contains("Queue ops.heavy · parallelism set to 3")),
+            .contains("Queue ops.heavy · capacity set to 3")),
         "`+` on the second member never counted on from the first's change; last screen:\n{}",
         tui.screen()
     );
-    // Whichever member is asked, the info page reads the one lane's width.
+    // Whichever member is asked, the info page reads the one lane's capacity.
     tui.send(b"i");
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("afkd › ops.a")
-            && s.contains("ops.heavy (normal) · parallelism 3")),
-        "the second member's info page never showed the shared lane's width; last screen:\n{}",
+            && s.contains("ops.heavy (normal) · capacity 3")),
+        "the second member's info page never showed the shared lane's capacity; last screen:\n{}",
         tui.screen()
     );
     tui.send(b"i");
@@ -10566,7 +10564,7 @@ fn top_widens_and_narrows_a_queue_lane_from_the_dashboard() {
         tui.send(b"-");
         assert!(
             tui.wait_until(BUDGET, |s| s
-                .contains(&format!("Queue ops.heavy · parallelism set to {want}"))),
+                .contains(&format!("Queue ops.heavy · capacity set to {want}"))),
             "`-` never narrowed the lane to {want}; last screen:\n{}",
             tui.screen()
         );
@@ -10610,13 +10608,13 @@ fn top_widens_and_narrows_a_queue_lane_from_the_dashboard() {
         tui.screen()
     );
     // …and the lane really did not move: `b`'s info page still reads the `0` claim (3) left
-    // it paused at. A `0` is a width the info view renders like any other — the suffix is
-    // dropped only when the daemon reports **no** width at all.
+    // it paused at. A `0` is a capacity the info view renders like any other — the suffix is
+    // dropped only when the daemon reports **no** capacity at all.
     tui.send(b"k");
     tui.send(b"i");
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("afkd › b")
-            && s.contains("ops.heavy (high) · parallelism 0")),
+            && s.contains("ops.heavy (high) · capacity 0")),
         "the gated keys moved the lane after all; last screen:\n{}",
         tui.screen()
     );

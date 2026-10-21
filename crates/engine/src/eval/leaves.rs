@@ -238,8 +238,8 @@ impl Interpreter<'_> {
     }
 
     /// `daemon.set_capacity` (§14.4, ADR-0052 §11): ask the front-end to retune the lane
-    /// `queue` to `parallelism`, which it does **inline** — unlike quit and reload, this
-    /// one applies and returns. Neither of their hazards is present: setting a width
+    /// `queue` to `capacity`, which it does **inline** — unlike quit and reload, this
+    /// one applies and returns. Neither of their hazards is present: setting a capacity
     /// takes the slot's own state lock for a `usize` write and a `notify_all`, and this
     /// code holds a queue *guard*, not that lock, so a service on `build` narrowing
     /// `build` cannot deadlock against itself, and the guard it holds is untouched by the
@@ -247,12 +247,12 @@ impl Interpreter<'_> {
     /// stops granting).
     ///
     /// Its node shares the lifecycle kind, as an afkd control verb, and shows the lane it
-    /// moved plus the width it asked for, which is the whole of what it did.
-    pub(super) fn set_queue_parallelism(&self, queue: &str, parallelism: usize, ctx: &RunContext) {
+    /// moved plus the capacity it asked for, which is the whole of what it did.
+    pub(super) fn set_queue_capacity(&self, queue: &str, capacity: usize, ctx: &RunContext) {
         let node = Some((
             NodeKind::Lifecycle,
             format!("afkd_queue {queue}"),
-            format!("parallelism {parallelism}"),
+            format!("capacity {capacity}"),
         ));
         self.traced(node, ctx, |ctx| {
             // One `OK` line, not a `RUN`/`OK` pair: there is no duration to bracket —
@@ -260,9 +260,9 @@ impl Interpreter<'_> {
             self.narrate(
                 ctx,
                 "OK",
-                &format!("afkd_queue {queue} (parallelism {parallelism})"),
+                &format!("afkd_queue {queue} (capacity {capacity})"),
             );
-            ctx.report.queue_parallelism_requested(queue, parallelism);
+            ctx.report.queue_capacity_requested(queue, capacity);
             Flow::proceed()
         });
     }
@@ -685,16 +685,16 @@ mod tests {
 
     #[test]
     fn afkd_queue_applies_and_proceeds_without_blocking() {
-        // ADR-0052 §11: the width goes to the front-end, which applies it inline, and the
+        // ADR-0052 §11: the capacity goes to the front-end, which applies it inline, and the
         // leaf returns at once — no wait, nothing to time out. A packaged lane, as the
         // lowering names it: the engine's lookup is a literal one, so the canonical name
         // is what travels.
         let p = Parts::new();
         let (c, events) = reported(RecordingReporter::new());
-        p.interp().set_queue_parallelism("ops.build", 3, &c);
+        p.interp().set_queue_capacity("ops.build", 3, &c);
         assert_eq!(
             *events.lock().unwrap(),
-            vec!["queue_parallelism_requested:svc:ops.build:3".to_string()],
+            vec!["queue_capacity_requested:svc:ops.build:3".to_string()],
         );
     }
 
@@ -703,14 +703,14 @@ mod tests {
         // The two surfaces an operator reads it on: the run's narration and the tree
         // `afkd trace` renders. One `[OK]` line, never a `RUN`/`OK` pair — there is no
         // duration to bracket — and one `Lifecycle` node whose label is the verb plus
-        // the lane it moved, with the width as its detail.
+        // the lane it moved, with the capacity as its detail.
         let p = Parts::new();
         assert_eq!(
-            p.narrated(|interp, c| interp.set_queue_parallelism("ops.媒体-lane", 12, c)),
-            vec!["[svc] [OK] afkd_queue ops.媒体-lane (parallelism 12)"],
+            p.narrated(|interp, c| interp.set_queue_capacity("ops.媒体-lane", 12, c)),
+            vec!["[svc] [OK] afkd_queue ops.媒体-lane (capacity 12)"],
         );
         let opened: Vec<(NodeKind, String, String)> = p
-            .traced(|interp, c| interp.set_queue_parallelism("ops.媒体-lane", 12, c))
+            .traced(|interp, c| interp.set_queue_capacity("ops.媒体-lane", 12, c))
             .into_iter()
             .filter_map(|ev| match ev {
                 TraceEvent::Opened { node, .. } => Some((node.kind, node.label, node.detail)),
@@ -722,7 +722,7 @@ mod tests {
             vec![(
                 NodeKind::Lifecycle,
                 "afkd_queue ops.媒体-lane".to_string(),
-                "parallelism 12".to_string(),
+                "capacity 12".to_string(),
             )],
         );
     }

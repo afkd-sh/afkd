@@ -1,4 +1,4 @@
-//! The one-shot **queue client** (ADR-0079 §2e): `afkd queue [NAME] [WIDTH]`, the seventh
+//! The one-shot **queue client** (ADR-0079 §2e): `afkd queue [NAME] [CAPACITY]`, the seventh
 //! operator verb — and the scripted twin of the dashboard's `+`/`-`.
 //!
 //! It is [`run_reload`](crate::run_reload)'s shape — the same [`client`](crate::client) dial,
@@ -7,18 +7,18 @@
 //! daemon:
 //!
 //! - **The two read forms send no frame at all.** The attach already hands back the snapshot,
-//!   and every [`ServiceState`] on it carries its lane *and* that lane's live width (the
-//!   daemon stamps `queue_parallelism` off the registry on the way out, never off the config).
+//!   and every [`ServiceState`] on it carries its lane *and* that lane's live capacity (the
+//!   daemon stamps `queue_capacity` off the registry on the way out, never off the config).
 //!   So `afkd queue` folds that snapshot into one row per lane and `afkd queue heavy` reads one
-//!   number out of it — both reporting the daemon's **runtime** width, and both answerable
+//!   number out of it — both reporting the daemon's **runtime** capacity, and both answerable
 //!   while the daemon is draining, since neither reaches the inbound-command drain guard.
-//! - **Absence is the silence, not `0`.** `queue_parallelism` is an `Option` on the wire
+//! - **Absence is the silence, not `0`.** `queue_capacity` is an `Option` on the wire
 //!   (ADR-0079 §2h): the key is missing when the daemon sent none — wire skew, or a husk entry
-//!   that learned its lane from a live `Queued` event. Printing a width for a lane nobody
+//!   that learned its lane from a live `Queued` event. Printing a capacity for a lane nobody
 //!   reported one for would hand a script a number off nothing, so a read that folds to
-//!   absence is a reason at exit 1 instead. A reported `0` is a width like any other and is
+//!   absence is a reason at exit 1 instead. A reported `0` is a capacity like any other and is
 //!   printed as `0`.
-//! - **The set form's answer is broadcast, not addressed.** [`Meta::QueueParallelism`] goes to
+//! - **The set form's answer is broadcast, not addressed.** [`Meta::QueueCapacity`] goes to
 //!   every attached client, so [`classify`] matches on the **lane** and reads past a frame
 //!   naming a different one. A concurrent change to the *same* lane by another operator is
 //!   read as this one's answer — the coalescing `reloadclient` already accepts and documents,
@@ -42,7 +42,7 @@ use crate::proto::{Command, Frame, Meta, ServiceState};
 use crate::top::{write_frame, Attached, Target};
 use crate::{socket_path, DefaultConfigPathError, Outcome};
 
-/// How long the daemon has to broadcast the lane's effective width, from the moment the
+/// How long the daemon has to broadcast the lane's effective capacity, from the moment the
 /// command is written. [`statusclient`](crate::statusclient)'s 5s rather than
 /// [`reloadclient`](crate::reloadclient)'s 30s: this bounds one mutex write and a broadcast,
 /// not a config rebuild.
@@ -52,15 +52,15 @@ use crate::{socket_path, DefaultConfigPathError, Outcome};
 /// not answering — so [`silent`] says only what it knows.
 const ANSWER_WAIT: Duration = Duration::from_secs(5);
 
-/// The gutter between the lane column and its width in the bare listing — `runs`' two spaces.
+/// The gutter between the lane column and its capacity in the bare listing — `runs`' two spaces.
 const GUTTER: usize = 2;
 
-/// Read or set a queue lane's parallelism on a running daemon (ADR-0079 §2e) — one line per
+/// Read or set a queue lane's capacity on a running daemon (ADR-0079 §2e) — one line per
 /// fact on stdout (exit 0) or one reason on stderr (exit 1), no terminal, no dashboard.
 ///
 /// Three forms, chosen by what was typed: no lane lists every lane the daemon's services name
-/// with its current width, a lane alone prints that width as a bare number (a script's whole
-/// reason for calling this), and a lane with a width sets it — **absolutely**, matching the
+/// with its current capacity, a lane alone prints that capacity as a bare number (a script's whole
+/// reason for calling this), and a lane with a capacity sets it — **absolutely**, matching the
 /// wire, so two callers in the same second cannot stack.
 ///
 /// The endpoint is resolved exactly as `afkd top` resolves it: the invocation's `@host[:port]`
@@ -76,7 +76,7 @@ const GUTTER: usize = 2;
 /// over both a real socket and a real TCP bind.
 pub fn run_queue(
     queue: Option<String>,
-    parallelism: Option<u32>,
+    capacity: Option<u32>,
     target: Option<String>,
 ) -> Result<Outcome, DefaultConfigPathError> {
     let mut target = match client::remote(target) {
@@ -98,15 +98,15 @@ pub fn run_queue(
     // [`canonical_lane`].
     let queue = queue.map(|written| canonical_lane(&services, written));
 
-    let report = match (queue, parallelism) {
+    let report = match (queue, capacity) {
         // The read forms are answered off the snapshot already in hand: no frame is written,
         // no reader thread is spawned, and nothing waits.
         (None, _) => list_report(&services, &endpoint),
         (Some(queue), None) => read_report(&services, &queue, &endpoint),
-        (Some(queue), Some(parallelism)) => {
-            let command = Command::QueueParallelism {
+        (Some(queue), Some(capacity)) => {
+            let command = Command::QueueCapacity {
                 queue: queue.clone(),
-                parallelism,
+                capacity,
             };
             if let Err(err) = write_frame(&mut write_half, &Frame::Command(command)) {
                 return Ok(refuse(&format!("cannot send the command: {err}")));
@@ -129,7 +129,7 @@ pub fn run_queue(
 ///
 /// A lane name is a name, so `afkd queue Develop` addresses lane `develop`. Done once, at the
 /// top of [`run_queue`], because one rebind fixes all three things the operand feeds — the
-/// read ([`read_report`]), the [`Command::QueueParallelism`] frame, and the answer match
+/// read ([`read_report`]), the [`Command::QueueCapacity`] frame, and the answer match
 /// ([`classify`]) — and because it keeps the daemon's own lane registry byte-exact: what it is
 /// handed is already the spelling it minted, so the daemon still never folds a lane. A lane
 /// nothing on the snapshot names is left exactly as typed, so the refusal quotes the operator.
@@ -142,7 +142,7 @@ fn canonical_lane(services: &[ServiceState], written: String) -> String {
 }
 
 /// Every lane the snapshot's services name, deduplicated and sorted by name, each folded to
-/// the **widest** width its services report (`None` ⇒ no service on it reported one).
+/// the **largest** capacity its services report (`None` ⇒ no service on it reported one).
 ///
 /// Widest rather than first: a husk entry that learned its lane from a live `Queued` event
 /// reports nothing beside a real card reporting `3`, and the lane's truth is `3`. `Option`'s
@@ -150,14 +150,14 @@ fn canonical_lane(services: &[ServiceState], written: String) -> String {
 /// case and a reported `Some(0)` still beats it. The empty name is not a lane — it is how a
 /// lane-less service spells "none" — so it never becomes a row.
 fn lanes(services: &[ServiceState]) -> Vec<(String, Option<u32>)> {
-    let mut widths: BTreeMap<&str, Option<u32>> = BTreeMap::new();
+    let mut capacities: BTreeMap<&str, Option<u32>> = BTreeMap::new();
     for service in services.iter().filter(|s| !s.queue.is_empty()) {
-        let width = widths.entry(service.queue.as_str()).or_default();
-        *width = (*width).max(service.queue_parallelism);
+        let capacity = capacities.entry(service.queue.as_str()).or_default();
+        *capacity = (*capacity).max(service.queue_capacity);
     }
-    widths
+    capacities
         .into_iter()
-        .map(|(lane, width)| (lane.to_string(), width))
+        .map(|(lane, capacity)| (lane.to_string(), capacity))
         .collect()
 }
 
@@ -165,7 +165,7 @@ fn lanes(services: &[ServiceState]) -> Vec<(String, Option<u32>)> {
 ///
 /// Two reasons, both exit 1 rather than an empty table (`runsclient`'s rule: an empty listing
 /// is a reason, not a bare header). A daemon whose services name no lane at all has nothing to
-/// list; a listing with **any** unknown width refuses as a whole, because the only thing that
+/// list; a listing with **any** unknown capacity refuses as a whole, because the only thing that
 /// produces one today is a whole-daemon skew and a table that silently dropped a lane would
 /// contradict the promise that this lists every lane.
 fn list_report(services: &[ServiceState], endpoint: &str) -> Report {
@@ -175,12 +175,12 @@ fn list_report(services: &[ServiceState], endpoint: &str) -> Report {
             "afkd queue: the daemon at {endpoint} has no queues"
         ));
     }
-    // Every lane's width, or nothing at all: the `collect` short-circuits on the first lane
+    // Every lane's capacity, or nothing at all: the `collect` short-circuits on the first lane
     // no service reported one for, so the refusal is decided before a single row is formatted
     // and the print path never has to unwrap.
     let Some(lanes): Option<Vec<(&str, u32)>> = lanes
         .iter()
-        .map(|(lane, width)| width.map(|width| (lane.as_str(), width)))
+        .map(|(lane, capacity)| capacity.map(|capacity| (lane.as_str(), capacity)))
         .collect()
     else {
         return Report::fail(unreported(endpoint));
@@ -193,15 +193,15 @@ fn list_report(services: &[ServiceState], endpoint: &str) -> Report {
         .unwrap_or_default();
     let rows: Vec<String> = lanes
         .iter()
-        .map(|(lane, width)| {
+        .map(|(lane, capacity)| {
             let pad = " ".repeat(column.saturating_sub(lane.width()) + GUTTER);
-            format!("{lane}{pad}parallelism {width}")
+            format!("{lane}{pad}capacity {capacity}")
         })
         .collect();
     Report::ok(rows.join("\n"))
 }
 
-/// One lane's width as a **bare number** — what `$(afkd queue heavy)` captures — or the reason
+/// One lane's capacity as a **bare number** — what `$(afkd queue heavy)` captures — or the reason
 /// there is none.
 ///
 /// The lane is matched byte-exact against the spelling the daemon uses (the resolved,
@@ -210,35 +210,35 @@ fn list_report(services: &[ServiceState], endpoint: &str) -> Report {
 /// resolves nothing and a lane the daemon does not name arrives — and is reported — exactly
 /// as the operator wrote it.
 fn read_report(services: &[ServiceState], queue: &str, endpoint: &str) -> Report {
-    let Some((_, width)) = lanes(services).into_iter().find(|(lane, _)| lane == queue) else {
+    let Some((_, capacity)) = lanes(services).into_iter().find(|(lane, _)| lane == queue) else {
         return Report::fail(format!(
             "afkd queue: no service on the daemon at {endpoint} is on queue {queue}"
         ));
     };
-    let Some(width) = width else {
+    let Some(capacity) = capacity else {
         return Report::fail(unreported(endpoint));
     };
-    Report::ok(width.to_string())
+    Report::ok(capacity.to_string())
 }
 
-/// The reason a read has no number to print: the daemon stamped no width at all. Absence is
-/// not a width, so it is reported as the silence it is rather than printed — a script that
+/// The reason a read has no number to print: the daemon stamped no capacity at all. Absence is
+/// not a capacity, so it is reported as the silence it is rather than printed — a script that
 /// read a number off it would be reading one off nothing.
 fn unreported(endpoint: &str) -> String {
-    format!("afkd queue: the daemon at {endpoint} does not report queue widths")
+    format!("afkd queue: the daemon at {endpoint} does not report queue capacities")
 }
 
-/// The width **this** frame reports for **this** lane, or `None` when it reports none.
+/// The capacity **this** frame reports for **this** lane, or `None` when it reports none.
 ///
 /// The fact held apart from the wording, so [`crate::parity`]'s criterion 19 can compare the
 /// number this verb reads off one frame with the number the dashboard's card fold takes from
 /// the same frame — rather than two hand-written expected strings.
-pub(crate) fn answered_width(frame: &Frame, queue: &str) -> Option<u32> {
+pub(crate) fn answered_capacity(frame: &Frame, queue: &str) -> Option<u32> {
     match frame {
-        Frame::Meta(Meta::QueueParallelism {
+        Frame::Meta(Meta::QueueCapacity {
             queue: lane,
-            parallelism,
-        }) if lane == queue => Some(*parallelism),
+            capacity,
+        }) if lane == queue => Some(*capacity),
         _ => None,
     }
 }
@@ -250,7 +250,7 @@ pub(crate) fn answered_width(frame: &Frame, queue: &str) -> Option<u32> {
 ///
 /// The answer frame carries a lane and a number and no prose — unlike `Meta::Reloaded`, whose
 /// message is the daemon's own sentence — so the success line is composed here, from the
-/// answer frame's own two fields — [`answered_width`] for the number, so the wording is
+/// answer frame's own two fields — [`answered_capacity`] for the number, so the wording is
 /// composed on top of the very seam the parity criterion compares, and the lane is the
 /// daemon's spelling (the two are byte-equal, since that is what makes the frame an answer at
 /// all). A refusal is the daemon's own text, prefixed `afkd queue: ` as a statement about the
@@ -260,8 +260,8 @@ pub(crate) fn answered_width(frame: &Frame, queue: &str) -> Option<u32> {
 /// here is a statement about the daemon — the answer is the lane's and the refusal is the
 /// daemon's own sentence — so only [`drive`]'s timeout has an endpoint to name.
 pub(crate) fn classify(frame: &Frame, queue: &str) -> Option<Report> {
-    if let Some(parallelism) = answered_width(frame, queue) {
-        return Some(Report::ok(format!("{queue}: parallelism {parallelism}")));
+    if let Some(capacity) = answered_capacity(frame, queue) {
+        return Some(Report::ok(format!("{queue}: capacity {capacity}")));
     }
     match frame {
         // The daemon considered the command and refused it — an unknown lane, and a drain in
@@ -322,13 +322,13 @@ mod tests {
         (tx, rx)
     }
 
-    /// A snapshot entry on `queue`, at the width the daemon stamped (`None` = it stamped
+    /// A snapshot entry on `queue`, at the capacity the daemon stamped (`None` = it stamped
     /// none at all).
-    fn on(name: &str, queue: &str, parallelism: Option<u32>) -> ServiceState {
+    fn on(name: &str, queue: &str, capacity: Option<u32>) -> ServiceState {
         ServiceState {
             name: name.to_string(),
             queue: queue.to_string(),
-            queue_parallelism: parallelism,
+            queue_capacity: capacity,
             ..seed()
         }
     }
@@ -359,20 +359,20 @@ mod tests {
         let rows: Vec<&str> = report.line.lines().collect();
         assert_eq!(
             rows,
-            vec!["build     parallelism 1", "ops.媒体  parallelism 3"],
+            vec!["build     capacity 1", "ops.媒体  capacity 3"],
             "the listing prints one plain row per lane, no header"
         );
         // Aligned in **terminal cells**: `ops.媒体` is 8 cells over 6 chars, so a
         // byte/char-counted pad would shear the column by two.
         let column = |row: &str| {
-            row.find("parallelism")
+            row.find("capacity")
                 .map(|byte| row[..byte].width())
-                .expect("every row names its width")
+                .expect("every row names its capacity")
         };
         assert_eq!(
             column(rows[0]),
             column(rows[1]),
-            "the width column is not aligned in cells: {rows:?}"
+            "the capacity column is not aligned in cells: {rows:?}"
         );
     }
 
@@ -417,7 +417,7 @@ mod tests {
             let queue = canonical_lane(&services, typed.to_string());
             assert_eq!(queue, canonical, "`{typed}` must canonicalize");
 
-            // 1. The read answers the lane's width.
+            // 1. The read answers the lane's capacity.
             let expected = if canonical == "Build" { "1" } else { "3" };
             assert_eq!(
                 read_report(&services, &queue, ENDPOINT),
@@ -426,24 +426,24 @@ mod tests {
 
             // 2. The command frame carries the daemon's spelling, so its byte-exact lane
             //    registry finds the slot.
-            let command = Command::QueueParallelism {
+            let command = Command::QueueCapacity {
                 queue: queue.clone(),
-                parallelism: 4,
+                capacity: 4,
             };
             assert!(
-                matches!(&command, Command::QueueParallelism { queue, .. } if queue == canonical),
+                matches!(&command, Command::QueueCapacity { queue, .. } if queue == canonical),
                 "the frame must name `{canonical}`"
             );
 
             // 3. …and the daemon's broadcast, which names that same spelling, is read as
             //    *this* invocation's answer rather than another lane's.
-            let answer = Frame::Meta(Meta::QueueParallelism {
+            let answer = Frame::Meta(Meta::QueueCapacity {
                 queue: canonical.to_string(),
-                parallelism: 4,
+                capacity: 4,
             });
             assert_eq!(
                 classify(&answer, &queue),
-                Some(Report::ok(format!("{canonical}: parallelism 4")))
+                Some(Report::ok(format!("{canonical}: capacity 4")))
             );
         }
 
@@ -460,9 +460,9 @@ mod tests {
     }
 
     #[test]
-    fn a_daemon_that_reports_no_width_is_a_reason_while_a_reported_zero_is_a_width() {
+    fn a_daemon_that_reports_no_capacity_is_a_reason_while_a_reported_zero_is_a_capacity() {
         // The skew direction the wire's `Option` creates: a daemon predating the field omits
-        // the key, which decodes to `None`. That is not a width at all, so a read that
+        // the key, which decodes to `None`. That is not a capacity at all, so a read that
         // printed one would hand a script a number off nothing.
         let stale = vec![
             on("ops.holder", "ops.媒体", None),
@@ -475,7 +475,7 @@ mod tests {
             assert_eq!(report, Report::fail(unreported(ENDPOINT)));
             assert!(!report.line.contains('0'), "no `0` reaches the operator");
         }
-        // A lane every member reports as **zero** is the opposite case: `0` is a width, so it
+        // A lane every member reports as **zero** is the opposite case: `0` is a capacity, so it
         // lists and reads like any other — which is the whole distinction the `Option` buys
         // (ADR-0079 §2h). It is exit 0 on both forms, and the bare `0` is what a script gets.
         let zero = vec![
@@ -484,7 +484,7 @@ mod tests {
         ];
         let listed = list_report(&zero, ENDPOINT);
         assert!(listed.ok, "a zero-wide lane is listable: {listed:?}");
-        assert_eq!(listed.line, "ops.媒体  parallelism 0");
+        assert_eq!(listed.line, "ops.媒体  capacity 0");
         assert_eq!(read_report(&zero, "ops.媒体", ENDPOINT), Report::ok("0"));
         // The mixed case is neither: one service on a lane reporting nothing beside a
         // lane-mate reporting 3 is a husk entry, and the lane's truth is 3.
@@ -495,7 +495,7 @@ mod tests {
         assert_eq!(read_report(&mixed, "ops.媒体", ENDPOINT), Report::ok("3"));
         assert!(list_report(&mixed, ENDPOINT).ok);
         // …and a husk beside a **zero** still folds to the zero, since absence ranks below
-        // every width including it.
+        // every capacity including it.
         let husked_zero = vec![
             on("ops.holder", "ops.媒体", Some(0)),
             on("ops.waiter", "ops.媒体", None),
@@ -525,15 +525,15 @@ mod tests {
 
     #[test]
     fn the_answer_is_matched_on_the_lane_and_a_refusal_crosses_prefixed() {
-        // `Meta::QueueParallelism` is **broadcast**, not addressed, so another operator
+        // `Meta::QueueCapacity` is **broadcast**, not addressed, so another operator
         // moving a different lane must not be read as this command's answer — the frame is
         // matched on its lane name, and only then does it resolve. The success line is
         // composed from the frame's own fields, which is what makes it the daemon's spelling
         // rather than the operator's.
-        let (_, frame, lane, width) = queue_lane_fixture();
+        let (_, frame, lane, capacity) = queue_lane_fixture();
         assert_eq!(
             classify(&frame, &lane),
-            Some(Report::ok(format!("{lane}: parallelism {width}")))
+            Some(Report::ok(format!("{lane}: capacity {capacity}")))
         );
         assert_eq!(
             classify(&frame, "build"),
@@ -557,10 +557,10 @@ mod tests {
     fn the_drive_loop_reads_past_everything_that_is_not_this_lanes_answer() {
         // The exact wire order a TCP attach produces: the snapshot, the served backfill burst
         // (tree then log), live events and log lines, another client's `ControlNoOp` — and a
-        // **different lane's** width, the frame most likely to be mistaken for an answer.
-        // Only then this lane's. Settling on the first thing seen would report a width the
+        // **different lane's** capacity, the frame most likely to be mistaken for an answer.
+        // Only then this lane's. Settling on the first thing seen would report a capacity the
         // lane never took.
-        let (services, frame, lane, width) = queue_lane_fixture();
+        let (services, frame, lane, capacity) = queue_lane_fixture();
         let (_tx, rx) = channel(vec![
             Frame::Meta(Meta::Snapshot {
                 services,
@@ -584,15 +584,15 @@ mod tests {
             Frame::Meta(Meta::ControlNoOp {
                 service: "noodles.discuss".into(),
             }),
-            Frame::Meta(Meta::QueueParallelism {
+            Frame::Meta(Meta::QueueCapacity {
                 queue: "build".into(),
-                parallelism: 7,
+                capacity: 7,
             }),
             frame,
         ]);
         assert_eq!(
             drive(&rx, FAST_WAIT, &lane, ENDPOINT),
-            Report::ok(format!("{lane}: parallelism {width}"))
+            Report::ok(format!("{lane}: capacity {capacity}"))
         );
     }
 
@@ -613,7 +613,7 @@ mod tests {
             started.elapsed() >= FAST_WAIT,
             "the wait was actually waited"
         );
-        // A daemon that closes the connection is the same verdict: no width came back.
+        // A daemon that closes the connection is the same verdict: no capacity came back.
         let (tx, rx) = channel(Vec::new());
         drop(tx);
         assert_eq!(
@@ -638,7 +638,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
-            queue_parallelism: None,
+            queue_capacity: None,
             orphan: false,
             stale: false,
             next_ms: None,

@@ -12,7 +12,7 @@
 //! **lane** is the bottleneck, not the pool: a minted copy would join the same line one
 //! deeper and could not run any sooner, so the pool holds where it is until the lane
 //! admits somebody. That makes a narrowed lane a real throttle — `afkd_queue <lane>
-//! { parallelism 0 }` stops the pools on it, and widening it starts them again.
+//! { capacity 0 }` stops the pools on it, and widening it starts them again.
 //!
 //! The service the config expands is the pool's **base** — copy 0, named `<base>.0`
 //! from the start (lang-v2 §12.5), never minted and never retired. Everything above it
@@ -1114,9 +1114,9 @@ impl Reporter for Autoscale {
         self.inner.reload_requested(service)
     }
 
-    fn queue_parallelism_requested(&self, service: &str, queue: &str, parallelism: usize) {
+    fn queue_capacity_requested(&self, service: &str, queue: &str, capacity: usize) {
         self.inner
-            .queue_parallelism_requested(service, queue, parallelism);
+            .queue_capacity_requested(service, queue, capacity);
     }
 
     fn draining(&self) {
@@ -3295,8 +3295,8 @@ mod tests {
         }
     }
 
-    /// On the real supervisor: a pool whose services wait on a lane declared `parallelism
-    /// 0` stays one copy wide. Were a waiting copy folded `Busy`, the tick would mint
+    /// On the real supervisor: a pool whose services wait on a lane declared `capacity 0`
+    /// stays one copy wide. Were a waiting copy folded `Busy`, the tick would mint
     /// another, whose first beat parks at the same door, until the pool stood at ten
     /// copies with nothing running.
     ///

@@ -424,13 +424,13 @@ pub struct CardModel {
     /// and never saw config metadata.
     pub queue_priority: String,
     /// How many runs this card's [`queue`](Self::queue) lane admits at once — the daemon's
-    /// **live** width, seeded from the snapshot, re-stamped by an `Added`/`Changed` fold, and
-    /// moved by a [`ServiceEvent::QueueParallelism`] frame on **every** card sharing the lane.
+    /// **live** capacity, seeded from the snapshot, re-stamped by an `Added`/`Changed` fold, and
+    /// moved by a [`ServiceEvent::QueueCapacity`] frame on **every** card sharing the lane.
     /// The `+`/`-` keys compute their absolute target from it. `None` ⇒ the daemon sent none
     /// (wire skew, or a card that learned its lane from a live `Queued` event and has no live
     /// slot behind it), and the `Queue` row renders the bare lane with no suffix; `Some(0)` is
-    /// a width like any other and reads `· parallelism 0`.
-    pub queue_parallelism: Option<u32>,
+    /// a capacity like any other and reads `· capacity 0`.
+    pub queue_capacity: Option<u32>,
     /// The current state badge.
     pub badge: Badge,
     /// The most recent breadcrumb (the step last entered / last failure reason).
@@ -706,9 +706,9 @@ impl CardModel {
             // Likewise seeded empty; the level rides the same metadata seams as the lane.
             // Empty ⇒ the `Queue` row shows the bare lane, with no parenthetical.
             queue_priority: String::new(),
-            // And likewise `None` — "the daemon sent no parallelism" — which renders the
+            // And likewise `None` — "the daemon sent no capacity" — which renders the
             // bare lane, exactly as an empty level does.
-            queue_parallelism: None,
+            queue_capacity: None,
             badge: Badge::Starting,
             breadcrumb: String::new(),
             runs: 0,
@@ -1054,7 +1054,7 @@ pub enum VisibleRow<'a> {
     /// renderer spells the word.
     QueuesHeader,
     /// One **queue lane** row (the section beneath [`QueuesHeader`](Self::QueuesHeader)),
-    /// folded from the cards on the lane by [`queue_lanes`]: the lane's live width plus who
+    /// folded from the cards on the lane by [`queue_lanes`]: the lane's live capacity plus who
     /// is on it right now. Selectable — it is what `h`/`l` move — but it is not a card, so
     /// every operator verb is inert on it.
     ///
@@ -1063,11 +1063,11 @@ pub enum VisibleRow<'a> {
         /// The lane's canonical name (`ops.gpu`), borrowed from a member card's
         /// [`queue`](CardModel::queue) — the row's identity across a reload.
         lane: &'a str,
-        /// The lane's live parallelism, the `max` over its members'
-        /// [`queue_parallelism`](CardModel::queue_parallelism) so one card holding `None`
-        /// cannot blank the row (`Option`'s own `Ord` ranks `None` below every width).
+        /// The lane's live capacity, the `max` over its members'
+        /// [`queue_capacity`](CardModel::queue_capacity) so one card holding `None`
+        /// cannot blank the row (`Option`'s own `Ord` ranks `None` below every capacity).
         /// `None` ⇒ no member reported one.
-        parallelism: Option<u32>,
+        capacity: Option<u32>,
         /// How many lane-mates hold a slot right now: those badged `Busy` **or**
         /// `Checking` (a claim-bearing forge trigger acquires the lane before it polls and
         /// holds it across its own run), **or** with a run in flight under `Stopping` (a stop
@@ -1085,9 +1085,9 @@ pub enum VisibleRow<'a> {
 pub(crate) struct QueueLane<'a> {
     /// The lane's canonical name.
     pub(crate) lane: &'a str,
-    /// The lane's live parallelism (the `max` over its members), `None` when no member
+    /// The lane's live capacity (the `max` over its members), `None` when no member
     /// reported one.
-    pub(crate) parallelism: Option<u32>,
+    pub(crate) capacity: Option<u32>,
     /// Lane-mates holding a slot (`Busy` or `Checking`, or with a run in flight).
     pub(crate) held: usize,
     /// Lane-mates waiting at the door (`Queued`).
@@ -2670,9 +2670,9 @@ impl DashboardModel {
     /// is also what makes the section identical in [`visible_rows`](Self::visible_rows) and
     /// [`expanded_rows`](Self::expanded_rows), so both render passes list the same lanes.
     ///
-    /// The lane's width is the `max` of its members' `queue_parallelism`, so one card
+    /// The lane's capacity is the `max` of its members' `queue_capacity`, so one card
     /// holding `None` (wire skew, or a card that learned its lane from a live `Queued`
-    /// event) cannot blank the row — `Option`'s own `Ord` ranks `None` below every width,
+    /// event) cannot blank the row — `Option`'s own `Ord` ranks `None` below every capacity,
     /// including `Some(0)`. `held` counts the members badged `Busy` **or**
     /// `Checking` — a claim-bearing forge trigger acquires the lane *before* it polls and
     /// holds it across its own run — **or** with a run in flight
@@ -2696,13 +2696,13 @@ impl DashboardModel {
             let waiting = matches!(card.badge, Badge::Queued) as usize;
             match lanes.iter_mut().find(|l| l.lane == card.queue) {
                 Some(lane) => {
-                    lane.parallelism = lane.parallelism.max(card.queue_parallelism);
+                    lane.capacity = lane.capacity.max(card.queue_capacity);
                     lane.held += held;
                     lane.waiting += waiting;
                 }
                 None => lanes.push(QueueLane {
                     lane: card.queue.as_str(),
-                    parallelism: card.queue_parallelism,
+                    capacity: card.queue_capacity,
                     held,
                     waiting,
                 }),
@@ -2911,7 +2911,7 @@ impl DashboardModel {
         rows.push(VisibleRow::QueuesHeader);
         rows.extend(lanes.into_iter().map(|l| VisibleRow::Queue {
             lane: l.lane,
-            parallelism: l.parallelism,
+            capacity: l.capacity,
             held: l.held,
             waiting: l.waiting,
         }));
@@ -3116,21 +3116,19 @@ impl DashboardModel {
         }
     }
 
-    /// The selected **lane** and its live parallelism, if the selected row is a queue-lane
+    /// The selected **lane** and its live capacity, if the selected row is a queue-lane
     /// row — the lane-verb twin of [`selected_card`](Self::selected_card), and the seam
     /// `h`/`l` resolve their target through. `None` on every other row (including the
     /// `Queues` header, which the cursor never rests on), so the app's lane-verb dispatch
     /// falls back to it only when the selection is not a card on a lane.
     ///
-    /// The parallelism is the row's own — the `max` over the lane's members
+    /// The capacity is the row's own — the `max` over the lane's members
     /// ([`queue_lanes`](Self::queue_lanes)) — so the absolute target `h`/`l` compute is
     /// computed from the number the operator is looking at, exactly as `+`/`-` compute
     /// theirs from the card's.
     pub fn selected_queue(&self) -> Option<(&str, Option<u32>)> {
         match self.visible_rows().into_iter().nth(self.selected_index()) {
-            Some(VisibleRow::Queue {
-                lane, parallelism, ..
-            }) => Some((lane, parallelism)),
+            Some(VisibleRow::Queue { lane, capacity, .. }) => Some((lane, capacity)),
             _ => None,
         }
     }
@@ -4451,7 +4449,7 @@ impl DashboardModel {
     /// The event folds into its copy's own card ([`fold_event`](Self::fold_event)); then the
     /// family that copy belongs to, if any, is refolded. An `Added`/`Dropped` moved the card
     /// set, so every family is rebuilt ([`regroup_families`](Self::regroup_families)); a
-    /// lane-wide width names no service, so every family is refolded. A copy's new last error
+    /// lane-wide capacity names no service, so every family is refolded. A copy's new last error
     /// or breadcrumb is written through to its row: neither carries a time to fold by.
     pub fn apply(&mut self, event: ServiceEvent, at: Instant) {
         let service = event.service().map(str::to_string);
@@ -4789,7 +4787,7 @@ impl DashboardModel {
                 description,
                 queue,
                 queue_priority,
-                queue_parallelism,
+                queue_capacity,
                 is_poller,
             } => {
                 // Inserted as Stopped (not auto-started): seed a fresh card and set its
@@ -4807,7 +4805,7 @@ impl DashboardModel {
                 card.description = description;
                 card.queue = queue;
                 card.queue_priority = queue_priority;
-                card.queue_parallelism = queue_parallelism;
+                card.queue_capacity = queue_capacity;
                 card.is_poller = is_poller;
                 // Anchor the timing rows to the add instant (ADR-0034); `enter` stamps
                 // `state_entered_at` as the badge moves Starting → Stopped.
@@ -4829,7 +4827,7 @@ impl DashboardModel {
                 description,
                 queue,
                 queue_priority,
-                queue_parallelism,
+                queue_capacity,
                 is_poller,
             } => {
                 if let Some(card) = self.card_mut(&service) {
@@ -4850,7 +4848,7 @@ impl DashboardModel {
                     card.description = description;
                     card.queue = queue;
                     card.queue_priority = queue_priority;
-                    card.queue_parallelism = queue_parallelism;
+                    card.queue_capacity = queue_capacity;
                     card.is_poller = is_poller;
                 }
             }
@@ -4882,8 +4880,8 @@ impl DashboardModel {
                 // `Orphaned`/`Changed` absent-card tolerance.
                 self.cards.retain(|c| c.name != service);
             }
-            ServiceEvent::QueueParallelism { queue, parallelism } => {
-                // Lane-scoped, not service-scoped: the parallelism belongs to the lane, so
+            ServiceEvent::QueueCapacity { queue, capacity } => {
+                // Lane-scoped, not service-scoped: the capacity belongs to the lane, so
                 // **every** card that names it moves together. That is what makes the number
                 // the same whichever member service was selected when `+` was pressed, and
                 // what lets a second dashboard's next press start from the new value. A lane
@@ -4891,13 +4889,13 @@ impl DashboardModel {
                 //
                 // The empty name is **not** a lane and must be guarded explicitly: `""` is how
                 // a lane-less card spells "no lane", so an unguarded match would make one
-                // stray frame stamp a parallelism onto every unqueued service on the board —
-                // and the info view would then grow a `Queue`-less card's phantom width.
+                // stray frame stamp a capacity onto every unqueued service on the board —
+                // and the info view would then grow a `Queue`-less card's phantom capacity.
                 let named = !queue.is_empty();
                 for card in self.cards.iter_mut().filter(|c| named && c.queue == queue) {
-                    // The broadcast always names a width the lane really holds, so it is
+                    // The broadcast always names a capacity the lane really holds, so it is
                     // never absence: `Some`, unconditionally.
-                    card.queue_parallelism = Some(parallelism);
+                    card.queue_capacity = Some(capacity);
                 }
             }
         }
@@ -5038,7 +5036,7 @@ pub(crate) mod testkit {
                 busy_since,
             );
             c.queue = "selfdev.gpu".to_string();
-            c.queue_parallelism = Some(2);
+            c.queue_capacity = Some(2);
             c
         };
         DashboardModel::seed(
@@ -5159,12 +5157,12 @@ pub(crate) mod testkit {
     /// axis the `Queues` section has:
     ///
     /// - **three lanes**, so the band's fixed fields are held against more than one: `ops.gpu`
-    ///   at parallelism 3 with one `Busy`, one `Checking` (a claim-bearing poll, which *holds*
+    ///   at capacity 3 with one `Busy`, one `Checking` (a claim-bearing poll, which *holds*
     ///   its lane) and one `Queued` member — so a lane drawing both a bar and a waiting pip is
     ///   live; `ops.io` at 1 with an idle member, drawing a shorter bar and no pip at all;
     ///   and `wide` at 12 — a bar longer than the field's own floor, so the fitted fold and its
     ///   `+N` are live on the fixture, into the same columns;
-    /// - one member of `ops.gpu` carrying **no width at all**, so the lane's `max` fold is
+    /// - one member of `ops.gpu` carrying **no capacity at all**, so the lane's `max` fold is
     ///   exercised rather than assumed;
     /// - lanes named **out of alphabetical order** in config order (`wide` first), so the
     ///   sort is not vacuous, and lane names spelling a package's `.`;
@@ -5176,7 +5174,7 @@ pub(crate) mod testkit {
     /// Parks grouped with every group expanded, cursor on the first row.
     pub(crate) fn queue_board() -> DashboardModel {
         let cards = [
-            // (name, group, lane, parallelism, badge)
+            // (name, group, lane, capacity, badge)
             (
                 "backup.夜間",
                 "backup",
@@ -5199,7 +5197,7 @@ pub(crate) mod testkit {
                 super::Badge::Checking,
             ),
             // The husk: a card that learned its lane from a live `Queued` event and never
-            // saw config metadata, so it reports no width. The lane's `max` keeps the row
+            // saw config metadata, so it reports no capacity. The lane's `max` keeps the row
             // at 3.
             (
                 "ops.gpu-thumb",
@@ -5218,11 +5216,11 @@ pub(crate) mod testkit {
             ("lonely", "", "", None, super::Badge::Idle),
         ]
         .into_iter()
-        .map(|(name, group, lane, parallelism, badge)| {
+        .map(|(name, group, lane, capacity, badge)| {
             let mut card = CardModel::seed(name, "Every 5m", false);
             card.group = group.to_string();
             card.queue = lane.to_string();
-            card.queue_parallelism = parallelism;
+            card.queue_capacity = capacity;
             card.badge = badge;
             card
         })
@@ -7466,7 +7464,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
-                queue_parallelism: None,
+                queue_capacity: None,
                 is_poller: false,
             },
             t + Duration::from_secs(1),
@@ -7506,7 +7504,7 @@ mod tests {
         );
         let t = m.started;
         let on_lane =
-            |m: &mut DashboardModel, service: &str, queue: &str, parallelism: Option<u32>| {
+            |m: &mut DashboardModel, service: &str, queue: &str, capacity: Option<u32>| {
                 m.apply(
                     ServiceEvent::Changed {
                         service: service.into(),
@@ -7519,7 +7517,7 @@ mod tests {
                         description: String::new(),
                         queue: queue.into(),
                         queue_priority: "normal".into(),
-                        queue_parallelism: parallelism,
+                        queue_capacity: capacity,
                         is_poller: false,
                     },
                     t,
@@ -7528,7 +7526,7 @@ mod tests {
         on_lane(&mut m, "render", lane, Some(1));
         on_lane(&mut m, "encode", lane, Some(1));
         // `thumbs` learns the same lane from a live `Queued` event and never saw config
-        // metadata, so its parallelism starts at the degraded `None`.
+        // metadata, so its capacity starts at the degraded `None`.
         m.apply(
             ServiceEvent::Queued {
                 service: "thumbs".into(),
@@ -7541,27 +7539,27 @@ mod tests {
         let badge_before: Vec<Badge> = m.cards.iter().map(|c| c.badge).collect();
 
         m.apply(
-            ServiceEvent::QueueParallelism {
+            ServiceEvent::QueueCapacity {
                 queue: lane.into(),
-                parallelism: 3,
+                capacity: 3,
             },
             t,
         );
 
         for name in ["render", "encode", "thumbs"] {
             assert_eq!(
-                card(&m, name).queue_parallelism,
+                card(&m, name).queue_capacity,
                 Some(3),
-                "`{name}` reads the lane's new parallelism"
+                "`{name}` reads the lane's new capacity"
             );
         }
         assert_eq!(
-            card(&m, "mailer").queue_parallelism,
+            card(&m, "mailer").queue_capacity,
             Some(2),
             "a card on another lane is untouched"
         );
         assert_eq!(
-            card(&m, "solo").queue_parallelism,
+            card(&m, "solo").queue_capacity,
             None,
             "a lane-less card is untouched"
         );
@@ -7574,26 +7572,26 @@ mod tests {
         // A lane no card names folds to nothing — the absent-target tolerance every other
         // reducer arm has, and the shape a client on a board that dropped the lane sees.
         m.apply(
-            ServiceEvent::QueueParallelism {
+            ServiceEvent::QueueCapacity {
                 queue: "ops.gone".into(),
-                parallelism: 9,
+                capacity: 9,
             },
             t,
         );
-        assert_eq!(card(&m, "render").queue_parallelism, Some(3));
+        assert_eq!(card(&m, "render").queue_capacity, Some(3));
         assert_eq!(m.cards.len(), 5, "no phantom card was created");
 
         // …and an empty lane name never matches the lane-less cards, which would otherwise be
         // the one string that folds onto every unqueued service at once.
         m.apply(
-            ServiceEvent::QueueParallelism {
+            ServiceEvent::QueueCapacity {
                 queue: String::new(),
-                parallelism: 7,
+                capacity: 7,
             },
             t,
         );
         assert_eq!(
-            card(&m, "solo").queue_parallelism,
+            card(&m, "solo").queue_capacity,
             None,
             "an empty lane name is not a wildcard over the unqueued"
         );
@@ -7616,7 +7614,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
-                queue_parallelism: None,
+                queue_capacity: None,
                 is_poller: false,
             },
             m.started,
@@ -8177,10 +8175,10 @@ mod tests {
                 VisibleRow::QueuesHeader => "Q <header>".to_string(),
                 VisibleRow::Queue {
                     lane,
-                    parallelism,
+                    capacity,
                     held,
                     waiting,
-                } => format!("Q {lane} p{} h{held} w{waiting}", lane_width(*parallelism)),
+                } => format!("Q {lane} c{} h{held} w{waiting}", lane_capacity(*capacity)),
             })
             .collect()
     }
@@ -9726,7 +9724,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
-                queue_parallelism: None,
+                queue_capacity: None,
                 is_poller: false,
             },
             Instant::now(),
@@ -9797,12 +9795,12 @@ mod tests {
                 VisibleRow::QueuesHeader => "queues".to_string(),
                 VisibleRow::Queue {
                     lane,
-                    parallelism,
+                    capacity,
                     held,
                     waiting,
                 } => format!(
-                    "queue {lane} p{} h{held} w{waiting}",
-                    lane_width(*parallelism)
+                    "queue {lane} c{} h{held} w{waiting}",
+                    lane_capacity(*capacity)
                 ),
                 VisibleRow::Service { card, depth, last } => {
                     format!("service {} d{depth} last={last}", card.name)
@@ -9963,7 +9961,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
-                queue_parallelism: None,
+                queue_capacity: None,
                 is_poller: false,
             },
             Instant::now(),
@@ -10416,7 +10414,7 @@ mod tests {
                     description: String::new(),
                     queue: String::new(),
                     queue_priority: String::new(),
-                    queue_parallelism: None,
+                    queue_capacity: None,
                     is_poller: false,
                 },
                 Instant::now(),
@@ -13070,7 +13068,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
-                queue_parallelism: None,
+                queue_capacity: None,
                 is_poller: false,
             },
             Instant::now(),
@@ -13228,7 +13226,7 @@ mod tests {
         let t0 = Instant::now();
         let lane = || Notice::Lane {
             queue: "ops.heavy".into(),
-            parallelism: 0,
+            capacity: 0,
         };
         m.flash(lane(), t0);
         // Live for the whole window, gone at the boundary (R1: boundary behaviour, not a
@@ -13260,13 +13258,13 @@ mod tests {
         // never-expiring flash left for a stale post to be mistaken for.
         assert_eq!(m.flash_message(t1 + FLASH_TIMEOUT * 1000), None);
     }
-    /// A lane row's width as the three flatteners below spell it: the number, or the `?` the
-    /// `Queues` section's own `Parallelism` cell paints when no member reported one.
-    fn lane_width(parallelism: Option<u32>) -> String {
-        parallelism.map_or_else(|| "?".to_string(), |n| n.to_string())
+    /// A lane row's capacity as the three flatteners below spell it: the number, or the `?` the
+    /// `Queues` section's own `Capacity` cell paints when no member reported one.
+    fn lane_capacity(capacity: Option<u32>) -> String {
+        capacity.map_or_else(|| "?".to_string(), |n| n.to_string())
     }
 
-    /// The lane rows of `m`'s flatten, as `lane p{parallelism} h{held} w{waiting}` — read off
+    /// The lane rows of `m`'s flatten, as `lane c{capacity} h{held} w{waiting}` — read off
     /// the rows themselves, so no assertion below hand-writes what the fold produced.
     fn lane_rows(m: &DashboardModel) -> Vec<String> {
         m.visible_rows()
@@ -13274,12 +13272,12 @@ mod tests {
             .filter_map(|row| match row {
                 VisibleRow::Queue {
                     lane,
-                    parallelism,
+                    capacity,
                     held,
                     waiting,
                 } => Some(format!(
-                    "{lane} p{} h{held} w{waiting}",
-                    lane_width(*parallelism)
+                    "{lane} c{} h{held} w{waiting}",
+                    lane_capacity(*capacity)
                 )),
                 _ => None,
             })
@@ -13334,12 +13332,12 @@ mod tests {
                     .all(|r| matches!(r, VisibleRow::Queue { .. })),
                 "{view}: the section is the board's tail"
             );
-            // Sorted by name; the stale `0` member does not blank `ops.gpu`'s width (the
+            // Sorted by name; the stale `0` member does not blank `ops.gpu`'s capacity (the
             // lane's `max` holds it at 3), a `Checking` mate counts held beside the `Busy`
             // one, and the `Queued` one waits.
             assert_eq!(
                 lane_rows(&m),
-                ["ops.gpu p3 h2 w1", "ops.io p1 h0 w0", "wide p12 h0 w0",],
+                ["ops.gpu c3 h2 w1", "ops.io c1 h0 w0", "wide c12 h0 w0",],
                 "{view}"
             );
             m.apply_intent(UiIntent::ViewToggle);
@@ -13412,7 +13410,7 @@ mod tests {
                     .map(|name| {
                         let mut card = CardModel::seed(name, "Every 5m", false);
                         card.queue = lane.to_string();
-                        card.queue_parallelism = Some(4);
+                        card.queue_capacity = Some(4);
                         card
                     })
                     .collect();
@@ -13435,7 +13433,7 @@ mod tests {
                     },
                     at,
                 );
-                assert_eq!(lane_rows(&m), [format!("{lane} p4 h2 w0")]);
+                assert_eq!(lane_rows(&m), [format!("{lane} c4 h2 w0")]);
 
                 // Stopped mid-run: the run still holds the slot while the card drains.
                 m.apply(stop(svc("webshop.develop")), at + Duration::from_secs(1));
@@ -13447,7 +13445,7 @@ mod tests {
                 );
                 assert_eq!(
                     lane_rows(&m),
-                    [format!("{lane} p4 h2 w0")],
+                    [format!("{lane} c4 h2 w0")],
                     "the draining run still holds its slot"
                 );
 
@@ -13458,7 +13456,7 @@ mod tests {
                 assert_eq!(webshop.in_flight_since, None);
                 assert_eq!(
                     lane_rows(&m),
-                    [format!("{lane} p4 h1 w0")],
+                    [format!("{lane} c4 h1 w0")],
                     "a settled run holds nothing, Stopping or not"
                 );
 
@@ -13469,7 +13467,7 @@ mod tests {
                 assert_eq!(selfdev.in_flight_since, None);
                 assert_eq!(
                     lane_rows(&m),
-                    [format!("{lane} p4 h1 w0")],
+                    [format!("{lane} c4 h1 w0")],
                     "a stop with no run in flight holds no slot"
                 );
             }
@@ -13499,7 +13497,7 @@ mod tests {
         );
         assert_eq!(
             lane_rows(&m),
-            ["ops.gpu p3 h2 w1", "ops.io p1 h0 w0", "wide p12 h0 w0"],
+            ["ops.gpu c3 h2 w1", "ops.io c1 h0 w0", "wide c12 h0 w0"],
             "the needle does not reach the lanes"
         );
     }
@@ -13616,7 +13614,7 @@ mod tests {
     #[test]
     fn the_cursor_holds_its_lane_across_a_reload_and_a_broadcast_moves_the_row() {
         // The cursor is an identity, so a reload that adds and removes services keeps it on
-        // `ops.io` — and a `QueueParallelism` frame arriving with no keypress here (a second
+        // `ops.io` — and a `QueueCapacity` frame arriving with no keypress here (a second
         // dashboard pressing `l`) re-stamps every member, so the row the fold derives from
         // them moves too.
         let mut m = queue_board();
@@ -13643,7 +13641,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
-                queue_parallelism: None,
+                queue_capacity: None,
                 is_poller: false,
             },
             now,
@@ -13655,9 +13653,9 @@ mod tests {
         );
 
         m.apply(
-            ServiceEvent::QueueParallelism {
+            ServiceEvent::QueueCapacity {
                 queue: "ops.io".to_string(),
-                parallelism: 4,
+                capacity: 4,
             },
             now,
         );
@@ -13668,7 +13666,7 @@ mod tests {
         );
         // …and every member moved with it — the row is derived from them, never stamped apart.
         for card in m.cards.iter().filter(|c| c.queue == "ops.io") {
-            assert_eq!(card.queue_parallelism, Some(4), "{} moved too", card.name);
+            assert_eq!(card.queue_capacity, Some(4), "{} moved too", card.name);
         }
     }
 
@@ -13876,7 +13874,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
-            queue_parallelism: None,
+            queue_capacity: None,
             is_poller: false,
         };
         let order = ["develop.0", "develop.1", "zulu"].map(String::from);
@@ -13950,7 +13948,7 @@ mod tests {
         // The lane keys read the row's one lane…
         let row = m.selected_card().unwrap();
         assert_eq!(
-            (row.queue.as_str(), row.queue_parallelism),
+            (row.queue.as_str(), row.queue_capacity),
             ("selfdev.gpu", Some(2))
         );
         // …while the Queues section keeps counting slots per copy: two copies hold it.
@@ -14208,7 +14206,7 @@ mod tests {
                     description: String::new(),
                     queue: String::new(),
                     queue_priority: String::new(),
-                    queue_parallelism: None,
+                    queue_capacity: None,
                     is_poller: false,
                 },
                 m.started,

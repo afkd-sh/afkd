@@ -113,9 +113,9 @@ fn run() -> Result<Outcome> {
         Route::Runs { service, target } => runs_mode(service, target),
         Route::Queue {
             queue,
-            parallelism,
+            capacity,
             target,
-        } => queue_mode(queue, parallelism, target),
+        } => queue_mode(queue, capacity, target),
         Route::Fmt { paths, check } => fmt_mode(paths, check),
         Route::SelfUninstall {
             yes,
@@ -369,25 +369,25 @@ fn reload_mode(target: Option<String>) -> Result<Outcome> {
     Ok(afkd_app::run_reload(target)?)
 }
 
-/// The queue-lane mode (ADR-0079 §2e): `afkd queue [NAME] [WIDTH]`, reading a running daemon's
-/// lanes off its attach snapshot or setting one lane's width over the control wire — the
+/// The queue-lane mode (ADR-0079 §2e): `afkd queue [NAME] [CAPACITY]`, reading a running daemon's
+/// lanes off its attach snapshot or setting one lane's capacity over the control wire — the
 /// scripted counterpart of the dashboard's `+`/`-`. All the resolve/attach/send/report logic
 /// lives in `afkd-app::run_queue`; the CLI only routes here and owns the one refusal below.
 ///
-/// The width arrives **as typed** (the parser is a pure classifier, ADR-0003), so this is
-/// where it becomes a number. One that is not a whole number in `0..=MAX_QUEUE_PARALLELISM` is
+/// The capacity arrives **as typed** (the parser is a pure classifier, ADR-0003), so this is
+/// where it becomes a number. One that is not a whole number in `0..=MAX_QUEUE_CAPACITY` is
 /// a usage refusal (exit 2) printed *before* anything dials: the daemon would clamp it and
-/// answer with a width the operator never asked for.
+/// answer with a capacity the operator never asked for.
 fn queue_mode(
     queue: Option<String>,
-    parallelism: Option<String>,
+    capacity: Option<String>,
     target: Option<String>,
 ) -> Result<Outcome> {
-    let parallelism = match parallelism {
+    let capacity = match capacity {
         Some(word) => {
-            let max = afkd_app::afkd_lang::MAX_QUEUE_PARALLELISM as u32;
+            let max = afkd_app::afkd_lang::MAX_QUEUE_CAPACITY as u32;
             match word.parse::<u32>() {
-                Ok(width) if (0..=max).contains(&width) => Some(width),
+                Ok(capacity) if (0..=max).contains(&capacity) => Some(capacity),
                 _ => {
                     render::queue_usage();
                     return Ok(Outcome::Usage);
@@ -399,7 +399,7 @@ fn queue_mode(
     // `run_queue`'s only fallible pre-flight is resolving the socket path (HOME-unset); its
     // `DefaultConfigPathError` propagates through this `?` to `main`'s config banner (exit 1),
     // exactly as `reload_mode`'s does.
-    Ok(afkd_app::run_queue(queue, parallelism, target)?)
+    Ok(afkd_app::run_queue(queue, capacity, target)?)
 }
 
 /// The `afkd trace` mode (ADR-0068 decision 5): render a completed run's tree from its

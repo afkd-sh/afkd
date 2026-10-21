@@ -110,9 +110,9 @@
 //!   an e2e.
 //!
 //! 19. [`the_width_a_script_reads_equals_the_width_the_dashboard_folds`] — one
-//!     [`Meta::QueueParallelism`](crate::proto::Meta::QueueParallelism) broadcast is read by
-//!     two surfaces: `afkd queue NAME WIDTH` composes its line from the frame, and every
-//!     dashboard card on that lane re-stamps its own `queue_parallelism` from it. The verb's
+//!     [`Meta::QueueCapacity`](crate::proto::Meta::QueueCapacity) broadcast is read by
+//!     two surfaces: `afkd queue NAME CAPACITY` composes its line from the frame, and every
+//!     dashboard card on that lane re-stamps its own `queue_capacity` from it. The verb's
 //!     promise is that a script reads the number the operator watching `afkd top` sees, so the
 //!     two are folded off one shared frame ([`queue_lane_fixture`]) and the **numbers**
 //!     compared — the wording is deliberately not pinned, since the footer's phrasing is the
@@ -625,7 +625,7 @@ fn service_state_busy(service: &str, busy_ms: u64) -> ServiceState {
         description: String::new(),
         queue: String::new(),
         queue_priority: String::new(),
-        queue_parallelism: None,
+        queue_capacity: None,
         orphan: false,
         stale: false,
         is_poller: false,
@@ -1389,7 +1389,7 @@ pub(crate) fn orphan_group_snapshot() -> Vec<ServiceState> {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
-            queue_parallelism: None,
+            queue_capacity: None,
             orphan,
             stale: false,
             is_poller: false,
@@ -1447,7 +1447,7 @@ fn orphan_group_model() -> DashboardModel {
                 description: svc.description,
                 queue: String::new(),
                 queue_priority: String::new(),
-                queue_parallelism: None,
+                queue_capacity: None,
                 is_poller: svc.is_poller,
             },
             now,
@@ -2619,43 +2619,43 @@ fn the_local_and_remote_run_listings_render_one_corpus_the_same_way() {
     assert!(body.contains("18m02s"), "the TOOK column: {body}");
 }
 
-// --- criterion 19: one lane's width, on the wire and on the board -----------------------
+// --- criterion 19: one lane's capacity, on the wire and on the board -----------------------
 
 /// One lane's services as a daemon really serves them, plus the broadcast that moves that
 /// lane — the fixture criterion 19 folds through both surfaces. Returns
-/// `(snapshot, frame, lane, width)`, so a caller asserts against the fixture's own lane and
+/// `(snapshot, frame, lane, capacity)`, so a caller asserts against the fixture's own lane and
 /// number rather than a copy.
 ///
 /// Adversarial by construction, because every trap here is one the fold has already had to be
 /// taught: the lane is **namespaced and wide-unicode** (`ops.媒体`, 8 cells over 6 chars),
 /// **two** services sit on it — one qualified, one bare — and one of those two is a husk that
-/// learned its lane from a live `Queued` event and so reports no width at all; a third is on
-/// a *different* lane whose width the frame must not touch; and a fourth is on **no** lane, the
-/// `""` trap `model.rs:4305-4312` guards, which an unguarded match would stamp a phantom width
+/// learned its lane from a live `Queued` event and so reports no capacity at all; a third is on
+/// a *different* lane whose capacity the frame must not touch; and a fourth is on **no** lane, the
+/// `""` trap `model.rs:4305-4312` guards, which an unguarded match would stamp a phantom capacity
 /// onto.
 pub(crate) fn queue_lane_fixture() -> (Vec<ServiceState>, Frame, String, u32) {
     let lane = "ops.媒体".to_string();
-    let width = 3;
-    let on = |name: &str, group: &str, queue: &str, parallelism: Option<u32>| ServiceState {
+    let capacity = 3;
+    let on = |name: &str, group: &str, queue: &str, capacity: Option<u32>| ServiceState {
         name: name.to_string(),
         group: group.to_string(),
         queue: queue.to_string(),
         queue_priority: if queue.is_empty() { "" } else { "high" }.to_string(),
-        queue_parallelism: parallelism,
+        queue_capacity: capacity,
         ..blank_state()
     };
     let services = vec![
         on("ops.holder", "ops", &lane, Some(1)),
-        // The husk: on the lane, and carrying no width at all.
+        // The husk: on the lane, and carrying no capacity at all.
         on("waiter", "", &lane, None),
         on("ops.packer", "ops", "build", Some(1)),
         on("lunchbox.develop", "lunchbox", "", None),
     ];
-    let frame = Frame::Meta(Meta::QueueParallelism {
+    let frame = Frame::Meta(Meta::QueueCapacity {
         queue: lane.clone(),
-        parallelism: width,
+        capacity,
     });
-    (services, frame, lane, width)
+    (services, frame, lane, capacity)
 }
 
 /// A wire snapshot entry with nothing named — the shape a daemon that omits every optional
@@ -2674,7 +2674,7 @@ fn blank_state() -> ServiceState {
         description: String::new(),
         queue: String::new(),
         queue_priority: String::new(),
-        queue_parallelism: None,
+        queue_capacity: None,
         orphan: false,
         stale: false,
         is_poller: false,
@@ -2694,16 +2694,16 @@ fn blank_state() -> ServiceState {
 
 #[test]
 fn the_width_a_script_reads_equals_the_width_the_dashboard_folds() {
-    // Criterion 19: `afkd queue heavy 3`'s contract is that a script reads the width the
+    // Criterion 19: `afkd queue heavy 3`'s contract is that a script reads the capacity the
     // dashboard is showing — so both are read off the *same* broadcast, through each surface's
     // own real code path (`apply_frame` → the card fold for the board,
-    // `queueclient::answered_width` for the verb), and compared to each other as numbers.
+    // `queueclient::answered_capacity` for the verb), and compared to each other as numbers.
     use afkd_engine::log::LogSink;
     use std::collections::HashMap;
     use std::sync::Arc;
 
     let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
-    let (services, frame, lane, width) = queue_lane_fixture();
+    let (services, frame, lane, capacity) = queue_lane_fixture();
 
     let now = std::time::Instant::now();
     let mut model = DashboardModel::seed("/sock", now, Vec::new());
@@ -2720,21 +2720,21 @@ fn the_width_a_script_reads_equals_the_width_the_dashboard_folds() {
                 description: String::new(),
                 queue: svc.queue.clone(),
                 queue_priority: svc.queue_priority.clone(),
-                queue_parallelism: svc.queue_parallelism,
+                queue_capacity: svc.queue_capacity,
                 is_poller: false,
             },
             now,
         );
     }
-    let before: Vec<Option<u32>> = model.cards.iter().map(|c| c.queue_parallelism).collect();
+    let before: Vec<Option<u32>> = model.cards.iter().map(|c| c.queue_capacity).collect();
 
     let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
     crate::top::apply_frame(frame.clone(), &mut model, &sink_for, &mut sinks);
-    let scripted = crate::queueclient::answered_width(&frame, &lane)
+    let scripted = crate::queueclient::answered_capacity(&frame, &lane)
         .expect("the broadcast names the lane the verb asked about");
 
     // Both cards on the lane read exactly what the script prints — including the husk, which
-    // was carrying no width at all a moment ago.
+    // was carrying no capacity at all a moment ago.
     let on_lane: Vec<&afkd_tui::CardModel> =
         model.cards.iter().filter(|c| c.queue == lane).collect();
     assert_eq!(
@@ -2744,39 +2744,39 @@ fn the_width_a_script_reads_equals_the_width_the_dashboard_folds() {
     );
     for card in &on_lane {
         assert_eq!(
-            card.queue_parallelism,
+            card.queue_capacity,
             Some(scripted),
-            "`{}` shows a different width than a script reads",
+            "`{}` shows a different capacity than a script reads",
             card.name
         );
     }
     // Not vacuous on either side: the number really moved, and it is the fixture's.
-    assert_eq!(scripted, width);
+    assert_eq!(scripted, capacity);
     assert_ne!(
         before,
         model
             .cards
             .iter()
-            .map(|c| c.queue_parallelism)
+            .map(|c| c.queue_capacity)
             .collect::<Vec<_>>(),
         "the frame moved nothing at all, so the parity above proves nothing"
     );
     // …and the parity is not a stamp-everything bug: the other lane's card and the lane-less
-    // one keep the widths they had.
+    // one keep the capacities they had.
     for card in model.cards.iter().filter(|c| c.queue != lane) {
         let seeded = services
             .iter()
             .find(|s| s.name == card.name)
             .expect("every card came from the fixture");
         assert_eq!(
-            card.queue_parallelism, seeded.queue_parallelism,
+            card.queue_capacity, seeded.queue_capacity,
             "`{}` is not on the lane and must not have moved",
             card.name
         );
     }
     // The verb's own half of that guard: a broadcast for a lane it did not ask about reports
-    // no width at all, so it is never mistaken for this command's answer.
-    assert_eq!(crate::queueclient::answered_width(&frame, "build"), None);
+    // no capacity at all, so it is never mistaken for this command's answer.
+    assert_eq!(crate::queueclient::answered_capacity(&frame, "build"), None);
 }
 
 /// One host-readiness report as a real pass produces one — the fixture criterion 20 sends

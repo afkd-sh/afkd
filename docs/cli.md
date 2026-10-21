@@ -39,7 +39,7 @@ run; this page is the reference.
 | `afkd run SERVICE` | one service name | Runs an armed service now, once. |
 | `afkd stop --abandon SERVICE` | one service name | Abandons a service wedged in a stop. |
 | `afkd reload` | nothing | Asks a daemon to re-read *its own* config and apply it, then reports whether it went live. |
-| `afkd queue [NAME] [WIDTH]` | an optional lane, an optional capacity | Lists a daemon's queue lanes, reads one lane's capacity, or sets it for as long as the daemon lives. |
+| `afkd queue [NAME] [CAPACITY]` | an optional lane, an optional capacity | Lists a daemon's queue lanes, reads one lane's capacity, or sets it for as long as the daemon lives. |
 | `afkd fmt [PATH...]` | files, directories, or `-` | Rewrites `.afkd` files in the one canonical style, in place; with `--check`, only lists the ones that would change. |
 
 Where a command takes an optional `PATH` and none is given, afkd uses the default
@@ -561,7 +561,7 @@ and a removed running service becomes an orphan. The one thing a reload cannot
 apply is the `daemon` block's `listen` and `password` — the daemon holds the endpoint
 it bound at startup, and says so in its log rather than changing nothing silently.
 
-### `afkd queue [NAME] [WIDTH]` — read or set a lane's capacity
+### `afkd queue [NAME] [CAPACITY]` — read or set a lane's capacity
 
 The seventh verb, and the scripted twin of the dashboard's `+` / `-`: it reads how
 many runs a [queue](configuration.md#queues) lane admits at once — its capacity — and
@@ -578,8 +578,8 @@ The listing is one plain row per lane, sorted, with no header — and a read is 
 bare number, so it drops straight into a script:
 
 ```text
-build      parallelism 1
-ops.heavy  parallelism 3
+build      capacity 1
+ops.heavy  capacity 3
 ```
 
 ```text
@@ -589,11 +589,10 @@ ops.heavy  parallelism 3
 The set form is **absolute**, never a delta: the daemon is told the capacity to hold,
 so two callers in the same second cannot stack. A script that wants one more reads
 first and sets the number it computed. It prints the lane and the capacity the lane
-ended up at, which is the daemon's own answer rather than the request echoed back
-(the word it prints, `parallelism`, is the daemon's own):
+ended up at, which is the daemon's own answer rather than the request echoed back:
 
 ```text
-ops.heavy: parallelism 3
+ops.heavy: capacity 3
 ```
 
 The change lives in the daemon's **memory**. Nothing is written to the config, so a
@@ -627,7 +626,7 @@ services' band of the quit is reached. A number that is not a whole number from 
 back a capacity nobody asked for:
 
 ```text
-afkd: queue parallelism must be a whole number from 0 to 32: afkd queue NAME [0-32]
+afkd: queue capacity must be a whole number from 0 to 32: afkd queue NAME [0-32]
 ```
 
 ### `afkd unpack-skills` — copy the bundled skills out

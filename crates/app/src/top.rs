@@ -1026,7 +1026,7 @@ macro_rules! card_event {
             description: svc.description,
             queue: svc.queue,
             queue_priority: svc.queue_priority,
-            queue_parallelism: svc.queue_parallelism,
+            queue_capacity: svc.queue_capacity,
             is_poller: svc.is_poller,
         }
     }};
@@ -1240,23 +1240,23 @@ where
             model.apply_config_order(&order);
             Repaint::Now
         }
-        // A lane's parallelism moved — this dashboard's own `+`/`-`, another dashboard's, or
-        // a reload putting the declared width back. The flash comes from *here* rather than
+        // A lane's capacity moved — this dashboard's own `+`/`-`, another dashboard's, or
+        // a reload putting the declared capacity back. The flash comes from *here* rather than
         // from the send (`ack_for` has no arm for the verb) for three reasons that are one
         // reason: the daemon's answer is the effective value, so a press at either bound still
         // flashes the number the lane actually holds — `0` reading as the pause it is — two
         // dashboards' footers agree, and the operator who did not press is told the lane
         // moved under them.
-        Frame::Meta(Meta::QueueParallelism { queue, parallelism }) => {
+        Frame::Meta(Meta::QueueCapacity { queue, capacity }) => {
             let now = Instant::now();
             model.flash(
                 Notice::Lane {
                     queue: queue.clone(),
-                    parallelism,
+                    capacity,
                 },
                 now,
             );
-            model.apply(ServiceEvent::QueueParallelism { queue, parallelism }, now);
+            model.apply(ServiceEvent::QueueCapacity { queue, capacity }, now);
             Repaint::Now
         }
         // The daemon host's load, sampled once a second on the daemon (ADR-0080): folded
@@ -1421,7 +1421,7 @@ impl TopCommand {
 fn top_command(control: &Control, model: &DashboardModel) -> TopCommand {
     // While the daemon is draining, refuse the global Reload: the restart reads the config
     // anyway, and forwarding it would only earn a `Meta::Error`. The service verbs and lane
-    // widths go through — a quit serves them per service, by its stop band, and answers one
+    // capacity changes go through — a quit serves them per service, by its stop band, and answers one
     // it will not serve with `Meta::ControlRefused` (ADR-0026's 2026-10-07 amendment). The
     // refusal is read from the shared table, which the footer and `?` legend consult to hide
     // exactly these keys — one source of truth, so the two sides cannot drift.
@@ -1435,48 +1435,43 @@ fn top_command(control: &Control, model: &DashboardModel) -> TopCommand {
     // The two lane verbs, ahead of the fan-out: they act on **a lane** — the one the selected
     // card names, or the one the selected `Queues` row *is* — never on a set of services, so a
     // group header (neither a card nor a lane) is refused and never raises a confirm modal.
-    // The target is **absolute** — `current ± 1` off the parallelism the selected row is
+    // The target is **absolute** — `current ± 1` off the capacity the selected row is
     // showing — so two dashboards pressing `+` in the same second
     // converge instead of stacking two deltas. No bound is applied here and none is checked:
-    // the daemon clamps into `0..=MAX_QUEUE_PARALLELISM` and broadcasts the width the lane
+    // the daemon clamps into `0..=MAX_QUEUE_CAPACITY` and broadcasts the capacity the lane
     // ends up holding, which is what flashes and what re-stamps every card on the lane. A row
-    // whose daemon sent **no** parallelism at all (`None` — wire skew, or a husk with no live
+    // whose daemon sent **no** capacity at all (`None` — wire skew, or a husk with no live
     // slot) has no number on screen to step from, so it is read as the default lane of one:
     // `+` asks for 2 and `-` asks for 0, and the broadcast then corrects. No optimistic edge
     // either: the number on screen is the daemon's, always.
     if let Control::QueueWiden | Control::QueueNarrow = control {
         // Two selections name a lane, and the keys are the two spellings of one verb: a
         // **service** row on a lane (`+`/`-`), read first, and a **lane row** in the `Queues`
-        // section (`h`/`l`), the fallback. Both read the width the row in front of the
+        // section (`h`/`l`), the fallback. Both read the capacity the row in front of the
         // operator is showing — a card's own, or the lane's `max` over its members — so the
         // absolute target is computed off the number on screen either way. Neither resolving
         // is refused, naming what the selection is instead.
         let lane = match model.selected_card() {
-            Some(card) if !card.queue.is_empty() => {
-                Ok((card.queue.clone(), card.queue_parallelism))
-            }
+            Some(card) if !card.queue.is_empty() => Ok((card.queue.clone(), card.queue_capacity)),
             Some(card) => Err(Refusal::NotOnAQueue {
                 service: card.name.clone(),
             }),
             None => match (model.selected_queue(), model.selected_group()) {
-                (Some((lane, parallelism)), _) => Ok((lane.to_string(), parallelism)),
+                (Some((lane, capacity)), _) => Ok((lane.to_string(), capacity)),
                 (None, Some(_)) => Err(Refusal::GroupNotQueue),
                 (None, None) => Err(Refusal::NothingSelected),
             },
         };
-        let (queue, parallelism) = match lane {
+        let (queue, capacity) = match lane {
             Ok(lane) => lane,
             Err(refusal) => return TopCommand::Refused(refusal),
         };
-        let base = parallelism.unwrap_or(1);
-        let parallelism = match control {
+        let base = capacity.unwrap_or(1);
+        let capacity = match control {
             Control::QueueWiden => base.saturating_add(1),
             _ => base.saturating_sub(1),
         };
-        return TopCommand::Send(vec![(
-            Command::QueueParallelism { queue, parallelism },
-            None,
-        )]);
+        return TopCommand::Send(vec![(Command::QueueCapacity { queue, capacity }, None)]);
     }
     // Fan out to each targeted card, dropping the ineligible ones (the "skip the rest"
     // rule); the returned commands own their names, so the vec holds no borrow of `model`.
@@ -1683,7 +1678,7 @@ fn command_service(command: &proto::Command) -> Option<&str> {
         | Command::Runs { .. }
         | Command::Doctor
         | Command::Validate
-        | Command::QueueParallelism { .. }
+        | Command::QueueCapacity { .. }
         | Command::Unknown => None,
     }
 }
@@ -1699,8 +1694,8 @@ fn command_service(command: &proto::Command) -> Option<&str> {
 ///   reached the wire rather than what was selected — counted in rows ([`distinct_rows`]), so
 ///   a key that reached a family's three copies acks `Stopping develop`;
 /// - `Reload` — `Reloading config`, until the daemon's own verdict replaces it;
-/// - the two lane verbs — `None`: their report is the daemon's `Meta::QueueParallelism`,
-///   which carries the width the lane really holds after the clamp.
+/// - the two lane verbs — `None`: their report is the daemon's `Meta::QueueCapacity`,
+///   which carries the capacity the lane really holds after the clamp.
 fn ack_for(control: &Control, batch: &[Dispatch], model: &DashboardModel) -> Option<Notice> {
     if matches!(control, Control::Reload) {
         return Some(Notice::Ack(Ack::Reload));
@@ -2033,10 +2028,10 @@ pub(crate) fn seed_from_snapshot(
             // The level rides beside the lane: a cold attach reads the pair the info view's
             // `Queue` row renders, not just the bucket.
             card.queue_priority.clone_from(&svc.queue_priority);
-            // …and so does the lane's **live** width, which the daemon reads off its registry
+            // …and so does the lane's **live** capacity, which the daemon reads off its registry
             // at snapshot time: a client attaching after somebody's `+` seeds the runtime
             // number, and its own first `+` moves from that rather than from the declared one.
-            card.queue_parallelism = svc.queue_parallelism;
+            card.queue_capacity = svc.queue_capacity;
             // A removed-but-running orphan carries its 🪦 marker in the snapshot (host
             // folds the reconcile verdict into the entry), so a cold attach and a reconnect
             // both light it — not only a client attached at the reload instant.
@@ -2819,7 +2814,7 @@ mod tests {
                     icon: "🈶".into(),
                     queue: "媒体.重いキュー".into(),
                     queue_priority: "low".into(),
-                    queue_parallelism: Some(2),
+                    queue_capacity: Some(2),
                     ..uptime_seed_service()
                 }),
                 order: vec!["媒体.ingest".into(), "媒体.ingest.1".into()],
@@ -2842,14 +2837,14 @@ mod tests {
             "…and the level it waits at on that lane, so the info view names the pair"
         );
         assert_eq!(
-            minted.queue_parallelism,
+            minted.queue_capacity,
             Some(2),
-            "…and the lane's live width, so the copy's `+` moves from the same number its \
+            "…and the lane's live capacity, so the copy's `+` moves from the same number its \
              base is showing rather than from a bare lane"
         );
     }
 
-    fn lane_board(parallelism: Option<u32>) -> DashboardModel {
+    fn lane_board(capacity: Option<u32>) -> DashboardModel {
         let mut model = model_with(
             ["媒体.encode", "媒体.thumbs", "媒体.render", "solo"]
                 .map(|n| card(n, Badge::Idle))
@@ -2858,7 +2853,7 @@ mod tests {
         for c in model.cards.iter_mut().filter(|c| c.name != "solo") {
             c.queue = "ops.媒体-gpu".to_string();
             c.queue_priority = "normal".to_string();
-            c.queue_parallelism = parallelism;
+            c.queue_capacity = capacity;
         }
         model.apply_intent(UiIntent::SelectFirst);
         model
@@ -2879,7 +2874,7 @@ mod tests {
 
     #[test]
     fn the_lane_keys_send_an_absolute_target_off_whichever_member_is_selected() {
-        // The parallelism is the **lane's**, so the same absolute target
+        // The capacity is the **lane's**, so the same absolute target
         // comes off any of its members — the key does not care which card the cursor is on,
         // only which lane it names. And the target is absolute, not a delta: two dashboards
         // pressing `+` in the same second converge on one value instead of stacking.
@@ -2889,9 +2884,9 @@ mod tests {
             assert_eq!(
                 top_command(&Control::QueueWiden, &model).sent(),
                 vec![(
-                    Command::QueueParallelism {
+                    Command::QueueCapacity {
                         queue: "ops.媒体-gpu".into(),
-                        parallelism: 3,
+                        capacity: 3,
                     },
                     None
                 )],
@@ -2900,9 +2895,9 @@ mod tests {
             assert_eq!(
                 top_command(&Control::QueueNarrow, &model).sent(),
                 vec![(
-                    Command::QueueParallelism {
+                    Command::QueueCapacity {
                         queue: "ops.媒体-gpu".into(),
-                        parallelism: 1,
+                        capacity: 1,
                     },
                     None
                 )],
@@ -2923,9 +2918,9 @@ mod tests {
                 assert_eq!(
                     sent,
                     vec![(
-                        Command::QueueParallelism {
+                        Command::QueueCapacity {
                             queue: "ops.媒体-gpu".into(),
-                            parallelism: want,
+                            capacity: want,
                         },
                         None
                     )],
@@ -2953,7 +2948,7 @@ mod tests {
     fn the_lane_verbs_resolve_the_lane_row_under_the_cursor_when_no_card_names_one() {
         // The `Queues` row's half of the two lane verbs: with the cursor on a lane row —
         // where `selected_card()` is `None`, so the card path cannot resolve — `h`/`l` (the
-        // same two controls `+`/`-` emit) compute their **absolute** target from the width the
+        // same two controls `+`/`-` emit) compute their **absolute** target from the capacity the
         // lane row itself shows, exactly as the card path computes its own from the card's.
         let mut model = lane_board(Some(2));
         select_lane(&mut model, "ops.媒体-gpu");
@@ -2965,9 +2960,9 @@ mod tests {
             assert_eq!(
                 top_command(&control, &model).sent(),
                 vec![(
-                    Command::QueueParallelism {
+                    Command::QueueCapacity {
                         queue: "ops.媒体-gpu".into(),
-                        parallelism: want,
+                        capacity: want,
                     },
                     None
                 )],
@@ -2978,7 +2973,7 @@ mod tests {
         // No client-side bound here either: a lane showing 1 still writes a `-` of 0, a lane
         // showing nothing (`None`, the daemon sent none) is read as the default lane of one,
         // and a lane showing `0` steps off that zero. The daemon clamps into `0..=32` and
-        // broadcasts the width the lane ends up holding.
+        // broadcasts the capacity the lane ends up holding.
         for (showing, widen, narrow) in [(Some(1), 2u32, 0u32), (Some(0), 1, 0), (None, 2, 0)] {
             let mut model = lane_board(showing);
             select_lane(&mut model, "ops.媒体-gpu");
@@ -2986,9 +2981,9 @@ mod tests {
                 assert_eq!(
                     top_command(&control, &model).sent(),
                     vec![(
-                        Command::QueueParallelism {
+                        Command::QueueCapacity {
                             queue: "ops.媒体-gpu".into(),
-                            parallelism: want,
+                            capacity: want,
                         },
                         None
                     )],
@@ -3005,9 +3000,9 @@ mod tests {
         assert_eq!(
             top_command(&Control::QueueWiden, &model).sent(),
             vec![(
-                Command::QueueParallelism {
+                Command::QueueCapacity {
                     queue: "ops.媒体-gpu".into(),
-                    parallelism: 3,
+                    capacity: 3,
                 },
                 None
             )]
@@ -3064,31 +3059,31 @@ mod tests {
         let (_, recorded) = dispatch_at(Control::QueueWiden, &mut model, now);
         assert_eq!(
             recorded,
-            vec![Command::QueueParallelism {
+            vec![Command::QueueCapacity {
                 queue: "ops.媒体-gpu".into(),
-                parallelism: 3,
+                capacity: 3,
             }]
         );
         // Nothing moved yet — the number on screen is the daemon's, always.
         assert_eq!(model.selected_queue(), Some(("ops.媒体-gpu", Some(2))));
         model.apply(
-            ServiceEvent::QueueParallelism {
+            ServiceEvent::QueueCapacity {
                 queue: "ops.媒体-gpu".into(),
-                parallelism: 3,
+                capacity: 3,
             },
             now,
         );
         assert_eq!(model.selected_queue(), Some(("ops.媒体-gpu", Some(3))));
         for card in model.cards.iter().filter(|c| !c.queue.is_empty()) {
-            assert_eq!(card.queue_parallelism, Some(3), "{} moved too", card.name);
+            assert_eq!(card.queue_capacity, Some(3), "{} moved too", card.name);
         }
         // …and the next press computes from it.
         assert_eq!(
             top_command(&Control::QueueWiden, &model).sent(),
             vec![(
-                Command::QueueParallelism {
+                Command::QueueCapacity {
                     queue: "ops.媒体-gpu".into(),
-                    parallelism: 4,
+                    capacity: 4,
                 },
                 None
             )]
@@ -3122,7 +3117,7 @@ mod tests {
                 .map(|n| {
                     let mut c = card(n, Badge::Idle);
                     c.queue = "ops.媒体-gpu".to_string();
-                    c.queue_parallelism = Some(2);
+                    c.queue_capacity = Some(2);
                     c
                 })
                 .to_vec(),
@@ -3164,9 +3159,9 @@ mod tests {
         let now = Instant::now();
 
         let repaint = apply_frame(
-            Frame::Meta(Meta::QueueParallelism {
+            Frame::Meta(Meta::QueueCapacity {
                 queue: "ops.媒体-gpu".into(),
-                parallelism: 3,
+                capacity: 3,
             }),
             &mut model,
             &sink_for,
@@ -3175,8 +3170,8 @@ mod tests {
         assert_eq!(repaint, Repaint::Now);
         assert_eq!(
             model.flash_message(now).as_deref(),
-            Some("Queue ops.媒体-gpu · parallelism set to 3"),
-            "the footer names the lane and the width it now holds"
+            Some("Queue ops.媒体-gpu · capacity set to 3"),
+            "the footer names the lane and the capacity it now holds"
         );
         for member in ["媒体.encode", "媒体.thumbs", "媒体.render"] {
             assert_eq!(
@@ -3184,7 +3179,7 @@ mod tests {
                     .cards
                     .iter()
                     .find(|c| c.name == member)
-                    .map(|c| c.queue_parallelism),
+                    .map(|c| c.queue_capacity),
                 Some(Some(3)),
                 "{member} moved with its lane"
             );
@@ -3194,7 +3189,7 @@ mod tests {
                 .cards
                 .iter()
                 .find(|c| c.name == "solo")
-                .map(|c| c.queue_parallelism),
+                .map(|c| c.queue_capacity),
             Some(None),
             "the lane-less card is untouched"
         );
@@ -3204,9 +3199,9 @@ mod tests {
         assert_eq!(
             top_command(&Control::QueueWiden, &model).sent(),
             vec![(
-                Command::QueueParallelism {
+                Command::QueueCapacity {
                     queue: "ops.媒体-gpu".into(),
-                    parallelism: 4,
+                    capacity: 4,
                 },
                 None
             )],
@@ -3226,9 +3221,9 @@ mod tests {
         assert!(dispatched.redraw, "the write is worth a repaint");
         assert_eq!(
             recorded,
-            vec![Command::QueueParallelism {
+            vec![Command::QueueCapacity {
                 queue: "ops.媒体-gpu".into(),
-                parallelism: 3,
+                capacity: 3,
             }]
         );
         assert_eq!(
@@ -3240,24 +3235,24 @@ mod tests {
             model
                 .cards
                 .iter()
-                .all(|c| c.queue_parallelism == Some(2) || c.queue_parallelism.is_none()),
-            "no card guessed the new width: {:?}",
+                .all(|c| c.queue_capacity == Some(2) || c.queue_capacity.is_none()),
+            "no card guessed the new capacity: {:?}",
             model
                 .cards
                 .iter()
-                .map(|c| (c.name.clone(), c.queue_parallelism))
+                .map(|c| (c.name.clone(), c.queue_capacity))
                 .collect::<Vec<_>>()
         );
 
-        // …and a drain sends it all the same: a quit serves a lane width, since a lane whose
+        // …and a drain sends it all the same: a quit serves a capacity change, since a lane whose
         // services' stop band has not been reached still runs work (ADR-0026, 2026-10-07).
         model.begin_quitting(now);
         assert_eq!(
             top_command(&Control::QueueWiden, &model).sent(),
             vec![(
-                Command::QueueParallelism {
+                Command::QueueCapacity {
                     queue: "ops.媒体-gpu".into(),
-                    parallelism: 3,
+                    capacity: 3,
                 },
                 None
             )],
@@ -3304,7 +3299,7 @@ mod tests {
                     description: String::new(),
                     queue: "fresh.lane".into(),
                     queue_priority: "normal".into(),
-                    queue_parallelism: None,
+                    queue_capacity: None,
                     orphan: false,
                     stale: false,
                     next_ms: None,
@@ -3333,7 +3328,7 @@ mod tests {
                     description: String::new(),
                     queue: "ops.heavy".into(),
                     queue_priority: "high".into(),
-                    queue_parallelism: None,
+                    queue_capacity: None,
                     orphan: false,
                     stale: false,
                     next_ms: None,
@@ -3601,9 +3596,9 @@ mod tests {
             | ServiceEvent::Staled { .. }
             | ServiceEvent::Dropped { .. }
             // The lane group of one: constructed by [`apply_frame`]'s
-            // `Meta::QueueParallelism` arm, which is the only thing that can move a lane's
-            // width on this client.
-            | ServiceEvent::QueueParallelism { .. } => {}
+            // `Meta::QueueCapacity` arm, which is the only thing that can move a lane's
+            // capacity on this client.
+            | ServiceEvent::QueueCapacity { .. } => {}
         }
     }
 
@@ -4212,7 +4207,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
-            queue_parallelism: None,
+            queue_capacity: None,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -4322,7 +4317,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
-            queue_parallelism: None,
+            queue_capacity: None,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -4822,7 +4817,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
-            queue_parallelism: None,
+            queue_capacity: None,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -4868,7 +4863,7 @@ mod tests {
                 description: String::new(),
                 queue: "ops.heavy".into(),
                 queue_priority: "high".into(),
-                queue_parallelism: None,
+                queue_capacity: None,
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -4897,7 +4892,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
-                queue_parallelism: None,
+                queue_capacity: None,
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -5259,7 +5254,7 @@ mod tests {
             state: "queued".into(),
             queue: "ops.heavy".into(),
             queue_priority: "low".into(),
-            queue_parallelism: None,
+            queue_capacity: None,
             state_ms: Some(120_000),
             busy_ms: 0,
             ..uptime_seed_service()
@@ -5391,7 +5386,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
-                queue_parallelism: None,
+                queue_capacity: None,
                 orphan: false,
                 stale: false,
                 next_ms: Some(40_000),
@@ -5420,7 +5415,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
-                queue_parallelism: None,
+                queue_capacity: None,
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -5504,7 +5499,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
-                queue_parallelism: None,
+                queue_capacity: None,
                 orphan: true,
                 stale: false,
                 next_ms: None,
@@ -5533,7 +5528,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
-                queue_parallelism: None,
+                queue_capacity: None,
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -5588,7 +5583,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
-                queue_parallelism: None,
+                queue_capacity: None,
                 orphan: false,
                 stale: true,
                 next_ms: None,
@@ -5617,7 +5612,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
-                queue_parallelism: None,
+                queue_capacity: None,
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -5668,7 +5663,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
-            queue_parallelism: None,
+            queue_capacity: None,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -5767,7 +5762,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
-            queue_parallelism: None,
+            queue_capacity: None,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -5897,7 +5892,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
-            queue_parallelism: None,
+            queue_capacity: None,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -6284,7 +6279,7 @@ mod tests {
         .chain([Badge::Idle, Badge::Stopping].map(|badge| {
             let mut m = selected_row(badge);
             m.cards[0].queue = "ops.媒体-gpu".to_string();
-            m.cards[0].queue_parallelism = Some(2);
+            m.cards[0].queue_capacity = Some(2);
             (format!("on a lane {badge:?}"), m)
         }))
         // The group arm, over the three shapes the `x` cell has to tell apart: no wedged
@@ -7367,18 +7362,18 @@ mod tests {
     #[test]
     fn a_lane_at_zero_reads_as_a_pause() {
         // The lane report's one arm, which the keypress path (`-` to zero) and the reload's
-        // re-assert both land on: `0` is a declared pause, not a width of nothing.
+        // re-assert both land on: `0` is a declared pause, not a capacity of nothing.
         let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
         let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
         let mut model = lane_board(Some(1));
-        for (parallelism, want) in [
+        for (capacity, want) in [
             (0, "Queue ops.媒体-gpu paused"),
-            (1, "Queue ops.媒体-gpu · parallelism set to 1"),
+            (1, "Queue ops.媒体-gpu · capacity set to 1"),
         ] {
             apply_frame(
-                Frame::Meta(Meta::QueueParallelism {
+                Frame::Meta(Meta::QueueCapacity {
                     queue: "ops.媒体-gpu".into(),
-                    parallelism,
+                    capacity,
                 }),
                 &mut model,
                 &sink_for,
@@ -8142,7 +8137,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
-            queue_parallelism: None,
+            queue_capacity: None,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -8577,7 +8572,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
-            queue_parallelism: None,
+            queue_capacity: None,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -8733,7 +8728,7 @@ mod tests {
                 let mut c = card(&format!("selfdev.develop.{n}"), *b);
                 c.group = "selfdev".into();
                 c.queue = "selfdev.gpu".into();
-                c.queue_parallelism = Some(2);
+                c.queue_capacity = Some(2);
                 c
             })
             .collect();
@@ -8885,9 +8880,9 @@ mod tests {
         let mut model = family_row([Badge::Busy, Badge::Idle, Badge::Idle]);
         assert_eq!(
             dispatch_recording(Control::QueueWiden, &mut model),
-            [Command::QueueParallelism {
+            [Command::QueueCapacity {
                 queue: "selfdev.gpu".into(),
-                parallelism: 3,
+                capacity: 3,
             }]
         );
     }

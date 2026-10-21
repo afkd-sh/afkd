@@ -3632,8 +3632,8 @@ main = true
             "#!/bin/sh\nprintf 'ran\\n' > <CALLS>\nwhile IFS= read -r r; do\n\
              \x20 printf '%s\\n' '{\"fire\":false}'\ndone\n",
         );
-        // Parallelism 0 is a *paused* lane: it grants nothing until it is widened.
-        let paused = Lane::from(QueueSlot::with_parallelism("busy", 0));
+        // Capacity 0 is a *paused* lane: it grants nothing until it is widened.
+        let paused = Lane::from(QueueSlot::with_capacity("busy", 0));
         let armed = Armed::with_queue(&plugin, credentials(), Some(paused));
         let runner = Arc::new(ScriptRunner::proceeding());
         let clock = Arc::new(FakeClock::interrupting([Tick::Elapsed]));
@@ -3677,7 +3677,7 @@ main = true
         let armed = Armed::with_queue(
             &free,
             credentials(),
-            Some(Lane::from(QueueSlot::with_parallelism("busy", 1))),
+            Some(Lane::from(QueueSlot::with_capacity("busy", 1))),
         );
         let clock = Arc::new(FakeClock::interrupting([Tick::Elapsed]));
         // The fixture answers `hello` and then repeats it for `poll`, which is malformed —

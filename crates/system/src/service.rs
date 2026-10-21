@@ -164,7 +164,7 @@ pub struct ServiceRunner {
     /// The process-wide lane registry `daemon.reset_capacity` reads a lane's declared
     /// capacity from (lang-v2 §11.3). Read **per run**, not snapshotted: the boot apply and
     /// every accepted reload write the declared lanes onto it, and a reload that only edits
-    /// a lane's width leaves a running service's runner in place. Empty by default, so a
+    /// a lane's capacity leaves a running service's runner in place. Empty by default, so a
     /// runner built without it (the `validate`/`doctor` build, tests) declares no lane.
     queues: Arc<QueueRegistry>,
     /// The seam a plugin action no trigger child serves runs through, one child per call
@@ -2984,13 +2984,13 @@ mod tests {
         let requests = |rec: &RecordingReporter| -> Vec<String> {
             rec.snapshot()
                 .into_iter()
-                .filter(|e| e.starts_with("queue_parallelism_requested:"))
+                .filter(|e| e.starts_with("queue_capacity_requested:"))
                 .collect()
         };
         let widened_then_reset = |declared: usize| {
             vec![
-                "[site] [OK] afkd_queue heavy (parallelism 5)".to_string(),
-                format!("[site] [OK] afkd_queue heavy (parallelism {declared})"),
+                "[site] [OK] afkd_queue heavy (capacity 5)".to_string(),
+                format!("[site] [OK] afkd_queue heavy (capacity {declared})"),
             ]
         };
 
@@ -3000,7 +3000,7 @@ mod tests {
         let trace = Arc::new(JsonlTraceSink::new());
         let rec = RecordingReporter::shared();
         let runner = wired(&work, &narration, &trace);
-        queues.apply_parallelism(&config.queues);
+        queues.apply_capacity(&config.queues);
         assert_eq!(
             runner.run_once(&based(&work, &trace, &rec)),
             Signal::Proceed
@@ -3009,8 +3009,8 @@ mod tests {
         assert_eq!(
             requests(&rec),
             [
-                "queue_parallelism_requested:site:heavy:5",
-                "queue_parallelism_requested:site:heavy:2",
+                "queue_capacity_requested:site:heavy:5",
+                "queue_capacity_requested:site:heavy:2",
             ]
         );
         let written = std::fs::read_to_string(
@@ -3025,10 +3025,7 @@ mod tests {
             .filter(|l| l.contains("\"label\":\"afkd_queue heavy\""))
             .collect();
         assert_eq!(lanes.len(), 2, "{written}");
-        assert!(
-            lanes[1].contains("\"detail\":\"parallelism 2\""),
-            "{written}"
-        );
+        assert!(lanes[1].contains("\"detail\":\"capacity 2\""), "{written}");
 
         // The `init`/`cleanup` entry runs the same code through its own interpreter.
         let site = config.services.iter().find(|s| s.name == "site").unwrap();
@@ -3044,12 +3041,12 @@ mod tests {
         assert_eq!(lane_lines(&narration), widened_then_reset(2));
         assert_eq!(
             requests(&rec).last().map(String::as_str),
-            Some("queue_parallelism_requested:site:heavy:2")
+            Some("queue_capacity_requested:site:heavy:2")
         );
 
-        // A reload that only edits the width keeps this runner; its next run restores the
+        // A reload that only edits the capacity keeps this runner; its next run restores the
         // reload's capacity, not the one it was built under.
-        queues.apply_parallelism(&v2_config(&resetting_site(3)).queues);
+        queues.apply_capacity(&v2_config(&resetting_site(3)).queues);
         let narration_before = lane_lines(&narration).len();
         assert_eq!(
             runner.run_once(&based(&work, &trace, &rec)),

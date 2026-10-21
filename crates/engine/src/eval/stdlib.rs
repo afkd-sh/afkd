@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use afkd_lang::ast::DefKind;
 use afkd_lang::ir::{Arg, DefRef};
-use afkd_lang::{Float, LifecycleAction, MAX_QUEUE_PARALLELISM};
+use afkd_lang::{Float, LifecycleAction, MAX_QUEUE_CAPACITY};
 
 use super::frame::Frame;
 use super::json::{self, Want};
@@ -266,7 +266,7 @@ impl Evaluator<'_, '_> {
                 let declared = self.seams.queues.iter().find(|q| q.name == queue);
                 Ok(match declared {
                     Some(declared) => {
-                        let capacity = i64::try_from(declared.parallelism).unwrap_or(i64::MAX);
+                        let capacity = i64::try_from(declared.capacity).unwrap_or(i64::MAX);
                         self.set_capacity(queue, capacity, ctx)
                     }
                     None => {
@@ -424,16 +424,16 @@ impl Evaluator<'_, '_> {
     }
 
     /// Sets `queue`'s capacity to `capacity`, or returns a `daemon.Error` outside
-    /// `0..=MAX_QUEUE_PARALLELISM` (§14.4).
+    /// `0..=MAX_QUEUE_CAPACITY` (§14.4).
     fn set_capacity(&self, queue: String, capacity: i64, ctx: &RunContext) -> Val {
-        let parallelism = usize::try_from(capacity)
+        let Some(places) = usize::try_from(capacity)
             .ok()
-            .filter(|&capacity| capacity <= MAX_QUEUE_PARALLELISM);
-        let Some(parallelism) = parallelism else {
-            let error = format!("capacity must be 0 to {MAX_QUEUE_PARALLELISM}, not {capacity}");
+            .filter(|&n| n <= MAX_QUEUE_CAPACITY)
+        else {
+            let error = format!("capacity must be 0 to {MAX_QUEUE_CAPACITY}, not {capacity}");
             return daemon_error("", error);
         };
-        self.seams.set_queue_parallelism(&queue, parallelism, ctx);
+        self.seams.set_queue_capacity(&queue, places, ctx);
         Val::Nil
     }
 

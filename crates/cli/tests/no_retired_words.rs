@@ -3,8 +3,9 @@
 //!
 //! `docs/lang-v2.md` §1.4 keeps one word per concept and retires the v1 spelling of
 //! each: a run is not a "fire", a proc is not a `workflow`, a service's lifecycle slots
-//! are `on_start` and `on_stop`, not `init { }` and `cleanup { }` bodies, and a package
-//! is joined by `import`, not `include "…"`. Nothing else stops the old words drifting
+//! are `on_start` and `on_stop`, not `init { }` and `cleanup { }` bodies, a package
+//! is joined by `import`, not `include "…"`, and a lane's size is its capacity, not its
+//! parallelism. Nothing else stops the old words drifting
 //! back, so this gate reads every surface a user reads:
 //!
 //! - the **published manual**: the pages [`PAGES`] lists, `llms.txt`, the root
@@ -55,6 +56,7 @@ const RETIRED_WORDS: &[&str] = &[
     "workflows",    // the same
     "run_workflow", // §1.4 proc: the v1 step that ran one
     "afkd_trigger", // §1.4 run (verb): the v1 step that ran another service
+    "parallelism",  // §1.4 lane, capacity: a lane's size
 ];
 
 /// The v1 code shapes of words that still mean something else, each matched with a

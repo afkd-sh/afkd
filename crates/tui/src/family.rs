@@ -198,7 +198,7 @@ pub(crate) fn fold_row(row: &mut CardModel, members: &[&CardModel]) {
     row.description.clone_from(&anchor.description);
     row.queue.clone_from(&anchor.queue);
     row.queue_priority.clone_from(&anchor.queue_priority);
-    row.queue_parallelism = anchor.queue_parallelism;
+    row.queue_capacity = anchor.queue_capacity;
     row.is_poller = anchor.is_poller;
 
     let badge = members

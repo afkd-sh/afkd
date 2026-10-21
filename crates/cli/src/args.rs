@@ -25,7 +25,7 @@
 //! **required** plugin *name*, and `update` an **optional** one — omitting it sweeps every
 //! installed plugin.
 //! Every command takes **at most one** positional but two exceptions. `queue`, the seventh
-//! verb (ADR-0079 §2e), takes an optional lane *and* an optional width, and the
+//! verb (ADR-0079 §2e), takes an optional lane *and* an optional capacity, and the
 //! second slot is only ever fillable once its own command word has been read — so no other
 //! command's surplus refusal changes. `fmt` (ADR-0029's 2026-10-02 amendment) takes **any
 //! number** of paths, collected the same way: only once its word has been read. Its one flag,
@@ -212,21 +212,21 @@ pub(crate) enum Route {
         service: Option<String>,
         target: Option<String>,
     },
-    /// Read or set a **queue lane's** parallelism on a running daemon (ADR-0079 §2e) — the
+    /// Read or set a **queue lane's** capacity on a running daemon (ADR-0079 §2e) — the
     /// scripted counterpart of the dashboard's `+`/`-`. The seventh verb, and the only one
-    /// with **two** positionals: the lane (spelled as the daemon spells it) and the width to
+    /// with **two** positionals: the lane (spelled as the daemon spells it) and the capacity to
     /// set it to. `None`/`None` ⇒ list every lane the daemon's services name; `Some`/`None` ⇒
-    /// print that one lane's current width; `Some`/`Some` ⇒ set it, absolutely (the wire
+    /// print that one lane's current capacity; `Some`/`Some` ⇒ set it, absolutely (the wire
     /// carries a target, never a delta). Carries the invocation's `@host[:port]` target;
     /// `None` ⇒ the local control socket (or the client `top { endpoint }` default). Takes no
     /// `--log-format`.
     Queue {
         /// The lane to read or set, as the daemon spells it; `None` ⇒ list every lane.
         queue: Option<String>,
-        /// The width to set, carried **as typed**: the parser stays a pure classifier
+        /// The capacity to set, carried **as typed**: the parser stays a pure classifier
         /// (ADR-0003), so `main` is what parses it to a number and refuses one outside
-        /// `0..=MAX_QUEUE_PARALLELISM`. `None` ⇒ a read, not a set.
-        parallelism: Option<String>,
+        /// `0..=MAX_QUEUE_CAPACITY`. `None` ⇒ a read, not a set.
+        capacity: Option<String>,
         /// The `@host[:port]` target with its sigil stripped; `None` ⇒ local UDS /
         /// configured default.
         target: Option<String>,
@@ -328,7 +328,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     // / `doctor` / `trace` take it as their `PATH`, and `status` / `top` /
     // `unpack-skills` take none, so a value there is a surplus refusal.
     let mut positional: Option<String> = None;
-    // The **second** positional, which only `queue` has (ADR-0079 §2e): the width to set the
+    // The **second** positional, which only `queue` has (ADR-0079 §2e): the capacity to set the
     // lane named by the first to. Filled only once `Command::Queue` is the chosen command
     // word, so every other command's second value stays the surplus refusal it always was.
     let mut second: Option<String> = None;
@@ -474,7 +474,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                         "runs" => command = Some(Command::Runs),
                         // The seventh verb (ADR-0079 §2e), reserved on the same terms — so a
                         // config file named `queue` is spelled `./queue` — and the only one
-                        // taking a second positional, its lane's width.
+                        // taking a second positional, its lane's capacity.
                         "queue" => command = Some(Command::Queue),
                         // The formatter, reserved by ADR-0029's 2026-10-02 amendment — so a
                         // config file named `fmt` is spelled `./fmt` — and the one command
@@ -493,7 +493,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                     // A later value fills the one PATH slot if still empty …
                     positional = Some(word);
                 } else if second.is_none() && matches!(command, Some(Command::Queue)) {
-                    // … `queue` alone has somewhere to put a second one — its width. The
+                    // … `queue` alone has somewhere to put a second one — its capacity. The
                     // command word is already known by the time any second value arrives, so
                     // this slot cannot open for anything else.
                     second = Some(word);
@@ -751,12 +751,12 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
             service: positional,
             target,
         }),
-        // `queue` takes both positionals — the lane and the width to set it to, each optional
+        // `queue` takes both positionals — the lane and the capacity to set it to, each optional
         // and each carried **as typed** — plus the target (ADR-0079 §2e). A third value was
         // already refused above through the ordinary surplus arm.
         Some(Command::Queue) => Ok(Route::Queue {
             queue: positional,
-            parallelism: second,
+            capacity: second,
             target,
         }),
         // `fmt` carries its paths and `--check`; a target was refused above, and every value
@@ -2057,12 +2057,12 @@ mod tests {
     fn queue_parses_its_three_forms() {
         // ADR-0079 §2e: the verb has three grammars in one word — list every lane, read one
         // lane, set one lane — and the parser stays a pure classifier (ADR-0003), so the
-        // width crosses **as typed** and `main` is what turns it into a number.
+        // capacity crosses **as typed** and `main` is what turns it into a number.
         assert_eq!(
             route(&["queue"]),
             Route::Queue {
                 queue: None,
-                parallelism: None,
+                capacity: None,
                 target: None
             }
         );
@@ -2070,7 +2070,7 @@ mod tests {
             route(&["queue", "ops.heavy"]),
             Route::Queue {
                 queue: Some("ops.heavy".into()),
-                parallelism: None,
+                capacity: None,
                 target: None
             }
         );
@@ -2078,17 +2078,17 @@ mod tests {
             route(&["queue", "ops.heavy", "3"]),
             Route::Queue {
                 queue: Some("ops.heavy".into()),
-                parallelism: Some("3".into()),
+                capacity: Some("3".into()),
                 target: None
             }
         );
-        // A width the parser has no opinion about still reaches `main`, which is what refuses
+        // A capacity the parser has no opinion about still reaches `main`, which is what refuses
         // it (exit 2) — classifying it here would be the parser deciding policy.
         assert_eq!(
             route(&["queue", "ops.heavy", "three"]),
             Route::Queue {
                 queue: Some("ops.heavy".into()),
-                parallelism: Some("three".into()),
+                capacity: Some("three".into()),
                 target: None
             }
         );
@@ -2104,7 +2104,7 @@ mod tests {
             let token = format!("@{host}");
             let want = Route::Queue {
                 queue: Some("ops.heavy".into()),
-                parallelism: Some("3".into()),
+                capacity: Some("3".into()),
                 target: Some(host.into()),
             };
             for args in [

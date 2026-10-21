@@ -333,7 +333,7 @@ fn a_wide_program_lowers() {
     let queues: Vec<(&str, usize)> = after
         .queues
         .iter()
-        .map(|q| (q.name.as_str(), q.parallelism))
+        .map(|q| (q.name.as_str(), q.capacity))
         .collect();
     assert_eq!(queues, [("heavy", 2), ("light", 1)]);
     assert_eq!(
@@ -463,7 +463,7 @@ fn package_identities_name_the_model() {
     );
     assert_eq!(config.queues[0].name, "shared.develop");
     assert_eq!(config.queues[0].namespace, "shared");
-    assert_eq!(config.queues[0].parallelism, 3);
+    assert_eq!(config.queues[0].capacity, 3);
     assert_eq!(config.workflows[0].name, "apps.build");
     assert_eq!(config.workflows[0].namespace, "apps");
 }

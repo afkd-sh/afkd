@@ -2,9 +2,9 @@
 //! process-wide registry that shares one slot per name, and the [`StepsRunner`]
 //! decorator that runs a service's bodies through it.
 //!
-//! A queue is **`parallelism` runs wide** — 1 unless the declaration says otherwise —
+//! A queue is **`capacity` runs wide** — 1 unless the declaration says otherwise —
 //! and it covers a joined service's **runs**: every run of `run` holds the lane for its
-//! whole extent, so at most `parallelism` of the services on one queue overlap in the
+//! whole extent, so at most `capacity` of the services on one queue overlap in the
 //! work they do. A run that comes due on a full lane **waits** and runs when a holder
 //! finishes — announcing that wait as
 //! [`Reporter::queue_waiting`](crate::report::Reporter::queue_waiting), which the
@@ -40,7 +40,7 @@
 //! structural: a service is one thread with a synchronous drive loop and a single
 //! coalescing pending slot ([`crate::run`]), so it can have at most **one** thing
 //! waiting on the lane and the line never grows past *(services naming it) − 1*. That
-//! bound is also what a **paused** lane (`parallelism 0`, which grants to nobody) banks:
+//! bound is also what a **paused** lane (`capacity 0`, which grants to nobody) banks:
 //! one run per member, not one per beat the pause covered, so an hourly member held for
 //! six hours runs **once** when the lane reopens. The
 //! ticket exists only to make the order fair, not to bound it — which is also why the
@@ -65,7 +65,7 @@ use crate::signal::Signal;
 use crate::step::{Body, RunFacts, StepsRunner};
 use crate::sync::{lock, StopToken, STOP_POLL};
 
-/// One lane: a counted mutual-exclusion slot — `parallelism` holders wide, 1 by default —
+/// One lane: a counted mutual-exclusion slot — `capacity` holders wide, 1 by default —
 /// with a priority waiting line.
 ///
 /// Waiters take a ticket on arrival and win only as the **best** waiter — the highest
@@ -83,9 +83,9 @@ struct SlotState {
     /// How many guards are currently out. Never decremented below zero; may briefly
     /// **exceed** `capacity` after a narrowing, which admits nobody until it drains.
     held: usize,
-    /// How many guards may be out at once — the lane's declared parallelism. Not a
+    /// How many guards may be out at once — the lane's declared capacity. Not a
     /// `Default`: a `usize` default of 0 would wedge the lane shut *by omission*, so
-    /// every construction path writes it ([`QueueSlot::with_parallelism`]). A
+    /// every construction path writes it ([`QueueSlot::with_capacity`]). A
     /// **declared** 0 is the opposite — a pause the operator asked for, granting nothing
     /// until the lane is widened.
     capacity: usize,
@@ -100,7 +100,7 @@ struct SlotState {
     /// handed a run to **another** thread would make that thread a genuine waiter on a
     /// lane its own beat holds, and it would park until the stop.
     ///
-    /// A **set** rather than one `Option`: past parallelism 1 several threads hold the
+    /// A **set** rather than one `Option`: past capacity 1 several threads hold the
     /// lane at once, and one slot cannot answer "is this thread one of them". There is
     /// still no depth counter — a re-entrant guard owns nothing, so only the outer guard
     /// removes the thread.
@@ -127,20 +127,20 @@ struct Waiter {
 impl QueueSlot {
     /// A free lane named `name`, one run wide — what a bare `queue NAME` buys.
     pub fn new(name: impl Into<String>) -> Arc<Self> {
-        Self::with_parallelism(name, 1)
+        Self::with_capacity(name, 1)
     }
 
-    /// A free lane named `name`, `parallelism` runs wide — what the registry mints a
-    /// declared lane through. The width is written **verbatim**, `0` included: a declared
+    /// A free lane named `name`, `capacity` runs wide — what the registry mints a
+    /// declared lane through. The capacity is written **verbatim**, `0` included: a declared
     /// `0` is a **paused** lane, which grants nothing until it is widened, and that is the
     /// point of it. [`QueueSlot::new`] still mints **1**, since a bare `queue NAME` names
-    /// no width and a default of 0 would be a pause nobody asked for.
-    pub fn with_parallelism(name: impl Into<String>, parallelism: usize) -> Arc<Self> {
+    /// no capacity and a default of 0 would be a pause nobody asked for.
+    pub fn with_capacity(name: impl Into<String>, capacity: usize) -> Arc<Self> {
         Arc::new(Self {
             name: name.into(),
             state: Mutex::new(SlotState {
                 held: 0,
-                capacity: parallelism,
+                capacity,
                 holders: HashSet::new(),
                 next_ticket: 0,
                 waiting: VecDeque::new(),
@@ -203,7 +203,7 @@ impl QueueSlot {
         loop {
             if is_next(&state, ticket) {
                 grant(&mut state, ticket, me);
-                // Past parallelism 1 a grant can leave a slot free with the line still
+                // Past capacity 1 a grant can leave a slot free with the line still
                 // occupied — and the waiter that is now best may have parked as
                 // *not* best, with nothing left to wake it inside its `STOP_POLL`
                 // slice. Wake the line so the cascade runs at once rather than one
@@ -252,7 +252,7 @@ impl QueueSlot {
     /// # Panics
     ///
     /// If the lane admits nothing — every slot held by other threads, or the lane
-    /// **paused** at `parallelism 0`, which grants to nobody at all.
+    /// **paused** at `capacity 0`, which grants to nobody at all.
     pub fn hold(&self) -> QueueGuard<'_> {
         let stop = StopToken::new();
         stop.stop();
@@ -277,13 +277,13 @@ impl QueueSlot {
     /// How many runs may hold this lane at once. `pub` for the same reason
     /// [`waiting`](Self::waiting) is — the app's and the forge spine's lane tests live
     /// outside this crate.
-    pub fn parallelism(&self) -> usize {
+    pub fn capacity(&self) -> usize {
         lock(&self.state).capacity
     }
 
     /// How many guards are currently out — the observation point a test needs for "the
     /// lane really is full" as a fact rather than as a sleep. May exceed
-    /// [`parallelism`](Self::parallelism) while a narrowing drains.
+    /// [`capacity`](Self::capacity) while a narrowing drains.
     pub fn held(&self) -> usize {
         lock(&self.state).held
     }
@@ -300,8 +300,8 @@ impl QueueSlot {
     /// `0` is that narrowing taken to its limit — a **pause**. It is written verbatim,
     /// not clamped: the live guards run to their own end, nothing new is admitted after
     /// they drop, and a later widen releases the whole line at once.
-    pub fn set_parallelism(&self, parallelism: usize) {
-        lock(&self.state).capacity = parallelism;
+    pub fn set_capacity(&self, capacity: usize) {
+        lock(&self.state).capacity = capacity;
         self.woken.notify_all();
     }
 
@@ -337,7 +337,7 @@ impl std::fmt::Debug for QueueSlot {
         f.debug_struct("QueueSlot")
             .field("name", &self.name)
             .field("held", &state.held)
-            .field("parallelism", &state.capacity)
+            .field("capacity", &state.capacity)
             .finish()
     }
 }
@@ -489,8 +489,8 @@ impl From<Arc<QueueSlot>> for Lane {
 #[derive(Debug, Default)]
 pub struct QueueRegistry {
     slots: Mutex<HashMap<String, Arc<QueueSlot>>>,
-    /// The lanes the last [`apply_parallelism`](Self::apply_parallelism) declared, which
-    /// `daemon.reset_capacity` restores a lane's width from. Empty until the first apply.
+    /// The lanes the last [`apply_capacity`](Self::apply_capacity) declared, which
+    /// `daemon.reset_capacity` restores a lane's capacity from. Empty until the first apply.
     declared: Mutex<Vec<afkd_lang::Queue>>,
 }
 
@@ -500,13 +500,13 @@ impl QueueRegistry {
         Arc::new(Self::default())
     }
 
-    /// The lane named `name`, minting it on first use at parallelism 1. The per-service
-    /// build path knows the name, not the number — [`apply_parallelism`](Self::apply_parallelism)
-    /// is what writes the declared width.
+    /// The lane named `name`, minting it on first use at capacity 1. The per-service
+    /// build path knows the name, not the number — [`apply_capacity`](Self::apply_capacity)
+    /// is what writes the declared capacity.
     ///
     /// Minting at 1 cannot leak a run past a lane declared **paused**, because the apply
     /// lands before any service thread exists: the first build calls the per-service build
-    /// and then `apply_parallelism` inside one function, and the daemon only constructs
+    /// and then `apply_capacity` inside one function, and the daemon only constructs
     /// and starts the supervisor from that function's `Ready`.
     pub fn slot(&self, name: &str) -> Arc<QueueSlot> {
         Arc::clone(
@@ -526,20 +526,20 @@ impl QueueRegistry {
         lock(&self.slots).get(name).map(Arc::clone)
     }
 
-    /// Write each declared lane's `parallelism` onto its slot, minting the slot when the
+    /// Write each declared lane's `capacity` onto its slot, minting the slot when the
     /// name has none yet.
     ///
     /// Called at the two **apply** points — the boot build and an accepted reload — never
     /// inside a build, which may be for a reload that is later refused or that fails to
     /// load. Because it writes **every** declared lane, a reload that drops a
-    /// `parallelism 2` puts that lane back to 1; a lane no longer declared at all is left
+    /// `capacity 2` puts that lane back to 1; a lane no longer declared at all is left
     /// alone, since nothing references it any more. The list itself is kept as the
-    /// [`declared`](Self::declared) lanes, so a run reads the widths of the config that is
+    /// [`declared`](Self::declared) lanes, so a run reads the capacities of the config that is
     /// live now rather than the one its service was built under.
-    pub fn apply_parallelism(&self, queues: &[afkd_lang::Queue]) {
+    pub fn apply_capacity(&self, queues: &[afkd_lang::Queue]) {
         *lock(&self.declared) = queues.to_vec();
         // The slots are collected under the registry lock and retuned with it dropped:
-        // `set_parallelism` notifies waiters, and a notice must never run under a lock a
+        // `set_capacity` notifies waiters, and a notice must never run under a lock a
         // waking thread might want.
         let slots: Vec<(Arc<QueueSlot>, usize)> = {
             let mut map = lock(&self.slots);
@@ -548,17 +548,17 @@ impl QueueRegistry {
                 .map(|q| {
                     let slot = map
                         .entry(q.name.clone())
-                        .or_insert_with(|| QueueSlot::with_parallelism(&q.name, q.parallelism));
-                    (Arc::clone(slot), q.parallelism)
+                        .or_insert_with(|| QueueSlot::with_capacity(&q.name, q.capacity));
+                    (Arc::clone(slot), q.capacity)
                 })
                 .collect()
         };
-        for (slot, parallelism) in slots {
-            slot.set_parallelism(parallelism);
+        for (slot, capacity) in slots {
+            slot.set_capacity(capacity);
         }
     }
 
-    /// The lanes the last [`apply_parallelism`](Self::apply_parallelism) declared, empty
+    /// The lanes the last [`apply_capacity`](Self::apply_capacity) declared, empty
     /// before any apply. A clone, so no caller holds the registry's lock across a run.
     pub fn declared(&self) -> Vec<afkd_lang::Queue> {
         lock(&self.declared).clone()
@@ -729,7 +729,7 @@ mod tests {
 
     /// The sibling [`Recorder`] a **wide** lane needs. It records each entry's kind and
     /// tracks the **maximum** number of runs inside the lane at once, where `Recorder`
-    /// panics on the second — which is exactly the contract parallelism > 1 buys.
+    /// panics on the second — which is exactly the contract capacity > 1 buys.
     ///
     /// Each run also parks until the test [`release`](Self::release)s it, so the lane
     /// can be held full while the assertions run. The park gives up past a deadline
@@ -788,11 +788,11 @@ mod tests {
     }
 
     /// A declared lane, as `validate` hands it to the registry.
-    fn declared(name: &str, parallelism: usize) -> afkd_lang::Queue {
+    fn declared(name: &str, capacity: usize) -> afkd_lang::Queue {
         afkd_lang::Queue {
             name: name.to_string(),
             namespace: String::new(),
-            parallelism,
+            capacity,
             line: 1,
             file: std::path::PathBuf::new(),
             order: 0,
@@ -1078,7 +1078,7 @@ mod tests {
         // still grants — so an abandoned waiter left no ticket wedging the head. Without
         // this, a daemon told to quit with a paused lane full of parked members would
         // hang on its own drain.
-        let slot = QueueSlot::with_parallelism("ops.媒体-heavy", 0);
+        let slot = QueueSlot::with_capacity("ops.媒体-heavy", 0);
         let stop = StopToken::new();
         thread::scope(|scope| {
             let waiters: Vec<_> = [QueuePriority::High, QueuePriority::Normal]
@@ -1103,7 +1103,7 @@ mod tests {
         assert_eq!(slot.held(), 0, "the paused lane granted after all");
         // The line is usable again: widening grants to a fresh caller with nothing in
         // its way.
-        slot.set_parallelism(1);
+        slot.set_capacity(1);
         assert!(
             slot.acquire(QueuePriority::Normal, &StopToken::new())
                 .is_some(),
@@ -1207,11 +1207,11 @@ mod tests {
 
     #[test]
     fn a_paused_lane_grants_nothing_and_announces_the_wait_once() {
-        // A lane at `parallelism 0` grants to nobody even when it is
+        // A lane at `capacity 0` grants to nobody even when it is
         // otherwise **free** — `held == 0`, no holder anywhere — because `is_next`'s
         // `held < capacity` is the whole of the counting. That is what separates a pause
         // from a full lane, and it is why no new mechanism was needed for one.
-        let slot = QueueSlot::with_parallelism("ops.媒体-heavy", 0);
+        let slot = QueueSlot::with_capacity("ops.媒体-heavy", 0);
         let stop = StopToken::new();
         let notices = Arc::new(AtomicUsize::new(0));
         let notice = {
@@ -1240,7 +1240,7 @@ mod tests {
             assert_eq!(slot.held(), 0, "the paused lane granted a slot");
             assert_eq!(notices.load(Ordering::SeqCst), 1, "one notice per wait");
             // Widening releases it, which is also how the scope joins.
-            slot.set_parallelism(1);
+            slot.set_capacity(1);
             assert!(waiter.join().unwrap(), "the widened lane never granted");
         });
         assert_eq!(
@@ -1255,7 +1255,7 @@ mod tests {
         // A member of a paused lane still runs its lifecycle bodies (they never take the
         // lane), announces its wait exactly once, and its RUN does not reach the inner
         // runner until the lane is widened.
-        let slot = QueueSlot::with_parallelism("ops.媒体-heavy", 0);
+        let slot = QueueSlot::with_capacity("ops.媒体-heavy", 0);
         let inner = Arc::new(Recorder::new());
         let runs = Arc::clone(&inner.runs);
         let reporter = RecordingReporter::shared();
@@ -1287,7 +1287,7 @@ mod tests {
                 "the run's body ran on a paused lane"
             );
             // Widening releases it, in the usual way and with no second announcement.
-            slot.set_parallelism(1);
+            slot.set_capacity(1);
             run.join().unwrap();
         });
         assert_eq!(
@@ -1586,16 +1586,16 @@ mod tests {
         assert!(Arc::ptr_eq(hotfix.clone().slot(), &slot));
     }
 
-    // --- a wide lane (`queue NAME { parallelism N }`) ---------------------------
+    // --- a wide lane (`queue NAME { capacity N }`) ---------------------------
 
     #[test]
-    fn a_wide_lane_runs_its_parallelism_of_runs_at_once_and_queues_the_rest() {
-        // The feature: at parallelism 3, three runs hold the lane together and the
+    fn a_wide_lane_runs_its_capacity_of_runs_at_once_and_queues_the_rest() {
+        // The feature: at capacity 3, three runs hold the lane together and the
         // fourth waits — reading `Queued` on the dashboard, which is the
         // `queue_waiting` announcement and nothing else. The lane name is packaged
         // and non-ASCII, since that is what the resolver stamps on a cross-package
         // reference and what the announcement has to carry.
-        let slot = QueueSlot::with_parallelism("ops.媒体-heavy", 3);
+        let slot = QueueSlot::with_capacity("ops.媒体-heavy", 3);
         let inner = Arc::new(GatedRecorder::new());
         let runs = Arc::clone(&inner.runs);
         let max = Arc::clone(&inner.max);
@@ -1618,7 +1618,7 @@ mod tests {
         assert_eq!(
             max.load(Ordering::SeqCst),
             3,
-            "the lane never ran its full parallelism at once"
+            "the lane never ran its full capacity at once"
         );
         assert_eq!(lock(&runs).len(), 4, "a run was dropped rather than queued");
         assert_eq!(slot.held(), 0, "a slot was left held");
@@ -1631,12 +1631,12 @@ mod tests {
 
     #[test]
     fn a_wide_lane_is_still_granted_by_priority_then_arrival_order() {
-        // AC C: with a parallelism-2 lane held by two runs, a `high` that arrived LAST
+        // AC C: with a capacity-2 lane held by two runs, a `high` that arrived LAST
         // takes the next free slot, and the two `low`s then go in arrival order. Each
         // waiter is demonstrably behind the previous one, each holder is released one at
         // a time, and every granted waiter keeps its guard until the end — so each
         // assertion below observes a single grant rather than a cascade.
-        let slot = QueueSlot::with_parallelism("heavy", 2);
+        let slot = QueueSlot::with_capacity("heavy", 2);
         let order = Arc::new(Mutex::new(Vec::new()));
         // 0 → both holders in; 1 → the first holder leaves; 2 → the second; 3 → the
         // granted waiters let go.
@@ -1692,7 +1692,7 @@ mod tests {
         // widen that releases them grants by the same `best_ticket` scan: both `high`s
         // first, in arrival order, then both `low`s in theirs. Widening one step at a time
         // so each assertion observes a single grant rather than a cascade.
-        let slot = QueueSlot::with_parallelism("ops.媒体-heavy", 0);
+        let slot = QueueSlot::with_capacity("ops.媒体-heavy", 0);
         let order = Arc::new(Mutex::new(Vec::new()));
         let stage = Arc::new(AtomicUsize::new(0));
         let stop = StopToken::new();
@@ -1727,11 +1727,11 @@ mod tests {
             assert!(lock(&order).is_empty(), "the paused lane granted");
 
             // One slot opens: the earlier `high` takes it, however late it arrived.
-            slot.set_parallelism(1);
+            slot.set_capacity(1);
             settle_or_cut(&stop, || lock(&order).len() == 1);
             assert_eq!(*lock(&order), vec!["high-first"]);
             // A second: the later `high` still outranks both waiting `low`s.
-            slot.set_parallelism(2);
+            slot.set_capacity(2);
             settle_or_cut(&stop, || lock(&order).len() == 2);
             assert_eq!(*lock(&order), vec!["high-first", "high-second"]);
             // Now the released lane behaves as any lane of two: each departure admits the
@@ -1752,10 +1752,10 @@ mod tests {
     #[test]
     fn narrowing_a_live_lane_never_cuts_a_running_run() {
         // AC D: a lane narrowed from 3 to 1 under three in-flight runs runs all three to
-        // their own end and admits nothing new until it has drained past the new width.
+        // their own end and admits nothing new until it has drained past the new capacity.
         // The rule lives in the slot — `is_next`'s `held < capacity` — so `held` simply
         // exceeds `capacity` for as long as the guards are out.
-        let slot = QueueSlot::with_parallelism("heavy", 3);
+        let slot = QueueSlot::with_capacity("heavy", 3);
         let finished = Arc::new(Mutex::new(Vec::new()));
         let granted = Arc::new(AtomicUsize::new(0));
         let stage = Arc::new(AtomicUsize::new(0));
@@ -1785,11 +1785,11 @@ mod tests {
             }
             wait_until(|| queued(&slot) == 1);
 
-            slot.set_parallelism(1);
+            slot.set_capacity(1);
             assert_eq!(slot.held(), 3, "narrowing cut an in-flight run");
-            assert_eq!(slot.parallelism(), 1);
+            assert_eq!(slot.capacity(), 1);
 
-            // One run ends. The lane is still over its new width, so the waiter stays
+            // One run ends. The lane is still over its new capacity, so the waiter stays
             // parked — given several poll slices to prove it, not a single re-check.
             stage.store(1, Ordering::SeqCst);
             wait_until(|| slot.held() == 2);
@@ -1801,7 +1801,7 @@ mod tests {
             );
             assert_eq!(queued(&slot), 1, "the waiter left the line");
 
-            // The rest end; the lane drains under its new width and the waiter goes in.
+            // The rest end; the lane drains under its new capacity and the waiter goes in.
             stage.store(3, Ordering::SeqCst);
             wait_until(|| granted.load(Ordering::SeqCst) == 1);
         });
@@ -1818,13 +1818,13 @@ mod tests {
 
     #[test]
     fn pausing_a_live_lane_never_cuts_a_running_run_and_admits_nothing_after() {
-        // `set_parallelism(0)` is the narrowing above taken to its limit. Its first
+        // `set_capacity(0)` is the narrowing above taken to its limit. Its first
         // half is the same claim — the three in-flight guards run to their own end — but
         // its second is the one a mere narrow cannot show: after the lane has drained
         // **all the way to `held == 0`** the waiter is STILL parked, because there is no
-        // width left for it to fit in. That is what "nothing new is admitted after it
+        // capacity left for it to fit in. That is what "nothing new is admitted after it
         // drops" means, and it is the difference between a pause and a narrow.
-        let slot = QueueSlot::with_parallelism("ops.媒体-heavy", 3);
+        let slot = QueueSlot::with_capacity("ops.媒体-heavy", 3);
         let finished = Arc::new(Mutex::new(Vec::new()));
         let granted = Arc::new(AtomicUsize::new(0));
         let stage = Arc::new(AtomicUsize::new(0));
@@ -1856,9 +1856,9 @@ mod tests {
             }
             wait_until(|| queued(&slot) == 1);
 
-            slot.set_parallelism(0);
+            slot.set_capacity(0);
             assert_eq!(slot.held(), 3, "pausing cut an in-flight run");
-            assert_eq!(slot.parallelism(), 0);
+            assert_eq!(slot.capacity(), 0);
             thread::sleep(STOP_POLL * 2);
             assert_eq!(queued(&slot), 1, "the paused lane released its waiter");
             assert_eq!(granted.load(Ordering::SeqCst), 0, "a paused lane admitted");
@@ -1875,7 +1875,7 @@ mod tests {
             assert_eq!(queued(&slot), 1, "the waiter left the line");
 
             // Widening is the only thing that releases it — also how the scope joins.
-            slot.set_parallelism(1);
+            slot.set_capacity(1);
             wait_until(|| granted.load(Ordering::SeqCst) == 1);
         });
         let mut ended = lock(&finished).clone();
@@ -1894,14 +1894,14 @@ mod tests {
         // re-checks, so the gate is on the **minimum** of several samples — a mean would
         // be satisfied by a lucky wake, and a single sample by nothing at all.
         //
-        // Run from **both** starting widths: `1` with the lane held (today's narrow case)
+        // Run from **both** starting capacities: `1` with the lane held (today's narrow case)
         // and `0` with nothing held at all (a paused lane). The second is the one an
         // operator unpausing by reload takes, and it must be just as immediate — nothing
         // about the wake path is capacity-aware.
         for start in [1, 0] {
             let mut best = Duration::from_secs(60);
             for _ in 0..5 {
-                let slot = QueueSlot::with_parallelism("heavy", start);
+                let slot = QueueSlot::with_capacity("heavy", start);
                 let granted: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
                 // A paused lane needs no holder to make the waiter wait — that is the
                 // point of it — so only the lane of one takes one.
@@ -1923,7 +1923,7 @@ mod tests {
                     // un-woken waiter would owe the whole slice from here.
                     thread::sleep(Duration::from_millis(5));
                     let widened = Instant::now();
-                    slot.set_parallelism(2);
+                    slot.set_capacity(2);
                     wait_until(|| lock(&granted).is_some());
                     let latency = lock(&granted).expect("just observed") - widened;
                     best = best.min(latency);
@@ -1989,7 +1989,7 @@ mod tests {
         // and running through the decorator beneath it on the same thread — on a lane
         // several threads hold at once. The carve-out now asks the holder SET, so a
         // second holder beside this thread cannot make the re-entry look like a waiter.
-        let slot = QueueSlot::with_parallelism("heavy", 3);
+        let slot = QueueSlot::with_capacity("heavy", 3);
         let stage = Arc::new(AtomicUsize::new(0));
         thread::scope(|scope| {
             {
@@ -2023,14 +2023,14 @@ mod tests {
 
     #[test]
     fn no_lifecycle_body_touches_a_wide_lane_either() {
-        // AC F: the carve-out at both widths. Empty or not, a lifecycle body runs the
+        // AC F: the carve-out at both capacities. Empty or not, a lifecycle body runs the
         // moment the service thread reaches it — on a **full** lane of one and of three
         // alike, taking no ticket. The holders are other threads, which is load-bearing:
         // a hold taken here would make `run_body` a re-entry and pass with the carve-out
         // gone. They give up after a bounded grace, so a regression reds on the elapsed
         // assertion instead of deadlocking the suite.
-        for parallelism in [1, 3] {
-            let slot = QueueSlot::with_parallelism("ops.媒体-heavy", parallelism);
+        for capacity in [1, 3] {
+            let slot = QueueSlot::with_capacity("ops.媒体-heavy", capacity);
             let inner = Arc::new(Recorder::new());
             let runs = Arc::clone(&inner.runs);
             let runner = QueuedRunner::new(
@@ -2040,7 +2040,7 @@ mod tests {
             );
             let release = Arc::new(AtomicUsize::new(0));
             thread::scope(|scope| {
-                for _ in 0..parallelism {
+                for _ in 0..capacity {
                     let slot = Arc::clone(&slot);
                     let release = Arc::clone(&release);
                     scope.spawn(move || {
@@ -2048,19 +2048,19 @@ mod tests {
                         park_until(|| release.load(Ordering::SeqCst) > 0);
                     });
                 }
-                wait_until(|| slot.held() == parallelism);
+                wait_until(|| slot.held() == capacity);
                 let started = Instant::now();
                 for body in [Body::default(), a_body()] {
                     assert!(matches!(runner.run_body(&base(), &body), Signal::Proceed));
                     assert_eq!(
                         queued(&slot),
                         0,
-                        "a lifecycle body took a ticket at parallelism {parallelism}"
+                        "a lifecycle body took a ticket at capacity {capacity}"
                     );
                 }
                 assert!(
                     started.elapsed() < Duration::from_secs(1),
-                    "a lifecycle body waited on a full lane of {parallelism}"
+                    "a lifecycle body waited on a full lane of {capacity}"
                 );
                 release.store(1, Ordering::SeqCst);
             });
@@ -2068,7 +2068,7 @@ mod tests {
             assert_eq!(
                 *lock(&runs),
                 vec!["empty".to_string(), "body".to_string()],
-                "parallelism {parallelism}"
+                "capacity {capacity}"
             );
         }
     }
@@ -2088,44 +2088,44 @@ mod tests {
     }
 
     #[test]
-    fn apply_parallelism_writes_every_declared_lane() {
-        // AC H's registry half: the declared width is written onto every lane named by
+    fn apply_capacity_writes_every_declared_lane() {
+        // AC H's registry half: the declared capacity is written onto every lane named by
         // the config — minting the slot when the name has none — so a reload that DROPS
         // the key puts that lane back to 1. A lane no longer declared at all keeps
         // whatever it had; nothing references it any more.
         let registry = QueueRegistry::new();
         let live = registry.slot("heavy");
         let orphan = registry.slot("retired");
-        assert_eq!(live.parallelism(), 1, "a bare mint is a lane of one");
+        assert_eq!(live.capacity(), 1, "a bare mint is a lane of one");
 
-        registry.apply_parallelism(&[declared("heavy", 3), declared("ops.媒体-gpu", 2)]);
-        assert_eq!(live.parallelism(), 3);
+        registry.apply_capacity(&[declared("heavy", 3), declared("ops.媒体-gpu", 2)]);
+        assert_eq!(live.capacity(), 3);
         assert!(
             Arc::ptr_eq(&live, &registry.slot("heavy")),
             "the lane was re-minted rather than retuned"
         );
-        // A declared lane with no slot yet is minted at its declared width, not at 1.
-        assert_eq!(registry.slot("ops.媒体-gpu").parallelism(), 2);
+        // A declared lane with no slot yet is minted at its declared capacity, not at 1.
+        assert_eq!(registry.slot("ops.媒体-gpu").capacity(), 2);
 
         // The reload that drops the key: `heavy` goes back to one, and the lane the
         // config no longer mentions is left alone.
-        registry.apply_parallelism(&[declared("heavy", 1)]);
-        assert_eq!(live.parallelism(), 1);
-        assert_eq!(orphan.parallelism(), 1);
+        registry.apply_capacity(&[declared("heavy", 1)]);
+        assert_eq!(live.capacity(), 1);
+        assert_eq!(orphan.capacity(), 1);
 
         // A declared `0` rides the same path with no special case: the reload that pauses
         // a lane is the reload that widens one, and so is the reload that releases it.
-        registry.apply_parallelism(&[declared("heavy", 0)]);
-        assert_eq!(live.parallelism(), 0, "a declared pause was clamped away");
-        registry.apply_parallelism(&[declared("heavy", 2)]);
-        assert_eq!(live.parallelism(), 2);
+        registry.apply_capacity(&[declared("heavy", 0)]);
+        assert_eq!(live.capacity(), 0, "a declared pause was clamped away");
+        registry.apply_capacity(&[declared("heavy", 2)]);
+        assert_eq!(live.capacity(), 2);
         // …including onto a lane the registry mints for the first time already paused.
-        registry.apply_parallelism(&[declared("ops.媒体-cold", 0)]);
-        assert_eq!(registry.slot("ops.媒体-cold").parallelism(), 0);
+        registry.apply_capacity(&[declared("ops.媒体-cold", 0)]);
+        assert_eq!(registry.slot("ops.媒体-cold").capacity(), 0);
     }
 
     #[test]
-    fn apply_parallelism_records_the_declared_lanes() {
+    fn apply_capacity_records_the_declared_lanes() {
         // `daemon.reset_capacity` restores from this list, so it must be the config that
         // is live now: each apply replaces it whole, and a lane a reload drops is gone.
         let registry = QueueRegistry::new();
@@ -2134,31 +2134,31 @@ mod tests {
             "nothing is declared before an apply"
         );
 
-        registry.apply_parallelism(&[declared("heavy", 3), declared("ops.媒体-gpu", 2)]);
-        let widths = |registry: &QueueRegistry| -> Vec<(String, usize)> {
+        registry.apply_capacity(&[declared("heavy", 3), declared("ops.媒体-gpu", 2)]);
+        let capacities = |registry: &QueueRegistry| -> Vec<(String, usize)> {
             registry
                 .declared()
                 .into_iter()
-                .map(|q| (q.name, q.parallelism))
+                .map(|q| (q.name, q.capacity))
                 .collect()
         };
         assert_eq!(
-            widths(&registry),
+            capacities(&registry),
             [("heavy".to_string(), 3), ("ops.媒体-gpu".to_string(), 2)]
         );
 
-        registry.apply_parallelism(&[declared("heavy", 1)]);
-        assert_eq!(widths(&registry), [("heavy".to_string(), 1)]);
+        registry.apply_capacity(&[declared("heavy", 1)]);
+        assert_eq!(capacities(&registry), [("heavy".to_string(), 1)]);
     }
 
     #[test]
     fn a_declared_zero_is_written_verbatim_and_pauses_the_lane() {
-        // The inverse of the floor this slot used to hold: `0` is a width the operator
+        // The inverse of the floor this slot used to hold: `0` is a capacity the operator
         // declares, and it means **paused**. Both write paths take it verbatim — the mint
         // and the set — and a paused lane grants to nobody, which `hold` (a pre-flipped
         // stop, so it never parks) reports by panicking rather than by hanging.
-        let slot = QueueSlot::with_parallelism("ops.媒体-heavy", 0);
-        assert_eq!(slot.parallelism(), 0);
+        let slot = QueueSlot::with_capacity("ops.媒体-heavy", 0);
+        assert_eq!(slot.capacity(), 0);
         let held = std::panic::catch_unwind(|| drop(slot.hold()));
         assert!(
             held.is_err(),
@@ -2166,18 +2166,18 @@ mod tests {
         );
 
         // …and the set path is the same, from a lane that was wide.
-        let live = QueueSlot::with_parallelism("ops.媒体-heavy", 3);
-        live.set_parallelism(0);
-        assert_eq!(live.parallelism(), 0);
+        let live = QueueSlot::with_capacity("ops.媒体-heavy", 3);
+        live.set_capacity(0);
+        assert_eq!(live.capacity(), 0);
         assert_eq!(
             live.held(),
             0,
             "pausing a free lane leaves it free, not held"
         );
 
-        // A bare `queue NAME` names no width, so its slot still mints **1**: a default of
+        // A bare `queue NAME` names no capacity, so its slot still mints **1**: a default of
         // 0 would be a pause nobody asked for.
-        assert_eq!(QueueSlot::new("ops.媒体-heavy").parallelism(), 1);
+        assert_eq!(QueueSlot::new("ops.媒体-heavy").capacity(), 1);
     }
 
     #[test]
@@ -2190,14 +2190,14 @@ mod tests {
         // …and the miss left nothing behind: a second look is still a miss.
         assert!(registry.existing("ops.媒体-gpu").is_none());
 
-        registry.apply_parallelism(&[declared("ops.媒体-gpu", 3)]);
+        registry.apply_capacity(&[declared("ops.媒体-gpu", 3)]);
         let found = registry
             .existing("ops.媒体-gpu")
             .expect("the declared lane is minted");
-        assert_eq!(found.parallelism(), 3);
+        assert_eq!(found.capacity(), 3);
         // The same slot, not a copy: a widen through one handle is visible through the other.
-        found.set_parallelism(2);
-        assert_eq!(registry.slot("ops.媒体-gpu").parallelism(), 2);
+        found.set_capacity(2);
+        assert_eq!(registry.slot("ops.媒体-gpu").capacity(), 2);
         // A near-miss on the resolved name is still a miss — the registry keys on the exact
         // canonical string, so no prefix or unqualified spelling sneaks in.
         assert!(registry.existing("媒体-gpu").is_none());
@@ -2206,11 +2206,11 @@ mod tests {
 
     #[test]
     fn a_slots_debug_reports_how_full_it_is() {
-        let slot = QueueSlot::with_parallelism("ops.媒体-heavy", 3);
+        let slot = QueueSlot::with_capacity("ops.媒体-heavy", 3);
         let held = slot.hold();
         let printed = format!("{slot:?}");
         assert!(printed.contains("held: 1"), "{printed}");
-        assert!(printed.contains("parallelism: 3"), "{printed}");
+        assert!(printed.contains("capacity: 3"), "{printed}");
         drop(held);
         assert!(format!("{slot:?}").contains("held: 0"));
     }

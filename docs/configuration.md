@@ -511,9 +511,9 @@ lane moves to `◎ Checking <elapsed>` (`checking` in `afkd status`) while it as
 for work, then to `▶ Busy` if it claimed something or back to `● Idle` if it did not. A
 `Queued` service can be stopped (`x`), which abandons the wait; it cannot be run now (`t`),
 since its turn is already pending. The info view (`i`) names the lane on a `Queue` row under
-`Group`, reading `shared.heavy (high) · parallelism 2` — the resolved name, the level
+`Group`, reading `shared.heavy (high) · capacity 2` — the resolved name, the level
 (always shown, `normal` included) and the lane's **live** capacity, read off the
-running daemon, which the dashboard still words as parallelism.
+running daemon.
 
 ### Widening a lane from the dashboard
 
@@ -527,15 +527,15 @@ Service       State                 Trigger
 
 🔹 render     ▶ Busy 12s            Every 1h
 
-Queue        Capacity           Parallelism   Held   Waiting
-🧵 ops.gpu   ▮▮▯ ╎ ∙            3             2      1
-🧵 ops.cpu   ▮▮ ╎ ∙∙∙∙∙         1             2      5
-🧵 ops.io    ▮ ╎ ∙∙∙∙∙∙∙∙∙      1             1      9
-🧵 ops.nfs   ╎ ∙∙∙∙∙            0             0      5
-🧵 bulk      ▯▯▯▯ +28           32            0      0
+Queue        Usage              Capacity   Held   Waiting
+🧵 ops.gpu   ▮▮▯ ╎ ∙            3          2      1
+🧵 ops.cpu   ▮▮ ╎ ∙∙∙∙∙         1          2      5
+🧵 ops.io    ▮ ╎ ∙∙∙∙∙∙∙∙∙      1          1      9
+🧵 ops.nfs   ╎ ∙∙∙∙∙            0          0      5
+🧵 bulk      ▯▯▯▯ +28           32         0      0
 ```
 
-Under `Capacity`, a tall solid cell is a run **holding** the lane and a tall hollow one free
+Under `Usage`, a tall solid cell is a run **holding** the lane and a tall hollow one free
 capacity; past the `╎` fence — the lane's door, drawn only when somebody is standing at it —
 each round `∙` is one service **waiting**. There is one solid cell per run holding the lane, so the bar can
 run past the lane's own number while a narrowed lane drains — the second row above is of
@@ -547,7 +547,7 @@ sent (`?`), draws no bar but still opens the field with its door and stacks its 
 behind it, as the fourth row does; the field is blank only when there is no bar **and**
 nobody waiting.
 
-The table is laid out on its own: its `Capacity` column takes whatever the terminal's width
+The table is laid out on its own: its `Usage` column takes whatever the terminal's width
 leaves past the other four, a lane name sizes only its first column, and nothing in it moves
 a cell of the service list above. The section ignores the `/` filter and the busy lens, so a
 lane stays reachable when its services are hidden, and a board with no lane draws none.

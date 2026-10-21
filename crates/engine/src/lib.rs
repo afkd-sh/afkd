@@ -96,7 +96,7 @@
 //! - [`run`] — the no-overlap single-slot [`run::RunSlot`] the `drive` loops use
 //!   to coalesce a burst of runs into one follow-up run (ADR-0016 §4).
 //! - [`queue`] — the named cross-service mutual-exclusion lane (`queue NAME`): the
-//!   priority-ordered [`queue::QueueSlot`] of the lane's declared parallelism (1 by
+//!   priority-ordered [`queue::QueueSlot`] of the lane's declared capacity (1 by
 //!   default), the [`queue::QueueRegistry`] sharing
 //!   one slot per name, and the [`queue::QueuedRunner`] decorator running a service's
 //!   `init`/runs/`cleanup` through it. Where [`run`] serializes one service against

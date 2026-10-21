@@ -139,13 +139,13 @@ pub trait Reporter: Send + Sync {
         Ok(())
     }
 
-    /// The `afkd_queue` step ran and asked for a **lane's** width (ADR-0052 §11): set
-    /// `queue` to admit `parallelism` runs at once, at once and in memory only.
+    /// The `afkd_queue` step ran and asked for a **lane's** capacity (ADR-0052 §11): set
+    /// `queue` to admit `capacity` runs at once, at once and in memory only.
     ///
     /// Unlike [`quit_requested`](Reporter::quit_requested) and
     /// [`reload_requested`](Reporter::reload_requested), which only breadcrumb, the live
     /// reporter **applies** this one before returning — neither of their hazards exists
-    /// here (see `Interpreter::set_queue_parallelism` in `eval/leaves.rs`), so a body can narrow a lane, do its
+    /// here (see `Interpreter::set_queue_capacity` in `eval/leaves.rs`), so a body can narrow a lane, do its
     /// work and widen it back within one run. The interpreter holds no registry handle,
     /// which is why the request travels this seam at all.
     ///
@@ -154,8 +154,8 @@ pub trait Reporter: Send + Sync {
     /// hardest to guess and cheapest to log); the lane itself is shared, not per-service.
     /// Defaulted to a no-op so every existing `Reporter` (and test-double) keeps compiling
     /// untouched — only the live `HeadlessReporter` and its broadcast wrapper override it.
-    fn queue_parallelism_requested(&self, service: &str, queue: &str, parallelism: usize) {
-        let _ = (service, queue, parallelism);
+    fn queue_capacity_requested(&self, service: &str, queue: &str, capacity: usize) {
+        let _ = (service, queue, capacity);
     }
 
     /// The run crossed the Phase-1 → Phase-2 **drain edge**: an interrupt arrived and
@@ -260,7 +260,7 @@ impl Reporter for NoopReporter {
     fn reload_requested(&self, _service: &str) -> Result<(), String> {
         Ok(())
     }
-    fn queue_parallelism_requested(&self, _service: &str, _queue: &str, _parallelism: usize) {}
+    fn queue_capacity_requested(&self, _service: &str, _queue: &str, _capacity: usize) {}
     fn draining(&self) {}
     fn service_next_run(&self, _service: &str, _remaining: Option<Duration>) {}
     fn queue_waiting(&self, _service: &str, _queue: &str) {}
@@ -395,10 +395,10 @@ impl ReportHandle {
         self.reporter.reload_requested(&self.service)
     }
 
-    /// Forward [`Reporter::queue_parallelism_requested`] for the bound service.
-    pub fn queue_parallelism_requested(&self, queue: &str, parallelism: usize) {
+    /// Forward [`Reporter::queue_capacity_requested`] for the bound service.
+    pub fn queue_capacity_requested(&self, queue: &str, capacity: usize) {
         self.reporter
-            .queue_parallelism_requested(&self.service, queue, parallelism);
+            .queue_capacity_requested(&self.service, queue, capacity);
     }
 
     /// Forward [`Reporter::service_next_run`] for the bound service.

@@ -1,16 +1,16 @@
-//! End-to-end **queue verb** tests (ADR-0079 §2e): `afkd queue [NAME] [WIDTH]` driven as a
+//! End-to-end **queue verb** tests (ADR-0079 §2e): `afkd queue [NAME] [CAPACITY]` driven as a
 //! real process against a real daemon over a real socket and a real TCP bind.
 //!
 //! The sibling of `e2e_control.rs`, and it shares that suite's observables: the process's own
 //! stdout/stderr, its exit code, the daemon's transcript (`<state dir>/daemon.log`, ADR-0065 —
 //! which records every control it is handed *before* it acts, so the log is also how "no
 //! command was sent at all" is proved), and — the one this verb adds — **markers on disk**,
-//! since a lane's width is only meaningful through the runs it admits.
+//! since a lane's capacity is only meaningful through the runs it admits.
 //!
 //! ## What is not driven here
 //!
-//! A daemon that reports no width at all (a build predating the wire's
-//! `ServiceState::queue_parallelism`) cannot be spawned from this tree: there is one binary,
+//! A daemon that reports no capacity at all (a build predating the wire's
+//! `ServiceState::queue_capacity`) cannot be spawned from this tree: there is one binary,
 //! and it stamps the field unconditionally. That skew is exercised where absence is actually
 //! interpreted — `queueclient`'s own fold, over a snapshot omitting the key.
 
@@ -44,7 +44,7 @@ fn holder(body: &str) -> String {
     )
 }
 
-/// The fixture most cases share: [`LANE`] at width 1, with `lun.holder` on it running `$ true`.
+/// The fixture most cases share: [`LANE`] at capacity 1, with `lun.holder` on it running `$ true`.
 fn one_holder() -> [(&'static str, String); 2] {
     [("lun", holder("    $ true\n")), ("ops", ops(1))]
 }
@@ -140,10 +140,10 @@ fn free_loopback_port() -> u16 {
 /// The round trip an operator actually types. A lane of one with a run holding it and a
 /// second run parked at its door; one `afkd queue ops.heavy 2` and the waiter runs.
 ///
-/// Three properties, which only mean anything together: the verb prints the width the lane
+/// Three properties, which only mean anything together: the verb prints the capacity the lane
 /// **ended up at** and exits 0, the waiting run is admitted (a marker it could not otherwise
 /// have written appears), and the daemon recorded the change with the lane and the number
-/// (ADR-0065's `queue <lane> parallelism <n>`), so a width set from a script is explicable the
+/// (ADR-0065's `queue <lane> capacity <n>`), so a capacity set from a script is explicable the
 /// next morning.
 ///
 /// Across a process boundary it is unmeasurable, so this proves the operator-visible half.
@@ -195,8 +195,8 @@ waiter :: service(manual) {
     assert_eq!(code, Some(0), "a widen exits 0; stderr=\n{err}");
     assert_eq!(
         out,
-        format!("{LANE}: parallelism 2"),
-        "the line names the lane and the width the lane ended up at"
+        format!("{LANE}: capacity 2"),
+        "the line names the lane and the capacity the lane ended up at"
     );
     assert_eq!(err, "", "a successful set says nothing on stderr");
     assert!(
@@ -205,12 +205,12 @@ waiter :: service(manual) {
         log(dir.path())
     );
 
-    // The control audit carries the lane and the new width. The client number is
+    // The control audit carries the lane and the new capacity. The client number is
     // deliberately not matched — the two `afkd run` invocations above each attached, so this
     // client is not `#0`; the record's tail is the fact.
     assert!(
-        log(dir.path()).contains(&format!(": queue {LANE} parallelism 2")),
-        "the daemon did not record the width it was handed; log=\n{}",
+        log(dir.path()).contains(&format!(": queue {LANE} capacity 2")),
+        "the daemon did not record the capacity it was handed; log=\n{}",
         log(dir.path())
     );
 
@@ -228,7 +228,7 @@ waiter :: service(manual) {
 /// does it start.
 ///
 /// The "admits nobody new" half is a negative assertion, so it is guarded: the same fixture is
-/// first proved to admit **three at once** at the declared width, which is the only reason the
+/// first proved to admit **three at once** at the declared capacity, which is the only reason the
 /// fourth's wait is attributable to the narrow.
 #[test]
 fn queue_narrow_lets_the_holders_finish_and_admits_nobody_new() {
@@ -262,7 +262,7 @@ fn queue_narrow_lets_the_holders_finish_and_admits_nobody_new() {
             "`{service}`'s run was accepted; stderr=\n{err}"
         );
     }
-    // The guard for the negative assertion below: at the declared width this lane really does
+    // The guard for the negative assertion below: at the declared capacity this lane really does
     // hold three runs at once, so `delta`'s wait afterwards is the narrow's doing.
     for service in ["alpha", "beta", "gamma"] {
         assert!(
@@ -274,7 +274,7 @@ fn queue_narrow_lets_the_holders_finish_and_admits_nobody_new() {
 
     let (code, out, err) = afkd(dir.path(), &["queue", LANE, "1"]);
     assert_eq!(code, Some(0), "a narrow exits 0; stderr=\n{err}");
-    assert_eq!(out, format!("{LANE}: parallelism 1"));
+    assert_eq!(out, format!("{LANE}: capacity 1"));
 
     let (code, _, err) = afkd(dir.path(), &["run", "delta"]);
     assert_eq!(code, Some(0), "delta's run was accepted; stderr=\n{err}");
@@ -314,7 +314,7 @@ fn queue_narrow_lets_the_holders_finish_and_admits_nobody_new() {
 // --- The read forms -----------------------------------------------------------
 
 /// The read is off the **runtime** lane, not the config file. Proved by moving the lane and
-/// reading it back while the file on disk still declares the old width — which is the whole
+/// reading it back while the file on disk still declares the old capacity — which is the whole
 /// difference between this verb and `grep capacity ops/ops.afkd`.
 ///
 /// The bare read prints the number **alone**: it is what `$(afkd queue ops.heavy)` captures,
@@ -338,7 +338,7 @@ fn queue_read_prints_the_bare_number_off_the_runtime_lane() {
 
     let (code, out, err) = afkd(dir.path(), &["queue", LANE, "3"]);
     assert_eq!(code, Some(0), "stderr=\n{err}");
-    assert_eq!(out, format!("{LANE}: parallelism 3"));
+    assert_eq!(out, format!("{LANE}: capacity 3"));
 
     let (code, out, _) = afkd(dir.path(), &["queue", LANE]);
     assert_eq!(code, Some(0));
@@ -356,12 +356,12 @@ fn queue_read_prints_the_bare_number_off_the_runtime_lane() {
 }
 
 /// A lane name is a name, so the operand's case is cosmetic: `afkd queue OPS.HEAVY` reads
-/// lane `ops.heavy`'s width and `afkd queue Ops.Heavy 3` sets it — both answering under the
+/// lane `ops.heavy`'s capacity and `afkd queue Ops.Heavy 3` sets it — both answering under the
 /// **daemon's** spelling, since the client canonicalizes the operand onto the snapshot before
 /// it writes a frame and the daemon's own lane registry stays byte-exact.
 ///
 /// Driven end to end rather than at the seam, because the whole point is that the frame the
-/// client mints lands on a registry that never folds: the daemon's own `queue … parallelism`
+/// client mints lands on a registry that never folds: the daemon's own `queue … capacity`
 /// record is asserted to name the declared spelling.
 #[test]
 fn queue_reads_and_sets_across_the_operands_case() {
@@ -380,9 +380,9 @@ fn queue_reads_and_sets_across_the_operands_case() {
     // The set, mixed-case: the answer names the lane as the daemon spells it.
     let (code, out, err) = afkd(dir.path(), &["queue", "Ops.Heavy", "3"]);
     assert_eq!(code, Some(0), "a cased set exits 0; stderr=\n{err}");
-    assert_eq!(out, format!("{LANE}: parallelism 3"));
+    assert_eq!(out, format!("{LANE}: capacity 3"));
     assert!(
-        wait_for_log(dir.path(), &format!("queue {LANE} parallelism 3")),
+        wait_for_log(dir.path(), &format!("queue {LANE} capacity 3")),
         "the daemon recorded the change under its own spelling; log=\n{}",
         log(dir.path())
     );
@@ -404,11 +404,11 @@ fn queue_reads_and_sets_across_the_operands_case() {
 }
 
 /// The bare listing: every lane the daemon's services name, once each, sorted, with its
-/// current width — and no header, so it is as readable to `awk` as to a person. Two lanes and
+/// current capacity — and no header, so it is as readable to `awk` as to a person. Two lanes and
 /// three services here, one lane shared by two of them, so the deduplication is exercised
 /// rather than assumed.
 #[test]
-fn queue_lists_every_lane_once_sorted_with_its_width() {
+fn queue_lists_every_lane_once_sorted_with_its_capacity() {
     let (dir, daemon) = daemon_with(
         r#"import "core"; import "core:manual"
 build :: queue {
@@ -442,8 +442,8 @@ packer :: service(manual) {
     assert_eq!(code, Some(0), "a listable daemon exits 0; stderr=\n{err}");
     assert_eq!(
         out.lines().collect::<Vec<_>>(),
-        // The `parallelism` word is production text the listing still prints.
-        vec!["build      parallelism 1", "ops.heavy  parallelism 2"],
+        // The `capacity` word is production text the listing still prints.
+        vec!["build      capacity 1", "ops.heavy  capacity 2"],
         "one aligned row per lane, sorted, no header"
     );
 
@@ -500,7 +500,7 @@ fn queue_on_a_daemon_with_no_lanes_exits_one_with_a_reason() {
     drain(daemon);
 }
 
-// --- A bad width refuses before anything dials --------------------------------------
+// --- A bad capacity refuses before anything dials --------------------------------------
 
 /// `0`, `99` and `three` are all usage refusals at exit **2**, printed before a socket is
 /// touched. Driven against a **live** daemon, which is what makes "before anything dials"
@@ -510,7 +510,7 @@ fn queue_on_a_daemon_with_no_lanes_exits_one_with_a_reason() {
 /// Non-vacuous by construction — a successful `afkd queue` immediately before is asserted to
 /// have written one such record, so the count being unchanged means something.
 #[test]
-fn a_bad_width_refuses_before_anything_dials() {
+fn a_bad_capacity_refuses_before_anything_dials() {
     let (dir, daemon) = daemon_with("", &one_holder());
     assert!(
         wait_for_log(dir.path(), "loaded:"),
@@ -532,28 +532,28 @@ fn a_bad_width_refuses_before_anything_dials() {
     // The bound is rebuilt from the constant the config layer and the daemon share, never
     // typed here — a hard-coded `32` would pass against a CLI refusing by the old number.
     let expected = format!(
-        "afkd: queue parallelism must be a whole number from 0 to {max}: \
+        "afkd: queue capacity must be a whole number from 0 to {max}: \
          afkd queue NAME [0-{max}]",
-        max = afkd_app::afkd_lang::MAX_QUEUE_PARALLELISM
+        max = afkd_app::afkd_lang::MAX_QUEUE_CAPACITY
     );
-    // `0` is **not** in this list: it is a width now (ADR-0079 §2h), and its exit-0 arm is
+    // `0` is **not** in this list: it is a capacity now (ADR-0079 §2h), and its exit-0 arm is
     // driven below, after the attach count has been read. `33` — one past the band's top — is,
     // because it is the edge the widened band actually moved.
-    for width in ["33", "99", "three", "2.5", "1e1", ""] {
-        let (code, out, err) = afkd(dir.path(), &["queue", LANE, width]);
+    for capacity in ["33", "99", "three", "2.5", "1e1", ""] {
+        let (code, out, err) = afkd(dir.path(), &["queue", LANE, capacity]);
         assert_eq!(
             code,
             Some(2),
-            "`afkd queue {LANE} {width:?}` is a usage error; stdout=\n{out}\nstderr=\n{err}"
+            "`afkd queue {LANE} {capacity:?}` is a usage error; stdout=\n{out}\nstderr=\n{err}"
         );
-        assert_eq!(err, expected, "`afkd queue {LANE} {width:?}`");
+        assert_eq!(err, expected, "`afkd queue {LANE} {capacity:?}`");
         assert!(out.is_empty(), "a refusal says nothing on stdout: {out}");
     }
-    // A **negative** width never reaches that refusal: `-1` is a leading-dash token, so the
+    // A **negative** capacity never reaches that refusal: `-1` is a leading-dash token, so the
     // parser (ADR-0003, a pure classifier) reads it as an unrecognized switch and refuses it
     // by its own line. Still a usage error at exit 2 and still before anything dials, which is
     // what matters here — asserted with the sentence it actually prints rather than the one
-    // the width parser owns.
+    // the capacity parser owns.
     let (code, out, err) = afkd(dir.path(), &["queue", LANE, "-1"]);
     assert_eq!(
         code,
@@ -566,18 +566,18 @@ fn a_bad_width_refuses_before_anything_dials() {
     assert_eq!(
         attaches(dir.path()),
         baseline,
-        "a refused width still dialled the daemon; log=\n{}",
+        "a refused capacity still dialled the daemon; log=\n{}",
         log(dir.path())
     );
 
-    // …and the width that left that list is a real invocation: `afkd queue LANE 0` parses,
-    // dials, and prints the width the lane **ended up at** — read back off the lane, which is
+    // …and the capacity that left that list is a real invocation: `afkd queue LANE 0` parses,
+    // dials, and prints the capacity the lane **ended up at** — read back off the lane, which is
     // the daemon's own answer rather than the request echoed back (`docs/cli.md`). Nothing
     // floors a slot any more, so that answer is `0`: the lane is **paused**, and the verb is
     // honest about what it holds rather than about what was asked for.
     let (code, out, err) = afkd(dir.path(), &["queue", LANE, "0"]);
     assert_eq!(code, Some(0), "`afkd queue {LANE} 0` dials; stderr=\n{err}");
-    assert_eq!(out.trim_end(), format!("{LANE}: parallelism 0"));
+    assert_eq!(out.trim_end(), format!("{LANE}: capacity 0"));
     assert!(
         attaches(dir.path()) > baseline,
         "`afkd queue {LANE} 0` never dialled at all; log=\n{}",
@@ -593,7 +593,7 @@ fn a_bad_width_refuses_before_anything_dials() {
 /// that nothing was minted. The daemon's refusal arm is reachable only through the
 /// non-minting registry lookup (`QueueRegistry::existing`, pinned in `queue.rs` by
 /// `existing_finds_a_minted_lane_and_never_conjures_one`); a daemon that had minted the lane
-/// would have answered a width and exited 0 instead.
+/// would have answered a capacity and exited 0 instead.
 ///
 /// The follow-up listing is a **smoke check only**, and is labelled as such deliberately: the
 /// read forms fold the per-service snapshot, so a lane no service names is invisible to them
@@ -663,7 +663,7 @@ fn a_queues_target_reads_the_same_either_side_of_the_verb() {
         "`afkd @host queue lane n` and `afkd queue lane n @host` are not the same invocation"
     );
     assert_eq!(before.0, Some(0), "stderr=\n{}", before.2);
-    assert_eq!(before.1, format!("{LANE}: parallelism 2"));
+    assert_eq!(before.1, format!("{LANE}: capacity 2"));
     assert!(
         !before.1.contains("Password") && !before.2.contains("Password"),
         "a stored password must never prompt; {before:?}"
@@ -721,7 +721,7 @@ fn queue_over_a_gated_endpoint_reads_a_piped_password() {
     );
     assert_eq!(
         stdout,
-        format!("{LANE}: parallelism 2"),
+        format!("{LANE}: capacity 2"),
         "the prompt must not land on stdout — a `$(…)` capture has to stay clean"
     );
     assert_eq!(
@@ -731,7 +731,7 @@ fn queue_over_a_gated_endpoint_reads_a_piped_password() {
     );
     // The remote daemon really did it — read off its own transcript, not the client's word.
     assert!(
-        wait_for_log(dir.path(), &format!(": queue {LANE} parallelism 2")),
+        wait_for_log(dir.path(), &format!(": queue {LANE} capacity 2")),
         "the set never crossed the gate; log=\n{}",
         log(dir.path())
     );
@@ -792,11 +792,11 @@ fn queue_over_a_gated_endpoint_with_no_password_exits_one_naming_it() {
 
 /// A **draining** daemon still takes the set (ADR-0026's 2026-10-07 amendment): a quit stops
 /// services band by band, and a lane whose services' band has not been reached still runs
-/// work — brownout narrows `shared.develop` mid-quit — so the width moves, at exit 0.
+/// work — brownout narrows `shared.develop` mid-quit — so the capacity moves, at exit 0.
 ///
 /// The moved half is a real read-back rather than an inference: with the daemon still
-/// draining, a second `afkd queue <lane>` reads the new width off the **live** registry the
-/// snapshot's widths are stamped from, while `attach` itself works mid-drain.
+/// draining, a second `afkd queue <lane>` reads the new capacity off the **live** registry the
+/// snapshot's capacities are stamped from, while `attach` itself works mid-drain.
 ///
 /// The escalation is open-coded: the first interrupt has to land before the command is sent.
 #[test]
@@ -812,7 +812,7 @@ fn queue_at_a_draining_daemon_is_served_and_moves_the_lane() {
     assert_eq!(code, Some(0), "the run was accepted; stderr=\n{err}");
     let (code, out, err) = afkd(dir.path(), &["queue", LANE]);
     assert_eq!(code, Some(0), "stderr=\n{err}");
-    assert_eq!(out, "1", "the lane starts at its declared width");
+    assert_eq!(out, "1", "the lane starts at its declared capacity");
 
     daemon.signal(libc::SIGINT);
     assert!(
@@ -826,7 +826,7 @@ fn queue_at_a_draining_daemon_is_served_and_moves_the_lane() {
         Some(0),
         "a set mid-quit is served; stdout=\n{out}\nstderr=\n{err}"
     );
-    assert_eq!(out, format!("{LANE}: parallelism 3"));
+    assert_eq!(out, format!("{LANE}: capacity 3"));
 
     // …and the lane really moved, read back off the still-draining daemon.
     let (code, out, err) = afkd(dir.path(), &["queue", LANE]);
@@ -942,19 +942,19 @@ fn queue_refuses_the_run_only_flags_and_keeps_the_escape_hatch() {
     );
 }
 
-// --- The pause: `parallelism 0` holds a lane ---------------------------------------------
+// --- The pause: `capacity 0` holds a lane ---------------------------------------------
 
 /// A daemon **booted** on a lane declared `capacity 0` never grants the first run.
 ///
-/// The ordering it pins is `QueueRegistry::slot`'s mint-at-1 versus `apply_parallelism`'s
-/// write of the declared width — both inside `build_first`, which returns `Ready` only after
-/// the apply, and no service thread exists in that window.
+/// The ordering it pins is `QueueRegistry::slot`'s mint-at-1 versus `apply_capacity`'s write
+/// of the declared capacity — both inside `build_first`, which returns `Ready` only after the
+/// apply, and no service thread exists in that window.
 ///
 /// **The negative assertion is guarded, and by the sharpest guard available:** after the
 /// absence window the *same live daemon* is unpaused with `afkd queue ops.heavy 1`, and the
 /// marker must then appear. Same process, same config, same trigger — the only thing that
 /// changed is the lane — so the earlier absence is attributable to the pause and to nothing
-/// else. A second daemon booted at width 1 would prove less.
+/// else. A second daemon booted at capacity 1 would prove less.
 ///
 /// It also shows the pause's honest depth: the member's trigger came due many times over the
 /// window, but a service is one thread with a single coalescing pending slot, so the release
@@ -1015,7 +1015,7 @@ media_ingest :: service(interval) {
     // The guard: unpause the SAME daemon and the run lands.
     let (code, out, err) = afkd(dir.path(), &["queue", LANE, "1"]);
     assert_eq!(code, Some(0), "the release exits 0; stderr=\n{err}");
-    assert_eq!(out, format!("{LANE}: parallelism 1"));
+    assert_eq!(out, format!("{LANE}: capacity 1"));
     assert!(
         wait_for(&dir.path().join("ran.marker"), BUDGET),
         "the released lane never granted the run it was holding; log=\n{}",
@@ -1119,20 +1119,20 @@ sidecar :: service(manual) {
     );
 }
 
-// --- `daemon.reset_capacity`: code puts the declared width back --------------------------
+// --- `daemon.reset_capacity`: code puts the declared capacity back --------------------------
 
 /// A run that widens its lane from code and then resets it leaves the lane at the **declared**
-/// width, on a running daemon: the reset finds the lane the config declares (it used to answer
+/// capacity, on a running daemon: the reset finds the lane the config declares (it used to answer
 /// `no queue ops.heavy is declared` for every lane, since the daemon's runner was never handed
 /// the declared queues), narrates the same `afkd_queue` line and node `set_capacity` does, and
 /// the daemon applies it.
 ///
-/// The declared width is read back three ways, because each is a different surface: the
+/// The declared capacity is read back three ways, because each is a different surface: the
 /// daemon's own control record, `afkd queue` off the live lane, and the run's `run.log` and
 /// `trace.jsonl`. The widen to 4 comes first in every one of them, so a reset that silently
 /// did nothing would read `4`.
 #[test]
-fn a_body_reset_restores_the_declared_width_on_a_running_daemon() {
+fn a_body_reset_restores_the_declared_capacity_on_a_running_daemon() {
     let (dir, daemon) = daemon_with(
         r#"resetter :: service(manual) {
   queue ops.heavy
@@ -1156,8 +1156,8 @@ fn a_body_reset_restores_the_declared_width_on_a_running_daemon() {
 
     let (code, _, err) = afkd(dir.path(), &["run", "resetter"]);
     assert_eq!(code, Some(0), "the run was accepted; stderr=\n{err}");
-    let widened = format!("control from service resetter: queue {LANE} parallelism 4");
-    let reset = format!("control from service resetter: queue {LANE} parallelism 2");
+    let widened = format!("control from service resetter: queue {LANE} capacity 4");
+    let reset = format!("control from service resetter: queue {LANE} capacity 2");
     assert!(
         wait_for_log(dir.path(), &reset),
         "the daemon never applied the reset; log=\n{}",
@@ -1171,11 +1171,11 @@ fn a_body_reset_restores_the_declared_width_on_a_running_daemon() {
 
     let (code, out, err) = afkd(dir.path(), &["queue", LANE]);
     assert_eq!(code, Some(0), "stderr=\n{err}");
-    assert_eq!(out, "2", "the lane is back at its declared width");
+    assert_eq!(out, "2", "the lane is back at its declared capacity");
 
     // The run's own record. Polled: the run's files close a moment after the daemon applies
     // the reset it reported.
-    let narrated = |width: u32| format!("[OK] afkd_queue {LANE} (parallelism {width})");
+    let narrated = |capacity: u32| format!("[OK] afkd_queue {LANE} (capacity {capacity})");
     let deadline = std::time::Instant::now() + BUDGET;
     let run_log = loop {
         let found = run_logs(dir.path(), "resetter")
@@ -1207,7 +1207,7 @@ fn a_body_reset_restores_the_declared_width_on_a_running_daemon() {
     assert!(
         traces.iter().any(|trace| trace.lines().any(|l| {
             l.contains(&format!("\"label\":\"afkd_queue {LANE}\""))
-                && l.contains("\"detail\":\"parallelism 2\"")
+                && l.contains("\"detail\":\"capacity 2\"")
         })),
         "the reset opened no `afkd_queue` node; traces=\n{traces:?}"
     );

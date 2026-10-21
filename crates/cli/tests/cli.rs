@@ -261,7 +261,7 @@ fn help_long_flag_prints_usage_and_succeeds() {
         )))
         // ADR-0079 §2e: the queue verb is listed with **both** positionals shown optional —
         // it has three forms, and a row promising a required lane would misstate two of them.
-        .stdout(predicate::str::contains("queue [NAME] [WIDTH]"))
+        .stdout(predicate::str::contains("queue [NAME] [CAPACITY]"))
         // The `run` row names the trigger the way the language spells it (`service(manual)`),
         // not the engine's old internal kind `none`.
         .stdout(predicate::str::contains(

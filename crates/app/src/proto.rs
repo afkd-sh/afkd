@@ -486,23 +486,28 @@ pub enum Command {
     /// like [`Reload`](Command::Reload), it is **not** a `ServiceControl`: the host routes it
     /// straight onto the live [`QueueRegistry`](afkd_engine::queue::QueueRegistry) it was
     /// handed. In memory only: nothing is written to the config, and the next reload (or
-    /// restart) puts the **declared** parallelism back.
+    /// restart) puts the **declared** capacity back.
     ///
     /// The target is **absolute, never a delta**: two dashboards pressing `+` in the same
     /// second must not stack, so each sends the value it wants and the daemon answers with
-    /// the value the lane ends up holding ([`Meta::QueueParallelism`], broadcast to every
+    /// the value the lane ends up holding ([`Meta::QueueCapacity`], broadcast to every
     /// client). The client therefore owns no bound — it computes `current ± 1` from the
-    /// parallelism it is showing and lets the daemon clamp into `0..=MAX_QUEUE_PARALLELISM`,
+    /// capacity it is showing and lets the daemon clamp into `0..=MAX_QUEUE_CAPACITY`,
     /// answering with what the lane ends up holding.
     /// Additive variant, so an older daemon decodes it to [`Unknown`](Command::Unknown) and
     /// ignores it (§3 skew) — **no [`PROTO_VERSION`] bump**, the same rule
     /// [`Abandon`](Command::Abandon) rode.
-    QueueParallelism {
+    ///
+    /// The wire keeps the pre-rename spelling, `queue_parallelism` and `parallelism`: the
+    /// protocol's compatibility rule is version equality, so renaming a key would be a break.
+    #[serde(rename = "queue_parallelism")]
+    QueueCapacity {
         /// The lane, spelled with the resolved canonical name [`ServiceState::queue`] carries.
         queue: String,
-        /// The wanted parallelism, clamped daemon-side into `0..=MAX_QUEUE_PARALLELISM`; the
-        /// broadcast answer names the width the lane ends up holding, not this request.
-        parallelism: u32,
+        /// The wanted capacity, clamped daemon-side into `0..=MAX_QUEUE_CAPACITY`; the
+        /// broadcast answer names the capacity the lane ends up holding, not this request.
+        #[serde(rename = "parallelism")]
+        capacity: u32,
     },
     /// An unrecognised command tag — ignored by the receiver (§3).
     #[serde(other)]
@@ -854,22 +859,25 @@ pub enum Meta {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         warnings: Vec<String>,
     },
-    /// A **queue lane's** parallelism after a [`Command::QueueParallelism`] request (or after a
-    /// reload put the declared width back) — the lane's *effective* value, read off the live
+    /// A **queue lane's** capacity after a [`Command::QueueCapacity`] request (or after a
+    /// reload put the declared capacity back) — the lane's *effective* value, read off the live
     /// slot once the write landed, so a request past either bound comes back as the value the
     /// lane actually holds rather than as the one that was asked for.
     ///
     /// Broadcast to **every** attached client, not only to the asker: a second dashboard's
     /// cards — and therefore its next `+` — must start from the truth, and the operator at that
     /// second dashboard is told someone moved the lane. It names a lane, so every card on that
-    /// lane folds it; the parallelism is the lane's, not the card's. Additive variant, so an
+    /// lane folds it; the capacity is the lane's, not the card's. Additive variant, so an
     /// older client decodes it to [`Unknown`](Meta::Unknown) and ignores it (§3 skew) — no
-    /// [`PROTO_VERSION`] bump.
-    QueueParallelism {
+    /// [`PROTO_VERSION`] bump. The wire keeps [`Command::QueueCapacity`]'s pre-rename
+    /// spelling, for the same reason.
+    #[serde(rename = "queue_parallelism")]
+    QueueCapacity {
         /// The lane, spelled with the resolved canonical name [`ServiceState::queue`] carries.
         queue: String,
         /// How many runs that lane now admits at once.
-        parallelism: u32,
+        #[serde(rename = "parallelism")]
+        capacity: u32,
     },
     /// An unrecognised meta tag — decoded to this catch-all rather than failing
     /// the frame, so a new daemon's `Meta` variant does not break an older
@@ -1014,15 +1022,15 @@ pub struct ServiceState {
     #[serde(default)]
     pub queue_priority: String,
     /// How many runs this service's [`queue`](Self::queue) lane admits at once — the lane's
-    /// **live** width, read off the daemon's registry at send time and never from the config,
+    /// **live** capacity, read off the daemon's registry at send time and never from the config,
     /// so a client attaching after a runtime `+`/`-` reads the runtime number. The info view's
-    /// `Queue` row suffixes the lane with it (`ops.heavy (high) · parallelism 2`).
+    /// `Queue` row suffixes the lane with it (`ops.heavy (high) · capacity 2`).
     ///
     /// `None` means the daemon sent none — wire skew, a service on no lane at all, or a husk
     /// entry that learned its lane from a live `Queued` event and has no live slot to read —
     /// in which case the client renders the bare lane, exactly as it already does for a missing
-    /// level. `Some(n)` means the lane holds `n`, and every `n` is a width like any other:
-    /// `Some(0)` is a lane of width zero, printed and painted as `0` rather than as silence
+    /// level. `Some(n)` means the lane holds `n`, and every `n` is a capacity like any other:
+    /// `Some(0)` is a lane of capacity zero, printed and painted as `0` rather than as silence
     /// (ADR-0079 §2h).
     ///
     /// `skip_serializing_if` is load-bearing, not tidiness: `None` has to go out as an
@@ -1031,8 +1039,15 @@ pub struct ServiceState {
     /// serialized `null` would fail that peer's decode and take the whole `ServiceState` line
     /// with it. `#[serde(default)]` is the mirror: an older daemon's snapshot (no field)
     /// decodes to `None`. Additive, so no `PROTO_VERSION` bump (ADR-0060 §3).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub queue_parallelism: Option<u32>,
+    ///
+    /// The key keeps its pre-rename spelling, `queue_parallelism`, as
+    /// [`Command::QueueCapacity`] does: renaming it would break the version-equality rule.
+    #[serde(
+        rename = "queue_parallelism",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub queue_capacity: Option<u32>,
     /// Whether this service is a removed-but-still-running **orphan** (the 🪦 marker).
     /// A reconcile verdict made durable on the snapshot entry so a late attach or a
     /// reconnect lights the sigil the live `Meta::Reloaded { orphaned }` broadcast lit,
@@ -1791,9 +1806,9 @@ mod tests {
             },
             Command::Reload,
             Command::Status,
-            Command::QueueParallelism {
+            Command::QueueCapacity {
                 queue: "ops.媒体-gpu".into(),
-                parallelism: 3,
+                capacity: 3,
             },
         ] {
             let frame = Frame::Command(cmd.clone());
@@ -1805,17 +1820,20 @@ mod tests {
     #[test]
     fn the_lane_verb_and_its_answer_are_additive_and_no_version_bump() {
         // The `+`/`-` pair on the wire: an **absolute** target out, the lane's **effective**
-        // parallelism back. Both are additive variants, so an older peer decodes each to its
+        // capacity back. Both are additive variants, so an older peer decodes each to its
         // catch-all and ignores it, and `PROTO_VERSION` does **not** move — the rule
         // `Command::Abandon` and `Meta::Spawned` rode.
         //
         // Driven over a resolved, wide-glyph, packaged lane name, which is what a real
         // one looks like: the field is a canonical name the daemon computed, not an
         // operator's short spelling.
+        //
+        // The literals are the wire's frozen spelling: the variant and its field say capacity,
+        // and the bytes still say `queue_parallelism` and `parallelism`, both ways.
         let lane = "ops.媒体-gpu";
-        let command = Frame::Command(Command::QueueParallelism {
+        let command = Frame::Command(Command::QueueCapacity {
             queue: lane.into(),
-            parallelism: 3,
+            capacity: 3,
         });
         let line = to_line(&command);
         assert_eq!(
@@ -1824,9 +1842,9 @@ mod tests {
         );
         assert_eq!(from_line::<Frame>(&line).unwrap(), command);
 
-        let answer = Frame::Meta(Meta::QueueParallelism {
+        let answer = Frame::Meta(Meta::QueueCapacity {
             queue: lane.into(),
-            parallelism: 1,
+            capacity: 1,
         });
         let line = to_line(&answer);
         assert_eq!(
@@ -2182,7 +2200,7 @@ mod tests {
                     description: String::new(),
                     queue: String::new(),
                     queue_priority: String::new(),
-                    queue_parallelism: None,
+                    queue_capacity: None,
                     orphan: false,
                     stale: false,
                     next_ms: None,
@@ -2211,7 +2229,7 @@ mod tests {
                     description: String::new(),
                     queue: String::new(),
                     queue_priority: String::new(),
-                    queue_parallelism: None,
+                    queue_capacity: None,
                     orphan: true,
                     stale: false,
                     next_ms: None,
@@ -2284,7 +2302,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
-                queue_parallelism: None,
+                queue_capacity: None,
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -2313,7 +2331,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
-                queue_parallelism: None,
+                queue_capacity: None,
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -2460,7 +2478,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lanes_width_is_optional_on_the_wire() {
+    fn a_lanes_capacity_is_optional_on_the_wire() {
         // The field's three shapes, pinned in both directions — this is where
         // `snapshot_wire_shape_is_pinned` above stops carrying the key, because a lane-less
         // service now omits it entirely.
@@ -2471,7 +2489,7 @@ mod tests {
         // would fail that decode and take the whole `ServiceState` line with it. The
         // assertion is therefore *textual* — the substring must not appear at all — since
         // that is the only shape of assertion a `null` cannot pass.
-        let state = |queue: &str, parallelism: Option<u32>| ServiceState {
+        let state = |queue: &str, capacity: Option<u32>| ServiceState {
             name: "encode".into(),
             state: "queued".into(),
             trigger_label: "Every 30s".into(),
@@ -2484,7 +2502,7 @@ mod tests {
             description: String::new(),
             queue: queue.into(),
             queue_priority: "high".into(),
-            queue_parallelism: parallelism,
+            queue_capacity: capacity,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -2507,21 +2525,21 @@ mod tests {
             !absent.contains("queue_parallelism"),
             "`None` must go out as an absent key, not a `null`: {absent}"
         );
-        // A width — including **zero**, which is a width and not silence (ADR-0079 §2h) —
-        // spells the plain number the old `u32` spelled.
-        for (parallelism, pinned) in [
+        // A capacity — including **zero**, which is a capacity and not silence (ADR-0079 §2h) —
+        // spells the plain number the old `u32` spelled, under the key's frozen wire spelling.
+        for (capacity, pinned) in [
             (Some(0), r#""queue_parallelism":0"#),
             (Some(3), r#""queue_parallelism":3"#),
             (
-                Some(afkd_lang::MAX_QUEUE_PARALLELISM as u32),
+                Some(afkd_lang::MAX_QUEUE_CAPACITY as u32),
                 r#""queue_parallelism":32"#,
             ),
         ] {
-            let line = to_line(&state(lane, parallelism));
-            assert!(line.contains(pinned), "{parallelism:?} spelled as {line}");
+            let line = to_line(&state(lane, capacity));
+            assert!(line.contains(pinned), "{capacity:?} spelled as {line}");
             assert_eq!(
                 from_line::<ServiceState>(&line).unwrap(),
-                state(lane, parallelism)
+                state(lane, capacity)
             );
         }
 
@@ -2531,7 +2549,7 @@ mod tests {
         let decode = |line: &str| {
             from_line::<ServiceState>(line)
                 .unwrap_or_else(|e| panic!("{line} did not decode: {e}"))
-                .queue_parallelism
+                .queue_capacity
         };
         let keyless = r#"{"name":"encode","state":"queued","queue":"ops.媒体-gpu"}"#;
         let zero =
@@ -2541,7 +2559,11 @@ mod tests {
             None,
             "an omitted key is the daemon's silence"
         );
-        assert_eq!(decode(zero), Some(0), "an explicit `0` is a width of zero");
+        assert_eq!(
+            decode(zero),
+            Some(0),
+            "an explicit `0` is a capacity of zero"
+        );
         assert_ne!(
             decode(keyless),
             decode(zero),
@@ -2568,11 +2590,11 @@ mod tests {
         // `skip_serializing_if`), which is what the empty values below pin: spelling the key
         // rather than omitting it is what keeps `#[serde(default)]` purely additive, so
         // `PROTO_VERSION` stands still (ADR-0060 §3). The level sits directly after the lane
-        // it qualifies, so the two read together on the wire. The lane's **parallelism** takes
+        // it qualifies, so the two read together on the wire. The lane's **capacity** takes
         // the opposite posture — it is `skip_serializing_if`-omitted, so this lane-less service
         // spells no `queue_parallelism` key at all, which is exactly the "the daemon sent none"
         // shape the info view renders as the bare lane. The key's own three shapes are pinned
-        // by `a_lanes_width_is_optional_on_the_wire` below.
+        // by `a_lanes_capacity_is_optional_on_the_wire` below.
         let line = to_line(&Frame::Meta(Meta::Snapshot {
             services: vec![ServiceState {
                 name: "web".into(),
@@ -2587,7 +2609,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
-                queue_parallelism: None,
+                queue_capacity: None,
                 orphan: true,
                 stale: false,
                 next_ms: None,
@@ -2663,7 +2685,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
-                queue_parallelism: None,
+                queue_capacity: None,
                 orphan: false,
                 stale: false,
                 next_ms: Some(3_600_000),
@@ -2710,7 +2732,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
-                queue_parallelism: None,
+                queue_capacity: None,
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -2763,7 +2785,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
-                queue_parallelism: None,
+                queue_capacity: None,
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -2964,7 +2986,7 @@ mod tests {
                     description: String::new(),
                     queue: String::new(),
                     queue_priority: String::new(),
-                    queue_parallelism: None,
+                    queue_capacity: None,
                     orphan: false,
                     stale: false,
                     next_ms: None,
@@ -3000,8 +3022,8 @@ mod tests {
             "a lane without a level decodes to the empty level"
         );
         assert_eq!(
-            services[0].queue_parallelism, None,
-            "a lane without a parallelism decodes to `None` — the info view's \"render the \
+            services[0].queue_capacity, None,
+            "a lane without a capacity decodes to `None` — the info view's \"render the \
              bare lane\" key, never an invented 1 and never a `Some(0)`"
         );
 

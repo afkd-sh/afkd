@@ -230,10 +230,10 @@ pub enum ServiceEvent {
         /// (`low`/`normal`/`high`) — the parenthetical the `Queue` row suffixes the lane
         /// with. Empty ⇒ the row shows the bare lane.
         queue_priority: String,
-        /// How many runs that lane admits at once — the daemon's **live** width, which the
-        /// `Queue` row suffixes with ` · parallelism N`. `None` ⇒ the daemon sent none (wire
+        /// How many runs that lane admits at once — the daemon's **live** capacity, which the
+        /// `Queue` row suffixes with ` · capacity N`. `None` ⇒ the daemon sent none (wire
         /// skew, or a lane with no live slot), and the row shows the bare lane.
-        queue_parallelism: Option<u32>,
+        queue_capacity: Option<u32>,
         /// Whether the new service's trigger is a poller (ADR-0070 §4b) — carried onto the
         /// card (parity with `group`/`icon`) but **render-unused**: the `~` sigil it once drew
         /// on the `Next` cell was dropped, so a poller renders the bare countdown.
@@ -272,9 +272,9 @@ pub enum ServiceEvent {
         /// `Queue` row's parenthetical in place, so a `priority` edit reaches an
         /// already-attached client too. Empty ⇒ the row shows the bare lane.
         queue_priority: String,
-        /// The lane's fresh live parallelism — re-stamps the `Queue` row's ` · parallelism N`
+        /// The lane's fresh live capacity — re-stamps the `Queue` row's ` · capacity N`
         /// suffix in place. `None` ⇒ the daemon sent none, and the row shows the bare lane.
-        queue_parallelism: Option<u32>,
+        queue_capacity: Option<u32>,
         /// Whether the service's trigger is now a poller (ADR-0070 §4b) — a kind change
         /// re-stamps the card's bit in place. **Render-unused**: the `~` sigil it once tracked
         /// was dropped, so the reconfigure leaves the bare `Next` countdown unchanged.
@@ -308,24 +308,24 @@ pub enum ServiceEvent {
         /// The dropped service's name.
         service: String,
     },
-    /// A **queue lane's** parallelism changed on the daemon — an operator's `+`/`-` (from any
-    /// attached dashboard, including this one) or a reload putting the declared width back.
+    /// A **queue lane's** capacity changed on the daemon — an operator's `+`/`-` (from any
+    /// attached dashboard, including this one) or a reload putting the declared capacity back.
     ///
     /// Lane-named, not service-named — the only such event here, and for the reason the
     /// datum is the lane's: the fold re-stamps **every** card on that lane, so the number is
     /// the same whichever member service the operator had selected. (`Queued`'s lane-carrying
     /// payload is the precedent for a lane crossing this seam at all.)
-    QueueParallelism {
+    QueueCapacity {
         /// The lane, spelled with the resolved canonical name the cards carry.
         queue: String,
         /// How many runs it now admits at once.
-        parallelism: u32,
+        capacity: u32,
     },
 }
 
 impl ServiceEvent {
     /// The service this event names, or `None` for the one lane-named event
-    /// ([`QueueParallelism`](Self::QueueParallelism)). The model reads it to find the
+    /// ([`QueueCapacity`](Self::QueueCapacity)). The model reads it to find the
     /// multi-copy family a copy's event lands on.
     pub fn service(&self) -> Option<&str> {
         match self {
@@ -353,7 +353,7 @@ impl ServiceEvent {
             | ServiceEvent::Adopted { service }
             | ServiceEvent::Staled { service }
             | ServiceEvent::Dropped { service } => Some(service),
-            ServiceEvent::QueueParallelism { .. } => None,
+            ServiceEvent::QueueCapacity { .. } => None,
         }
     }
 }

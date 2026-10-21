@@ -73,7 +73,7 @@ three classes, told apart at a glance. An **ack** says the press reached the dae
 first, present participle, the confirm modal's `{Verb} {count} {noun}` shape counting what
 reached the wire (`Starting deploy`, `Force-stopping 2 stuck services`, `Reloading config`).
 A **report** is a fact about the daemon, subject first in Title case (`Queue ops ·
-parallelism set to 4`, `Queue ops paused`, `Config reloaded · 1 added, 2 changed`). A
+capacity set to 4`, `Queue ops paused`, `Config reloaded · 1 added, 2 changed`). A
 **refusal** says nothing happened: it opens with `✕ `, then sentence case — unless it opens
 on a service or lane name, which is data and stays verbatim (`✕ Nothing is selected`, `✕
 deploy is stopped`). Daemon-minted prose rides behind the glyph as it arrives (`✕ Queue ops
@@ -210,15 +210,15 @@ take a darker step of the accent (`#298ab9`) and keep the DIM over it, so the
 tier stops resting on an attribute a terminal is free to ignore. Either way
 `Busy` stays the only thing that shouts — at 24-bit by hue *and* weight.
 
-The `Queues` section's `Capacity` field **borrows** that vocabulary rather than
+The `Queues` section's `Usage` field **borrows** that vocabulary rather than
 owning a palette of its own: a lane's bar pictures its members, so a held `▮` is
 the accent a `▶ Busy` lane-mate wears, a waiting `∙` the pre-run step a
 `▷ Queued` one wears, and a free `▯` is nothing, so it takes the muted recede —
 as does the `╎` fence between the two runs. A held `▮` is drawn once per
-**holder**, the ones past the lane's declared width included (a narrowing never
+**holder**, the ones past the lane's declared capacity included (a narrowing never
 evicts a live guard, so a draining lane holds more than it is wide), and every
 one of them takes `▶ Busy`'s accent: the field gains no fourth glyph and no hue
-of its own for them, and the `Parallelism` count beside the bar is what tells an
+of its own for them, and the `Capacity` count beside the bar is what tells an
 over-held lane from a full wider one. Each run's own ` +N` overflow mark
 rides that run's style, which is what keeps two marks in one row legible as two.
 `shell::queue_lane_spans` **asks** `badge_style`/
@@ -355,21 +355,21 @@ and its lane lines):
 | Column | Width | Content |
 |---|---|---|
 | `Queue` | the section's own lane names: the widest plus the `🧵` lead, floor 6, capped by what the width leaves | `🧵`, one space, the lane name |
-| `Capacity` | the width's slack, floor 16 | the bar: `▮` per run **holding** the lane, past the declared width included, then `▯` for each unit of free capacity the width leaves, the `╎` fence, then one `∙` per waiter — each run fitted to the field, ending in ` +N` when it does not fit whole; no fence and no pips when nobody waits; a lane with neither a holder nor a declared capacity (a paused `parallelism 0`, or a width the daemon has not sent, holding nothing either way) **opens** the field with the `╎` door and stacks its pips behind it; blank only when there is no bar **and** nobody waiting |
-| `Parallelism` | 11 | the lane's width; `?` when the daemon has sent none |
+| `Usage` | the width's slack, floor 16 | the bar: `▮` per run **holding** the lane, past the declared capacity included, then `▯` for each unit of free capacity the lane leaves, the `╎` fence, then one `∙` per waiter — each run fitted to the field, ending in ` +N` when it does not fit whole; no fence and no pips when nobody waits; a lane with neither a holder nor a declared capacity (a paused `capacity 0`, or a capacity the daemon has not sent, holding nothing either way) **opens** the field with the `╎` door and stacks its pips behind it; blank only when there is no bar **and** nobody waiting |
+| `Capacity` | 8 | the lane's capacity; `?` when the daemon has sent none |
 | `Held` | 4 | the count |
 | `Waiting` | 7 | the count |
 
 Every column flushes **left**, so each cell starts under its header's first letter — §6's rule
 for a non-duration column — the three counts included, with no carve-out. Past the name column
-the section costs a constant **50** cells with `Capacity` at its own floor, so a lane needs
-`name + 50` columns for its row to paint whole; below that the name (and only the name) elides
+the section costs a constant **47** cells with `Usage` at its own floor, so a lane needs
+`name + 47` columns for its row to paint whole; below that the name (and only the name) elides
 with `…`. The name column reads the section's **own** lanes and **never** the list's services,
 and the three counts are what no lane can move — ADR-0025's decoupling, kept where it earns its
 keep.
 
 That is because the section **stretches** too, on its own ladder (ADR-0025, as amended
-2026-09-10 and again the same day): `Capacity` is the sink — everything the name column, the three
+2026-09-10 and again the same day): `Usage` is the sink — everything the name column, the three
 counts and the four gutters leave, floored at 16 (`layout::queue_cols`) — so the section's five
 columns and four gutters sum to the list's content width exactly and its last column ends on
 the terminal's right edge instead of the section stopping wherever the longest lane name did.
@@ -387,8 +387,8 @@ own column-header row takes — and no chevron and no icon: the section does not
 nothing hangs off it. Exactly one **blank body row** sits above it — the section's separator,
 and the only blank row the list draws — so the header reads as a new section rather than as one
 more tree row; a board with lanes but no visible service row above them opens on the header
-instead, with no leading blank. A lane that draws no bar — a paused one (`parallelism 0`) or one
-whose width the daemon has not sent, in either case **holding nothing** — **opens** its `Capacity`
+instead, with no leading blank. A lane that draws no bar — a paused one (`capacity 0`) or one
+whose capacity the daemon has not sent, in either case **holding nothing** — **opens** its `Usage`
 field with the `╎` door and stacks its pips behind it, with nothing inside: the door is what
 keeps them from reading as bar cells under that header, and the `Waiting` count still says how many
 wait. The field is blank in exactly one case — no bar **and** nobody waiting. Neither a lane
@@ -400,10 +400,10 @@ after-bar door like any barred lane.
 `layout::tests::the_section_fills_the_content_width_it_is_given` (the header line
 measures the width it is given, and the last column opens 7 cells from the right edge, over
 long, wide-CJK and one-cell lane names),
-`layout::tests::the_stretch_lands_only_on_the_capacity_column` (the four named widths, the number
+`layout::tests::the_stretch_lands_only_on_the_usage_column` (the four named widths, the number
 fields and every gutter, across the same widths),
 `layout::tests::a_lane_moves_only_the_bar_and_a_service_moves_nothing` (a lane renamed, dropped
-or added moves only the `Capacity` field's x, and a service renamed past every lane name moves
+or added moves only the `Usage` field's x, and a service renamed past every lane name moves
 nothing),
 `layout::tests::the_stretch_is_purely_additive_below_its_floor` (against a verbatim copy of the
 retired content-fit rule, swept over every width to 400),

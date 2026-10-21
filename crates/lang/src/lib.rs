@@ -180,7 +180,7 @@ pub use model::{
     instance_base, instance_family, instance_name, instance_split, Agent, BindSetting, Config,
     EnvBinding, LifecycleAction, PluginConfig, PoolSpec, Queue, QueuePriority, QueueRef,
     RunsDirSetting, Sandbox, Service, TopSetting, Trigger, TriggerHook, Workflow, ENV_INSTANCE,
-    HOOK_SLOTS, MAX_INSTANCES, MAX_QUEUE_PARALLELISM,
+    HOOK_SLOTS, MAX_INSTANCES, MAX_QUEUE_CAPACITY,
 };
 pub use namespace::{fold_name, name_segment};
 pub use naming::Case;

@@ -2079,11 +2079,11 @@ impl Reporter for RecordingReporter {
         self.push(format!("reload_requested:{service}"));
         self.refuse_reload.clone().map_or(Ok(()), Err)
     }
-    fn queue_parallelism_requested(&self, service: &str, queue: &str, parallelism: usize) {
+    fn queue_capacity_requested(&self, service: &str, queue: &str, capacity: usize) {
         // Fires only on the `afkd_queue` step, never on a drain, so recording it does
         // not perturb the drain-spanning exact-match vectors.
         self.push(format!(
-            "queue_parallelism_requested:{service}:{queue}:{parallelism}"
+            "queue_capacity_requested:{service}:{queue}:{capacity}"
         ));
     }
     fn service_next_run(&self, service: &str, remaining: Option<Duration>) {

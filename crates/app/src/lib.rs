@@ -248,7 +248,7 @@ mod validateclient;
 pub use validateclient::{query_validate, ValidateAnswer};
 
 /// The one-shot `afkd queue` (ADR-0079 §2e): the seventh operator verb, reading a daemon's
-/// queue lanes off its attach snapshot and setting one lane's width over the control wire —
+/// queue lanes off its attach snapshot and setting one lane's capacity over the control wire —
 /// the scripted twin of the dashboard's `+`/`-`.
 mod queueclient;
 pub use queueclient::run_queue;
@@ -1103,12 +1103,12 @@ pub(crate) fn build_first(
         reporter,
         format,
     )?;
-    // Write each declared lane's width, at the **apply** point rather than inside
+    // Write each declared lane's capacity, at the **apply** point rather than inside
     // `build_services`: a build may be for a reload that is later refused, and moving a
     // live lane for one would be a half-applied config. The registry above is minted in
     // this very function, so the hermetic `validate`/`doctor` build sharing this path
     // writes a throwaway.
-    queues.apply_parallelism(&config.queues);
+    queues.apply_capacity(&config.queues);
     Ok(FirstBuild::Ready {
         process_groups,
         active_runs,
@@ -1972,7 +1972,7 @@ fn build_service(
     // for the ADR-0044 executable collection — one construction, two consumers.
     .with_skill_prep(skill_prep)
     // Hand `daemon.reset_capacity` the same lane registry the boot and every accepted
-    // reload apply the declared widths to, so a reload's new capacity is the one a reset
+    // reload apply the declared capacities to, so a reload's new capacity is the one a reset
     // restores.
     .with_queues(Arc::clone(queues))
     // Inject the seam a plugin action no trigger child serves runs through (lang-v2
@@ -6342,7 +6342,7 @@ from . import helper
 
     #[test]
     fn build_services_does_not_move_a_live_lane_but_build_first_applies_it() {
-        // Where the declared width is applied, pinned as a seam rather than as a value.
+        // Where the declared capacity is applied, pinned as a seam rather than as a value.
         // `build_reload` builds against the **retained** registry, so applying inside the
         // build would move a live lane for a reload that is later refused or that fails
         // to load — which is exactly the "a failed or refused reload leaves the lane
@@ -6367,7 +6367,7 @@ from . import helper
         )
         .expect("builds");
         assert_eq!(
-            retained.slot("ops.heavy").parallelism(),
+            retained.slot("ops.heavy").capacity(),
             1,
             "a build moved a live lane"
         );
@@ -6385,9 +6385,9 @@ from . import helper
             FirstBuild::Refused(why) => panic!("unexpected refusal: {why}"),
         };
         assert_eq!(
-            queues.slot("ops.heavy").parallelism(),
+            queues.slot("ops.heavy").capacity(),
             3,
-            "boot never applied the declared width"
+            "boot never applied the declared capacity"
         );
     }
 

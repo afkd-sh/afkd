@@ -95,7 +95,8 @@ afkd [@host] stop --abandon SERVICE       abandon a service wedged in a stop, le
                                           thread
 afkd [@host] reload                       ask a daemon to re-read its own config and apply it;
                                           exit 0 only if the new config is live
-afkd [@host[:port]] queue [NAME] [WIDTH]  list a daemon's queue lanes, read one lane's capacity,
+afkd [@host[:port]] queue [NAME] [CAPACITY]
+                                          list a daemon's queue lanes, read one lane's capacity,
                                           or set it for as long as the daemon lives
 afkd fmt [--check] [PATH...|-]            format .afkd files in place (a directory
                                           recursively, none = the current one, - = stdin to
@@ -551,19 +552,19 @@ Service       State                 Trigger
 
 🔹 render     ▶ Busy 12s            Every 1h
 
-Queue        Capacity           Parallelism   Held   Waiting
-🧵 ops.gpu   ▮▮▯ ╎ ∙            3             2      1
-🧵 ops.cpu   ▮▮ ╎ ∙∙∙∙∙         1             2      5
-🧵 ops.io    ▮ ╎ ∙∙∙∙∙∙∙∙∙      1             1      9
-🧵 ops.nfs   ╎ ∙∙∙∙∙            0             0      5
-🧵 bulk      ▯▯▯▯ +28           32            0      0
+Queue        Usage              Capacity   Held   Waiting
+🧵 ops.gpu   ▮▮▯ ╎ ∙            3          2      1
+🧵 ops.cpu   ▮▮ ╎ ∙∙∙∙∙         1          2      5
+🧵 ops.io    ▮ ╎ ∙∙∙∙∙∙∙∙∙      1          1      9
+🧵 ops.nfs   ╎ ∙∙∙∙∙            0          0      5
+🧵 bulk      ▯▯▯▯ +28           32         0      0
 ```
 
-Under `Capacity`, a tall solid cell is a run holding the lane and a hollow one free
+Under `Usage`, a tall solid cell is a run holding the lane and a hollow one free
 capacity; each `∙` past the `╎` door is one service waiting. There is one solid cell per
 run holding the lane, so a narrowed lane still draining shows more than its capacity (the
 `ops.cpu` row: capacity 1, two held). A run the field cannot hold whole ends in ` +N`, and
-the numbers to the right — the `Parallelism` column is the lane's capacity — are always
+the numbers to the right — the `Capacity` column is the lane's capacity — are always
 exact. A paused lane holding nothing draws no bar but still stacks its waiters behind the
 door.
 
@@ -571,7 +572,7 @@ While a run waits, its row reads `▷ Queued <elapsed>` with a blank `Next Run`,
 `afkd status` prints `queued [queue heavy]`; a claim-bearing service that wins the lane
 shows `◎ Checking <elapsed>` (`checking`) while it asks its board, then `▶ Busy` or back
 to `● Idle`. None of that is billed as run time. The info view (`i`) names the lane on a
-`Queue` row, `shared.heavy (normal) · parallelism 2`.
+`Queue` row, `shared.heavy (normal) · capacity 2`.
 
 ```conf
 import "core"
