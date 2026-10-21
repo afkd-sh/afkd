@@ -483,7 +483,6 @@ name = "lock"
                 "withable kanban.lock",
             ]
         );
-        assert!(read.ignored_values.is_empty());
     }
 
     #[test]
@@ -582,9 +581,9 @@ name = "lock"
     }
 
     #[test]
-    fn a_value_table_of_any_shape_reads_clean_and_is_named_to_be_ignored() {
-        // A plugin exposes no values, so a `[[value]]` is not read, whatever it holds:
-        // install refuses a manifest that names one, and load warns it is ignored.
+    fn a_value_table_of_any_shape_is_refused() {
+        // A plugin exposes no values, so discovery refuses a `[[value]]` whatever it holds,
+        // at install and at load.
         let value = |body: &str| format!("[[value]]\n{body}\n");
         let cases = [
             (
@@ -594,42 +593,43 @@ name = "lock"
                     value("name = \"me\"\ntype = \"string\"")
                 ),
                 PluginShape::Provider,
-                vec!["me"],
+                "`me`",
             ),
             (
                 value("name = \"me\"\ntype = \"enum\""),
                 PluginShape::Provider,
-                vec!["me"],
+                "`me`",
             ),
             (
                 value("name = \"true\"\ntype = \"bool\""),
                 PluginShape::Provider,
-                vec!["true"],
+                "`true`",
             ),
             (
                 value("name = \"me\"\ntype = \"string\"") + &value("name = \"自分 ✓\""),
                 PluginShape::Provider,
-                vec!["me", "自分 ✓"],
+                "`me`, `自分 ✓`",
             ),
-            // A conf-pack provides nothing a config reads, and still has the table named.
+            // A conf-pack provides nothing a config reads, and is still refused for it.
             (
                 value("name = \"me\"\ntype = \"string\""),
                 PluginShape::ConfPack,
-                vec!["me"],
+                "`me`",
             ),
-            (value("name = \"me\""), PluginShape::Companion, vec!["me"]),
+            (value("name = \"me\""), PluginShape::Companion, "`me`"),
         ];
         for (tables, shape, names) in cases {
-            let read = read(&format!("{HEADER}{tables}"), "@acme/kanban", shape)
-                .unwrap_or_else(|problem| panic!("{tables} reads: {problem}"));
-            assert_eq!(read.ignored_values, names, "{tables}");
-            assert!(
-                !read.listing.iter().any(|row| row.starts_with("value")),
-                "{tables}: {:?}",
-                read.listing
+            assert_eq!(
+                problem_as(&tables, "@acme/kanban", shape),
+                format!(
+                    "declares `[[value]]` {names}, but plugins expose no values; give \
+                     \"myself\" as an action parameter's `default`, or as an action that \
+                     takes no argument"
+                ),
+                "{tables}"
             );
         }
-        // A nameless one is still malformed, so nothing slips past install unnamed.
+        // A nameless one is still malformed, so none is refused unnamed.
         assert_eq!(
             problem(&value("type = \"string\"")),
             "TOML parse error at line 7, column 1 7 | [[value]] missing field `name`"

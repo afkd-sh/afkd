@@ -492,8 +492,7 @@ anything is placed, and names the rule.
   "myself" as an action parameter's default, or as an action that takes no argument`.
   `@afkd/trello`'s `add_member(card)` is the first: its `member` defaults to `"me"`,
   Trello's own name for the token's member. Anything else a config needs from you, it
-  writes as a constant of its own or reads with `env.get`. A plugin installed before
-  values went still loads, with a warning that its `[[value]]` is ignored.
+  writes as a constant of its own or reads with `env.get`.
 - A slot not starting `on_`, a `when` on `on_run` or a missing or other `when` elsewhere, a
   setting starting `on_`, `claims` or a slot on a worker, a reply field on a trigger or
   naming a core field, a type outside the grammar, `values` on a non-enum, `jitter` on a

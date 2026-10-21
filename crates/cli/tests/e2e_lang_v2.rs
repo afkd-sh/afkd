@@ -1314,3 +1314,64 @@ fn a_release_whose_on_claim_takes_the_run_is_refused_and_so_is_a_config_on_claim
         "the fault is not located at the manifest: {card}"
     );
 }
+
+#[test]
+fn a_manifest_declaring_a_value_is_refused_at_install_and_by_validate() {
+    // A plugin exposes no values (lang-v2 §16.3): `afkd install` refuses a release whose
+    // manifest declares `[[value]]`, and places nothing; the release without one installs.
+    // The valued manifest hand-placed over the installed one is then `validate`'s fault at
+    // that manifest, with the sentence install refused it with, not a warning that the
+    // table is ignored.
+    let refused = "declares `[[value]]` `me`, `自分`, but plugins expose no values; give \
+                   \"myself\" as an action parameter's `default`, or as an action that takes \
+                   no argument";
+    let home = home_with_tree();
+    let source = home.path().join("sources").join("kanban");
+    std::fs::create_dir_all(&source).expect("mk the source");
+    let valued = format!(
+        "{KANBAN_V2}\n[[value]]\nname = \"me\"\ntype = \"string\"\n\n[[value]]\nname = \
+         \"自分\"\ntype = \"string\"\n"
+    );
+    std::fs::write(source.join("afkd-plugin.toml"), &valued).expect("write the manifest");
+    std::fs::write(source.join("afkd-kanban"), "#!/bin/sh\nexec cat\n").expect("write exec");
+    let installed = config_dir(home.path()).join("plugins/@local/kanban");
+    let out = run_subcommand_args(home.path(), &["install", "sources/kanban"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "stderr=\n{stderr}");
+    assert!(stderr.contains(refused), "{stderr}");
+    assert!(!installed.exists(), "a refused release places nothing");
+
+    std::fs::write(source.join("afkd-plugin.toml"), KANBAN_V2).expect("write the manifest");
+    let out = run_subcommand_args(home.path(), &["install", "sources/kanban"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = run_subcommand(home.path(), "validate");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let manifest = installed.join("afkd-plugin.toml");
+    std::fs::write(&manifest, &valued).expect("write the valued manifest");
+    let out = run_subcommand(home.path(), "validate");
+    let card = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(1), "{card}");
+    assert!(card.contains(refused), "{card}");
+    assert!(
+        card.contains(&manifest.display().to_string()),
+        "the fault is not located at the manifest: {card}"
+    );
+    assert!(!card.contains("is ignored"), "{card}");
+}

@@ -3959,13 +3959,13 @@ digest :: service(interval) {
 
 A plugin exposes no values: `<leaf>.<name>` read as a value is a load error, whatever the manifest holds. What a config needs from the plugin's side is an action parameter's default, `kanban.add_member(card)`, whose `member` defaults to `"me"`, or an action that takes no argument. Anything else is the config's own: a constant, or `env.get(…)`.
 
-A manifest that still declares `[[value]]` tables is refused by `afkd install` and `afkd update`. One installed before that rule loads, its values unread, and every load warns about it.
+A manifest that still declares `[[value]]` tables is refused by `afkd install` and `afkd update`, and an installed one is a load fault at its manifest, so `afkd validate` and daemon start refuse it too.
 
 **Errors**
 
 - `plugin kanban has no value "<name>": plugins expose no values`. Hint: `pass it in yourself: a constant of your own, or env.get("KANBAN_ME")`. Where the read fills a parameter that has a default, the hint is `leave the argument out: member defaults to "me"`.
 - `plugin kanban is not a value`, for the plugin's name alone (§3.6).
-- Warning: ``plugins expose no values, so `[[value]]` `me` is ignored``, at the manifest. Hint: `update @acme/tracker to a release without [[value]]; afkd install and afkd update refuse one`.
+- ``Plugin manifest <path>: declares `[[value]]` `me`, but plugins expose no values; give "myself" as an action parameter's `default`, or as an action that takes no argument``, at the manifest.
 
 ### 13.7 Handle types
 
@@ -4716,7 +4716,6 @@ A warning reports something that loads but is likely a mistake. It never stops a
 | `instances auto on a lane of capacity 1 never grows` | §10.6 |
 | `day 31 never runs in a month shorter than 31 days`, and `fifth_fri never runs in a month with only four Fridays` | §11.5 |
 | `webhook secret is shorter than 32 characters` | §11.7 |
-| ``plugins expose no values, so `[[value]]` <names> is ignored`` | §13.6 |
 | `<plugin> is a conf pack, which reads no config file, so this file is ignored`, and the same for a plugin that is not installed and a plugin with no config schema | §13.9 |
 | `password nil binds the TCP endpoint unauthenticated` | §15.1 |
 

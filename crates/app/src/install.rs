@@ -922,16 +922,6 @@ fn validate_staged(
             problem: "the fetched tree did not resolve to exactly one plugin".to_string(),
         });
     }
-    // Discovery only warns about a `[[value]]`, so a plugin installed before values went
-    // still loads; install is where the manifest is first taken in, so it refuses one.
-    let ignored = &staged_plugins.installed()[0].ignored_values;
-    if !ignored.is_empty() {
-        return Err(PluginVerbError::Manifest {
-            path: manifest_path,
-            problem: crate::plugins::values_refusal(ignored),
-        });
-    }
-
     Ok(())
 }
 
@@ -2080,7 +2070,6 @@ quiet :: service(manual) {
                 exec: Some(PathBuf::from("/srv/plugins/linear/afkd-linear")),
                 dir: PathBuf::from("/srv/plugins/linear"),
                 schema: afkd_lang::PluginSchema::default(),
-                ignored_values: Vec::new(),
             },
             InstalledPlugin {
                 name: "notify".into(),
@@ -2093,7 +2082,6 @@ quiet :: service(manual) {
                 exec: Some(PathBuf::from("/srv/plugins/notify/notify")),
                 dir: PathBuf::from("/srv/plugins/notify"),
                 schema: afkd_lang::PluginSchema::default(),
-                ignored_values: Vec::new(),
             },
         ];
         let fault = find_installed(&installed, "linaer").expect_err("a typo is not installed");
@@ -2229,8 +2217,7 @@ quiet :: service(manual) {
         }
     }
 
-    /// `[[value]]` tables for each of `names`, of whatever type: a plugin written before
-    /// values went declares its own this way.
+    /// `[[value]]` tables for each of `names`, of whatever type.
     fn values(names: &[&str]) -> String {
         names
             .iter()
@@ -2239,7 +2226,7 @@ quiet :: service(manual) {
     }
 
     #[test]
-    fn a_manifest_declaring_a_value_is_refused_at_install() {
+    fn a_manifest_declaring_a_value_is_refused_at_install_and_load() {
         let root = tempfile::tempdir().expect("tempdir");
         let refusal = "but plugins expose no values; give \"myself\" as an action parameter's \
                        `default`, or as an action that takes no argument";
@@ -2262,6 +2249,30 @@ quiet :: service(manual) {
         let fixture = plant_kanban(root.path(), "none", "@acme/kanban", &|m| m);
         let (_stage, out) = prepare_fixture(root.path(), &fixture);
         out.expect("a manifest with no value installs");
+
+        // One already placed is a fault at its manifest, and a clean sibling still loads.
+        let staged = root.path().join("staged");
+        plant_kanban(&staged, "@acme/kanban", "@acme/kanban", &|m| {
+            m + &values(&["me", "bot_ボット"])
+        });
+        plant_kanban(&staged, "@acme/clean", "@acme/clean", &|m| m);
+        let (plugins, faults) = Plugins::load_from(&staged);
+        let installed: Vec<&str> = plugins
+            .installed()
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect();
+        assert_eq!(installed, ["@acme/clean"]);
+        match faults.as_slice() {
+            [afkd_lang::ConfigError::PluginManifest { path, problem }] => {
+                assert_eq!(path, &staged.join("@acme/kanban").join(MANIFEST_FILENAME));
+                assert_eq!(
+                    problem,
+                    &format!("declares `[[value]]` `me`, `bot_ボット`, {refusal}")
+                );
+            }
+            other => panic!("one manifest fault, got {other:?}"),
+        }
     }
 
     #[test]

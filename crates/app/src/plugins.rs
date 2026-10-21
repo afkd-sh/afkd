@@ -216,11 +216,6 @@ pub(crate) struct InstalledPlugin {
     pub(crate) dir: PathBuf,
     /// What a config's checker reads of it.
     pub(crate) schema: afkd_lang::PluginSchema,
-    /// The `[[value]]`s its manifest still declares, by name, which are not read: a
-    /// plugin exposes no values. Install refuses a plugin that has any
-    /// ([`values_refusal`]), and a config load warns that they are ignored
-    /// ([`Plugins::ignored_value_manifests`]).
-    pub(crate) ignored_values: Vec<String>,
 }
 
 /// Every plugin installed under one root, indexed by the kinds they provide.
@@ -452,7 +447,6 @@ impl Plugins {
             exec,
             dir: dir.to_path_buf(),
             schema: read.schema,
-            ignored_values: read.ignored_values,
         });
         Ok(())
     }
@@ -535,23 +529,6 @@ impl Plugins {
         self.installed
             .iter()
             .map(|p| (install_name(&p.name), p.schema.clone()))
-            .collect()
-    }
-
-    /// Each installed plugin whose manifest still declares `[[value]]`s, which are not read:
-    /// its manifest's path, its install name and the values' names, in discovery order.
-    /// What a v2 config load warns about.
-    pub(crate) fn ignored_value_manifests(&self) -> Vec<(PathBuf, String, Vec<String>)> {
-        self.installed
-            .iter()
-            .filter(|p| !p.ignored_values.is_empty())
-            .map(|p| {
-                (
-                    p.dir.join(MANIFEST_FILENAME),
-                    install_name(&p.name),
-                    p.ignored_values.clone(),
-                )
-            })
             .collect()
     }
 
@@ -645,23 +622,6 @@ pub(crate) fn manifest_facts(path: &Path) -> Result<ManifestFacts, String> {
 
 /// The scope an unscoped plugin is installed under (lang-v2 §16.2).
 const LOCAL_SCOPE: &str = "@local";
-
-/// Why install and update refuse a manifest that declares the `[[value]]`s `names`: a
-/// plugin exposes no values (lang-v2 §16.3), so "myself" is a parameter's default or an
-/// action of its own.
-pub(crate) fn values_refusal(names: &[String]) -> String {
-    format!(
-        "declares `[[value]]` {}, but plugins expose no values; give \"myself\" as an \
-         action parameter's `default`, or as an action that takes no argument",
-        value_names(names)
-    )
-}
-
-/// The `[[value]]` names `names` as a sentence shows them: `` `me`, `bot` ``.
-pub(crate) fn value_names(names: &[String]) -> String {
-    let names: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
-    names.join(", ")
-}
 
 /// The name a plugin whose manifest declares `name` is installed under: a scoped name as it
 /// is, and an unscoped one in the [`LOCAL_SCOPE`], `inbox` as `@local/inbox`.
@@ -1052,7 +1012,6 @@ exec = "webui"
                 "withable kanban.lock",
             ]
         );
-        assert!(kanban.ignored_values.is_empty());
         let exec = tmp.path().join("@acme/kanban/afkd-kanban");
         assert_eq!(kanban.exec.as_ref(), Some(&exec));
         let schema = &kanban.schema;

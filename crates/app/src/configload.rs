@@ -94,8 +94,7 @@ fn process_env(name: &str) -> Option<String> {
 }
 
 /// The collecting load of the config at `path` — every fault, not the first — against the
-/// plugins `providers` carries, warning about each installed manifest's ignored
-/// `[[value]]`s.
+/// plugins `providers` carries.
 pub(crate) fn collecting(path: &Path, providers: &ProviderRegistry) -> LoadOutcome {
     let installed = providers.plugins.lang_installed();
     let schemas = LangSchemas {
@@ -103,50 +102,14 @@ pub(crate) fn collecting(path: &Path, providers: &ProviderRegistry) -> LoadOutco
         plugin_skills: providers.plugins.skill_names(),
         time_zones: Some(afkd_system::wallclock::zone_names()).filter(|names| !names.is_empty()),
     };
-    let mut outcome = afkd_lang::load_v2(
+    afkd_lang::load_v2(
         path,
         &afkd_lang::V2Options {
             installed: &installed,
             schemas: &schemas,
             env: &process_env,
         },
-    );
-    let dir = path.parent().unwrap_or(Path::new(""));
-    for (manifest, install, names) in providers.plugins.ignored_value_manifests() {
-        outcome
-            .warnings
-            .push(ignored_values(dir, &manifest, &install, &names));
-    }
-    outcome
-}
-
-/// The warning that the manifest at `manifest`, of plugin `install`, declares the
-/// `[[value]]`s `names`, which are not read: a plugin exposes no values (lang-v2 §16.3).
-/// Install refuses such a manifest, so only one installed before values went has them,
-/// and it still loads. The manifest is shown relative to `dir`, the entry file's, when it
-/// is under it.
-fn ignored_values(dir: &Path, manifest: &Path, install: &str, names: &[String]) -> ConfigWarning {
-    let diagnostic = afkd_lang::Diagnostic::warning(
-        afkd_lang::Span::default(),
-        format!(
-            "plugins expose no values, so `[[value]]` {} is ignored",
-            crate::plugins::value_names(names)
-        ),
     )
-    .hint(format!(
-        "update {install} to a release without [[value]]; afkd install and afkd update \
-         refuse one"
-    ));
-    let shown = manifest.strip_prefix(dir).unwrap_or(manifest);
-    // Not read: the warning is about the file, not its text.
-    let source = afkd_lang::SourceFile::new(shown.display().to_string(), "");
-    ConfigWarning::Lang {
-        file: manifest.to_path_buf(),
-        line: 1,
-        message: diagnostic.message.clone(),
-        rendered: diagnostic.render(&source),
-        json: diagnostic.to_json(&source),
-    }
 }
 
 /// The app's answer to config language v2's plugin and skill questions (§16.3, §9.1).
@@ -769,79 +732,6 @@ develop :: service(kanban) {
             jail.policy.list("read_write"),
             ["@{run:scratch_dir}"],
             "the run's scratch dir, which the sandbox never listed"
-        );
-    }
-
-    #[test]
-    fn a_manifest_still_declaring_a_value_loads_with_a_warning() {
-        // A plugin installed before values went keeps its `[[value]]`s: the config still
-        // loads, and each such manifest is warned about once, imported or not.
-        let value = |name: &str| format!("\n[[value]]\nname = \"{name}\"\ntype = \"string\"\n");
-        let tracker = crate::manifest_v2::kanban_fixture("@acme/tracker") + &value("me");
-        let spare =
-            crate::manifest_v2::kanban_fixture("@acme/spare") + &value("me") + &value("自分");
-        let (dir, entry, providers) = installed_tree(&[
-            ("plugins/@acme/tracker/afkd-plugin.toml", &tracker),
-            ("plugins/@acme/spare/afkd-plugin.toml", &spare),
-            ("plugins/@examples/web_ui.afkd", "token \"s3cret\"\n"),
-            (
-                "daemon.afkd",
-                r##"import "core"
-
-import "@acme/tracker"
-
-develop :: service(tracker) {
-  board "Board — ボード ✓"
-  on_run(run: core.Run, card: tracker.Card) {
-    _ = tracker.move_to(card, "In Progress — 進行中\nline two")
-  }
-}
-"##,
-            ),
-        ]);
-        let outcome = collecting(&entry, &providers);
-        assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
-        let warnings: Vec<(PathBuf, usize, String, String)> = outcome
-            .warnings
-            .iter()
-            .map(|w| match w {
-                ConfigWarning::Lang {
-                    file,
-                    line,
-                    message,
-                    rendered,
-                    ..
-                } => (file.clone(), *line, message.clone(), rendered.clone()),
-                other => panic!("not a lang warning: {other}"),
-            })
-            .collect();
-        let manifest = |install: &str| {
-            dir.path()
-                .join(format!("plugins/{install}/afkd-plugin.toml"))
-        };
-        assert_eq!(
-            warnings,
-            [
-                (
-                    manifest("@acme/spare"),
-                    1,
-                    "plugins expose no values, so `[[value]]` `me`, `自分` is ignored".to_string(),
-                    "plugins/@acme/spare/afkd-plugin.toml:1:1: warning: plugins expose no \
-                     values, so `[[value]]` `me`, `自分` is ignored\n\n^\n  hint: update \
-                     @acme/spare to a release without [[value]]; afkd install and afkd update \
-                     refuse one\n"
-                        .to_string(),
-                ),
-                (
-                    manifest("@acme/tracker"),
-                    1,
-                    "plugins expose no values, so `[[value]]` `me` is ignored".to_string(),
-                    "plugins/@acme/tracker/afkd-plugin.toml:1:1: warning: plugins expose no \
-                     values, so `[[value]]` `me` is ignored\n\n^\n  hint: update @acme/tracker to \
-                     a release without [[value]]; afkd install and afkd update refuse one\n"
-                        .to_string(),
-                ),
-            ]
         );
     }
 

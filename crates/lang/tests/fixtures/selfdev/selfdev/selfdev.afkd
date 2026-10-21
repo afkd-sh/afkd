@@ -167,7 +167,7 @@ develop :: service(kanban) {
   poll_interval 1m~3m
 
   on_claim(card: kanban.Card) {
-    added := kanban.add_member(card, "me")
+    added := kanban.add_member(card)
     if added != nil { fail("kanban.add_member: #{added.message}") }
     moved := kanban.move_to(card, "In Progress", at=.top)
     if moved != nil { fail("kanban.move_to: #{moved.message}") }

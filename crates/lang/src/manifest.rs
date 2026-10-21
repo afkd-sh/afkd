@@ -18,8 +18,7 @@
 //! - `[[action]]` with typed `[[action.param]]`s, each returning the plugin's `<leaf>.Error?`,
 //!   `nil` when it worked; `[[withable]]` with params like an action, each returning
 //!   `afkd.Scope`.
-//! - `[[value]]` is read only to be reported: a plugin exposes no values, so install refuses
-//!   one and discovery warns that it is ignored ([`Manifest::ignored_values`]).
+//! - `[[value]]` is read only to be refused: a plugin exposes no values.
 //! - `[config]` with `[[config.setting]]`s: a companion's or provider's config file schema.
 //!
 //! A setting is `name`, `type`, and optionally `values` (enum only), `jitter` (duration
@@ -60,7 +59,8 @@
 //!   `fast`, written `<leaf>.Fast_Agent`;
 //! - a plugin's kinds, actions, withables and handle types share one namespace
 //!   (§16.3): a withable is used as `with leaf.name(…)` and an action as `leaf.name(…)`,
-//!   so the two read alike, and a handle type as `leaf.Name`.
+//!   so the two read alike, and a handle type as `leaf.Name`;
+//! - a manifest declares no `[[value]]`: a plugin exposes no values (§16.3).
 //!
 //! It names no tracker: a plugin's vocabulary is its manifest's.
 
@@ -164,8 +164,8 @@ struct TypedDecl {
     ty: String,
 }
 
-/// One `[[value]]` table, read only for its `name`: a plugin exposes no values, so the rest
-/// of it, whatever its shape, is not looked at.
+/// One `[[value]]` table, read only for its `name`, which the refusal names: a plugin exposes
+/// no values, so the rest of it, whatever its shape, is not looked at.
 #[derive(Debug, Deserialize)]
 struct ValueDecl {
     name: String,
@@ -194,10 +194,6 @@ pub struct Manifest {
     /// What `afkd plugins` lists, each worded as a config writes it: `service kanban`,
     /// `agent kanban.fast`, `action kanban.move_to`.
     pub listing: Vec<String>,
-    /// The names of the `[[value]]` tables it still declares. A plugin exposes no values, so
-    /// these are not read: install refuses a manifest that has any, and discovery warns
-    /// that they are ignored.
-    pub ignored_values: Vec<String>,
 }
 
 /// The `type` spellings, for the fault naming them.
@@ -346,13 +342,24 @@ pub fn read(text: &str, install: &str, shape: PluginShape) -> Result<Manifest, S
         schema.config = Some(Schema::new(keys));
     }
 
-    let ignored_values = manifest.value.into_iter().map(|decl| decl.name).collect();
+    // Last, so a manifest that also breaks a rule above reports that rule.
+    if !manifest.value.is_empty() {
+        let names: Vec<String> = manifest.value.into_iter().map(|decl| decl.name).collect();
+        return Err(values_refusal(&names));
+    }
 
-    Ok(Manifest {
-        schema,
-        listing,
-        ignored_values,
-    })
+    Ok(Manifest { schema, listing })
+}
+
+/// Why a manifest that declares the `[[value]]`s `names` is refused: a plugin exposes no
+/// values (§16.3), so "myself" is a parameter's default or an action of its own.
+fn values_refusal(names: &[String]) -> String {
+    let names: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
+    format!(
+        "declares `[[value]]` {}, but plugins expose no values; give \"myself\" as an \
+         action parameter's `default`, or as an action that takes no argument",
+        names.join(", ")
+    )
 }
 
 /// Folds a multi-line complaint onto one line: `toml`'s parse errors are three lines (the

@@ -306,7 +306,7 @@ fn the_complete_example_reads_as_written() {
     assert_eq!(
         hooks,
         r##"  on_claim(card: kanban.Card)
-    added := kanban.add_member(card, "me")
+    added := kanban.add_member(card)
     if (added != nil)
       fail("kanban.add_member: #{added.message}")
     moved := kanban.move_to(card, "In Progress", at=.top)
