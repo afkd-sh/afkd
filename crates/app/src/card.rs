@@ -171,7 +171,13 @@ pub fn card_rows(errors: &[Finding], warnings: &[ConfigWarning], root: &str) -> 
                 (
                     trail,
                     String::new(),
-                    v1_json(&file, line, "error", &e.card_message(), &e.fix_note()),
+                    v1_json(
+                        &file,
+                        line,
+                        "error",
+                        &e.error.card_message(),
+                        &e.error.fix_note(),
+                    ),
                 )
             }
         };
@@ -179,8 +185,8 @@ pub fn card_rows(errors: &[Finding], warnings: &[ConfigWarning], root: &str) -> 
             CardRow {
                 glyph: '✗',
                 loc: e.location(),
-                body: e.card_message(),
-                fix: e.fix_note(),
+                body: e.error.card_message(),
+                fix: e.error.fix_note(),
                 trail,
                 block,
                 json,

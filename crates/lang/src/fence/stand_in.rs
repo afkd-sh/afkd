@@ -348,14 +348,9 @@ struct Header {
     shape: String,
 }
 
-/// `manifest`'s header.
-fn header(manifest: &str) -> Result<Header, String> {
-    toml::from_str(manifest).map_err(|err| format!("does not read: {err}"))
-}
-
 /// The shape `manifest`'s header declares.
 fn header_shape(manifest: &str) -> Result<PluginShape, String> {
-    let header = header(manifest)?;
+    let header: Header = toml::from_str(manifest).map_err(|err| format!("does not read: {err}"))?;
     [
         PluginShape::Provider,
         PluginShape::Companion,

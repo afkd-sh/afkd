@@ -1061,7 +1061,7 @@ pub struct Comment {
 /// Blank lines are counted per gap, uncapped: before each comment, before each line's
 /// outermost node and before each `end`. A blank line anywhere else, inside an
 /// expression, before an operator or before a list's closer, is not kept.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Trivia(Option<Box<TriviaData>>);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1135,10 +1135,4 @@ impl Trivia {
 fn extend(list: &mut Vec<Comment>, comments: impl ExactSizeIterator<Item = Comment>) {
     list.reserve_exact(comments.len());
     list.extend(comments);
-}
-
-impl Default for Trivia {
-    fn default() -> Self {
-        Trivia::NONE
-    }
 }

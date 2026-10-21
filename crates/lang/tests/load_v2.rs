@@ -56,7 +56,7 @@ fn refused(outcome: LoadOutcome) -> ConfigError {
     assert!(outcome.files.is_empty() && outcome.imports.is_empty());
     assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
     let [finding] = <[_; 1]>::try_from(outcome.errors).expect("exactly one finding");
-    assert!(finding.is_fatal());
+    assert!(finding.error.is_fatal());
     finding.error
 }
 

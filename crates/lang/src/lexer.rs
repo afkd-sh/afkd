@@ -293,15 +293,6 @@ impl DurationUnit {
         DurationUnit::Ms,
     ];
 
-    /// `ms` before `m`, the order a suffix is matched in.
-    const MATCH_ORDER: [DurationUnit; 5] = [
-        DurationUnit::Ms,
-        DurationUnit::S,
-        DurationUnit::M,
-        DurationUnit::H,
-        DurationUnit::D,
-    ];
-
     /// The unit's spelling.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -338,13 +329,6 @@ impl DurationUnit {
         Self::LARGEST_FIRST
             .into_iter()
             .find(|unit| unit.as_str() == word)
-    }
-
-    /// The unit `word` starts with.
-    fn prefix_of(word: &str) -> Option<DurationUnit> {
-        Self::MATCH_ORDER
-            .into_iter()
-            .find(|unit| word.starts_with(unit.as_str()))
     }
 }
 
@@ -1138,7 +1122,10 @@ impl<'a> Lexer<'a> {
             Err(invalid(UNDERSCORE_HINT.into()))
         } else if fraction.is_empty() {
             Err(invalid(format!("write `{literal}0`")))
-        } else if DurationUnit::prefix_of(suffix).is_some() {
+        } else if DurationUnit::LARGEST_FIRST
+            .iter()
+            .any(|unit| suffix.starts_with(unit.as_str()))
+        {
             Err(invalid(
                 "a duration's numbers are whole, as in `1500ms` or `1s500ms`".into(),
             ))
@@ -1395,9 +1382,7 @@ pub(crate) fn duration_ms(text: &str) -> Option<i64> {
     let lexed = lex(text);
     match (lexed.diagnostics.is_empty(), lexed.tokens.as_slice()) {
         (true, [one, eof]) if eof.kind == TokenKind::Eof => match one.kind {
-            TokenKind::Duration { value, unit } => {
-                i64::try_from(value.checked_mul(unit.millis())?).ok()
-            }
+            TokenKind::Duration { value, unit } => Some(unit.literal_millis(value)),
             _ => None,
         },
         _ => None,

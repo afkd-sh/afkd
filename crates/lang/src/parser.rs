@@ -332,19 +332,6 @@ impl Noun {
         }
     }
 
-    /// The whole with its article.
-    fn a_whole(self) -> &'static str {
-        match self {
-            Noun::List => "a list",
-            Noun::Map => "a map",
-            Noun::Args => "an argument list",
-            Noun::Params => "a parameter list",
-            Noun::Returns => "a return type list",
-            Noun::Fields => "a field list",
-            Noun::Members => "a member list",
-        }
-    }
-
     /// Whether `kind` can start one of its items, so a missing `,` before it is the
     /// likely mistake.
     fn starts_item(self, kind: &TokenKind) -> bool {
@@ -670,22 +657,15 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// Skips to the next line break or `;` (consumed), or to the `}` closing the
-    /// current block (left for its owner), stepping over whole bracketed groups.
-    fn resync(&mut self) {
+    /// Skips to the next token `stop` accepts outside nested groups, or a `}` closing an
+    /// enclosing block, or the end of the file, consuming none of them.
+    fn skip_to(&mut self, stop: impl Fn(&TokenKind) -> bool) {
         let mut depth = 0usize;
         loop {
-            match self.tokens[self.pos].kind {
+            let kind = &self.tokens[self.pos].kind;
+            match kind {
                 TokenKind::Eof => return,
-                TokenKind::Newline | TokenKind::Semi if depth == 0 => {
-                    let semi = self.tokens[self.pos].kind == TokenKind::Semi;
-                    self.advance();
-                    if semi && self.tokens[self.pos].kind == TokenKind::Newline {
-                        self.advance();
-                    }
-                    return;
-                }
-                TokenKind::RBrace if depth == 0 => return,
+                kind if depth == 0 && (stop(kind) || *kind == TokenKind::RBrace) => return,
                 TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
                 TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
                     depth = depth.saturating_sub(1);
@@ -696,25 +676,28 @@ impl<'s> Parser<'s> {
         }
     }
 
+    /// Skips to the next line break or `;` (consumed), or to the `}` closing the
+    /// current block (left for its owner), stepping over whole bracketed groups.
+    fn resync(&mut self) {
+        self.skip_to(|kind| matches!(kind, TokenKind::Newline | TokenKind::Semi));
+        match self.tokens[self.pos].kind {
+            TokenKind::Newline => self.advance(),
+            TokenKind::Semi => {
+                self.advance();
+                if self.tokens[self.pos].kind == TokenKind::Newline {
+                    self.advance();
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Skips past the `close` that ends the group being read, stepping over nested
     /// groups; stops before a `}` that closes an enclosing block.
     fn skip_to_closer(&mut self, close: &TokenKind) {
-        let mut depth = 0usize;
-        loop {
-            let kind = &self.tokens[self.pos].kind;
-            match kind {
-                TokenKind::Eof => return,
-                kind if depth == 0 && kind == close => {
-                    self.advance();
-                    return;
-                }
-                TokenKind::RBrace if depth == 0 => return,
-                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
-                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
-                    depth = depth.saturating_sub(1);
-                }
-                _ => {}
-            }
+        self.skip_to(|kind| kind == close);
+        // A `}` that is `close` itself ends the group, so it is consumed too.
+        if self.tokens[self.pos].kind == *close {
             self.advance();
         }
     }
@@ -723,21 +706,7 @@ impl<'s> Parser<'s> {
     /// `close`: before the next `,` or `close` outside nested groups, or a `}` that
     /// closes an enclosing block.
     fn skip_to_item_end(&mut self, close: &TokenKind) {
-        let mut depth = 0usize;
-        loop {
-            let kind = &self.tokens[self.pos].kind;
-            match kind {
-                TokenKind::Eof => return,
-                kind if depth == 0 && (kind == close || *kind == TokenKind::Comma) => return,
-                TokenKind::RBrace if depth == 0 => return,
-                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
-                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
-                    depth = depth.saturating_sub(1);
-                }
-                _ => {}
-            }
-            self.advance();
-        }
+        self.skip_to(|kind| kind == close || *kind == TokenKind::Comma);
     }
 
     /// Skips a comma-list item that failed to parse to its end, as
@@ -1284,24 +1253,42 @@ impl<'s> Parser<'s> {
     /// `struct { field: type, … }` (§5.8), at `struct`. Newlines inside the braces are
     /// insignificant, as in a map literal.
     fn struct_decl(&mut self) -> PResult<StructDecl> {
-        let start = self.bump().start;
-        let open = self.expect(&TokenKind::LBrace, "`{` and the struct's fields")?;
-        self.map_depth += 1;
-        let empty = self.at(&TokenKind::RBrace);
-        let fields = self.comma_list(open, Noun::Fields, Self::field_decl);
-        self.map_depth -= 1;
-        let span = self.since(start);
-        if empty {
-            self.diags.push(
-                Diagnostic::error(span, "a struct declares at least one field")
-                    .hint("write its fields: `Name :: struct { field: type, … }`"),
-            );
-        }
+        let (fields, span) = self.decl_items("struct", Noun::Fields, Self::field_decl)?;
         Ok(StructDecl {
-            fields: fields.into_iter().flatten().collect(),
+            fields,
             span,
             end: Trivia::NONE,
         })
+    }
+
+    /// The braced items of a `struct`, `schema` or `enum` declaration, at its keyword
+    /// `kw`, read by `item` with line breaks insignificant as in a map literal, and the
+    /// declaration's span; an empty one is reported.
+    fn decl_items<T>(
+        &mut self,
+        kw: &str,
+        noun: Noun,
+        item: impl FnMut(&mut Self) -> PResult<T>,
+    ) -> PResult<(Vec<T>, Span)> {
+        let (one, example) = match noun {
+            Noun::Members => ("member", "a, b"),
+            _ => ("field", "field: type, …"),
+        };
+        let start = self.bump().start;
+        let open = self.expect(&TokenKind::LBrace, &format!("`{{` and the {kw}'s {one}s"))?;
+        self.map_depth += 1;
+        let empty = self.at(&TokenKind::RBrace);
+        let items = self.comma_list(open, noun, item);
+        self.map_depth -= 1;
+        let span = self.since(start);
+        if empty {
+            let article = if kw == "enum" { "an" } else { "a" };
+            self.diags.push(
+                Diagnostic::error(span, format!("{article} {kw} declares at least one {one}"))
+                    .hint(format!("write its {one}s: `Name :: {kw} {{ {example} }}`")),
+            );
+        }
+        Ok((items, span))
     }
 
     /// `name: type`. A default, `name: type = value` or `name := value`, is reported
@@ -1309,7 +1296,7 @@ impl<'s> Parser<'s> {
     /// fails to parse is skipped, an `Error` type standing in for the first two, so the
     /// field keeps its place and a literal does not also name an unknown field; a
     /// default that fails is reported as that alone.
-    fn field_decl(&mut self) -> PResult<Option<FieldDecl>> {
+    fn field_decl(&mut self) -> PResult<FieldDecl> {
         let name = self.ident("a field name")?;
         let ty = if self.at(&TokenKind::ColonEq) {
             None
@@ -1343,30 +1330,18 @@ impl<'s> Parser<'s> {
                 Err(Bail) => self.recover_item(&TokenKind::RBrace)?,
             }
         }
-        Ok(Some(FieldDecl {
+        Ok(FieldDecl {
             name,
             ty,
             span,
             trivia: Trivia::NONE,
-        }))
+        })
     }
 
     /// `schema { field: type, … }` (§5.11), at `schema`. Newlines inside the braces are
     /// insignificant, as in a struct's.
     fn schema_decl(&mut self) -> PResult<SchemaDecl> {
-        let start = self.bump().start;
-        let open = self.expect(&TokenKind::LBrace, "`{` and the schema's fields")?;
-        self.map_depth += 1;
-        let empty = self.at(&TokenKind::RBrace);
-        let fields = self.comma_list(open, Noun::Fields, Self::schema_field);
-        self.map_depth -= 1;
-        let span = self.since(start);
-        if empty {
-            self.diags.push(
-                Diagnostic::error(span, "a schema declares at least one field")
-                    .hint("write its fields: `Name :: schema { field: type, … }`"),
-            );
-        }
+        let (fields, span) = self.decl_items("schema", Noun::Fields, Self::schema_field)?;
         Ok(SchemaDecl {
             fields,
             span,
@@ -1529,19 +1504,7 @@ impl<'s> Parser<'s> {
     /// `enum { member, … }` (§5.2), at `enum`. Newlines inside the braces are
     /// insignificant, as in a struct's.
     fn enum_decl(&mut self) -> PResult<EnumDecl> {
-        let start = self.bump().start;
-        let open = self.expect(&TokenKind::LBrace, "`{` and the enum's members")?;
-        self.map_depth += 1;
-        let empty = self.at(&TokenKind::RBrace);
-        let members = self.comma_list(open, Noun::Members, Self::enum_member);
-        self.map_depth -= 1;
-        let span = self.since(start);
-        if empty {
-            self.diags.push(
-                Diagnostic::error(span, "an enum declares at least one member")
-                    .hint("write its members: `Name :: enum { a, b }`"),
-            );
-        }
+        let (members, span) = self.decl_items("enum", Noun::Members, Self::enum_member)?;
         Ok(EnumDecl {
             members,
             span,
@@ -2313,27 +2276,21 @@ impl<'s> Parser<'s> {
         let start = self.bump().start;
         let cond = self.expr()?;
         let then = self.block()?;
-        let else_ = match self.at_else() {
-            Follows::Else => {
-                self.bump();
-                if self.at_kw(Keyword::If) {
-                    self.enter()?;
-                    let nested = self.if_stmt();
-                    self.leave();
-                    Some(Else::If(Box::new(nested?)))
-                } else {
-                    Some(Else::Block(self.block()?))
-                }
-            }
-            // Read as `else if`, its `elif` standing for the `if`, so the branch is
-            // still checked.
-            Follows::Elif => {
+        let follows = self.at_else();
+        if matches!(follows, Follows::Else) {
+            self.bump();
+        }
+        let else_ = match follows {
+            Follows::Nothing => None,
+            Follows::Else if !self.at_kw(Keyword::If) => Some(Else::Block(self.block()?)),
+            // An `elif` reads as `else if`, standing for the `if`, so the branch is still
+            // checked.
+            Follows::Else | Follows::Elif => {
                 self.enter()?;
                 let nested = self.if_stmt();
                 self.leave();
                 Some(Else::If(Box::new(nested?)))
             }
-            Follows::Nothing => None,
         };
         Ok(IfStmt {
             cond,
@@ -2807,20 +2764,22 @@ impl<'s> Parser<'s> {
             }
             TokenKind::LBracket => {
                 let open = self.bump();
-                let kind = match self.literal_items(open, Noun::List, Self::expr) {
-                    Some(items) => ExprKind::List(items),
-                    None => ExprKind::Error,
+                // A broken literal's error is already reported, and the checker must
+                // not judge what is left as a well-formed one.
+                let kind = match self.comma_items(open, Noun::List, Self::expr) {
+                    (items, true) => ExprKind::List(items),
+                    _ => ExprKind::Error,
                 };
                 return Ok(Expr::new(kind, self.since(open.start)));
             }
             TokenKind::LBrace => {
                 let open = self.bump();
                 self.map_depth += 1;
-                let entries = self.literal_items(open, Noun::Map, Self::map_entry);
+                let entries = self.comma_items(open, Noun::Map, Self::map_entry);
                 self.map_depth -= 1;
                 let kind = match entries {
-                    Some(entries) => ExprKind::Map(entries),
-                    None => ExprKind::Error,
+                    (entries, true) => ExprKind::Map(entries),
+                    _ => ExprKind::Error,
                 };
                 return Ok(Expr::new(kind, self.since(open.start)));
             }
@@ -2887,32 +2846,14 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// [`comma_items`](Self::comma_items), its items' room cut to their count: a
-    /// literal's first push reserves room for four, so a one-entry map nested 100 deep
-    /// would hold four entries' room at each level.
+    /// The items [`comma_items`](Self::comma_items) reads, whole or not.
     fn comma_list<T>(
         &mut self,
         open: Span,
         noun: Noun,
         item: impl FnMut(&mut Self) -> PResult<T>,
     ) -> Vec<T> {
-        let (mut items, _) = self.comma_items(open, noun, item);
-        items.shrink_to_fit();
-        items
-    }
-
-    /// The items of a list or map literal, as [`comma_list`](Self::comma_list) reads
-    /// them, or `None` where the literal broke: its error is already reported, and the
-    /// checker must not judge what is left as a well-formed literal.
-    fn literal_items<T>(
-        &mut self,
-        open: Span,
-        noun: Noun,
-        item: impl FnMut(&mut Self) -> PResult<T>,
-    ) -> Option<Vec<T>> {
-        let (mut items, whole) = self.comma_items(open, noun, item);
-        items.shrink_to_fit();
-        whole.then_some(items)
+        self.comma_items(open, noun, item).0
     }
 
     /// The items of a list, map, argument list or parameter list whose opener (at
@@ -2920,7 +2861,8 @@ impl<'s> Parser<'s> {
     /// whether the list is whole. An item that fails to parse is skipped to its `,` and
     /// the list reads on; the list is whole only when it reaches its closer with every
     /// item read. A list one of whose items ran into a `$` line is not held to the
-    /// trailing-comma rule, as that line took its `,`.
+    /// trailing-comma rule, as that line took its `,`. The items' room is cut to their
+    /// count, so a one-entry map nested 100 deep holds no spare room at any level.
     fn comma_items<T>(
         &mut self,
         open: Span,
@@ -2946,7 +2888,8 @@ impl<'s> Parser<'s> {
                 }
                 TokenKind::RBrace | TokenKind::Eof | TokenKind::Newline => {
                     self.unclosed(open, noun.open(), noun.close_str());
-                    return (items, false);
+                    whole = false;
+                    break;
                 }
                 TokenKind::RParen | TokenKind::RBracket => {
                     let token = self.bump_token();
@@ -2982,7 +2925,7 @@ impl<'s> Parser<'s> {
                         continue;
                     }
                     self.eat(&close);
-                    return (items, false);
+                    break;
                 }
             }
             trailing = None;
@@ -3012,18 +2955,24 @@ impl<'s> Parser<'s> {
                 let what = format!("`,` or `{}`", noun.close_str());
                 self.expected(&what);
                 self.skip_to_closer(&close);
-                return (items, false);
+                whole = false;
+                break;
             }
         }
         if whole && !shell && !items.is_empty() {
             self.check_trailing_comma(noun, &pieces, trailing);
         }
+        items.shrink_to_fit();
         (items, whole)
     }
 
     /// The §2.6 trailing-comma rule over a closed, non-empty list's pieces.
     fn check_trailing_comma(&mut self, noun: Noun, pieces: &Pieces, trailing: Option<Span>) {
-        let (whole, a_whole) = (noun.whole(), noun.a_whole());
+        let whole = noun.whole();
+        let a_whole = format!(
+            "{} {whole}",
+            if whole.starts_with('a') { "an" } else { "a" }
+        );
         match (pieces.spans_lines, trailing) {
             (true, None) => {
                 // The piece before the closer is the last item.

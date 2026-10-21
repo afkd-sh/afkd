@@ -94,7 +94,7 @@ mod conformance_cases;
 use std::ops::RangeInclusive;
 use std::path::Path;
 
-use afkd_lang::fence::{check_tree, Plugins, DOC_HOME, ENTRY_FILE};
+use afkd_lang::fence::{build_tree, Plugins, DOC_HOME, ENTRY_FILE};
 use afkd_lang::PluginShape;
 
 use conformance_cases::{
@@ -371,9 +371,10 @@ X :: (1 +
         failures_of(clean),
         Vec::<String>::new(),
         "{:#?}",
-        check_tree(&[(ENTRY_FILE.into(), clean.into())], &plugins(), &|name| {
+        build_tree(&[(ENTRY_FILE.into(), clean.into())], &plugins(), &|name| {
             (name == "HOME").then(|| DOC_HOME.to_string())
         })
+        .0
         .iter()
         .map(|f| f.diagnostic.render(&f.file))
         .collect::<Vec<_>>()

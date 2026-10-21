@@ -35,26 +35,6 @@ impl Finding {
             None => self.file.display().to_string(),
         }
     }
-
-    /// Whether the underlying fault is fatal (see [`ConfigError::is_fatal`]).
-    pub fn is_fatal(&self) -> bool {
-        self.error.is_fatal()
-    }
-
-    /// The location-free card body (see [`ConfigError::card_message`]).
-    pub fn card_message(&self) -> String {
-        self.error.card_message()
-    }
-
-    /// The `→ fix` hint (see [`ConfigError::fix_note`]).
-    pub fn fix_note(&self) -> String {
-        self.error.fix_note()
-    }
-
-    /// The "did you mean …?" candidate, if any (see [`ConfigError::suggestion`]).
-    pub fn suggestion(&self) -> Option<&str> {
-        self.error.suggestion()
-    }
 }
 
 /// Assert that one card cell obeys the `validate` prose convention (ADR-0074), naming
@@ -133,9 +113,8 @@ pub struct ImportEdge {
 
 #[cfg(test)]
 mod tests {
-    //! Cover the seam this module owns: how a [`Finding`] locates itself, and that
-    //! it forwards the wording accessors to the [`ConfigError`] it wraps rather
-    //! than re-phrasing anything.
+    //! Cover the seam this module owns: how a [`Finding`] locates itself, and the
+    //! card-prose guard both catalogue walks call.
 
     use super::*;
 
@@ -225,57 +204,6 @@ mod tests {
                 assert_card_prose("Bad", "card_message", bad);
             });
             assert!(caught.is_err(), "the guard slept through a {why}: {bad}");
-        }
-    }
-
-    /// A `Finding` is a locating wrapper, not a re-phrasing one: every accessor
-    /// answers exactly what the wrapped [`ConfigError`] answers. Asserted against the
-    /// error's own answers over a fatal fault, a recoverable one, and a
-    /// suggestion-carrying one, so it cannot pass by restating a literal.
-    #[test]
-    fn a_finding_forwards_every_accessor_to_its_error() {
-        let errors = [
-            // Fatal, path-located, and its fix note is non-empty.
-            ConfigError::ReadMainConfig {
-                path: "/home/ops/.config/afkd/daemon.afkd".into(),
-            },
-            // Recoverable, no suggestion, and a deliberately **empty** fix note —
-            // forwarding must not substitute anything for it.
-            ConfigError::InvalidSetting {
-                kind: "interval".into(),
-                key: "every".into(),
-                line: 42,
-                problem: "`1 hour` is not a duration; did you mean `1h`?".into(),
-            },
-            // Recoverable, carries a suggestion that its fix note folds in.
-            ConfigError::UnknownKind {
-                role: "trigger".into(),
-                kind: "intreval".into(),
-                line: 42,
-                suggestion: Some("interval".into()),
-            },
-        ];
-        for error in errors {
-            let expected = (
-                error.is_fatal(),
-                error.card_message(),
-                error.fix_note(),
-                error.suggestion().map(str::to_string),
-            );
-            let finding = Finding {
-                file: fixture_file(),
-                error,
-            };
-            assert_eq!(
-                (
-                    finding.is_fatal(),
-                    finding.card_message(),
-                    finding.fix_note(),
-                    finding.suggestion().map(str::to_string),
-                ),
-                expected,
-                "finding must forward every accessor unchanged"
-            );
         }
     }
 }

@@ -7,9 +7,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::collection::PACKAGES;
+use crate::diag::SourceFile;
+use crate::lexer::{self, lex, Segment, TokenKind};
 
 /// One code token of a fence, as the two scanners below read it: an identifier or a
-/// punctuation mark, with its 1-based line within the body and its byte column.
+/// punctuation mark, with its 1-based line within the body and its 0-based column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Token<'a> {
     line: usize,
@@ -24,205 +26,51 @@ impl Token<'_> {
     }
 }
 
-/// The punctuation marks longer than one character, longest first, so `::` is never read
-/// as two `:` and `==` never as two `=`.
-const MULTI_CHAR_MARKS: &[&str] = &[
-    "..<", "::", ":=", "<-", "->", "==", "!=", "<=", ">=", "+=", "-=", "??", "&&", "||",
-];
-
-/// The code of `source` as tokens: what a reader meets as the language rather than as
-/// text. Left out are comments (`//` to end of line, and `/* */`, nesting, across lines),
-/// the contents of `"…"` strings and backtick-fenced strings, the raw rest of a `$`
-/// command — a `$` line, or a `$` right after `:=`, `=` or `return` — and its `\`
-/// continuations, a `#!` first line, and numbers and durations. Each `#{…}`
-/// interpolation inside a string or a `$` command **is** code and is read as such, while
-/// `##{` stays text (lang-v2 §2.2, §2.6, §7.11).
-///
-/// Identifiers are ASCII (lang-v2 §2.4), so a non-ASCII character is punctuation here and
-/// never starts a name.
+/// The code of `source` as tokens, as [`lex`] reads it: what a reader meets as the
+/// language rather than as text. Left out are comments, a `#!` first line, the text of
+/// `"…"` strings, backtick-fenced strings and `$` commands, numbers and durations, and
+/// what does not lex. Each `#{…}` interpolation inside a string or a `$` command **is**
+/// code and is read as such (lang-v2 §2.2, §2.6, §7.11).
 fn code_tokens(source: &str) -> Vec<Token<'_>> {
+    let file = SourceFile::new("", source);
     let mut tokens = Vec::new();
-    let mut comment_depth = 0;
-    let mut fence: Option<usize> = None;
-    let mut shell_continues = false;
-    for (idx, text) in source.lines().enumerate() {
-        let line = idx + 1;
-        if let Some(width) = fence {
-            let closer = text.trim();
-            if closer.len() == width && closer.bytes().all(|b| b == b'`') {
-                fence = None;
-            } else {
-                interpolations(text, line, 0, &mut tokens);
-            }
-            continue;
-        }
-        if shell_continues || (comment_depth == 0 && text.trim_start().starts_with('$')) {
-            interpolations(text, line, 0, &mut tokens);
-            shell_continues = text.trim_end().ends_with('\\');
-            continue;
-        }
-        if idx == 0 && text.starts_with("#!") {
-            continue;
-        }
-        match code_segment(text, line, 0, &mut comment_depth, &mut tokens) {
-            Some(Segment::Fence(width)) => fence = Some(width),
-            Some(Segment::Shell { continues }) => shell_continues = continues,
-            None => {}
-        }
-    }
+    push_code(source, &file, &lex(source).tokens, &mut tokens);
     tokens
 }
 
-/// Where a line's code stops before its end.
-enum Segment {
-    /// A backtick fence opens, this many backticks wide.
-    Fence(usize),
-    /// A `$` command takes the rest of the line, and the next one too if it `continues`
-    /// with a trailing `\`.
-    Shell { continues: bool },
-}
-
-/// Tokenize one line's worth of code, `text` sitting at byte `offset` of line `line`,
-/// carrying the block-comment depth across lines. Returns where the code stops early, if
-/// a backtick fence or a `$` command takes the rest of the line.
-fn code_segment<'a>(
-    text: &'a str,
-    line: usize,
-    offset: usize,
-    comment_depth: &mut usize,
+/// Appends the code among `lexed`, `source`'s tokens, to `tokens`, reading into every
+/// `#{…}` of a string or a `$` command.
+fn push_code<'a>(
+    source: &'a str,
+    file: &SourceFile,
+    lexed: &[lexer::Token],
     tokens: &mut Vec<Token<'a>>,
-) -> Option<Segment> {
-    let bytes = text.as_bytes();
-    let first = tokens.len();
-    let mut at = 0;
-    while at < text.len() {
-        let rest = &text[at..];
-        if *comment_depth > 0 {
-            if rest.starts_with("/*") {
-                *comment_depth += 1;
-                at += 2;
-            } else if rest.starts_with("*/") {
-                *comment_depth -= 1;
-                at += 2;
-            } else {
-                at += rest.chars().next().map_or(1, char::len_utf8);
-            }
-            continue;
-        }
-        if rest.starts_with("//") {
-            break;
-        }
-        if rest.starts_with("/*") {
-            *comment_depth += 1;
-            at += 2;
-            continue;
-        }
-        let c = rest.chars().next().expect("rest is not empty");
-        if c == '`' {
-            let width = rest.bytes().take_while(|&b| b == b'`').count();
-            return Some(Segment::Fence(width));
-        }
-        let assigned = tokens[first..]
-            .last()
-            .is_some_and(|t| matches!(t.text, ":=" | "=" | "return"));
-        if c == '$' && assigned {
-            interpolations(rest, line, offset + at, tokens);
-            let continues = rest.trim_end().ends_with('\\');
-            return Some(Segment::Shell { continues });
-        }
-        if c == '"' {
-            at += 1 + string_body(&text[at + 1..], line, offset + at + 1, tokens);
-            continue;
-        }
-        if c.is_whitespace() {
-            at += c.len_utf8();
-            continue;
-        }
-        if c.is_ascii_alphanumeric() || c == '_' {
-            let len = rest
-                .bytes()
-                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
-                .count();
-            // A number or a duration (`3`, `1_000`, `30s`) names nothing.
-            if !bytes[at].is_ascii_digit() {
-                tokens.push(Token {
-                    line,
-                    column: offset + at,
-                    text: &rest[..len],
-                });
-            }
-            at += len;
-            continue;
-        }
-        let len = MULTI_CHAR_MARKS
-            .iter()
-            .find(|mark| rest.starts_with(**mark))
-            .map_or(c.len_utf8(), |mark| mark.len());
-        tokens.push(Token {
-            line,
-            column: offset + at,
-            text: &rest[..len],
-        });
-        at += len;
-    }
-    None
-}
-
-/// Skip one `"…"` string's body — `text` starts just after its opening quote — reading
-/// each `#{…}` inside it as code. Returns how many bytes the body and its closing quote
-/// take; an unclosed string runs to the end of the line.
-fn string_body<'a>(
-    text: &'a str,
-    line: usize,
-    offset: usize,
-    tokens: &mut Vec<Token<'a>>,
-) -> usize {
-    let bytes = text.as_bytes();
-    let mut at = 0;
-    while at < bytes.len() {
-        match bytes[at] {
-            b'\\' => at += 2,
-            b'"' => {
-                interpolations(&text[..at], line, offset, tokens);
-                return at + 1;
-            }
-            _ => at += 1,
-        }
-    }
-    interpolations(text, line, offset, tokens);
-    text.len()
-}
-
-/// Read every `#{…}` in `text` — string content or a `$` line's raw rest, at byte `offset`
-/// of line `line` — as code, skipping the literal `##{`. An interpolation runs to the `}`
-/// that balances its `{`.
-fn interpolations<'a>(text: &'a str, line: usize, offset: usize, tokens: &mut Vec<Token<'a>>) {
-    let bytes = text.as_bytes();
-    let mut at = 0;
-    while let Some(found) = text[at..].find("#{") {
-        let open = at + found;
-        if open > 0 && bytes[open - 1] == b'#' {
-            at = open + 2;
-            continue;
-        }
-        let start = open + 2;
-        let mut depth = 1;
-        let mut end = start;
-        while end < bytes.len() {
-            match bytes[end] {
-                b'{' => depth += 1,
-                b'}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        break;
+) {
+    for token in lexed {
+        match &token.kind {
+            TokenKind::Str(segments) | TokenKind::Fenced(segments) | TokenKind::Shell(segments) => {
+                for segment in segments {
+                    if let Segment::Interp(interp) = segment {
+                        push_code(source, file, &interp.tokens, tokens);
                     }
                 }
-                _ => {}
             }
-            end += 1;
+            // A number or a duration names nothing.
+            TokenKind::Int(_)
+            | TokenKind::Float(_)
+            | TokenKind::Duration { .. }
+            | TokenKind::Newline
+            | TokenKind::Invalid
+            | TokenKind::Eof => {}
+            _ => {
+                let at = file.position(token.span.start);
+                tokens.push(Token {
+                    line: at.line,
+                    column: at.col - 1,
+                    text: &source[token.span.start..token.span.end],
+                });
+            }
         }
-        code_segment(&text[start..end], line, offset + start, &mut 0, tokens);
-        at = (end + 1).min(text.len());
     }
 }
 

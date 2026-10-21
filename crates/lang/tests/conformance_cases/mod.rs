@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use afkd_lang::fence::{check_tree, stand_ins, Found, Plugins, StandIn, DOC_HOME, ENTRY_FILE};
+use afkd_lang::fence::{build_tree, stand_ins, Found, Plugins, StandIn, DOC_HOME, ENTRY_FILE};
 use afkd_lang::{PluginShape, Severity};
 
 /// Where the cases live, from either crate that runs them, and how a failure shows that
@@ -777,5 +777,5 @@ pub(crate) fn check_case(case: &Case, plugins: &Plugins) -> Vec<Found> {
             .map(|(_, value)| value.clone())
             .or_else(|| (name == "HOME").then(|| DOC_HOME.to_string()))
     };
-    check_tree(&case.files, plugins, &env)
+    build_tree(&case.files, plugins, &env).0
 }

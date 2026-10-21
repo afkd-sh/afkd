@@ -28,10 +28,10 @@ use unicode_width::UnicodeWidthStr;
 
 use super::doc::{render, Doc, Fence, Shift, INDENT};
 use crate::ast::{
-    Arg, Block, Body, Comment, Decl, DeclValue, DefKind, Else, EnumDecl, Expr, ExprKind, FieldDecl,
-    File, ForHead, ForIter, ForStmt, IfStmt, Import, Item, MapEntry, Member, ParallelBody, Param,
-    QName, SchemaDecl, SchemaField, Setting, SettingValue, SlotParam, Stmt, StmtKind, StrKind,
-    StrLit, StructDecl, Trivia, Type, TypeKind,
+    Arg, Block, Body, Comment, Decl, DeclValue, DefKind, Else, Expr, ExprKind, File, ForHead,
+    ForIter, ForStmt, Ident, IfStmt, Import, Item, MapEntry, Member, ParallelBody, Param, QName,
+    SchemaField, Setting, SettingValue, SlotParam, Stmt, StmtKind, StrKind, StrLit, Trivia, Type,
+    TypeKind,
 };
 use crate::diag::Span;
 use crate::lexer::lex;
@@ -42,7 +42,7 @@ pub(super) fn file(file: &File, src: &str) -> String {
     let mut sections = Vec::new();
     let (header, imports) = printer.imports(&file.imports);
     sections.extend([header, imports]);
-    let items = printer.items(&file.items, 0);
+    let items = printer.items(&file.items);
     sections.push(printer.lines(items, &file.end, 0));
     finish(src, sections)
 }
@@ -231,8 +231,8 @@ impl<'s> Printer<'s> {
         lines.join("\n")
     }
 
-    /// Entries for the items of a file at `indent`.
-    fn items<'t>(&mut self, items: &'t [Item], indent: usize) -> Vec<Entry<'t>> {
+    /// Entries for the items of a file.
+    fn items<'t>(&mut self, items: &'t [Item]) -> Vec<Entry<'t>> {
         let mut entries = Vec::with_capacity(items.len());
         let mut prev = None;
         for item in items {
@@ -243,7 +243,7 @@ impl<'s> Printer<'s> {
                 Some(_) => first_gap(item_trivia(item)),
             };
             prev = Some(kind);
-            entries.push(self.item(item, blank, indent));
+            entries.push(self.item(item, blank));
         }
         entries
     }
@@ -361,12 +361,10 @@ impl<'s> Printer<'s> {
 
     // --- Items -------------------------------------------------------------------
 
-    fn item<'t>(&mut self, item: &'t Item, blank: u32, indent: usize) -> Entry<'t> {
+    fn item<'t>(&mut self, item: &'t Item, blank: u32) -> Entry<'t> {
         match item {
-            Item::Decl(decl) => {
-                self.entry(indent, decl.span, &decl.trivia, blank, |p| p.decl(decl))
-            }
-            Item::Daemon(daemon) => self.entry(indent, daemon.span, &daemon.trivia, blank, |p| {
+            Item::Decl(decl) => self.entry(0, decl.span, &decl.trivia, blank, |p| p.decl(decl)),
+            Item::Daemon(daemon) => self.entry(0, daemon.span, &daemon.trivia, blank, |p| {
                 Code::new(Doc::Concat(vec![
                     Doc::text("daemon "),
                     p.body(&daemon.body),
@@ -404,33 +402,43 @@ impl<'s> Printer<'s> {
                     Doc::text(" :: proc"),
                     comma_group("(", ")", "()", params, false),
                 ];
-                match proc.rets.as_slice() {
-                    [] => {}
-                    // `-> (T)` is `-> T`.
-                    [ret] => docs.push(Doc::text(format!(" -> {}", self.ty(ret)))),
-                    rets => {
-                        let rets: Vec<_> = rets.iter().map(|ret| self.ty(ret)).collect();
-                        docs.push(Doc::text(format!(" -> ({})", rets.join(", "))));
-                    }
+                let rets = self.rets(&proc.rets);
+                if !rets.is_empty() {
+                    docs.push(Doc::text(rets));
                 }
                 docs.extend([Doc::text(" "), self.block(&proc.body)]);
                 Code::new(Doc::Concat(docs))
             }
-            DeclValue::Struct(decl) => Code::new(Doc::Concat(vec![
-                name,
-                Doc::text(" :: struct "),
-                self.struct_decl(decl),
-            ])),
-            DeclValue::Enum(decl) => Code::new(Doc::Concat(vec![
-                name,
-                Doc::text(" :: enum "),
-                self.enum_decl(decl),
-            ])),
-            DeclValue::Schema(decl) => Code::new(Doc::Concat(vec![
-                name,
-                Doc::text(" :: schema "),
-                self.schema_decl(decl),
-            ])),
+            DeclValue::Struct(decl) => {
+                let fields = self.decl_items(
+                    decl.span,
+                    &decl.end,
+                    &decl.fields,
+                    |field| (field.span, &field.trivia),
+                    |p, field| Doc::text(p.typed(&field.name, field.ty.as_ref())),
+                );
+                Code::new(Doc::Concat(vec![name, Doc::text(" :: struct "), fields]))
+            }
+            DeclValue::Enum(decl) => {
+                let members = self.decl_items(
+                    decl.span,
+                    &decl.end,
+                    &decl.members,
+                    |member| (member.name.span, &member.trivia),
+                    |_, member| Doc::text(&member.name.name),
+                );
+                Code::new(Doc::Concat(vec![name, Doc::text(" :: enum "), members]))
+            }
+            DeclValue::Schema(decl) => {
+                let fields = self.decl_items(
+                    decl.span,
+                    &decl.end,
+                    &decl.fields,
+                    |field| (field.span, &field.trivia),
+                    Self::schema_field,
+                );
+                Code::new(Doc::Concat(vec![name, Doc::text(" :: schema "), fields]))
+            }
             DeclValue::Instance(decl) => Code::new(Doc::Concat(vec![
                 name,
                 Doc::text(format!(" :: {} ", qname(&decl.schema))),
@@ -439,109 +447,48 @@ impl<'s> Printer<'s> {
         }
     }
 
-    /// A schema's fields: on one line when it was written on a quiet line, else one
-    /// `field: type,` per line, as a struct's are, each with its `= default`.
-    fn schema_decl(&mut self, decl: &SchemaDecl) -> Doc {
-        if self.quiet_line(decl.span) {
-            let fields = decl
-                .fields
+    /// A struct's or schema's fields or an enum's members: on one line when written on a
+    /// quiet line, otherwise one `item,` per line, at the item's own trivia.
+    fn decl_items<'t, T>(
+        &mut self,
+        span: Span,
+        end: &Trivia,
+        items: &'t [T],
+        at: impl Fn(&'t T) -> (Span, &'t Trivia),
+        doc: impl Fn(&mut Self, &T) -> Doc,
+    ) -> Doc {
+        if self.quiet_line(span) {
+            let items = items
                 .iter()
-                .map(|field| ListItem {
-                    doc: self.schema_field(field),
+                .map(|item| ListItem {
+                    doc: doc(self, item),
                     trailing: Vec::new(),
                 })
                 .collect();
-            return comma_group("{", "}", "{ }", fields, true);
+            return comma_group("{", "}", "{ }", items, true);
         }
         let indent = self.indent + INDENT;
-        let entries = decl
-            .fields
+        let entries = items
             .iter()
             .enumerate()
-            .map(|(i, field)| {
-                let blank = if i == 0 { 0 } else { first_gap(&field.trivia) };
-                self.entry(indent, field.span, &field.trivia, blank, |p| {
-                    let doc = p.schema_field(field);
-                    Code::new(Doc::Concat(vec![doc, Doc::text(",")]))
+            .map(|(i, item)| {
+                let (span, trivia) = at(item);
+                let blank = if i == 0 { 0 } else { first_gap(trivia) };
+                self.entry(indent, span, trivia, blank, |p| {
+                    Code::new(Doc::Concat(vec![doc(p, item), Doc::text(",")]))
                 })
             })
             .collect();
-        self.braces(self.lines(entries, &decl.end, indent))
+        self.braces(self.lines(entries, end, indent))
     }
 
     fn schema_field(&mut self, field: &SchemaField) -> Doc {
-        let mut docs = vec![Doc::text(&field.name.name)];
-        if let Some(ty) = &field.ty {
-            docs.push(Doc::text(format!(": {}", self.ty(ty))));
-        }
+        let mut docs = vec![Doc::text(self.typed(&field.name, field.ty.as_ref()))];
         if let Some(default) = &field.default {
             let sign = if field.ty.is_some() { " = " } else { " := " };
             docs.extend([Doc::text(sign), self.expr(default)]);
         }
         Doc::Concat(docs)
-    }
-
-    fn struct_decl(&mut self, decl: &StructDecl) -> Doc {
-        if self.quiet_line(decl.span) {
-            let fields = decl
-                .fields
-                .iter()
-                .map(|field| ListItem {
-                    doc: Doc::text(self.field_decl(field)),
-                    trailing: Vec::new(),
-                })
-                .collect();
-            return comma_group("{", "}", "{ }", fields, true);
-        }
-        let indent = self.indent + INDENT;
-        let entries = decl
-            .fields
-            .iter()
-            .enumerate()
-            .map(|(i, field)| {
-                let blank = if i == 0 { 0 } else { first_gap(&field.trivia) };
-                self.entry(indent, field.span, &field.trivia, blank, |p| {
-                    Code::new(Doc::text(format!("{},", p.field_decl(field))))
-                })
-            })
-            .collect();
-        self.braces(self.lines(entries, &decl.end, indent))
-    }
-
-    /// An enum's members: on one line when it was written on a quiet line, else one
-    /// `member,` per line, as a struct's fields are.
-    fn enum_decl(&mut self, decl: &EnumDecl) -> Doc {
-        if self.quiet_line(decl.span) {
-            let members = decl
-                .members
-                .iter()
-                .map(|member| ListItem {
-                    doc: Doc::text(&member.name.name),
-                    trailing: Vec::new(),
-                })
-                .collect();
-            return comma_group("{", "}", "{ }", members, true);
-        }
-        let indent = self.indent + INDENT;
-        let entries = decl
-            .members
-            .iter()
-            .enumerate()
-            .map(|(i, member)| {
-                let blank = if i == 0 { 0 } else { first_gap(&member.trivia) };
-                self.entry(indent, member.name.span, &member.trivia, blank, |_| {
-                    Code::new(Doc::text(format!("{},", member.name.name)))
-                })
-            })
-            .collect();
-        self.braces(self.lines(entries, &decl.end, indent))
-    }
-
-    fn field_decl(&self, field: &FieldDecl) -> String {
-        match &field.ty {
-            Some(ty) => format!("{}: {}", field.name.name, self.ty(ty)),
-            None => field.name.name.clone(),
-        }
     }
 
     // --- Settings ----------------------------------------------------------------
@@ -875,11 +822,26 @@ impl<'s> Printer<'s> {
     }
 
     fn slot_param(&mut self, param: &SlotParam) -> ListItem {
-        let text = match &param.ty {
-            Some(ty) => format!("{}: {}", param.name.name, self.ty(ty)),
-            None => param.name.name.clone(),
-        };
+        let text = self.typed(&param.name, param.ty.as_ref());
         self.list_item(&param.trivia, Doc::text(text))
+    }
+
+    /// `name: type`, or the bare name when it has no type.
+    fn typed(&self, name: &Ident, ty: Option<&Type>) -> String {
+        match ty {
+            Some(ty) => format!("{}: {}", name.name, self.ty(ty)),
+            None => name.name.clone(),
+        }
+    }
+
+    /// A signature's return types: nothing, ` -> T` or ` -> (A, B)`. `-> (T)` is `-> T`.
+    fn rets(&self, rets: &[Type]) -> String {
+        let rets: Vec<String> = rets.iter().map(|ret| self.ty(ret)).collect();
+        match rets.as_slice() {
+            [] => String::new(),
+            [ret] => format!(" -> {ret}"),
+            rets => format!(" -> ({})", rets.join(", ")),
+        }
     }
 
     /// A type, printed from its structure: a default's type may have been filled in.
@@ -903,18 +865,9 @@ impl<'s> Printer<'s> {
                 let params: Vec<String> = slot
                     .params
                     .iter()
-                    .map(|param| match &param.ty {
-                        Some(ty) => format!("{}: {}", param.name.name, self.ty(ty)),
-                        None => param.name.name.clone(),
-                    })
+                    .map(|param| self.typed(&param.name, param.ty.as_ref()))
                     .collect();
-                let rets: Vec<String> = slot.rets.iter().map(|ret| self.ty(ret)).collect();
-                let rets = match rets.as_slice() {
-                    [] => String::new(),
-                    [ret] => format!(" -> {ret}"),
-                    rets => format!(" -> ({})", rets.join(", ")),
-                };
-                format!("proc({}){rets}", params.join(", "))
+                format!("proc({}){}", params.join(", "), self.rets(&slot.rets))
             }
             TypeKind::Error => self.slice(ty.span).to_string(),
         }

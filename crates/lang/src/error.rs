@@ -12,9 +12,9 @@
 //! other variants are the entry file's own faults and the ones the wiring layer and the
 //! keymap raise over a lowered config. Some "unknown name" faults also carry a
 //! **`suggestion`** — the nearest valid name for that context, when one is a plausible
-//! typo — computed where those names are known and carried here as data;
-//! [`ConfigError::suggestion`] exposes it so the renderer can format a "did you mean
-//! …?" hint without re-deriving any name list.
+//! typo — computed where those names are known and carried here as data, which
+//! [`ConfigError::fix_note`] folds into a "did you mean …?" hint without re-deriving
+//! any name list.
 
 use std::path::PathBuf;
 
@@ -210,19 +210,6 @@ pub(crate) fn headline(rendered: &str) -> &str {
 }
 
 impl ConfigError {
-    /// The nearest valid name for a mistyped-name fault, when a plausible candidate
-    /// exists — `None` for every other fault and when no candidate is close enough.
-    ///
-    /// Exposed as data so the presentation layer can format a "did you mean …?"
-    /// hint without knowing any of the valid name sets (that knowledge stays in
-    /// the layer that computed this value).
-    pub fn suggestion(&self) -> Option<&str> {
-        match self {
-            ConfigError::UnknownKind { suggestion, .. } => suggestion.as_deref(),
-            _ => None,
-        }
-    }
-
     /// Whether this fault is **fatal**: the entry file is missing or is not a `.afkd`
     /// file, so nothing was read and the load's one finding is this one, with the
     /// report flagged `stopped early`. Every other variant is **recoverable**: the
@@ -304,16 +291,9 @@ impl ConfigError {
 
     /// The `→ fix` hint for the aligned findings card, phrased once here (mirroring
     /// [`ConfigWarning::fix_note`](crate::ConfigWarning)). Empty when a fault has no
-    /// actionable one-line fix (the renderer then omits the `→` column). For the
-    /// suggestion-bearing variants it composes [`Self::suggestion`], so a
-    /// "did you mean …?" flows into the fix column.
+    /// actionable one-line fix (the renderer then omits the `→` column). A carried
+    /// `suggestion` becomes a "did you mean …?" in the fix column.
     pub fn fix_note(&self) -> String {
-        // A "did you mean `X`?" hint, or empty when no candidate is close enough.
-        let did_you_mean = || {
-            self.suggestion()
-                .map(|s| format!("Did you mean `{s}`?"))
-                .unwrap_or_default()
-        };
         match self {
             ConfigError::ReadMainConfig { .. } => "Create it, or pass a path".to_string(),
             ConfigError::NotAfkdFile { .. } => {
@@ -322,7 +302,11 @@ impl ConfigError {
             ConfigError::PluginManifest { .. } => {
                 "Fix the manifest, or remove the plugin directory".to_string()
             }
-            ConfigError::UnknownKind { .. } => did_you_mean(),
+            // Empty when no candidate is close enough.
+            ConfigError::UnknownKind { suggestion, .. } => suggestion
+                .as_ref()
+                .map(|s| format!("Did you mean `{s}`?"))
+                .unwrap_or_default(),
             // The provider's own suggestion is already folded into `problem`.
             ConfigError::InvalidSetting { .. } => String::new(),
             ConfigError::KeyUnknownScope { .. } => {
@@ -352,31 +336,6 @@ impl ConfigError {
 mod tests {
 
     use super::*;
-
-    /// Every name-typo fault forwards its carried candidate through `suggestion`, and
-    /// every other fault answers `None`.
-    #[test]
-    fn suggestion_is_exposed_only_by_name_typo_faults() {
-        assert_eq!(
-            ConfigError::UnknownKind {
-                role: "trigger".into(),
-                kind: "intreval".into(),
-                line: 1,
-                suggestion: Some("interval".into()),
-            }
-            .suggestion(),
-            Some("interval"),
-        );
-        // A fault that carries no suggestion field at all answers None.
-        assert_eq!(
-            ConfigError::KeyUnknownToken {
-                token: "媒体".into(),
-                line: 2,
-            }
-            .suggestion(),
-            None
-        );
-    }
 
     /// The fatal set is **exactly** the two entry-file faults; every other variant is
     /// recoverable. Walked over every specimen so the split cannot silently drift.
@@ -587,7 +546,11 @@ mod tests {
 
             // 4. A carried suggestion always reaches the operator, whether the arm
             //    returns it bare or folds it into a longer note.
-            if let Some(hint) = error.suggestion() {
+            if let ConfigError::UnknownKind {
+                suggestion: Some(hint),
+                ..
+            } = &error
+            {
                 let fix = error.fix_note();
                 assert!(
                     fix.contains(&format!("Did you mean `{hint}`?")),

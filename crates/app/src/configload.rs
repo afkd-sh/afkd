@@ -200,7 +200,7 @@ mod tests {
                 finding.error
             );
             assert_eq!(
-                finding.card_message(),
+                finding.error.card_message(),
                 format!("Not a .afkd config file: {}", entry.display())
             );
             assert!(

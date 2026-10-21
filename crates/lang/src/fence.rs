@@ -350,7 +350,7 @@ impl Found {
 /// `env.get(name)` reads [`PLACEHOLDER`].
 pub fn check(input: &Input, plugins: &Plugins) -> Vec<Found> {
     let (shape, source) = match input {
-        Input::Tree(files) => return check_tree(files, plugins, &doc_env),
+        Input::Tree(files) => return build_tree(files, plugins, &doc_env).0,
         Input::Block { shape, source } => (*shape, source.as_str()),
     };
     let (path, files, frame) = match shape {
@@ -407,16 +407,7 @@ fn doc_env(name: &str) -> Option<String> {
 }
 
 /// Checks a package tree as [`check`] does, reading the environment from `env`: each
-/// diagnostic against the file it is about.
-pub fn check_tree(
-    files: &[(String, String)],
-    plugins: &Plugins,
-    env: &dyn Fn(&str) -> Option<String>,
-) -> Vec<Found> {
-    build_tree(files, plugins, env).0
-}
-
-/// Checks a package tree as [`check_tree`] does, and hands back its IR beside the
+/// diagnostic against the file it is about. Hands back the tree's IR beside the
 /// diagnostics when it built: when no error was found. Every IR path is relative to the
 /// tree's root, as `files` names it.
 pub fn build_tree(

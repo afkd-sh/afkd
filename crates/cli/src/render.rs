@@ -1346,7 +1346,7 @@ pub(crate) fn config_fault(path: &Path, err: ConfigError, json: bool) {
     };
     // A fatal (structural) fault means the count is not exhaustive, mirroring the
     // `validate` card's `stopped early` shape for the same class of break.
-    let stopped_early = finding.is_fatal();
+    let stopped_early = finding.error.is_fatal();
     let report = ValidationReport {
         errors: vec![finding],
         warnings: Vec::new(),

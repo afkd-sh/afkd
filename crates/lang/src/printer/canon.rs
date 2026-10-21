@@ -201,18 +201,14 @@ impl Canon {
     }
 
     fn for_stmt(&self, stmt: &mut ForStmt) {
-        self.for_iter(&mut stmt.head.iter);
-        self.block(&mut stmt.body);
-    }
-
-    fn for_iter(&self, iter: &mut ForIter) {
-        match iter {
+        match &mut stmt.head.iter {
             ForIter::Expr(value) => self.expr(value),
             ForIter::Range { lo, hi } => {
                 self.expr(lo);
                 self.expr(hi);
             }
         }
+        self.block(&mut stmt.body);
     }
 
     fn expr(&self, expr: &mut Expr) {

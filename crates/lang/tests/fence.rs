@@ -587,9 +587,7 @@ fn a_dollar_value_is_the_shells_but_its_interpolation_is_code() {
         frame_definitions("out := $ echo #{reviewer <- \"p\"} → 本番\n"),
         "reviewer :: agent(claude) { }\n"
     );
-    // A `$` after any other mark is not a command, so what follows is read.
-    assert_eq!(
-        frame_definitions("ok := x == $ || reviewer <- \"p\"\n"),
-        "reviewer :: agent(claude) { }\n"
-    );
+    // A `$` anywhere takes the rest of its line raw, as the lexer reads it, so nothing
+    // after it is framed.
+    assert_eq!(frame_definitions("ok := x == $ || reviewer <- \"p\"\n"), "");
 }
