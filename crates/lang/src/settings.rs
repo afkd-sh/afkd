@@ -150,6 +150,26 @@ impl SettingsTree {
         }
     }
 
+    /// The scalar value of an optional setting that, when present, must be one of
+    /// `allowed`: a value outside it is a [`SettingsError`] reading `` `{value}` {problem} ``
+    /// at the setting's line.
+    pub fn opt_member(
+        &self,
+        key: &str,
+        allowed: &[&str],
+        problem: &str,
+    ) -> Result<Option<String>, SettingsError> {
+        match self.opt_scalar(key) {
+            None => Ok(None),
+            Some(value) if allowed.contains(&value) => Ok(Some(value.to_string())),
+            Some(value) => Err(SettingsError {
+                key: key.to_string(),
+                line: self.line_of(key),
+                problem: format!("`{value}` {problem}"),
+            }),
+        }
+    }
+
     /// A required setting parsed as a non-negative integer.
     pub fn u32(&self, key: &str) -> Result<u32, SettingsError> {
         let entry = self.require(key)?;

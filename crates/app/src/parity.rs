@@ -56,12 +56,8 @@
 //!     the recent-8-dir window and the collision-only generation trim both failed, the latter by
 //!     wiping the live run's own ancestors mid-fold.
 //!
-//! 12. [`codex_and_claude_resolve_a_session_key_identically`] — the two worker providers each
-//!     resolve an agent's `session "<key>"` against the run's claim before
-//!     folding it (claude into a uuid it tells the CLI, codex into the key its remembered-id
-//!     map is stored under). The *resolution* is one semantic duplicated in two crates, so a
-//!     drift in either would silently split one conversation in two — asserted over one shared
-//!     adversarial key/claim list rather than two hand-written expectations.
+//! 12. *(retired)* — the claude and codex session-key resolution is one function now,
+//!     [`afkd_engine::worker::WorkerTask::session_key`], so there is no second copy to compare.
 //!
 //! 13. [`a_pool_spawn_folds_like_a_reload_add_on_both_surfaces`] — the add twin of criterion 8:
 //!     one service's card is *minted* by two frames, a reload's `added` verdict and the
@@ -2100,61 +2096,6 @@ fn reconnected_tree_equals_tree_connected_since_the_generation_began() {
         gen_a_back.len(),
         gen_a.len(),
         "the skipped generation's run still reads back in full",
-    );
-}
-
-/// The shared, adversarial `session` key / claim pairs both providers resolve. Realistic
-/// shapes an afkd fire actually produces — a bare reference, one embedded in a larger key,
-/// one repeated twice, a constant, a unicode/wide claim, a claim carrying `/` and `#` (the
-/// forge unit keys do), an empty claim, and the claimless cold-start case — plus a key
-/// whose literal text merely *looks* like the reference.
-fn session_key_fixture() -> Vec<(&'static str, Option<&'static str>)> {
-    vec![
-        ("@{run:thread}", Some("card-1OW0pvbF")),
-        ("groom-@{run:thread}", Some("card-1OW0pvbF")),
-        ("@{run:thread}/@{run:thread}", Some("card-1OW0pvbF")),
-        ("digest", Some("card-1OW0pvbF")),
-        ("digest", None),
-        ("@{run:thread}", Some("デプロイ 案件 #12")),
-        ("review-@{run:thread}", Some("afkd-sh/afkd#472")),
-        ("@{run:thread}", Some("")),
-        ("@{run:thread}", None),
-        ("groom-@{run:thread}", None),
-        ("@{run:threads}", Some("card-1")),
-        ("literal @{run:scratch_dir}", Some("card-1")),
-    ]
-}
-
-/// Criterion 12: the claude and codex providers resolve a `session` key identically.
-///
-/// Both crates own a `resolve_key(raw, claim)` because each folds the result differently
-/// afterwards — claude into a deterministic uuid it hands the CLI, codex into the key its
-/// `codex-sessions.json` entry lives under. The *resolution* is the same semantic in two
-/// places, and a drift would be invisible per-crate: one provider would start a second
-/// conversation for what the operator wrote as one. Asserted as equality between the two
-/// implementations over one shared fixture — never against a hand-written expected string.
-#[test]
-fn codex_and_claude_resolve_a_session_key_identically() {
-    let fixture = session_key_fixture();
-    for (raw, claim) in &fixture {
-        assert_eq!(
-            afkd_claude::session::resolve_key(raw, *claim),
-            afkd_codex::session::resolve_key(raw, *claim),
-            "the providers disagree on `session {raw:?}` with claim {claim:?}",
-        );
-    }
-    // Not vacuous: the fixture really exercises both arms — a substitution that changes the
-    // key, and the claimless cold-start fallback that yields none.
-    assert_eq!(
-        afkd_codex::session::resolve_key("groom-@{run:thread}", Some("card-1OW0pvbF")).as_deref(),
-        Some("groom-card-1OW0pvbF"),
-        "the reference is substituted, not passed through",
-    );
-    assert!(
-        fixture
-            .iter()
-            .any(|(raw, claim)| afkd_codex::session::resolve_key(raw, *claim).is_none()),
-        "the fixture covers the claimless cold-start fallback",
     );
 }
 

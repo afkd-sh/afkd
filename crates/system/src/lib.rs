@@ -22,6 +22,9 @@
 //!   [`afkd_engine::sandbox::LaunchPlan`] (the launcher prefix) before spawn.
 //!   With no backend installed, an unsandboxed spawn runs unchanged and a
 //!   sandboxed one **fails closed** (ADR-0011 §5).
+//! - [`agent::launch`] — the vendor-blind agent-CLI launch both worker providers
+//!   share: spawn through the chokepoint, feed stdin, drain stdout and stderr, reap,
+//!   deregister.
 //! - [`command::ShellCommandRunner`] — [`afkd_engine::command::CommandRunner`].
 //! - [`fs::RealFileSystem`] — [`afkd_engine::filesystem::FileSystem`].
 //! - [`worktree::GitWorktrees`] — [`afkd_engine::worktree::Worktrees`].
@@ -61,6 +64,7 @@
 #![warn(missing_docs)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod agent;
 pub mod cgroup;
 pub mod clock;
 pub mod command;

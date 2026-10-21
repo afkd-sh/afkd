@@ -14,7 +14,7 @@
 
 use std::path::PathBuf;
 
-use afkd_lang::{Agent, ConfigWarning, SettingsError, SettingsTree};
+use afkd_lang::{Agent, ConfigWarning, SettingsError};
 
 /// The effort levels the `claude` CLI accepts (`--effort`, verified v2.1.168).
 pub(crate) const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
@@ -71,7 +71,7 @@ pub(crate) const PERMISSION_MODES: [&str; 7] = [
 ];
 
 /// The settings keys the Claude worker recognizes; any other key is rejected
-/// with a "did you mean …?" hint via [`SettingsTree::reject_unknown`].
+/// with a "did you mean …?" hint via [`afkd_lang::SettingsTree::reject_unknown`].
 ///
 /// `tools`/`allowed_tools`/`disallowed_tools` (ADR-0013) are the tool-permission
 /// keys: only the *names* are validated here (recognized vs. unknown). Their
@@ -185,9 +185,8 @@ pub fn validate(agent: &Agent) -> Result<(ClaudeAgentConfig, Vec<ConfigWarning>)
         model,
         // `effort`/`permission_mode` stay hard errors — the `?` short-circuits before
         // the warnings are returned, so a bad one is a `SettingsError`, not a nudge.
-        effort: validate_member(s, "effort", &EFFORTS, "is not a recognized effort level")?,
-        permission_mode: validate_member(
-            s,
+        effort: s.opt_member("effort", &EFFORTS, "is not a recognized effort level")?,
+        permission_mode: s.opt_member(
             "permission_mode",
             &PERMISSION_MODES,
             "is not a recognized permission mode",
@@ -220,30 +219,11 @@ fn suggest_model(unknown: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Read an optional scalar setting and require it (when present) to be one of
-/// `allowed`, attaching the setting's source line to a rejection.
-fn validate_member(
-    s: &SettingsTree,
-    key: &str,
-    allowed: &[&str],
-    problem_suffix: &str,
-) -> Result<Option<String>, SettingsError> {
-    match s.opt_scalar(key) {
-        None => Ok(None),
-        Some(value) if allowed.contains(&value) => Ok(Some(value.to_string())),
-        Some(value) => Err(SettingsError {
-            key: key.to_string(),
-            line: s.line_of(key),
-            problem: format!("`{value}` {problem_suffix}"),
-        }),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    use afkd_lang::{SettingsEntry, SettingsValue};
+    use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
     use std::time::Duration;
 
     fn agent_with(entries: Vec<SettingsEntry>) -> Agent {

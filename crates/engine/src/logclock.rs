@@ -78,6 +78,24 @@ impl StampTime {
         out[18] = b'0' + (m % 10) as u8;
         out
     }
+
+    /// The best-effort milliseconds from `earlier` to this stamp, saturating at `0`. A
+    /// civil-time difference (not a monotonic one) — a DST discontinuity could skew it
+    /// ±1h, which is irrelevant to the best-effort trace durations that read it.
+    pub fn millis_since(self, earlier: StampTime) -> u64 {
+        (self.civil_ms() - earlier.civil_ms()).max(0) as u64
+    }
+
+    /// This stamp as milliseconds since an arbitrary fixed epoch — only **differences**
+    /// are meaningful. Days come from [`days_from_civil`](crate::schedule::days_from_civil);
+    /// the intra-day part is the obvious fold.
+    fn civil_ms(self) -> i64 {
+        let days = crate::schedule::days_from_civil(self.year, self.month, self.day);
+        (((days * 24 + i64::from(self.hour)) * 60 + i64::from(self.minute)) * 60
+            + i64::from(self.second))
+            * 1000
+            + i64::from(self.millis)
+    }
 }
 
 /// Write a two-digit zero-padded decimal of `v % 100` into `out[at..at + 2]`.

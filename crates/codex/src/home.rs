@@ -85,42 +85,31 @@ pub(crate) fn codex_home(task: &WorkerTask) -> Option<PathBuf> {
 /// Best-effort, exactly like the claude plugin manifest (ADR-0017 Revision policy):
 /// the caller logs a failure and proceeds — an agent that cannot reach its skills or
 /// its login still runs, and the CLI reports the auth problem itself.
+///
+/// The login is the host's own `auth.json` — under `$CODEX_HOME` when the daemon's
+/// environment sets one, else `~/.codex` — linked only when it exists and the run's
+/// home does not already carry one. A **symlink, never a copy**: codex rewrites
+/// `auth.json` in place when it refreshes a ChatGPT-plan token, and a copy would strand
+/// that refresh in a scratch dir the next run throws away. Silent on every failure — an
+/// API key in the environment is the other supported route, and codex reports a
+/// missing login itself.
 pub(crate) fn prepare(home: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(home)?;
     std::fs::write(home.join(CONFIG_FILE), CONFIG_MARKER)?;
-    link_auth(home);
-    Ok(())
-}
-
-/// Symlink the host's saved codex login into `home`, when it has one and the run's
-/// home does not already carry it.
-///
-/// A **symlink, never a copy**: codex rewrites `auth.json` in place when it refreshes
-/// a ChatGPT-plan token, and a copy would strand that refresh in a scratch dir the
-/// next run throws away. Silent on every failure — an API key in the environment is
-/// the other supported route, and codex reports a missing login itself.
-fn link_auth(home: &Path) {
-    let Some(source) = host_auth_file() else {
-        return;
+    let host = match std::env::var_os(CODEX_HOME_ENV) {
+        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+        _ => match std::env::var_os("HOME") {
+            Some(user) => PathBuf::from(user).join(".codex"),
+            None => return Ok(()),
+        },
     };
-    let link = home.join(AUTH_FILE);
+    let (source, link) = (host.join(AUTH_FILE), home.join(AUTH_FILE));
     // `symlink_metadata`, not `exists`: a dangling link from an earlier attempt is
     // still an entry in the way, and `symlink(2)` would fail on it anyway.
-    if link.symlink_metadata().is_ok() {
-        return;
+    if source.is_file() && link.symlink_metadata().is_err() {
+        let _ = std::os::unix::fs::symlink(source, link);
     }
-    let _ = std::os::unix::fs::symlink(source, link);
-}
-
-/// The host's own `auth.json`: under `$CODEX_HOME` when the daemon's environment sets
-/// one, else `~/.codex`. `None` when neither resolves to an existing file.
-fn host_auth_file() -> Option<PathBuf> {
-    let home = match std::env::var_os(CODEX_HOME_ENV) {
-        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
-        _ => PathBuf::from(std::env::var_os("HOME")?).join(".codex"),
-    };
-    let auth = home.join(AUTH_FILE);
-    auth.is_file().then_some(auth)
+    Ok(())
 }
 
 #[cfg(test)]

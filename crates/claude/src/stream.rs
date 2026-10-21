@@ -364,7 +364,7 @@ impl StreamState {
                         events.push(TraceEvent::Closed {
                             id: pending.node_id,
                             status,
-                            elapsed_ms: elapsed_ms(pending.started_at, now),
+                            elapsed_ms: now.millis_since(pending.started_at),
                             out,
                             cost: None,
                             turns: None,
@@ -401,35 +401,6 @@ fn pending_out(name: &str, input: &Value) -> PendingOut {
 /// The line count of an optional string field (`None` ⇒ `0`), by `str::lines`.
 fn line_count(field: Option<&str>) -> u64 {
     field.map_or(0, |s| s.lines().count() as u64)
-}
-
-/// The best-effort elapsed milliseconds between two civil stamps, saturating at `0`.
-/// A civil-time difference (not a monotonic one) — a DST discontinuity could skew it
-/// ±1h, which is irrelevant to best-effort trace durations.
-fn elapsed_ms(from: StampTime, to: StampTime) -> u64 {
-    (civil_ms(to) - civil_ms(from)).max(0) as u64
-}
-
-/// A civil [`StampTime`] as milliseconds since an arbitrary fixed epoch — only
-/// **differences** are meaningful. Days come from the proleptic-Gregorian
-/// days-from-civil algorithm (Hinnant); the intra-day part is the obvious fold.
-fn civil_ms(t: StampTime) -> i64 {
-    let days = days_from_civil(t.year, t.month, t.day);
-    ((((days * 24 + t.hour as i64) * 60 + t.minute as i64) * 60 + t.second as i64) * 1000)
-        + t.millis as i64
-}
-
-/// Days since 1970-01-01 for a proleptic-Gregorian civil date (Howard Hinnant's
-/// `days_from_civil`). Only used inside a difference, so the epoch choice is immaterial.
-fn days_from_civil(year: i32, month: u8, day: u8) -> i64 {
-    let y = i64::from(if month <= 2 { year - 1 } else { year });
-    let m = i64::from(month);
-    let d = i64::from(day);
-    let era = (if y >= 0 { y } else { y - 399 }) / 400;
-    let yoe = y - era * 400;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
 }
 
 /// Locate the terminal `{"type":"result"}` envelope in a `stream-json` `stdout`:

@@ -15,16 +15,14 @@
 //! run is checked by hand, never CI.
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader};
-use std::sync::mpsc;
+use std::io::BufRead;
 use std::sync::Arc;
-use std::thread;
 
-use afkd_engine::log::{LogSink, LogStream};
+use afkd_engine::log::LogSink;
 use afkd_engine::readiness::{DeclaresHostNeeds, HostRequirement};
 use afkd_engine::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
-use afkd_system::prefix::emit_line;
-use afkd_system::{drain_capturing, source_prefix, ChildProcessGroups, SpawnSpec, SpawnStdio};
+use afkd_system::agent::{self, emit_rendered};
+use afkd_system::{ChildProcessGroups, SpawnSpec, SpawnStdio};
 
 use crate::args::{build_args, PromptDelivery};
 use crate::settings::ClaudeAgentConfig;
@@ -41,18 +39,11 @@ pub struct ClaudeWorker {
 }
 
 impl ClaudeWorker {
-    /// A worker that runs the `claude` program with the given per-agent configs.
-    pub fn new(
-        process_groups: Arc<ChildProcessGroups>,
-        configs: BTreeMap<String, ClaudeAgentConfig>,
-    ) -> Self {
-        Self::with_program("claude", process_groups, configs)
-    }
-
-    /// A worker that runs `program` instead of `claude`, sharing `process_groups`.
+    /// A worker that runs `program` with the given per-agent configs, sharing
+    /// `process_groups`.
     ///
-    /// The default is `claude`; this seam exists so a test can point the worker
-    /// at a stub binary without invoking the real CLI.
+    /// Production runs `claude` ([`crate::build_worker`]); a test points the worker at
+    /// a stub binary without invoking the real CLI.
     pub fn with_program(
         program: impl Into<String>,
         process_groups: Arc<ChildProcessGroups>,
@@ -199,12 +190,12 @@ fn is_turn_limit(subtype: &str) -> bool {
 /// resulting trace nodes onto the handle (ADR-0068), stamped from the handle's clock.
 ///
 /// The returned `Vec<u8>` accumulates the untouched child bytes exactly as
-/// [`drain_capturing`] does, so `classify` / the diagnostic see the raw stream — the
+/// [`afkd_system::drain_capturing`] does, so `classify` / the diagnostic see the raw stream — the
 /// pure/effectful boundary (the bytes are never the decoder's rendered text). The
 /// rendered lines are streamed identically whether they come from the stateless
 /// [`crate::stream::decode_event`] (no trace) or the stateful `StreamState::feed`
 /// (trace): each is split on `\r\n`/`\r`/`\n` and each physical line is emitted through
-/// [`emit_line`] framed with `prefix`, so a multi-line decoded body wears the tag on
+/// [`emit_rendered`] framed with `prefix`, so a multi-line decoded body wears the tag on
 /// every line. With **both** `capture` and `trace` `None` (headless) nothing is streamed
 /// or correlated — a byte-identical plain drain to EOF.
 fn drain_decoding(
@@ -248,13 +239,13 @@ fn drain_decoding(
                             handle.emit(ev);
                         }
                         if let Some((sink, prefix)) = capture {
-                            stream_rendered(sink, prefix, &rendered);
+                            emit_rendered(sink, prefix, &rendered);
                         }
                     }
                     None => {
                         if let Some((sink, prefix)) = capture {
                             let rendered = crate::stream::decode_event(&line);
-                            stream_rendered(sink, prefix, &rendered);
+                            emit_rendered(sink, prefix, &rendered);
                         }
                     }
                 }
@@ -270,25 +261,6 @@ fn drain_decoding(
                 }
                 acc.extend_from_slice(&chunk);
             }
-        }
-    }
-}
-
-/// Frame each of an event's `rendered` lines onto `sink` with the source-tagged
-/// `prefix`. One event decodes to zero, one, or many rendered lines (a noise frame emits
-/// none — that is the suppression); each rendered line may itself carry several physical
-/// lines (a multi-line `tool_result` body), and an embedded `\r` is a line break too.
-/// Normalize CRs to LF first — the `\r\n`-before-`\r` order keeps a CRLF pair from
-/// synthesizing a spurious empty — then frame each physical line so every one wears the
-/// tag and is separately stamped.
-fn stream_rendered(sink: &dyn LogSink, prefix: &[u8], rendered: &[String]) {
-    for line in rendered {
-        let normalized = line.replace("\r\n", "\n").replace('\r', "\n");
-        for physical in normalized.split('\n') {
-            let mut framed = Vec::with_capacity(physical.len() + 1);
-            framed.extend_from_slice(physical.as_bytes());
-            framed.push(b'\n');
-            emit_line(sink, prefix, LogStream::Stdout, &framed);
         }
     }
 }
@@ -398,33 +370,17 @@ impl Worker for ClaudeWorker {
         if !matches!(collected.outcome, RunOutcome::Finished { .. }) && task.log_capture.is_none() {
             log_stderr(&task.agent_name, &collected.stderr);
         }
-        Ok(match session {
-            Some(plan) => with_session(collected.outcome, plan.id),
-            None => collected.outcome,
-        })
-    }
-}
-
-/// A [`RunOutcome::Finished`] that ran in the conversation `id`, which the resume and
-/// its create respawn share. Every other outcome passes through untouched.
-fn with_session(outcome: RunOutcome, id: String) -> RunOutcome {
-    match outcome {
-        RunOutcome::Finished {
-            turns,
-            cost,
-            tokens,
-            text,
-            session: _,
-            fields,
-        } => RunOutcome::Finished {
-            turns,
-            cost,
-            tokens,
-            text,
-            session: Some(id),
-            fields,
-        },
-        other => other,
+        let mut outcome = collected.outcome;
+        if let (
+            Some(plan),
+            RunOutcome::Finished {
+                session: ran_in, ..
+            },
+        ) = (session, &mut outcome)
+        {
+            *ran_in = Some(plan.id);
+        }
+        Ok(outcome)
     }
 }
 
@@ -472,10 +428,7 @@ fn is_resume_miss(c: &Collected) -> bool {
 /// — the worker tries resume first. `None` for a plain send when the setting is absent,
 /// or when a `@{run:thread}` key has no claim (the cold-start fallback).
 fn plan_session(cfg: &ClaudeAgentConfig, task: &WorkerTask) -> Option<crate::args::SessionArgs> {
-    let key = match &task.session {
-        Some(key) => key.clone(),
-        None => crate::session::resolve_key(cfg.session.as_deref()?, task.claim.as_deref())?,
-    };
+    let key = task.session_key(cfg.session.as_deref())?;
     let id = crate::session::session_id(task.service_name.as_deref(), &task.agent_name, &key);
     Some(crate::args::SessionArgs {
         mode: crate::args::SessionMode::Resume,
@@ -486,9 +439,8 @@ fn plan_session(cfg: &ClaudeAgentConfig, task: &WorkerTask) -> Option<crate::arg
 
 impl ClaudeWorker {
     /// Spawn `args`, drain both pipes to EOF, reap, and classify — the whole
-    /// spawn → reaper thread → `rx.recv()` → `classify` block, self-contained so the
-    /// session dispatch can call it twice (resume, then create on a miss). It owns the
-    /// process-group registration **and** deregister; nothing here borrows `&mut self`,
+    /// [`agent::launch`] → `classify` block, self-contained so the session dispatch can
+    /// call it twice (resume, then create on a miss). Nothing here borrows `&mut self`,
     /// so a second call is cheap. It does **not** log the stderr diagnostic — that is
     /// the caller's, applied to the finalized outcome only, so an intermediate
     /// resume-miss is not logged as a failure.
@@ -534,169 +486,81 @@ impl ClaudeWorker {
                 PromptDelivery::Streamed => SpawnStdio::PipedDuplex,
             });
 
-        // Spawn through the one shared chokepoint (ADR-0008 §7): the adapter
-        // owns process-group placement + registration there, so this launch and
-        // the shell-command launch are created in exactly one place. The engine
-        // (not this worker) owns the deadline that may kill this group; the
-        // tracked-group registration here is what lets that kill reach it.
-        // Carry the task's confinement stack to the chokepoint, where the adapter
-        // composes it and applies the launch plan before spawn (ADR-0011 §7).
-        let (mut child, pgid) =
-            match self
-                .process_groups
-                .spawn_in_group(&task.run_token, &spec, &task.sandbox)
-            {
-                Ok(pair) => pair,
-                Err(err) => {
-                    eprintln!(
-                        "afkd: could not launch worker for agent '{}': {err}",
-                        task.agent_name
-                    );
-                    return Collected {
-                        outcome: RunOutcome::NoReply,
-                        stderr: String::new(),
-                    };
-                }
-            };
-
-        // A reaper thread drains BOTH pipes to EOF and reaps the child, sending
-        // the captured output back.
-        //
-        // stderr is drained on its own thread, concurrently with stdout: claude
-        // can emit far more than a pipe buffer (64 KiB) holds, and a child that
-        // blocks mid-write to an unread stderr pipe would never reach stdout EOF
-        // — wedging both drains and the `wait` behind them. Reading both at once
-        // means the child can always make progress to exit.
-        //
-        // The **stdout** pipe is drained through `drain_decoding` (ADR-0035): it returns
-        // the complete raw JSONL bytes (fed to the result-envelope extractor + `classify`,
-        // exactly as the prior drain did) and, when a capture sink is present, decodes
-        // each `stream-json` event and streams the rendered, source-tagged line live into
-        // the service's log. The **stderr** pipe is drained raw through `drain_capturing`
-        // — `claude`'s stderr is not stream-json, so it is streamed verbatim — with the
-        // `[…:err]` source-tagged prefix. Both source tags name this run's agent;
-        // the sink is an `Arc`, cloned per thread. `None` headless ⇒ no streaming.
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
         // The pump half of a streamed launch (`crate::pump`): it owns the child's
         // stdin, writes the prompt as the opening message, relays whatever the run's
-        // inbox produces, and closes the pipe — which is what makes the child exit, so
-        // the reaper's `wait` below depends on this thread finishing. `None` on the
-        // positional path, where stdin is `/dev/null` and there is nothing to drive.
-        let beat = Arc::new(crate::pump::TurnBeat::new());
-        let pump = match delivery {
-            PromptDelivery::Positional => None,
-            PromptDelivery::Streamed => child.stdin.take().map(|stdin| {
-                let (beat, inbox, prompt) =
-                    (Arc::clone(&beat), task.inbox.clone(), task.prompt.clone());
-                thread::spawn(move || crate::pump::pump(stdin, &beat, &inbox, &prompt))
-            }),
-        };
-        // The drain ticks the beat only when a pump is listening; without one the
-        // scan is pure cost.
-        let drain_beat = pump.is_some().then(|| Arc::clone(&beat));
-        let out_capture = task.log_capture.as_ref().map(|c| {
-            (
-                Arc::clone(&c.sink),
-                source_prefix(c.prefix.as_ref(), &task.agent_name, LogStream::Stdout),
-            )
-        });
-        let err_capture = task.log_capture.as_ref().map(|c| {
-            (
-                Arc::clone(&c.sink),
-                source_prefix(c.prefix.as_ref(), &task.agent_name, LogStream::Stderr),
-            )
-        });
-        // The trace seam (ADR-0068): when the run carries a trace handle, the stdout
-        // drain projects each tool call into a node parented under this agent's node
-        // (`trace_parent`). Cloned before the reaper closure captures it. `None` ⇒ no
-        // correlation (the headless/unit path, byte-identical drain).
-        let out_trace = task.trace.clone();
-        let trace_parent = task.trace_parent;
-        let (tx, rx) = mpsc::channel();
-        let reaper = thread::spawn(move || {
-            let stderr_drain = thread::spawn(move || match stderr {
-                Some(err) => {
-                    drain_capturing(
-                        BufReader::new(err),
-                        err_capture
-                            .as_ref()
-                            .map(|(sink, prefix)| (sink.as_ref(), prefix.as_slice())),
-                        LogStream::Stderr,
-                        None,
-                        true,
-                    )
-                    .1
-                }
-                None => Vec::new(),
-            });
-            let buf = match stdout {
-                Some(out) => drain_decoding(
-                    BufReader::new(out),
-                    out_capture
-                        .as_ref()
-                        .map(|(sink, prefix)| (sink.as_ref(), prefix.as_slice())),
-                    out_trace.as_ref().map(|handle| (handle, trace_parent)),
-                    drain_beat.as_deref(),
-                ),
-                None => {
-                    // No stdout to read means no EOF will ever be observed, so release
-                    // a waiting pump here instead.
-                    if let Some(beat) = &drain_beat {
-                        beat.closed();
-                    }
-                    Vec::new()
-                }
-            };
-            let errbuf = stderr_drain.join().unwrap_or_default();
-            let _ = child.wait();
-            let _ = tx.send((buf, errbuf));
-        });
-
-        // Block on the reaper: the engine bounds this call against the agent's
-        // deadline on a thread above us and, on expiry, kills our process group
-        // (via the adapter), which makes the child exit and the reaper return.
-        let collected = match rx.recv() {
-            Ok((stdout, stderr)) => {
-                // Under `stream-json` the stdout is JSONL, not one envelope: locate the
-                // terminal `result` line and feed only that to the unchanged `classify`
-                // (a stream with no result line → `classify("")` → `NoReply`). A success
-                // with background work still pending at that line is abandoned instead.
-                let stdout_str = String::from_utf8_lossy(&stdout);
-                let outcome = abandon_if_pending(
-                    classify(crate::stream::result_envelope(&stdout_str).unwrap_or("")),
-                    crate::stream::pending_background_tasks(&stdout_str),
-                );
-                // Carry the raw stderr back to the caller: it decides whether this is a
-                // resume-miss worth respawning (its marker vs. a genuine empty reply) and
-                // whether to log the headless diagnostic — neither belongs to one spawn.
-                Collected {
-                    outcome,
-                    stderr: String::from_utf8_lossy(&stderr).into_owned(),
-                }
-            }
-            Err(_) => Collected {
-                outcome: RunOutcome::NoReply,
-                stderr: String::new(),
-            },
-        };
-        let _ = reaper.join();
-        // Join the pump so its pipe is closed before we return; it has already finished
-        // on every path (it closes the pipe, the child exits, the drain hits EOF, the
-        // reaper reaps). Its count is deliberately not logged here: a raw `eprintln!`
+        // inbox produces, and closes the pipe — which is what makes the child exit.
+        // `None` on the positional path, where stdin is `/dev/null` and there is
+        // nothing to drive. Its count is deliberately not logged: a raw `eprintln!`
         // would corrupt the alternate screen under a capture sink (ADR-0027 OQ2), and
         // the producer already narrates each delivery through the run's own sink.
-        if let Some(pump) = pump {
-            let _ = pump.join();
+        let (pump, drain_beat) = match delivery {
+            PromptDelivery::Positional => (None, None),
+            PromptDelivery::Streamed => {
+                let beat = Arc::new(crate::pump::TurnBeat::default());
+                let (pump_beat, inbox, prompt) =
+                    (Arc::clone(&beat), task.inbox.clone(), task.prompt.clone());
+                let pump: Box<dyn FnOnce(std::process::ChildStdin) + Send> =
+                    Box::new(move |stdin| {
+                        crate::pump::pump(stdin, &pump_beat, &inbox, &prompt);
+                    });
+                // The drain ticks the beat only when a pump is listening; without one
+                // the scan is pure cost.
+                (Some(pump), Some(beat))
+            }
+        };
+        // The **stdout** pipe is drained through `drain_decoding` (ADR-0035): it returns
+        // the complete raw JSONL bytes (fed to the result-envelope extractor +
+        // `classify`) and, when a capture sink is present, decodes each `stream-json`
+        // event and streams the rendered, source-tagged line live into the service's
+        // log; `claude`'s stderr is not stream-json, so the launch streams it verbatim.
+        // The trace seam (ADR-0068): when the run carries a trace handle, the drain
+        // projects each tool call into a node parented under this agent's node
+        // (`trace_parent`). `None` ⇒ no correlation (the headless/unit path,
+        // byte-identical drain).
+        let (trace, trace_parent) = (task.trace.clone(), task.trace_parent);
+        let drained = agent::launch(
+            &self.process_groups,
+            task,
+            &spec,
+            pump,
+            move |out, capture| {
+                drain_decoding(
+                    out,
+                    capture,
+                    trace.as_ref().map(|handle| (handle, trace_parent)),
+                    drain_beat.as_deref(),
+                )
+            },
+        );
+        let Some(drained) = drained else {
+            return Collected {
+                outcome: RunOutcome::NoReply,
+                stderr: String::new(),
+            };
+        };
+        // Under `stream-json` the stdout is JSONL, not one envelope: locate the terminal
+        // `result` line and feed only that to the unchanged `classify` (a stream with no
+        // result line → `classify("")` → `NoReply`). A success with background work still
+        // pending at that line is abandoned instead.
+        let stdout = String::from_utf8_lossy(&drained.stdout);
+        let outcome = abandon_if_pending(
+            classify(crate::stream::result_envelope(&stdout).unwrap_or("")),
+            crate::stream::pending_background_tasks(&stdout),
+        );
+        // Carry the raw stderr back to the caller: it decides whether this is a
+        // resume-miss worth respawning (its marker vs. a genuine empty reply) and whether
+        // to log the headless diagnostic — neither belongs to one spawn.
+        Collected {
+            outcome,
+            stderr: drained.stderr,
         }
-        self.process_groups.deregister(pgid);
-        collected
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use afkd_engine::log::LogStream;
     use afkd_engine::sandbox::{LaunchPlan, SandboxPolicy, SandboxStack};
     use afkd_engine::testutil::RecordingSink;
     use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
@@ -837,10 +701,12 @@ mod tests {
     }
 
     #[test]
-    fn new_defaults_the_program_to_claude() {
-        // The `new` constructor defaults the program to `claude` (the production
-        // entry point); `host_requirements` then names that default program.
-        let worker = ClaudeWorker::new(ChildProcessGroups::new(), BTreeMap::new());
+    fn build_worker_launches_the_claude_program() {
+        // `build_worker` (the production entry point) names the `claude` program;
+        // `host_requirements` then names it too, which is what `doctor` probes.
+        let worker = crate::build_worker(&[], ChildProcessGroups::new())
+            .unwrap()
+            .0;
         match &worker.host_requirements()[0] {
             HostRequirement::Executable { program, .. } => assert_eq!(program, "claude"),
             other => panic!("expected an Executable requirement, got {other:?}"),

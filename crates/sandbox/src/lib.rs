@@ -43,7 +43,7 @@
 #![warn(missing_docs)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use afkd_engine::sandbox::{SandboxStack, SpawnDirs};
@@ -52,7 +52,7 @@ use afkd_lang::{SettingsTree, SettingsValue};
 // Re-export the OS-free confinement data types the port deals in, so a backend
 // depending on `afkd-sandbox` gets them (and the [`Confiner`] port) from one place.
 // They live in `engine` (OS-free carriage, ADR-0011 §7).
-pub use afkd_engine::sandbox::{ConfinementError, LaunchPlan, SpawnDirs as Dirs};
+pub use afkd_engine::sandbox::{ConfinementError, LaunchPlan};
 
 /// The `network` intent key (ADR-0011 §4.1).
 const KEY_NETWORK: &str = "network";
@@ -523,39 +523,27 @@ fn meet_network(levels: &[LevelPolicy]) -> NetworkMode {
 fn meet_fs(levels: &[LevelPolicy]) -> BTreeMap<PathBuf, FsMode> {
     let set: Vec<&[(PathBuf, FsMode)]> = levels.iter().filter_map(|l| l.fs.as_deref()).collect();
 
-    // Secure default: no level set fs ⇒ empty (structural dirs added afterwards).
-    if set.is_empty() {
-        return BTreeMap::new();
-    }
+    // Candidate paths: the union of every declared prefix across the set levels. No
+    // level set fs ⇒ no candidate ⇒ the secure default, an empty grant (structural dirs
+    // added afterwards).
+    let candidates: BTreeSet<&PathBuf> = set
+        .iter()
+        .flat_map(|grant| grant.iter().map(|(path, _)| path))
+        .collect();
 
-    // Candidate paths: the union of every declared prefix across the set levels.
-    let mut candidates: BTreeMap<PathBuf, ()> = BTreeMap::new();
-    for grant in &set {
-        for (path, _) in *grant {
-            candidates.insert(path.clone(), ());
-        }
-    }
-
-    // Pointwise meet at each candidate path across ALL set levels.
-    let mut composed: BTreeMap<PathBuf, FsMode> = BTreeMap::new();
-    for path in candidates.keys() {
-        let mut mode: Option<FsMode> = Some(FsMode::ReadWrite); // ⊤ for the fold
-        for grant in &set {
-            // `None` here = this level grants "none" at `path` ⇒ meet collapses
-            // to none; the path drops out entirely (the §4.2 disjoint footgun).
-            mode = match (mode, level_access(grant, path)) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                _ => None,
-            };
-            if mode.is_none() {
-                break;
-            }
-        }
-        if let Some(m) = mode {
-            composed.insert(path.clone(), m);
-        }
-    }
-    composed
+    // Pointwise meet at each candidate path across ALL set levels, folded from ⊤
+    // (read-write). A level granting "none" at `path` (`None`) collapses the meet to
+    // none; the path drops out entirely (the §4.2 disjoint footgun).
+    candidates
+        .into_iter()
+        .filter_map(|path| {
+            set.iter()
+                .try_fold(FsMode::ReadWrite, |mode, grant| {
+                    Some(mode.min(level_access(grant, path)?))
+                })
+                .map(|mode| (path.clone(), mode))
+        })
+        .collect()
 }
 
 /// One level's **access function** evaluated at `path` (ADR-0011 §4.2): the mode of
@@ -568,17 +556,13 @@ fn meet_fs(levels: &[LevelPolicy]) -> BTreeMap<PathBuf, FsMode> {
 fn level_access(grant: &[(PathBuf, FsMode)], path: &Path) -> Option<FsMode> {
     grant
         .iter()
-        .filter(|(prefix, _)| is_prefix_of(prefix, path))
+        // A declared prefix covers `path` when it is an ancestor-or-equal of it,
+        // component-wise (ADR-0011 §4.2 prefix semantics).
+        .filter(|(prefix, _)| path.starts_with(prefix))
         // Longest matching prefix wins (most specific); tie-break is impossible
         // since paths in a level's grant are distinct.
         .max_by_key(|(prefix, _)| prefix.components().count())
         .map(|(_, mode)| *mode)
-}
-
-/// Whether `prefix` is an ancestor-or-equal of `path` (component-wise), so a
-/// declared prefix covers `path` (ADR-0011 §4.2 prefix semantics).
-fn is_prefix_of(prefix: &Path, path: &Path) -> bool {
-    path.starts_with(prefix)
 }
 
 /// Late-bind any deferred `@{run:KEY}` path in the composed `fs` map against the run's

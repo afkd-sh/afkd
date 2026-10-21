@@ -156,7 +156,8 @@ pub(crate) fn build_args(
     // on an unconfined run too, so scratch rides here unconditionally even though a
     // confining backend binds it only when the policy names it (ADR-0011 §4.3).
     for dir in add_dirs {
-        push_dir(&mut args, dir);
+        args.push("--add-dir".to_string());
+        args.push(dir.to_string_lossy().into_owned());
     }
 
     // A literal `--` ends option parsing before the prompt positional. Without
@@ -176,12 +177,6 @@ pub(crate) fn build_args(
         args.push(prompt.to_string());
     }
     args
-}
-
-/// Append a `--add-dir <dir>` pair for one granted directory.
-fn push_dir(args: &mut Vec<String>, dir: &Path) {
-    args.push("--add-dir".to_string());
-    args.push(dir.to_string_lossy().into_owned());
 }
 
 /// Append a variadic `<flag> <value…>` group, or nothing when the list is empty.

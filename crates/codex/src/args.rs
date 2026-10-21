@@ -12,19 +12,8 @@
 
 use crate::settings::CodexAgentConfig;
 
-/// A decided session launch: the codex **thread id** this run resumes. Built by the
-/// worker from [`crate::store`]; consumed by [`build_args`].
-///
-/// Codex mints its own ids and has no `--session-id`, so there is no "create under a
-/// chosen id" mode to carry — a cold launch is simply `None`, and the resume-vs-cold
-/// *decision* lives in [`crate::worker`] so `build_args` stays a pure emitter.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SessionArgs {
-    /// The codex thread id to continue (`codex exec resume <id>`).
-    pub thread_id: String,
-}
-
-/// Build the `codex` argument vector for a run.
+/// Build the `codex` argument vector for a run, continuing the thread id `resume` when
+/// it is `Some`.
 ///
 /// ```text
 /// codex exec [resume <thread-id>]
@@ -56,18 +45,22 @@ pub(crate) struct SessionArgs {
 /// `danger-full-access` it imposes no path restriction of its own, so agent reach is
 /// the OS sandbox alone (ADR-0011 §4.3). `session` is not a flag either — it resolves
 /// to the `resume` positional through the provider's key → thread-id map.
+///
+/// Codex mints its own ids and has no `--session-id`, so there is no "create under a
+/// chosen id" mode to carry — a cold launch is simply `None`, and the resume-vs-cold
+/// *decision* lives in [`crate::worker`] so `build_args` stays a pure emitter.
 pub(crate) fn build_args(
     cfg: &CodexAgentConfig,
     prompt: &str,
-    session: Option<&SessionArgs>,
+    resume: Option<&str>,
 ) -> Vec<String> {
     let mut args = vec!["exec".to_string()];
 
     // The resume id is a **positional of the `exec` subcommand**
     // (`codex exec resume <SESSION_ID> "<prompt>"`), so it precedes every option.
-    if let Some(session) = session {
+    if let Some(thread_id) = resume {
         args.push("resume".to_string());
-        args.push(session.thread_id.clone());
+        args.push(thread_id.to_string());
     }
 
     args.push("--json".to_string());
@@ -168,10 +161,11 @@ mod tests {
     fn resume_emits_the_thread_id_positionally_after_exec() {
         // `codex exec resume <id> …`: the subcommand positional pair sits immediately
         // after `exec`, ahead of every option, and the prompt still trails a `--`.
-        let session = SessionArgs {
-            thread_id: "0199a213-81c0-7800-8aa1-bbab2a035a53".into(),
-        };
-        let args = build_args(&cfg(Some("gpt-5.1-codex"), None), "go on", Some(&session));
+        let args = build_args(
+            &cfg(Some("gpt-5.1-codex"), None),
+            "go on",
+            Some("0199a213-81c0-7800-8aa1-bbab2a035a53"),
+        );
         assert_eq!(
             args,
             vec![
@@ -213,12 +207,9 @@ mod tests {
         // Two negatives the vector equalities above already carry, named so the reason
         // survives: `--ephemeral` would delete the rollout a later `resume` needs, and
         // codex has no `--add-dir` analogue — agent reach is the OS sandbox alone.
-        let session = SessionArgs {
-            thread_id: "t-1".into(),
-        };
         for args in [
             build_args(&cfg(None, None), "p", None),
-            build_args(&cfg(Some("m"), Some("low")), "p", Some(&session)),
+            build_args(&cfg(Some("m"), Some("low")), "p", Some("t-1")),
         ] {
             assert!(!args.iter().any(|a| a == "--ephemeral"), "{args:?}");
             assert!(!args.iter().any(|a| a == "--add-dir"), "{args:?}");

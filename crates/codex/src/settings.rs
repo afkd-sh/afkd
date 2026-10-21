@@ -14,7 +14,7 @@
 //! `disallowed_tools`/`permission_mode` are simply not codex keys and fall out as
 //! unknown settings with a "did you mean …?" hint.
 
-use afkd_lang::{Agent, SettingsError, SettingsTree};
+use afkd_lang::{Agent, SettingsError};
 
 /// The reasoning-effort levels the `codex` CLI accepts (`model_reasoning_effort`,
 /// read from its published config schema for 0.147.0).
@@ -24,14 +24,8 @@ use afkd_lang::{Agent, SettingsError, SettingsTree};
 pub(crate) const EFFORTS: [&str; 5] = ["minimal", "low", "medium", "high", "xhigh"];
 
 /// The settings keys the Codex worker recognizes; any other key is rejected with a
-/// "did you mean …?" hint via [`SettingsTree::reject_unknown`].
+/// "did you mean …?" hint via [`afkd_lang::SettingsTree::reject_unknown`].
 const ALLOWED_KEYS: &[&str] = &["effort", "model", "session"];
-
-/// The subset of [`ALLOWED_KEYS`] a `worker codex { … }` block may write **more than
-/// once**: **none**. All three keys are single-valued, so a repeat is a fault rather
-/// than a silently-dropped second line. Declared rather than inlined at the call site —
-/// like [`DURATION_KEYS`], "repeats nothing" is a thing a provider *says*.
-const REPEATABLE_KEYS: &[&str] = &[];
 
 /// The subset of [`ALLOWED_KEYS`] this worker reads as a **duration** (ADR-0028
 /// amendment): **none**. An agent's `timeout` is a typed core field, never carried in
@@ -84,43 +78,26 @@ pub struct CodexAgentConfig {
 /// name with no recognition list at all.
 pub fn validate(agent: &Agent) -> Result<CodexAgentConfig, SettingsError> {
     let s = &agent.settings;
-    s.reject_unknown(ALLOWED_KEYS, REPEATABLE_KEYS)?;
+    // No key repeats: all three are single-valued, so a second line of one is a fault
+    // rather than a silently-dropped repeat.
+    s.reject_unknown(ALLOWED_KEYS, &[])?;
     Ok(CodexAgentConfig {
         // The model passes through verbatim — the CLI accepts an open set, and afkd
         // keeps no codex model catalog (see the field doc).
         model: s.opt_scalar("model").map(str::to_string),
         // `effort` is a hard enum: the `?` short-circuits on an unknown level.
-        effort: validate_member(s, "effort", &EFFORTS, "is not a recognized effort level")?,
+        effort: s.opt_member("effort", &EFFORTS, "is not a recognized effort level")?,
         // The session key forwards verbatim — its `@{run:thread}` (if any) is resolved
         // at run-time by the worker (ADR-0067); nothing to validate here.
         session: s.opt_scalar("session").map(str::to_string),
     })
 }
 
-/// Read an optional scalar setting and require it (when present) to be one of
-/// `allowed`, attaching the setting's source line to a rejection.
-fn validate_member(
-    s: &SettingsTree,
-    key: &str,
-    allowed: &[&str],
-    problem_suffix: &str,
-) -> Result<Option<String>, SettingsError> {
-    match s.opt_scalar(key) {
-        None => Ok(None),
-        Some(value) if allowed.contains(&value) => Ok(Some(value.to_string())),
-        Some(value) => Err(SettingsError {
-            key: key.to_string(),
-            line: s.line_of(key),
-            problem: format!("`{value}` {problem_suffix}"),
-        }),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    use afkd_lang::{SettingsEntry, SettingsValue};
+    use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
     use std::time::Duration;
 
     fn agent_with(entries: Vec<SettingsEntry>) -> Agent {

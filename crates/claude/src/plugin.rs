@@ -32,15 +32,10 @@ pub(crate) fn manifest_path(plugin_dir: &Path) -> PathBuf {
     plugin_dir.join(PLUGIN_META_DIR).join(PLUGIN_MANIFEST)
 }
 
-/// The manifest JSON body for the staged skills plugin. Minimal by design: a
-/// `--plugin-dir` plugin needs only a `name` to load; the skills themselves are
-/// discovered from the flat `skills/` dir the engine staged into.
-pub(crate) fn manifest_contents() -> String {
-    format!("{{\n  \"name\": \"{PLUGIN_NAME}\"\n}}\n")
-}
-
 /// Write the plugin manifest into `plugin_dir` so the CLI loads the staged skills
-/// (ADR-0017 Revision §2). Creates the `.claude-plugin/` parent. Host-side and
+/// (ADR-0017 Revision §2). Creates the `.claude-plugin/` parent. The body is minimal by
+/// design: a `--plugin-dir` plugin needs only a `name` to load; the skills themselves
+/// are discovered from the flat `skills/` dir the engine staged into. Host-side and
 /// unconfined: this writes only under the run's own scratch (ADR-0019 §2).
 ///
 /// Best-effort by the same policy as skill staging (Revision "What does NOT
@@ -50,7 +45,7 @@ pub(crate) fn write_manifest(plugin_dir: &Path) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(path, manifest_contents())
+    std::fs::write(path, format!("{{\n  \"name\": \"{PLUGIN_NAME}\"\n}}\n"))
 }
 
 #[cfg(test)]
@@ -68,7 +63,7 @@ mod tests {
 
     /// The manifest lands under the meta dir and is loadable — and the body's two
     /// properties (valid JSON, naming the plugin) are asserted here, against the
-    /// bytes actually on disk, rather than against `manifest_contents()` in memory.
+    /// bytes actually on disk.
     #[test]
     fn write_manifest_creates_the_meta_dir_and_a_loadable_manifest() {
         let dir = tempfile::TempDir::new().unwrap();

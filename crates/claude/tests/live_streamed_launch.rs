@@ -72,7 +72,7 @@ fn a_message_delivered_mid_run_changes_what_the_live_agent_does() {
             ..Default::default()
         },
     );
-    let worker = ClaudeWorker::new(ChildProcessGroups::new(), configs);
+    let worker = ClaudeWorker::with_program("claude", ChildProcessGroups::new(), configs);
     let outcome = worker.run(&task).expect("the run does not error");
     producer.join().expect("the producer thread");
 

@@ -188,13 +188,6 @@ fn default_arg(fields: &Map<String, Value>) -> String {
         .map_or_else(|| "…".to_string(), ToString::to_string)
 }
 
-/// Whether a completed item reports a failure: an explicit `failed` status, or a
-/// non-zero exit code. Both are defensive reads — absent ⇒ `Ok`, never a fabricated
-/// failure.
-fn item_failed(item: &Item) -> bool {
-    item.status.as_deref() == Some("failed") || item.exit_code.is_some_and(|code| code != 0)
-}
-
 /// A stateful, pure correlator over a `--json` stream: alongside each line's rendered
 /// lines (byte-identical to [`decode_event`]), it pairs every `item.started` with its
 /// `item.completed` **by `item.id`** and emits the [`TraceEvent`]s an attached run
@@ -252,7 +245,11 @@ impl StreamState {
     /// completion whose id was never opened here is ignored (no fabricated node).
     fn correlate(&mut self, frame: &Frame, now: StampTime) -> Vec<TraceEvent> {
         match frame {
-            Frame::ItemStarted { item } if is_tool_item(item) => {
+            // Only a **tool call** opens a node — anything but the agent's own message
+            // and its reasoning, which are prose rather than work.
+            Frame::ItemStarted { item }
+                if !matches!(item.kind.as_str(), AGENT_MESSAGE | REASONING) =>
+            {
                 let node_id = self.ids.fetch_add(1, Ordering::Relaxed);
                 self.open.insert(
                     item.id.clone(),
@@ -278,14 +275,18 @@ impl StreamState {
                 let Some(pending) = self.open.remove(&item.id) else {
                     return Vec::new();
                 };
-                let status = match item_failed(item) {
+                // A failure is an explicit `failed` status or a non-zero exit code. Both
+                // are defensive reads — absent ⇒ `Ok`, never a fabricated failure.
+                let failed = item.status.as_deref() == Some("failed")
+                    || item.exit_code.is_some_and(|code| code != 0);
+                let status = match failed {
                     true => NodeStatus::Failed,
                     false => NodeStatus::Ok,
                 };
                 vec![TraceEvent::Closed {
                     id: pending.node_id,
                     status,
-                    elapsed_ms: elapsed_ms(pending.started_at, now),
+                    elapsed_ms: now.millis_since(pending.started_at),
                     // Sized from the output the item actually reported; a completion
                     // with none reports no size rather than a fabricated zero.
                     out: item
@@ -300,41 +301,6 @@ impl StreamState {
             _ => Vec::new(),
         }
     }
-}
-
-/// Whether an item is a **tool call** — anything but the agent's own message and its
-/// reasoning, which are prose rather than work and get no node of their own.
-fn is_tool_item(item: &Item) -> bool {
-    !matches!(item.kind.as_str(), AGENT_MESSAGE | REASONING)
-}
-
-/// The best-effort elapsed milliseconds between two civil stamps, saturating at `0`.
-/// A civil-time difference (not a monotonic one) — a DST discontinuity could skew it
-/// ±1h, which is irrelevant to best-effort trace durations.
-fn elapsed_ms(from: StampTime, to: StampTime) -> u64 {
-    (civil_ms(to) - civil_ms(from)).max(0) as u64
-}
-
-/// A civil [`StampTime`] as milliseconds since an arbitrary fixed epoch — only
-/// **differences** are meaningful. Days come from the proleptic-Gregorian
-/// days-from-civil algorithm (Hinnant); the intra-day part is the obvious fold.
-fn civil_ms(t: StampTime) -> i64 {
-    let days = days_from_civil(t.year, t.month, t.day);
-    ((((days * 24 + t.hour as i64) * 60 + t.minute as i64) * 60 + t.second as i64) * 1000)
-        + t.millis as i64
-}
-
-/// Days since 1970-01-01 for a proleptic-Gregorian civil date (Howard Hinnant's
-/// `days_from_civil`). Only used inside a difference, so the epoch choice is immaterial.
-fn days_from_civil(year: i32, month: u8, day: u8) -> i64 {
-    let y = i64::from(if month <= 2 { year - 1 } else { year });
-    let m = i64::from(month);
-    let d = i64::from(day);
-    let era = (if y >= 0 { y } else { y - 399 }) / 400;
-    let yoe = y - era * 400;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
 }
 
 /// The terminal event types a run ends on. `turn.completed` is the success; the other

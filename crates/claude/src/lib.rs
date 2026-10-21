@@ -104,7 +104,10 @@ pub fn build_worker(
         configs.insert(agent.name.clone(), config);
         warnings.append(&mut agent_warnings);
     }
-    Ok((ClaudeWorker::new(process_groups, configs), warnings))
+    Ok((
+        ClaudeWorker::with_program("claude", process_groups, configs),
+        warnings,
+    ))
 }
 
 #[cfg(test)]

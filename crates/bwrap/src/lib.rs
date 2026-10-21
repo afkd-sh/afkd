@@ -168,87 +168,82 @@ impl Confiner for BwrapConfiner {
     /// **closed**, never a silent under-confinement. The plan carries no env
     /// additions: the argv prefix is the whole mechanism.
     fn confine(&self, policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
+        // The always-present prefix, in documented order:
+        // - `--die-with-parent` is one `prctl(PR_SET_PDEATHSIG, SIGKILL)` on the process
+        //   bwrap execs. PDEATHSIG is NOT inherited across a fork, so on its own it ties
+        //   only bwrap's own child to us — anything that child backgrounds, daemonizes or
+        //   `setsid`s survives us.
+        // - `--unshare-pid` is what makes the WHOLE tree die with the step: bwrap forks
+        //   into the new namespace, the parent becomes pid 1 (carrying the PDEATHSIG
+        //   above) and the command runs as pid 2; when the command exits the monitor
+        //   exits, pid 1 is killed, and the kernel tears down every process left in the
+        //   namespace. It is also what makes the `--proc` mount below *private*:
+        //   bubblewrap bind-mounts the HOST's procfs while the pid namespace is shared.
+        //   Mechanism, not policy — no DSL key, no axis, no opt-out (ADR-0011 §4.4
+        //   amendment). The cost is that pids inside a sandbox are namespace-local.
+        // - `--proc /proc` + `--dev /dev` give the child a **private, minimal** `/proc`
+        //   and `/dev` (ADR-0011 §4.2): `/dev` synthesized by bwrap and `/proc` private by
+        //   virtue of the pid namespace, NOT host bind-mounts, so deny-by-default holds
+        //   (the child sees its own proc/dev, not the host's). Mandatory for a *usable*
+        //   sandbox: without `/dev/null`, stdio redirection — including the chokepoint's
+        //   own null stdin — fails, and most tooling reads `/proc`. Proven necessary by
+        //   the live test; kept to these two mounts only.
+        let mut argv: Vec<String> = vec![
+            BWRAP.to_string(),
+            "--die-with-parent".to_string(),
+            "--unshare-pid".to_string(),
+            "--proc".to_string(),
+            "/proc".to_string(),
+            "--dev".to_string(),
+            "/dev".to_string(),
+        ];
+
+        // Network (ADR-0011 §4.1): `None`/`Loopback` unshare the net namespace;
+        // `Host` deliberately does not, leaving full host network. `Loopback`'s relay
+        // plumbing is deferred (ADR-0008 §12), so for v1 it is namespace isolation —
+        // the same flag as `None`.
+        if matches!(policy.network, NetworkMode::None | NetworkMode::Loopback) {
+            argv.push("--unshare-net".to_string());
+        }
+
+        // Filesystem, deny-by-default (ADR-0011 §4.2). The composed `fs` is the whole
+        // grant (sorted, one entry per visible path), already including the structural
+        // dirs forced read-write (§4.3): read-only entries are visible but not
+        // writable; read-write entries are writable. The flag is `bind_flag`'s call —
+        // the one place a read-write grant under `/dev` becomes a *device* bind.
+        for (path, mode) in &policy.fs {
+            let p = path.to_string_lossy().into_owned();
+            argv.push(bind_flag(path, *mode).to_string());
+            argv.push(p.clone());
+            argv.push(p);
+        }
+
+        // usrmerge reconstruction (host probe — see crate docs). AFTER the binds: on a
+        // merged-/usr host `/bin /lib /lib64 /sbin` are symlinks into `/usr`, but
+        // binding `/usr` does NOT recreate them, so a `/usr`-only policy leaves the
+        // child with no `/bin/sh` and no dynamic loader (`/lib64/ld-linux-*.so`) — every
+        // dynamically-linked exec fails with "No such file or directory". We re-add the
+        // host's own top-level symlinks with `--symlink`, layered over the already-bound
+        // paths (bwrap applies argv in order; the target must be bound first). This binds
+        // nothing — a recreated link only resolves to what an existing bind already
+        // exposed, at that bind's mode — so it cannot widen access. Emitted before the
+        // terminator. Fully additive and fail-tolerant: any probe error is skipped and
+        // never blocks the spawn or alters a policy bind (ADR-0011 §5, fail-closed).
+        let fs_map: BTreeMap<PathBuf, FsMode> = policy.fs.iter().cloned().collect();
+        for (target, link) in usrmerge_links(&fs_map) {
+            argv.push("--symlink".to_string());
+            argv.push(target.to_string_lossy().into_owned());
+            argv.push(link.to_string_lossy().into_owned());
+        }
+
+        // End bwrap's options: everything after `--` is the program to run, which the
+        // chokepoint appends (`program ++ args`).
+        argv.push("--".to_string());
         Ok(LaunchPlan {
-            launcher: to_launcher(policy),
+            launcher: argv,
             env: Vec::new(),
         })
     }
-}
-
-/// Assemble the `bwrap` argv prefix for an already-composed [`ResolvedPolicy`].
-fn to_launcher(policy: &ResolvedPolicy) -> Vec<String> {
-    // The always-present prefix, in documented order:
-    // - `--die-with-parent` is one `prctl(PR_SET_PDEATHSIG, SIGKILL)` on the process
-    //   bwrap execs. PDEATHSIG is NOT inherited across a fork, so on its own it ties
-    //   only bwrap's own child to us — anything that child backgrounds, daemonizes or
-    //   `setsid`s survives us.
-    // - `--unshare-pid` is what makes the WHOLE tree die with the step: bwrap forks
-    //   into the new namespace, the parent becomes pid 1 (carrying the PDEATHSIG
-    //   above) and the command runs as pid 2; when the command exits the monitor
-    //   exits, pid 1 is killed, and the kernel tears down every process left in the
-    //   namespace. It is also what makes the `--proc` mount below *private*:
-    //   bubblewrap bind-mounts the HOST's procfs while the pid namespace is shared.
-    //   Mechanism, not policy — no DSL key, no axis, no opt-out (ADR-0011 §4.4
-    //   amendment). The cost is that pids inside a sandbox are namespace-local.
-    // - `--proc /proc` + `--dev /dev` give the child a **private, minimal** `/proc`
-    //   and `/dev` (ADR-0011 §4.2): `/dev` synthesized by bwrap and `/proc` private by
-    //   virtue of the pid namespace, NOT host bind-mounts, so deny-by-default holds
-    //   (the child sees its own proc/dev, not the host's). Mandatory for a *usable*
-    //   sandbox: without `/dev/null`, stdio redirection — including the chokepoint's
-    //   own null stdin — fails, and most tooling reads `/proc`. Proven necessary by
-    //   the live test; kept to these two mounts only.
-    let mut argv: Vec<String> = vec![
-        BWRAP.to_string(),
-        "--die-with-parent".to_string(),
-        "--unshare-pid".to_string(),
-        "--proc".to_string(),
-        "/proc".to_string(),
-        "--dev".to_string(),
-        "/dev".to_string(),
-    ];
-
-    // Network (ADR-0011 §4.1): `None`/`Loopback` unshare the net namespace;
-    // `Host` deliberately does not, leaving full host network. `Loopback`'s relay
-    // plumbing is deferred (ADR-0008 §12), so for v1 it is namespace isolation —
-    // the same flag as `None`.
-    if unshares_net(policy.network) {
-        argv.push("--unshare-net".to_string());
-    }
-
-    // Filesystem, deny-by-default (ADR-0011 §4.2). The composed `fs` is the whole
-    // grant (sorted, one entry per visible path), already including the structural
-    // dirs forced read-write (§4.3): read-only entries are visible but not
-    // writable; read-write entries are writable. The flag is `bind_flag`'s call —
-    // the one place a read-write grant under `/dev` becomes a *device* bind.
-    for (path, mode) in &policy.fs {
-        let p = path.to_string_lossy().into_owned();
-        argv.push(bind_flag(path, *mode).to_string());
-        argv.push(p.clone());
-        argv.push(p);
-    }
-
-    // usrmerge reconstruction (host probe — see crate docs). AFTER the binds: on a
-    // merged-/usr host `/bin /lib /lib64 /sbin` are symlinks into `/usr`, but
-    // binding `/usr` does NOT recreate them, so a `/usr`-only policy leaves the
-    // child with no `/bin/sh` and no dynamic loader (`/lib64/ld-linux-*.so`) — every
-    // dynamically-linked exec fails with "No such file or directory". We re-add the
-    // host's own top-level symlinks with `--symlink`, layered over the already-bound
-    // paths (bwrap applies argv in order; the target must be bound first). This binds
-    // nothing — a recreated link only resolves to what an existing bind already
-    // exposed, at that bind's mode — so it cannot widen access. Emitted before the
-    // terminator. Fully additive and fail-tolerant: any probe error is skipped and
-    // never blocks the spawn or alters a policy bind (ADR-0011 §5, fail-closed).
-    let fs_map: BTreeMap<PathBuf, FsMode> = policy.fs.iter().cloned().collect();
-    for (target, link) in usrmerge_links(&fs_map) {
-        argv.push("--symlink".to_string());
-        argv.push(target.to_string_lossy().into_owned());
-        argv.push(link.to_string_lossy().into_owned());
-    }
-
-    // End bwrap's options: everything after `--` is the program to run, which the
-    // chokepoint appends (`program ++ args`).
-    argv.push("--".to_string());
-    argv
 }
 
 /// Probe the host's top-level (`/`, depth 1) directory and collect the
@@ -370,9 +365,13 @@ fn usrmerge_symlink(
         .max_by_key(|(p, _)| p.components().count());
 
     match covering {
-        // The nearest covering grant is ReadOnly AND that grant has no ReadWrite
-        // ancestor in `fs` (a RO root, not a sealed island inside a RW store) ⇒ safe.
-        Some((p, FsMode::ReadOnly)) if !has_read_write_ancestor(p, fs) => {
+        // The nearest covering grant is ReadOnly AND no strict ancestor of it in `fs`
+        // is ReadWrite (a RO root, not a sealed island inside a RW store) ⇒ safe.
+        Some((p, FsMode::ReadOnly))
+            if !fs
+                .iter()
+                .any(|(q, mode)| *mode == FsMode::ReadWrite && q != p && p.starts_with(q)) =>
+        {
             Some((target.to_path_buf(), link))
         }
         // Covered by nothing, by a ReadWrite grant, or by a RO carve-out under a RW
@@ -410,21 +409,6 @@ fn normalize_lexical(path: &Path) -> Option<PathBuf> {
         buf.push(seg);
     }
     Some(buf)
-}
-
-/// Whether some **strict** ancestor of `path` in `fs` is granted [`FsMode::ReadWrite`]
-/// — i.e. `path` is a read-only carve-out nested inside a read-write region rather
-/// than a standalone read-only root. Used by [`usrmerge_symlink`] condition (4) to
-/// refuse recreating a top-level link into such a writable-store island.
-fn has_read_write_ancestor(path: &Path, fs: &BTreeMap<PathBuf, FsMode>) -> bool {
-    fs.iter()
-        .any(|(p, mode)| *mode == FsMode::ReadWrite && p.as_path() != path && path.starts_with(p))
-}
-
-/// Whether a composed [`NetworkMode`] unshares the network namespace
-/// (`None`/`Loopback` do; `Host` does not).
-fn unshares_net(mode: NetworkMode) -> bool {
-    matches!(mode, NetworkMode::None | NetworkMode::Loopback)
 }
 
 /// The **pure**, I/O-free bind flag for one composed `fs` entry:
@@ -839,7 +823,7 @@ mod tests {
 
     #[test]
     fn paths_with_spaces_and_unicode_stay_single_argv_elements() {
-        // `to_launcher` formats data into an argv, and a bind path is user data: a
+        // `confine` formats data into an argv, and a bind path is user data: a
         // project dir with a space, an em-dash or a non-ASCII name is ordinary. Each
         // path must arrive as exactly ONE element — twice, source and dest, adjacent
         // to its flag — because the chokepoint execs this vector directly with no

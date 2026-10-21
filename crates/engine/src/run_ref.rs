@@ -25,6 +25,11 @@ use afkd_lang::CONTEXT_KEYS;
 /// - the **pre-run** set (`thread`, here) — legal only in a session `key`.
 pub(crate) const PRE_RUN_KEYS: [&str; 1] = ["thread"];
 
+/// The spelled-out reference to [`PRE_RUN_KEYS`]`[0]`, the form a session `key`
+/// substitutes the run's claim for
+/// ([`WorkerTask::session_key`](crate::worker::WorkerTask::session_key)).
+pub(crate) const THREAD_REF: &str = "@{run:thread}";
+
 /// The `@{run:` opener a genuine reference starts with (the `run:` namespace inside
 /// the const pass's `@{…}` interpolation form).
 const OPENER: &str = "@{run:";

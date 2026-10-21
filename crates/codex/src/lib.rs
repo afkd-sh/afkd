@@ -36,7 +36,6 @@
 
 pub mod args;
 pub mod home;
-pub mod session;
 pub mod settings;
 pub mod store;
 pub mod stream;
@@ -115,7 +114,8 @@ pub fn build_worker(
     for agent in agents {
         configs.insert(agent.name.clone(), settings::validate(agent)?);
     }
-    Ok(CodexWorker::new(
+    Ok(CodexWorker::with_program(
+        "codex",
         process_groups,
         configs,
         SessionStore::at(store_path),

@@ -319,11 +319,11 @@ impl Interpreter<'_> {
             inbox: ctx.inbox.clone(),
             // Carry the pre-run claim onto the task (ADR-0067), exactly as
             // `log_capture` mirrors its context field: `None` outside a
-            // claim-bearing run; the claude `session` derivation resolves an
-            // `@{run:thread}` key against it.
+            // claim-bearing run; the providers' `session` derivation
+            // (`WorkerTask::session_key`) resolves an `@{run:thread}` key against it.
             claim: ctx.claim.clone(),
             // Carry the service name onto the task (ADR-0067), beside the claim:
-            // the claude `session` id folds `<service>/<agent>/<key>`, so two
+            // each provider folds `<service>/<agent>/<key>`, so two
             // services grooming one unit never share a conversation. `None` outside
             // a supervised service.
             service_name: ctx.service.clone(),

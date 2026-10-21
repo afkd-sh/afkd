@@ -61,7 +61,7 @@ impl SessionStore {
         let Some(path) = self.path.as_deref() else {
             return;
         };
-        let _guard = self.write.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = afkd_engine::sync::lock(&self.write);
         let mut map = read_map(path);
         if map.get(key).map(String::as_str) == Some(thread_id) {
             return;

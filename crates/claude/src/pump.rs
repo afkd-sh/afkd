@@ -67,11 +67,6 @@ impl Default for TurnBeat {
 }
 
 impl TurnBeat {
-    /// A beat with no turns seen.
-    pub(crate) fn new() -> Self {
-        Self::default()
-    }
-
     /// Announce that a turn ended (the drain saw a `result` envelope).
     pub(crate) fn turn_ended(&self) {
         self.turns.fetch_add(1, Ordering::SeqCst);
@@ -321,7 +316,7 @@ mod tests {
     #[test]
     fn a_closed_stream_ends_the_pump_without_a_turn_boundary() {
         let (_q, inbox) = queue();
-        let beat = TurnBeat::new();
+        let beat = TurnBeat::default();
         beat.closed();
         let pipe = Pipe::default();
         assert_eq!(pump(pipe.clone(), &beat, &inbox, "prompt"), 0);

@@ -127,14 +127,15 @@ pub struct WorkerTask {
     /// [`RunContext::claim`](crate::context::RunContext::claim). `None` outside a
     /// claim-bearing run. Carried on the task for the same reason `log_capture` is —
     /// the worker is a single shared `Arc<dyn Worker>` with no per-service field — read
-    /// by the claude `session` derivation to resolve an `@{run:thread}` key.
+    /// by [`WorkerTask::session_key`], which both providers' `session` derivations
+    /// call, to resolve an `@{run:thread}` key.
     pub claim: Option<String>,
     /// The name of the **service** this run executes under (ADR-0067), carried per-run
     /// from [`RunContext::service`](crate::context::RunContext::service). `None` outside
     /// a supervised service (a bare `run_workflow`/`load`/`doctor`). A vendor-blind run
-    /// fact — the engine names no session id — read by the claude `session` derivation
-    /// as the first component of the `<service>/<agent>/<key>` id input, so two services
-    /// grooming the same unit never share one conversation.
+    /// fact — the engine names no session id — read by both providers' `session`
+    /// derivations as the first component of the `<service>/<agent>/<key>` id input, so
+    /// two services grooming the same unit never share one conversation.
     pub service_name: Option<String>,
     /// The conversation key a v2 session value names (lang-v2 §9.5), already resolved:
     /// it wins over the agent's `session` setting, and a provider folds it with the
@@ -193,6 +194,25 @@ impl WorkerTask {
             .cloned()
             .chain(self.granted_dirs.iter().cloned())
             .collect()
+    }
+
+    /// The conversation key this run continues (ADR-0067): [`Self::session`] when the
+    /// task was sent on a session value, else the agent's `session` `setting` with every
+    /// `@{run:thread}` substituted by [`Self::claim`]. A constant key passes through
+    /// unchanged. `None` — a cold start — when there is no setting, or when the setting
+    /// names `@{run:thread}` but the run carries no claim: the keyless-gate makes that
+    /// unreachable in a valid config, but a key must never be built over an empty claim,
+    /// which would collide every claimless run onto one conversation. Each provider then
+    /// folds the key with the service and agent names its own way.
+    pub fn session_key(&self, setting: Option<&str>) -> Option<String> {
+        if let Some(key) = &self.session {
+            return Some(key.clone());
+        }
+        let raw = setting?;
+        if !raw.contains(crate::run_ref::THREAD_REF) {
+            return Some(raw.to_string());
+        }
+        Some(raw.replace(crate::run_ref::THREAD_REF, self.claim.as_deref()?))
     }
 }
 
@@ -353,6 +373,91 @@ mod tests {
         };
         assert_eq!(task.add_dir_paths(), vec![store]);
         assert!(sample_task().add_dir_paths().is_empty());
+    }
+
+    /// A task carrying `claim`, resolving the `session` `setting` against it.
+    fn session_key(setting: Option<&str>, claim: Option<&str>) -> Option<String> {
+        WorkerTask {
+            claim: claim.map(str::to_string),
+            ..sample_task()
+        }
+        .session_key(setting)
+    }
+
+    #[test]
+    fn session_key_substitutes_the_claim() {
+        // Realistic shapes an afkd fire produces: a bare reference, one embedded in a
+        // larger key, one repeated, a unicode/wide claim, a claim carrying the `/` and
+        // `#` forge unit keys do, and an empty claim (substituted, not refused).
+        for (raw, claim, want) in [
+            ("@{run:thread}", "card-1OW0pvbF", "card-1OW0pvbF"),
+            (
+                "groom-@{run:thread}",
+                "card-1OW0pvbF",
+                "groom-card-1OW0pvbF",
+            ),
+            (
+                "@{run:thread}/@{run:thread}",
+                "card-1OW0pvbF",
+                "card-1OW0pvbF/card-1OW0pvbF",
+            ),
+            ("@{run:thread}", "デプロイ 案件 #12", "デプロイ 案件 #12"),
+            (
+                "review-@{run:thread}",
+                "afkd-sh/afkd#472",
+                "review-afkd-sh/afkd#472",
+            ),
+            ("@{run:thread}", "", ""),
+        ] {
+            assert_eq!(
+                session_key(Some(raw), Some(claim)).as_deref(),
+                Some(want),
+                "`session {raw:?}` with claim {claim:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn session_key_passes_a_constant_through() {
+        assert_eq!(session_key(Some("digest"), None).as_deref(), Some("digest"));
+        assert_eq!(
+            session_key(Some("digest"), Some("card-42")).as_deref(),
+            Some("digest")
+        );
+        // Lookalikes are literal text, not the reference: a near-miss key and another
+        // `@{run:…}` key pass through untouched.
+        assert_eq!(
+            session_key(Some("@{run:threads}"), Some("card-1")).as_deref(),
+            Some("@{run:threads}")
+        );
+        assert_eq!(
+            session_key(Some("literal @{run:scratch_dir}"), Some("card-1")).as_deref(),
+            Some("literal @{run:scratch_dir}")
+        );
+    }
+
+    #[test]
+    fn session_key_without_a_claim_is_the_cold_start_fallback() {
+        // `@{run:thread}` named but no claim present ⇒ `None` (run cold), never a key
+        // over an empty claim; no setting at all is a cold start too.
+        assert_eq!(session_key(Some("@{run:thread}"), None), None);
+        assert_eq!(session_key(Some("groom-@{run:thread}"), None), None);
+        assert_eq!(session_key(None, Some("card-42")), None);
+    }
+
+    #[test]
+    fn a_session_value_wins_over_the_setting() {
+        // A send on a session value (lang-v2 §9.5) names its key already resolved: it
+        // is taken as is, over the setting and whether or not the run has a claim.
+        let task = WorkerTask {
+            session: Some("review-7".into()),
+            ..sample_task()
+        };
+        assert_eq!(
+            task.session_key(Some("groom-@{run:thread}")).as_deref(),
+            Some("review-7")
+        );
+        assert_eq!(task.session_key(None).as_deref(), Some("review-7"));
     }
 
     #[test]

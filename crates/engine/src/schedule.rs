@@ -493,7 +493,7 @@ fn is_leap_year(year: i32) -> bool {
 /// `days_from_civil`; standard, no external crate). Days are counted from the
 /// 1970-01-01 epoch, but the schedule only ever uses **differences**, so the epoch is
 /// immaterial — what matters is that consecutive civil days differ by exactly one.
-fn days_from_civil(year: i32, month: u8, day: u8) -> i64 {
+pub(crate) fn days_from_civil(year: i32, month: u8, day: u8) -> i64 {
     let month = i64::from(month);
     let day = i64::from(day);
     // Shift the year so March is the first month (leap day lands at the year's end).
