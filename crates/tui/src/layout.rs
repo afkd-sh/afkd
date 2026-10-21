@@ -202,8 +202,9 @@ impl Column {
 /// One rendered service row: the per-cell strings the shell drops into a `ratatui`
 /// `Row`, plus the [`Badge`] — the single source for the `state` cell: the shell
 /// derives the glyph/label (via [`Badge::glyph`]/[`Badge::label`]) and styles from
-/// it, with no duplicated strings to drift.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// it, with no duplicated strings to drift. The default is the blank [`RowKind::Spacer`]: every
+/// cell empty, no range, no dim.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Row {
     /// The service cell: `<icon> <name>` prefixed by the tree connector (a group header
     /// leads it with the collapse chevron + [`group_icon`]). Under a group header the name
@@ -273,7 +274,7 @@ pub struct Row {
 /// source for its `state` cell) and the ADR-0028 orphan flag; a [`Group`](RowKind::Group)
 /// header carries its collapse state plus whether any member is crashed (its `state` cell is
 /// empty unless crashed, and its whole line takes the neutral row style, no badge tint).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum RowKind {
     /// A service row: its state badge and whether it is an orphan (removed from config but
     /// still running — a 🪦 marker beside the status diamond) or stale (its definition drifted
@@ -329,6 +330,7 @@ pub enum RowKind {
     /// section ([`VisibleRow::Spacer`](crate::model::VisibleRow::Spacer)). Every cell is
     /// empty — it measures 0 in the `Service` column, so the column never reflows for it —
     /// and it takes the neutral unselected row style, as the peek and header arms do.
+    #[default]
     Spacer,
     /// The **non-selectable** `Queues` section header row: the five [`QueueColumn`] labels,
     /// composed into [`service`](Row::service) by [`queue_header_line`]. Every other cell is
@@ -1107,9 +1109,6 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                     // and every operator key dispatch off, and the key `UiState::expanded`
                     // folds on.
                     name: name.to_string(),
-                    // A group belongs to no single member, so it has no trigger — empty, like
-                    // `next` two lines down.
-                    trigger: String::new(),
                     // The group `Last Activity` cell folds the same rollup instants a service
                     // row folds its own anchors (ADR-0030): the most-recent member's last-output
                     // age — "this group was last alive Y ago" — unlike the old summed
@@ -1122,17 +1121,16 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                     // before it.
                     liveness: liveness.text,
                     liveness_stale: liveness.stale,
-                    // A group header's `Next` is blank (ADR-0070 §4): a min-of-members
-                    // countdown is a number that belongs to no member (the `7f34894`
-                    // aggregate lesson) — the earliest-running member is a future change, not a
-                    // freebie here.
-                    next: String::new(),
-                    // A blank `Next` carries no countdown, so no dim.
-                    next_far: false,
                     kind: RowKind::Group {
                         collapsed,
                         crashed: rollup.any_crashed,
                     },
+                    // A group belongs to no single member, so it has no trigger. Its `Next`
+                    // is blank too (ADR-0070 §4): a min-of-members countdown is a number that
+                    // belongs to no member (the `7f34894` aggregate lesson) — the
+                    // earliest-running member is a future change, not a freebie here. A blank
+                    // `Next` carries no countdown, so no dim.
+                    ..Row::default()
                 }
             }
             VisibleRow::Service { card, depth, last } => {
@@ -1192,7 +1190,7 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                 // A `None` line is the empty placeholder — it renders through the dim-placeholder
                 // path (no rail overpaint). Only a real activity line carries an ST glyph the
                 // shell hues via the tree's shared `status_cell`.
-                let status = line.map(|pl| pl.status);
+                let status = line.map(|pl| pl.rail.status);
                 let service = match line {
                     // A real activity node: full-width, right-flushed OUT/TOOK/ST rail. A
                     // running node's TOOK ticks against the shell's per-frame civil clock
@@ -1218,49 +1216,26 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                 };
                 Row {
                     service,
-                    // A peek line names no service, so it has no name region to style.
-                    name_range: 0..0,
-                    name: String::new(),
-                    trigger: String::new(),
-                    // A peek line is a sub-row of a service, not a service with its own
-                    // liveness — its per-node timing lives on the tree's TOOK/ST rail (out of
-                    // scope here), so its `Liveness` cell is blank and never dims.
-                    liveness: String::new(),
-                    liveness_stale: false,
-                    next: String::new(),
-                    // A peek sub-row has no countdown, so no dim.
-                    next_far: false,
                     kind: RowKind::Peek { status },
+                    // A peek line names no service, so it has no name region to style. It is
+                    // a sub-row of a service, not a service with its own liveness — its
+                    // per-node timing lives on the tree's TOOK/ST rail (out of scope here), so
+                    // its `Liveness` cell is blank and never dims, and it has no countdown.
+                    ..Row::default()
                 }
             }
             // The section's separator: one blank body row above the header, so the bold
             // `Queues` word does not butt against the last service. Empty in every field —
             // it names nothing, measures 0 in the `Service` column, and paints nothing.
-            VisibleRow::Spacer => Row {
-                service: String::new(),
-                name_range: 0..0,
-                name: String::new(),
-                trigger: String::new(),
-                liveness: String::new(),
-                liveness_stale: false,
-                next: String::new(),
-                next_far: false,
-                kind: RowKind::Spacer,
-            },
+            VisibleRow::Spacer => Row::default(),
             // The section's own column-header row: the five labels in their columns, at
             // column 0, with no lead, no icon and no chevron. It is not selectable and not a
             // tree node, so it carries no name identity either — like a lane row it escapes
             // the grid, and the shell paints it bold (`shell::render_queue_rows`).
             VisibleRow::QueuesHeader => Row {
                 service: queue_header_line(queue_cols),
-                name_range: 0..0,
-                name: String::new(),
-                trigger: String::new(),
-                liveness: String::new(),
-                liveness_stale: false,
-                next: String::new(),
-                next_far: false,
                 kind: RowKind::QueuesHeader,
+                ..Row::default()
             },
             // A lane row is one composed line over the section's own five columns
             // ([`queue_lane_line`]), which escapes the grid entirely — the shell overpaints it
@@ -1286,14 +1261,10 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                     // The lane's canonical name — the row's identity, what the cursor holds
                     // and what `h`/`l` move. Never the elided spelling above it.
                     name: lane.to_string(),
+                    kind: RowKind::Queue { capacity, usage },
                     // A lane fills none of the list's own columns: what it has to say rides
                     // its own line.
-                    trigger: String::new(),
-                    liveness: String::new(),
-                    liveness_stale: false,
-                    next: String::new(),
-                    next_far: false,
-                    kind: RowKind::Queue { capacity, usage },
+                    ..Row::default()
                 }
             }
         }
@@ -1845,29 +1816,14 @@ pub(crate) fn group_icon(name: &str) -> &'static str {
     }
 }
 
-/// The label a group header is spelled with (ADR-0073): the [`group_icon`] and the header's
-/// display name — `📦 selfdev`. No count rides the name: a parenthesized number would restate
-/// what the rows directly beneath already show, and it would cost that width on every header,
-/// the Service column being content-fit. Nothing else draws one either:
-/// an expanded group shows its members as rows, and a group operator's blast radius is stated
-/// where it matters, in the confirm modal's title.
-///
-/// The one caller is [`group_row_label`], which hands it the whole package name.
-///
-/// Returns the label **and** the byte range `display` occupies inside it — the group's
-/// [`Row::name_range`], composed the same way a service row's is (from the prefix's length, not
-/// a search), so the shell can address the name without touching the icon. With nothing
-/// trailing the name, that range runs to the label's end.
-fn group_label(display: &str) -> (String, Range<usize>) {
-    let prefix = format!("{} ", group_icon(display));
-    let label = format!("{prefix}{display}");
-    let range = prefix.len()..label.len();
-    (label, range)
-}
-
 /// The **row's** spelling of a group — the only one the list draws, the footer naming no
-/// selection: the collapse chevron leads [`group_label`], because a row is a tree node with a
-/// subtree to toggle and the key that toggles it.
+/// selection (ADR-0073): the collapse chevron, the [`group_icon`] and the header's display
+/// name — `⊟ 📦 selfdev`. The chevron leads because a row is a tree node with a subtree to
+/// toggle and the key that toggles it. No count rides the name: a parenthesized number would
+/// restate what the rows directly beneath already show, and it would cost that width on every
+/// header, the Service column being content-fit. Nothing else draws one either: an expanded
+/// group shows its members as rows, and a group operator's blast radius is stated where it
+/// matters, in the confirm modal's title.
 ///
 /// The chevron is a squared plus/minus (`⊞`/`⊟`), not a triangle: the collapsed `▸` (U+25B8) is
 /// a scaled `▶` (U+25B6) — the busy/running **state** glyph — and a collapsed group must not
@@ -1876,20 +1832,21 @@ fn group_label(display: &str) -> (String, Range<usize>) {
 /// (same cell budget as the triangles under the pinned `unicode-width` 0.2.0), pinned by the
 /// width test below so a future "nicer" wide glyph can't silently break the column.
 ///
-/// The returned range shifts with the chevron the same way the row shifts it again for the
-/// tree connector: by the prefix's byte length, not a search.
+/// Returns the label **and** the byte range `display` occupies inside it — the group's
+/// [`Row::name_range`], composed the same way a service row's is (from the prefix's length, not
+/// a search), so the shell can address the name without touching the chevron or the icon; the
+/// row shifts it again for the tree connector the same way. With nothing trailing the name,
+/// that range runs to the label's end.
 fn group_row_label(collapsed: bool, display: &str) -> (String, Range<usize>) {
     let chevron = if collapsed {
         TREE_CHEVRON_COLLAPSED
     } else {
         TREE_CHEVRON_EXPANDED
     };
-    let (label, range) = group_label(display);
-    let lead = chevron.len() + 1; // the chevron plus its space, in bytes
-    (
-        format!("{chevron} {label}"),
-        lead + range.start..lead + range.end,
-    )
+    let prefix = format!("{chevron} {} ", group_icon(display));
+    let label = format!("{prefix}{display}");
+    let range = prefix.len()..label.len();
+    (label, range)
 }
 
 /// The glyph leading a **queue lane** row's identity cell (U+1F9F5, "spool of thread") — a
@@ -2651,8 +2608,10 @@ fn footer(
             // when ≥1 member can take it (ADR-0064) over the selected group's members — the
             // same `/`-filtered, subtree-folded set the header's rollup covers and an operator
             // key fans over; then the collapse toggle and the globals.
-            let targets = model.selected_targets();
-            let mut hints = group_control_hints(&targets, keys);
+            // The lane keys are the one pair that does **not** fan out over the members:
+            // `+`/`-` act on `selected_card()`, and a group header is not a card, so they are
+            // always dim here.
+            let mut hints = control_hints(&model.selected_targets(), false, false, keys);
             // Category seams (`Hint::Break`) cut the same way as the service arm, minus the
             // inspect category — no log/info/peek key applies to a group.
             hints.push(Hint::Break);
@@ -2670,17 +2629,7 @@ fn footer(
                 .into_iter()
                 .flatten(),
             );
-            hints.push(Hint::Break);
-            hints.extend(
-                [
-                    keys.hint(act::RELOAD, "reload"),
-                    keys.hint(act::HELP, HELP_LABEL),
-                    keys.hint(act::QUIT, "quit"),
-                ]
-                .into_iter()
-                .flatten(),
-            );
-            hints.extend(affordance);
+            push_tail(&mut hints, keys, affordance);
             hints
         }
         Some(Row {
@@ -2690,63 +2639,24 @@ fn footer(
             // The copies the row's keys reach: the one card of a single service, or every live
             // copy of a multi-copy family (ADR-0047 #8, as amended 2026-10-20). Each cell is
             // live when **any** of them can take its key — the reading a group header gives
-            // its members ([`group_control_hints`]) — which for one card is exactly its own
-            // per-badge gate, so a single service's footer is unchanged.
-            let targets = model.selected_targets();
-            let any = |pred: fn(&CardModel) -> bool| targets.iter().any(|c| pred(c));
-            // A force-abandoned (poisoned) `Crashed` card refuses `s` (Decision 2); read
-            // the flag off the selected card so both `control_hints` (suppress `s`) and the
-            // dispatch gate (`command_for_card`) read the same source of truth.
-            let poisoned = model.selected_card().is_some_and(|c| c.poisoned);
+            // its members — which for one card is exactly its own per-badge gate, so a single
+            // service's footer is unchanged.
+            //
             // The footer names nothing and restates no state: the row it controls carries
             // both — its identity in the `service` cell, its state in the `State` cell — a
             // line or two above, under a selection bar that survives every shed rung, so a
             // second printing costs the line that wraps first. The arm opens flush at column
             // 0 on `s start` — four fixed cells in the `s x t r` order the operator reaches
             // for, whatever the badge is doing.
-            let mut hints = control_hints(
-                any(|c| c.badge.can_start() && !c.poisoned),
-                any(|c| matches!(c.badge, Badge::Stopping)),
-                any(|c| c.badge.can_stop()),
-                keys,
-            );
-            // A poisoned `Crashed` card has neither a live `[s]` (control_hints dimmed it)
-            // nor a live `[r]` (dimmed below); rather than leave the operator guessing at the
-            // two muted slots, an inert note states why it can't be started and what lifts
-            // the gate — its abandoned thread finishing — under the ✕ Crashed glyph in the key
-            // column (like the orphan 🪦 marker), same wording as the info-view `Recovery`
-            // row and the force-abandon modal so the surfaces agree. It stays *conditional*:
-            // it is a `Note`, not a key, and it explains a state rather than holding a slot.
-            if poisoned {
-                hints.push(Hint::note("✕", crate::model::POISON_RECOVERY));
-            }
-            // Any idle service can take its run-now key (`t`), state-gated exactly like
-            // `s`/`x`: live only when a run is (`can_run`, i.e. Idle), matching the
-            // `run_selected` dispatch so the key is never inert when it reads live.
-            hints.extend(keys.hint_gated(act::LIST_RUN, "run now", any(|c| c.badge.can_run())));
-            // `r restart` dims while the card is draining (`Stopping`), so the advertised
-            // weight matches the now-inert restart routing — mirrors how
-            // `control_hints` dims `s`/`x`. A settled orphan keeps it live (drop). The poison
-            // gate is the same one `control_hints` applies to `[s]` and `command_for_card`
-            // applies to the dispatch: a force-abandoned card's restart is a daemon-side
-            // no-op, so advertising it live would promise a restart that never lands. The
-            // hint stays here rather than moving into `control_hints`, which returns `s`/`x`
-            // and would reorder the footer to `s x r t` — the documented order is `s x t r`,
-            // and `group_control_hints` mirrors it.
-            hints.extend(keys.hint_gated(
-                act::LIST_RESTART,
-                "restart",
-                any(|c| !c.poisoned && !matches!(c.badge, Badge::Stopping)),
-            ));
-            // `+ widen` / `- narrow` move the selected service's **queue lane**, so they are
-            // gated on the selection naming one rather than on its badge: a lane-less service
-            // renders both dim (the keys exist; only this instant's selection withholds them),
-            // and a card on a lane keeps them live in every state — narrowing a lane a run is
-            // holding is legitimate and never interrupts it. Last in the actions category, past
-            // the four per-service verbs: the lane is a level up from the service.
+            //
+            // A force-abandoned (poisoned) `Crashed` card refuses `s` (Decision 2); read the
+            // flag off the selected card so both the footer and the dispatch gate
+            // (`command_for_card`) read the same source of truth. `+ widen` / `- narrow` move
+            // the selected service's **queue lane**, so they are gated on the selection naming
+            // one rather than on its badge.
+            let poisoned = model.selected_card().is_some_and(|c| c.poisoned);
             let on_a_lane = model.selected_card().is_some_and(|c| !c.queue.is_empty());
-            hints.extend(keys.hint_gated(act::LIST_QUEUE_WIDEN, "widen", on_a_lane));
-            hints.extend(keys.hint_gated(act::LIST_QUEUE_NARROW, "narrow", on_a_lane));
+            let mut hints = control_hints(&model.selected_targets(), poisoned, on_a_lane, keys);
             // Category seams (`Hint::Break`): act on this service · inspect it · move around
             // the list · the daemon. `grid_rows` runs each down its own column, so the
             // grouping is spatial and a gated-off category is just a missing column.
@@ -2782,17 +2692,7 @@ fn footer(
                 .into_iter()
                 .flatten(),
             );
-            hints.push(Hint::Break);
-            hints.extend(
-                [
-                    keys.hint(act::RELOAD, "reload"),
-                    keys.hint(act::HELP, HELP_LABEL),
-                    keys.hint(act::QUIT, "quit"),
-                ]
-                .into_iter()
-                .flatten(),
-            );
-            hints.extend(affordance);
+            push_tail(&mut hints, keys, affordance);
             hints
         }
         // A queue-lane row is selected: it is not a card, so every operator verb and every
@@ -2826,17 +2726,7 @@ fn footer(
                 .into_iter()
                 .flatten(),
             );
-            hints.push(Hint::Break);
-            hints.extend(
-                [
-                    keys.hint(act::RELOAD, "reload"),
-                    keys.hint(act::HELP, HELP_LABEL),
-                    keys.hint(act::QUIT, "quit"),
-                ]
-                .into_iter()
-                .flatten(),
-            );
-            hints.extend(affordance);
+            push_tail(&mut hints, keys, affordance);
             hints
         }
         // No selection: start/stop/restart need a selection, so they are omitted; the
@@ -2867,98 +2757,90 @@ fn footer(
                 .into_iter()
                 .flatten(),
             );
-            hints.push(Hint::Break);
-            hints.extend(
-                [
-                    keys.hint(act::RELOAD, "reload"),
-                    keys.hint(act::HELP, HELP_LABEL),
-                    keys.hint(act::QUIT, "quit"),
-                ]
-                .into_iter()
-                .flatten(),
-            );
-            hints.extend(affordance);
+            push_tail(&mut hints, keys, affordance);
             hints
         }
     }
 }
 
-/// The `s`/`x` control cells for the selected service (ADR-0026 §key gating, as amended
-/// 2026-08-12): both are **always emitted** and the gate picks their weight — an
+/// The globals that close every contextual footer arm — `reload`, help and quit, in a category
+/// of their own — then the arm's filter `affordance`, if one is active.
+fn push_tail(hints: &mut Vec<Hint>, keys: Keys<'_>, affordance: Option<Hint>) {
+    hints.push(Hint::Break);
+    hints.extend(
+        [
+            keys.hint(act::RELOAD, "reload"),
+            keys.hint(act::HELP, HELP_LABEL),
+            keys.hint(act::QUIT, "quit"),
+        ]
+        .into_iter()
+        .flatten(),
+    );
+    hints.extend(affordance);
+}
+
+/// The operator cells for the selected row's `targets` — a service's copies, or a **group**'s
+/// members (ADR-0064) — in the `s x t r` order, then the lane pair (ADR-0026 §key gating, as
+/// amended 2026-08-12). Every cell is **always emitted** and the gate picks its weight — an
 /// inapplicable control key is rendered dim, never dropped, so the footer's shape is a
-/// constant of the arm. `s start` is live only when a copy is stopped/ERR **and not
-/// poisoned** — a force-abandoned (poisoned) `Crashed` card refuses a re-arm (Decision 2),
-/// so its `[s]` dims to match the dispatch gate. Returns 0, 1 or 2 hints only because an
-/// **unbound** action still renders nothing at all.
+/// constant of the arm and does not track the selection. Each is **live when at least one
+/// target can take it**, folding the same `can_start`/`can_stop`/`can_run` (and the
+/// not-`Stopping` restart) gates the dispatch reads — **including** the poison gate both `[s]`
+/// and `[r]` carry, so a selection whose only otherwise-eligible targets are force-abandoned
+/// advertises neither as live and never dispatches an empty batch — so the advertised key and
+/// the fanned-out dispatch ([`top_command`](crate::top)) can never drift. A cell is missing
+/// only when its action is **unbound**.
 ///
-/// The `x` cell is a **single** cell for a single gesture, [`stop_cell`]: its label flips to
-/// `force-stop` exactly when pressing `x` would open the force-confirm modal.
-fn control_hints(can_start: bool, stopping: bool, can_stop: bool, keys: Keys<'_>) -> Vec<Hint> {
-    let mut hints = Vec::new();
-    hints.extend(keys.hint_gated(act::LIST_START, "start", can_start));
-    hints.extend(stop_cell(stopping, can_stop, keys));
-    hints
-}
-
-/// The one `x` cell, resolved against the two facts dispatch reads. A `Stop` whose selection
-/// holds ≥1 `Stopping` target opens the force-confirm modal *instead of* writing a stop
-/// (`crates/app/src/top.rs`, ahead of the fan-out arm), so `x` there means force-stop and
-/// nothing else: the cell reads `force-stop` and is live. Otherwise it reads `stop`, live
-/// exactly when the target can be stopped. One cell, one meaning — a mixed group used to
-/// advertise `x stop` **and** `x force-stop` where pressing `x` could only ever force.
-fn stop_cell(stopping: bool, can_stop: bool, keys: Keys<'_>) -> Option<Hint> {
-    if stopping {
-        keys.hint_gated(act::LIST_STOP, "force-stop", true)
-    } else {
-        keys.hint_gated(act::LIST_STOP, "stop", can_stop)
-    }
-}
-
-/// The operator cells for a selected **group** row (ADR-0064): the group-level reading of
-/// the per-service gating — the same four cells in the same order, each **live when at least
-/// one member can take it** and dim otherwise, exactly as [`control_hints`] and the service
-/// branch's `[t]`/`[r]` cells gate at the per-service grain. Folds the same
-/// `can_start`/`can_stop`/`can_run` (and the not-`Stopping` restart) gates over
-/// `members` — **including** the poison gate both `[s]` and `[r]` carry per service, so a
-/// group whose only otherwise-eligible members are force-abandoned advertises neither as live
-/// and never dispatches an empty batch — so the advertised group key and the fanned-out
-/// dispatch ([`top_command`](crate::top)) can never drift. Order mirrors the service row:
-/// `s x t r`.
-fn group_control_hints(members: &[&CardModel], keys: Keys<'_>) -> Vec<Hint> {
+/// - `x` is a **single** cell for a single gesture. A `Stop` whose selection holds ≥1
+///   `Stopping` target opens the force-confirm modal *instead of* writing a stop
+///   (`crates/app/src/top.rs`, ahead of the fan-out arm; Decision 5 for a group), so `x` there
+///   means force-stop and nothing else: the cell reads `force-stop` and is live. Otherwise it
+///   reads `stop`, live exactly when a target can be stopped. One cell, one meaning — a mixed
+///   group used to advertise `x stop` **and** `x force-stop` where pressing `x` could only
+///   ever force.
+/// - `poisoned` (the selected card is a force-abandoned `Crashed` one) adds an inert note after
+///   `x`: rather than leave the operator guessing at the two muted slots (`[s]`, `[r]`), it
+///   states why the card can't be started and what lifts the gate — its abandoned thread
+///   finishing — under the ✕ Crashed glyph in the key column (like the orphan 🪦 marker), in
+///   the same wording as the info-view `Recovery` row and the force-abandon modal so the
+///   surfaces agree. It is a `Note`, not a key, and explains a state rather than holding a slot.
+/// - `t run now` is live only when a run is (`can_run`, i.e. Idle), matching the `run_selected`
+///   dispatch so the key is never inert when it reads live. `r restart` dims while a target is
+///   draining (`Stopping`), matching the now-inert restart routing; a settled orphan keeps it
+///   live (drop), and a force-abandoned card's restart is a daemon-side no-op.
+/// - `+ widen` / `- narrow` are live exactly when `on_a_lane`: a card on a lane keeps them live
+///   in every state — narrowing a lane a run is holding is legitimate and never interrupts it.
+///   Last in the actions category, past the four per-service verbs: the lane is a level up from
+///   the service.
+fn control_hints(
+    targets: &[&CardModel],
+    poisoned: bool,
+    on_a_lane: bool,
+    keys: Keys<'_>,
+) -> Vec<Hint> {
+    let any = |pred: fn(&CardModel) -> bool| targets.iter().any(|c| pred(c));
     let mut hints = Vec::new();
     hints.extend(keys.hint_gated(
         act::LIST_START,
         "start",
-        members.iter().any(|c| c.badge.can_start() && !c.poisoned),
+        any(|c| c.badge.can_start() && !c.poisoned),
     ));
-    // A group with ≥1 member wedged in `Stopping` is the fan-out force-stop (Decision 5): the
-    // confirm modal names the blast radius before `y`, and the plain stop is unreachable.
-    hints.extend(stop_cell(
-        members.iter().any(|c| matches!(c.badge, Badge::Stopping)),
-        members.iter().any(|c| c.badge.can_stop()),
-        keys,
-    ));
+    hints.extend(if any(|c| matches!(c.badge, Badge::Stopping)) {
+        keys.hint_gated(act::LIST_STOP, "force-stop", true)
+    } else {
+        keys.hint_gated(act::LIST_STOP, "stop", any(|c| c.badge.can_stop()))
+    });
+    if poisoned {
+        hints.push(Hint::note("✕", crate::model::POISON_RECOVERY));
+    }
+    hints.extend(keys.hint_gated(act::LIST_RUN, "run now", any(|c| c.badge.can_run())));
     hints.extend(keys.hint_gated(
-        act::LIST_RUN,
-        "run now",
-        members.iter().any(|c| c.badge.can_run()),
+        act::LIST_RESTART,
+        "restart",
+        any(|c| !c.poisoned && !matches!(c.badge, Badge::Stopping)),
     ));
-    hints.extend(
-        keys.hint_gated(
-            act::LIST_RESTART,
-            "restart",
-            members
-                .iter()
-                .any(|c| !c.poisoned && !matches!(c.badge, Badge::Stopping)),
-        ),
-    );
-    // The lane keys are the one pair that does **not** fan out over the members: `+`/`-` act
-    // on `selected_card()`, and a group header is not a card, so they are always dim here.
-    // Emitted rather than dropped for the same reason every other cell on this arm is — the
-    // footer's shape must not track the selection — and dim is the honest weight: the keys
-    // exist, this selection cannot take them.
-    hints.extend(keys.hint_gated(act::LIST_QUEUE_WIDEN, "widen", false));
-    hints.extend(keys.hint_gated(act::LIST_QUEUE_NARROW, "narrow", false));
+    hints.extend(keys.hint_gated(act::LIST_QUEUE_WIDEN, "widen", on_a_lane));
+    hints.extend(keys.hint_gated(act::LIST_QUEUE_NARROW, "narrow", on_a_lane));
     hints
 }
 
@@ -3256,7 +3138,7 @@ mod tests {
         // The header prefix version rides the model → view: `afkd top` stamps the daemon's
         // wire version onto the model, and the layout carries it verbatim for the shell.
         let mut m = model();
-        m.set_version("9.9.9");
+        m.version = "9.9.9".into();
         let v = view(&m, m.started);
         assert_eq!(v.header.version, "9.9.9");
     }
@@ -3282,7 +3164,7 @@ mod tests {
         // directions — daemon behind (`0.0.1`) and daemon ahead (`9.9.9`).
         for daemon in ["9.9.9", "0.0.1"] {
             let mut m = model();
-            m.set_version(daemon);
+            m.version = daemon.to_string();
             let v = view(&m, m.started);
             assert_eq!(
                 v.header.version, daemon,
@@ -3406,7 +3288,7 @@ mod tests {
         // MUST change when the state does.
         let mut m = model();
         let t0 = m.started;
-        m.set_up_since(t0 - Duration::from_secs(12 * 3600 + 7 * 60));
+        m.up_since = t0 - Duration::from_secs(12 * 3600 + 7 * 60);
 
         let running = view(&m, t0).header;
         assert_eq!(running.state_word, "Running");
@@ -6142,7 +6024,7 @@ mod tests {
 
     #[test]
     fn group_footer_dims_start_and_restart_when_every_eligible_member_is_poisoned() {
-        // `group_control_hints` promises it folds the *per-service* gates over the members,
+        // `control_hints` promises it folds the *per-service* gates over the members,
         // so a group whose only otherwise-eligible members are force-abandoned must offer
         // neither `[s]` nor `[r]` as live — otherwise the key fans out into an empty batch and
         // the footer flashes an op that never left the client. Driven through the real
@@ -6306,7 +6188,7 @@ mod tests {
         // coarse one (`1m`), so a surface that fell back to the old shape fails here — a whole
         // number of minutes would read the same either way and prove nothing.
         let mut m = next_model(Badge::Idle);
-        m.set_started_tod(14 * 3600 + 40 * 60); // launch reads 14:40
+        m.started_tod = 14 * 3600 + 40 * 60; // launch reads 14:40
         let now = m.started;
         m.cards[0].next_run_at = Some(now + Duration::from_secs(100));
         // The list cell.

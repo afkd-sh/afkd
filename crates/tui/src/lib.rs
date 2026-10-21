@@ -56,21 +56,21 @@ use std::sync::Arc;
 
 use afkd_engine::report::Reporter;
 
-pub use event::{ChannelReporter, ServiceEvent};
+pub use event::{ChannelReporter, ServiceEvent, ServiceSpec};
 pub use family::FamilyCount;
 pub use infoview::InfoView;
 pub use keys::Keys;
 pub use layout::{list_view, ListView, Row};
 pub use logring::{LogRing, LogSeam, LOG_RING_CAPACITY};
 pub use logsink::{ChannelLogSink, LogLine};
-pub use logview::Scrollbar;
 pub use model::{
     config_order_rank, Badge, CardModel, ConfirmVerb, DashboardModel, Filter, HostLoad, Pane,
     PendingConfirm, RunState, UiIntent, UiState, ViewMode, ViewState,
 };
 pub use notice::{Ack, Notice, Refusal, Verb};
 pub use palette::Palette;
-pub use shell::{quitting_refuses, Control, Shell};
+pub use scrollbar::Scrollbar;
+pub use shell::{quitting_refuses, Control, KeyContext, Shell};
 pub use tracetree::{TraceTree, TRACE_TREE_CAPACITY};
 pub use treeview::{render_offline, Connector, Guide, TreeRow};
 

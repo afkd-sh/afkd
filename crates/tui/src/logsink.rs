@@ -104,22 +104,6 @@ impl ChannelLogSink {
         // block, never panic, never fault the run.
         let _ = self.tx.try_send(log);
     }
-
-    /// Decompose `line` on every interior `\n` and transcribe **each physical line**
-    /// separately (mirroring `StampingSink`), tagging each with `node`. The one split site
-    /// [`write_line`](Self::write_line) (node `None`) and
-    /// [`write_line_tagged`](Self::write_line_tagged) share.
-    fn split_and_send(&self, stream: LogStream, line: &[u8], node: Option<u64>) {
-        // `split_inclusive` yields nothing for an empty slice; preserve the prior
-        // behaviour (one empty line) so the change is a pure superset.
-        if line.is_empty() {
-            self.send_one(stream, b"", node);
-            return;
-        }
-        for chunk in line.split_inclusive(|&b| b == b'\n') {
-            self.send_one(stream, chunk, node);
-        }
-    }
 }
 
 impl LogSink for ChannelLogSink {
@@ -133,14 +117,22 @@ impl LogSink for ChannelLogSink {
     /// overrides, and the corruption that desyncs `ratatui`'s cell model from the terminal
     /// cannot reach the log view.
     fn write_line(&self, stream: LogStream, line: &[u8]) {
-        self.split_and_send(stream, line, None);
+        self.write_line_tagged(stream, line, None);
     }
 
     /// The node-tagged transcription (ADR-0068): the run's child-output paths carry each
     /// line's emitting node, so the run-tree view can scope a leaf's body under it. The
     /// same per-physical-line split + sanitize as [`write_line`](Self::write_line).
     fn write_line_tagged(&self, stream: LogStream, line: &[u8], node: Option<u64>) {
-        self.split_and_send(stream, line, node);
+        // `split_inclusive` yields nothing for an empty slice; preserve the prior
+        // behaviour (one empty line) so the change is a pure superset.
+        if line.is_empty() {
+            self.send_one(stream, b"", node);
+            return;
+        }
+        for chunk in line.split_inclusive(|&b| b == b'\n') {
+            self.send_one(stream, chunk, node);
+        }
     }
 }
 

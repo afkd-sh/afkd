@@ -1,9 +1,9 @@
 //! **Pure** log-view layout (ADR-0027, ADR-0042): a [`DashboardModel`] in the log
-//! view (plus the current instant and the viewport height, passed as data) → a neutral
+//! view (plus the viewport height and content width, passed as data) → a neutral
 //! [`LogView`] the shell turns into `ratatui` widgets.
 //!
-//! No TTY, no clock, and **no `ratatui` types**: the visible-row window, the
-//! `start–end/total` range, and the scrollbar thumb geometry are plain arithmetic over
+//! No TTY, no clock, and **no `ratatui` types**: the visible-row window and the
+//! scrollbar thumb geometry are plain arithmetic over
 //! the service's [`LogRing`](crate::logring::LogRing) and the
 //! [`LogScroll`](crate::model::LogScroll) state, so the whole thing is unit-tested
 //! without a terminal (mirroring [`crate::layout`] for the list view).
@@ -15,8 +15,6 @@
 //! rollover. All scroll math counts **physical rows** — a wrapped line spans several,
 //! a marker is one — so `total` is the whole-ring physical count and is width-coupled.
 
-use std::time::Instant;
-
 use afkd_engine::logclock::StampTime;
 use unicode_width::UnicodeWidthChar;
 
@@ -24,11 +22,7 @@ use crate::keys::{act, Keys};
 use crate::legend::Hint;
 use crate::logring::{LogEntry, LogRing};
 use crate::model::DashboardModel;
-// The scrollbar thumb math (ADR-0027) now lives in the shared [`crate::scrollbar`]
-// module the run-tree view also consumes; re-exported here so `logview::Scrollbar` (the
-// `lib.rs` re-export) and this module's callers/tests resolve unchanged.
-pub(crate) use crate::scrollbar::scrollbar;
-pub use crate::scrollbar::Scrollbar;
+use crate::scrollbar::{scrollbar, Scrollbar};
 
 /// The neutral log view: a title bar, the visible physical rows, and the scrollbar
 /// geometry (ADR-0027/0042). The shell renders it as the **log pane** of the combined run
@@ -36,11 +30,6 @@ pub use crate::scrollbar::Scrollbar;
 /// focus-aware footer is owned by the shell ([`crate::treeview::split_footer`]), not this pane.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LogView {
-    /// The title-bar text: `afkd › N service · state · elapsed · start–end/total`. Retained
-    /// on the neutral view (and validated by the builder tests' scroll math via the
-    /// `start–end/total` range), but the split pane renders a fixed `Log` label — the header
-    /// row already names the service.
-    pub title: String,
     /// The visible physical rows (the window `[top, top+viewport)` over the expanded
     /// ring: day markers + display-width-wrapped lines). Oldest → newest, one `String`
     /// per rendered terminal row.
@@ -54,19 +43,17 @@ pub(crate) struct LogView {
     pub scope: Option<String>,
 }
 
-/// Lay the log view out into a neutral [`LogView`] (ADR-0027/0042). `now` measures the
-/// service's elapsed busy time for the title; `viewport` is the visible body height
+/// Lay the log view out into a neutral [`LogView`] (ADR-0027/0042). `viewport` is the visible body height
 /// (rows) the scroll math clamps against; `content_width` is the per-row display-width
 /// budget the lines are **wrapped** to. Returns `None` when the model is not in the log
 /// view or the logged service is unknown.
 ///
 /// The ring is first expanded into its whole physical-row sequence ([`expand`]: day
-/// markers + display-width-wrapped lines); every scroll quantity — `top`, the range
-/// label, the scrollbar — then operates over that physical-row space, so a wrapped line
+/// markers + display-width-wrapped lines); every scroll quantity — `top`, the scrollbar —
+/// then operates over that physical-row space, so a wrapped line
 /// counts as its full span and `total` is width-coupled (a resize changes it).
 pub(crate) fn log_view(
     model: &DashboardModel,
-    now: Instant,
     viewport: usize,
     content_width: usize,
 ) -> Option<LogView> {
@@ -88,32 +75,9 @@ pub(crate) fn log_view(
     // The visible window [top, top+viewport) over the physical rows.
     let lines: Vec<String> = rows[top..(top + viewport).min(total)].to_vec();
 
-    // 1-based inclusive physical-row range shown, e.g. `128–139/139`. An empty log
-    // shows `0–0/0`.
-    let (start, end) = if total == 0 {
-        (0, 0)
-    } else {
-        (top + 1, (top + lines.len()).max(top + 1))
-    };
-    let range = format!("{start}–{end}/{total}");
-
-    let elapsed = card.in_flight_since.map_or_else(
-        || "—".to_string(),
-        |since| format_elapsed(now.saturating_duration_since(since)),
-    );
-
-    let title = format!(
-        "afkd › {} · {} · {} · {}",
-        card.name,
-        card.badge.label(),
-        elapsed,
-        range,
-    );
-
     let scrollbar = scrollbar(total, viewport, top);
 
     Some(LogView {
-        title,
         lines,
         scrollbar,
         scope: model.log_scope_label(),
@@ -162,11 +126,7 @@ fn scroll_hint(keys: Keys<'_>) -> Option<Hint> {
 /// The fixed continuation hang (ADR-0042): 13 spaces, no marker — an aligned hang. So a
 /// wrapped line's continued text resumes at 0-based column 13 (under the first row's
 /// `[label]`, where the timestamp+space ends), the aligned indent alone signalling the
-/// continuation.
-const CONT_HANG: &str = "             ";
-
-/// The display width the [`CONT_HANG`] occupies (13 columns), subtracted from a
-/// continuation row's content budget.
+/// continuation. Subtracted from a continuation row's content budget.
 const CONT_INDENT: usize = 13;
 
 /// The time-only stamp `HH:MM:SS.mmm` — exactly 12 display columns, milliseconds kept
@@ -191,7 +151,7 @@ pub(crate) fn civil_date(t: &StampTime) -> (i32, u8, u8) {
 
 /// Wrap `logical` to physical rows of at most `width` **display columns** each
 /// (ADR-0042): the first row budgets the full `width`; each continuation row hangs the
-/// fixed 13-space [`CONT_HANG`] (text resumes at col 13) and budgets `width - 13`. Both
+/// fixed 13-space [`CONT_INDENT`] hang (text resumes at col 13) and budgets `width - 13`. Both
 /// budgets floor to one column, so a degenerate width (narrower than the indent, or a
 /// single glyph wider than the budget) does a best-effort minimum-one-column hard split
 /// that **never panics and never drops a glyph**. Always returns ≥ 1 row.
@@ -223,19 +183,13 @@ fn wrap(logical: &str, width: usize) -> Vec<String> {
             rows.push(row);
             first = false;
         } else {
-            rows.push(format!("{CONT_HANG}{row}"));
+            rows.push(format!("{:CONT_INDENT$}{row}", ""));
         }
         if chars.peek().is_none() {
             break;
         }
     }
     rows
-}
-
-/// The number of physical rows `logical` wraps to at `width` — `wrap(...).len()`,
-/// always ≥ 1.
-fn wrap_rows(logical: &str, width: usize) -> usize {
-    wrap(logical, width).len()
 }
 
 /// The rendered logical line for one ring entry: the time-only stamp, one space, then
@@ -248,7 +202,7 @@ fn render_line(entry: &LogEntry) -> String {
 /// this to keep the frozen anchor stable across an evicting push (ADR-0042 physical-row
 /// accounting). Always ≥ 1.
 pub(crate) fn wrap_rows_of(entry: &LogEntry, width: usize) -> usize {
-    wrap_rows(&render_line(entry), width)
+    wrap(&render_line(entry), width).len()
 }
 
 /// The ring entries the log pane renders, oldest → newest: the whole ring when `scope` is
@@ -265,22 +219,12 @@ fn scoped_entries(ring: &LogRing, scope: Option<u64>) -> Vec<&LogEntry> {
 
 /// The number of physical rows the `ring` occupies at `width` under the current `scope` — the
 /// leading marker, one marker per civil-day rollover, plus each entry's wrapped row span
-/// (ADR-0042), computed over the scope-filtered sequence. The same count [`expand`] produces,
-/// computed **without** building the row strings, so the model's scroll math
+/// (ADR-0042), computed over the scope-filtered sequence. The length of the very sequence
+/// [`expand`] produces, so the model's scroll math
 /// ([`apply_intent`](DashboardModel::apply_intent)) clamps against the physical total that
 /// `log_view` renders. `0` for an empty (or empty-scoped) ring.
 pub(crate) fn physical_rows(ring: &LogRing, width: usize, scope: Option<u64>) -> usize {
-    let mut rows = 0;
-    let mut prev_date: Option<(i32, u8, u8)> = None;
-    for entry in scoped_entries(ring, scope) {
-        let date = civil_date(&entry.stamp);
-        if Some(date) != prev_date {
-            rows += 1;
-            prev_date = Some(date);
-        }
-        rows += wrap_rows_of(entry, width);
-    }
-    rows
+    expand(ring, width, scope).len()
 }
 
 /// Expand the `ring` into its physical-row sequence under the current `scope` (ADR-0042):
@@ -305,21 +249,6 @@ fn expand(ring: &LogRing, width: usize, scope: Option<u64>) -> Vec<String> {
     rows
 }
 
-/// Format the elapsed busy time `MM:SS` (matching the list view's `when` cell style).
-fn format_elapsed(d: std::time::Duration) -> String {
-    let secs = d.as_secs();
-    if secs < 3600 {
-        format!("{:02}:{:02}", secs / 60, secs % 60)
-    } else {
-        format!(
-            "{:02}:{:02}:{:02}",
-            secs / 3600,
-            (secs % 3600) / 60,
-            secs % 60
-        )
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -328,7 +257,11 @@ mod tests {
     use crate::logsink::LogLine;
     use crate::model::{CardModel, UiIntent, ViewMode};
     use afkd_engine::log::LogStream;
+    use std::time::Instant;
     use unicode_width::UnicodeWidthStr;
+
+    /// The 13-space continuation hang [`wrap`] draws, spelled out.
+    const CONT_HANG: &str = "             ";
 
     /// The fixed capture time all these tests stamp lines with — `17:42:09.123` on
     /// `2026-06-26`, so a rendered line reads `17:42:09.123 <text>` and the day marker
@@ -596,7 +529,7 @@ mod tests {
     fn no_log_view_yields_none() {
         let m = model_with_log("svc", 3);
         // Still in the list view → no log layout.
-        assert!(log_view(&m, m.started, 10, 70).is_none());
+        assert!(log_view(&m, 10, 70).is_none());
     }
 
     /// ADR-0071 slice C: the neutral [`LogView`] carries the current scope label — the
@@ -624,13 +557,13 @@ mod tests {
         m.set_log_content_width(80);
         m.apply_intent(UiIntent::TreeOpen); // run view, cursor on node 1
         assert_eq!(
-            log_view(&m, m.started, 10, 80).unwrap().scope,
+            log_view(&m, 10, 80).unwrap().scope,
             None,
             "unscoped → no scope label"
         );
         m.apply_intent(UiIntent::RunScopeToggle); // scope to the cursor node
         assert_eq!(
-            log_view(&m, m.started, 10, 80).unwrap().scope.as_deref(),
+            log_view(&m, 10, 80).unwrap().scope.as_deref(),
             Some("cargo build --workspace"),
             "scoped → the cursor node's node_line",
         );
@@ -740,28 +673,14 @@ mod tests {
         );
     }
 
-    #[test]
-    fn title_carries_service_state_and_line_range() {
-        let mut m = model_with_log("deploy_stage", 5);
-        open_log(&mut m, 10);
-        let v = log_view(&m, m.started, 10, 70).unwrap();
-        assert!(v.title.contains("afkd › deploy_stage"));
-        assert!(v.title.contains("Starting")); // freshly seeded, not yet armed
-                                               // 5 lines + 1 head marker = 6 physical rows, all fit → range 1–6/6.
-        assert!(v.title.contains("1–6/6"), "got {:?}", v.title);
-        // The head marker leads the visible window.
-        assert_eq!(v.lines.first().unwrap(), MARK_26);
-    }
-
     /// With a marker present the scroll math counts physical rows — a following
     /// window over 100 lines + 1 head marker (101 physical) tails the newest rows.
     #[test]
     fn following_shows_the_last_page() {
         let mut m = model_with_log("svc", 100);
         open_log(&mut m, 10); // fresh log starts following
-        let v = log_view(&m, m.started, 10, 80).unwrap();
+        let v = log_view(&m, 10, 80).unwrap();
         // 100 lines + 1 head marker = 101 physical rows; following tails the last 10.
-        assert!(v.title.contains("92–101/101"), "got {:?}", v.title);
         assert_eq!(v.lines.len(), 10);
         assert_eq!(v.lines.first().unwrap(), &r("[svc] line 90"));
         assert_eq!(v.lines.last().unwrap(), &r("[svc] line 99"));
@@ -775,9 +694,11 @@ mod tests {
         for _ in 0..5 {
             m.apply_intent(UiIntent::LogScrollUp);
         }
-        let v = log_view(&m, m.started, 10, 80).unwrap();
-        // top was 91 (following over 101 physical), now 86 → range 87–96/101.
-        assert!(v.title.contains("87–96/101"), "got {:?}", v.title);
+        let v = log_view(&m, 10, 80).unwrap();
+        // top was 91 (following over 101 physical), now 86 → physical rows 86..96, which
+        // are lines 85..95 under the head marker.
+        assert_eq!(v.lines.first().unwrap(), &r("[svc] line 85"));
+        assert_eq!(v.lines.last().unwrap(), &r("[svc] line 94"));
         let bar = v
             .scrollbar
             .expect("a scrollbar shows when not everything fits");
@@ -790,7 +711,7 @@ mod tests {
         let mut m = model_with_log("svc", 4);
         open_log(&mut m, 20);
         // 4 lines + 1 marker = 5 physical rows ≤ viewport 20 → no scrollbar.
-        let v = log_view(&m, m.started, 20, 80).unwrap();
+        let v = log_view(&m, 20, 80).unwrap();
         assert!(v.scrollbar.is_none());
     }
 
@@ -799,8 +720,7 @@ mod tests {
         let mut m = model_with_log("svc", 100);
         open_log(&mut m, 10);
         m.apply_intent(UiIntent::LogTop);
-        let v = log_view(&m, m.started, 10, 80).unwrap();
-        assert!(v.title.contains("1–10/101"), "got {:?}", v.title);
+        let v = log_view(&m, 10, 80).unwrap();
         assert_eq!(
             v.lines.first().unwrap(),
             MARK_26,
@@ -818,11 +738,10 @@ mod tests {
         push(&mut m, "svc", &"x".repeat(60));
         open_log(&mut m, 50);
         // Wide: the line fits one row → marker + 1 line = 2 physical rows.
-        let wide = log_view(&m, m.started, 50, 200).unwrap();
+        let wide = log_view(&m, 50, 200).unwrap();
         assert_eq!(wide.lines.len(), 2);
-        assert!(wide.title.contains("/2"), "got {:?}", wide.title);
         // Narrow: the same line wraps into several rows → strictly more physical rows.
-        let narrow = log_view(&m, m.started, 50, 20).unwrap();
+        let narrow = log_view(&m, 50, 20).unwrap();
         assert!(
             narrow.lines.len() > wide.lines.len(),
             "narrower width wraps into more rows: {} vs {}",
@@ -917,14 +836,14 @@ mod tests {
         }
         open_log(&mut m, viewport);
         m.apply_intent(UiIntent::LogScrollUp); // freeze mid-buffer (top 3 → 2)
-        let frozen = log_view(&m, m.started, viewport, 80).unwrap().lines;
+        let frozen = log_view(&m, viewport, 80).unwrap().lines;
         assert_eq!(
             frozen,
             vec![r("line 1"), r("line 2"), r("line 3"), r("line 4")]
         );
         // A push while below capacity evicts nothing → the frozen window is unchanged.
         push(&mut m, "svc", "line 6");
-        let v = log_view(&m, m.started, viewport, 80).unwrap();
+        let v = log_view(&m, viewport, 80).unwrap();
         assert_eq!(v.lines, frozen);
     }
 
@@ -944,7 +863,7 @@ mod tests {
         for _ in 0..3 {
             m.apply_intent(UiIntent::LogScrollUp);
         }
-        let frozen = log_view(&m, m.started, viewport, 80).unwrap().lines;
+        let frozen = log_view(&m, viewport, 80).unwrap().lines;
         assert_eq!(
             frozen,
             vec![r("line 3"), r("line 4"), r("line 5"), r("line 6")]
@@ -952,7 +871,7 @@ mod tests {
         // Each evicting push keeps the exact same content visible under the anchor.
         for i in cap..cap + 3 {
             push(&mut m, "svc", &format!("line {i}"));
-            let v = log_view(&m, m.started, viewport, 80).unwrap();
+            let v = log_view(&m, viewport, 80).unwrap();
             assert_eq!(v.lines, frozen, "content held after pushing line {i}");
         }
     }
@@ -978,7 +897,7 @@ mod tests {
             !m.ui.log_scroll().is_following(),
             "never jumps to Following"
         );
-        let v = log_view(&m, m.started, viewport, 80).unwrap();
+        let v = log_view(&m, viewport, 80).unwrap();
         // Clamped to the top: the head marker, then the oldest surviving line (line 6).
         assert_eq!(v.lines[0], MARK_26);
         assert_eq!(
@@ -1001,7 +920,7 @@ mod tests {
         assert!(m.ui.log_scroll().is_following());
         for i in cap..cap + 5 {
             push(&mut m, "svc", &format!("line {i}"));
-            let v = log_view(&m, m.started, viewport, 80).unwrap();
+            let v = log_view(&m, viewport, 80).unwrap();
             // Always the last page: the four newest lines (rendered).
             let newest: Vec<String> = ((i - 3)..=i).map(|j| r(&format!("line {j}"))).collect();
             assert_eq!(v.lines, newest, "following tails after pushing line {i}");

@@ -320,9 +320,6 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     // `trace`); `None` ⇒ the implicit run (ADR-0029). A later command-looking word is
     // just a positional or a surplus, never a second command.
     let mut command: Option<Command> = None;
-    // Whether the first bare value has been seen yet — the reserved-word-wins rule
-    // (ADR-0029) only applies to that first value.
-    let mut first_value_seen = false;
     // The one optional positional argument. Kept generic at parse time — who may consume
     // it is decided below, once the command word is known: the implicit run / `validate`
     // / `doctor` / `trace` take it as their `PATH`, and `status` / `top` /
@@ -349,9 +346,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     let mut log_format_seen: Option<String> = None;
     let mut json = false;
     // The `--managed` flag (ADR-0058), run-only: this daemon is under a process
-    // manager and may sweep its own cgroup empty at exit. `seen` records it for the
-    // subcommand misuse refusal; `managed` is the resolved choice.
-    let mut managed_seen = false;
+    // manager and may sweep its own cgroup empty at exit.
     let mut managed = false;
     // The `--abandon` flag (ADR-0083 §1.4): `stop`'s one modifier, turning it into the
     // abandon verb. Recorded here and resolved once the command word is known, so it is
@@ -392,10 +387,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                     }
                 }
             }
-            Long("managed") => {
-                managed_seen = true;
-                managed = true;
-            }
+            Long("managed") => managed = true,
             Long("abandon") => abandon_seen = true,
             Long("check") => check_seen = true,
             Long("yes") => yes_seen = true,
@@ -415,7 +407,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                     // The invocation's target (ADR-0079), decided BEFORE the
                     // first-bare-value rule: the sigil can be neither a command word nor a
                     // bare `PATH`, so classifying it here is what makes it position-free.
-                    // This arm touches neither `first_value_seen` nor `positional`, so
+                    // This arm touches neither `command` nor `positional`, so
                     // `afkd @orion top` still reads `top` as the command word and
                     // `afkd top @orion` still leaves the positional slot empty.
                     if host.is_empty() || target.is_some() {
@@ -428,12 +420,11 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                         target = Some(host.to_string());
                         target_token = Some(word);
                     }
-                } else if !first_value_seen {
-                    // First-word-wins (ADR-0029): the first bare value is a reserved
-                    // command word, or — for anything else — the positional config
-                    // PATH for the implicit run (the `./validate` escape hatch and the
-                    // typo-runs consequence).
-                    first_value_seen = true;
+                } else if command.is_none() && positional.is_none() {
+                    // First-word-wins (ADR-0029): the first bare value — the one that fills
+                    // neither slot yet — is a reserved command word, or — for anything else —
+                    // the positional config PATH for the implicit run (the `./validate`
+                    // escape hatch and the typo-runs consequence).
                     match word.as_str() {
                         "validate" => command = Some(Command::Validate),
                         "doctor" => command = Some(Command::Doctor),
@@ -551,27 +542,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     // `validate` and `doctor`, whose diagnostics it formats (lang-v2 §18.1); with any other
     // command word it is unrecognized input, refused with the flag name.
     let diagnostics = matches!(command, Some(Command::Validate | Command::Doctor));
-    if diagnostics
-        || matches!(
-            command,
-            Some(
-                Command::Status
-                    | Command::Top
-                    | Command::UnpackSkills
-                    | Command::Plugins
-                    | Command::Install
-                    | Command::Update
-                    | Command::Uninstall
-                    | Command::Trace
-                    | Command::Control(_)
-                    | Command::Reload
-                    | Command::Runs
-                    | Command::Queue
-                    | Command::Fmt
-                    | Command::SelfUninstall
-            )
-        )
-    {
+    if command.is_some() {
         // The offender **this block** names is the canonical flag name, never the value
         // form the operator typed: `validate --log-format=json` refuses with
         // `--log-format`. (An unknown value adds its own `--log-format=<value>` token
@@ -581,7 +552,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         }
         // `--managed` is likewise run-only (it governs the daemon's exit-time cgroup
         // sweep): with any command word it is unrecognized input.
-        if managed_seen {
+        if managed {
             unrecognized.push("--managed".to_string());
         }
     }

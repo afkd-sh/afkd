@@ -197,88 +197,26 @@ pub enum ServiceEvent {
     // --- reconcile group (ADR-0028): app-synthesized, never Reporter-transcribed,
     // never channel-carried; folded app-side via `DashboardModel::apply`. ---
     /// A new service from a reload (the reconcile "added" case): append a card seeded
-    /// as Stopped (not auto-started), with its trigger label + sandbox indicator.
+    /// as Stopped (not auto-started), with its whole [`ServiceSpec`] — trigger label and
+    /// detail, sandbox indicator, group, icon, sentence and lane — so a reconcile-added
+    /// service renders under its true header with full detail, never a husk.
     Added {
         /// The new service's name.
         service: String,
-        /// The trigger·cadence label to seed the card with (the compact list cell).
-        trigger_label: String,
-        /// The expanded info-view trigger string (ADR-0034), parallel to
-        /// `trigger_label` — so a reconcile-added service gets full detail too.
-        trigger_detail: String,
-        /// The **structured** trigger config as ordered `(key, value)` sub-fields (the
-        /// info view lays each on its own row), parallel to `trigger_detail`. Empty for a
-        /// kind outside the expansion set → the info view falls back to the flat line.
-        trigger_fields: Vec<(String, String)>,
-        /// Whether the new service applies an `in_sandbox` scope (the indicator).
-        confined: bool,
-        /// The dashboard group (ADR-0066) — buckets the new card on first render. Carrying
-        /// the real group (not `""`) is what keeps a reload-added service under its true
-        /// header instead of hoisting it to the top level (the un-namespaced opt-out, ADR-0066
-        /// amendment).
-        group: String,
-        /// The service icon — paints the service cell (parity with `Changed`; without it the
-        /// added card would fall back to the 🔹 default).
-        icon: String,
-        /// The service's own sentence — the info view's `About` band. Empty for a service
-        /// naming no description, which draws no band at all (parity with `Changed`).
-        description: String,
-        /// The `queue NAME` lane, resolved — the info view's `Queue` row. Empty for a service
-        /// naming no lane, which renders no row at all.
-        queue: String,
-        /// The level the service waits at on that lane, spelled with the config word
-        /// (`low`/`normal`/`high`) — the parenthetical the `Queue` row suffixes the lane
-        /// with. Empty ⇒ the row shows the bare lane.
-        queue_priority: String,
-        /// How many runs that lane admits at once — the daemon's **live** capacity, which the
-        /// `Queue` row suffixes with ` · capacity N`. `None` ⇒ the daemon sent none (wire
-        /// skew, or a lane with no live slot), and the row shows the bare lane.
-        queue_capacity: Option<u32>,
-        /// Whether the new service's trigger is a poller (ADR-0070 §4b) — carried onto the
-        /// card (parity with `group`/`icon`) but **render-unused**: the `~` sigil it once drew
-        /// on the `Next` cell was dropped, so a poller renders the bare countdown.
-        is_poller: bool,
+        /// The new service's config-derived card metadata.
+        spec: ServiceSpec,
     },
     /// A surviving service whose wire metadata drifted across a reload (the reconcile
-    /// "changed" case): overwrite the existing card's trigger label/detail, sandbox
-    /// flag, and group **in place**, leaving its badge/ring/timing untouched — so a
-    /// regroup or cadence change updates the row without disturbing its live state.
+    /// "changed" case): overwrite the existing card's [`ServiceSpec`] **in place**, leaving
+    /// its badge/ring/timing untouched — so a regroup or cadence change updates the row
+    /// without disturbing its live state, and a re-worded or recoloured service reaches an
+    /// already-attached client (cosmetic, not identity, so a `Changed` rather than a stale
+    /// mark or an orphan+re-add).
     Changed {
         /// The changed service's name; a no-op when no card carries it.
         service: String,
-        /// The fresh trigger·cadence label (the compact list cell).
-        trigger_label: String,
-        /// The fresh expanded info-view trigger string (ADR-0034).
-        trigger_detail: String,
-        /// The fresh **structured** trigger config as ordered `(key, value)` sub-fields,
-        /// parallel to `trigger_detail` — a reconfigure re-lays the info view's sub-rows.
-        trigger_fields: Vec<(String, String)>,
-        /// Whether the service now applies an `in_sandbox` scope (the indicator).
-        confined: bool,
-        /// The fresh dashboard group (ADR-0066) — moves the card to its new bucket.
-        group: String,
-        /// The fresh service icon — repaints the service cell in place (a recolour is a
-        /// `Changed`, not an orphan+re-add, since the icon is cosmetic, not identity).
-        icon: String,
-        /// The fresh sentence — re-stamps the info view's `About` band in place, so a
-        /// re-worded service reaches an already-attached client (a re-wording is a
-        /// `Changed`, not a stale mark, since the description is cosmetic, not identity).
-        /// Empty ⇒ the band goes.
-        description: String,
-        /// The fresh `queue NAME` lane, resolved — re-stamps the info view's `Queue` row in
-        /// place, so a lane move reaches an already-attached client. Empty ⇒ the row goes.
-        queue: String,
-        /// The fresh level on that lane, spelled with the config word — re-stamps the
-        /// `Queue` row's parenthetical in place, so a `priority` edit reaches an
-        /// already-attached client too. Empty ⇒ the row shows the bare lane.
-        queue_priority: String,
-        /// The lane's fresh live capacity — re-stamps the `Queue` row's ` · capacity N`
-        /// suffix in place. `None` ⇒ the daemon sent none, and the row shows the bare lane.
-        queue_capacity: Option<u32>,
-        /// Whether the service's trigger is now a poller (ADR-0070 §4b) — a kind change
-        /// re-stamps the card's bit in place. **Render-unused**: the `~` sigil it once tracked
-        /// was dropped, so the reconfigure leaves the bare `Next` countdown unchanged.
-        is_poller: bool,
+        /// The fresh config-derived card metadata.
+        spec: ServiceSpec,
     },
     /// A removed-but-still-running service (the reconcile "orphaned" case): flag the
     /// card orphan; its running badge is left untouched.
@@ -321,6 +259,46 @@ pub enum ServiceEvent {
         /// How many runs it now admits at once.
         capacity: u32,
     },
+}
+
+/// A service's **config-derived** card metadata, as a reload's reconcile carries it
+/// ([`ServiceEvent::Added`] seeds a card with it, [`ServiceEvent::Changed`] re-stamps one).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ServiceSpec {
+    /// The trigger·cadence label (the compact list cell).
+    pub trigger_label: String,
+    /// The expanded info-view trigger string (ADR-0034), parallel to `trigger_label`.
+    pub trigger_detail: String,
+    /// The **structured** trigger config as ordered `(key, value)` sub-fields (the info view
+    /// lays each on its own row), parallel to `trigger_detail`. Empty for a kind outside the
+    /// expansion set → the info view falls back to the flat line.
+    pub trigger_fields: Vec<(String, String)>,
+    /// Whether the service applies an `in_sandbox` scope (the indicator).
+    pub confined: bool,
+    /// The dashboard group (ADR-0066) — buckets the card. Carrying the real group (not `""`)
+    /// is what keeps a reload-added service under its true header instead of hoisting it to
+    /// the top level (the un-namespaced opt-out, ADR-0066 amendment).
+    pub group: String,
+    /// The service icon — paints the service cell (empty ⇒ the 🔹 default).
+    pub icon: String,
+    /// The service's own sentence — the info view's `About` band. Empty for a service naming
+    /// no description, which draws no band at all.
+    pub description: String,
+    /// The `queue NAME` lane, resolved — the info view's `Queue` row. Empty for a service
+    /// naming no lane, which renders no row at all.
+    pub queue: String,
+    /// The level the service waits at on that lane, spelled with the config word
+    /// (`low`/`normal`/`high`) — the parenthetical the `Queue` row suffixes the lane with.
+    /// Empty ⇒ the row shows the bare lane.
+    pub queue_priority: String,
+    /// How many runs that lane admits at once — the daemon's **live** capacity, which the
+    /// `Queue` row suffixes with ` · capacity N`. `None` ⇒ the daemon sent none (wire skew,
+    /// or a lane with no live slot), and the row shows the bare lane.
+    pub queue_capacity: Option<u32>,
+    /// Whether the service's trigger is a poller (ADR-0070 §4b) — carried onto the card but
+    /// **render-unused**: the `~` sigil it once drew on the `Next` cell was dropped, so a
+    /// poller renders the bare countdown.
+    pub is_poller: bool,
 }
 
 impl ServiceEvent {

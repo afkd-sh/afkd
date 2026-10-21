@@ -48,10 +48,11 @@ use crate::layout::{
     COLUMN_ORDER, TREE_BODY_BAR, TREE_CONNECTOR_LAST, TREE_CONNECTOR_MID,
 };
 use crate::legend::{self, Hint};
-use crate::logview::{log_view, LogView, Scrollbar};
+use crate::logview::{log_view, LogView};
 use crate::model::{Badge, ConfirmVerb, DashboardModel, Pane, RunState, UiIntent};
 use crate::notice::Verb;
 use crate::palette::{Hue, Palette};
+use crate::scrollbar::Scrollbar;
 use crate::tracetree::NodeStatus;
 use crate::treeview::{
     self, body_gutter, gutter, more_text, status_glyph, BodyKind, BodyRow, TreeRow, TreeView,
@@ -309,7 +310,7 @@ pub struct Shell {
     heartbeat_bucket: u64,
     /// The **civil** clock the peek/run-tree *ticking* TOOK is measured against (ADR-0068):
     /// a running node's live elapsed is `now_local() − node.at`, both local civil stamps.
-    /// Sampled once per [`draw`](Shell::draw) through [`quantized_civil_clock`] and threaded
+    /// Sampled once per [`draw`](Shell::draw) through [`quantized`] and threaded
     /// into the pure builders as data, so they stay clock-free.
     /// Injected at [`enter`](Shell::enter) (production passes the real `SystemLogClock`), the
     /// same seam the log-line stamping reads.
@@ -677,18 +678,6 @@ fn aligned_cell<'a>(line: Line<'a>, col: Column) -> Cell<'a> {
     Cell::from(line.alignment(column_alignment(col)))
 }
 
-/// The display width of the table's **content region** at terminal width `term_w` — the whole
-/// span that the fixed columns, their inter-column gaps, and the flex `Service` column together
-/// fill (so its right edge is the terminal's right edge, exactly where the run tree flushes its
-/// rail). Selection is carried entirely by the per-row background bar ([`row_style`]), so no
-/// highlight gutter is carved off the left: the content region is now the full terminal width and
-/// the `Service` column starts at column 0. The activity peek budgets its full-width line against
-/// this and the shell overpaints the line into a rect of this width, so the peek's right-flushed
-/// `ST` lands on the last content column. **Pure** — unit-tested without a terminal.
-fn list_content_width(term_w: u16) -> usize {
-    term_w as usize
-}
-
 /// The content floor for the `Service` column ([`service_col_width`]'s clamp). It must hold
 /// the `"Service"` header label (7 cells) plus one cell of breathing room: ratatui `Table`
 /// does **not** auto-fit headers, so a narrower column clips the header even with no rows.
@@ -736,7 +725,7 @@ pub(crate) fn service_cell_content_width(row: &Row) -> u16 {
 /// [`layout::list_view`](crate::layout::list_view) and stamped on the view. `avail` is the width
 /// left for `Service` once the columns **visible at `term_w`** and their inter-column gaps are
 /// subtracted from the table's content region; the arithmetic reproduces ratatui's own column
-/// layout exactly — `list_content_width` is the post-gutter region, [`column_reserve`] is what
+/// layout exactly — the content region is the whole `term_w`, [`column_reserve`] is what
 /// the other columns and gaps consume — and it is folded over the *same* width-keyed
 /// [`visible_columns`] the table lays out, so a `Length` here never clips a fixed column.
 ///
@@ -766,7 +755,7 @@ pub(crate) fn service_cell_content_width(row: &Row) -> u16 {
 /// **Pure** — unit-tested without a terminal.
 fn service_col_width(content: u16, term_w: u16, extra: u16) -> u16 {
     // Derived from the visible set at this width so it can't drift from the actual columns.
-    let avail = (list_content_width(term_w) as u16)
+    let avail = term_w
         .saturating_sub(column_reserve(visible_columns(term_w)))
         .saturating_sub(extra);
     if term_w < stretch_floor() {
@@ -800,7 +789,7 @@ impl Shell {
             terminal,
             _guard: guard,
             _panic_guard: panic_guard,
-            palette: session_depth(requested),
+            palette: session_depth(requested, std::env::var_os("NO_COLOR").as_deref()),
             table_state: TableState::default(),
             anchor: Instant::now(),
             heartbeat_bucket: 0,
@@ -824,7 +813,7 @@ impl Shell {
         // still describes the frame on screen here, which is the only signal that says whether a
         // new bucket rolled. (Same ordering footgun `render_clock` warns about — moved after the
         // re-sample, `bucket_due` is permanently false and the peek/tree TOOK freezes forever.)
-        self.civil_now = quantized_civil_clock(
+        self.civil_now = quantized(
             self.anchor,
             now,
             self.heartbeat_bucket,
@@ -866,11 +855,12 @@ impl Shell {
     /// [`heartbeat_due`](Self::heartbeat_due): `heartbeat_bucket` reflects the on-screen frame,
     /// so calling after `draw` would compare against the just-stamped bucket and never advance.
     pub fn render_clock(&self, render_now: Instant, now: Instant) -> Instant {
-        quantized_render_clock(
+        quantized(
             self.anchor,
             now,
             self.heartbeat_bucket,
             render_now,
+            now,
             HEARTBEAT_CADENCE,
         )
     }
@@ -889,9 +879,13 @@ impl Shell {
         let term_w = size.width;
         // Stamp the full list content width before laying out, so the activity-peek renderer
         // budgets each full-width line against the region the overpaint fills (mirrors
-        // `draw_split`'s `set_log_content_width`). Pure column math, so the budget and the drawn
+        // `draw_split`'s `set_log_content_width`). Selection is carried entirely by the per-row
+        // background bar ([`row_style`]), so no highlight gutter is carved off the left: the
+        // table's content region — the span the fixed columns, their gaps and the flex
+        // `Service` column fill — is the whole terminal width, whose right edge is exactly
+        // where the run tree flushes its rail. Pure column math, so the budget and the drawn
         // width agree and the right-flushed rail lands on the last content column.
-        model.set_list_content_width(list_content_width(term_w));
+        model.set_list_content_width(usize::from(term_w));
         // Stamp the civil clock too, so the activity-peek rail measures a running node's ticking
         // TOOK against the **held, heartbeat-quantized** stamp `draw` sampled — the civil twin of
         // the quantized `now`, so a nav repaint inside a bucket moves no peek duration either.
@@ -956,7 +950,7 @@ impl Shell {
         else {
             return self.draw_list(model, now, civil);
         };
-        let Some(log) = log_view(model, now, geom.log_body_h, geom.log_content_w) else {
+        let Some(log) = log_view(model, geom.log_body_h, geom.log_content_w) else {
             return self.draw_list(model, now, civil);
         };
         let Some(card) = model.tree_card() else {
@@ -1017,74 +1011,68 @@ impl Shell {
         Ok(())
     }
 
-    /// Poll for a key for up to `timeout`, translating it to a [`Control`]. The surface
-    /// flags all come from the model (`is_confirming`/`is_help_open`/`is_filter_typing`/
-    /// `is_log_view`/`is_info_view`/`is_tree_view`, and `on_queue_row` from
-    /// `selected_queue().is_some()`) — the single source of truth for which surface owns the
-    /// keys; the shell holds no parallel flag. The **confirm
-    /// modal** (`is_confirm`) takes precedence over every other surface, then the capturing
-    /// help overlay (`is_help`). `/` begins filter typing; while typing, characters feed the
-    /// filter and Enter confirms / Esc cancels. With no key (or a not-yet-wired one) it
-    /// returns [`Control::Continue`]; a terminal resize returns [`Control::Redraw`]. The
-    /// classification itself lives in the pure [`translate_event`] — this holds only the
-    /// effects (`event::poll`, `event::read`).
-    #[allow(clippy::too_many_arguments)]
-    pub fn poll_control(
-        &mut self,
-        timeout: Duration,
-        is_confirm: bool,
-        is_help: bool,
-        is_typing: bool,
-        is_log: bool,
-        is_info: bool,
-        is_tree: bool,
-        on_queue_row: bool,
-    ) -> io::Result<Control> {
+    /// Poll for a key for up to `timeout`, translating it to a [`Control`] in the surface
+    /// `ctx` names ([`KeyContext::of`] reads it off the model — the single source of truth
+    /// for which surface owns the keys; the shell holds no parallel flag). With no key (or a
+    /// not-yet-wired one) it returns [`Control::Continue`]; a terminal resize returns
+    /// [`Control::Redraw`]. The classification itself lives in the pure [`translate_event`]
+    /// — this holds only the effects (`event::poll`, `event::read`).
+    pub fn poll_control(&mut self, timeout: Duration, ctx: KeyContext) -> io::Result<Control> {
         if !event::poll(timeout)? {
             return Ok(Control::Continue);
         }
-        Ok(translate_event(
-            &self.keymap,
-            is_confirm,
-            is_help,
-            is_typing,
-            is_log,
-            is_info,
-            is_tree,
-            on_queue_row,
-            event::read()?,
-        ))
+        Ok(translate_event(&self.keymap, ctx, event::read()?))
     }
 }
 
-/// Whether ANSI color is suppressed by the `NO_COLOR` convention (no-color.org): color
-/// is disabled iff the variable is **present and non-empty**; unset or empty leaves it
-/// on. **Pure** — it takes the value as data (so `enter` reads the env, this stays
-/// unit-testable without touching the process environment).
-fn no_color_disables(var: Option<&OsStr>) -> bool {
-    matches!(var, Some(v) if !v.is_empty())
+/// Which surface owns the keys at a poll — the facts [`translate_key`] dispatches on. The
+/// **confirm modal** takes precedence over every other surface, then the capturing help
+/// overlay; `log`/`tree` are the combined run view's pane focus.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KeyContext {
+    /// The confirm modal is up ([`DashboardModel::is_confirming`]).
+    pub confirm: bool,
+    /// The `?` help overlay is open.
+    pub help: bool,
+    /// The list's filter is mid-typing.
+    pub typing: bool,
+    /// The run view is open with its log pane focused.
+    pub log: bool,
+    /// The info view is open.
+    pub info: bool,
+    /// The run view is open with its tree pane focused.
+    pub tree: bool,
+    /// The list cursor sits on a `Queues` lane row.
+    pub queue_row: bool,
+}
+
+impl KeyContext {
+    /// The surface `model` gives its keys to right now.
+    pub fn of(model: &DashboardModel) -> Self {
+        KeyContext {
+            confirm: model.is_confirming(),
+            help: model.is_help_open(),
+            typing: model.is_filter_typing(),
+            log: model.is_log_view(),
+            info: model.is_info_view(),
+            tree: model.is_tree_view(),
+            queue_row: model.selected_queue().is_some(),
+        }
+    }
 }
 
 /// The depth a session actually paints at: the `requested` one, unless `NO_COLOR`
 /// suppresses colour — in which case **every** requested depth flattens to
-/// [`Palette::Plain`]. **Pure** (the env value arrives as data), so the precedence
-/// `NO_COLOR` → `top { color }` → [`Palette::Ansi`] is unit-testable without a terminal.
-fn resolve_depth(requested: Palette, no_color: bool) -> Palette {
-    if no_color {
-        Palette::Plain
-    } else {
-        requested
+/// [`Palette::Plain`]. Colour is suppressed by the `NO_COLOR` convention (no-color.org) iff
+/// the variable is **present and non-empty**; unset or empty leaves it on. **Pure** — the env
+/// value arrives as data ([`Shell::enter`] reads it once, `var_os` keeping a non-UTF8
+/// `NO_COLOR` counting as "present"), so the precedence `NO_COLOR` → `top { color }` →
+/// [`Palette::Ansi`] is unit-testable without a terminal or the process environment.
+fn session_depth(requested: Palette, no_color: Option<&OsStr>) -> Palette {
+    match no_color {
+        Some(v) if !v.is_empty() => Palette::Plain,
+        _ => requested,
     }
-}
-
-/// The depth to paint this session at. `run -i` already owns an interactive
-/// alternate-screen terminal, so the only gate is [`no_color_disables`]; resolved once
-/// at [`Shell::enter`]. `var_os` keeps a non-UTF8 `NO_COLOR` counting as "present".
-fn session_depth(requested: Palette) -> Palette {
-    resolve_depth(
-        requested,
-        no_color_disables(std::env::var_os("NO_COLOR").as_deref()),
-    )
 }
 
 /// The accent style for a badge's `state` cell. The bold/dim **baseline** is applied
@@ -1485,12 +1473,18 @@ fn render_list(
     // Each wrapped row is styled independently via `hint_line`: the trailing
     // ` · /needle (esc)` affordance is a glued `Bare` (not whitened, and nothing in the footer
     // is hued), the keys whiten structurally, and wrap keeps the affordance on the last row.
+    render_footer(frame, &footer_rows, chunks[2], palette);
+}
+
+/// Render a view's wrapped footer `rows` ([`footer_rows`]) into `area`, each row a DIM
+/// [`hint_line`].
+fn render_footer(frame: &mut ratatui::Frame, rows: &[Vec<Hint>], area: Rect, palette: Palette) {
     let dim = Style::default().add_modifier(Modifier::DIM);
-    let footer: Vec<Line> = footer_rows
+    let footer: Vec<Line> = rows
         .iter()
         .map(|row| hint_line(row, dim, palette))
         .collect();
-    frame.render_widget(Paragraph::new(footer), chunks[2]);
+    frame.render_widget(Paragraph::new(footer), area);
 }
 
 /// Overpaint each **real** activity-peek row's pre-rendered full-width line
@@ -1740,7 +1734,7 @@ fn run_footer(model: &DashboardModel, focus: Pane, now: Instant, keys: Keys<'_>)
 
 /// Lay the combined run view out into its bands (ADR-0071/ADR-0076): header · the one shown
 /// pane · footer. **Pure** — a `ratatui` `Layout` over the given `area`, unit-tested without a
-/// terminal (the run view's geometry twin of [`tree_content_width`]).
+/// terminal (the run view's geometry twin of [`pane_content_width`]).
 ///
 /// The whole body band goes to `focus` and the hidden pane gets a zero-**height** rect that
 /// keeps the full **width** — so its stamped `content_w` stays real (its builder can't hit a
@@ -1766,8 +1760,8 @@ fn split_geometry(area: Rect, footer_h: u16, focus: Pane) -> SplitGeometry {
         footer: bands[2],
         tree_body_h: tree.height.saturating_sub(PANE_TITLE_ROWS) as usize,
         log_body_h: log.height.saturating_sub(PANE_TITLE_ROWS) as usize,
-        tree_content_w: tree_content_width(tree.width),
-        log_content_w: log_content_width(log.width),
+        tree_content_w: pane_content_width(tree.width),
+        log_content_w: pane_content_width(log.width),
     }
 }
 
@@ -1962,11 +1956,7 @@ fn render_info(frame: &mut ratatui::Frame, view: &InfoView, palette: Palette) {
         }
     }
 
-    let footer: Vec<Line> = footer
-        .iter()
-        .map(|row| hint_line(row, dim, palette))
-        .collect();
-    frame.render_widget(Paragraph::new(footer), chunks[2]);
+    render_footer(frame, &footer, chunks[2], palette);
 }
 
 /// The grid column a section renders in when the info view is two-up (the card's fixed
@@ -2087,7 +2077,7 @@ fn render_tree_pane(frame: &mut ratatui::Frame, view: &TreeView, area: Rect, pal
 
     // Split the body into the row content and a 1-col scrollbar gutter on the right,
     // exactly as `render_log_pane`. The pure layer budgeted the rail/label against this same
-    // reduced width (`draw_split` passes `tree_content_width(pane.width)`), so `pane_w` here
+    // reduced width (`draw_split` passes `pane_content_width(pane.width)`), so `pane_w` here
     // is `text_area.width` — the rail can never overwrite the gutter and `ST` holds its
     // column whether or not the thumb shows.
     let cols = Layout::horizontal([Constraint::Min(0), Constraint::Length(1)]).split(body);
@@ -2100,7 +2090,7 @@ fn render_tree_pane(frame: &mut ratatui::Frame, view: &TreeView, area: Rect, pal
         .iter()
         .map(|row| match row {
             TreeVisibleRow::Node(node) => tree_row_line(node, pane_w, palette),
-            TreeVisibleRow::Body(body) => tree_body_line(body, palette),
+            TreeVisibleRow::Body(body) => tree_body_line(body),
         })
         .collect();
     frame.render_widget(Paragraph::new(rows), text_area);
@@ -2177,12 +2167,7 @@ fn render_split(
         Pane::Log => render_log_pane(frame, log, geom.log),
     }
 
-    let dim = Style::default().add_modifier(Modifier::DIM);
-    let footer: Vec<Line> = footer_lines
-        .iter()
-        .map(|row| hint_line(row, dim, palette))
-        .collect();
-    frame.render_widget(Paragraph::new(footer), geom.footer);
+    render_footer(frame, &footer_lines, geom.footer, palette);
 }
 
 /// Assemble one run-tree row (ADR-0068) as a single full-width [`Line`]: the dim
@@ -2205,7 +2190,7 @@ fn tree_row_line(row: &TreeRow, pane_w: usize, palette: Palette) -> Line<'static
         .sum();
     let pad = pane_w.saturating_sub(gutter_w + label_w + rail_w);
     let mut spans = vec![
-        Span::styled(gutter, gutter_style(palette)),
+        Span::styled(gutter, GUTTER_STYLE),
         Span::styled(row.label.clone(), tree_label_style(row.selected, palette)),
         Span::styled(" ".repeat(pad), tree_label_style(row.selected, palette)),
     ];
@@ -2218,14 +2203,14 @@ fn tree_row_line(row: &TreeRow, pane_w: usize, palette: Palette) -> Line<'static
 /// the pure budget measured), then the dim body text — a [`BodyKind::Line`] verbatim
 /// (already `…`-truncated by the pure layer) or the [`BodyKind::More`] elision `… N more`.
 /// The whole row is dim (bar + text): a body is subordinate detail, and no OUT/TOOK/ST rail.
-fn tree_body_line(body: &BodyRow, palette: Palette) -> Line<'static> {
+fn tree_body_line(body: &BodyRow) -> Line<'static> {
     let text = match &body.kind {
         BodyKind::Line(text) => text.clone(),
         BodyKind::More(n) => more_text(*n),
     };
     Line::from(vec![
-        Span::styled(body_gutter(&body.guides), gutter_style(palette)),
-        Span::styled(text, gutter_style(palette)),
+        Span::styled(body_gutter(&body.guides), GUTTER_STYLE),
+        Span::styled(text, GUTTER_STYLE),
     ])
 }
 
@@ -2526,7 +2511,7 @@ fn fanout_confirm_modal<'a>(
     }
     lines.push(Line::from(""));
     lines.push(hint_line(
-        &confirm_hints(keys, verb.infinitive()),
+        &confirm_hints(keys, &verb.imperative().to_lowercase()),
         Style::default(),
         palette,
     ));
@@ -2657,7 +2642,7 @@ fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
 /// [`Modifier::REVERSED`] under `NO_COLOR` (no palette to fill) — the fzf/ranger/lazygit idiom.
 /// The BOLD is a **theme-independent** second cue: weight is palette-agnostic, so selection
 /// still reads even where a terminal renders the bar faintly, and it unions cleanly over the
-/// per-cell styles (`badge_style`/`group_name_style` already bold; a receded cell deliberately
+/// per-cell styles (`badge_style`/`GROUP_NAME_STYLE` already bold; a receded cell deliberately
 /// **drops** the bold so it still reads quieter than its neighbours on the bar, `recede_style`).
 /// An unselected row is **plain** (no DIM: the dim only existed to make the old
 /// white row pop; with a bar the rest of the board returns to full brightness and reads more
@@ -2684,9 +2669,7 @@ fn row_style(selected: bool, palette: Palette) -> Style {
 /// (only the Service cell) so it leaves the group's `Liveness`/`Next` cells on their own
 /// `recede_style` dim path instead of colliding into a bold+dim combo. **Pure** — unit-tested
 /// without a terminal.
-fn group_name_style() -> Style {
-    Style::default().add_modifier(Modifier::BOLD)
-}
+const GROUP_NAME_STYLE: Style = Style::new().add_modifier(Modifier::BOLD);
 
 /// The whole-line style for an activity-peek row: the same **recede** the `Liveness`/`Next`
 /// columns use off the bar — [`recede_style`]'s `DIM` + [`Hue::Muted`] fg under colour, `DIM`
@@ -2998,9 +2981,9 @@ fn row_cell<'a>(
             ),
             // A group cell carries its icon-prefixed name raw (no reconcile marker), **bold** so
             // the header reads as a section title over the services beneath it
-            // (`group_name_style`).
+            // (`GROUP_NAME_STYLE`).
             RowKind::Group { .. } => {
-                aligned_cell(Line::from(row.service.as_str()), col).style(group_name_style())
+                aligned_cell(Line::from(row.service.as_str()), col).style(GROUP_NAME_STYLE)
             }
             // An **empty** peek carries its `gutter + empty` word within the Service column: the
             // leading group guide keeps the connector's full weight ([`peek_prefix_spans`]) while
@@ -3086,23 +3069,24 @@ fn render_row<'a>(
         );
     // A service row takes its badge-tinted whole-line style; a group header has no badge, so
     // it takes the neutral selection style (no state tint), ADR-0066.
+    //
+    // A peek row is never the selected row (`selected` is forced false above), so it takes the
+    // neutral unselected base — the dim/italic lives on the peek **body** span
+    // ([`peek_prefix_spans`]), not on the whole line, so the leading group guide can read at
+    // the connector's own full weight ([`connector_style`]) and never the placeholder's
+    // italic. A real peek's cells are overpainted (Service emptied), so this base is invisible
+    // for it; the `None` placeholder carries its dim+italic in the Service cell span. A lane
+    // row, the section header and its blank separator carry no badge either, so like a group
+    // header they take the neutral selection style — which is what makes a selected lane
+    // row's bar read exactly as a selected service row's, band included
+    // ([`render_queue_rows`] paints the same style across the whole table width).
     let line_style = match row.kind {
         RowKind::Service { badge, .. } => row_line_style(badge, selected, palette),
-        RowKind::Group { .. } => row_style(selected, palette),
-        // A peek row is never the selected row (`selected` is forced false above), so it takes the
-        // neutral unselected base — the dim/italic lives on the peek **body** span
-        // ([`peek_prefix_spans`]), not on the whole line, so the leading group guide can read at
-        // the connector's own full weight ([`connector_style`]) and never the placeholder's
-        // italic. A real peek's cells are overpainted (Service emptied), so this base is invisible for it;
-        // the `None` placeholder carries its dim+italic in the Service cell span.
-        RowKind::Peek { .. } => row_style(selected, palette),
-        // A lane row, the section header and its blank separator carry no badge, so like a
-        // group header they take the neutral selection style — which is what makes a selected
-        // lane row's bar read exactly as a selected service row's, band included
-        // ([`render_queue_rows`] paints the same style across the whole table width).
-        RowKind::Queue { .. } | RowKind::QueuesHeader | RowKind::Spacer => {
-            row_style(selected, palette)
-        }
+        RowKind::Group { .. }
+        | RowKind::Peek { .. }
+        | RowKind::Queue { .. }
+        | RowKind::QueuesHeader
+        | RowKind::Spacer => row_style(selected, palette),
     };
     TableRow::new(
         cols.iter()
@@ -3217,19 +3201,12 @@ fn log_body_height(term_h: u16, footer_h: u16) -> usize {
     (term_h as usize).saturating_sub(TITLE_ROWS as usize + footer_h as usize) // title(TITLE_ROWS) + footer(footer_h)
 }
 
-/// The width of a log line's **content** ([`render_log_pane`]): the terminal width minus the
-/// one-column scrollbar gutter on the right — no outer frame columns. Saturating, so a
-/// 0-cell terminal floors to 0. **Pure** — unit-tested without a terminal.
-fn log_content_width(term_w: u16) -> usize {
-    (term_w as usize).saturating_sub(1) // scrollbar(1)
-}
-
-/// The width of a run-tree row's **content** ([`render_tree_pane`]): the terminal width minus
-/// the one-column scrollbar gutter on the right — the width the pure layer budgets the
-/// rail/label against, so it can never overwrite the drawn gutter. Saturating, so a
-/// 0-cell terminal floors to 0. Mirrors [`log_content_width`]. **Pure** — unit-tested
-/// without a terminal.
-fn tree_content_width(term_w: u16) -> usize {
+/// The width of a run-view pane's **content** — a log line ([`render_log_pane`]) or a
+/// run-tree row ([`render_tree_pane`]): the terminal width minus the one-column scrollbar
+/// gutter on the right, no outer frame columns — the width the pure layer budgets the
+/// rail/label against, so it can never overwrite the drawn gutter. Saturating, so a 0-cell
+/// terminal floors to 0. **Pure** — unit-tested without a terminal.
+fn pane_content_width(term_w: u16) -> usize {
     (term_w as usize).saturating_sub(1) // scrollbar(1)
 }
 
@@ -3345,9 +3322,7 @@ fn rail_cell_style(selected: bool, palette: Palette) -> Style {
 
 /// The style for a run-tree row's **gutter** (guides/connector/chevron/icon, ADR-0068):
 /// **dim**, no hue — the connectors are structural scaffolding, quieter than the label.
-fn gutter_style(_palette: Palette) -> Style {
-    Style::default().add_modifier(Modifier::DIM)
-}
+const GUTTER_STYLE: Style = Style::new().add_modifier(Modifier::DIM);
 
 /// The style for a run-tree row's **label** (ADR-0068 §4): **normal** unselected (so it
 /// reads at full weight against the dim gutter/rail), and **bold** — plus `White` when
@@ -3377,43 +3352,24 @@ fn bucket_due(anchor: Instant, now: Instant, painted: u64, cadence: Duration) ->
     sample_bucket(anchor, now, cadence) > painted
 }
 
-/// The instant a redraw should render against: the raw `now` iff a new heartbeat bucket has
-/// begun since the frame currently on screen (`painted`), otherwise the held `render_now`
+/// The clock a redraw should render against: the `fresh` reading iff a new heartbeat bucket
+/// has begun since the frame currently on screen (`painted`), otherwise the `held` one
 /// unchanged. Single source of truth for "advance the render clock iff a new bucket rolled",
 /// so it fires in lockstep with [`bucket_due`]/[`heartbeat_due`](Shell::heartbeat_due) — a
-/// nav/event redraw inside a bucket keeps the held instant (timers stay put), a redraw across a
-/// bucket boundary jumps forward exactly one bucket (timers tick 1 Hz). **Pure**, so unit-tested
-/// directly.
-fn quantized_render_clock(
+/// nav/event redraw inside a bucket keeps the held clock (timers stay put), a redraw across a
+/// bucket boundary jumps forward exactly one bucket (timers tick 1 Hz). One rule for both clock
+/// domains (the monotonic `Instant` for the list's Liveness/Elapsed/Next columns, the civil
+/// [`StampTime`] for the peek/tree TOOK), so they can never drift: a redraw inside a bucket
+/// holds *both* (no time-derived cell on the frame moves), a redraw across a boundary releases
+/// both. **Pure**, so unit-tested directly.
+fn quantized<T>(
     anchor: Instant,
     now: Instant,
     painted: u64,
-    render_now: Instant,
+    held: T,
+    fresh: T,
     cadence: Duration,
-) -> Instant {
-    if bucket_due(anchor, now, painted, cadence) {
-        now
-    } else {
-        render_now
-    }
-}
-
-/// The **civil** stamp a redraw should render its ticking TOOK cells against: the `fresh`
-/// `now_local()` read iff a new heartbeat bucket has begun since the frame currently on screen
-/// (`painted`), otherwise the `held` stamp unchanged. The civil twin of
-/// [`quantized_render_clock`] — same [`bucket_due`] decision, so the two clock domains
-/// (monotonic `Instant` for the list's Liveness/Elapsed/Next columns, civil [`StampTime`] for
-/// the peek/tree TOOK) can never drift: a nav/event redraw inside a bucket holds *both* (no
-/// time-derived cell on the frame moves), a redraw across a boundary releases both. **Pure**, so
-/// unit-tested directly.
-fn quantized_civil_clock(
-    anchor: Instant,
-    now: Instant,
-    painted: u64,
-    held: StampTime,
-    fresh: StampTime,
-    cadence: Duration,
-) -> StampTime {
+) -> T {
     if bucket_due(anchor, now, painted, cadence) {
         fresh
     } else {
@@ -3434,30 +3390,9 @@ fn quantized_civil_clock(
 /// "you are stale" signal. Mouse/paste/focus events never arrive — `TermGuard::enter`
 /// turns on raw mode and the alternate screen only, no mouse capture and no focus or
 /// bracketed-paste reporting — so their arm is kept inert, for exhaustiveness.
-#[allow(clippy::too_many_arguments)]
-fn translate_event(
-    keymap: &Keymap,
-    is_confirm: bool,
-    is_help: bool,
-    is_typing: bool,
-    is_log: bool,
-    is_info: bool,
-    is_tree: bool,
-    on_queue_row: bool,
-    event: Event,
-) -> Control {
+fn translate_event(keymap: &Keymap, ctx: KeyContext, event: Event) -> Control {
     match event {
-        Event::Key(key) => translate_key(
-            keymap,
-            is_confirm,
-            is_help,
-            is_typing,
-            is_log,
-            is_info,
-            is_tree,
-            on_queue_row,
-            key,
-        ),
+        Event::Key(key) => translate_key(keymap, ctx, key),
         Event::Resize(_, _) => Control::Redraw,
         _ => Control::Continue,
     }
@@ -3472,41 +3407,30 @@ fn translate_event(
 /// key meant for it can never leak to another surface (Decision 2). **Pure** (no terminal,
 /// no shell state), so it is unit-tested directly. The emitted [`UiIntent`]s are applied to
 /// the model by the caller.
-#[allow(clippy::too_many_arguments)]
-fn translate_key(
-    keymap: &Keymap,
-    is_confirm: bool,
-    is_help: bool,
-    is_typing: bool,
-    is_log: bool,
-    is_info: bool,
-    is_tree: bool,
-    on_queue_row: bool,
-    key: KeyEvent,
-) -> Control {
-    if is_confirm {
+fn translate_key(keymap: &Keymap, ctx: KeyContext, key: KeyEvent) -> Control {
+    if ctx.confirm {
         // The confirm modal captures the whole surface: only y/n/Esc act; every other key is
         // inert (a stray key must never confirm a run or force — a hard gate).
         translate_confirm_key(keymap, key)
-    } else if is_help {
+    } else if ctx.help {
         // The `?` help overlay captures the surface: only `?`/Esc dismiss it.
         translate_help_key(keymap, key)
-    } else if is_log || is_tree {
+    } else if ctx.log || ctx.tree {
         // The combined run view owns the whole key surface while open (ADR-0071); like the
-        // info view it is a list-only affordance, so `is_typing` cannot be set here. The
-        // pane-focus flags (`is_tree` = tree pane focused, else the log pane) route nav to the
+        // info view it is a list-only affordance, so `typing` cannot be set here. The
+        // pane-focus flags (`tree` = tree pane focused, else the log pane) route nav to the
         // focused pane — their disjunction is "the run view is open".
-        translate_split_key(keymap, is_tree, key)
-    } else if is_info {
+        translate_split_key(keymap, ctx.tree, key)
+    } else if ctx.info {
         // The info view likewise owns its key surface while open (ADR-0030); it is a
-        // list-only affordance, so `is_typing` cannot be set here either.
+        // list-only affordance, so `typing` cannot be set here either.
         translate_info_key(keymap, key)
-    } else if is_typing {
+    } else if ctx.typing {
         // Filter *typing* is the one non-rebindable surface (keybindings slice 2): every
         // printable key is literal input, so it takes no keymap.
         translate_filter_key(key)
     } else {
-        translate_list_key(keymap, on_queue_row, key)
+        translate_list_key(keymap, ctx.queue_row, key)
     }
 }
 
@@ -3536,121 +3460,101 @@ fn chord_of(key: KeyEvent) -> Option<KeyChord> {
     Some(KeyChord { ctrl, key: token })
 }
 
-/// The [`Control`] a resolved `global` action emits, live in every base view
-/// (quit/reload/help). The `_` arm can only fire if slice 1's table grew a `global` action
-/// the shell forgot to wire — the retained per-key default assertions would redden.
-fn global_control(action: &str) -> Control {
+/// The [`Control`] a resolved keymap action emits — the one table from every scope's actions
+/// to what they do, matched on the [`act`] consts so no action name is spelled twice. The
+/// same name means different things per scope (`up` selects in the overview, moves the tree
+/// cursor, scrolls the log; `back` leaves the run view or the info view), so the match is on
+/// the whole `(scope, name)` pair. The `_` arm can only fire if the config crate's table
+/// grew an action the shell forgot to wire — the retained per-key default assertions would
+/// redden.
+///
+/// - `global` (quit/reload/help) is live in every base view.
+/// - `overview`'s `s`/`x`/`r`/`t` and `+`/`-` are emitted neutrally (the app gates/resolves
+///   them by the selected service's state, or resolves the lane off the selected card and
+///   gates a selection that names none); the rest are pure [`UiIntent`]s the caller applies
+///   to the model.
+/// - `queues` is the two lane verbs a `Queues` row spends. They resolve to the **same**
+///   [`Control::QueueNarrow`]/[`Control::QueueWiden`] the overview's `+`/`-` emit, so the
+///   drain gate ([`quitting_refuses`]), the app's dispatch arm and the flash path are one
+///   implementation, not two — only the scope the chord is looked up in differs, and with it
+///   which target the app resolves.
+/// - `output` is the run view's frame (ADR-0071): focus/scope are live whichever pane is
+///   shown; `back` leaves the whole run view for the list.
+/// - `output.tree` is a tail-able **stream**, so `follow_frontier` engages follow — unlike
+///   the static list, where `last` is the last row. `first` is uniformly top.
+/// - `output.log` leaves `i` deliberately unbound (it never scrolls — the headline bug fix)
+///   and `h`/`l` unbound (the log wraps and never truncates, so it has no horizontal axis).
+/// - `info.back` covers both `i` and `Esc`; both return to the list — it collapses the old
+///   `InfoToggle`/`InfoExit` split, which behaved identically in the info view.
+fn control_for(action: keys::Action) -> Control {
     match action {
-        "quit" => Control::Quit,
-        "reload" => Control::Reload,
-        "help" => Control::Intent(UiIntent::HelpToggle),
-        _ => Control::Continue,
-    }
-}
-
-/// The [`Control`] a resolved `overview` (list) action emits. `s`/`x`/`r`/`t` are emitted
-/// neutrally (the app gates/resolves them by the selected service's state); the rest are
-/// pure [`UiIntent`]s the caller applies to the model.
-fn overview_control(action: &str) -> Control {
-    match action {
-        "service_start" => Control::StartSelected,
-        "service_stop" => Control::StopSelected,
-        "service_run" => Control::RunSelected,
-        "service_restart" => Control::RestartSelected,
+        act::QUIT => Control::Quit,
+        act::RELOAD => Control::Reload,
+        act::HELP => Control::Intent(UiIntent::HelpToggle),
+        act::LIST_START => Control::StartSelected,
+        act::LIST_STOP => Control::StopSelected,
+        act::LIST_RUN => Control::RunSelected,
+        act::LIST_RESTART => Control::RestartSelected,
         // A **service** row's Enter/Space toggles its activity peek; a **group** header
         // toggles its collapse — the model dispatches on the selected row kind.
-        "service_peek" => Control::Intent(UiIntent::ToggleCollapse),
+        act::LIST_PEEK => Control::Intent(UiIntent::ToggleCollapse),
         // `o` drills into the selected service's run tree — the default run view (ADR-0068
         // amendment; the old peer `e` open is retired). Unconditional: `TreeOpen` needs no trace.
-        "show_output" => Control::Intent(UiIntent::TreeOpen),
-        "show_info" => Control::Intent(UiIntent::InfoToggle),
-        "group_collapse" => Control::Intent(UiIntent::GroupCollapse),
-        "group_expand" => Control::Intent(UiIntent::GroupExpand),
-        "group_collapse_all" => Control::Intent(UiIntent::GroupCollapseAll),
-        "group_expand_all" => Control::Intent(UiIntent::GroupExpandAll),
+        act::LIST_OUTPUT => Control::Intent(UiIntent::TreeOpen),
+        act::LIST_INFO => Control::Intent(UiIntent::InfoToggle),
+        act::LIST_GROUP_COLLAPSE => Control::Intent(UiIntent::GroupCollapse),
+        act::LIST_GROUP_EXPAND => Control::Intent(UiIntent::GroupExpand),
+        act::LIST_COLLAPSE_ALL => Control::Intent(UiIntent::GroupCollapseAll),
+        act::LIST_EXPAND_ALL => Control::Intent(UiIntent::GroupExpandAll),
         // `v` flips the whole list between the flat, fully-qualified list it boots on and the
         // grouped tree — a pure view toggle, so it needs no selection.
-        "view" => Control::Intent(UiIntent::ViewToggle),
-        "up" => Control::Intent(UiIntent::SelectUp),
-        "down" => Control::Intent(UiIntent::SelectDown),
-        // The list is a **static** table, so `last` is the last row here — unlike a tail-able
-        // stream (log/tree), where the frontier engages follow. `first` is uniformly top.
-        "first" => Control::Intent(UiIntent::SelectFirst),
-        "last" => Control::Intent(UiIntent::SelectLast),
-        "filter" => Control::Intent(UiIntent::FilterBegin),
+        act::LIST_VIEW => Control::Intent(UiIntent::ViewToggle),
+        act::LIST_UP => Control::Intent(UiIntent::SelectUp),
+        act::LIST_DOWN => Control::Intent(UiIntent::SelectDown),
+        act::LIST_FIRST => Control::Intent(UiIntent::SelectFirst),
+        act::LIST_LAST => Control::Intent(UiIntent::SelectLast),
+        act::LIST_FILTER => Control::Intent(UiIntent::FilterBegin),
         // Esc with no typing in progress clears an Active filter (a no-op if Off).
-        "filter_clear" => Control::Intent(UiIntent::FilterClear),
+        act::LIST_FILTER_CLEAR => Control::Intent(UiIntent::FilterClear),
         // `b` lenses the board to the services that are working or crashed — like `view` a
         // pure display toggle, so it needs no selection, never reaches the daemon, and is not
         // one of the verbs the drain refuses.
-        "filter_busy" => Control::Intent(UiIntent::FilterBusyToggle),
-        // `+`/`-` move the selected service's **queue lane**, not the service — emitted
-        // neutrally like `s`/`x`/`r`/`t`, with the app resolving the lane off the selected
-        // card and gating a selection that names none.
-        "queue_widen" => Control::QueueWiden,
-        "queue_narrow" => Control::QueueNarrow,
+        act::LIST_FILTER_BUSY => Control::Intent(UiIntent::FilterBusyToggle),
+        act::LIST_QUEUE_WIDEN | act::QUEUE_ROW_WIDEN => Control::QueueWiden,
+        act::LIST_QUEUE_NARROW | act::QUEUE_ROW_NARROW => Control::QueueNarrow,
+        act::RUN_FOCUS_NEXT => Control::Intent(UiIntent::RunFocusToggle),
+        act::RUN_SCOPE => Control::Intent(UiIntent::RunScopeToggle),
+        act::RUN_BACK => Control::Intent(UiIntent::TreeExit),
+        act::TREE_UP => Control::Intent(UiIntent::TreeCursorUp),
+        act::TREE_DOWN => Control::Intent(UiIntent::TreeCursorDown),
+        act::TREE_TOGGLE => Control::Intent(UiIntent::TreeToggleCollapse),
+        act::TREE_COLLAPSE => Control::Intent(UiIntent::TreeCollapse),
+        act::TREE_EXPAND => Control::Intent(UiIntent::TreeExpand),
+        act::TREE_FIRST => Control::Intent(UiIntent::TreeFirst),
+        act::TREE_FOLLOW => Control::Intent(UiIntent::TreeFollowToggle),
+        act::TREE_FRONTIER => Control::Intent(UiIntent::TreeFollowFrontier),
+        act::TREE_EXPAND_ALL => Control::Intent(UiIntent::TreeExpandAll),
+        act::TREE_COLLAPSE_ALL => Control::Intent(UiIntent::TreeCollapseAll),
+        act::LOG_UP => Control::Intent(UiIntent::LogScrollUp),
+        act::LOG_DOWN => Control::Intent(UiIntent::LogScrollDown),
+        act::LOG_HALF_UP => Control::Intent(UiIntent::LogHalfPageUp),
+        act::LOG_HALF_DOWN => Control::Intent(UiIntent::LogHalfPageDown),
+        act::LOG_PAGE_UP => Control::Intent(UiIntent::LogPageUp),
+        act::LOG_PAGE_DOWN => Control::Intent(UiIntent::LogPageDown),
+        act::LOG_TOP => Control::Intent(UiIntent::LogTop),
+        act::LOG_BOTTOM => Control::Intent(UiIntent::LogBottom),
+        act::LOG_FOLLOW => Control::Intent(UiIntent::LogFollowToggle),
+        act::INFO_BACK => Control::Intent(UiIntent::InfoExit),
         _ => Control::Continue,
     }
 }
 
-/// The [`Control`] a resolved `queues` action emits: the two lane verbs a `Queues` row
-/// spends. They resolve to the **same** [`Control::QueueNarrow`]/[`Control::QueueWiden`] the
-/// overview's `+`/`-` emit, so the drain gate ([`quitting_refuses`]), the app's dispatch arm
-/// and the flash path are one implementation, not two — only the scope the chord is looked up
-/// in differs, and with it which target the app resolves.
-fn queues_control(action: &str) -> Control {
-    match action {
-        "narrow" => Control::QueueNarrow,
-        "widen" => Control::QueueWiden,
-        _ => Control::Continue,
-    }
-}
-
-/// The [`Control`] a resolved `output` frame action emits (ADR-0071): focus/scope are
-/// live whichever pane is shown; `back` leaves the whole run view for the list.
-fn output_frame_control(action: &str) -> Control {
-    match action {
-        "focus_next" => Control::Intent(UiIntent::RunFocusToggle),
-        "scope" => Control::Intent(UiIntent::RunScopeToggle),
-        "back" => Control::Intent(UiIntent::TreeExit),
-        _ => Control::Continue,
-    }
-}
-
-/// The [`Control`] a resolved `output.tree` pane action emits (ADR-0071). The tree is a
-/// tail-able **stream**, so `follow_frontier` engages follow — unlike the static list.
-fn output_tree_control(action: &str) -> Control {
-    match action {
-        "up" => Control::Intent(UiIntent::TreeCursorUp),
-        "down" => Control::Intent(UiIntent::TreeCursorDown),
-        "toggle" => Control::Intent(UiIntent::TreeToggleCollapse),
-        "collapse" => Control::Intent(UiIntent::TreeCollapse),
-        "expand" => Control::Intent(UiIntent::TreeExpand),
-        "first" => Control::Intent(UiIntent::TreeFirst),
-        "follow" => Control::Intent(UiIntent::TreeFollowToggle),
-        "follow_frontier" => Control::Intent(UiIntent::TreeFollowFrontier),
-        "expand_all" => Control::Intent(UiIntent::TreeExpandAll),
-        "collapse_all" => Control::Intent(UiIntent::TreeCollapseAll),
-        _ => Control::Continue,
-    }
-}
-
-/// The [`Control`] a resolved `output.log` pane action emits (ADR-0071). `i` is deliberately
-/// unbound (it never scrolls — the headline bug fix); `h`/`l` are unbound (the log wraps and
-/// never truncates, so it has no horizontal axis).
-fn output_log_control(action: &str) -> Control {
-    match action {
-        "up" => Control::Intent(UiIntent::LogScrollUp),
-        "down" => Control::Intent(UiIntent::LogScrollDown),
-        "half_up" => Control::Intent(UiIntent::LogHalfPageUp),
-        "half_down" => Control::Intent(UiIntent::LogHalfPageDown),
-        "page_up" => Control::Intent(UiIntent::LogPageUp),
-        "page_down" => Control::Intent(UiIntent::LogPageDown),
-        "top" => Control::Intent(UiIntent::LogTop),
-        "bottom" => Control::Intent(UiIntent::LogBottom),
-        "follow" => Control::Intent(UiIntent::LogFollowToggle),
-        _ => Control::Continue,
-    }
+/// The [`Control`] `chord` resolves to in `scope`, or `None` when nothing in that scope binds
+/// it — the miss a surface falls through to its next scope on.
+fn resolve(keymap: &Keymap, scope: Scope, chord: KeyChord) -> Option<Control> {
+    keymap
+        .action_for(scope, chord)
+        .map(|name| control_for((scope, name)))
 }
 
 /// Confirm modal keys (ADR-0026): `accept` accepts the pending action, `cancel` cancels
@@ -3690,20 +3594,14 @@ fn translate_help_key(keymap: &Keymap, key: KeyEvent) -> Control {
 /// Info-view keys (ADR-0030): the `global` keys (quit/reload/help) live in every base view,
 /// then the `info` scope's `back` returns to the list. Everything else is inert — the info
 /// view is a static detail page with no scroll surface. Emits pure [`UiIntent`]s / controls
-/// the caller applies. (`back` covers both `i` and `Esc`; both return to the list — the
-/// `info.back` action collapses the old `InfoToggle`/`InfoExit` split, which behaved
-/// identically in the info view: both run `exit_info_view`.)
+/// the caller applies.
 fn translate_info_key(keymap: &Keymap, key: KeyEvent) -> Control {
     let Some(chord) = chord_of(key) else {
         return Control::Continue;
     };
-    if let Some(action) = keymap.action_for(Scope::Global, chord) {
-        return global_control(action);
-    }
-    match keymap.action_for(Scope::Info, chord) {
-        Some("back") => Control::Intent(UiIntent::InfoExit),
-        _ => Control::Continue,
-    }
+    resolve(keymap, Scope::Global, chord)
+        .or_else(|| resolve(keymap, Scope::Info, chord))
+        .unwrap_or(Control::Continue)
 }
 
 /// Combined run-view keys (ADR-0071): the `global` keys first (quit/reload/help), then the
@@ -3716,21 +3614,15 @@ fn translate_split_key(keymap: &Keymap, tree_focused: bool, key: KeyEvent) -> Co
     let Some(chord) = chord_of(key) else {
         return Control::Continue;
     };
-    if let Some(action) = keymap.action_for(Scope::Global, chord) {
-        return global_control(action);
-    }
-    if let Some(action) = keymap.action_for(Scope::Output, chord) {
-        return output_frame_control(action);
-    }
-    let (scope, resolve): (Scope, fn(&str) -> Control) = if tree_focused {
-        (Scope::OutputTree, output_tree_control)
+    let pane = if tree_focused {
+        Scope::OutputTree
     } else {
-        (Scope::OutputLog, output_log_control)
+        Scope::OutputLog
     };
-    match keymap.action_for(scope, chord) {
-        Some(action) => resolve(action),
-        None => Control::Continue,
-    }
+    resolve(keymap, Scope::Global, chord)
+        .or_else(|| resolve(keymap, Scope::Output, chord))
+        .or_else(|| resolve(keymap, pane, chord))
+        .unwrap_or(Control::Continue)
 }
 
 /// List-mode keys (not typing): the `global` keys (quit/reload/help) live in every base
@@ -3739,7 +3631,7 @@ fn translate_split_key(keymap: &Keymap, tree_focused: bool, key: KeyEvent) -> Co
 /// fold, filter, info/output drill). Emits neutral controls (`s`/`x`/`r`/`t`, resolved
 /// app-side) and pure [`UiIntent`]s the caller applies to the model.
 ///
-/// The two-step lookup is the shape [`translate_split_key`] already uses for the output
+/// The chained lookup is the shape [`translate_split_key`] already uses for the output
 /// frame against its panes: `queues` **shadows** `overview` on a lane row and falls through to
 /// it on a miss, so `h`/`l` move the lane there while every other overview key — movement,
 /// the filter, the view toggle — keeps working. An unbound `queues.narrow` therefore falls
@@ -3748,18 +3640,14 @@ fn translate_list_key(keymap: &Keymap, on_queue_row: bool, key: KeyEvent) -> Con
     let Some(chord) = chord_of(key) else {
         return Control::Continue;
     };
-    if let Some(action) = keymap.action_for(Scope::Global, chord) {
-        return global_control(action);
-    }
-    if on_queue_row {
-        if let Some(action) = keymap.action_for(Scope::Queues, chord) {
-            return queues_control(action);
-        }
-    }
-    match keymap.action_for(Scope::Overview, chord) {
-        Some(action) => overview_control(action),
-        None => Control::Continue,
-    }
+    resolve(keymap, Scope::Global, chord)
+        .or_else(|| {
+            on_queue_row
+                .then(|| resolve(keymap, Scope::Queues, chord))
+                .flatten()
+        })
+        .or_else(|| resolve(keymap, Scope::Overview, chord))
+        .unwrap_or(Control::Continue)
 }
 
 /// Filter-typing keys: Ctrl-C still quits (mirror list mode — it must not insert a
@@ -3811,7 +3699,7 @@ mod tests {
     /// Translate in list mode against an arbitrary `keymap` (the rebind tests' seam), with
     /// the cursor on a **service/group** row (not a `Queues` lane row).
     fn list_with(keymap: &Keymap, key: KeyEvent) -> Control {
-        translate_key(keymap, false, false, false, false, false, false, false, key)
+        translate_key(keymap, KeyContext::default(), key)
     }
 
     /// Translate in list mode with the cursor on a **queue-lane** row — the flag the app
@@ -3822,20 +3710,24 @@ mod tests {
 
     /// [`list_on_lane`] against an arbitrary `keymap`.
     fn list_on_lane_with(keymap: &Keymap, key: KeyEvent) -> Control {
-        translate_key(keymap, false, false, false, false, false, false, true, key)
+        translate_key(
+            keymap,
+            KeyContext {
+                queue_row: true,
+                ..KeyContext::default()
+            },
+            key,
+        )
     }
 
     /// Translate while the model reports it is mid-filter-typing.
     fn typing(key: KeyEvent) -> Control {
         translate_key(
             &Keymap::default(),
-            false,
-            false,
-            true,
-            false,
-            false,
-            false,
-            false,
+            KeyContext {
+                typing: true,
+                ..KeyContext::default()
+            },
             key,
         )
     }
@@ -3847,20 +3739,24 @@ mod tests {
 
     /// Translate while the log view is open against an arbitrary `keymap`.
     fn logview_with(keymap: &Keymap, key: KeyEvent) -> Control {
-        translate_key(keymap, false, false, false, true, false, false, false, key)
+        translate_key(
+            keymap,
+            KeyContext {
+                log: true,
+                ..KeyContext::default()
+            },
+            key,
+        )
     }
 
     /// Translate while the info view is open (ADR-0030).
     fn infoview(key: KeyEvent) -> Control {
         translate_key(
             &Keymap::default(),
-            false,
-            false,
-            false,
-            false,
-            true,
-            false,
-            false,
+            KeyContext {
+                info: true,
+                ..KeyContext::default()
+            },
             key,
         )
     }
@@ -3872,7 +3768,14 @@ mod tests {
 
     /// Translate while the run-tree view is open against an arbitrary `keymap`.
     fn treeview_with(keymap: &Keymap, key: KeyEvent) -> Control {
-        translate_key(keymap, false, false, false, false, false, true, false, key)
+        translate_key(
+            keymap,
+            KeyContext {
+                tree: true,
+                ..KeyContext::default()
+            },
+            key,
+        )
     }
 
     /// Translate while the `?` help overlay is open: the capturing surface. Against the
@@ -3883,7 +3786,14 @@ mod tests {
 
     /// Translate while the `?` help overlay is open against an arbitrary `keymap`.
     fn help_with(keymap: &Keymap, key: KeyEvent) -> Control {
-        translate_key(keymap, false, true, false, false, false, false, false, key)
+        translate_key(
+            keymap,
+            KeyContext {
+                help: true,
+                ..KeyContext::default()
+            },
+            key,
+        )
     }
 
     /// Translate while the confirm modal is up (ADR-0026): the capturing surface,
@@ -3891,20 +3801,30 @@ mod tests {
     fn confirm(key: KeyEvent) -> Control {
         translate_key(
             &Keymap::default(),
-            true,
-            false,
-            false,
-            false,
-            false,
-            false,
-            false,
+            KeyContext {
+                confirm: true,
+                ..KeyContext::default()
+            },
             key,
         )
     }
 
-    /// One key surface as `translate_event` takes it:
-    /// `(is_confirm, is_help, is_typing, is_log, is_info, is_tree)`.
+    /// One key surface's [`KeyContext`] flags, the cursor off any lane row:
+    /// `(confirm, help, typing, log, info, tree)`.
     type Surface = (bool, bool, bool, bool, bool, bool);
+
+    /// The [`KeyContext`] a [`Surface`] names.
+    fn ctx_of((confirm, help, typing, log, info, tree): Surface) -> KeyContext {
+        KeyContext {
+            confirm,
+            help,
+            typing,
+            log,
+            info,
+            tree,
+            queue_row: false,
+        }
+    }
 
     /// Every key surface as a [`Surface`] tuple — the same tuples the
     /// `list`/`logview`/`treeview`/`infoview`/`typing`/`help`/`confirm` helpers above hand
@@ -3922,18 +3842,7 @@ mod tests {
     /// Translate a whole terminal `event` in one of the [`SURFACES`] tuples, against the
     /// stock default keymap.
     fn event_in(surface: Surface, event: Event) -> Control {
-        let (is_confirm, is_help, is_typing, is_log, is_info, is_tree) = surface;
-        translate_event(
-            &Keymap::default(),
-            is_confirm,
-            is_help,
-            is_typing,
-            is_log,
-            is_info,
-            is_tree,
-            false,
-            event,
-        )
+        translate_event(&Keymap::default(), ctx_of(surface), event)
     }
 
     #[test]
@@ -3973,21 +3882,10 @@ mod tests {
         // own output over the same input (not a hand-written expectation), so the lift out of
         // `poll_control` is pinned as behaviour-preserving in every surface…
         for (surface, flags) in SURFACES {
-            let (is_confirm, is_help, is_typing, is_log, is_info, is_tree) = flags;
             for k in [key('q'), key('y'), key('/'), ctrl('c'), code(KeyCode::Esc)] {
                 assert_eq!(
                     event_in(flags, Event::Key(k)),
-                    translate_key(
-                        &Keymap::default(),
-                        is_confirm,
-                        is_help,
-                        is_typing,
-                        is_log,
-                        is_info,
-                        is_tree,
-                        false,
-                        k,
-                    ),
+                    translate_key(&Keymap::default(), ctx_of(flags), k),
                     "{k:?} in the {surface} must translate as it always did"
                 );
             }
@@ -4113,13 +4011,15 @@ mod tests {
         assert_eq!(
             translate_key(
                 &Keymap::default(),
-                true,
-                true,
-                true,
-                true,
-                true,
-                true,
-                true,
+                KeyContext {
+                    confirm: true,
+                    help: true,
+                    typing: true,
+                    log: true,
+                    info: true,
+                    tree: true,
+                    queue_row: true,
+                },
                 key('y')
             ),
             Control::ConfirmAccepted,
@@ -4755,8 +4655,16 @@ mod tests {
         // `a` accept and the old `y` inert; the modal stays a hard gate — a `global` key
         // (`q`/quit) never leaks through the capturing overlay.
         let km = keymap_of("keys { confirm { accept [ \"a\" ] } }");
-        let confirm_with =
-            |k| translate_key(&km, true, false, false, false, false, false, false, k);
+        let confirm_with = |k| {
+            translate_key(
+                &km,
+                KeyContext {
+                    confirm: true,
+                    ..KeyContext::default()
+                },
+                k,
+            )
+        };
         assert_eq!(confirm_with(key('a')), Control::ConfirmAccepted);
         assert_eq!(confirm_with(key('y')), Control::Continue);
         // `n`/`Esc` still cancel (the `cancel` action is untouched).
@@ -7313,7 +7221,7 @@ mod tests {
         // The group-header name style is BOLD (a section-header weight) and never DIM, and sets
         // no fg/bg — so it composes over whatever line style the row carries (plain, selection
         // bar, or `REVERSED`) without masking a colour.
-        let s = group_name_style();
+        let s = GROUP_NAME_STYLE;
         assert!(
             s.add_modifier.contains(Modifier::BOLD),
             "the group name is bold",
@@ -8715,17 +8623,13 @@ mod tests {
     fn no_color_rule_follows_the_no_color_org_convention() {
         // Unset or empty → color stays on; any non-empty value → color off. Tested as a
         // pure mapping, without touching the process environment.
-        assert!(!no_color_disables(None), "unset → palette on");
-        assert!(
-            !no_color_disables(Some(OsStr::new(""))),
-            "empty → palette on"
-        );
-        assert!(
-            no_color_disables(Some(OsStr::new("1"))),
-            "non-empty → palette off"
-        );
-        assert!(
-            no_color_disables(Some(OsStr::new("anything"))),
+        let depth = |var: Option<&str>| session_depth(Palette::Ansi, var.map(OsStr::new));
+        assert_eq!(depth(None), Palette::Ansi, "unset → palette on");
+        assert_eq!(depth(Some("")), Palette::Ansi, "empty → palette on");
+        assert_eq!(depth(Some("1")), Palette::Plain, "non-empty → palette off");
+        assert_eq!(
+            depth(Some("anything")),
+            Palette::Plain,
             "non-empty → palette off"
         );
     }
@@ -10161,8 +10065,7 @@ mod tests {
                     col.label(),
                 );
             }
-            let avail =
-                (list_content_width(w) as u16).saturating_sub(column_reserve(visible_columns(w)));
+            let avail = w.saturating_sub(column_reserve(visible_columns(w)));
             for content in [0u16, SERVICE_COL_MIN, SERVICE_COL_WANT, 46, 200] {
                 assert_eq!(
                     service_col_width(content, w, 0),
@@ -12515,7 +12418,7 @@ mod tests {
             let now = Instant::now();
             let tree = treeview::tree_view(&m, geom.tree_body_h, tree_stamp(), geom.tree_content_w)
                 .expect("a tree view");
-            let log = log_view(&m, now, geom.log_body_h, geom.log_content_w).expect("a log view");
+            let log = log_view(&m, geom.log_body_h, geom.log_content_w).expect("a log view");
             let card = m.tree_card().expect("the run service");
             let header = layout::service_row(&m, card, "", layout::NameStyle::Qualified, now);
             let cols: Vec<Column> = visible_columns(w).collect();
@@ -12574,16 +12477,15 @@ mod tests {
         // The pure leg: `NO_COLOR` outranks the config, whatever the config asked for. This
         // is the precedence `NO_COLOR` → `top { color }` → `ansi`, asserted at the one place
         // that enforces it.
-        let no_color = no_color_disables(Some(OsStr::new("1")));
-        assert!(no_color, "a present, non-empty NO_COLOR suppresses colour");
+        let no_color = Some(OsStr::new("1"));
         for requested in [Palette::Plain, Palette::Ansi, Palette::Rgb] {
             assert_eq!(
-                resolve_depth(requested, no_color),
+                session_depth(requested, no_color),
                 Palette::Plain,
                 "NO_COLOR flattens a requested {requested:?}"
             );
             assert_eq!(
-                resolve_depth(requested, false),
+                session_depth(requested, None),
                 requested,
                 "without NO_COLOR the requested {requested:?} is what paints"
             );
@@ -12596,7 +12498,7 @@ mod tests {
         let m = depth_fixture();
         let view = list_view(&m, m.started, stock());
         let draw = |requested: Palette| {
-            let palette = resolve_depth(requested, no_color);
+            let palette = session_depth(requested, no_color);
             let mut state = TableState::default();
             state.select(view.selected);
             Terminal::new(TestBackend::new(w, h))
@@ -12771,7 +12673,7 @@ mod tests {
     /// sample would paint one cell and a row of blanks.
     ///
     /// Note that a model handed to `render_list_buf*` also needs
-    /// `set_list_content_width(list_content_width(w))`: those helpers deliberately do not
+    /// `set_list_content_width(usize::from(w))`: those helpers deliberately do not
     /// stamp the pane width (the drive loop does), and at width 0 the ladder sheds the strip
     /// to `None` — so a strip test that forgets it passes vacuously on a blank row.
     fn load_window_fixture() -> Vec<crate::model::HostLoad> {
@@ -12847,16 +12749,6 @@ mod tests {
     }
 
     #[test]
-    fn list_content_width_is_the_full_terminal_width() {
-        // With the selection marker gone, no highlight gutter is carved off the left: the peek's
-        // full-width budget (and the overpaint rect width) is the whole terminal width, whose
-        // right edge is exactly where the run tree flushes its rail.
-        assert_eq!(list_content_width(120), 120);
-        assert_eq!(list_content_width(80), 80);
-        assert_eq!(list_content_width(1), 1);
-    }
-
-    #[test]
     fn a_peeked_service_renders_a_dim_indented_activity_line() {
         // The service-tree third expand level, observed end-to-end through the real list
         // render: an expanded service's activity peek paints a dim, body-bar-indented line
@@ -12896,7 +12788,7 @@ mod tests {
         let (w, h) = (120u16, 12u16);
         // Stamp the full list content width exactly as `draw_list` does, so the peek renders its
         // real (untruncated-at-this-width) line rather than a bare `…`.
-        m.set_list_content_width(list_content_width(w));
+        m.set_list_content_width(usize::from(w));
         let terminal = render_list_buf(&m, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
         let py = (0..h)
@@ -12968,7 +12860,7 @@ mod tests {
         }
         m.apply_intent(crate::model::UiIntent::ToggleCollapse);
         let (w, h) = (120u16, 12u16);
-        m.set_list_content_width(list_content_width(w));
+        m.set_list_content_width(usize::from(w));
         let terminal = render_list_buf(&m, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
         // The member row paints the 2-cell 🔹 diamond, a space, then the name; the peek's body
@@ -13053,7 +12945,7 @@ mod tests {
         m.select_initial();
         m.apply_intent(crate::model::UiIntent::ToggleCollapse); // peek it
         let (w, h) = (120u16, 12u16);
-        m.set_list_content_width(list_content_width(w));
+        m.set_list_content_width(usize::from(w));
         let terminal = render_list_buf(&m, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
         let py = (0..h)
@@ -13163,7 +13055,7 @@ mod tests {
         // (`LIST_TITLE_ROWS`, ADR-0080): the fixture keeps its 6 body rows, so the offset bias
         // this test measures is the same one it always measured.
         let (w, h) = (150u16, 11u16);
-        m.set_list_content_width(list_content_width(w));
+        m.set_list_content_width(usize::from(w));
         // Read through the body band, never the whole buffer: the column-header row and the
         // peek rails outside it would satisfy a needle on their own strength.
         let body = body_rows(&m, m.started, w, h).join("\n");
@@ -13197,7 +13089,7 @@ mod tests {
                                               // one taller than before, matching its sibling above, since the list band took a
                                               // row for the host-load strip (`LIST_TITLE_ROWS`).
         let (w, h) = (120u16, 13u16);
-        m.set_list_content_width(list_content_width(w));
+        m.set_list_content_width(usize::from(w));
         // The body band, not the whole buffer — the surfaces outside it carry names too.
         let body = body_rows(&m, m.started, w, h).join("\n");
         // All three services fit and render from the top — no bias moved the offset.
@@ -13453,7 +13345,7 @@ mod tests {
         }
         m.apply_intent(crate::model::UiIntent::ToggleCollapse); // peek `deploy`
         let (w, h) = (120u16, 12u16);
-        m.set_list_content_width(list_content_width(w));
+        m.set_list_content_width(usize::from(w));
         let terminal = render_list_buf(&m, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
         // The continuation column runs straight down through the group's members: the connector's
@@ -13574,7 +13466,7 @@ mod tests {
         }
         m.apply_intent(crate::model::UiIntent::ToggleCollapse); // peek `déploy`
         let (w, h) = (120u16, 12u16);
-        m.set_list_content_width(list_content_width(w));
+        m.set_list_content_width(usize::from(w));
         let terminal = render_list_buf(&m, w, h, Palette::Ansi);
         let buf = terminal.backend().buffer();
         let deploy_y = (0..h)
@@ -13643,7 +13535,7 @@ mod tests {
         }
         m.apply_intent(crate::model::UiIntent::ToggleCollapse); // peek `deploy` → empty placeholder
         let (w, h) = (120u16, 12u16);
-        m.set_list_content_width(list_content_width(w));
+        m.set_list_content_width(usize::from(w));
         let terminal = render_list_buf(&m, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
         let py = (0..h)
@@ -13690,7 +13582,7 @@ mod tests {
             let mut list = base.clone();
             list.select_initial();
             list.apply_intent(crate::model::UiIntent::ToggleCollapse);
-            list.set_list_content_width(list_content_width(w));
+            list.set_list_content_width(usize::from(w));
             let lterm = render_list_buf(&list, w, h, Palette::Ansi);
             let lbuf = lterm.backend().buffer();
             let ly = (0..h)
@@ -13749,7 +13641,7 @@ mod tests {
         m.select_initial();
         m.apply_intent(crate::model::UiIntent::ToggleCollapse); // peek it
         let (w, h) = (120u16, 12u16);
-        m.set_list_content_width(list_content_width(w));
+        m.set_list_content_width(usize::from(w));
         let terminal = render_list_buf(&m, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
         let py = (0..h)
@@ -14222,7 +14114,7 @@ mod tests {
         m.set_tree_viewport(h as usize);
         // Reserve the 1-col scrollbar gutter exactly as `draw_tree`, so the pure layer
         // budgets the rail/label against the same reduced width the render draws into.
-        let view = treeview::tree_view(&m, h as usize, tree_stamp(), tree_content_width(w))
+        let view = treeview::tree_view(&m, h as usize, tree_stamp(), pane_content_width(w))
             .expect("a tree view");
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         // Render the tree **pane** full-frame, focused — the pane title band is `TITLE_ROWS`
@@ -14780,7 +14672,6 @@ mod tests {
     /// A sample [`LogView`] with `body` lines and no scrollbar, for the render tests.
     fn sample_log_view() -> LogView {
         LogView {
-            title: "afkd › svc · idle · — · 1–2/2".to_string(),
             lines: vec!["alpha".to_string(), "beta".to_string()],
             scrollbar: None,
             scope: None,
@@ -15046,7 +14937,7 @@ mod tests {
         // `9.9.9` (never the real crate version) proves the prefix is data-sourced.
         let (w, h) = (100u16, 24u16);
         let mut m = one_service_model();
-        m.set_version("9.9.9");
+        m.version = "9.9.9".into();
         let terminal = render_list_buf(&m, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
         let row0: String = (0..w).map(|x| glyph(buf, x, 0)).collect();
@@ -15107,7 +14998,7 @@ mod tests {
 
         for daemon in ["9.9.9", "0.0.1"] {
             let mut m = one_service_model();
-            m.set_version(daemon);
+            m.version = daemon.to_string();
             let terminal = render_list_buf(&m, w, h, Palette::Plain);
             let buf = terminal.backend().buffer();
             let row0: String = (0..w).map(|x| glyph(buf, x, 0)).collect();
@@ -15124,7 +15015,7 @@ mod tests {
         // status foreground), proving the styled span reaches the frame.
         let (w, h) = (120u16, 24u16);
         let mut m = one_service_model();
-        m.set_version("9.9.9");
+        m.version = "9.9.9".into();
         let terminal = render_list_buf(&m, w, h, Palette::Ansi);
         let buf = terminal.backend().buffer();
         let row0: String = (0..w).map(|x| glyph(buf, x, 0)).collect();
@@ -15743,7 +15634,7 @@ mod tests {
         let (w, h) = (100u16, 24u16);
         let mut m = one_service_model();
         seed_load_history(&mut m);
-        m.set_list_content_width(list_content_width(w));
+        m.set_list_content_width(usize::from(w));
         let terminal = render_list_buf(&m, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
         assert!(row_text(buf, 0, w).contains("afkd"), "row 0 is the title");
@@ -15780,7 +15671,7 @@ mod tests {
         // the first one arrives. Exactly today's blank row, one row taller.
         let (w, h) = (100u16, 24u16);
         let mut m = one_service_model();
-        m.set_list_content_width(list_content_width(w));
+        m.set_list_content_width(usize::from(w));
         let terminal = render_list_buf(&m, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
         for y in [1u16, 2] {
@@ -15808,10 +15699,10 @@ mod tests {
         for w in (1..=120u16).rev() {
             let mut m = one_service_model();
             let window = seed_load_history(&mut m);
-            m.set_list_content_width(list_content_width(w));
+            m.set_list_content_width(usize::from(w));
             let terminal = render_list_buf(&m, w, h, Palette::Plain);
             let buf = terminal.backend().buffer();
-            let want = crate::layout::plan_load_strip(&window, list_content_width(w))
+            let want = crate::layout::plan_load_strip(&window, usize::from(w))
                 .map(|strip| {
                     strip
                         .spans
@@ -15843,7 +15734,7 @@ mod tests {
         let (w, h) = (100u16, 24u16);
         let mut m = one_service_model();
         let window = seed_load_history(&mut m);
-        m.set_list_content_width(list_content_width(w));
+        m.set_list_content_width(usize::from(w));
         let read = |palette: Palette| -> (String, Vec<u16>) {
             let terminal = render_list_buf(&m, w, h, palette);
             let buf = terminal.backend().buffer();
@@ -15872,7 +15763,7 @@ mod tests {
         // The lit *columns* are the plan's lit runs, cell for cell: the four newest trend
         // cells and the four values they produced. Everything else — labels, arrows,
         // connectors and older cells — stays dim.
-        let plan = crate::layout::plan_load_strip(&window, list_content_width(w))
+        let plan = crate::layout::plan_load_strip(&window, usize::from(w))
             .expect("a hundred-cell pane draws the trend rung");
         let mut want = Vec::new();
         let mut column = 0u16;
@@ -15928,7 +15819,7 @@ mod tests {
         // load-bearing, since a bare re-index would pass on an all-blank band.
         let mut m = one_service_model();
         seed_load_history(&mut m);
-        m.set_list_content_width(list_content_width(w));
+        m.set_list_content_width(usize::from(w));
         let list = render_list_buf(&m, w, h, Palette::Plain);
         let lbuf = list.backend().buffer();
         assert!(row_text(lbuf, 0, w).contains("afkd"), "row 0 is the title");
@@ -16008,22 +15899,21 @@ mod tests {
         // `term_h - 3`; a wrapped two-row footer eats one row more.
         assert_eq!(log_body_height(24, 1), 21);
         assert_eq!(log_body_height(24, 2), 20);
-        assert_eq!(log_content_width(100), 99);
+        assert_eq!(pane_content_width(100), 99);
         // A 0/1-cell terminal floors to 0 rather than underflowing.
         assert_eq!(log_body_height(1, 1), 0);
         assert_eq!(log_body_height(0, 1), 0);
-        assert_eq!(log_content_width(0), 0);
+        assert_eq!(pane_content_width(0), 0);
     }
 
     #[test]
     fn log_scrollbar_uses_the_full_height_viewport() {
-        use crate::logview::Scrollbar;
+        use crate::scrollbar::Scrollbar;
         use ratatui::backend::TestBackend;
 
         let (w, h) = (40u16, 12u16);
         let body_h = log_body_height(h, 1); // term_h - 3 = 9 (title + spacer + one footer row).
         let view = LogView {
-            title: "afkd › svc · idle · — · 1–10/40".to_string(),
             lines: (0..body_h).map(|i| format!("line {i}")).collect(),
             scrollbar: Some(Scrollbar {
                 track_len: body_h,
@@ -16105,8 +15995,7 @@ mod tests {
         let (w, h) = (40u16, 12u16);
         m.set_log_viewport(log_body_height(h, 1));
         m.apply_intent(UiIntent::TreeOpen); // open the run view (its log pane holds the lines)
-        let view =
-            log_view(&m, m.started, log_body_height(h, 1), log_content_width(w)).expect("log view");
+        let view = log_view(&m, log_body_height(h, 1), pane_content_width(w)).expect("log view");
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
             .draw(|frame| render_log_pane(frame, &view, frame.area()))
@@ -16257,12 +16146,12 @@ mod tests {
         let in_b_early = anchor + Duration::from_millis(3100);
         let in_b_late = anchor + Duration::from_millis(3700);
         assert_eq!(
-            quantized_render_clock(anchor, in_b_early, painted, held, cad),
+            quantized(anchor, in_b_early, painted, held, in_b_early, cad),
             held,
             "a redraw inside the painted bucket holds the render clock"
         );
         assert_eq!(
-            quantized_render_clock(anchor, in_b_late, painted, held, cad),
+            quantized(anchor, in_b_late, painted, held, in_b_late, cad),
             held,
             "a later redraw still inside the bucket holds it too (no drift)"
         );
@@ -16270,7 +16159,7 @@ mod tests {
         // An instant in bucket 4 → the raw `now`, so the clock advances exactly at the boundary.
         let in_b_plus_one = anchor + Duration::from_millis(4100);
         assert_eq!(
-            quantized_render_clock(anchor, in_b_plus_one, painted, held, cad),
+            quantized(anchor, in_b_plus_one, painted, held, in_b_plus_one, cad),
             in_b_plus_one,
             "the first redraw past the bucket boundary advances to the raw now"
         );
@@ -16321,8 +16210,8 @@ mod tests {
         // busy service's display-second boundary (2.6 s of run at `held`).
         let now_a = m.started + Duration::from_millis(3100);
         let now_b = m.started + Duration::from_millis(3700);
-        let clk_a = quantized_render_clock(anchor, now_a, painted, held, cad);
-        let clk_b = quantized_render_clock(anchor, now_b, painted, held, cad);
+        let clk_a = quantized(anchor, now_a, painted, held, now_a, cad);
+        let clk_b = quantized(anchor, now_b, painted, held, now_b, cad);
         let frame_a = render_list_buf_at(&m, clk_a, w, h, Palette::Plain);
         let frame_b = render_list_buf_at(&m, clk_b, w, h, Palette::Plain);
         let a = whole_buf(frame_a.backend().buffer(), w, h);
@@ -16354,7 +16243,7 @@ mod tests {
 
         // Cross into bucket 4: the clock releases to the raw `now` and every timer advances 1s.
         let now_c = m.started + Duration::from_millis(4100);
-        let clk_c = quantized_render_clock(anchor, now_c, painted, held, cad);
+        let clk_c = quantized(anchor, now_c, painted, held, now_c, cad);
         assert_eq!(clk_c, now_c, "the bucket-4 redraw advances the held clock");
         let frame_c = render_list_buf_at(&m, clk_c, w, h, Palette::Plain);
         let c = whole_buf(frame_c.backend().buffer(), w, h);
@@ -16404,12 +16293,12 @@ mod tests {
         let in_b_early = anchor + Duration::from_millis(3100);
         let in_b_late = anchor + Duration::from_millis(3700);
         assert_eq!(
-            quantized_civil_clock(anchor, in_b_early, painted, held, at(2, 100), cad),
+            quantized(anchor, in_b_early, painted, held, at(2, 100), cad),
             held,
             "a redraw inside the painted bucket holds the civil stamp"
         );
         assert_eq!(
-            quantized_civil_clock(anchor, in_b_late, painted, held, at(2, 700), cad),
+            quantized(anchor, in_b_late, painted, held, at(2, 700), cad),
             held,
             "a later redraw still inside the bucket holds it too (no sub-second creep)"
         );
@@ -16418,12 +16307,12 @@ mod tests {
         let at_boundary = anchor + Duration::from_secs(4);
         let past = anchor + Duration::from_millis(4600);
         assert_eq!(
-            quantized_civil_clock(anchor, at_boundary, painted, held, at(3, 0), cad),
+            quantized(anchor, at_boundary, painted, held, at(3, 0), cad),
             at(3, 0),
             "the first redraw of the next bucket releases to the fresh stamp"
         );
         assert_eq!(
-            quantized_civil_clock(anchor, past, painted, held, at(3, 600), cad),
+            quantized(anchor, past, painted, held, at(3, 600), cad),
             at(3, 600),
             "so does one further into it"
         );
@@ -16471,7 +16360,7 @@ mod tests {
         );
         m.cards[0].badge = Badge::Busy;
         m.cards[0].last_activity_at = Some(m.started + skew);
-        m.set_list_content_width(list_content_width(w)); // what `draw_list` stamps
+        m.set_list_content_width(usize::from(w)); // what `draw_list` stamps
 
         let anchor = m.started;
         let cad = Duration::from_secs(1);
@@ -16482,9 +16371,9 @@ mod tests {
         // Two rapid nav redraws inside bucket 3, whose *fresh* wall-clock reads straddle a
         // tenth-of-a-second boundary the peek's TOOK would otherwise render.
         let frame = |now: Instant, fresh: StampTime, m: &mut DashboardModel| {
-            let civil = quantized_civil_clock(anchor, now, painted, held_civil, fresh, cad);
+            let civil = quantized(anchor, now, painted, held_civil, fresh, cad);
             m.set_civil_now(civil);
-            let clk = quantized_render_clock(anchor, now, painted, held_now, cad);
+            let clk = quantized(anchor, now, painted, held_now, now, cad);
             let t = render_list_buf_at(m, clk, w, h, Palette::Plain);
             whole_buf(t.backend().buffer(), w, h)
         };
@@ -16846,7 +16735,7 @@ mod tests {
         m.set_log_content_width(geom.log_content_w);
         let tree = treeview::tree_view(&m, geom.tree_body_h, tree_stamp(), geom.tree_content_w)
             .expect("a tree view");
-        let log = log_view(&m, now, geom.log_body_h, geom.log_content_w).expect("a log view");
+        let log = log_view(&m, geom.log_body_h, geom.log_content_w).expect("a log view");
         let card = m.tree_card().expect("the run service");
         let header = layout::service_row(&m, card, "", layout::NameStyle::Qualified, now);
         let cols: Vec<Column> = visible_columns(w).collect();
@@ -17740,7 +17629,7 @@ mod tests {
     /// below stamps per width.
     fn stamped_queue_board(w: u16) -> crate::model::DashboardModel {
         let mut m = crate::model::testkit::queue_board();
-        m.set_list_content_width(list_content_width(w));
+        m.set_list_content_width(usize::from(w));
         m
     }
 
@@ -18460,7 +18349,7 @@ mod tests {
         // on the terminal's right edge rather than parking the remainder there.
         assert_eq!(
             section.width(),
-            list_content_width(w),
+            usize::from(w),
             "the section stopped short of the screen: {section:?}"
         );
         // The three lanes, in order, each as one whole composed line at column 0 — the name
@@ -18943,17 +18832,11 @@ mod tests {
         m.apply(
             crate::event::ServiceEvent::Added {
                 service: "harbour.夜間_backup.1".into(),
-                trigger_label: "Every 1h".into(),
-                trigger_detail: String::new(),
-                trigger_fields: Vec::new(),
-                confined: false,
-                group: "harbour".into(),
-                icon: String::new(),
-                description: String::new(),
-                queue: String::new(),
-                queue_priority: String::new(),
-                queue_capacity: None,
-                is_poller: false,
+                spec: crate::event::ServiceSpec {
+                    trigger_label: "Every 1h".into(),
+                    group: "harbour".into(),
+                    ..crate::event::ServiceSpec::default()
+                },
             },
             m.started,
         );

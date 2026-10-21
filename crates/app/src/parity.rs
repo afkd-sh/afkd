@@ -148,7 +148,7 @@ use afkd_engine::log::{JsonlTraceSink, RUN_LOG_FILE, TRACE_FILE};
 use afkd_engine::logclock::StampTime;
 use afkd_engine::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceNode, TraceSink};
 use afkd_tui::tracetree::Node;
-use afkd_tui::treeview::{flatten, kind_glyph, node_line, PeekLine};
+use afkd_tui::treeview::{flatten, kind_glyph, node_line, Connector, PeekLine};
 use afkd_tui::{CardModel, DashboardModel, TraceTree};
 
 use crate::backfill::backfill_latest_runs;
@@ -345,7 +345,7 @@ fn peek_label_equals_tree_label_for_every_node() {
         let tree_label = tree_labels
             .get(&node.id)
             .unwrap_or_else(|| panic!("node {} has no tree row", node.id));
-        let peek = PeekLine::from_node(&node);
+        let peek = PeekLine::from_node_at(&node, Vec::new(), Connector::None);
         let glyph_prefix = format!("{} ", kind_glyph(node.kind));
         let peek_body = peek
             .label
@@ -1433,17 +1433,17 @@ fn orphan_group_model() -> DashboardModel {
         model.apply(
             afkd_tui::ServiceEvent::Added {
                 service: svc.name,
-                trigger_label: svc.trigger_label,
-                trigger_detail: svc.trigger_detail,
-                trigger_fields: svc.trigger_fields,
-                confined: svc.confined,
-                group: svc.group,
-                icon: svc.icon,
-                description: svc.description,
-                queue: String::new(),
-                queue_priority: String::new(),
-                queue_capacity: None,
-                is_poller: svc.is_poller,
+                spec: afkd_tui::ServiceSpec {
+                    trigger_label: svc.trigger_label,
+                    trigger_detail: svc.trigger_detail,
+                    trigger_fields: svc.trigger_fields,
+                    confined: svc.confined,
+                    group: svc.group,
+                    icon: svc.icon,
+                    description: svc.description,
+                    is_poller: svc.is_poller,
+                    ..afkd_tui::ServiceSpec::default()
+                },
             },
             now,
         );
@@ -2651,17 +2651,15 @@ fn the_width_a_script_reads_equals_the_width_the_dashboard_folds() {
         model.apply(
             afkd_tui::ServiceEvent::Added {
                 service: svc.name.clone(),
-                trigger_label: svc.trigger_label.clone(),
-                trigger_detail: svc.trigger_detail.clone(),
-                trigger_fields: Vec::new(),
-                confined: false,
-                group: svc.group.clone(),
-                icon: String::new(),
-                description: String::new(),
-                queue: svc.queue.clone(),
-                queue_priority: svc.queue_priority.clone(),
-                queue_capacity: svc.queue_capacity,
-                is_poller: false,
+                spec: afkd_tui::ServiceSpec {
+                    trigger_label: svc.trigger_label.clone(),
+                    trigger_detail: svc.trigger_detail.clone(),
+                    group: svc.group.clone(),
+                    queue: svc.queue.clone(),
+                    queue_priority: svc.queue_priority.clone(),
+                    queue_capacity: svc.queue_capacity,
+                    ..afkd_tui::ServiceSpec::default()
+                },
             },
             now,
         );

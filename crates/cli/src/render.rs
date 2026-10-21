@@ -5,16 +5,16 @@
 use afkd_app::afkd_lang::{ConfigError, ConfigWarning, Finding};
 use afkd_app::{
     BootstrapError, CardLine, CardRow, DefaultConfigPathError, FmtFault, InstallReport,
-    PluginUpdate, PluginVerbError, PluginsReport, ProbeFinding, ProbeOutcome, ReadinessReport,
-    Removal, RunsReport, ServiceDescription, StatusReport, StopRefusal, Survey, TraceReadError,
-    UninstallReport, UnpackReport, UnpackSkillsError, UpdateOutcome, UpdateReport, ValidateCard,
-    ValidationReport,
+    PluginUpdate, PluginsReport, ProbeFinding, ProbeOutcome, ReadinessReport, Removal, RunsReport,
+    ServiceDescription, StatusReport, Survey, UninstallReport, UnpackReport, UpdateOutcome,
+    UpdateReport, ValidateCard, ValidationReport,
 };
 use termcolor::{
     BufferedStandardStream, Color, ColorChoice, ColorSpec, StandardStream, WriteColor,
 };
 use unicode_width::UnicodeWidthStr;
 
+use std::fmt::Display;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
@@ -101,254 +101,183 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     )?;
     writeln!(out)?;
 
-    header(out, "COMMANDS")?;
-    row(
-        out,
-        "validate [PATH]",
-        "Check a config loads and constructs, then report (local, or the @host target).",
-        ITEM_WIDTH,
-    )?;
-    row(
-        out,
-        "doctor [PATH]",
-        "Check a host can run its config, then report (local, or the @host target).",
-        ITEM_WIDTH,
-    )?;
-    row(
-        out,
-        "status",
-        "Report a daemon's liveness and per-service state (local, or the @host target).",
-        ITEM_WIDTH,
-    )?;
     // The bound is **interpolated**, never restated: the help screen and `docs/cli.md` both
     // read `RUNS_LIMIT`, so the documented default cannot drift from the code.
-    row(
-        out,
-        "runs [SERVICE]",
-        &format!(
-            "List a daemon's runs, newest first (the newest {} per service).",
-            afkd_app::RUNS_LIMIT
+    let runs = format!(
+        "List a daemon's runs, newest first (the newest {} per service).",
+        afkd_app::RUNS_LIMIT
+    );
+    header(out, "COMMANDS")?;
+    for (label, desc) in [
+        (
+            "validate [PATH]",
+            "Check a config loads and constructs, then report (local, or the @host target).",
         ),
-        ITEM_WIDTH,
-    )?;
-    row(
-        out,
-        "top",
-        "Attach the live dashboard to a running daemon (local, or the @host target).",
-        ITEM_WIDTH,
-    )?;
-    row(
-        out,
-        "unpack-skills",
-        "Unpack the bundled skills into ~/.config/afkd/skills to inspect or modify them.",
-        ITEM_WIDTH,
-    )?;
-    row(
-        out,
-        "plugins",
-        "List the plugins installed under ~/.config/afkd/plugins and what each provides.",
-        ITEM_WIDTH,
-    )?;
-    // The three plugin verbs (ADR-0082 §10). `SOURCE` and `NAME` are bare where they are
-    // required and bracketed where they are not — the same bracket rule the control verbs
-    // above follow.
-    row(
-        out,
-        "install SOURCE",
-        "Fetch a plugin by name, path, git URL or tarball URL, and place it.",
-        ITEM_WIDTH,
-    )?;
-    row(
-        out,
-        "update [NAME]",
-        "Advance one installed plugin, or every one of them. Not afkd's own update.",
-        ITEM_WIDTH,
-    )?;
-    row(
-        out,
-        "uninstall NAME",
-        "Remove an installed plugin: its directory under the plugins root.",
-        ITEM_WIDTH,
-    )?;
-    row(
-        out,
-        "self-uninstall",
-        "Remove everything afkd left on this machine, asking per item; keeps your config.",
-        ITEM_WIDTH,
-    )?;
-    row(
-        out,
-        "trace [PATH]",
-        "Render a past run's tree from its trace.jsonl (offline; no daemon).",
-        ITEM_WIDTH,
-    )?;
-    row(
-        out,
-        "fmt [PATH...]",
-        "Format .afkd files in place (a directory recursively; - for stdin).",
-        ITEM_WIDTH,
-    )?;
-    // The five one-shot control verbs (ADR-0079 §2a). `SERVICE` is bare, not `<SERVICE>`:
-    // brackets mean *optional* in this file and the positional is required. The longest label
-    // in the column is `queue [NAME] [CAPACITY]` below, whose two optional positionals do take
-    // brackets.
-    row(
-        out,
-        "start SERVICE",
-        "Re-arm a stopped service, and every live copy of it, on a running daemon.",
-        ITEM_WIDTH,
-    )?;
-    row(
-        out,
-        "stop SERVICE",
-        "Park a service and its live copies, draining whatever they have in flight.",
-        ITEM_WIDTH,
-    )?;
-    row(
-        out,
-        "restart SERVICE",
-        "Drain a service and its live copies and re-arm each, in one command.",
-        ITEM_WIDTH,
-    )?;
-    row(
-        out,
-        "run SERVICE",
-        "Run an armed service now, once per live copy (the only way to run a manual trigger).",
-        ITEM_WIDTH,
-    )?;
-    // The sixth verb (ADR-0079 §2a amendment), and the only one with no `SERVICE`: the
-    // reload it sends is global, so the label is bare.
-    row(
-        out,
-        "reload",
-        "Re-read a daemon's config and apply it (local, or the @host target).",
-        ITEM_WIDTH,
-    )?;
-    // The seventh verb (ADR-0079 §2e), and the only one with two positionals: both are
-    // optional, so both are bracketed — no lane lists them all, a lane alone reads one.
-    row(
-        out,
-        "queue [NAME] [CAPACITY]",
-        "Read or set a queue lane's capacity on a running daemon.",
-        ITEM_WIDTH,
-    )?;
+        (
+            "doctor [PATH]",
+            "Check a host can run its config, then report (local, or the @host target).",
+        ),
+        (
+            "status",
+            "Report a daemon's liveness and per-service state (local, or the @host target).",
+        ),
+        ("runs [SERVICE]", &runs),
+        (
+            "top",
+            "Attach the live dashboard to a running daemon (local, or the @host target).",
+        ),
+        (
+            "unpack-skills",
+            "Unpack the bundled skills into ~/.config/afkd/skills to inspect or modify them.",
+        ),
+        (
+            "plugins",
+            "List the plugins installed under ~/.config/afkd/plugins and what each provides.",
+        ),
+        // The three plugin verbs (ADR-0082 §10). `SOURCE` and `NAME` are bare where they are
+        // required and bracketed where they are not — the same bracket rule the control verbs
+        // above follow.
+        (
+            "install SOURCE",
+            "Fetch a plugin by name, path, git URL or tarball URL, and place it.",
+        ),
+        (
+            "update [NAME]",
+            "Advance one installed plugin, or every one of them. Not afkd's own update.",
+        ),
+        (
+            "uninstall NAME",
+            "Remove an installed plugin: its directory under the plugins root.",
+        ),
+        (
+            "self-uninstall",
+            "Remove everything afkd left on this machine, asking per item; keeps your config.",
+        ),
+        (
+            "trace [PATH]",
+            "Render a past run's tree from its trace.jsonl (offline; no daemon).",
+        ),
+        (
+            "fmt [PATH...]",
+            "Format .afkd files in place (a directory recursively; - for stdin).",
+        ),
+        // The five one-shot control verbs (ADR-0079 §2a). `SERVICE` is bare, not `<SERVICE>`:
+        // brackets mean *optional* in this file and the positional is required. The longest label
+        // in the column is `queue [NAME] [CAPACITY]` below, whose two optional positionals do take
+        // brackets.
+        (
+            "start SERVICE",
+            "Re-arm a stopped service, and every live copy of it, on a running daemon.",
+        ),
+        (
+            "stop SERVICE",
+            "Park a service and its live copies, draining whatever they have in flight.",
+        ),
+        (
+            "restart SERVICE",
+            "Drain a service and its live copies and re-arm each, in one command.",
+        ),
+        (
+            "run SERVICE",
+            "Run an armed service now, once per live copy (the only way to run a manual trigger).",
+        ),
+        // The sixth verb (ADR-0079 §2a amendment), and the only one with no `SERVICE`: the
+        // reload it sends is global, so the label is bare.
+        (
+            "reload",
+            "Re-read a daemon's config and apply it (local, or the @host target).",
+        ),
+        // The seventh verb (ADR-0079 §2e), and the only one with two positionals: both are
+        // optional, so both are bracketed — no lane lists them all, a lane alone reads one.
+        (
+            "queue [NAME] [CAPACITY]",
+            "Read or set a queue lane's capacity on a running daemon.",
+        ),
+    ] {
+        row(out, label, desc, ITEM_WIDTH)?;
+    }
     writeln!(out)?;
 
     header(out, "OPTIONS")?;
-    row(
-        out,
-        "@host[:port]",
-        "Name the daemon to aim at, anywhere in the arguments; the port defaults to 8788.",
-        ITEM_WIDTH,
-    )?;
-    row(
-        out,
-        "--log-format",
-        "console (default) or json: afkd's own log records, or validate/doctor diagnostics.",
-        ITEM_WIDTH,
-    )?;
-    // `stop`'s one modifier (ADR-0083 §1.4): an OPTIONS row rather than a
-    // `stop --abandon SERVICE` command row, whose label would overrun ITEM_WIDTH.
-    row(
-        out,
-        "--abandon",
-        "With stop: abandon a service wedged in a stop, leaking its thread.",
-        ITEM_WIDTH,
-    )?;
-    // `fmt`'s one modifier: an OPTIONS row for the same reason, since `fmt [--check] [PATH...]`
-    // is 23 wide.
-    row(
-        out,
-        "--check",
-        "With fmt: change nothing; list what would change and exit 1.",
-        ITEM_WIDTH,
-    )?;
-    // `self-uninstall`'s three modifiers, as OPTIONS rows for the same reason.
-    row(
-        out,
-        "--yes, --config",
-        "With self-uninstall: remove items 1-6 without asking; --config takes your config too.",
-        ITEM_WIDTH,
-    )?;
-    row(
-        out,
-        "--dry-run",
-        "With self-uninstall: list what would be removed, and change nothing.",
-        ITEM_WIDTH,
-    )?;
-    row(out, "-h, --help", "Show this help.", ITEM_WIDTH)?;
-    row(out, "-V, --version", "Print the version.", ITEM_WIDTH)?;
+    for (label, desc) in [
+        (
+            "@host[:port]",
+            "Name the daemon to aim at, anywhere in the arguments; the port defaults to 8788.",
+        ),
+        (
+            "--log-format",
+            "console (default) or json: afkd's own log records, or validate/doctor diagnostics.",
+        ),
+        // `stop`'s one modifier (ADR-0083 §1.4): an OPTIONS row rather than a
+        // `stop --abandon SERVICE` command row, whose label would overrun ITEM_WIDTH.
+        (
+            "--abandon",
+            "With stop: abandon a service wedged in a stop, leaking its thread.",
+        ),
+        // `fmt`'s one modifier: an OPTIONS row for the same reason, since `fmt [--check] [PATH...]`
+        // is 23 wide.
+        (
+            "--check",
+            "With fmt: change nothing; list what would change and exit 1.",
+        ),
+        // `self-uninstall`'s three modifiers, as OPTIONS rows for the same reason.
+        (
+            "--yes, --config",
+            "With self-uninstall: remove items 1-6 without asking; --config takes your config too.",
+        ),
+        (
+            "--dry-run",
+            "With self-uninstall: list what would be removed, and change nothing.",
+        ),
+        ("-h, --help", "Show this help."),
+        ("-V, --version", "Print the version."),
+    ] {
+        row(out, label, desc, ITEM_WIDTH)?;
+    }
     writeln!(out)?;
 
     header(out, "EXAMPLES")?;
-    row(
-        out,
-        "afkd",
-        "Supervise the services headlessly (a server / systemd unit).",
-        EXAMPLE_WIDTH,
-    )?;
-    row(
-        out,
-        "afkd validate",
-        "Check afkd.conf is well-formed.",
-        EXAMPLE_WIDTH,
-    )?;
-    row(
-        out,
-        "afkd doctor",
-        "Check this host can run afkd.conf.",
-        EXAMPLE_WIDTH,
-    )?;
-    row(
-        out,
-        "afkd top",
-        "Attach the dashboard to a running daemon.",
-        EXAMPLE_WIDTH,
-    )?;
-    row(
-        out,
-        "afkd @10.0.0.4 top",
-        "Attach to a remote daemon's TCP bind endpoint.",
-        EXAMPLE_WIDTH,
-    )?;
-    row(
-        out,
-        "afkd @orion stop web",
-        "Stop one service on another host's daemon.",
-        EXAMPLE_WIDTH,
-    )?;
-    row(
-        out,
-        "afkd runs web",
-        "List a service's recent runs, newest first.",
-        EXAMPLE_WIDTH,
-    )?;
-    row(
-        out,
-        "afkd trace svc/260714-...",
-        "Render a completed run's tree from its trace.jsonl.",
-        EXAMPLE_WIDTH,
-    )?;
-    row(
-        out,
-        "afkd queue heavy 3",
-        "Widen a lane to three, for as long as the daemon lives.",
-        EXAMPLE_WIDTH,
-    )?;
-    row(
-        out,
-        "afkd install ./my-plugin",
-        "Install a plugin from a checkout you already have.",
-        EXAMPLE_WIDTH,
-    )?;
-    row(
-        out,
-        "afkd fmt --check .",
-        "Fail CI if any .afkd file is not formatted.",
-        EXAMPLE_WIDTH,
-    )?;
-    row(out, "afkd --help", "Show this help.", EXAMPLE_WIDTH)?;
-    row(out, "afkd --version", "Print the version.", EXAMPLE_WIDTH)?;
+    for (label, desc) in [
+        (
+            "afkd",
+            "Supervise the services headlessly (a server / systemd unit).",
+        ),
+        ("afkd validate", "Check afkd.conf is well-formed."),
+        ("afkd doctor", "Check this host can run afkd.conf."),
+        ("afkd top", "Attach the dashboard to a running daemon."),
+        (
+            "afkd @10.0.0.4 top",
+            "Attach to a remote daemon's TCP bind endpoint.",
+        ),
+        (
+            "afkd @orion stop web",
+            "Stop one service on another host's daemon.",
+        ),
+        (
+            "afkd runs web",
+            "List a service's recent runs, newest first.",
+        ),
+        (
+            "afkd trace svc/260714-...",
+            "Render a completed run's tree from its trace.jsonl.",
+        ),
+        (
+            "afkd queue heavy 3",
+            "Widen a lane to three, for as long as the daemon lives.",
+        ),
+        (
+            "afkd install ./my-plugin",
+            "Install a plugin from a checkout you already have.",
+        ),
+        (
+            "afkd fmt --check .",
+            "Fail CI if any .afkd file is not formatted.",
+        ),
+        ("afkd --help", "Show this help."),
+        ("afkd --version", "Print the version."),
+    ] {
+        row(out, label, desc, EXAMPLE_WIDTH)?;
+    }
     writeln!(out)?;
 
     writeln!(out, "See {DOCS_URL} for documentation.")
@@ -376,6 +305,24 @@ fn bold(out: &mut dyn WriteColor, text: &str) -> io::Result<()> {
     out.set_color(&spec)?;
     write!(out, "{text}")?;
     out.reset()
+}
+
+/// Write each line to stdout: the whole of a report `afkd-app` composed, so a listing piped to a
+/// file is plain.
+fn print_lines(lines: impl IntoIterator<Item = impl Display>) {
+    for line in lines {
+        println!("{line}");
+    }
+}
+
+/// Render a fault to stderr as `<who>: <message>`, the message worded by its own `Display`
+/// (which names the offending path). `who` is a bare `afkd` for a refusal of the invocation
+/// itself, and `afkd <verb>` — `afkd runs`, `afkd install` — where the verb has to be named: a
+/// statement about the *invocation*, kept apart from the report or rows it would have printed,
+/// or a fault shared by several verbs that must say which of them is speaking. The caller
+/// exits 1.
+pub(crate) fn fault(who: &str, message: impl Display) {
+    eprintln!("{who}: {message}");
 }
 
 /// Refuse unrecognized input, naming the offending words; written to stderr. A refusal
@@ -434,53 +381,22 @@ pub(crate) fn unpack_skills_success_line(report: &UnpackReport) -> String {
     )
 }
 
-/// Render an `afkd unpack-skills` failure to stderr (ADR-0062 amendment): a refusal
-/// (non-empty tier / HOME-unset) or I/O fault, worded by the error's own `Display`
-/// (which names the offending path). Plain `afkd: <message>`, matching the
-/// unrecognized-input refusal idiom; the caller exits 1.
-pub(crate) fn unpack_skills_error(err: &UnpackSkillsError) {
-    eprintln!("afkd: {err}");
-}
-
 /// Print the `afkd plugins` listing to stdout (ADR-0082): the header line, then the table
 /// rows. The whole report is composed in `afkd-app` (discovery, column widths in terminal
 /// cells); the CLI only writes the lines, so a `plugins` piped to a file is plain.
 pub(crate) fn plugins_report(report: &PluginsReport) {
-    for line in &report.lines {
-        println!("{line}");
-    }
-}
-
-/// Render one broken manifest to stderr (ADR-0082 §9): `afkd plugins: <path>: <problem>`,
-/// the `afkd: <message>` refusal idiom with the verb named, because a listing that printed
-/// rows *and* a bare `afkd:` line would not say which of the two it is about. The caller
-/// exits 1 — an unreadable manifest is never a silently ignored directory.
-pub(crate) fn plugins_fault(fault: &str) {
-    eprintln!("afkd plugins: {fault}");
+    print_lines(&report.lines);
 }
 
 /// The `afkd install` usage line (ADR-0082 §10), written to stderr when no source was
 /// given — `install` needs to be told *what* to install, and there is no default. The
 /// [`trace_usage`] twin; the caller exits 2 (usage).
-pub(crate) fn install_usage() {
-    eprintln!("{}", install_usage_line());
-}
+pub(crate) const INSTALL_USAGE: &str =
+    "afkd: install needs a source: afkd install NAME|PATH|GIT_URL|TARBALL_URL";
 
-/// The exact `afkd install` usage line, split from [`install_usage`] so a unit test pins
-/// the wording without capturing process stderr (the [`control_usage_line`] idiom).
-pub(crate) fn install_usage_line() -> String {
-    "afkd: install needs a source: afkd install NAME|PATH|GIT_URL|TARBALL_URL".to_string()
-}
-
-/// The `afkd uninstall` usage line, [`install_usage`]'s twin.
-pub(crate) fn uninstall_usage() {
-    eprintln!("{}", uninstall_usage_line());
-}
-
-/// The exact `afkd uninstall` usage line.
-pub(crate) fn uninstall_usage_line() -> String {
-    "afkd: uninstall needs a plugin: afkd uninstall NAME (as `afkd plugins` names it)".to_string()
-}
+/// The `afkd uninstall` usage line, [`INSTALL_USAGE`]'s twin.
+pub(crate) const UNINSTALL_USAGE: &str =
+    "afkd: uninstall needs a plugin: afkd uninstall NAME (as `afkd plugins` names it)";
 
 /// Print the `afkd install` confirmation to stdout (ADR-0082 §10): what was placed, its
 /// version, and the source that was recorded so `update` can re-resolve it.
@@ -490,9 +406,7 @@ pub(crate) fn uninstall_usage_line() -> String {
 /// to stderr: this verb has no advisory left to raise, now that it places nothing outside
 /// the plugins root.
 pub(crate) fn install_report(report: &InstallReport) {
-    for line in install_report_lines(report) {
-        println!("{line}");
-    }
+    print_lines(install_report_lines(report));
 }
 
 /// The exact `afkd install` confirmation lines, split from [`install_report`] so a unit
@@ -521,15 +435,8 @@ const COMPANION_SHAPE: &str = "companion";
 
 /// Print the `afkd uninstall` confirmation to stdout, and any advisory to stderr.
 pub(crate) fn uninstall_report(report: &UninstallReport) {
-    for line in uninstall_report_lines(report) {
-        println!("{line}");
-    }
+    println!("Uninstalled {}", report.name);
     plugin_verb_warnings(&report.warnings);
-}
-
-/// The exact `afkd uninstall` confirmation lines.
-pub(crate) fn uninstall_report_lines(report: &UninstallReport) -> Vec<String> {
-    vec![format!("Uninstalled {}", report.name)]
 }
 
 /// Print an `afkd update` sweep (ADR-0082 §10): one line per plugin, then the summary.
@@ -592,30 +499,20 @@ pub(crate) fn update_summary_line(report: &UpdateReport) -> String {
     parts.join(", ")
 }
 
-/// Render a plugin verb's failure to stderr (ADR-0082 §10), worded by the error's own
-/// `Display` and prefixed with the verb that raised it — `afkd install: …`, the
-/// [`plugins_fault`] idiom, because three verbs share one error type and a bare `afkd:`
-/// would not say which of them is speaking. The caller exits 1.
-pub(crate) fn plugin_verb_error(verb: &str, err: &PluginVerbError) {
-    eprintln!("afkd {verb}: {err}");
-}
-
 /// Render a plugin verb's advisories to stderr — today, that the config-of-record could not
 /// be read, so whether a service still names one of the plugin's kinds could not be checked.
 /// Never a failure on its own — the verb did what it was asked — so these ride beside a
 /// success and the caller still exits 0.
 pub(crate) fn plugin_verb_warnings(warnings: &[String]) {
     for warning in warnings {
-        eprintln!("afkd: {warning}");
+        fault("afkd", warning);
     }
 }
 
 /// Print the `afkd self-uninstall` survey to stdout: one numbered row per item with its
 /// size, the paths and refs under it, and what is kept or was skipped.
 pub(crate) fn self_uninstall_list(survey: &Survey) {
-    for line in self_uninstall_list_lines(survey) {
-        println!("{line}");
-    }
+    print_lines(self_uninstall_list_lines(survey));
 }
 
 /// The exact `afkd self-uninstall` survey lines, split from [`self_uninstall_list`] so a
@@ -701,28 +598,15 @@ pub(crate) fn self_uninstall_removal(removal: &Removal) {
         eprintln!("skipped {skipped}");
     }
     for note in &removal.notes {
-        eprintln!("afkd: {note}");
+        fault("afkd", note);
     }
 }
 
 /// The off-a-terminal refusal: `self-uninstall` asks before it removes anything, so with
 /// no terminal and no `--yes` it removes nothing. The caller exits 2 (usage).
-pub(crate) fn self_uninstall_usage() {
-    eprintln!("{}", self_uninstall_usage_line());
-}
-
-/// The exact off-a-terminal refusal line.
-pub(crate) fn self_uninstall_usage_line() -> String {
+pub(crate) const SELF_UNINSTALL_USAGE: &str =
     "afkd: self-uninstall asks before it removes anything, and there is no terminal to ask on: \
-     re-run with --yes (add --config to remove your configuration too)"
-        .to_string()
-}
-
-/// Render why the daemon could not be stopped, in its own words; the caller exits 1 with
-/// nothing removed.
-pub(crate) fn self_uninstall_refusal(refusal: &StopRefusal) {
-    eprintln!("afkd: {refusal}");
-}
+     re-run with --yes (add --config to remove your configuration too)";
 
 /// The `afkd trace` usage line (ADR-0068), written to stderr when no positional was given —
 /// `trace` needs to be told *which* run. Plain `afkd: <message>`, matching the
@@ -771,13 +655,6 @@ pub(crate) fn queue_usage_line() -> String {
     )
 }
 
-/// Render an `afkd trace` failure to stderr (ADR-0068): a HOME-unset / not-found / I/O
-/// fault, worded by the error's own `Display` (which names the offending path). Plain
-/// `afkd: <message>`, the unpack-skills refusal idiom; the caller exits 1.
-pub(crate) fn trace_error(err: &TraceReadError) {
-    eprintln!("afkd: {err}");
-}
-
 /// Print one path `afkd fmt` changed — or, under `--check`, would change — to stdout, alone
 /// on its line so a script can read the list.
 pub(crate) fn fmt_changed(path: &str) {
@@ -819,9 +696,7 @@ pub(crate) fn fmt_fault_lines(path: &str, fault: &FmtFault) -> Vec<String> {
 /// per service. The whole report is composed in `afkd-app` (liveness + relative ages);
 /// the CLI only writes the lines, so a `status` piped to a file is plain.
 pub(crate) fn status_report(report: &StatusReport) {
-    for line in &report.lines {
-        println!("{line}");
-    }
+    print_lines(&report.lines);
 }
 
 /// Print the `afkd runs` listing (ADR-0079 §2d): the column header, then one line per run —
@@ -829,49 +704,7 @@ pub(crate) fn status_report(report: &StatusReport) {
 /// The whole table is composed in `afkd-app` (the widths, the relative ages, the outcomes); the
 /// CLI only writes the lines, so a `runs` piped to a file is plain.
 pub(crate) fn runs_report(report: &RunsReport) {
-    for line in &report.lines {
-        println!("{line}");
-    }
-}
-
-/// Render an `afkd runs` failure to stderr (ADR-0079 §2d): a corpus that could not be listed —
-/// no anchor, no runs base, an unknown service, a service that has only ever armed, an empty
-/// corpus — or a daemon that could not be reached. Prefixed `afkd runs: `, the `afkd <verb>: `
-/// shape [`status_error`] uses, which is what separates a statement about the *invocation* from
-/// the listing itself. The caller exits 1, and prints no table.
-pub(crate) fn runs_error(message: &str) {
-    eprintln!("afkd runs: {message}");
-}
-
-/// Render an `afkd status` failure to stderr (ADR-0079 §2b): a daemon that could not be
-/// reached, refused the query, or never answered it. Prefixed `afkd status: ` — the
-/// `afkd <verb>: ` shape the control verbs' diagnostics use, which is what separates a
-/// statement about the *invocation* from the report itself. The caller exits 1, and prints
-/// no report.
-pub(crate) fn status_error(message: &str) {
-    eprintln!("afkd status: {message}");
-}
-
-/// Render an `afkd @host doctor` failure to stderr (ADR-0079 §2f): a daemon that could not be
-/// reached, refused the readiness pass (an unauthenticated endpoint, a pass already in flight,
-/// a config that no longer builds, its own deadline), or never answered. Prefixed
-/// `afkd doctor: `, the `afkd <verb>: ` shape [`status_error`] and [`runs_error`] use — a
-/// statement about the *invocation*, kept apart from the readiness rows themselves. A fresh
-/// function rather than a generalization of its siblings, so their bytes cannot move. The
-/// caller exits **1** and prints no report: only a real verdict may be a 3.
-pub(crate) fn doctor_error(message: &str) {
-    eprintln!("afkd doctor: {message}");
-}
-
-/// Render an `afkd @host validate` failure to stderr (ADR-0079 §2g): a daemon that could
-/// not be reached, refused the query (a host with no config to check, a card too large to
-/// frame), never answered, or served a card this build cannot read. Prefixed `afkd validate: `,
-/// the `afkd <verb>: ` shape [`status_error`] and [`doctor_error`] use — a statement about the
-/// *invocation*, kept apart from the findings themselves. A fresh function rather than a
-/// generalization of its siblings, so their bytes cannot move. The caller exits **1** and
-/// prints no verdict at all: "could not ask" must never be readable as "invalid".
-pub(crate) fn validate_error(message: &str) {
-    eprintln!("afkd validate: {message}");
+    print_lines(&report.lines);
 }
 
 /// One descriptive line per configured service (name, trigger kind, working
@@ -922,13 +755,14 @@ pub(crate) fn validate_report(path: &str, report: &ValidationReport, json: bool)
 /// (`--log-format json`) each row is instead its §18.1 JSON object, one per line, on the same
 /// stderr; the verdict and the checked-files listing are unchanged.
 pub(crate) fn validate_card(card: &ValidateCard, json: bool) {
-    // Any error ⇒ the unified aligned card: the mixed error+warning findings to
-    // **stderr** (the glyph coloured through a color-aware sink), the verdict to
-    // **stdout** (the established "notices to stderr, verdict to stdout" split).
+    // The mixed error+warning findings to **stderr** (the glyph coloured through a
+    // color-aware sink), the verdict to **stdout** (the established "notices to stderr,
+    // verdict to stdout" split). Without errors the warnings (if any) are the SAME card,
+    // minus the `✗` rows — so a reader learns one shape rather than two (ADR-0074).
+    let mut err = stderr_buffered();
+    let _ = write_findings(&mut err, &card.rows, json);
+    let _ = err.flush();
     if card.n_errors > 0 {
-        let mut out = stderr_buffered();
-        let _ = write_findings(&mut out, &card.rows, json);
-        let _ = out.flush();
         // The verdict names the file(s) the errors actually live in, never the root when
         // the root is clean (an include-only break must not brand the main config).
         let verdict = afkd_app::invalid_verdict(
@@ -942,12 +776,7 @@ pub(crate) fn validate_card(card: &ValidateCard, json: bool) {
         return;
     }
 
-    // No errors ⇒ the `✓ valid` path. Warnings (if any) render through the SAME card the
-    // `✗` path renders — aligned and source-sorted, minus the `✗` rows — so a reader
-    // learns one shape rather than two (ADR-0074).
-    let mut err = stderr_buffered();
-    let _ = write_findings(&mut err, &card.rows, json);
-    let _ = err.flush();
+    // No errors ⇒ the `✓ valid` path.
     let verdict = afkd_app::valid_verdict(&card.config_path);
     let mut out = stdout_stream();
     let _ = write_severity_line(&mut out, &verdict);
@@ -1293,7 +1122,7 @@ fn finding_id(finding: &ProbeFinding) -> String {
 /// A config-core `ConfigError` no longer reaches here: `run`/`doctor`/`validate` all
 /// validate up front and render every load/construct fault through the aligned findings
 /// card ([`validate_report`] / [`config_fault`]). Should one somehow escape, it falls
-/// through to `unexpected_error`.
+/// through to the generic unexpected-error banner.
 pub(crate) fn error(err: &anyhow::Error) {
     if let Some(path_err) = err.downcast_ref::<DefaultConfigPathError>() {
         // The app's "$HOME unset ⇒ no default config path" fault (ADR-0020 §7) is a
@@ -1312,7 +1141,16 @@ pub(crate) fn error(err: &anyhow::Error) {
         // Display, so the offending path renders without the CLI learning anything.
         config_message(boot_err);
     } else {
-        unexpected_error(err);
+        // The bold-red "An unexpected error occurred" banner, a generic suggested fix,
+        // and the indented cause chain (the only diagnostic available here).
+        let mut out = stderr_stream();
+        bold_red(&mut out, "An unexpected error occurred");
+        let _ = writeln!(out);
+        let _ = writeln!(out, "  Please report this if it persists.");
+        for (depth, cause) in err.chain().enumerate() {
+            let indent = "  ".repeat(depth + 1);
+            let _ = writeln!(out, "{indent}{cause}");
+        }
     }
 }
 
@@ -1336,7 +1174,7 @@ fn config_message(err: &dyn std::fmt::Display) {
 /// `run_mode`/`doctor_mode` validate up front with the accumulating `validate_report`
 /// and render its findings directly; this is the fallback for the rare fault the strict
 /// `load`/`doctor` raises that the collecting pass recovered from, keeping the two
-/// paths on one card and off the `unexpected_error` path. The fault's `file` is the
+/// paths on one card and off the unexpected-error banner. The fault's `file` is the
 /// config the run tried to load (its own path), so the row carries no
 /// `(included by …)` trail.
 pub(crate) fn config_fault(path: &Path, err: ConfigError, json: bool) {
@@ -1356,19 +1194,6 @@ pub(crate) fn config_fault(path: &Path, err: ConfigError, json: bool) {
         files: Vec::new(),
     };
     validate_report(&path.display().to_string(), &report, json);
-}
-
-/// The bold-red "An unexpected error occurred" banner, a generic suggested fix,
-/// and the indented cause chain (the only diagnostic available here).
-fn unexpected_error(err: &anyhow::Error) {
-    let mut out = stderr_stream();
-    bold_red(&mut out, "An unexpected error occurred");
-    let _ = writeln!(out);
-    let _ = writeln!(out, "  Please report this if it persists.");
-    for (depth, cause) in err.chain().enumerate() {
-        let indent = "  ".repeat(depth + 1);
-        let _ = writeln!(out, "{indent}{cause}");
-    }
 }
 
 /// Write `text` in bold red (best effort), then reset.
@@ -1404,13 +1229,13 @@ mod tests {
         // transcripts show, since a manual that quotes a line the binary no longer prints
         // is worse than one that quotes none.
         assert_eq!(
-            install_usage_line(),
+            INSTALL_USAGE,
             "afkd: install needs a source: afkd install NAME|PATH|GIT_URL|TARBALL_URL"
         );
         assert!(
-            uninstall_usage_line().starts_with("afkd: uninstall needs a plugin:"),
+            UNINSTALL_USAGE.starts_with("afkd: uninstall needs a plugin:"),
             "{}",
-            uninstall_usage_line()
+            UNINSTALL_USAGE
         );
 
         // A provider prints the one line; a companion is told how it gets run, and nothing
@@ -1452,16 +1277,6 @@ mod tests {
                  plugins/web.afkd"
                     .to_string(),
             ]
-        );
-
-        let removed = UninstallReport {
-            name: "web".into(),
-            warnings: Vec::new(),
-        };
-        assert_eq!(
-            uninstall_report_lines(&removed),
-            vec!["Uninstalled web".to_string()],
-            "uninstall removes the plugin directory and says so; there is nothing else"
         );
     }
 
@@ -3177,7 +2992,7 @@ mod tests {
             "Remove your configuration in /home/ゆき/.config/afkd? [y/N] "
         );
         assert_eq!(
-            self_uninstall_usage_line(),
+            SELF_UNINSTALL_USAGE,
             "afkd: self-uninstall asks before it removes anything, and there is no terminal to \
              ask on: re-run with --yes (add --config to remove your configuration too)"
         );

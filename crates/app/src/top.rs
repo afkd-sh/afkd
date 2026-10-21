@@ -51,8 +51,8 @@ use afkd_lang::{Config, TopSetting};
 use afkd_system::{SystemLogClock, SystemWallClock};
 use afkd_tui::palette::{self, Palette};
 use afkd_tui::{
-    Ack, Badge, CardModel, ConfirmVerb, Control, DashboardModel, HostLoad, LogLine, Notice,
-    PendingConfirm, Refusal, ServiceEvent, Shell, Verb, ViewState,
+    Ack, Badge, CardModel, ConfirmVerb, Control, DashboardModel, HostLoad, KeyContext, LogLine,
+    Notice, PendingConfirm, Refusal, ServiceEvent, ServiceSpec, Shell, Verb, ViewState,
 };
 
 use crate::endpoint::with_default_port;
@@ -765,13 +765,10 @@ fn await_reconnect(shell: &mut Shell, model: &mut DashboardModel, target: &Targe
                 // While detached there is no daemon to force-stop against, so the confirm
                 // modal never captures here — pass `false` so `q` always detaches even if a
                 // modal was open at the disconnect (the reseed on reconnect clears it anyway).
-                false,
-                model.is_help_open(),
-                model.is_filter_typing(),
-                model.is_log_view(),
-                model.is_info_view(),
-                model.is_tree_view(),
-                model.selected_queue().is_some(),
+                KeyContext {
+                    confirm: false,
+                    ..KeyContext::of(model)
+                },
             )
             .map_err(|_| ());
         // `q`/`Ctrl-C` (or a terminal read error) detach cleanly; every other key is
@@ -898,16 +895,7 @@ where
         }
 
         let polled = shell
-            .poll_control(
-                TICK,
-                model.is_confirming(),
-                model.is_help_open(),
-                model.is_filter_typing(),
-                model.is_log_view(),
-                model.is_info_view(),
-                model.is_tree_view(),
-                model.selected_queue().is_some(),
-            )
+            .poll_control(TICK, KeyContext::of(model))
             .map_err(|_| ());
         let d = dispatch_top_control(polled, model, writer, now, last_view);
         match d.step {
@@ -1009,25 +997,26 @@ fn next_run_repaint(next_ms: Option<u64>) -> Repaint {
 }
 
 /// One wire [`ServiceState`]'s card metadata as the [`ServiceEvent`] `$variant` (`Added` or
-/// `Changed`). The two variants carry the same fields, so the copy is written once for the
-/// three folds that cross a whole card: a pool's `Spawned`, and a reload's `added` and
-/// `changed`.
+/// `Changed`), for the three folds that cross a whole card: a pool's `Spawned`, and a
+/// reload's `added` and `changed`.
 macro_rules! card_event {
     ($variant:ident, $svc:expr) => {{
         let svc: ServiceState = $svc;
         ServiceEvent::$variant {
             service: svc.name,
-            trigger_label: svc.trigger_label,
-            trigger_detail: svc.trigger_detail,
-            trigger_fields: svc.trigger_fields,
-            confined: svc.confined,
-            group: svc.group,
-            icon: svc.icon,
-            description: svc.description,
-            queue: svc.queue,
-            queue_priority: svc.queue_priority,
-            queue_capacity: svc.queue_capacity,
-            is_poller: svc.is_poller,
+            spec: ServiceSpec {
+                trigger_label: svc.trigger_label,
+                trigger_detail: svc.trigger_detail,
+                trigger_fields: svc.trigger_fields,
+                confined: svc.confined,
+                group: svc.group,
+                icon: svc.icon,
+                description: svc.description,
+                queue: svc.queue,
+                queue_priority: svc.queue_priority,
+                queue_capacity: svc.queue_capacity,
+                is_poller: svc.is_poller,
+            },
         }
     }};
 }
@@ -2135,7 +2124,7 @@ pub(crate) fn seed_from_snapshot(
     let civil = SystemWallClock.civil_now("");
     let started_tod =
         u32::from(civil.hour) * 3600 + u32::from(civil.minute) * 60 + u32::from(civil.second);
-    model.set_started_tod(started_tod);
+    model.started_tod = started_tod;
     // Back-date the header `up` anchor to the watched daemon's boot, reconstructed on the
     // client's OWN monotonic clock: `up_since = now − daemon_uptime`. The wire carried a
     // duration measured entirely on the daemon's clock, so the two machines' wall clocks are
@@ -2143,13 +2132,12 @@ pub(crate) fn seed_from_snapshot(
     // on every re-attach, so a reconnect jumps to the daemon's now-larger uptime, not 0. An
     // older daemon omits the field (`daemon_uptime_ms == 0`) → `up_since = now`, the header
     // falling back to the attach instant (today's degraded-but-not-broken behaviour).
-    model.set_up_since(
-        now.checked_sub(Duration::from_millis(daemon_uptime_ms))
-            .unwrap_or(now),
-    );
+    model.up_since = now
+        .checked_sub(Duration::from_millis(daemon_uptime_ms))
+        .unwrap_or(now);
     // Stamp the daemon's wire version so the header names the daemon it watches, not the
     // client build rendering it — re-read on every re-attach (a self-updated daemon).
-    model.set_version(daemon);
+    model.version = daemon.to_string();
     // A daemon already draining at attach seeds `Quitting` — the re-attach path the
     // transient `Meta::Quitting` broadcast cannot reach. The drain's start is reconstructed
     // on the client's own monotonic clock exactly as `up_since` is two statements above, so

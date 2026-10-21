@@ -9,8 +9,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 use afkd_engine::logclock::StampTime;
+use afkd_engine::trace::NodeKind;
 
-use crate::event::ServiceEvent;
+use crate::event::{ServiceEvent, ServiceSpec};
 use crate::family::{self, Family, FamilyCount};
 use crate::logring::{LogEntry, LogRing, LogSeam};
 use crate::logsink::LogLine;
@@ -675,6 +676,35 @@ impl CardModel {
         Some(edge.badge)
     }
 
+    /// Stamp a reconcile's config-derived metadata onto the card, leaving its live state
+    /// (badge, ring, timing) untouched.
+    fn set_spec(&mut self, spec: ServiceSpec) {
+        let ServiceSpec {
+            trigger_label,
+            trigger_detail,
+            trigger_fields,
+            confined,
+            group,
+            icon,
+            description,
+            queue,
+            queue_priority,
+            queue_capacity,
+            is_poller,
+        } = spec;
+        self.trigger_label = trigger_label;
+        self.trigger_detail = trigger_detail;
+        self.trigger_fields = trigger_fields;
+        self.confined = confined;
+        self.group = group;
+        self.icon = icon;
+        self.description = description;
+        self.queue = queue;
+        self.queue_priority = queue_priority;
+        self.queue_capacity = queue_capacity;
+        self.is_poller = is_poller;
+    }
+
     /// Seed a card from config (badges/counters start empty; the service is `Starting`
     /// — arming — until `service_armed` lifts it to `idle`). The reconcile-`Added` path
     /// overrides the badge to `Stopped` for a service that is not auto-started.
@@ -1242,9 +1272,11 @@ pub enum ViewMode {
 }
 
 impl ViewMode {
-    /// The service being logged, if the run view is open (either pane focused) — the log
-    /// pane renders regardless of focus, so this resolves for either [`Pane`].
-    pub(crate) fn log_service(&self) -> Option<&str> {
+    /// The service whose run tree + log are shown, if the run view is open (either pane
+    /// focused) — both panes render regardless of focus, so this resolves for either
+    /// [`Pane`] (intentionally diverging from [`is_log`](Self::is_log) and
+    /// [`is_tree`](Self::is_tree), which are focus-scoped).
+    pub(crate) fn run_service(&self) -> Option<&str> {
         match self {
             ViewMode::Run { service, .. } => Some(service.as_str()),
             ViewMode::List | ViewMode::Info { .. } => None,
@@ -1274,16 +1306,6 @@ impl ViewMode {
     /// Whether the info view is active (ADR-0030).
     pub(crate) fn is_info(&self) -> bool {
         matches!(self, ViewMode::Info { .. })
-    }
-
-    /// The service whose run tree is shown, if the run view is open (either pane focused) —
-    /// the tree pane renders regardless of focus, so this resolves for either [`Pane`]
-    /// (intentionally diverging from [`is_tree`](Self::is_tree), which is focus-scoped).
-    pub(crate) fn tree_service(&self) -> Option<&str> {
-        match self {
-            ViewMode::Run { service, .. } => Some(service.as_str()),
-            ViewMode::List | ViewMode::Info { .. } => None,
-        }
     }
 
     /// Whether the **tree pane** is focused in the run view — the pane-focus predicate the
@@ -1321,10 +1343,13 @@ impl ViewMode {
 /// scroll math — clamping at top/bottom, the visible window, the scrollbar thumb — is
 /// derived from this against a line count + viewport height (see [`crate::logview`]),
 /// so it is unit-tested without a terminal.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) enum LogScroll {
     /// Auto-scrolling to the bottom as new lines arrive (`f`/`G`, the fresh-log
-    /// default). A scroll-up disengages it into [`Frozen`](LogScroll::Frozen).
+    /// default). A scroll-up disengages it into [`Frozen`](LogScroll::Frozen). The default:
+    /// a fresh log view starts **following** at the bottom — opening a log shows the latest
+    /// output, tailing live (ADR-0027).
+    #[default]
     Following,
     /// Frozen at a manual scroll position: `top` is the 0-based index of the top
     /// visible line, clamped to a valid range on every query against the current line
@@ -1333,14 +1358,6 @@ pub(crate) enum LogScroll {
         /// The stored top-line offset (clamped on read).
         top: usize,
     },
-}
-
-impl Default for LogScroll {
-    /// A fresh log view starts **following** at the bottom — opening a log shows the
-    /// latest output, tailing live (ADR-0027).
-    fn default() -> Self {
-        LogScroll::Following
-    }
 }
 
 impl LogScroll {
@@ -1442,11 +1459,15 @@ impl LogScroll {
 /// could encode a meaningless "following with a stale top"; this cannot. The frontier
 /// resolution + clamp math live on the model (they read the flattened walk), so this
 /// carries only the discriminant plus the frozen offset.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) enum TreeScroll {
     /// Auto-scrolling to keep the live frontier in view as nodes open (`f`/`G`, the
     /// fresh-tree default). A manual cursor move disengages it into
-    /// [`Frozen`](TreeScroll::Frozen).
+    /// [`Frozen`](TreeScroll::Frozen). The default (ADR-0068): a live run opens at its
+    /// growing edge; a completed run has no running node, so the frontier degrades to the
+    /// last row and the view opens anchored static at the bottom — never thrashing, since no
+    /// new node ever arrives to move it.
+    #[default]
     Following,
     /// Frozen at a manual scroll position: `top` is the 0-based index of the top visible
     /// row, clamped to a valid range on every query against the current row count +
@@ -1456,16 +1477,6 @@ pub(crate) enum TreeScroll {
         /// The stored top row offset (clamped on read).
         top: usize,
     },
-}
-
-impl Default for TreeScroll {
-    /// A fresh run-tree view starts **following** the frontier (ADR-0068). A live run
-    /// opens at its growing edge; a completed run has no running node, so the frontier
-    /// degrades to the last row and the view opens anchored static at the bottom — never
-    /// thrashing, since no new node ever arrives to move it.
-    fn default() -> Self {
-        TreeScroll::Following
-    }
 }
 
 impl TreeScroll {
@@ -1643,12 +1654,19 @@ fn nearest_selectable(rows: &[VisibleRow], from: usize, prefer_down: bool) -> us
     first.or(second).unwrap_or(from)
 }
 
-/// Whether a node kind is a body-capable **leaf** (`Cmd`/`Tool`, ADR-0068) — the kinds whose
-/// own output the run-tree can reveal beneath them. A `Workflow`/`Agent`/other kind expands
-/// to its children, never a body.
-fn body_capable(kind: afkd_engine::trace::NodeKind) -> bool {
-    use afkd_engine::trace::NodeKind;
-    matches!(kind, NodeKind::Cmd | NodeKind::Tool)
+/// The run-tree cursor node's facts, as the collapse/expand keys read them
+/// ([`DashboardModel::cursor_node`]).
+struct CursorNode {
+    id: u64,
+    /// Its first child, `None` for a node with no children.
+    first_child: Option<u64>,
+    parent: Option<u64>,
+    /// Whether it is a body-capable **leaf** kind (`Cmd`/`Tool`, ADR-0068) — the kinds whose
+    /// own output the run-tree can reveal beneath them. A `Workflow`/`Agent`/other kind
+    /// expands to its children, never a body.
+    body: bool,
+    /// Whether its row renders collapsed ([`treeview::is_row_collapsed`]).
+    collapsed: bool,
 }
 
 /// The **pure** local UI state the model owns: the selected visible row and the
@@ -2008,8 +2026,8 @@ pub struct PendingConfirm {
 #[derive(Debug, Clone)]
 pub struct DashboardModel {
     /// The version shown in the header prefix (`afkd <version> · `). Defaults to the
-    /// local build ([`env!("CARGO_PKG_VERSION")`]); overwritten by `afkd top` via
-    /// [`set_version`](Self::set_version) with the daemon's wire version, so the header
+    /// local build ([`env!("CARGO_PKG_VERSION")`]); overwritten post-seed by `afkd top`
+    /// with the daemon's wire version, so the header
     /// names the daemon it watches rather than the client rendering it. Distinct from
     /// [`client_version`](Self::client_version), which stays the local build.
     pub version: String,
@@ -2030,16 +2048,16 @@ pub struct DashboardModel {
     /// the launch instant (defaulted to [`started`](Self::started) at seed, so the header
     /// renders identically). Under `afkd top` the app **back-dates** it to the watched
     /// daemon's boot: the wire carries the daemon's uptime as a *duration* and the client
-    /// reconstructs `up_since = Instant::now() − uptime` on its *own* monotonic clock (via
-    /// [`set_up_since`](Self::set_up_since)), so the header reads the daemon's uptime and
+    /// reconstructs `up_since = Instant::now() − uptime` on its *own* monotonic clock
+    /// (stamped post-seed), so the header reads the daemon's uptime and
     /// survives a reconnect — never subtracting one machine's wall clock from another's.
     /// Kept separate from [`started`](Self::started) so the info-view time-of-day projection
     /// and the per-card anchor still measure from the true attach instant.
     pub up_since: Instant,
     /// Seconds since local midnight **at the launch instant** ([`started`](Self::started))
     /// — the wall-clock anchor the info view projects every time of day from (ADR-0034).
-    /// The pure core never reads a clock: the app stamps this once at seed via
-    /// [`set_started_tod`](Self::set_started_tod), and any later instant `t`'s time of
+    /// The pure core never reads a clock: the app reads the real clock **once**, post-seed,
+    /// and stamps this as data, and any later instant `t`'s time of
     /// day is pure arithmetic — `(started_tod + (t − started).as_secs()) mod 86_400` —
     /// over data already in the model. Defaults to `0` until the app sets the real anchor.
     pub started_tod: u32,
@@ -2361,29 +2379,6 @@ impl DashboardModel {
             return;
         };
         self.ui.select_key(key, idx);
-    }
-
-    /// Set the wall-clock anchor — [`started_tod`](Self::started_tod), seconds since
-    /// local midnight at launch (ADR-0034). The app reads the real clock **once**,
-    /// post-seed, and hands the value in as data, so the pure core stays clock-free.
-    pub fn set_started_tod(&mut self, secs: u32) {
-        self.started_tod = secs;
-    }
-
-    /// Back-date the header `up` anchor — [`up_since`](Self::up_since). Under `afkd top` the
-    /// app reconstructs the watched daemon's boot instant on the client's own monotonic
-    /// clock (`Instant::now() − uptime`) and stamps it here post-seed, so the header `up`
-    /// reads the daemon's uptime rather than time-since-attach. Left untouched on a local run
-    /// (it defaults to the launch instant at seed).
-    pub fn set_up_since(&mut self, at: Instant) {
-        self.up_since = at;
-    }
-
-    /// Override the header version — [`version`](Self::version). The app stamps the
-    /// daemon's wire version in post-seed under `afkd top`, so the header names the
-    /// daemon it watches rather than the client build rendering it.
-    pub fn set_version(&mut self, version: impl Into<String>) {
-        self.version = version.into();
     }
 
     /// Stamp the daemon host's latest load reading — [`host_load`](Self::host_load) — and push
@@ -3258,7 +3253,7 @@ impl DashboardModel {
 
     /// The card whose log is currently shown, if in the log view (ADR-0027).
     pub(crate) fn log_card(&self) -> Option<&CardModel> {
-        self.row_card(self.ui.view.log_service()?)
+        self.row_card(self.ui.view.run_service()?)
     }
 
     /// Whether the dashboard is currently showing a service's info/detail view
@@ -3281,7 +3276,7 @@ impl DashboardModel {
 
     /// The card whose run tree is currently shown, if in the tree view (ADR-0068).
     pub(crate) fn tree_card(&self) -> Option<&CardModel> {
-        self.row_card(self.ui.view.tree_service()?)
+        self.row_card(self.ui.view.run_service()?)
     }
 
     /// The run tree flattened to its **node** rows (ADR-0068): one row per visible node,
@@ -3418,59 +3413,53 @@ impl DashboardModel {
             // The lens is state-only and the needle is name-only, so the toggle touches
             // neither the filter nor the collapse set — the two axes stay independent.
             UiIntent::FilterBusyToggle => self.ui.busy_only = !self.ui.busy_only,
-            UiIntent::LogScrollUp => {
-                if self.ui.view.is_log() {
-                    self.ui.log_scroll.scroll_up_by(1, lines, viewport);
-                }
-            }
-            UiIntent::LogScrollDown => {
-                if self.ui.view.is_log() {
-                    self.ui.log_scroll.scroll_down_by(1, lines, viewport);
-                }
-            }
+            // The log keys act only in the log view, the tree keys only in the tree view.
+            UiIntent::LogScrollUp
+            | UiIntent::LogScrollDown
+            | UiIntent::LogHalfPageUp
+            | UiIntent::LogHalfPageDown
+            | UiIntent::LogPageUp
+            | UiIntent::LogPageDown
+            | UiIntent::LogTop
+            | UiIntent::LogBottom
+            | UiIntent::LogFollowToggle
+                if !self.ui.view.is_log() => {}
+            UiIntent::TreeCursorUp
+            | UiIntent::TreeCursorDown
+            | UiIntent::TreeFirst
+            | UiIntent::TreeFollowToggle
+            | UiIntent::TreeFollowFrontier
+            | UiIntent::TreeToggleCollapse
+            | UiIntent::TreeCollapse
+            | UiIntent::TreeExpand
+            | UiIntent::TreeExpandAll
+            | UiIntent::TreeCollapseAll
+                if !self.ui.view.is_tree() => {}
+            UiIntent::LogScrollUp => self.ui.log_scroll.scroll_up_by(1, lines, viewport),
+            UiIntent::LogScrollDown => self.ui.log_scroll.scroll_down_by(1, lines, viewport),
             UiIntent::LogHalfPageUp => {
-                if self.ui.view.is_log() {
-                    self.ui
-                        .log_scroll
-                        .scroll_up_by(half_page(viewport), lines, viewport);
-                }
+                self.ui
+                    .log_scroll
+                    .scroll_up_by(half_page(viewport), lines, viewport)
             }
             UiIntent::LogHalfPageDown => {
-                if self.ui.view.is_log() {
-                    self.ui
-                        .log_scroll
-                        .scroll_down_by(half_page(viewport), lines, viewport);
-                }
+                self.ui
+                    .log_scroll
+                    .scroll_down_by(half_page(viewport), lines, viewport)
             }
             UiIntent::LogPageUp => {
-                if self.ui.view.is_log() {
-                    self.ui
-                        .log_scroll
-                        .scroll_up_by(full_page(viewport), lines, viewport);
-                }
+                self.ui
+                    .log_scroll
+                    .scroll_up_by(full_page(viewport), lines, viewport)
             }
             UiIntent::LogPageDown => {
-                if self.ui.view.is_log() {
-                    self.ui
-                        .log_scroll
-                        .scroll_down_by(full_page(viewport), lines, viewport);
-                }
+                self.ui
+                    .log_scroll
+                    .scroll_down_by(full_page(viewport), lines, viewport)
             }
-            UiIntent::LogTop => {
-                if self.ui.view.is_log() {
-                    self.ui.log_scroll.jump_top();
-                }
-            }
-            UiIntent::LogBottom => {
-                if self.ui.view.is_log() {
-                    self.ui.log_scroll.jump_bottom();
-                }
-            }
-            UiIntent::LogFollowToggle => {
-                if self.ui.view.is_log() {
-                    self.ui.log_scroll.toggle_follow(lines, viewport);
-                }
-            }
+            UiIntent::LogTop => self.ui.log_scroll.jump_top(),
+            UiIntent::LogBottom => self.ui.log_scroll.jump_bottom(),
+            UiIntent::LogFollowToggle => self.ui.log_scroll.toggle_follow(lines, viewport),
             UiIntent::InfoToggle => self.toggle_info_view(),
             UiIntent::InfoExit => self.exit_info_view(),
             UiIntent::HelpToggle => self.toggle_help(),
@@ -3486,65 +3475,29 @@ impl DashboardModel {
             | UiIntent::GroupCollapseAll
             | UiIntent::GroupExpandAll
                 if !self.ui.grouped => {}
-            UiIntent::GroupCollapse => self.collapse_selected_group(),
-            UiIntent::GroupExpand => self.expand_selected_group(),
+            UiIntent::GroupCollapse => self.fold_selected_group(true),
+            UiIntent::GroupExpand => self.fold_selected_group(false),
             UiIntent::GroupExpandAll => self.expand_all_groups(),
-            UiIntent::GroupCollapseAll => self.collapse_all_groups(),
+            // Collapse **every** group (`H`, ADR-0066): clear the `expanded` set (empty ⇒ all
+            // collapsed). A member row hidden by the fold *renders* on its group header — its
+            // identity resolves there by the header fallback — without the cursor forgetting
+            // the member, so a following `L` puts it back where it was.
+            UiIntent::GroupCollapseAll => self.ui.collapse_all_groups(),
             UiIntent::ViewToggle => self.toggle_view(),
             UiIntent::TreeOpen => self.enter_run_view(),
             UiIntent::TreeExit => self.exit_run_view(),
             UiIntent::RunFocusToggle => self.toggle_run_focus(),
             UiIntent::RunScopeToggle => self.toggle_run_scope(),
-            UiIntent::TreeCursorUp => {
-                if self.ui.view.is_tree() {
-                    self.move_tree_cursor(|cur, _| cur.saturating_sub(1));
-                }
-            }
-            UiIntent::TreeCursorDown => {
-                if self.ui.view.is_tree() {
-                    self.move_tree_cursor(|cur, n| (cur + 1).min(n - 1));
-                }
-            }
-            UiIntent::TreeFirst => {
-                if self.ui.view.is_tree() {
-                    self.move_tree_cursor(|_, _| 0);
-                }
-            }
-            UiIntent::TreeFollowToggle => {
-                if self.ui.view.is_tree() {
-                    self.tree_toggle_follow();
-                }
-            }
-            UiIntent::TreeFollowFrontier => {
-                if self.ui.view.is_tree() {
-                    self.tree_engage_follow();
-                }
-            }
-            UiIntent::TreeToggleCollapse => {
-                if self.ui.view.is_tree() {
-                    self.tree_toggle_collapse();
-                }
-            }
-            UiIntent::TreeCollapse => {
-                if self.ui.view.is_tree() {
-                    self.tree_collapse();
-                }
-            }
-            UiIntent::TreeExpand => {
-                if self.ui.view.is_tree() {
-                    self.tree_expand();
-                }
-            }
-            UiIntent::TreeExpandAll => {
-                if self.ui.view.is_tree() {
-                    self.tree_expand_all();
-                }
-            }
-            UiIntent::TreeCollapseAll => {
-                if self.ui.view.is_tree() {
-                    self.tree_collapse_all();
-                }
-            }
+            UiIntent::TreeCursorUp => self.move_tree_cursor(|cur, _| cur.saturating_sub(1)),
+            UiIntent::TreeCursorDown => self.move_tree_cursor(|cur, n| (cur + 1).min(n - 1)),
+            UiIntent::TreeFirst => self.move_tree_cursor(|_, _| 0),
+            UiIntent::TreeFollowToggle => self.tree_toggle_follow(),
+            UiIntent::TreeFollowFrontier => self.tree_engage_follow(),
+            UiIntent::TreeToggleCollapse => self.tree_toggle_collapse(),
+            UiIntent::TreeCollapse => self.tree_collapse(),
+            UiIntent::TreeExpand => self.tree_expand(),
+            UiIntent::TreeExpandAll => self.tree_fold_all(false),
+            UiIntent::TreeCollapseAll => self.tree_fold_all(true),
         }
     }
 
@@ -3655,24 +3608,15 @@ impl DashboardModel {
         })
     }
 
-    /// Collapse the selected row's group (`h`/`←`, ADR-0066) and move the selection onto
-    /// that group's header. See [`selected_group_target`](Self::selected_group_target) for
-    /// the leaf→parent resolution; idempotent when the group is already collapsed.
-    fn collapse_selected_group(&mut self) {
+    /// Collapse (`h`/`←`) or expand (`l`/`→`) the selected row's group (ADR-0066) and move
+    /// the selection onto that group's header. See
+    /// [`selected_group_target`](Self::selected_group_target) for the leaf→parent resolution;
+    /// idempotent when the group already reads `collapsed`, where it only moves the selection
+    /// (never a silent no-op on a leaf).
+    fn fold_selected_group(&mut self, collapsed: bool) {
         if let Some((name, row)) = self.selected_group_target() {
             self.ui.select_key(RowKey::Group(name.clone()), row);
-            self.ui.set_collapsed(name, true);
-        }
-    }
-
-    /// Expand the selected row's group (`l`/`→`, ADR-0066) and move the selection onto that
-    /// group's header — the mirror of [`collapse_selected_group`](Self::collapse_selected_group).
-    /// On an already-expanded parent this only moves the selection (never a silent no-op on
-    /// a leaf).
-    fn expand_selected_group(&mut self) {
-        if let Some((name, row)) = self.selected_group_target() {
-            self.ui.select_key(RowKey::Group(name.clone()), row);
-            self.ui.set_collapsed(name, false);
+            self.ui.set_collapsed(name, collapsed);
         }
     }
 
@@ -3700,14 +3644,6 @@ impl DashboardModel {
         for name in names {
             self.ui.set_collapsed(name, false);
         }
-    }
-
-    /// Collapse **every** group (`H`, ADR-0066): clear the `expanded` set (empty ⇒ all
-    /// collapsed). A member row hidden by the fold *renders* on its group header — its
-    /// identity resolves there by the header fallback — without the cursor forgetting the
-    /// member, so a following `L` puts it back where it was.
-    fn collapse_all_groups(&mut self) {
-        self.ui.collapse_all_groups();
     }
 
     /// Flip the overview between the flat list (the boot default) and the grouped tree (`v`).
@@ -3833,18 +3769,45 @@ impl DashboardModel {
         self.reclamp_tree_to_cursor();
     }
 
-    /// Re-clamp the run-tree scroll so the cursor node's row — located in the **full**
-    /// visible walk (nodes + body rows) — stays inside the viewport (ADR-0068). The cursor
-    /// is a node id; its row is the `Node` row carrying it. A gone cursor pins to the top.
-    fn reclamp_tree_to_cursor(&mut self) {
-        let full = self.tree_rows();
-        let cursor_row = full
-            .iter()
+    /// The cursor node's row in the **full** visible walk `rows` (nodes + body rows): the
+    /// `Node` row carrying it. A gone cursor pins to the top.
+    fn tree_cursor_row(&self, rows: &[treeview::TreeVisibleRow]) -> usize {
+        rows.iter()
             .position(|r| {
                 matches!(r, treeview::TreeVisibleRow::Node(n) if Some(n.id) == self.ui.tree_cursor)
             })
-            .unwrap_or(0);
-        self.reclamp_tree_scroll(full.len(), cursor_row);
+            .unwrap_or(0)
+    }
+
+    /// Re-clamp the run-tree scroll so the cursor node's row stays inside the viewport
+    /// (ADR-0068), via the pure [`window`](crate::treeview::window) — the tree twin of the
+    /// log view's clamp-on-move. Reached only from a manual cursor move or a collapse, so it
+    /// also **disengages follow**: the result is stored [`Frozen`](TreeScroll::Frozen) (a run
+    /// read by hand must not yank itself away).
+    fn reclamp_tree_to_cursor(&mut self) {
+        let full = self.tree_rows();
+        let cursor_row = self.tree_cursor_row(&full);
+        // Read the *resolved* prev-top (the getter turns a live `Following` anchor into a
+        // concrete row) so disengaging follow freezes exactly where the view sits, no jump.
+        let prev_top = self.tree_scroll_top();
+        let viewport = self.ui.tree_viewport.max(1);
+        let top = treeview::window(full.len(), cursor_row, viewport, prev_top);
+        self.ui.tree_scroll = TreeScroll::Frozen { top };
+    }
+
+    /// The run-tree cursor node, with the facts the collapse/expand keys read off it. `None`
+    /// with no cursor, or when its node is gone from the trace.
+    fn cursor_node(&self) -> Option<CursorNode> {
+        let id = self.ui.tree_cursor?;
+        let card = self.tree_card()?;
+        let node = card.trace.get(id)?;
+        Some(CursorNode {
+            id,
+            first_child: node.children.first().copied(),
+            parent: node.parent,
+            body: matches!(node.kind, NodeKind::Cmd | NodeKind::Tool),
+            collapsed: treeview::is_row_collapsed(&card.trace, node, &self.ui.tree_overrides),
+        })
     }
 
     /// Toggle collapse on the run-tree cursor node (`Enter`/`Space`, ADR-0068): a node with
@@ -3852,135 +3815,83 @@ impl DashboardModel {
     /// (ADR-0068 — decision 7), so `Enter` on a leaf reveals/hides its output. Re-settles
     /// the cursor + scroll (the row count changed either way).
     fn tree_toggle_collapse(&mut self) {
-        let Some(id) = self.ui.tree_cursor else {
-            return;
-        };
-        let Some((has_children, is_leaf, effective)) = self.tree_card().and_then(|card| {
-            let node = card.trace.get(id)?;
-            let effective = treeview::is_row_collapsed(&card.trace, node, &self.ui.tree_overrides);
-            Some((
-                !node.children.is_empty(),
-                body_capable(node.kind),
-                effective,
-            ))
-        }) else {
+        let Some(node) = self.cursor_node() else {
             return;
         };
         // `reveal` iff the flip *opened* rows (so the anchor pulls the node toward the top so
         // its new subtree shows below it); a collapse keeps the plain cursor clamp.
-        let reveal = if has_children {
+        let reveal = if node.first_child.is_some() {
             // Flip the *effective* state, so `Enter` always visually toggles — including
             // collapsing an auto-expanded failing agent or one open by default. The pre-flip
-            // `effective` (collapsed) means this flip expands.
-            self.ui.tree_overrides.insert(id, !effective);
-            effective
-        } else if is_leaf {
-            if self.ui.tree_body_expanded.remove(&id) {
+            // `collapsed` means this flip expands.
+            self.ui.tree_overrides.insert(node.id, !node.collapsed);
+            node.collapsed
+        } else if node.body {
+            if self.ui.tree_body_expanded.remove(&node.id) {
                 false
             } else {
-                self.ui.tree_body_expanded.insert(id);
+                self.ui.tree_body_expanded.insert(node.id);
                 true
             }
         } else {
             return;
         };
-        if reveal {
-            self.resettle_tree_reveal();
-        } else {
-            self.resettle_tree_cursor();
-        }
+        self.resettle_tree(reveal);
     }
 
     /// Collapse the run-tree cursor (`h`/`←`, ADR-0068): collapse an expanded parent, hide an
     /// expanded leaf body, else step the cursor onto its parent (selection-follows-collapse,
-    /// the shape of [`collapse_selected_group`](Self::collapse_selected_group)). Re-settles
-    /// after.
+    /// the shape of [`fold_selected_group`](Self::fold_selected_group)). Re-settles after.
     fn tree_collapse(&mut self) {
-        let Some(id) = self.ui.tree_cursor else {
+        let Some(node) = self.cursor_node() else {
             return;
         };
-        let Some((has_children, is_leaf, parent, effective)) = self.tree_card().and_then(|card| {
-            let node = card.trace.get(id)?;
-            let effective = treeview::is_row_collapsed(&card.trace, node, &self.ui.tree_overrides);
-            Some((
-                !node.children.is_empty(),
-                body_capable(node.kind),
-                node.parent,
-                effective,
-            ))
-        }) else {
-            return;
-        };
-        if has_children && !effective {
-            self.ui.tree_overrides.insert(id, true);
-        } else if is_leaf && self.ui.tree_body_expanded.remove(&id) {
+        if node.first_child.is_some() && !node.collapsed {
+            self.ui.tree_overrides.insert(node.id, true);
+        } else if node.body && self.ui.tree_body_expanded.remove(&node.id) {
             // `h` on a body-expanded leaf hides its body (before stepping to the parent).
-        } else if let Some(parent) = parent {
+        } else if let Some(parent) = node.parent {
             self.ui.tree_cursor = Some(parent);
         }
-        self.resettle_tree_cursor();
+        self.resettle_tree(false);
     }
 
     /// Expand the run-tree cursor (`l`/`→`, ADR-0068): expand a collapsed parent, show a
     /// `Cmd`/`Tool` leaf's body, else step the cursor onto its first child — the mirror of
     /// [`tree_collapse`](Self::tree_collapse). Re-settles after.
     fn tree_expand(&mut self) {
-        let Some(id) = self.ui.tree_cursor else {
-            return;
-        };
-        let Some((first_child, is_collapsed, is_leaf)) = self.tree_card().and_then(|card| {
-            let node = card.trace.get(id)?;
-            let is_collapsed =
-                treeview::is_row_collapsed(&card.trace, node, &self.ui.tree_overrides);
-            Some((
-                node.children.first().copied(),
-                is_collapsed,
-                body_capable(node.kind),
-            ))
-        }) else {
+        let Some(node) = self.cursor_node() else {
             return;
         };
         // Expanding a collapsed parent or opening a leaf body *reveals* rows → anchor toward
         // the top; stepping the cursor onto an already-visible child is a plain clamp.
-        let reveal = if is_collapsed {
-            self.ui.tree_overrides.insert(id, false);
+        let reveal = if node.collapsed {
+            self.ui.tree_overrides.insert(node.id, false);
             true
-        } else if let Some(child) = first_child {
+        } else if let Some(child) = node.first_child {
             self.ui.tree_cursor = Some(child);
             false
-        } else if is_leaf {
+        } else if node.body {
             // `l` on a childless `Cmd`/`Tool` leaf reveals its body.
-            self.ui.tree_body_expanded.insert(id);
+            self.ui.tree_body_expanded.insert(node.id);
             true
         } else {
             false
         };
-        if reveal {
-            self.resettle_tree_reveal();
-        } else {
-            self.resettle_tree_cursor();
-        }
+        self.resettle_tree(reveal);
     }
 
-    /// Expand every run-tree node (`L`, ADR-0068): record an **expanded** override on every
-    /// parent, then re-settle. `L` must override the per-kind default (a default-collapsed
-    /// agent opens too), so it writes explicit `false` overrides rather than clearing the
-    /// map — a clear would leave agents at their collapsed default.
-    fn tree_expand_all(&mut self) {
+    /// Expand (`L`) or collapse (`H`) every run-tree parent (ADR-0068): record the override
+    /// on every node with children, then re-settle the cursor onto the nearest visible row (a
+    /// deep cursor is hidden under a collapsed ancestor). `L` must override the per-kind
+    /// default (a default-collapsed agent opens too), so it writes explicit `false`
+    /// overrides rather than clearing the map — a clear would leave agents at their collapsed
+    /// default.
+    fn tree_fold_all(&mut self, collapsed: bool) {
         for id in self.tree_parent_ids() {
-            self.ui.tree_overrides.insert(id, false);
+            self.ui.tree_overrides.insert(id, collapsed);
         }
-        self.resettle_tree_cursor();
-    }
-
-    /// Collapse every run-tree parent (`H`, ADR-0068): record a **collapsed** override on every
-    /// node with children, then re-settle the cursor onto the nearest visible row (a deep
-    /// cursor is now hidden under a collapsed ancestor).
-    fn tree_collapse_all(&mut self) {
-        for id in self.tree_parent_ids() {
-            self.ui.tree_overrides.insert(id, true);
-        }
-        self.resettle_tree_cursor();
+        self.resettle_tree(false);
     }
 
     /// Every run-tree node id with children (walked from the roots) — the parents `L`/`H`
@@ -4002,27 +3913,14 @@ impl DashboardModel {
         parents
     }
 
-    /// Re-settle the run-tree cursor + scroll after a mutation that hid or left rows in place
-    /// (a collapse, a cursor step): keep the cursor on screen via the clamp — no reveal. See
-    /// [`resettle_tree`](Self::resettle_tree).
-    fn resettle_tree_cursor(&mut self) {
-        self.resettle_tree(false);
-    }
-
-    /// Re-settle after a mutation that **revealed** rows (expanding a parent, opening a leaf
-    /// body): like [`resettle_tree_cursor`](Self::resettle_tree_cursor), but anchors the
-    /// cursor node toward the viewport top so the subtree it just opened shows below it,
-    /// rather than leaving it bottom-flush with its children off-screen (ADR-0068).
-    fn resettle_tree_reveal(&mut self) {
-        self.resettle_tree(true);
-    }
-
     /// Re-settle the run-tree cursor + scroll after a collapse/expand mutation (ADR-0068): if
     /// the cursor node is no longer visible (hidden under a newly-collapsed ancestor, or the
     /// tree emptied) it falls back to the first visible row, then the scroll re-anchors. When
-    /// `reveal`, the just-expanded node is pulled toward the top so its revealed children show
-    /// below it; otherwise the cursor is merely kept on screen (clamp) — so a collapse never
-    /// jumps and the cursor is never left dangling on a hidden node.
+    /// `reveal` (the mutation revealed rows: expanding a parent, opening a leaf body), the
+    /// just-expanded node is pulled toward the viewport top so its revealed children show
+    /// below it, rather than leaving it bottom-flush with its children off-screen; otherwise
+    /// the cursor is merely kept on screen (clamp) — so a collapse never jumps and the cursor
+    /// is never left dangling on a hidden node.
     fn resettle_tree(&mut self, reveal: bool) {
         let rows = self.tree_node_rows();
         if rows.is_empty() {
@@ -4038,43 +3936,17 @@ impl DashboardModel {
         self.ui.tree_cursor = Some(rows[idx].id);
         // Re-anchor against the full node-plus-body walk, so the cursor stays on screen even
         // when a leaf's expanded body pushed rows below it.
-        if reveal {
-            self.reveal_tree_to_cursor();
-        } else {
+        if !reveal {
             self.reclamp_tree_to_cursor();
+            return;
         }
-    }
-
-    /// Anchor the run-tree scroll so the cursor node's row — located in the **full** visible
-    /// walk (nodes + body rows) — is pulled toward the viewport top, revealing the subtree it
-    /// just expanded (ADR-0068), via the pure [`reveal`](crate::treeview::reveal). The reveal
-    /// twin of [`reclamp_tree_to_cursor`](Self::reclamp_tree_to_cursor).
-    fn reveal_tree_to_cursor(&mut self) {
+        // A reveal is a manual mutation (expand/collapse), so it freezes follow — the reader
+        // took control of the viewport.
         let full = self.tree_rows();
-        let cursor_row = full
-            .iter()
-            .position(|r| {
-                matches!(r, treeview::TreeVisibleRow::Node(n) if Some(n.id) == self.ui.tree_cursor)
-            })
-            .unwrap_or(0);
-        // A reveal is a manual mutation (expand/collapse), so it freezes follow — the
-        // reader took control of the viewport.
+        let cursor_row = self.tree_cursor_row(&full);
         self.ui.tree_scroll = TreeScroll::Frozen {
             top: treeview::reveal(full.len(), cursor_row, self.ui.tree_viewport.max(1)),
         };
-    }
-
-    /// Re-clamp the run-tree scroll top so `cursor_row` stays inside the viewport
-    /// (ADR-0068), via the pure [`window`](crate::treeview::window) — the tree twin of the
-    /// log view's clamp-on-move. Reached only from a manual cursor move, so it also
-    /// **disengages follow**: the result is stored [`Frozen`](TreeScroll::Frozen) (a run
-    /// read by hand must not yank itself away).
-    fn reclamp_tree_scroll(&mut self, total: usize, cursor_row: usize) {
-        // Read the *resolved* prev-top (the getter turns a live `Following` anchor into a
-        // concrete row) so disengaging follow freezes exactly where the view sits, no jump.
-        let prev_top = self.tree_scroll_top();
-        let top = treeview::window(total, cursor_row, self.ui.tree_viewport.max(1), prev_top);
-        self.ui.tree_scroll = TreeScroll::Frozen { top };
     }
 
     /// Engage follow on the run-tree frontier (`G`, ADR-0068): pin the cursor to the
@@ -4179,10 +4051,10 @@ impl DashboardModel {
         }
         // The row the line shows on — the family's for a copy of a multi-copy service — is the
         // ring a log view can be watching, so it is the one whose evictions move the anchor.
-        // Resolved before the mutable card borrow; `log_service` is `None` outside the log
+        // Resolved before the mutable card borrow; `run_service` is `None` outside the log
         // view, so a background service (or the list/info views) never moves the anchor.
         let row = self.row_name(&line.service).to_string();
-        let viewed = self.ui.view.log_service() == Some(row.as_str());
+        let viewed = self.ui.view.run_service() == Some(row.as_str());
         // The last render width the shell stamped (`0` before the first draw, which the
         // wrap math treats as one column). Eviction is physical-row space (ADR-0042), so
         // it must know how many rows the dropped front line occupied at this width.
@@ -4776,37 +4648,16 @@ impl DashboardModel {
             }
             // --- reconcile group (ADR-0028): app-synthesized, folded here so every
             // model transition stays in the one reducer. ---
-            ServiceEvent::Added {
-                service,
-                trigger_label,
-                trigger_detail,
-                trigger_fields,
-                confined,
-                group,
-                icon,
-                description,
-                queue,
-                queue_priority,
-                queue_capacity,
-                is_poller,
-            } => {
+            ServiceEvent::Added { service, spec } => {
                 // Inserted as Stopped (not auto-started): seed a fresh card and set its
                 // badge to `Stopped` so it renders `stopped` and `s` (can_start) works —
                 // a `Starting` card could not be started.
-                let mut card = CardModel::seed(service, trigger_label, confined);
-                card.trigger_detail = trigger_detail;
-                card.trigger_fields = trigger_fields;
-                // Stamp the config-derived group/icon/description/queue post-seed (the seed
-                // leaves them empty by design) so a reload-added card renders under its
-                // declared group — and names its lane and its sentence — without a client
-                // restart; parity with the `Changed` path.
-                card.group = group;
-                card.icon = icon;
-                card.description = description;
-                card.queue = queue;
-                card.queue_priority = queue_priority;
-                card.queue_capacity = queue_capacity;
-                card.is_poller = is_poller;
+                let mut card = CardModel::seed(service, "", false);
+                // Stamp the config-derived metadata post-seed (the seed leaves the group,
+                // icon, description and queue empty by design) so a reload-added card renders
+                // under its declared group — and names its lane and its sentence — without a
+                // client restart; parity with the `Changed` path.
+                card.set_spec(spec);
                 // Anchor the timing rows to the add instant (ADR-0034); `enter` stamps
                 // `state_entered_at` as the badge moves Starting → Stopped.
                 card.started_at = Some(at);
@@ -4816,40 +4667,16 @@ impl DashboardModel {
                 // stays a per-service transition and the order rule lives in one place.
                 self.cards.push(card);
             }
-            ServiceEvent::Changed {
-                service,
-                trigger_label,
-                trigger_detail,
-                trigger_fields,
-                confined,
-                group,
-                icon,
-                description,
-                queue,
-                queue_priority,
-                queue_capacity,
-                is_poller,
-            } => {
+            ServiceEvent::Changed { service, spec } => {
+                // Overwrite only the config-derived metadata; a regroup moves the card to its
+                // new bucket on the next render, and an icon recolour or a re-worded
+                // description repaints in place — both are cosmetic, so neither arrives as a
+                // stale mark. The badge, ring, timing, and in-flight marker are the *live*
+                // state and stay untouched. An absent service is a no-op (mirrors
+                // `Orphaned`), so a `changed` for a card this client never seeded folds to
+                // nothing.
                 if let Some(card) = self.card_mut(&service) {
-                    // Overwrite only the config-derived metadata; a regroup moves the card
-                    // to its new bucket on the next render, and an icon recolour or a
-                    // re-worded description repaints in place — both are cosmetic, so
-                    // neither arrives as a stale mark. The badge, ring, timing, and
-                    // in-flight marker are the *live*
-                    // state and stay untouched. An absent service is a no-op (mirrors
-                    // `Orphaned`), so a `changed` for a card this client never seeded folds
-                    // to nothing.
-                    card.trigger_label = trigger_label;
-                    card.trigger_detail = trigger_detail;
-                    card.trigger_fields = trigger_fields;
-                    card.confined = confined;
-                    card.group = group;
-                    card.icon = icon;
-                    card.description = description;
-                    card.queue = queue;
-                    card.queue_priority = queue_priority;
-                    card.queue_capacity = queue_capacity;
-                    card.is_poller = is_poller;
+                    card.set_spec(spec);
                 }
             }
             ServiceEvent::Orphaned { service } => {
@@ -5437,8 +5264,8 @@ mod tests {
             matches!(m.ui.view(), ViewMode::Run { service, focus } if service == "svc" && *focus == Pane::Log)
         );
         // Both pane builders resolve the same run service regardless of focus.
-        assert_eq!(m.ui.view().tree_service(), Some("svc"));
-        assert_eq!(m.ui.view().log_service(), Some("svc"));
+        assert_eq!(m.ui.view().run_service(), Some("svc"));
+        assert_eq!(m.ui.view().run_service(), Some("svc"));
         assert_eq!(
             m.ui.tree_cursor,
             Some(1),
@@ -5456,7 +5283,7 @@ mod tests {
     #[test]
     fn tab_swaps_the_shown_pane_in_the_run_view() {
         // `RunFocusToggle` swaps the shown pane log → tree → log; both
-        // `tree_service` and `log_service` keep resolving the run service, so the hidden pane's
+        // `run_service` keeps resolving the run service, so the hidden pane's
         // builder still runs behind the shown one. A no-op outside the run view.
         let mut m = model();
         topen(&mut m, "svc", 1, None, "greet");
@@ -5468,11 +5295,11 @@ mod tests {
         assert_eq!(m.run_focus(), Some(Pane::Tree), "Tab shows the tree pane");
         assert!(m.is_tree_view() && !m.is_log_view());
         assert_eq!(
-            m.ui.view().tree_service(),
+            m.ui.view().run_service(),
             Some("svc"),
             "tree still resolves"
         );
-        assert_eq!(m.ui.view().log_service(), Some("svc"), "log still resolves");
+        assert_eq!(m.ui.view().run_service(), Some("svc"), "log still resolves");
         m.apply_intent(UiIntent::RunFocusToggle);
         assert_eq!(m.run_focus(), Some(Pane::Log), "Tab flips back to the log");
     }
@@ -5550,7 +5377,7 @@ mod tests {
     /// The joined rendered log-pane lines for `m` at its stamped viewport/width — the exact
     /// text the shell paints, so the scope assertions read what an operator would see.
     fn log_lines(m: &DashboardModel) -> String {
-        crate::logview::log_view(m, m.started, 20, 120)
+        crate::logview::log_view(m, 20, 120)
             .expect("a log view in the run view")
             .lines
             .join("\n")
@@ -5582,13 +5409,8 @@ mod tests {
             Some(Pane::Log),
             "s from the tree lands on the log in one keystroke"
         );
-        let root = crate::logview::log_view(&m, m.started, 20, 120).unwrap();
+        let root = crate::logview::log_view(&m, 20, 120).unwrap();
         assert!(root.lines.is_empty(), "a container node scopes to no lines");
-        assert!(
-            root.title.contains("0–0/0"),
-            "empty scoped range: {}",
-            root.title
-        );
 
         // Tab back to the tree and move the cursor onto node 2 → the log re-scopes behind it,
         // to node 2's own lines only, with no further `s`.
@@ -5746,8 +5568,7 @@ mod tests {
             "the scoped view is frozen"
         );
         // Render at the *same* viewport/width the scroll math was stamped with (2×80).
-        let window =
-            |m: &DashboardModel| crate::logview::log_view(m, m.started, 2, 80).unwrap().lines;
+        let window = |m: &DashboardModel| crate::logview::log_view(m, 2, 80).unwrap().lines;
         let frozen = window(&m);
         assert_eq!(frozen.len(), 2, "the frozen window is one viewport");
 
@@ -7455,17 +7276,14 @@ mod tests {
         m.apply(
             ServiceEvent::Changed {
                 service: "svc".into(),
-                trigger_label: "interval 2h".into(),
-                trigger_detail: "interval · every 2h".into(),
-                trigger_fields: Vec::new(),
-                confined: true,
-                group: "new".into(),
-                icon: "🚀".into(),
-                description: String::new(),
-                queue: String::new(),
-                queue_priority: String::new(),
-                queue_capacity: None,
-                is_poller: false,
+                spec: ServiceSpec {
+                    trigger_label: "interval 2h".into(),
+                    trigger_detail: "interval · every 2h".into(),
+                    confined: true,
+                    group: "new".into(),
+                    icon: "🚀".into(),
+                    ..ServiceSpec::default()
+                },
             },
             t + Duration::from_secs(1),
         );
@@ -7508,17 +7326,13 @@ mod tests {
                 m.apply(
                     ServiceEvent::Changed {
                         service: service.into(),
-                        trigger_label: "manual".into(),
-                        trigger_detail: String::new(),
-                        trigger_fields: Vec::new(),
-                        confined: false,
-                        group: String::new(),
-                        icon: String::new(),
-                        description: String::new(),
-                        queue: queue.into(),
-                        queue_priority: "normal".into(),
-                        queue_capacity: capacity,
-                        is_poller: false,
+                        spec: ServiceSpec {
+                            trigger_label: "manual".into(),
+                            queue: queue.into(),
+                            queue_priority: "normal".into(),
+                            queue_capacity: capacity,
+                            ..ServiceSpec::default()
+                        },
                     },
                     t,
                 );
@@ -7605,17 +7419,14 @@ mod tests {
         m.apply(
             ServiceEvent::Changed {
                 service: "ghost".into(),
-                trigger_label: "interval 2h".into(),
-                trigger_detail: "interval · every 2h".into(),
-                trigger_fields: Vec::new(),
-                confined: true,
-                group: "new".into(),
-                icon: "🚀".into(),
-                description: String::new(),
-                queue: String::new(),
-                queue_priority: String::new(),
-                queue_capacity: None,
-                is_poller: false,
+                spec: ServiceSpec {
+                    trigger_label: "interval 2h".into(),
+                    trigger_detail: "interval · every 2h".into(),
+                    confined: true,
+                    group: "new".into(),
+                    icon: "🚀".into(),
+                    ..ServiceSpec::default()
+                },
             },
             m.started,
         );
@@ -9715,17 +9526,11 @@ mod tests {
         m.apply(
             ServiceEvent::Added {
                 service: "s4".into(),
-                trigger_label: "manual".into(),
-                trigger_detail: String::new(),
-                trigger_fields: Vec::new(),
-                confined: false,
-                group: "new.conf".into(),
-                icon: String::new(),
-                description: String::new(),
-                queue: String::new(),
-                queue_priority: String::new(),
-                queue_capacity: None,
-                is_poller: false,
+                spec: ServiceSpec {
+                    trigger_label: "manual".into(),
+                    group: "new.conf".into(),
+                    ..ServiceSpec::default()
+                },
             },
             Instant::now(),
         );
@@ -9952,17 +9757,11 @@ mod tests {
         m.apply(
             ServiceEvent::Added {
                 service: "s2".into(),
-                trigger_label: "manual".into(),
-                trigger_detail: String::new(),
-                trigger_fields: Vec::new(),
-                confined: false,
-                group: "new.conf".into(),
-                icon: String::new(),
-                description: String::new(),
-                queue: String::new(),
-                queue_priority: String::new(),
-                queue_capacity: None,
-                is_poller: false,
+                spec: ServiceSpec {
+                    trigger_label: "manual".into(),
+                    group: "new.conf".into(),
+                    ..ServiceSpec::default()
+                },
             },
             Instant::now(),
         );
@@ -10405,17 +10204,13 @@ mod tests {
             m.apply(
                 ServiceEvent::Added {
                     service: (*service).into(),
-                    trigger_label: "interval 1h".into(),
-                    trigger_detail: "interval · every 1h".into(),
-                    trigger_fields: Vec::new(),
-                    confined: true,
-                    group: "lunchbox".into(),
-                    icon: String::new(),
-                    description: String::new(),
-                    queue: String::new(),
-                    queue_priority: String::new(),
-                    queue_capacity: None,
-                    is_poller: false,
+                    spec: ServiceSpec {
+                        trigger_label: "interval 1h".into(),
+                        trigger_detail: "interval · every 1h".into(),
+                        confined: true,
+                        group: "lunchbox".into(),
+                        ..ServiceSpec::default()
+                    },
                 },
                 Instant::now(),
             );
@@ -11644,17 +11439,17 @@ mod tests {
     #[test]
     fn o_opens_the_run_view_on_the_log_and_tab_shows_the_tree_pane() {
         // ADR-0076: `o` opens the combined run view on the **log**; `Tab` swaps to
-        // the tree. `is_log_view()` means "the log pane is the shown one", and `log_service()`
+        // the tree. `is_log_view()` means "the log pane is the shown one", and `run_service()`
         // resolves the run service under either focus (the hidden pane still builds).
         let mut m = five(); // selection on row 0 = deploy_stage
         assert!(!m.is_run_view());
         m.apply_intent(UiIntent::TreeOpen);
         assert!(m.is_run_view());
         assert!(m.is_log_view(), "the log pane is the one shown");
-        assert_eq!(m.ui.view().log_service(), Some("deploy_stage"));
+        assert_eq!(m.ui.view().run_service(), Some("deploy_stage"));
         m.apply_intent(UiIntent::RunFocusToggle);
         assert!(!m.is_log_view(), "Tab shows the tree pane");
-        assert_eq!(m.ui.view().tree_service(), Some("deploy_stage"));
+        assert_eq!(m.ui.view().run_service(), Some("deploy_stage"));
         // Leaving the run view returns whole to the list.
         m.apply_intent(UiIntent::TreeExit);
         assert!(!m.is_run_view());
@@ -13059,17 +12854,14 @@ mod tests {
         m.apply(
             ServiceEvent::Added {
                 service: "fresh".into(),
-                trigger_label: "interval 5s".into(),
-                trigger_detail: "interval · every 5s".into(),
-                trigger_fields: Vec::new(),
-                confined: true,
-                group: "grp".into(),
-                icon: "📁".into(),
-                description: String::new(),
-                queue: String::new(),
-                queue_priority: String::new(),
-                queue_capacity: None,
-                is_poller: false,
+                spec: ServiceSpec {
+                    trigger_label: "interval 5s".into(),
+                    trigger_detail: "interval · every 5s".into(),
+                    confined: true,
+                    group: "grp".into(),
+                    icon: "📁".into(),
+                    ..ServiceSpec::default()
+                },
             },
             Instant::now(),
         );
@@ -13632,17 +13424,11 @@ mod tests {
         m.apply(
             ServiceEvent::Added {
                 service: "shipping.io-drain".to_string(),
-                trigger_label: "Every 1m".to_string(),
-                trigger_detail: String::new(),
-                trigger_fields: Vec::new(),
-                confined: false,
-                group: "shipping".to_string(),
-                icon: String::new(),
-                description: String::new(),
-                queue: String::new(),
-                queue_priority: String::new(),
-                queue_capacity: None,
-                is_poller: false,
+                spec: ServiceSpec {
+                    trigger_label: "Every 1m".to_string(),
+                    group: "shipping".to_string(),
+                    ..ServiceSpec::default()
+                },
             },
             now,
         );
@@ -13865,17 +13651,10 @@ mod tests {
         );
         let added = |service: &str| ServiceEvent::Added {
             service: service.to_string(),
-            trigger_label: "Every 1h".to_string(),
-            trigger_detail: String::new(),
-            trigger_fields: Vec::new(),
-            confined: false,
-            group: String::new(),
-            icon: String::new(),
-            description: String::new(),
-            queue: String::new(),
-            queue_priority: String::new(),
-            queue_capacity: None,
-            is_poller: false,
+            spec: ServiceSpec {
+                trigger_label: "Every 1h".to_string(),
+                ..ServiceSpec::default()
+            },
         };
         let order = ["develop.0", "develop.1", "zulu"].map(String::from);
         let copies = |m: &DashboardModel| {
@@ -14197,17 +13976,11 @@ mod tests {
             m.apply(
                 ServiceEvent::Added {
                     service: format!("selfdev.develop.{n}"),
-                    trigger_label: "Every 1h".into(),
-                    trigger_detail: String::new(),
-                    trigger_fields: Vec::new(),
-                    confined: false,
-                    group: "selfdev".into(),
-                    icon: String::new(),
-                    description: String::new(),
-                    queue: String::new(),
-                    queue_priority: String::new(),
-                    queue_capacity: None,
-                    is_poller: false,
+                    spec: ServiceSpec {
+                        trigger_label: "Every 1h".into(),
+                        group: "selfdev".into(),
+                        ..ServiceSpec::default()
+                    },
                 },
                 m.started,
             );

@@ -120,23 +120,24 @@ pub(crate) fn format_elapsed(elapsed: Duration) -> String {
     }
 }
 
-/// What a live line shows, with the clock already read — so [`live_line`] is pure.
+/// What a live line shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LiveView {
-    /// A step with no total to measure against: a clone or a build.
-    Timer(Duration),
+pub(crate) enum Live {
+    /// A step with no total to measure against: a clone or a build, timed from `started`.
+    Timer { started: Instant },
     /// A download: the running count, and the length the server stated, if any.
     Bytes { received: u64, total: Option<u64> },
 }
 
-/// One live line, two spaces in. `spinner` is the frame to draw, or `None` for the frozen
-/// form. A download with a usable total is a bar with its percent and figures, spinner or
-/// not; anything else is the spinner beside the figure, and the figure alone once frozen.
-pub(crate) fn live_line(view: &LiveView, spinner: Option<char>) -> String {
-    let figure = match *view {
-        LiveView::Timer(elapsed) => format_elapsed(elapsed),
+/// One live line, two spaces in, as it reads at `now` — the clock is passed in, so this is
+/// pure. `spinner` is the frame to draw, or `None` for the frozen form. A download with a
+/// usable total is a bar with its percent and figures, spinner or not; anything else is the
+/// spinner beside the figure, and the figure alone once frozen.
+pub(crate) fn live_line(live: &Live, now: Instant, spinner: Option<char>) -> String {
+    let figure = match *live {
+        Live::Timer { started } => format_elapsed(now.saturating_duration_since(started)),
         // A stated length of zero is no length: it would draw a bar full before a byte came.
-        LiveView::Bytes { received, total } => match total.filter(|&total| total > 0) {
+        Live::Bytes { received, total } => match total.filter(|&total| total > 0) {
             Some(total) => {
                 return format!(
                     "  {} {}  {} / {}",
@@ -152,38 +153,6 @@ pub(crate) fn live_line(view: &LiveView, spinner: Option<char>) -> String {
     match spinner {
         Some(glyph) => format!("  {glyph} {figure}"),
         None => format!("  {figure}"),
-    }
-}
-
-/// The live line a step opens, if it has one. The index lookup and a local copy are over
-/// too soon for one to be worth drawing.
-fn live_for(event: &InstallProgress) -> Option<Live> {
-    match event {
-        InstallProgress::Cloning { .. } | InstallProgress::Building { .. } => Some(Live::Timer {
-            started: Instant::now(),
-        }),
-        InstallProgress::Downloading { total, .. } => Some(Live::Bytes {
-            received: 0,
-            total: *total,
-        }),
-        InstallProgress::Resolving { .. }
-        | InstallProgress::Copying { .. }
-        | InstallProgress::Downloaded { .. } => None,
-    }
-}
-
-/// The live line's state: [`LiveView`] with a start time where it has a clock.
-enum Live {
-    Timer { started: Instant },
-    Bytes { received: u64, total: Option<u64> },
-}
-
-impl Live {
-    fn view(&self) -> LiveView {
-        match *self {
-            Live::Timer { started } => LiveView::Timer(started.elapsed()),
-            Live::Bytes { received, total } => LiveView::Bytes { received, total },
-        }
     }
 }
 
@@ -297,7 +266,19 @@ impl Screen {
         self.freeze();
         let _ = writeln!(self.out, "{header}");
         let _ = self.out.flush();
-        self.live = live_for(&event);
+        // The live line the step opens, if it has one. The index lookup and a local copy are
+        // over too soon for one to be worth drawing.
+        self.live = match event {
+            InstallProgress::Cloning { .. } | InstallProgress::Building { .. } => {
+                Some(Live::Timer {
+                    started: Instant::now(),
+                })
+            }
+            InstallProgress::Downloading { total, .. } => Some(Live::Bytes { received: 0, total }),
+            InstallProgress::Resolving { .. }
+            | InstallProgress::Copying { .. }
+            | InstallProgress::Downloaded { .. } => None,
+        };
         self.frame = 0;
         self.draw(false);
     }
@@ -317,10 +298,14 @@ impl Screen {
 
     /// Redraw the live line over the previous one, if there is a live line at all.
     fn draw(&mut self, frozen: bool) {
-        let Some(view) = self.live.as_ref().map(Live::view) else {
+        let Some(live) = &self.live else {
             return;
         };
-        let line = live_line(&view, (!frozen).then_some(SPINNER[self.frame]));
+        let line = live_line(
+            live,
+            Instant::now(),
+            (!frozen).then_some(SPINNER[self.frame]),
+        );
         let width = line.width();
         let mut bytes = format!("\r{line}{}", " ".repeat(self.drawn.saturating_sub(width)));
         match frozen {
@@ -439,32 +424,43 @@ mod tests {
 
     #[test]
     fn a_download_with_a_total_draws_the_bar() {
-        let view = LiveView::Bytes {
+        let view = Live::Bytes {
             received: 1_572_864,
             total: Some(3_565_158),
         };
+        let now = Instant::now();
         let want = format!(
             "  {}▌{}  44%  1.5 MiB / 3.4 MiB",
             "█".repeat(10),
             "░".repeat(13)
         );
-        assert_eq!(live_line(&view, Some('⠹')), want);
-        assert_eq!(live_line(&view, None), want, "the bar form has no spinner");
+        assert_eq!(live_line(&view, now, Some('⠹')), want);
+        assert_eq!(
+            live_line(&view, now, None),
+            want,
+            "the bar form has no spinner"
+        );
     }
 
     #[test]
     fn no_total_and_zero_total_draw_the_spinner_form() {
+        let started = Instant::now();
         for total in [None, Some(0)] {
-            let view = LiveView::Bytes {
+            let view = Live::Bytes {
                 received: 1_572_864,
                 total,
             };
-            assert_eq!(live_line(&view, Some('⠼')), "  ⠼ 1.5 MiB", "{total:?}");
-            assert_eq!(live_line(&view, None), "  1.5 MiB", "{total:?}");
+            assert_eq!(
+                live_line(&view, started, Some('⠼')),
+                "  ⠼ 1.5 MiB",
+                "{total:?}"
+            );
+            assert_eq!(live_line(&view, started, None), "  1.5 MiB", "{total:?}");
         }
-        let view = LiveView::Timer(Duration::from_secs(72));
-        assert_eq!(live_line(&view, Some('⠼')), "  ⠼ 1m12s");
-        assert_eq!(live_line(&view, None), "  1m12s");
+        let view = Live::Timer { started };
+        let now = started + Duration::from_secs(72);
+        assert_eq!(live_line(&view, now, Some('⠼')), "  ⠼ 1m12s");
+        assert_eq!(live_line(&view, now, None), "  1m12s");
     }
 
     #[test]
@@ -505,25 +501,27 @@ mod tests {
 
     #[test]
     fn every_live_line_stays_under_60_columns() {
+        let started = Instant::now();
         let views = [
-            LiveView::Bytes {
+            Live::Bytes {
                 received: CAP,
                 total: Some(CAP),
             },
-            LiveView::Bytes {
+            Live::Bytes {
                 received: CAP - 1,
                 total: Some(CAP),
             },
-            LiveView::Bytes {
+            Live::Bytes {
                 received: CAP,
                 total: None,
             },
-            // The build's bound, the longest a timer runs.
-            LiveView::Timer(Duration::from_secs(600)),
+            Live::Timer { started },
         ];
+        // The build's bound, the longest a timer runs.
+        let now = started + Duration::from_secs(600);
         for view in &views {
             for spinner in [Some('⠏'), None] {
-                let line = live_line(view, spinner);
+                let line = live_line(view, now, spinner);
                 assert!(line.width() < 60, "{} columns: {line:?}", line.width());
             }
         }

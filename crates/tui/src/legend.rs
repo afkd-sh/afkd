@@ -185,31 +185,28 @@ pub(crate) fn assert_sentence_case_titles(titles: &[&str]) {
 pub(crate) fn hint_width(h: &Hint) -> usize {
     match h {
         // A dim cell measures like any other — that is what holds the slot still.
-        Hint::Key { keys, label, .. } => {
-            UnicodeWidthStr::width(keys.as_str()) + 1 + UnicodeWidthStr::width(label.as_str())
+        Hint::Key {
+            keys: lead, label, ..
         }
-        Hint::Note { glyph, label } => {
-            UnicodeWidthStr::width(glyph.as_str()) + 1 + UnicodeWidthStr::width(label.as_str())
+        | Hint::Note { glyph: lead, label } => {
+            UnicodeWidthStr::width(lead.as_str()) + 1 + UnicodeWidthStr::width(label.as_str())
         }
         Hint::Bare(s) => UnicodeWidthStr::width(s.as_str()),
         Hint::Break => 0,
     }
 }
 
-/// Whether a hint **glues** to its neighbour — a `Bare` carries its own connector spacing
-/// inside the string, so it is never split from the hint beside it. A `Break` glues too:
-/// the wrap strips it, and a marker that somehow survived must not inject a gap either.
-fn glued(h: &Hint) -> bool {
-    matches!(h, Hint::Bare(_) | Hint::Break)
-}
-
 /// The load-bearing separator between two adjacent `Key`/`Note` hints — and, in the column
 /// grid, between the columns of one category that spilled past [`GRID_ROWS`].
 const COLUMN_GAP: usize = 2;
 
-/// The gap in spaces between two consecutive hints. A glued hint (a `Bare`) takes 0 on
-/// either side; two `Key`/`Note` hints take the load-bearing two-space separator.
+/// The gap in spaces between two consecutive hints. A hint **glues** to its neighbour and
+/// takes 0 on either side when it is a `Bare` — which carries its own connector spacing
+/// inside the string, so it is never split from the hint beside it — or a `Break`: the wrap
+/// strips it, and a marker that somehow survived must not inject a gap either. Two
+/// `Key`/`Note` hints take the load-bearing two-space separator.
 pub(crate) fn gap(prev: &Hint, next: &Hint) -> usize {
+    let glued = |h: &Hint| matches!(h, Hint::Bare(_) | Hint::Break);
     if glued(prev) || glued(next) {
         0
     } else {
@@ -227,11 +224,6 @@ fn row_width(hints: &[Hint]) -> usize {
         w += hint_width(h);
     }
     w
-}
-
-/// The rendered width of a glued atom (a maximal run of hints joined by 0-gap glue).
-fn atom_width(atom: &[Hint]) -> usize {
-    atom.iter().map(hint_width).sum()
 }
 
 /// A footer's hints without its category seams — what the flat projection works on.
@@ -276,7 +268,8 @@ pub(crate) fn wrap_hints(hints: &[Hint], width: usize) -> Vec<Vec<Hint>> {
     let mut current: Vec<Hint> = Vec::new();
     let mut current_w = 0usize;
     for atom in atoms {
-        let aw = atom_width(&atom);
+        // A glued atom's hints are joined by 0-gap glue, so its width is theirs summed.
+        let aw: usize = atom.iter().map(hint_width).sum();
         if current.is_empty() {
             current_w = aw;
             current = atom;

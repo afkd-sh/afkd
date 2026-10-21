@@ -1,5 +1,5 @@
-//! A bounded ring of a service's recent log lines (ADR-0027) — a thin `String`
-//! wrapper over the generic [`Ring`](crate::ring::Ring).
+//! A bounded ring of a service's recent log lines (ADR-0027) — the generic
+//! [`Ring`](crate::ring::Ring) of [`LogEntry`].
 //!
 //! **Pure**: no TTY, no clock — it only stores decoded line strings and wraps,
 //! oldest evicted first once capacity is reached (an `O(1)` `pop_front`). The
@@ -35,30 +35,10 @@ pub struct LogEntry {
     pub node: Option<u64>,
 }
 
-/// A bounded ring of a service's recent log lines, oldest evicted first. A thin
-/// newtype over [`Ring<LogEntry>`](crate::ring::Ring).
-#[derive(Debug, Clone)]
-pub struct LogRing(Ring<LogEntry>);
+/// A bounded ring of a service's recent log lines, oldest evicted first.
+pub type LogRing = Ring<LogEntry>;
 
-impl LogRing {
-    /// A ring holding at most `capacity` lines. A zero capacity is clamped to 1 so a
-    /// push always retains the most recent line.
-    pub fn new(capacity: usize) -> Self {
-        Self(Ring::new(capacity))
-    }
-
-    /// Append `entry`, evicting the oldest when already at capacity (drop-oldest).
-    pub fn push(&mut self, entry: LogEntry) {
-        self.0.push(entry);
-    }
-
-    /// An iterator over the retained entries, oldest → newest — the log view's reader
-    /// (it expands each into physical rows). A `VecDeque`-backed ring exposes an
-    /// iterator rather than a `&[LogEntry]` (which would force a `&mut make_contiguous`).
-    pub fn iter(&self) -> std::collections::vec_deque::Iter<'_, LogEntry> {
-        self.0.iter()
-    }
-
+impl Ring<LogEntry> {
     /// The entries emitted by `node` — the ring filtered by `entry.node == Some(node)`
     /// (ADR-0068 leaf body / ADR-0071 scoped log pane). The **single** predicate both the
     /// run-tree body rows ([`with_bodies`](crate::treeview::with_bodies)) and the scoped
@@ -67,24 +47,9 @@ impl LogRing {
     pub(crate) fn node_entries(&self, node: u64) -> impl Iterator<Item = &LogEntry> + '_ {
         self.iter().filter(move |e| e.node == Some(node))
     }
-
-    /// How many lines are currently retained.
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    /// Whether the ring holds no lines yet.
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    /// The ring's fixed capacity.
-    pub fn capacity(&self) -> usize {
-        self.0.capacity()
-    }
 }
 
-impl Default for LogRing {
+impl Default for Ring<LogEntry> {
     /// The default ring at [`LOG_RING_CAPACITY`].
     fn default() -> Self {
         Self::new(LOG_RING_CAPACITY)

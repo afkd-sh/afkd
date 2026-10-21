@@ -155,8 +155,34 @@ impl TraceTree {
                 cost,
                 turns,
                 tokens,
-            } => self.close(id, status, elapsed_ms, out, cost, turns, tokens),
-            TraceEvent::Relabeled { id, label } => self.relabel(id, label),
+            } => {
+                // Rule 1: a close for an id we never opened (its `Opened` was lost, or it is a
+                // sentinel from a skew-degraded frame) is simply dropped.
+                if !self.nodes.contains_key(&id) {
+                    return;
+                }
+                // Rule 3: closing a node implicitly closes any descendant still open — its
+                // own `Closed` was lost, so the parent's close abandons it — and the node
+                // itself takes its terminal outcome.
+                self.cascade_unknown(id);
+                if let Some(node) = self.nodes.get_mut(&id) {
+                    node.status = NodeStatus::from(status);
+                    node.elapsed_ms = elapsed_ms;
+                    node.out = out;
+                    node.cost = cost;
+                    node.turns = turns;
+                    node.tokens = tokens;
+                }
+            }
+            // Overlay the node's live headline text. A relabel for an id we never opened is
+            // ignored (rule 1's posture), and the as-opened [`label`](Node::label) is
+            // deliberately left untouched so the replay-dedup in [`open`](Self::open) keeps
+            // comparing the same fact.
+            TraceEvent::Relabeled { id, label } => {
+                if let Some(node) = self.nodes.get_mut(&id) {
+                    node.relabel = Some(label);
+                }
+            }
         }
     }
 
@@ -462,48 +488,6 @@ impl TraceTree {
             },
         );
         self.evict_to_capacity();
-    }
-
-    /// Fold a `Closed`: a close for an id we never opened is ignored (rule 1); otherwise
-    /// every still-open descendant is abandoned as `Unknown` (rule 3, a lost child close)
-    /// and the node itself takes its terminal outcome.
-    #[allow(clippy::too_many_arguments)]
-    fn close(
-        &mut self,
-        id: u64,
-        status: EngineNodeStatus,
-        elapsed_ms: u64,
-        out: Option<OutSize>,
-        cost: Option<f64>,
-        turns: Option<u32>,
-        tokens: Option<u64>,
-    ) {
-        // Rule 1: a close for an id we never opened (its `Opened` was lost, or it is a
-        // sentinel from a skew-degraded frame) is simply dropped.
-        if !self.nodes.contains_key(&id) {
-            return;
-        }
-        // Rule 3: closing a node implicitly closes any descendant still open — its own
-        // `Closed` was lost, so the parent's close abandons it.
-        self.cascade_unknown(id);
-        if let Some(node) = self.nodes.get_mut(&id) {
-            node.status = NodeStatus::from(status);
-            node.elapsed_ms = elapsed_ms;
-            node.out = out;
-            node.cost = cost;
-            node.turns = turns;
-            node.tokens = tokens;
-        }
-    }
-
-    /// Fold a `Relabeled`: overlay the node's live headline text. A relabel for an id we
-    /// never opened is ignored (rule 1's posture — the fold drops what it cannot place),
-    /// and the as-opened [`label`](Node::label) is deliberately left untouched so the
-    /// replay-dedup in [`open`](Self::open) keeps comparing the same fact.
-    fn relabel(&mut self, id: u64, label: String) {
-        if let Some(node) = self.nodes.get_mut(&id) {
-            node.relabel = Some(label);
-        }
     }
 
     /// Rule 3: walk the subtree under `id` (not `id` itself) and mark every node still

@@ -116,7 +116,8 @@ impl Verb {
     }
 
     /// The sentence-cased **imperative** the confirm modal titles with (`Start`,
-    /// `Force-stop`) — the gate is asking, so it names the act, not its progress.
+    /// `Force-stop`) — the gate is asking, so it names the act, not its progress. Lowercased,
+    /// it is the infinitive a refusal's tail takes (`Nothing in ops to start`).
     pub fn imperative(self) -> &'static str {
         match self {
             Verb::Start => "Start",
@@ -124,17 +125,6 @@ impl Verb {
             Verb::ForceStop => "Force-stop",
             Verb::Run => "Run",
             Verb::Restart => "Restart",
-        }
-    }
-
-    /// The lowercase **infinitive** a refusal's tail takes (`Nothing in ops to start`).
-    pub fn infinitive(self) -> &'static str {
-        match self {
-            Verb::Start => "start",
-            Verb::Stop => "stop",
-            Verb::ForceStop => "force-stop",
-            Verb::Run => "run",
-            Verb::Restart => "restart",
         }
     }
 
@@ -268,7 +258,7 @@ impl Refusal {
             Refusal::CardState { service, badge } => format!("{service} is {}", state(*badge)),
             Refusal::Poisoned { service } => format!("{service} was force-abandoned"),
             Refusal::NothingInGroup { group, verb } => {
-                format!("Nothing in {group} to {}", verb.infinitive())
+                format!("Nothing in {group} to {}", verb.imperative().to_lowercase())
             }
             Refusal::LaneNotService { lane } => format!("{lane} is a queue, not a service"),
             Refusal::NotOnAQueue { service } => format!("{service} is not on a queue"),
@@ -798,11 +788,6 @@ mod tests {
         ];
         for verb in all {
             assert!(verb.participle().ends_with("ing"), "{verb:?}");
-            assert_eq!(
-                verb.imperative().to_lowercase(),
-                verb.infinitive(),
-                "{verb:?}: the modal's title word and the refusal's tail are one verb"
-            );
             assert!(
                 verb.imperative().starts_with(|c: char| c.is_uppercase()),
                 "{verb:?}: the modal title is sentence case"

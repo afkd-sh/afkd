@@ -151,13 +151,13 @@ pub(crate) fn info_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) ->
     let activity = Section {
         header: "Activity".to_string(),
         rows: vec![
-            Row::Field(("Started".to_string(), started_phrase(card, model, now))),
-            Row::Field(("Last run".to_string(), last_run_phrase(card, model, now))),
-            Row::Field((
-                "Avg run time".to_string(),
+            field("Started", started_phrase(card, model, now)),
+            field("Last run", last_run_phrase(card, model, now)),
+            field(
+                "Avg run time",
                 avg_run_phrase(card.runs, card.fail, card.ok_busy_total),
-            )),
-            Row::Field(("Total run time".to_string(), format_elapsed(total_run_time))),
+            ),
+            field("Total run time", format_elapsed(total_run_time)),
         ],
     };
 
@@ -189,21 +189,15 @@ pub(crate) fn info_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) ->
     let mut health = Section {
         header: "Health".to_string(),
         rows: vec![
-            Row::Field(("Failures".to_string(), card.fail.to_string())),
-            Row::Field((
-                "Diagnostics (swallowed)".to_string(),
-                card.errors.to_string(),
-            )),
-            Row::Field((
-                "Last error".to_string(),
+            field("Failures", card.fail.to_string()),
+            field("Diagnostics (swallowed)", card.errors.to_string()),
+            field(
+                "Last error",
                 card.last_error
                     .clone()
                     .unwrap_or_else(|| "none".to_string()),
-            )),
-            Row::Field((
-                "Sandbox".to_string(),
-                sandbox_label(card.confined).to_string(),
-            )),
+            ),
+            field("Sandbox", sandbox_label(card.confined)),
         ],
     };
 
@@ -211,10 +205,10 @@ pub(crate) fn info_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) ->
     // running). A healthy service has no `Config` row, so the fixed-label contract sees it
     // only when present; the value sentence is actionable and lowercase.
     if card.orphan {
-        health.rows.push(Row::Field((
-            "Config".to_string(),
-            "orphan - removed from config; restart to stop, or re-add it".to_string(),
-        )));
+        health.rows.push(field(
+            "Config",
+            "orphan - removed from config; restart to stop, or re-add it",
+        ));
     }
 
     // A force-abandoned (poisoned) `Crashed` service is the lone unstartable crash: while its
@@ -225,10 +219,7 @@ pub(crate) fn info_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) ->
     // the orphan branch (the two facts are orthogonal). `poisoned ⟹ Crashed`, so no badge
     // guard is needed; a plain init-fault crash stays re-armable and has no Recovery row.
     if card.poisoned {
-        health.rows.push(Row::Field((
-            "Recovery".to_string(),
-            POISON_RECOVERY.to_string(),
-        )));
+        health.rows.push(field("Recovery", POISON_RECOVERY));
     }
 
     Some(InfoView {
@@ -302,6 +293,11 @@ pub(crate) fn wrap_about(text: &str, width: usize) -> Vec<String> {
         .collect()
 }
 
+/// A single `label: value` [`Row::Field`].
+fn field(label: &str, value: impl Into<String>) -> Row {
+    Row::Field((label.to_string(), value.into()))
+}
+
 /// The `Group` row value (ADR-0066): the card's dashboard group, or `top-level` for an
 /// empty group (an un-namespaced service is a top-level row, not a bucket header — the same
 /// empty == top-level convention the tree view folds on).
@@ -319,8 +315,8 @@ fn group_label(card: &CardModel) -> String {
 /// variable-length key list to shift them.
 fn overview_rows(card: &CardModel, model: &DashboardModel, now: Instant) -> Vec<Row> {
     let mut rows = vec![
-        Row::Field(("State".to_string(), state_phrase(card, model, now))),
-        Row::Field(("Group".to_string(), group_label(card))),
+        field("State", state_phrase(card, model, now)),
+        field("Group", group_label(card)),
     ];
     // The `queue NAME` lane, only when the service joined one — a lane-less service is the
     // common case and a `none` row would be noise (the `Config`/`Recovery` shape below). The
@@ -352,12 +348,9 @@ fn overview_rows(card: &CardModel, model: &DashboardModel, now: Instant) -> Vec<
         if let Some(capacity) = card.queue_capacity {
             lane.push_str(&format!(" · capacity {capacity}"));
         }
-        rows.push(Row::Field(("Queue".to_string(), lane)));
+        rows.push(field("Queue", lane));
     }
-    rows.push(Row::Field((
-        "Next run".to_string(),
-        next_run_phrase(card, model, now),
-    )));
+    rows.push(field("Next run", next_run_phrase(card, model, now)));
     rows
 }
 
@@ -370,12 +363,9 @@ fn overview_rows(card: &CardModel, model: &DashboardModel, now: Instant) -> Vec<
 fn trigger_rows(card: &CardModel) -> Vec<Row> {
     if card.trigger_fields.is_empty() {
         // Fallback: no structured fields (older daemon or a bare-kind trigger) → the flat line.
-        return vec![Row::Field((
-            "Kind".to_string(),
-            card.trigger_detail.clone(),
-        ))];
+        return vec![field("Kind", card.trigger_detail.clone())];
     }
-    let mut rows = vec![Row::Field(("Kind".to_string(), trigger_kind(card)))];
+    let mut rows = vec![field("Kind", trigger_kind(card))];
     for (key, value) in &card.trigger_fields {
         rows.push(Row::Field((pretty_key(key), trim_url_tail(value))));
     }
@@ -624,7 +614,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::event::ServiceEvent;
+    use crate::event::{ServiceEvent, ServiceSpec};
     use crate::keys::testkit::{assert_no_literal_key_survives, keymap_of, stock, total_rebind};
     use crate::model::{CardModel, UiIntent, ViewMode};
 
@@ -801,7 +791,7 @@ mod tests {
         let t = m.started;
         // Anchor the wall clock so launch reads 14:40, and arm deploy_stage → Idle with a
         // deadline 12 minutes out.
-        m.set_started_tod(14 * 3600 + 40 * 60);
+        m.started_tod = 14 * 3600 + 40 * 60;
         m.apply(
             ServiceEvent::Armed {
                 service: "deploy_stage".into(),
@@ -1427,7 +1417,7 @@ mod tests {
             },
             stop,
         );
-        m.set_started_tod(14 * 3600 + 40 * 60);
+        m.started_tod = 14 * 3600 + 40 * 60;
         open_info(&mut m);
         let v = info_view_stock(&m, stop + Duration::from_secs(300)).unwrap();
         assert_eq!(row_value(&v, "State"), "Stopped since 14:40 (5m ago)");
@@ -1487,7 +1477,7 @@ mod tests {
         // The attach lands at 00:20 — so the projection back to the anchor crosses midnight,
         // the adversarial case for a modular subtraction (a mid-afternoon anchor would pass
         // even with a plain unsigned wrap).
-        m.set_started_tod(20 * 60);
+        m.started_tod = 20 * 60;
         open_info(&mut m);
         for (badge, want) in [
             (Badge::Stopping, "Stopping for 1h 53m"),
@@ -1650,7 +1640,7 @@ mod tests {
         let mut m = five();
         let t = m.started;
         // started_at == started (seeded); anchor so that instant reads 14:02:11.
-        m.set_started_tod(14 * 3600 + 2 * 60 + 11);
+        m.started_tod = 14 * 3600 + 2 * 60 + 11;
         open_info(&mut m);
         let now = t + Duration::from_secs(2280); // 38m
         let v = info_view_stock(&m, now).unwrap();
@@ -1665,7 +1655,7 @@ mod tests {
         let mut m = five();
         let t = m.started;
         // Anchor so the completion (+4 s) reads 14:37:48.
-        m.set_started_tod(14 * 3600 + 37 * 60 + 44);
+        m.started_tod = 14 * 3600 + 37 * 60 + 44;
         m.apply(
             ServiceEvent::RunStarted {
                 service: "deploy_stage".into(),
@@ -1726,7 +1716,7 @@ mod tests {
         let t = m.started;
         // Anchor so the run's start reads 09:15:03; render a multi-unit elapsed later so
         // `format_elapsed` is exercised (not a single trivial second).
-        m.set_started_tod(9 * 3600 + 15 * 60 + 3);
+        m.started_tod = 9 * 3600 + 15 * 60 + 3;
         m.apply(
             ServiceEvent::RunStarted {
                 service: "deploy_stage".into(),
@@ -1747,7 +1737,7 @@ mod tests {
         // a second run in flight at render does not shadow the finished one.
         let mut m = five();
         let t = m.started;
-        m.set_started_tod(14 * 3600 + 37 * 60 + 44);
+        m.started_tod = 14 * 3600 + 37 * 60 + 44;
         m.apply(
             ServiceEvent::RunStarted {
                 service: "deploy_stage".into(),
@@ -1829,17 +1819,16 @@ mod tests {
         m.apply(
             ServiceEvent::Changed {
                 service: "deploy_stage".into(),
-                trigger_label: "interval 30s".into(),
-                trigger_detail: "interval · every 30s".into(),
-                trigger_fields: Vec::new(),
-                confined: false,
-                group: "ops".into(),
-                icon: "🔹".into(),
-                description: String::new(),
-                queue: lane.to_string(),
-                queue_priority: priority.to_string(),
-                queue_capacity: capacity,
-                is_poller: false,
+                spec: ServiceSpec {
+                    trigger_label: "interval 30s".into(),
+                    trigger_detail: "interval · every 30s".into(),
+                    group: "ops".into(),
+                    icon: "🔹".into(),
+                    queue: lane.to_string(),
+                    queue_priority: priority.to_string(),
+                    queue_capacity: capacity,
+                    ..ServiceSpec::default()
+                },
             },
             m.started,
         );

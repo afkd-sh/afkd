@@ -45,6 +45,22 @@ fn resolve_config_path(path: Option<String>) -> Result<PathBuf> {
 /// The compile-time version string (e.g. `0.1.0`).
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Exit 0 when the mode's question came back clean, 1 when it did not.
+fn verdict(ok: bool) -> Outcome {
+    match ok {
+        true => Outcome::Success,
+        false => Outcome::Failure,
+    }
+}
+
+/// `doctor`'s gate (ADR-0014 §6/§8): a ready host exits 0, any failed or indeterminate probe 3.
+fn readiness_outcome(readiness: &afkd_app::ReadinessReport) -> Outcome {
+    match readiness.is_ready() {
+        true => Outcome::Success,
+        false => Outcome::NotReady,
+    }
+}
+
 fn main() -> ExitCode {
     let outcome = match run() {
         Ok(outcome) => outcome,
@@ -97,7 +113,10 @@ fn run() -> Result<Outcome> {
         Route::Validate { path, target, json } => validate_mode(path, target, json),
         Route::Doctor { path, target, json } => doctor_mode(path, target, json),
         Route::Status { target } => status_mode(target),
-        Route::Top { target } => top_mode(target),
+        // `run_top`, `run_reload` and `run_control` have one fallible pre-flight each:
+        // resolving the socket path (HOME-unset), whose `DefaultConfigPathError` propagates
+        // through the `?` to `main`'s config banner (exit 1).
+        Route::Top { target } => Ok(afkd_app::run_top(target)?),
         Route::UnpackSkills => unpack_skills_mode(),
         Route::Plugins => plugins_mode(),
         Route::Install(source) => install_mode(source),
@@ -109,7 +128,7 @@ fn run() -> Result<Outcome> {
             service,
             target,
         } => control_mode(verb, service, target),
-        Route::Reload { target } => reload_mode(target),
+        Route::Reload { target } => Ok(afkd_app::run_reload(target)?),
         Route::Runs { service, target } => runs_mode(service, target),
         Route::Queue {
             queue,
@@ -157,14 +176,14 @@ fn self_uninstall_mode(yes: bool, config: bool, dry_run: bool) -> Result<Outcome
             .collect();
         choose(&questions, &mut io::stdin().lock(), &mut io::stderr())
     } else {
-        render::self_uninstall_usage();
+        eprintln!("{}", render::SELF_UNINSTALL_USAGE);
         return Ok(Outcome::Usage);
     };
     if !chosen.contains(&true) {
         return Ok(Outcome::Success);
     }
     if let Err(refusal) = afkd_app::stop_daemon(&survey) {
-        render::self_uninstall_refusal(&refusal);
+        render::fault("afkd", refusal);
         return Ok(Outcome::Failure);
     }
 
@@ -204,10 +223,7 @@ fn self_uninstall_mode(yes: bool, config: bool, dry_run: bool) -> Result<Outcome
         render::self_uninstall_removal(&removal);
         clean &= removal.skipped.is_empty();
     }
-    Ok(match clean {
-        true => Outcome::Success,
-        false => Outcome::Failure,
-    })
+    Ok(verdict(clean))
 }
 
 /// What `--yes` removes: every item but the configuration, which only `--config` adds.
@@ -277,13 +293,12 @@ fn fmt_mode(paths: Vec<String>, check: bool) -> Result<Outcome> {
             }
         };
         return match afkd_app::format_text(STDIN_NAME, false, &src) {
-            Ok(out) if check => match out == src {
-                true => Ok(Outcome::Success),
-                false => {
+            Ok(out) if check => {
+                if out != src {
                     render::fmt_changed(STDIN_NAME);
-                    Ok(Outcome::Failure)
                 }
-            },
+                Ok(verdict(out == src))
+            }
             Ok(out) => {
                 print!("{out}");
                 Ok(Outcome::Success)
@@ -302,10 +317,7 @@ fn fmt_mode(paths: Vec<String>, check: bool) -> Result<Outcome> {
             FmtOutcome::Faulted(fault) => render::fmt_fault(&file.path, fault),
         }
     }
-    match report.faulted() || (check && report.changed()) {
-        true => Ok(Outcome::Failure),
-        false => Ok(Outcome::Success),
-    }
+    Ok(verdict(!report.faulted() && !(check && report.changed())))
 }
 
 /// All the resolve/read/render logic lives in `afkd-app::query_runs`; the CLI only routes here
@@ -325,7 +337,7 @@ fn runs_mode(service: Option<String>, target: Option<String>) -> Result<Outcome>
         // No listing at all: the corpus's own reason, or a statement about the daemon that
         // would not answer — on stderr, and exit 1 rather than an empty table.
         afkd_app::RunsAnswer::Unanswered(message) => {
-            render::runs_error(&message);
+            render::fault("afkd runs", message);
             Ok(Outcome::Failure)
         }
     }
@@ -348,25 +360,8 @@ fn control_mode(
         render::control_usage(verb);
         return Ok(Outcome::Usage);
     };
-    // `run_control`'s only fallible pre-flight is resolving the socket path (HOME-unset);
-    // its `DefaultConfigPathError` propagates through this `?` to `main`'s config banner
-    // (exit 1), exactly as `top_mode`'s does.
+    // HOME-unset propagates through this `?`, as `run()`'s note on `run_top` says.
     Ok(afkd_app::run_control(verb, &service, target)?)
-}
-
-/// The one-shot reload mode (ADR-0079 §2a amendment): `afkd reload`, asking a running daemon
-/// to re-read **its own** config and reporting — with an exit code — whether the new config
-/// went live. All the resolve/attach/send/report logic lives in `afkd-app::run_reload`; the
-/// CLI only routes here.
-///
-/// No usage refusal to make: unlike the five service verbs there is nothing to name, since
-/// the wire's reload is global. Exit 0 when the config is live, 1 when it is not — the bit
-/// `SIGHUP` could never carry, since `kill -HUP` returns before the reload is even built.
-fn reload_mode(target: Option<String>) -> Result<Outcome> {
-    // `run_reload`'s only fallible pre-flight is resolving the socket path (HOME-unset); its
-    // `DefaultConfigPathError` propagates through this `?` to `main`'s config banner
-    // (exit 1), exactly as `control_mode`'s does.
-    Ok(afkd_app::run_reload(target)?)
 }
 
 /// The queue-lane mode (ADR-0079 §2e): `afkd queue [NAME] [CAPACITY]`, reading a running daemon's
@@ -396,9 +391,7 @@ fn queue_mode(
         }
         None => None,
     };
-    // `run_queue`'s only fallible pre-flight is resolving the socket path (HOME-unset); its
-    // `DefaultConfigPathError` propagates through this `?` to `main`'s config banner (exit 1),
-    // exactly as `reload_mode`'s does.
+    // HOME-unset propagates through this `?`, as `run()`'s note on `run_top` says.
     Ok(afkd_app::run_queue(queue, capacity, target)?)
 }
 
@@ -422,7 +415,7 @@ fn trace_mode(arg: Option<String>) -> Result<Outcome> {
             Ok(Outcome::Success)
         }
         Err(err) => {
-            render::trace_error(&err);
+            render::fault("afkd", err);
             Ok(Outcome::Failure)
         }
     }
@@ -440,7 +433,7 @@ fn unpack_skills_mode() -> Result<Outcome> {
             Ok(Outcome::Success)
         }
         Err(err) => {
-            render::unpack_skills_error(&err);
+            render::fault("afkd", err);
             Ok(Outcome::Failure)
         }
     }
@@ -459,12 +452,9 @@ fn plugins_mode() -> Result<Outcome> {
     let report = afkd_app::installed_plugins();
     render::plugins_report(&report);
     for fault in &report.faults {
-        render::plugins_fault(fault);
+        render::fault("afkd plugins", fault);
     }
-    match report.faults.is_empty() {
-        true => Ok(Outcome::Success),
-        false => Ok(Outcome::Failure),
-    }
+    Ok(verdict(report.faults.is_empty()))
 }
 
 /// The `afkd install` mode (ADR-0082 §10): fetch a plugin from a source and place it under
@@ -481,7 +471,7 @@ fn plugins_mode() -> Result<Outcome> {
 /// renders, so both start on a clean line.
 fn install_mode(source: Option<String>) -> Result<Outcome> {
     let Some(source) = source else {
-        render::install_usage();
+        eprintln!("{}", render::INSTALL_USAGE);
         return Ok(Outcome::Usage);
     };
     let mut progress = io::stderr().is_terminal().then(Progress::stderr);
@@ -499,7 +489,7 @@ fn install_mode(source: Option<String>) -> Result<Outcome> {
             Ok(Outcome::Success)
         }
         Err(err) => {
-            render::plugin_verb_error("install", &err);
+            render::fault("afkd install", err);
             Ok(Outcome::Failure)
         }
     }
@@ -530,13 +520,10 @@ fn update_mode(name: Option<String>) -> Result<Outcome> {
     match result {
         Ok(report) => {
             render::update_report(&report);
-            match report.ok() {
-                true => Ok(Outcome::Success),
-                false => Ok(Outcome::Failure),
-            }
+            Ok(verdict(report.ok()))
         }
         Err(err) => {
-            render::plugin_verb_error("update", &err);
+            render::fault("afkd update", err);
             Ok(Outcome::Failure)
         }
     }
@@ -550,7 +537,7 @@ fn update_mode(name: Option<String>) -> Result<Outcome> {
 /// that service.
 fn uninstall_mode(name: Option<String>) -> Result<Outcome> {
     let Some(name) = name else {
-        render::uninstall_usage();
+        eprintln!("{}", render::UNINSTALL_USAGE);
         return Ok(Outcome::Usage);
     };
     match afkd_app::uninstall_plugin(&name) {
@@ -559,24 +546,10 @@ fn uninstall_mode(name: Option<String>) -> Result<Outcome> {
             Ok(Outcome::Success)
         }
         Err(err) => {
-            render::plugin_verb_error("uninstall", &err);
+            render::fault("afkd uninstall", err);
             Ok(Outcome::Failure)
         }
     }
-}
-
-/// The `afkd top` client mode (ADR-0060 §1/§7): attach the live dashboard to a running
-/// daemon — the local control socket by default, or the TCP endpoint the invocation's
-/// `@host[:port]` target names (ADR-0079; else the client `top { endpoint }` default) —
-/// drive it as a pure observer, and return its exit intent. All the wire/attach/TUI
-/// orchestration lives in `afkd-app`; the CLI only routes here (no socket or dashboard
-/// knowledge). A missing/unreachable daemon prints a start-a-daemon pointer and exits 1; a
-/// clean detach exits 0.
-fn top_mode(target: Option<String>) -> Result<Outcome> {
-    // `run_top`'s only fallible pre-flight is resolving the socket path (HOME-unset);
-    // its `DefaultConfigPathError` propagates through this `?` to `main`'s config banner
-    // (exit 1), the same downcast every other mode's HOME-unset fault takes.
-    Ok(afkd_app::run_top(target)?)
 }
 
 /// The status mode (ADR-0059, ADR-0079 §2b): report a daemon's liveness and per-service
@@ -593,16 +566,12 @@ fn status_mode(target: Option<String>) -> Result<Outcome> {
     match afkd_app::query_status(target) {
         afkd_app::StatusAnswer::Report(report) => {
             render::status_report(&report);
-            if report.running {
-                Ok(Outcome::Success)
-            } else {
-                Ok(Outcome::Failure)
-            }
+            Ok(verdict(report.running))
         }
         // No report at all: an unreachable, refusing or silent daemon is a diagnostic about
         // the invocation, on stderr, and exit 1.
         afkd_app::StatusAnswer::Unanswered(message) => {
-            render::status_error(&message);
+            render::fault("afkd status", message);
             Ok(Outcome::Failure)
         }
     }
@@ -623,8 +592,25 @@ fn status_mode(target: Option<String>) -> Result<Outcome> {
 /// path and reads no local file — the local arm below is untouched, which is what keeps a bare
 /// `afkd validate`'s bytes exactly what they were.
 fn validate_mode(path: Option<String>, target: Option<String>, json: bool) -> Result<Outcome> {
+    // A `target` sends the whole question to that daemon instead (ADR-0079 §2g): it re-reads
+    // **its own** config off its own disk and prints the findings card it composed through the
+    // same `render::validate_card` the local arm uses — so the card is byte-identical, and the
+    // endpoint is named only when there is no card to print. A daemon that could not be
+    // reached, refused the query, never answered, or served a card this build cannot read is
+    // also exit **1**, with its reason on stderr and **nothing** on stdout — so a script can
+    // never read "could not ask" as "invalid". No HOME-unset `?` on this arm: it resolves no
+    // config path.
     if let Some(host) = target {
-        return remote_validate_mode(host, json);
+        return Ok(match afkd_app::query_validate(host) {
+            afkd_app::ValidateAnswer::Card(card) => {
+                render::validate_card(&card, json);
+                verdict(card.n_errors == 0)
+            }
+            afkd_app::ValidateAnswer::Unanswered(message) => {
+                render::fault("afkd validate", message);
+                Outcome::Failure
+            }
+        });
     }
     // `validate PATH` validates the named file; omitted ⇒ the same default
     // `~/.config/afkd/daemon.afkd` (ADR-0020 §2) `run`/`doctor` use. The validation logic
@@ -644,40 +630,7 @@ fn validate_mode(path: Option<String>, target: Option<String>, json: bool) -> Re
     // plugin's kind validates.
     let (report, _providers) = afkd_app::validate_report_installed(&path);
     render::validate_report(&path.display().to_string(), &report, json);
-    if report.errors.is_empty() {
-        Ok(Outcome::Success)
-    } else {
-        Ok(Outcome::Failure)
-    }
-}
-
-/// The **remote** validation mode (ADR-0079 §2g): `afkd @orion validate` asks the daemon at
-/// `host` to re-read the config on its own disk and prints the findings card it composed
-/// through the same `render::validate_card` the local arm just used — so the card is
-/// byte-identical, and the endpoint is named only when there is no card to print.
-///
-/// Nothing is applied: this is the dry run a reload is not. The verdict gate is the local one,
-/// unchanged: clean ⇒ 0, any error ⇒ 1. A daemon that could not be reached, refused the query,
-/// never answered, or served a card this build cannot read is also exit **1**, with its reason
-/// on stderr and **nothing** on stdout — so a script can never read "could not ask" as
-/// "invalid". Like `status_mode` there is no HOME-unset `?`: this arm resolves no config path
-/// and reads the client's config only best-effort, inside `afkd-app`, for a gated endpoint's
-/// stored password.
-fn remote_validate_mode(host: String, json: bool) -> Result<Outcome> {
-    match afkd_app::query_validate(host) {
-        afkd_app::ValidateAnswer::Card(card) => {
-            render::validate_card(&card, json);
-            if card.n_errors == 0 {
-                Ok(Outcome::Success)
-            } else {
-                Ok(Outcome::Failure)
-            }
-        }
-        afkd_app::ValidateAnswer::Unanswered(message) => {
-            render::validate_error(&message);
-            Ok(Outcome::Failure)
-        }
-    }
+    Ok(verdict(report.errors.is_empty()))
 }
 
 /// The host-readiness mode (ADR-0014): `validate` plus a readiness pass. It drives
@@ -698,8 +651,21 @@ fn remote_validate_mode(host: String, json: bool) -> Result<Outcome> {
 /// validates nothing and reads no local file — the local arm below is untouched, which is
 /// what keeps a bare `afkd doctor`'s bytes exactly what they were.
 fn doctor_mode(path: Option<String>, target: Option<String>, json: bool) -> Result<Outcome> {
+    // A `target` sends the whole question to that daemon instead (ADR-0079 §2f), under the
+    // same 0/3 gate. A daemon that could not be reached, refused the query, or never answered
+    // is exit **1** with its reason on stderr and nothing on stdout — "could not ask" and "not
+    // ready" are different answers, and only the second may be a 3.
     if let Some(host) = target {
-        return remote_doctor_mode(host);
+        return Ok(match afkd_app::query_doctor(host) {
+            afkd_app::DoctorAnswer::Report(readiness) => {
+                render::report(&readiness);
+                readiness_outcome(&readiness)
+            }
+            afkd_app::DoctorAnswer::Unanswered(message) => {
+                render::fault("afkd doctor", message);
+                Outcome::Failure
+            }
+        });
     }
     let path = resolve_config_path(path)?;
     // Same up-front gate as the run path: a load/construct fault renders through the SAME
@@ -734,40 +700,8 @@ fn doctor_mode(path: Option<String>, target: Option<String>, json: bool) -> Resu
     // prose and per-row markers from the findings. The CLI still owns the exit-code
     // gate — `is_ready()` maps to 0 / 3 — but the wording lives wholly in `render`.
     render::report(&readiness);
-    if readiness.is_ready() {
-        Ok(Outcome::Success)
-    } else {
-        // Config valid but host not ready (ADR-0014 §8): every gap is listed, exit 3.
-        Ok(Outcome::NotReady)
-    }
-}
-
-/// The **remote** readiness mode (ADR-0079 §2f): `afkd @orion doctor` asks the daemon at
-/// `host` to run the pass on its own machine, against the config it loaded, and prints the
-/// answer through the same `render::report` the local arm just used — so the report is
-/// byte-identical in shape, and the endpoint is named only when there is no report to print.
-///
-/// The verdict gate is the local one, unchanged: ready ⇒ 0, not ready ⇒ 3. A daemon that
-/// could not be reached, refused the query, or never answered is exit **1** with its reason
-/// on stderr and nothing on stdout — "could not ask" and "not ready" are different answers,
-/// and only the second may be a 3. Like `status_mode` there is no HOME-unset `?`: this arm
-/// resolves no config path and reads the client's config only best-effort, inside
-/// `afkd-app`, for a gated endpoint's stored password.
-fn remote_doctor_mode(host: String) -> Result<Outcome> {
-    match afkd_app::query_doctor(host) {
-        afkd_app::DoctorAnswer::Report(readiness) => {
-            render::report(&readiness);
-            if readiness.is_ready() {
-                Ok(Outcome::Success)
-            } else {
-                Ok(Outcome::NotReady)
-            }
-        }
-        afkd_app::DoctorAnswer::Unanswered(message) => {
-            render::doctor_error(&message);
-            Ok(Outcome::Failure)
-        }
-    }
+    // Config valid but host not ready (ADR-0014 §8): every gap is listed, exit 3.
+    Ok(readiness_outcome(&readiness))
 }
 
 /// The working mode: the only path that loads and validates configuration.
@@ -799,7 +733,7 @@ fn run_mode(path: Option<String>, format: afkd_app::LogFormat, managed: bool) ->
             // Another afkd holds the state dir (or an I/O fault): print the one-line
             // reason and exit 1. The refusal precedes bootstrap, so the config directory
             // is untouched.
-            eprintln!("afkd: {err}");
+            render::fault("afkd", err);
             return Ok(Outcome::Failure);
         }
     };
