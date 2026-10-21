@@ -796,10 +796,7 @@ name = "lock"
         );
         // `on_start` is the base service's slot, however it is passed (§12.1).
         assert_eq!(
-            problem(&trigger(
-                "card",
-                &slot("on_start", "pre", &[("run", "afkd.Run")])
-            )),
+            problem(&trigger("card", &slot("on_start", "pre", &[]))),
             "declares `on_start` on kind `card`, a key every service has (lang-v2 §12.1); a \
              trigger kind cannot redeclare it"
         );
@@ -1240,6 +1237,12 @@ name = "lock"
                  item's handle), and no run: none exists yet",
             ),
             (
+                claiming(&slot("on_claim", "pre", &[run, card])),
+                "declares slot `on_claim` on kind `card` taking (run: core.Run, card: \
+                 kanban.Card); afkd passes a slot run before the run of a claiming kind (its \
+                 item's handle), and no run: none exists yet",
+            ),
+            (
                 claiming(&slot("on_claim", "pre", &[run, card, outcome])),
                 "declares slot `on_claim` on kind `card` taking (run: core.Run, card: \
                  kanban.Card, outcome: core.Outcome); afkd passes a slot run before the run of \
@@ -1250,6 +1253,12 @@ name = "lock"
                 "declares slot `on_claim` on kind `card` taking no parameters; afkd passes a \
                  slot run before the run of a claiming kind (its item's handle), and no run: \
                  none exists yet",
+            ),
+            (
+                unclaiming(&slot("on_check", "pre", &[run])),
+                "declares slot `on_check` on kind `check` taking (run: core.Run); afkd passes \
+                 no parameters to a slot run before the run of a kind that claims nothing: no \
+                 run exists yet",
             ),
             (
                 unclaiming(&slot("on_check", "pre", &[card])),
@@ -1349,45 +1358,6 @@ name = "lock"
             )),
             "declares trigger kind `card` with no `on_run` slot; a trigger kind declares the \
              signature of each run slot, `on_run` included"
-        );
-    }
-
-    #[test]
-    fn an_installed_pre_slot_that_still_takes_the_run_reads_as_the_item() {
-        // The tracker releases installed today declare `on_claim` as `(afkd.Run, item)`:
-        // the leading run is dropped silently, until new releases ship.
-        let old = kanban_fixture("@acme/kanban").replace(
-            "  param = [ { name = \"card\", type = \"Card\" } ]\n",
-            "  param = [ { name = \"run\", type = \"afkd.Run\" }, { name = \"card\", type = \
-             \"Card\" } ]\n",
-        );
-        assert_ne!(
-            old,
-            kanban_fixture("@acme/kanban"),
-            "the fixture has the new shape"
-        );
-        let read = read(&old, "@acme/kanban", PluginShape::Provider)
-            .unwrap_or_else(|problem| panic!("the installed shape reads: {problem}"));
-        assert_eq!(read.schema, kanban().schema);
-        let on_claim = &read.schema.triggers["card"]
-            .settings
-            .key("on_claim")
-            .unwrap()
-            .ty;
-        let ValueType::Slot(sig) = on_claim else {
-            panic!("on_claim is a slot: {on_claim:?}");
-        };
-        assert_eq!(sig.head("on_claim"), "on_claim(card: kanban.Card)");
-        // A kind that claims nothing reads its old `(afkd.Run)` as passed nothing.
-        let tables = kind(
-            "check",
-            "trigger",
-            &(slot("on_run", "", &[("run", "afkd.Run")])
-                + &slot("on_check", "pre", &[("run", "afkd.Run")])),
-        );
-        assert_eq!(
-            pre_slot(&tables, "check", "on_check"),
-            SlotSig::new(Timing::PreRun, Vec::new())
         );
     }
 

@@ -686,12 +686,6 @@ fn read_slot(
         params.push(SlotParam::new(&param.name, ty));
     }
 
-    // Staged: the tracker plugin releases installed today still declare a slot run before
-    // the run as `(afkd.Run, item)`. Read the leading run as never written until new
-    // releases ship, then refuse it like any other shape.
-    let staged_run = timing == Timing::PreRun && params.first().is_some_and(|p| p.ty == Type::Run);
-    let passed = &params[usize::from(staged_run)..];
-
     // What afkd passes, by position (lang-v2 §12.6): the run, except to a slot run before
     // the run, which none exists for yet; the item when the kind claims one, whatever its
     // handle type; and the outcome after the run.
@@ -710,7 +704,7 @@ fn read_slot(
         None => matches!(ty, Type::Handle { .. }),
     };
     let shaped =
-        passed.len() == want.len() && passed.iter().zip(&want).all(|(p, w)| fits(&p.ty, w));
+        params.len() == want.len() && params.iter().zip(&want).all(|(p, w)| fits(&p.ty, w));
     if !shaped {
         let wanted: Vec<String> = want
             .iter()
@@ -746,7 +740,7 @@ fn read_slot(
             "declares slot `{name}`{owner} taking {taking}; {passes}"
         ));
     }
-    Ok((timing, passed.to_vec()))
+    Ok((timing, params))
 }
 
 /// Holds parameter `name` to the rules a declared name follows, and to no reserved word at

@@ -2352,32 +2352,38 @@ quiet :: service(manual) {
         assert!(!root.path().join("config").join("plugins").exists());
     }
 
+    /// A release whose slot run before the run still declares `(afkd.Run, item)` is refused
+    /// at install and at load like any other wrong shape: no run exists yet to pass it.
     #[test]
-    fn a_release_whose_pre_slot_still_declares_the_run_installs_and_loads() {
-        // The tracker releases installed today declare `on_claim` as `(afkd.Run, item)`;
-        // until new ones ship, install and discovery read it as `(item)`.
+    fn a_release_whose_pre_slot_still_declares_the_run_is_refused_at_install_and_load() {
+        const ON_CLAIM_RUN: &str = "declares slot `on_claim` on kind `card` taking (run: \
+                                    core.Run, card: kanban.Card); afkd passes a slot run \
+                                    before the run of a claiming kind (its item's handle), \
+                                    and no run: none exists yet";
         let root = tempfile::tempdir().expect("tempdir");
-        let plugins_root = root.path().join("config").join("plugins");
-        let fixture = plant_kanban(root.path(), "released", "@acme/kanban", &|m| {
+        let old_shape = |m: String| {
             m.replace(
                 "  param = [ { name = \"card\", type = \"Card\" } ]\n",
                 "  param = [ { name = \"run\", type = \"afkd.Run\" }, { name = \"card\", \
                  type = \"Card\" } ]\n",
             )
-        });
+        };
+        let fixture = plant_kanban(root.path(), "released", "@acme/kanban", &old_shape);
         let edited = fs::read_to_string(fixture.join(MANIFEST_FILENAME)).expect("read");
         assert!(edited.contains("{ name = \"run\", type = \"afkd.Run\" }, { name = \"card\""));
-        let (stage, prepared) = prepare_fixture(root.path(), &fixture);
-        let prepared = prepared.unwrap_or_else(|err| panic!("the release installs: {err}"));
-        let live = plugins_root.join("@acme/kanban");
-        mkdir_parent(&live).expect("scope");
-        rename(&prepared, &live).expect("place");
-        drop(stage);
-        let installed: Vec<String> = installed_under(&plugins_root)
-            .into_iter()
-            .map(|p| p.name)
-            .collect();
-        assert_eq!(installed, ["@acme/kanban"]);
+        assert_eq!(install_refusal(root.path(), &fixture), ON_CLAIM_RUN);
+
+        let staged = root.path().join("staged");
+        plant_kanban(&staged, "@acme/kanban", "@acme/kanban", &old_shape);
+        let (plugins, faults) = Plugins::load_from(&staged);
+        assert!(plugins.is_empty(), "{:?}", plugins.installed());
+        match faults.as_slice() {
+            [afkd_lang::ConfigError::PluginManifest { path, problem }] => {
+                assert_eq!(path, &staged.join("@acme/kanban").join(MANIFEST_FILENAME));
+                assert_eq!(problem, ON_CLAIM_RUN);
+            }
+            other => panic!("one manifest fault, got {other:?}"),
+        }
     }
 
     #[test]

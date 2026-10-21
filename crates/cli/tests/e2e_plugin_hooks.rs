@@ -105,12 +105,10 @@ claims = true
   name = "on_run"
   param = [ { name = "run", type = "afkd.Run" }, { name = "pr", type = "Pull_Request" } ]
 
-  # The shape a tracker release installed today still declares, its run read as
-  # never written: a config's `on_claim` is passed the pull request alone.
   [[kind.slot]]
   name = "on_claim"
   when = "pre"
-  param = [ { name = "run", type = "afkd.Run" }, { name = "pr", type = "Pull_Request" } ]
+  param = [ { name = "pr", type = "Pull_Request" } ]
 
 [[action]]
 name = "add_member"

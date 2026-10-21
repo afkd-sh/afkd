@@ -1215,11 +1215,16 @@ fn an_unscoped_proto_2_plugin_installs_under_local_and_types_the_file_importing_
 }
 
 #[test]
-fn on_claim_is_passed_the_card_alone_even_from_a_release_that_still_declares_the_run() {
-    // A tracker release installed today still declares `on_claim` as `(afkd.Run, Card)`:
-    // it installs, and a config's `on_claim` is passed the card and no run whichever
-    // shape the manifest has. The old head, `afkd.Run` spelling and all, is
-    // `validate`'s error with the whole head to write; the new head validates.
+fn a_release_whose_on_claim_takes_the_run_is_refused_and_so_is_a_config_on_claim_that_takes_it() {
+    // A tracker release that still declares `on_claim` as `(afkd.Run, Card)` is refused by
+    // `afkd install`, and nothing is placed; the release declaring `(Card)` installs. A
+    // config's `on_claim` is passed the card and no run: the old head, `afkd.Run` spelling
+    // and all, is `validate`'s error with the whole head to write, and the new head
+    // validates. The old manifest hand-placed over the installed one is then `validate`'s
+    // fault at that manifest, with the sentence install refused it with.
+    let refused = "declares slot `on_claim` on kind `card` taking (run: core.Run, card: \
+                   kanban.Card); afkd passes a slot run before the run of a claiming kind (its \
+                   item's handle), and no run: none exists yet";
     let home = home_with_tree();
     let source = home.path().join("sources").join("kanban");
     std::fs::create_dir_all(&source).expect("mk the source");
@@ -1228,8 +1233,16 @@ fn on_claim_is_passed_the_card_alone_even_from_a_release_that_still_declares_the
         "  param = [ { name = \"run\", type = \"afkd.Run\" }, { name = \"card\", type = \"Card\" } ]\n",
     );
     assert_ne!(released, KANBAN_V2, "the release declares the run");
-    std::fs::write(source.join("afkd-plugin.toml"), released).expect("write the manifest");
+    std::fs::write(source.join("afkd-plugin.toml"), &released).expect("write the manifest");
     std::fs::write(source.join("afkd-kanban"), "#!/bin/sh\nexec cat\n").expect("write exec");
+    let installed = config_dir(home.path()).join("plugins/@local/kanban");
+    let out = run_subcommand_args(home.path(), &["install", "sources/kanban"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "stderr=\n{stderr}");
+    assert!(stderr.contains(refused), "{stderr}");
+    assert!(!installed.exists(), "a refused release places nothing");
+
+    std::fs::write(source.join("afkd-plugin.toml"), KANBAN_V2).expect("write the manifest");
     let out = run_subcommand_args(home.path(), &["install", "sources/kanban"]);
     assert_eq!(
         out.status.code(),
@@ -1284,5 +1297,20 @@ fn on_claim_is_passed_the_card_alone_even_from_a_release_that_still_declares_the
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
+    );
+
+    let manifest = installed.join("afkd-plugin.toml");
+    std::fs::write(&manifest, &released).expect("write the old manifest");
+    let out = run_subcommand(home.path(), "validate");
+    let card = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(1), "{card}");
+    assert!(card.contains(refused), "{card}");
+    assert!(
+        card.contains(&manifest.display().to_string()),
+        "the fault is not located at the manifest: {card}"
     );
 }
