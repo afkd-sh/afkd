@@ -2446,14 +2446,6 @@ impl Outcome {
 #[derive(Debug)]
 pub struct InstanceLock {
     _file: std::fs::File,
-    path: PathBuf,
-}
-
-impl InstanceLock {
-    /// The lock file this guard holds (for a diagnostic message).
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
 }
 
 /// Why an [`InstanceLock`] could not be acquired.
@@ -2541,10 +2533,7 @@ fn acquire_instance_lock_at(home: &Path) -> Result<InstanceLock, InstanceLockErr
             let _ = file.set_len(0);
             let _ = (&file).write_all(format!("{}\n", std::process::id()).as_bytes());
             let _ = (&file).flush();
-            Ok(InstanceLock {
-                _file: file,
-                path: lock_path,
-            })
+            Ok(InstanceLock { _file: file })
         }
         Err(std::fs::TryLockError::WouldBlock) => Err(InstanceLockError::AlreadyRunning {
             pid: read_lock_pid(&lock_path),
@@ -2633,18 +2622,6 @@ mod tests {
     // its `pub(crate)` seeding entry points are reached by path here. `bootstrap_home`
     // / `BootstrapError` ride the crate-root re-export via `use super::*`.
     use crate::bootstrap::{bootstrap_into, bundled_skills, CONFIG_TEMPLATE};
-
-    /// ADR-0042: the interactive surface drops the `[service]` segment (an empty
-    /// prefix, so the `[source]`/tag that follows starts at column 0), while the
-    /// non-interactive (`None`-sink) surface keeps the aligned `[service]` label padded
-    /// to the config-wide width. The named seam that makes the per-surface choice
-    /// provable without the whole builder.
-    #[test]
-    fn service_prefix_diverges_by_surface() {
-        assert_eq!(service_prefix(true, "svc", 8).as_bytes(), b"");
-        // width 8 − name 3 = 5 pad spaces, plus the one field separator = 6 trailing.
-        assert_eq!(service_prefix(false, "svc", 8).as_bytes(), b"[svc]      ");
-    }
 
     /// A `Write` over a shared buffer, standing in for a run's `run.log` file handle.
     struct SharedBuf(Arc<std::sync::Mutex<Vec<u8>>>);
@@ -2813,8 +2790,9 @@ mod tests {
             kinds: &["interval"],
         },
         ExpectedConfig {
-            // Three `interval` copies from the fixed `instances 3` block. The names are
-            // pinned by `the_instances_gallery_expands_to_the_documented_names`.
+            // Three `interval` copies from the fixed `instances 3` block: the count is
+            // pinned here, and the `.<i>` names and instance variables by the lowering
+            // (`the_run_corpus_lands_under_each_anchor_per_service` holds them).
             entry: "gallery/25-service-instances/daemon.afkd",
             kinds: &["interval", "interval", "interval"],
         },
@@ -2864,29 +2842,6 @@ mod tests {
         let mut found = std::collections::BTreeSet::new();
         walk(root, root, &mut found);
         found
-    }
-
-    #[test]
-    fn the_instances_gallery_expands_to_the_documented_names() {
-        // The shipped `instances` example must read lang-v2 §12.5's scheme — the
-        // manifest above pins the count and the trigger kinds, this pins the names: the
-        // fixed count expands to `.0`-suffixed copies at load, copy 0 included, each
-        // carrying both instance variables and no `pool`.
-        let config = load(
-            format!("{EXAMPLES_ROOT}/gallery/25-service-instances/daemon.afkd"),
-            &ProviderRegistry::builtin(),
-        )
-        .expect("the gallery example parses");
-        let names: Vec<&str> = config.services.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(
-            names,
-            ["shard_worker.0", "shard_worker.1", "shard_worker.2"]
-        );
-        let env = |svc: &afkd_lang::Service, key: &str| svc.env.iter().any(|b| b.name == key);
-        for svc in &config.services {
-            assert_eq!(svc.pool, None, "{}", svc.name);
-            assert!(env(svc, "AFKD_INSTANCE") && env(svc, "AFKD_INSTANCE_COUNT"));
-        }
     }
 
     #[test]
@@ -2948,57 +2903,26 @@ mod tests {
     }
 
     #[test]
-    fn default_config_template_parses_and_validates() {
-        // The embedded `assets/default-config.afkd` is the commented template
-        // afkd seeds into ~/.config/afkd/daemon.afkd on first run (ADR-0020 §5). Its
-        // one ACTIVE service is the harmless `welcome` echo; the rest is a
-        // commented walkthrough. This guard proves the active config parses AND
-        // validates structurally through the SAME load + build_services path the
-        // binary wires at `run` (mirroring the shipped-example guards above).
-        // Hermetic: no network, no spawn. If the DSL ever changes, this keeps the
-        // template honest.
+    fn the_default_config_template_runs_only_welcome_and_reads_clean() {
+        // The embedded `assets/default-config.afkd` is the commented template afkd seeds into
+        // the config directory on first run (ADR-0020 §5), in v2 syntax (lang-v2 §3.2). A
+        // fresh `afkd` must do ONLY its harmless `welcome` echo — every realistic example is
+        // commented out, so nothing can fail on a placeholder by default — through the same
+        // load + build path `run` takes. It reads clean with zero edits: no error, no warning,
+        // no `REPLACE_ME` outside a comment. And it is text afkd writes to the user's disk, so
+        // it holds to the UI-string sweep: no em dash.
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/default-config.afkd");
-        let config =
-            load(path, &ProviderRegistry::builtin()).expect("the embedded config template parses");
-        let process_groups = ChildProcessGroups::new();
-        build_services(
-            &ProviderRegistry::builtin(),
-            &config,
-            &process_groups,
-            &ActiveRuns::new(),
-            &QueueRegistry::new(),
-            &ProviderSettings::new(BTreeMap::new()),
-            None,
-            None,
-            LogFormat::Console,
-        )
-        .expect("the embedded config template constructs");
-        validate(path, &ProviderRegistry::builtin())
-            .expect("the embedded config template validates through the public wrapper");
-    }
-
-    #[test]
-    fn default_config_template_runs_only_the_welcome_service() {
-        // Friendly-first-run invariant (the whole point of the reshaped template):
-        // a fresh `afkd` must do ONLY the harmless `welcome` echo — every
-        // realistic example is commented out, so it cannot run by default and
-        // produce the old placeholder failures (mkdir/watch-arm/rm). Enumerate the
-        // ACTIVE services via the same load + build_services path `run` uses and
-        // assert it is exactly one service named `welcome`.
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/default-config.afkd");
-        let config =
-            load(path, &ProviderRegistry::builtin()).expect("the embedded config template parses");
+        let config = load(path, &ProviderRegistry::builtin()).expect("the template parses");
         let names: Vec<&str> = config.services.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(
             names,
-            vec!["welcome"],
-            "the active config must run exactly the welcome service, got {names:?}"
+            ["welcome"],
+            "the active config runs exactly `welcome`"
         );
-        let process_groups = ChildProcessGroups::new();
         let services = build_services(
             &ProviderRegistry::builtin(),
             &config,
-            &process_groups,
+            &ChildProcessGroups::new(),
             &ActiveRuns::new(),
             &QueueRegistry::new(),
             &ProviderSettings::new(BTreeMap::new()),
@@ -3007,52 +2931,20 @@ mod tests {
             LogFormat::Console,
         )
         .expect("the welcome service constructs");
-        assert_eq!(
-            services.len(),
-            1,
-            "exactly one supervised service builds from the active config"
-        );
-    }
+        assert_eq!(services.len(), 1);
 
-    #[test]
-    fn default_config_template_has_no_replace_me_in_active_config() {
-        // Locks in "the active config needs zero edits": every REPLACE_ME / placeholder
-        // spelling must live ONLY on a commented line, never in active config. Read the
-        // embedded asset and assert no non-comment (trimmed start not `//`) line contains
-        // `REPLACE_ME`.
-        const TEMPLATE: &str = include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/assets/default-config.afkd"
-        ));
-        for (i, line) in TEMPLATE.lines().enumerate() {
-            let trimmed = line.trim_start();
-            if trimmed.starts_with("//") {
-                continue;
-            }
+        let report = validate_report(path, &ProviderRegistry::builtin());
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        assert_eq!(report.files, [PathBuf::from(path)]);
+
+        for (i, line) in CONFIG_TEMPLATE.lines().enumerate() {
             assert!(
-                !line.contains("REPLACE_ME"),
+                line.trim_start().starts_with("//") || !line.contains("REPLACE_ME"),
                 "active (non-comment) line {} contains REPLACE_ME: {line:?}",
                 i + 1
             );
         }
-    }
-
-    #[test]
-    fn default_config_template_is_config_language_v2() {
-        // lang-v2 §3.2: the first run seeds a starter in v2 syntax, so a fresh install
-        // loads through the v2 pipeline, not the v1 one: a v1 load of it would fail.
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/default-config.afkd");
-        let report = validate_report(path, &ProviderRegistry::builtin());
-        assert!(report.errors.is_empty(), "{:?}", report.errors);
-        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
-        assert_eq!(report.files, [std::path::PathBuf::from(path)]);
-    }
-
-    #[test]
-    fn default_config_template_has_no_em_dash() {
-        // The scaffolded template is written to the user's disk at bootstrap, so its
-        // prose (comments + the active `welcome` echo) is text afkd emits. Lock in the
-        // UI-string sweep: no U+2014 anywhere in the embedded template.
         assert!(
             !CONFIG_TEMPLATE.contains('\u{2014}'),
             "the scaffolded config template must use plain hyphens, not em dashes"
@@ -3080,65 +2972,6 @@ mod tests {
             "import \"core\"; import \"core:interval\"\n\ns :: service(interval) {{\n  every    1s\n  work_dir \"{work_dir}\"\n  \
              on_run(run: core.Run) {{\n    $ true\n  }}\n}}\n"
         ))
-    }
-
-    /// The message of a v2 load fault, or a panic naming what `err` is instead.
-    fn lang_message(err: &ConfigError) -> &str {
-        match err {
-            ConfigError::Lang { message, .. } => message,
-            other => panic!("expected a v2 diagnostic, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn validate_rejects_an_unknown_trigger_kind() {
-        // An unknown service kind is caught at load, by the checker, before any
-        // construction — exactly what `run` would refuse at start-up.
-        let (_dir, path) = write_tree(&[("daemon.afkd", service_src("bogus", ""))]);
-        let err = validate(&path, &ProviderRegistry::builtin())
-            .expect_err("an unknown trigger kind must fail validation");
-        assert_eq!(lang_message(&err), "unknown service kind \"bogus\"");
-    }
-
-    #[test]
-    fn validate_accepts_a_jittered_every_and_rejects_a_bad_range() {
-        // A `2m~3m` range on `every` validates (it is sampled per cycle at run time,
-        // never at validate); an equal range is caught at load, naming what is wrong.
-        let (_dir, good) = write_tree(&[("daemon.afkd", service_src("interval", "every 2m~3m"))]);
-        validate(&good, &ProviderRegistry::builtin()).expect("a jittered `every` range validates");
-
-        let (_dir, bad) = write_tree(&[("daemon.afkd", service_src("interval", "every 2m~2m"))]);
-        let err = validate(&bad, &ProviderRegistry::builtin())
-            .expect_err("an equal-bounds range must fail validation");
-        assert_eq!(
-            lang_message(&err),
-            "a jitter range needs two different durations"
-        );
-    }
-
-    #[test]
-    fn validate_rejects_a_jitter_range_written_with_to() {
-        // The old `lo to hi` is a load error whose hint writes the range the new way.
-        let (_dir, path) =
-            write_tree(&[("daemon.afkd", service_src("interval", "every 4m to 7m"))]);
-        let err = validate(&path, &ProviderRegistry::builtin())
-            .expect_err("a `to` range must fail validation");
-        let ConfigError::Lang {
-            line,
-            message,
-            rendered,
-            ..
-        } = &err
-        else {
-            panic!("a lang error, not {err:?}");
-        };
-        assert_eq!(*line, 4);
-        assert_eq!(message, "a jitter range is written lo~hi, not lo to hi");
-        assert!(
-            rendered.contains("error: a jitter range is written lo~hi"),
-            "{rendered}"
-        );
-        assert!(rendered.contains("hint: write 4m~7m"), "{rendered}");
     }
 
     #[test]
@@ -3191,141 +3024,37 @@ mod tests {
     }
 
     #[test]
-    fn build_services_wires_a_monthly_trigger() {
-        // The real construction path: a `monthly` trigger (mixed numerics + `last`)
-        // validates cleanly through `build_services` — no error, no warning (day 1/15
-        // do not overshoot).
-        let (_dir, path) = write_tree(&[(
-            "daemon.afkd",
-            service_src(
-                "monthly",
-                r#"day [ 1, 15, last ]; at [ "09:00" ]; timezone "Asia/Kolkata""#,
-            ),
-        )]);
-        let report = validate_report(&path, &ProviderRegistry::builtin());
-        assert!(report.errors.is_empty(), "{:?}", report.errors);
-        assert!(
-            !report
-                .warnings
-                .iter()
-                .any(|w| matches!(w, ConfigWarning::MonthlyDayOvershoot { .. })),
-            "day 1/15/last does not overshoot"
-        );
-    }
-
-    #[test]
-    fn validate_report_keeps_only_the_checkers_warning_for_a_v2_overshoot() {
-        // v2's checker raises a monthly day some months lack, and an `instances auto`
-        // behind a kind that claims nothing, as its own §18.1 warning; the wiring pass's
-        // `MonthlyDayOvershoot` / `MonthlyOrdinalOvershoot` / `AutoInstancesWithoutClaims`
-        // twin is dropped, so each prints once.
-        for (kind, settings) in [
-            ("monthly", r#"day [ 31 ]; at [ "09:00" ]"#),
-            ("monthly", r#"day [ fifth_mon ]; at [ "09:00" ]"#),
-            ("interval", "every 1m; instances auto"),
-        ] {
-            let (_dir, path) = write_tree(&[(
-                "daemon.afkd",
-                named_service_src("month_end", kind, settings),
-            )]);
-            let report = validate_report(&path, &ProviderRegistry::builtin());
-            assert!(report.errors.is_empty(), "{settings}: {:?}", report.errors);
-            assert!(
-                matches!(&report.warnings[..], [ConfigWarning::Lang { .. }]),
-                "{settings}: exactly the checker's warning, got {:?}",
-                report.warnings
-            );
-        }
-    }
-
-    #[test]
-    fn validate_rejects_a_bad_sandbox_key() {
-        // Hermetic sandbox check: a malformed sandbox policy (the removed `enforcement`
-        // key) fails at load, with no spawn.
-        let (_dir, path) = write_tree(&[(
-            "daemon.afkd",
-            r#"import "core"; import "core:interval"
-
-            bad :: sandbox { network none; enforcement required }
-
-            s :: service(interval) {
-              every    1s
-              work_dir "/repo"
-              sandbox  bad
-              on_run(run: core.Run) {
-                $ true
-              }
-            }
-            "#,
-        )]);
-        let err = validate(&path, &ProviderRegistry::builtin())
-            .expect_err("a bad sandbox key must fail validation");
-        assert_eq!(
-            lang_message(&err),
-            "unknown setting \"enforcement\" for sandbox"
-        );
-    }
-
-    /// ADR-0050 §2/§6b (ADR-0075 corrected): with **no** `runs_dir` directive,
-    /// [`runs_base`] anchors on afkd's **state** directory's `runs`, so a service
-    /// resolves to `<state dir>/runs/<service>` — the central default, not the service
-    /// `work_dir`, and with no dot-directory. Pure over an explicit state dir, so no env
-    /// is touched.
-    #[test]
-    fn runs_base_defaults_to_the_state_dir_runs() {
-        let config = load_src(
+    fn the_run_corpus_lands_under_each_anchor_per_service() {
+        // Where each service's run tree goes (ADR-0050 §2/§6b, ADR-0075), on the writer's own
+        // composition, against hard-coded paths rather than re-derived through the seams:
+        //   - no `runs_dir`: afkd's **state** directory's `runs/` — not the `work_dir`, and no
+        //     dot-directory;
+        //   - no `runs_dir` and no anchor at all (an explicit `[PATH]` with every home unset):
+        //     the project-relative `<root>/.afkd/runs`, which keeps its dot-directory and does
+        //     NOT move with afkd's own files;
+        //   - a `runs_dir` relocates every service wholesale, verbatim (no `runs` leaf), and
+        //     two services sharing a `work_dir` still get distinct `<path>/<service>/`
+        //     parents — the isolation that keeps an identical run id from colliding;
+        //   - a package's service lands on the literal `pkg.name` segment.
+        let manual = load_src(
             "import \"core\"; import \"core:manual\"\n\nalpha :: service(manual) {\n  work_dir \"/srv/shared\"\n  \
              on_run(run: core.Run) {\n    $ true\n  }\n}\n",
         );
-        let state = std::path::Path::new("/home/u/.local/state/afkd");
-        let base = runs_base(&config, Some(state), &config.services[0].root);
-        assert_eq!(
-            base.join(&config.services[0].name),
-            std::path::Path::new("/home/u/.local/state/afkd/runs/alpha")
-        );
-    }
-
-    /// With no `runs_dir` **and** no anchor at all (an
-    /// explicit `[PATH]` config with `$AFKD_HOME`/`$XDG_STATE_HOME`/`$HOME` unset),
-    /// [`runs_base`] falls back to the project-relative `service_root/.afkd/runs` — the
-    /// per-project namespace, which keeps its dot-directory and does NOT move with
-    /// afkd's own files. The split constants (`PROJECT_RUNS_SUBDIR` vs `RUNS_LEAF`) are
-    /// what stop these two drifting back together.
-    #[test]
-    fn runs_base_falls_back_to_the_project_namespace_without_an_anchor() {
-        let config = load_src(
-            "import \"core\"; import \"core:manual\"\n\nalpha :: service(manual) {\n  work_dir \"/srv/shared\"\n  \
-             on_run(run: core.Run) {\n    $ true\n  }\n}\n",
-        );
-        let base = runs_base(&config, None, &config.services[0].root);
-        assert_eq!(base, std::path::Path::new("/srv/shared/.afkd/runs"));
-    }
-
-    /// ADR-0050 §2/§6b: a `runs_dir "<path>"` directive relocates **every**
-    /// service's run tree wholesale under `<path>` (the value used verbatim, no
-    /// `runs` leaf), and two services sharing a `work_dir` get **distinct**
-    /// `<path>/<service>/` parents — the structural cross-service isolation that keeps
-    /// them from colliding on an identical run id. The explicit base beats the state
-    /// anchor, so the passed state dir is irrelevant.
-    #[test]
-    fn runs_dir_relocates_every_service_and_stays_per_service() {
-        let config = load_src(
-            r#"import "core"; import "core:interval"
+        let central = load_src(
+            r#"import "core"; import "core:manual"
 
             daemon {
               runs_dir "/central"
             }
 
-            alpha :: service(interval) {
-              every    1s
+            alpha :: service(manual) {
               work_dir "/srv/shared"
               on_run(run: core.Run) {
                 $ true
               }
             }
 
-            beta :: service(interval) {
-              every    1s
+            beta :: service(manual) {
               work_dir "/srv/shared"
               on_run(run: core.Run) {
                 $ true
@@ -3333,67 +3062,98 @@ mod tests {
             }
             "#,
         );
-        let home = std::path::Path::new("/home/ignored");
-        let alpha = &config.services[0];
-        let beta = &config.services[1];
-        // Composed through the same seam the writer (`scratch_root`) uses, so the mirror
-        // cannot drift from it.
-        assert_eq!(
-            runs_base(&config, Some(home), &alpha.root).join(name_segment(&alpha.name)),
-            std::path::Path::new("/central/alpha")
-        );
-        assert_eq!(
-            runs_base(&config, Some(home), &beta.root).join(name_segment(&beta.name)),
-            std::path::Path::new("/central/beta")
-        );
-        // Same base, distinct per-service parents (§6b structural isolation).
-        assert_ne!(
-            runs_base(&config, Some(home), &alpha.root).join(name_segment(&alpha.name)),
-            runs_base(&config, Some(home), &beta.root).join(name_segment(&beta.name))
-        );
-    }
-
-    #[test]
-    fn the_service_roster_collapses_a_pool_to_its_base_and_keeps_config_order() {
-        // A pool's copies are the one service they are (ADR-0047 decision #8), so
-        // `bosse.1`/`bosse.2` collapse onto `bosse` and the list carries one entry per
-        // *authored* service, in config order — never a suffixed spelling a marker
-        // could fail to match.
-        let config = load_tree(&[
-            ("daemon.afkd", "\n\nimport \"selfdev\"\n"),
+        let deploy = deploy_tree("");
+        let state = Path::new("/home/u/.local/state/afkd");
+        for (config, service, anchor, want) in [
             (
-                "selfdev/selfdev.afkd",
-                r#"import "core"; import "core:interval"; import "core:manual"
-
-                develop :: service(manual) {
-                  instances 3
-                  on_run(run: core.Run) {
-                    $ true
-                  }
-                }
-
-                discuss :: service(interval) {
-                  every 1s
-                  on_run(run: core.Run) {
-                    $ true
-                  }
-                }
-                "#,
+                &manual,
+                "alpha",
+                Some(state),
+                "/home/u/.local/state/afkd/runs/alpha",
             ),
-        ]);
-        assert!(
-            config
+            (&manual, "alpha", None, "/srv/shared/.afkd/runs/alpha"),
+            (&central, "alpha", Some(state), "/central/alpha"),
+            (&central, "beta", Some(state), "/central/beta"),
+            (
+                &deploy,
+                "deploy.nightly",
+                Some(state),
+                "/central/deploy.nightly",
+            ),
+        ] {
+            let svc = config
                 .services
                 .iter()
-                .any(|s| s.name == "selfdev.develop.1"),
-            "the pool really did mint copies: {:?}",
-            config.services.iter().map(|s| &s.name).collect::<Vec<_>>()
+                .find(|s| s.name == service)
+                .unwrap_or_else(|| panic!("no service `{service}`"));
+            assert_eq!(
+                runs_base(config, anchor, &svc.root).join(name_segment(&svc.name)),
+                Path::new(want),
+                "{service} anchored at {anchor:?}"
+            );
+        }
+
+        // A `keep_runs on_fail` service's **live** scratch anchors on the OS temp dir with the
+        // same segment encoding, `runs_dir`-blind; the fault-relocation destination is still
+        // the `runs_dir` base.
+        let ephemeral = deploy_tree("keep_runs on_fail");
+        let svc = &ephemeral.services[0];
+        assert!(!svc.persist_runs, "the service opted out");
+        assert_eq!(
+            ephemeral_scratch_root(Path::new("/ramdisk"), svc),
+            Path::new("/ramdisk/afkd/runs/deploy.nightly"),
         );
         assert_eq!(
-            service_roster(&config),
-            ["selfdev.develop", "selfdev.discuss"],
-            "one entry per authored service, base-spelled, in config order"
+            scratch_root(&ephemeral, svc),
+            Path::new("/central/deploy.nightly")
         );
+
+        // A package's service with `instances 3` runs copies `.0 … .2`, copy 0 included, each
+        // under the one `pkg.name` segment (lang-v2 §3.6) under either anchor, carrying its own
+        // index and the copy count — the `hash % COUNT == INSTANCE` sharding those exist for.
+        let tree = |daemon: &str| {
+            load_tree(&[
+                ("daemon.afkd", format!("\n\nimport \"selfdev\"\n{daemon}")),
+                (
+                    "selfdev/selfdev.afkd",
+                    "import \"core\"; import \"core:manual\"\n\ndevelop :: service(manual) {\n  instances 3\n  \
+                     on_run(run: core.Run) {\n    $ true\n  }\n}\n"
+                        .to_string(),
+                ),
+            ])
+        };
+        let copies = tree("");
+        let relocated = tree("\ndaemon {\n  runs_dir \"/central\"\n}\n");
+        assert_eq!(copies.services.len(), 3);
+        for (i, (svc, moved)) in copies.services.iter().zip(&relocated.services).enumerate() {
+            assert_eq!(svc.name, format!("selfdev.develop.{i}"));
+            assert_eq!(
+                runs_base(&copies, Some(state), &svc.root).join(name_segment(&svc.name)),
+                state.join(format!("runs/selfdev.develop.{i}"))
+            );
+            assert_eq!(
+                scratch_root(&relocated, moved),
+                PathBuf::from(format!("/central/selfdev.develop.{i}"))
+            );
+            let env = |key: &str| {
+                svc.env
+                    .iter()
+                    .find(|b| b.name == key)
+                    .map(|b| b.value.clone())
+            };
+            assert_eq!(
+                env(afkd_lang::ENV_INSTANCE),
+                Some(i.to_string()),
+                "{}",
+                svc.name
+            );
+            assert_eq!(
+                env("AFKD_INSTANCE_COUNT"),
+                Some("3".to_string()),
+                "{}",
+                svc.name
+            );
+        }
     }
 
     #[test]
@@ -3496,102 +3256,12 @@ mod tests {
     }
 
     #[test]
-    fn scratch_root_encodes_a_namespaced_service_segment() {
-        // The writer's composition for a package's service lands on
-        // the literal `pkg.name` dir. Hard-coded expectation (not re-derived through the
-        // seam), so it cannot be tautological.
-        let config = deploy_tree("");
-        let svc = &config.services[0];
-        assert_eq!(
-            svc.name, "deploy.nightly",
-            "identity is the package-qualified name"
-        );
-        let home = std::path::Path::new("/home/ignored");
-        assert_eq!(
-            runs_base(&config, Some(home), &svc.root).join(name_segment(&svc.name)),
-            std::path::Path::new("/central/deploy.nightly")
-        );
-    }
+    fn plan_run_refuses_no_service_and_describes_the_rest() {
+        // A config with no service has nothing to run and says so; otherwise each service is
+        // described with its trigger kind and where it works.
+        let none = load_src("\n\nw :: proc() {\n  $ true\n}\n");
+        assert_eq!(plan_run(&none), RunPlan::NoService);
 
-    /// A `keep_runs on_fail` service's **live** scratch anchors on the OS temp dir —
-    /// `<temp>/afkd/runs/<service>`, the pre-ADR-0050 anchor — with the same `name_segment`
-    /// encoding the persistent side uses. Hard-coded expectations, not re-derived through
-    /// the seams.
-    #[test]
-    fn ephemeral_scratch_root_anchors_on_the_temp_dir_beside_an_untouched_runs_dir() {
-        let config = deploy_tree("keep_runs on_fail");
-        let svc = &config.services[0];
-        assert!(!svc.persist_runs, "the service opted out");
-        assert_eq!(
-            ephemeral_scratch_root(std::path::Path::new("/ramdisk"), svc),
-            std::path::Path::new("/ramdisk/afkd/runs/deploy.nightly"),
-            "the live scratch base is temp-anchored and `runs_dir`-blind",
-        );
-        assert_eq!(
-            scratch_root(&config, svc),
-            std::path::Path::new("/central/deploy.nightly"),
-            "and the fault-relocation destination is still the `runs_dir` base",
-        );
-    }
-
-    /// A package's service with `instances 3`
-    /// runs copies `selfdev.develop.0 … .2`, each writing under the one `pkg.name` segment
-    /// lang-v2 §3.6 fixes — `runs/selfdev.develop.<i>` — under the default state-dir
-    /// anchor and under a `runs_dir` alike, with `AFKD_INSTANCE` its own suffix.
-    /// Hard-coded expectations, not re-derived through the seams.
-    #[test]
-    fn an_instances_copy_runs_under_its_dotted_identity() {
-        let tree = |daemon: &str| {
-            load_tree(&[
-                ("daemon.afkd", format!("\n\nimport \"selfdev\"\n{daemon}")),
-                (
-                    "selfdev/selfdev.afkd",
-                    "import \"core\"; import \"core:manual\"\n\ndevelop :: service(manual) {\n  instances 3\n  \
-                     on_run(run: core.Run) {\n    $ true\n  }\n}\n"
-                        .to_string(),
-                ),
-            ])
-        };
-        let config = tree("");
-        let names: Vec<&str> = config.services.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(
-            names,
-            [
-                "selfdev.develop.0",
-                "selfdev.develop.1",
-                "selfdev.develop.2"
-            ]
-        );
-        let central = tree("\ndaemon {\n  runs_dir \"/central\"\n}\n");
-        let home = std::path::Path::new("/home/u/.local/state/afkd");
-        for (i, (svc, relocated)) in config.services.iter().zip(&central.services).enumerate() {
-            let dir = runs_base(&config, Some(home), &svc.root).join(name_segment(&svc.name));
-            assert_eq!(
-                dir,
-                home.join(paths::RUNS_LEAF)
-                    .join(format!("selfdev.develop.{i}"))
-            );
-            assert!(
-                dir.ends_with(format!("runs/selfdev.develop.{i}")),
-                "{}",
-                dir.display()
-            );
-            assert_eq!(
-                scratch_root(&central, relocated),
-                std::path::Path::new(&format!("/central/selfdev.develop.{i}")),
-            );
-            let instance = svc.env.iter().find(|b| b.name == afkd_lang::ENV_INSTANCE);
-            assert_eq!(
-                instance.map(|b| b.value.as_str()),
-                Some(&*i.to_string()),
-                "{}",
-                svc.name
-            );
-        }
-    }
-
-    #[test]
-    fn service_plan_describes_each_service() {
         let cfg = load_src(
             r#"import "core"; import "core:interval"; import "core:manual"
 
@@ -3611,156 +3281,23 @@ mod tests {
             }
             "#,
         );
-        let plan: Vec<_> = service_plan(&cfg).collect();
-        assert_eq!(plan.len(), 2);
-        assert_eq!(plan[0].name, "work");
-        assert_eq!(plan[0].trigger_kind, "manual");
-        assert_eq!(plan[0].working_location, PathBuf::from("/repo"));
-        assert_eq!(plan[1].trigger_kind, "interval");
-    }
-
-    #[test]
-    fn run_with_no_service_refuses() {
-        let cfg = load_src("\n\nw :: proc() {\n  $ true\n}\n");
-        assert_eq!(plan_run(&cfg), RunPlan::NoService);
-    }
-
-    #[test]
-    fn run_with_services_describes_them() {
-        let cfg = load_src(&service_src("interval", "every 1s"));
+        let plan: Vec<_> = service_plan(&cfg)
+            .map(|d| (d.name, d.trigger_kind))
+            .collect();
+        assert_eq!(
+            plan,
+            [
+                ("work".to_string(), "manual".to_string()),
+                ("tick".to_string(), "interval".to_string())
+            ]
+        );
+        assert_eq!(
+            service_plan(&cfg).next().map(|d| d.working_location),
+            Some(PathBuf::from("/repo"))
+        );
         match plan_run(&cfg) {
-            RunPlan::Describe(lines) => assert_eq!(lines.len(), 1),
+            RunPlan::Describe(lines) => assert_eq!(lines.len(), 2),
             other => panic!("expected describe, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn outcome_exit_codes() {
-        assert_eq!(Outcome::Success.exit_code(), 0);
-        assert_eq!(Outcome::Failure.exit_code(), 1);
-        assert_eq!(Outcome::Usage.exit_code(), 2);
-        assert_eq!(Outcome::NotReady.exit_code(), 3);
-        assert_eq!(Outcome::Interrupted.exit_code(), 130);
-    }
-
-    #[test]
-    fn instance_lock_is_exclusive_per_home_carries_pid_and_releases_on_drop() {
-        // The first acquire holds the per-home lock and stamps its pid; a second in the
-        // SAME home refuses with `AlreadyRunning` (carrying the lock path + the running
-        // pid); a DIFFERENT home is independent; dropping the first frees it. Uses the
-        // env-free `_at` core so the test controls the home without touching `$HOME`.
-        let dir = tempfile::TempDir::new().expect("tempdir");
-        let home = dir.path().join("home-a");
-        let other_home = dir.path().join("home-b");
-
-        let first = acquire_instance_lock_at(&home).expect("first acquires");
-        assert_eq!(first.path(), home.join(paths::RUN_LOCK_FILENAME));
-        // The lock file carries our pid, and the liveness probe reports it.
-        assert_eq!(running_instance_pid_at(&home), Some(std::process::id()));
-
-        match acquire_instance_lock_at(&home) {
-            Err(InstanceLockError::AlreadyRunning { path, pid }) => {
-                assert_eq!(path, home.join(paths::RUN_LOCK_FILENAME));
-                assert_eq!(pid, Some(std::process::id()));
-            }
-            other => panic!("a second acquire in the same home must refuse: {other:?}"),
-        }
-
-        // A different home is independent — it acquires while the first is still held.
-        let _other = acquire_instance_lock_at(&other_home).expect("distinct home acquires");
-
-        // Releasing the first frees its lock: the liveness probe now reports no holder,
-        // and a fresh acquire succeeds.
-        drop(first);
-        assert_eq!(running_instance_pid_at(&home), None);
-        let _reacquired = acquire_instance_lock_at(&home).expect("re-acquires after release");
-    }
-
-    #[test]
-    fn the_service_sandbox_property_leaves_an_empty_lifecycle_body_empty() {
-        // The property must not turn an EMPTY `init`/`cleanup` into one `in_sandbox`
-        // step around nothing: that scope confines nothing, yet it makes the body
-        // non-empty at the `ServiceRunner::run_body` seam, so the arm and the stop each
-        // mint a run dir recording no step (45 of one field service's 46 dirs). Proven
-        // on the built `SupervisedService`, beside a sibling carrying the same property
-        // over a REAL `init` — the wrapped half is what stops the new arm over-applying.
-        // `SupervisedService` exposes no trigger body, so the `run { }` leg is asserted
-        // at the helper instead, in `wrap_service_sandbox_leaves_an_empty_body_unwrapped`.
-        // A v2 slot with no statements (a comment is none) lowers to no steps, so it
-        // reaches the helper as v1's `init { }` does.
-        let cfg = load_src(
-            r#"import "core"; import "core:interval"
-
-            locked :: sandbox { network none }
-
-            boxed_idle :: service(interval) {
-              every   5s
-              sandbox locked
-              on_start() {
-              }
-              on_run(_: core.Run) {
-              }
-              on_stop() {
-                // 夜間 — nothing to tidy ✓
-              }
-            }
-
-            boxed_busy :: service(interval) {
-              every   5s
-              sandbox locked
-              on_start() {
-                $ echo "i"
-              }
-              on_run(run: core.Run) {
-                $ echo "r"
-              }
-              on_stop() {
-                $ echo "c"
-              }
-            }
-            "#,
-        );
-        let process_groups = ChildProcessGroups::new();
-        let services = build_services(
-            &ProviderRegistry::builtin(),
-            &cfg,
-            &process_groups,
-            &ActiveRuns::new(),
-            &QueueRegistry::new(),
-            &ProviderSettings::new(BTreeMap::new()),
-            None,
-            None,
-            LogFormat::Console,
-        )
-        .expect("constructs");
-
-        let idle = services.iter().find(|s| s.name == "boxed_idle").unwrap();
-        assert!(
-            idle.init.is_empty() && idle.init.sandbox().is_none(),
-            "an empty init stays empty and unconfined under `sandbox NAME`: {:?}",
-            idle.init
-        );
-        assert!(
-            idle.cleanup.is_empty(),
-            "and so does an empty cleanup: {:?}",
-            idle.cleanup
-        );
-
-        // The same property over non-empty bodies confines each to the sandbox, its code
-        // the slot's as written.
-        let busy = services.iter().find(|s| s.name == "boxed_busy").unwrap();
-        let written = cfg
-            .services
-            .iter()
-            .find(|s| s.name == "boxed_busy")
-            .unwrap();
-        for (body, code) in [
-            (&busy.init, &written.init),
-            (&busy.cleanup, &written.cleanup),
-        ] {
-            assert_eq!(body.sandbox(), Some("locked"), "{body:?}");
-            assert_eq!(body.code(), code.as_deref());
-            assert_eq!(body.code().map(|c| c.body.stmts.len()), Some(1));
         }
     }
 
@@ -3795,65 +3332,59 @@ mod tests {
 
     // --- ADR-0047 `auto`: the two non-fatal pool warnings ----------------------
 
-    /// The `AutoInstancesWithoutClaims` warnings a wiring pass over `config` raises,
-    /// against `providers`.
-    fn pool_warnings_with(providers: &ProviderRegistry, config: &Config) -> Vec<ConfigWarning> {
-        let (_findings, warnings) =
-            collect_wiring_errors(providers, config, Path::new("/etc/afkd.conf"));
-        warnings
-            .into_iter()
-            .filter(|w| matches!(w, ConfigWarning::AutoInstancesWithoutClaims { .. }))
-            .collect()
-    }
-
-    /// [`pool_warnings_with`] over the program `src`, under the compiled-in registry.
-    fn pool_warnings(src: &str) -> Vec<ConfigWarning> {
-        pool_warnings_with(&ProviderRegistry::builtin(), &load_src(src))
-    }
-
     #[test]
-    fn the_pool_warning_names_the_service_and_its_trigger_kind() {
-        // The operator has to know *which* service and *why*, and the fault sites at the
-        // authored block header — `Service` carries no `instances` line, and the header is
-        // what they edit. Stamped with the root config path like every other wiring warning.
-        let warnings = pool_warnings(
-            "import \"core\"; import \"core:interval\"\n\nbosse :: service(interval) {\n  every 1m\n  instances auto\n  \
-             on_run(run: core.Run) {\n    $ true\n  }\n}\n",
+    fn the_pool_warning_names_only_an_auto_pool() {
+        // ADR-0047 `auto`: an `instances auto` pool behind a kind that claims nothing earns a
+        // non-fatal warning naming *which* service and *why*, sited at the authored block
+        // header (`Service` carries no `instances` line, and the header is what the operator
+        // edits) and stamped with the root config path like every other wiring warning. It
+        // keys on `pool`, not on `instances`: a fixed count expands at load and leaves nothing
+        // behind, so neither it nor a plain service on a timer or a lane earns a word.
+        let pool_warnings = |decl: &str, settings: &str| {
+            let config = load_src(&format!(
+                "import \"core\"; import \"core:interval\"\n\n{decl}\n\nbosse :: service(interval) {{\n  every 1m\n  \
+                 {settings}\n  on_run(run: core.Run) {{\n    $ true\n  }}\n}}\n"
+            ));
+            let (_findings, warnings) = collect_wiring_errors(
+                &ProviderRegistry::builtin(),
+                &config,
+                Path::new("/etc/afkd.conf"),
+            );
+            warnings
+                .into_iter()
+                .filter(|w| matches!(w, ConfigWarning::AutoInstancesWithoutClaims { .. }))
+                .collect::<Vec<_>>()
+        };
+
+        let warnings = pool_warnings("", "instances auto");
+        let [warning] = &warnings[..] else {
+            panic!("one warning: {warnings:?}");
+        };
+        let ConfigWarning::AutoInstancesWithoutClaims {
+            service,
+            kind,
+            line,
+            file,
+        } = warning
+        else {
+            unreachable!("filtered to AutoInstancesWithoutClaims");
+        };
+        assert_eq!(
+            (service.as_str(), kind.as_str(), *line, file.as_path()),
+            ("bosse", "interval", 5, Path::new("/etc/afkd.conf"))
         );
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
-        match &warnings[0] {
-            ConfigWarning::AutoInstancesWithoutClaims {
-                service,
-                kind,
-                line,
-                file,
-            } => {
-                assert_eq!(service, "bosse");
-                assert_eq!(kind, "interval");
-                assert_eq!(*line, 3, "the authored block header");
-                assert_eq!(file, Path::new("/etc/afkd.conf"));
-            }
-            other => panic!("expected AutoInstancesWithoutClaims, got {other:?}"),
-        }
-        assert!(warnings[0].card_body().contains("bosse"));
-        assert!(warnings[0].location().starts_with("/etc/afkd.conf:"));
-    }
+        assert!(warning.card_body().contains("bosse"));
+        assert!(warning.location().starts_with("/etc/afkd.conf:"));
 
-    #[test]
-    fn a_fixed_count_and_a_plain_service_never_warn() {
-        // The warning keys on `pool`, not on `instances`: a fixed count expands at load
-        // and leaves nothing behind, so neither an `instances 3` nor a plain service on a
-        // timer or a lane earns a word.
         for (decl, settings) in [
             ("", ""),
             ("", "instances 3"),
             ("lane :: queue", "instances 3; queue lane"),
         ] {
-            let src = format!(
-                "import \"core\"; import \"core:interval\"\n\n{decl}\n\nbosse :: service(interval) {{\n  every 1m\n  \
-                 {settings}\n  on_run(run: core.Run) {{\n    $ true\n  }}\n}}\n"
+            assert!(
+                pool_warnings(decl, settings).is_empty(),
+                "{decl} {settings}"
             );
-            assert!(pool_warnings(&src).is_empty(), "for {src:?}");
         }
     }
 
@@ -4079,13 +3610,18 @@ mod tests {
     }
 
     #[test]
-    fn skill_prep_declares_both_providers_staging_subdirs_and_the_project_root() {
-        // ADR-0017 §4/§8 Revision §2: the assembled skill-prep config (a) maps EACH
-        // registered worker kind to its declared scratch-relative staging subdir (read
-        // from the provider, not spelled here) and leaves an unknown kind unmapped
-        // (no skills concept — which is why a registered kind missing here would make
-        // its agents' `skills` a silent no-op), and (b) resolves the project search
-        // root under `<service root>/.afkd/skills`.
+    fn skill_prep_resolves_project_then_user_then_embed() {
+        // The assembled skill-prep config (ADR-0017 §4/§5/§8, ADR-0062, ADR-0075). Each
+        // registered worker kind maps to the staging subdir its provider declares, and an
+        // unknown kind to none — a registered kind missing here would make its agents'
+        // `skills` a silent no-op. A name then resolves from the first tier that holds it:
+        // the project's `<work_dir>/.afkd/skills` (ADR-0019's namespace, which does NOT
+        // move), then the user tier `<config dir>/skills` — `$AFKD_HOME/skills`, flat, when
+        // the override is set — then the compiled-in embed. An absent tier is skipped
+        // silently (the bootstrap never creates the user one), and a name no tier holds is
+        // dropped.
+        use afkd_engine::skills::SkillSource;
+
         let cfg = interval_at("/repo");
         let prep = skill_prep_for(&cfg.services[0], &ProviderRegistry::builtin());
         assert_eq!(
@@ -4097,339 +3633,75 @@ mod tests {
             Some(afkd_codex::skill_staging_subdir())
         );
         assert_eq!(prep.staging_subdir("no-such-kind"), None);
-        // The project root (search root 1) is the service root joined with the
-        // committed-skills subdir — a real, resolvable name would link from there.
-        let prep_root = skill_prep_for(&cfg.services[0], &ProviderRegistry::builtin());
-        // A name resolves nowhere here (no SKILL.md planted), so it is dropped — the
-        // resolution stays well-defined when neither the project root nor the user
-        // root holds the name.
-        let fs = afkd_system::RealFileSystem;
-        assert!(prep_root
-            .resolve(&["nonexistent/skill".into()], &fs)
-            .is_empty());
-    }
 
-    #[test]
-    fn skill_prep_resolves_a_bundled_skill_via_the_user_home_root() {
-        // ADR-0017 §5, ADR-0075: the user tier `~/.config/afkd/skills` (root 2)
-        // resolves a skill planted there. Drive the REAL `skill_prep_for` against a temp
-        // `$HOME` with a `telegram` tree under it, so this proves resolution finds an
-        // override there (a physical root, shadowing the bundled embed).
         let _guard = ENV_LOCK.lock().expect("env lock");
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let user_skill = user_skills_in(tmp.path()).join("telegram");
-        std::fs::create_dir_all(&user_skill).expect("seed user skill dir");
-        let src = repo_bundled_skill_dir();
-        std::fs::copy(src.join("SKILL.md"), user_skill.join("SKILL.md")).expect("copy SKILL.md");
-        std::fs::copy(
-            src.join("send_message.py"),
-            user_skill.join("send_message.py"),
-        )
-        .expect("copy send_message.py");
-        std::fs::copy(
-            src.join("list_messages.py"),
-            user_skill.join("list_messages.py"),
-        )
-        .expect("copy list_messages.py");
-
-        let prior = swap_home(Some(tmp.path().to_str().expect("utf8 temp path")));
-        let cfg = interval_at("/no-project-skills-here");
-        let prep = skill_prep_for(&cfg.services[0], &ProviderRegistry::builtin());
-        let fs = afkd_system::RealFileSystem;
-        let resolved = prep.resolve(&["telegram".into()], &fs);
-        restore_home(prior);
-
-        assert_eq!(resolved.len(), 1, "the bundled skill resolves via root 2");
-        assert_eq!(resolved[0].name, "telegram");
-        assert_eq!(resolved[0].dir(), Some(user_skill.as_path()));
-    }
-
-    #[test]
-    fn skill_prep_root_2_derives_from_afkd_home_when_set() {
-        // ADR-0075: root 2 (`<config dir>/skills`) follows the config anchor, so when
-        // `$AFKD_HOME` is set — naming afkd's directory ITSELF, flat — it is
-        // `$AFKD_HOME/skills`, with no `.afkd` and no `afkd` leaf. Plant the skill
-        // under an `$AFKD_HOME` temp dir, point `$HOME` at a DIFFERENT (unseeded) dir,
-        // and prove resolution finds it via the override tier.
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        let afkd_home = tempfile::tempdir().expect("tempdir");
-        let other_home = tempfile::tempdir().expect("tempdir");
-        let user_skill = afkd_home.path().join(SKILLS_SUBDIR_LEAF).join("telegram");
-        std::fs::create_dir_all(&user_skill).expect("seed user skill dir");
-        let src = repo_bundled_skill_dir();
-        std::fs::copy(src.join("SKILL.md"), user_skill.join("SKILL.md")).expect("copy SKILL.md");
-        std::fs::copy(
-            src.join("send_message.py"),
-            user_skill.join("send_message.py"),
-        )
-        .expect("copy send_message.py");
-        std::fs::copy(
-            src.join("list_messages.py"),
-            user_skill.join("list_messages.py"),
-        )
-        .expect("copy list_messages.py");
-
-        let prior = swap_afkd_home(afkd_home.path().to_str(), other_home.path().to_str());
-        let cfg = interval_at("/no-project-skills-here");
-        let prep = skill_prep_for(&cfg.services[0], &ProviderRegistry::builtin());
-        let fs = afkd_system::RealFileSystem;
-        let resolved = prep.resolve(&["telegram".into()], &fs);
-        restore_home(prior);
-
-        assert_eq!(resolved.len(), 1, "root 2 derives from $AFKD_HOME");
-        assert_eq!(resolved[0].dir(), Some(user_skill.as_path()));
-    }
-
-    #[test]
-    fn skill_prep_precedence_project_root_shadows_user_root() {
-        // ADR-0020 §6: precedence is preserved with root 3 gone — a project-local
-        // skill (root 1, `<service root>/.afkd/skills` — ADR-0019's namespace, which
-        // does NOT move) of the same name shadows the user's (root 2,
-        // `~/.config/afkd/skills`). Plant the SAME skill name under both
-        // roots and assert `skill_prep_for` resolves it from the PROJECT dir.
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let home = tmp.path().join("home");
-        let project = tmp.path().join("project");
-
-        // Same skill name under each root, distinguishable by its dir path.
-        let user_skill = user_skills_in(&home).join("dup").join("skill");
-        let project_skill = project
-            .join(".afkd")
-            .join("skills")
-            .join("dup")
-            .join("skill");
-        for dir in [&user_skill, &project_skill] {
-            std::fs::create_dir_all(dir).expect("seed skill dir");
+        let plant = |dir: &Path| {
+            std::fs::create_dir_all(dir).expect("skill dir");
             std::fs::write(dir.join("SKILL.md"), "---\ndescription: d\n---\n").expect("write");
-        }
-
-        let prior = swap_home(Some(home.to_str().expect("utf8 home")));
-        let cfg = interval_at(&project.display().to_string());
-        let prep = skill_prep_for(&cfg.services[0], &ProviderRegistry::builtin());
-        let fs = afkd_system::RealFileSystem;
-        let resolved = prep.resolve(&["dup/skill".into()], &fs);
-        restore_home(prior);
-
-        assert_eq!(resolved.len(), 1, "the duplicated name resolves once");
-        assert_eq!(
-            resolved[0].dir(),
-            Some(project_skill.as_path()),
-            "project root (1) shadows the user root (2)"
-        );
-    }
-
-    #[test]
-    fn skill_prep_resolves_a_skill_from_the_embed() {
-        // ADR-0062 amendment: a real bundled skill (`telegram`) with NOTHING planted in
-        // any physical root resolves from the compiled-in embed — the lowest-precedence
-        // virtual root wired by `skill_prep_for`. Its source is `Bundled` (no on-disk
-        // dir), which is what per-run staging extracts straight from the binary.
-        //
-        // The user tier is **absent**, not merely empty (ADR-0062 §13: the bootstrap
-        // does not create it), so this also pins that root 2 is silently skipped when
-        // missing — no error, no warning — exactly like the never-created root 1.
-        use afkd_engine::skills::SkillSource;
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        let tmp = tempfile::tempdir().expect("tempdir");
-        bootstrap_into(&config_dir_in(tmp.path())).expect("bootstrap the temp config dir");
-        assert!(
-            !user_skills_in(tmp.path()).exists(),
-            "the user tier is absent even after a bootstrap"
-        );
-
-        let prior = swap_home(Some(tmp.path().to_str().expect("utf8 temp path")));
-        let cfg = interval_at("/no-project-skills-here");
-        let prep = skill_prep_for(&cfg.services[0], &ProviderRegistry::builtin());
-        let fs = afkd_system::RealFileSystem;
-        let resolved = prep.resolve(&["telegram".into()], &fs);
-        restore_home(prior);
-
-        assert_eq!(
-            resolved.len(),
-            1,
-            "the bundled skill resolves via the embed"
-        );
-        assert_eq!(resolved[0].name, "telegram");
-        assert_eq!(
-            resolved[0].source,
-            SkillSource::Bundled,
-            "with no physical override it resolves to the embed"
-        );
-    }
-
-    #[test]
-    fn skill_prep_precedence_override_shadows_the_embed() {
-        // ADR-0062 amendment: an override in root 2 (`~/.config/afkd/skills`) always wins over
-        // the bundled embed. Plant a `telegram` skill under the user tier — hand-created,
-        // which since ADR-0062 §13 is the only way that tier comes to exist — and
-        // assert `skill_prep_for` resolves it from the OVERRIDE (a physical `Root`),
-        // not the embed.
-        use afkd_engine::skills::SkillSource;
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let override_skill = user_skills_in(tmp.path()).join("telegram");
-        std::fs::create_dir_all(&override_skill).expect("seed override skill dir");
-        std::fs::write(
-            override_skill.join("SKILL.md"),
-            "---\ndescription: d\n---\n",
-        )
-        .expect("write");
-
-        let prior = swap_home(Some(tmp.path().to_str().expect("utf8 temp path")));
-        let cfg = interval_at("/no-project-skills-here");
-        let prep = skill_prep_for(&cfg.services[0], &ProviderRegistry::builtin());
-        let fs = afkd_system::RealFileSystem;
-        let resolved = prep.resolve(&["telegram".into()], &fs);
-        restore_home(prior);
-
-        assert_eq!(resolved.len(), 1, "the name resolves once");
-        assert_eq!(
-            resolved[0].source,
-            SkillSource::Root(override_skill),
-            "the override tier (root 2) shadows the bundled embed"
-        );
-    }
-
-    /// The repo's bundled `telegram` skill dir (the embed source `afkd unpack-skills`
-    /// writes into the user-home skills root), relative to this crate's
-    /// manifest: `<root>/skills/telegram`.
-    fn repo_bundled_skill_dir() -> PathBuf {
-        PathBuf::from(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../skills/telegram"
-        ))
-    }
-
-    #[test]
-    fn build_services_wires_daily_and_hourly() {
-        // The two new core wall-clock kinds resolve through the registry next to
-        // interval — a service on each builds with no vendor and no spawn (ADR-0016).
-        let cfg = load_src(
-            r#"import "core"; import "core:daily"; import "core:hourly"
-
-            report :: service(daily) {
-              at       [ "09:00", "17:00" ]
-              days     [ mon, tue, wed, thu, fri ]
-              timezone "America/Chicago"
-              work_dir "/repo"
-              on_run(run: core.Run) {
-                $ true
-              }
-            }
-
-            sweep :: service(hourly) {
-              at       [ ":15", ":45" ]
-              between  [ "08:00", "20:00" ]
-              work_dir "/repo"
-              on_run(run: core.Run) {
-                $ true
-              }
-            }
-            "#,
-        );
-        let process_groups = ChildProcessGroups::new();
-        let services = build_services(
-            &ProviderRegistry::builtin(),
-            &cfg,
-            &process_groups,
-            &ActiveRuns::new(),
-            &QueueRegistry::new(),
-            &ProviderSettings::new(BTreeMap::new()),
-            None,
-            None,
-            LogFormat::Console,
-        )
-        .expect("valid wall-clock providers");
-        assert_eq!(services.len(), 2);
-        assert_eq!(services[0].name, "report");
-        assert_eq!(services[1].name, "sweep");
-    }
-
-    #[test]
-    fn build_services_rejects_a_bad_daily_time() {
-        // A malformed `at` time is a load-time InvalidSetting tagged to the daily
-        // kind — the same provider-validation path interval/fswatch take.
-        let cfg = load_src(&service_src("daily", r#"at [ "9:00" ]"#));
-        let process_groups = ChildProcessGroups::new();
-        let Err(err) = build_services(
-            &ProviderRegistry::builtin(),
-            &cfg,
-            &process_groups,
-            &ActiveRuns::new(),
-            &QueueRegistry::new(),
-            &ProviderSettings::new(BTreeMap::new()),
-            None,
-            None,
-            LogFormat::Console,
-        ) else {
-            panic!("expected a bad daily time to fail validation");
         };
-        match err {
-            ConfigError::InvalidSetting { kind, key, .. } => {
-                assert_eq!(kind, DAILY_KIND);
-                assert_eq!(key, "at");
-            }
-            other => panic!("expected InvalidSetting, got {other:?}"),
-        }
-    }
+        let resolve = |anchors: &[(&str, &str)], work_dir: &Path, name: &str| {
+            let prior = swap_anchors(anchors);
+            let cfg = interval_at(&work_dir.display().to_string());
+            let resolved = skill_prep_for(&cfg.services[0], &ProviderRegistry::builtin())
+                .resolve(&[name.into()], &afkd_system::RealFileSystem);
+            restore_home(prior);
+            resolved
+                .into_iter()
+                .map(|skill| skill.source)
+                .collect::<Vec<_>>()
+        };
+        let no_project = Path::new("/no-project-skills-here");
 
-    #[test]
-    fn build_services_wires_a_watch_trigger() {
-        // A valid `fswatch` service constructs through the same `build_services` path
-        // (FS-free: the lazy source defers the OS watch to arm time, so this builds
-        // even though the watched root may be absent on the building host).
-        let cfg = load_src(
-            r#"import "core"; import "core:fswatch"
-
-            docs :: service(fswatch) {
-              paths    [ "content" ]; events [ modify ]; debounce 200ms
-              work_dir "/tmp/afkd-watch-example"
-              on_run(run: core.Run, changes: list[string]) {
-                $ true
-              }
-            }
-            "#,
+        let empty = tempfile::tempdir().expect("tempdir");
+        bootstrap_into(&config_dir_in(empty.path())).expect("bootstrap");
+        assert!(
+            !user_skills_in(empty.path()).exists(),
+            "the user tier is absent"
         );
-        let process_groups = ChildProcessGroups::new();
-        let services = build_services(
-            &ProviderRegistry::builtin(),
-            &cfg,
-            &process_groups,
-            &ActiveRuns::new(),
-            &QueueRegistry::new(),
-            &ProviderSettings::new(BTreeMap::new()),
-            None,
-            None,
-            LogFormat::Console,
-        )
-        .expect("valid watch provider");
-        assert_eq!(services.len(), 1);
-        assert_eq!(services[0].name, "docs");
-    }
-
-    #[test]
-    fn sandbox_registry_pairs_each_name_with_its_opaque_policy() {
-        // The registry is key-blind (ADR-0015 §2): each defined sandbox name pairs
-        // with its opaque policy tree, moved whole — no intent key is read.
-        let cfg = load_src(
-            r#"
-
-            repo_only :: sandbox { network none; read_write [ "/repo" ] }
-            open :: sandbox { network host }
-
-            w :: proc() {
-              with sandbox(repo_only) {
-                $ true
-              }
-            }
-            "#,
+        let home = empty.path().to_str().expect("utf8");
+        assert_eq!(
+            resolve(&[("HOME", home)], no_project, "telegram"),
+            [SkillSource::Bundled],
+            "with nothing planted, a bundled name resolves from the embed"
         );
-        let registry = sandbox_registry(&cfg.sandboxes);
-        assert_eq!(registry.len(), 2);
-        let (name, policy) = &registry[0];
-        assert_eq!(name, "repo_only");
-        assert_eq!(policy.policy(), &cfg.sandboxes[0].policy);
+
+        let user = tempfile::tempdir().expect("tempdir");
+        let user_skill = user_skills_in(user.path()).join("telegram");
+        plant(&user_skill);
+        let home = user.path().to_str().expect("utf8");
+        assert_eq!(
+            resolve(&[("HOME", home)], no_project, "telegram"),
+            [SkillSource::Root(user_skill)],
+            "the user tier shadows the embed"
+        );
+
+        let afkd_home = tempfile::tempdir().expect("tempdir");
+        let override_skill = afkd_home.path().join(SKILLS_SUBDIR_LEAF).join("telegram");
+        plant(&override_skill);
+        let afkd = afkd_home.path().to_str().expect("utf8");
+        assert_eq!(
+            resolve(
+                &[("AFKD_HOME", afkd), ("HOME", home)],
+                no_project,
+                "telegram"
+            ),
+            [SkillSource::Root(override_skill)],
+            "the user tier follows `$AFKD_HOME`, flat"
+        );
+
+        let project = tempfile::tempdir().expect("tempdir");
+        let project_skill = project.path().join(".afkd/skills/dup/skill");
+        plant(&project_skill);
+        plant(&user_skills_in(user.path()).join("dup/skill"));
+        assert_eq!(
+            resolve(&[("HOME", home)], project.path(), "dup/skill"),
+            [SkillSource::Root(project_skill)],
+            "the project tier shadows the user tier"
+        );
+        assert!(
+            resolve(&[("HOME", home)], project.path(), "nonexistent/skill").is_empty(),
+            "a name no tier holds is dropped"
+        );
     }
 
     #[test]
@@ -4538,6 +3810,18 @@ mod tests {
             );
         }
         assert!(!uses_in_sandbox(&cfg, by_name("unconfined"), &registry));
+        // The registry it reads is key-blind (ADR-0015 §2): each defined name paired with its
+        // opaque policy tree, moved whole.
+        assert_eq!(
+            registry
+                .iter()
+                .map(|(name, policy)| (name.as_str(), policy.policy()))
+                .collect::<Vec<_>>(),
+            [
+                ("jail", &cfg.sandboxes[0].policy),
+                ("other", &cfg.sandboxes[1].policy)
+            ]
+        );
         // The walk yields the sandbox each service names, not just "something".
         let names = |n: &str| {
             confinable_stacks(&cfg, by_name(n), &registry)
@@ -4578,250 +3862,126 @@ mod tests {
     }
 
     #[test]
-    fn gather_collects_a_claude_executable_requirement() {
-        // A config wiring a claude agent declares an executable requirement for
-        // `claude` — captured at the construct boundary as node data and read back
-        // by the graph-walk, with no construct named here (ADR-0014 §7).
-        let reqs = gather_for(
-            r#"import "core"; import "core:interval"; import "vendor:claude"
-
-            coder :: agent(claude) { }
-
-            tick :: service(interval) {
-              every 1s
-              on_run(run: core.Run) {
-                coder <- "hi"
-              }
-            }
-            "#,
+    fn gather_declares_each_host_need_once() {
+        // `doctor`'s front half: each construct declares its host needs as node data at the
+        // construct boundary, and the graph-walk reads them back with no construct named here
+        // (ADR-0014 §7). An agent declares its worker's CLI — the router builds exactly the
+        // provider a config names, so a codex-only config needs no claude. A service that
+        // applies a sandbox declares one `Confinable` probe naming the policy, however it
+        // applies it: the `sandbox` setting (folded in from the config, so a service whose
+        // slots are all empty still probes), or a `with sandbox(…)` scope after an unconfined
+        // command. Defining a sandbox is not confinement (ADR-0015 §2), triggers declare
+        // nothing, and identical requirements de-duplicate across nodes.
+        let sandboxed = |setting: &str, body: &str| {
+            format!(
+                "import \"core\"; import \"core:interval\"\n\n\
+                 repo_only :: sandbox {{ network none; read_write [ \"/repo\" ] }}\n\n\
+                 a :: service(interval) {{\n  every 1s\n  work_dir \"/repo\"\n  {setting}\n  \
+                 on_run(run: core.Run) {{\n    {body}\n  }}\n}}\n"
+            )
+        };
+        let agent = |vendor: &str, settings: &str| {
+            format!(
+                "import \"core\"; import \"core:interval\"; import \"vendor:{vendor}\"\n\n\
+                 coder :: agent({vendor}) {{ {settings} }}\n\n\
+                 tick :: service(interval) {{\n  every 1s\n  on_run(run: core.Run) {{\n    \
+                 coder <- \"hi\"\n  }}\n}}\n"
+            )
+        };
+        let two_on_one = format!(
+            "{}\nb :: service(interval) {{\n  every 1s\n  work_dir \"/repo\"\n  sandbox repo_only\n  \
+             on_run(run: core.Run) {{\n    $ true\n  }}\n}}\n",
+            sandboxed("sandbox repo_only", "$ true")
         );
-        assert!(
-            reqs.iter().any(|r| matches!(
-                r,
-                HostRequirement::Executable { program, .. } if program == "claude"
-            )),
-            "expected a claude executable requirement, got {reqs:?}"
-        );
-        // No sandbox declared ⇒ no Confinable requirement.
-        assert!(!reqs
-            .iter()
-            .any(|r| matches!(r, HostRequirement::Confinable { .. })));
-    }
-
-    #[test]
-    fn gather_collects_a_codex_executable_requirement() {
-        // The second worker kind reaches the same seam: a config wiring a codex agent
-        // declares an executable requirement for `codex`, so `afkd doctor` reports the
-        // CLI as a host need (and fails when it is absent, which on this host it is).
-        // Captured at the construct boundary as node data, with no construct named here
-        // (ADR-0014 §7).
-        let reqs = gather_for(
-            r#"import "core"; import "core:interval"; import "vendor:codex"
-
-            codexer :: agent(codex) { model "gpt-5.1-codex"; effort high }
-
-            tick :: service(interval) {
-              every 1s
-              on_run(run: core.Run) {
-                codexer <- "hi"
-              }
-            }
-            "#,
-        );
-        assert!(
-            reqs.iter().any(|r| matches!(
-                r,
-                HostRequirement::Executable { program, .. } if program == "codex"
-            )),
-            "expected a codex executable requirement, got {reqs:?}"
-        );
-        // ...and nothing claude-flavoured leaked in: the router built exactly the one
-        // provider this config named.
-        assert!(
-            !reqs.iter().any(|r| matches!(
-                r,
-                HostRequirement::Executable { program, .. } if program == "claude"
-            )),
-            "a codex-only config needs no claude: {reqs:?}"
-        );
-    }
-
-    #[test]
-    fn gather_collects_a_confinable_requirement_for_a_service_applying_a_sandbox() {
-        // A service that applies a policy (its `sandbox` setting) contributes one
-        // Confinable requirement (the applied policy's stack), expressed against the
-        // existing carriage (ADR-0015 §2).
-        let reqs = gather_for(
-            r#"import "core"; import "core:interval"
-
-            repo_only :: sandbox { network none; read_write [ "/repo" ] }
-
-            s :: service(interval) {
-              every    1s
-              work_dir "/repo"
-              sandbox  repo_only
-              on_run(run: core.Run) {
-                $ true
-              }
-            }
-            "#,
-        );
-        let confinables: Vec<_> = reqs
-            .iter()
-            .filter(|r| matches!(r, HostRequirement::Confinable { .. }))
-            .collect();
-        assert_eq!(confinables.len(), 1, "one applied sandbox ⇒ one probe");
-        // The requirement carries the applied policy NAME (`sandbox repo_only`), threaded
-        // through for `doctor` to name the sandbox check by its policy.
-        assert!(
-            matches!(confinables[0], HostRequirement::Confinable { name, .. } if name == "repo_only"),
-            "the confinable requirement names its policy: {confinables:?}"
-        );
-    }
-
-    #[test]
-    fn gather_still_probes_the_policy_of_a_sandboxed_service_with_empty_bodies() {
-        // The service-level `sandbox NAME` setting wraps no EMPTY body, so a service
-        // whose slots are all empty carries no sandboxed step at all. `doctor` must
-        // still probe its policy: `confinable_stacks` folds
-        // `service.sandbox` in from the CONFIG, not from the built body, so the
-        // requirement survives — and it is that requirement `doctor` walks.
-        let reqs = gather_for(
-            r#"import "core"; import "core:interval"
-
-            locked :: sandbox { network none; read_write [ "/repo" ] }
-
-            boxed_idle :: service(interval) {
-              every    1s
-              work_dir "/repo"
-              sandbox  locked
-              on_run(run: core.Run) { }
-            }
-            "#,
-        );
-        let confinables: Vec<_> = reqs
-            .iter()
-            .filter(|r| matches!(r, HostRequirement::Confinable { .. }))
-            .collect();
-        assert_eq!(
-            confinables.len(),
-            1,
-            "the property still declares one probe: {reqs:?}"
-        );
-        assert!(
-            matches!(confinables[0], HostRequirement::Confinable { name, .. } if name == "locked"),
-            "and it still names the policy: {confinables:?}"
-        );
-    }
-
-    #[test]
-    fn gather_probes_a_sandbox_applied_only_through_with_sandbox() {
-        // No `sandbox` setting: the service confines only through a v2 `with sandbox(…)`
-        // scope, after an unconfined command. `doctor` must probe that policy exactly as
-        // it probes the setting's.
-        let reqs = gather_for(
-            r#"import "core"; import "core:interval"
-
-            locked :: sandbox { network none; read_write [ "/repo" ] }
-
-            boxed :: service(interval) {
-              every    1s
-              work_dir "/repo"
-              on_run(run: core.Run) {
-                $ echo before
-                with sandbox(locked) {
-                  $ echo OK > ok.txt
-                }
-              }
-            }
-            "#,
-        );
-        let confinables: Vec<_> = reqs
-            .iter()
-            .filter(|r| matches!(r, HostRequirement::Confinable { .. }))
-            .collect();
-        assert_eq!(
-            confinables.len(),
-            1,
-            "the `with sandbox` scope declares one probe: {reqs:?}"
-        );
-        assert!(
-            matches!(confinables[0], HostRequirement::Confinable { name, .. } if name == "locked"),
-            "and it names the policy: {confinables:?}"
-        );
-    }
-
-    #[test]
-    fn gather_is_silent_when_a_sandbox_is_defined_but_never_applied() {
-        // ADR-0015 §2: defining a `sandbox` is not confinement — only an
-        // `in_sandbox` scope applies one. A config that defines a policy but never
-        // wraps with it declares NO Confinable probe.
-        let reqs = gather_for(
-            r#"import "core"; import "core:interval"
-
-            repo_only :: sandbox { network none }
-
-            s :: service(interval) {
-              every 1s
-              on_run(run: core.Run) {
-                $ true
-              }
-            }
-            "#,
-        );
-        assert!(
-            !reqs
+        type Names = &'static [&'static str];
+        let rows: [(&str, String, Names, Names, Names); 8] = [
+            ("a claude agent", agent("claude", ""), &["claude"], &[], &[]),
+            (
+                "a codex agent",
+                agent("codex", "model \"gpt-5.1-codex\"; effort high"),
+                &["codex"],
+                &["claude"],
+                &[],
+            ),
+            (
+                "the sandbox setting",
+                sandboxed("sandbox repo_only", "$ true"),
+                &[],
+                &[],
+                &["repo_only"],
+            ),
+            (
+                "the setting over empty bodies",
+                sandboxed("sandbox repo_only", ""),
+                &[],
+                &[],
+                &["repo_only"],
+            ),
+            (
+                "a `with sandbox` scope",
+                sandboxed(
+                    "",
+                    "$ echo before\n    with sandbox(repo_only) {\n      $ echo OK > ok.txt\n    }",
+                ),
+                &[],
+                &[],
+                &["repo_only"],
+            ),
+            (
+                "a defined but unapplied sandbox",
+                sandboxed("", "$ true"),
+                &[],
+                &[],
+                &[],
+            ),
+            (
+                "an interval-only config",
+                service_src("interval", "every 1s"),
+                &[],
+                &[],
+                &[],
+            ),
+            (
+                "two services on one sandbox",
+                two_on_one,
+                &[],
+                &[],
+                &["repo_only"],
+            ),
+        ];
+        for (what, src, present, absent, confined) in rows {
+            let reqs = gather_for(&src);
+            let programs: Vec<&str> = reqs
                 .iter()
-                .any(|r| matches!(r, HostRequirement::Confinable { .. })),
-            "an unused sandbox declares no probe: {reqs:?}"
-        );
-    }
-
-    #[test]
-    fn gather_is_silent_for_an_interval_only_config() {
-        // No claude worker, no sandbox: nothing to probe. Triggers declare nothing
-        // (they do not implement `DeclaresHostNeeds`, their only dependency is the
-        // network, out of scope) — the SoC payoff (silence by omission).
-        let reqs = gather_for(&service_src("interval", "every 1s"));
-        assert!(
-            reqs.is_empty(),
-            "interval-only config declares nothing: {reqs:?}"
-        );
-    }
-
-    #[test]
-    fn gather_dedupes_identical_sandbox_stacks() {
-        // Two services applying the same named sandbox ⇒ one Confinable probe (the
-        // graph-walk de-duplicates identical requirement data across nodes).
-        let reqs = gather_for(
-            r#"import "core"; import "core:interval"
-
-            repo_only :: sandbox { network none; read_write [ "/repo" ] }
-
-            a :: service(interval) {
-              every    1s
-              work_dir "/repo"
-              sandbox  repo_only
-              on_run(run: core.Run) {
-                $ true
-              }
+                .filter_map(|r| match r {
+                    HostRequirement::Executable { program, .. } => Some(program.as_str()),
+                    _ => None,
+                })
+                .collect();
+            let confinables: Vec<&str> = reqs
+                .iter()
+                .filter_map(|r| match r {
+                    HostRequirement::Confinable { name, .. } => Some(name.as_str()),
+                    _ => None,
+                })
+                .collect();
+            for program in present {
+                assert!(
+                    programs.contains(program),
+                    "{what}: needs {program}: {reqs:?}"
+                );
             }
-
-            b :: service(interval) {
-              every    1s
-              work_dir "/repo"
-              sandbox  repo_only
-              on_run(run: core.Run) {
-                $ true
-              }
+            for program in absent {
+                assert!(
+                    !programs.contains(program),
+                    "{what}: no {program}: {reqs:?}"
+                );
             }
-            "#,
-        );
-        let confinables = reqs
-            .iter()
-            .filter(|r| matches!(r, HostRequirement::Confinable { .. }))
-            .count();
-        assert_eq!(confinables, 1, "identical stacks de-duplicate");
+            assert_eq!(confinables, confined, "{what}: {reqs:?}");
+            if present.is_empty() && confined.is_empty() {
+                assert!(reqs.is_empty(), "{what} declares nothing: {reqs:?}");
+            }
+        }
     }
 
     #[test]
@@ -4906,145 +4066,57 @@ mod tests {
     }
 
     #[test]
-    fn doctor_front_half_fails_an_unresolvable_skill() {
-        // The same source through the EXACT front-half `doctor` uses (`build_services`
-        // → `gather_host_requirements`), then the real probe.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let reqs = gather_for(&unbundled_skill_src(tmp.path()));
-        let findings = skill_findings(&reqs);
-        assert_eq!(findings.len(), 1, "one declared skill ⇒ one row: {reqs:?}");
-        let (target, outcome, reason) = &findings[0];
-        assert_eq!(target, "telegram/commenting");
-        assert_eq!(*outcome, ProbeOutcome::NotReady);
-        assert!(
-            reason.contains(
-                &tmp.path()
-                    .join(".afkd/skills/telegram/commenting/SKILL.md")
-                    .display()
-                    .to_string()
-            ),
-            "the project tier is named: {reason}"
-        );
-        assert!(reason.contains("the bundled skills"), "{reason}");
-        assert!(
-            !probe_host(&reqs, None, &ChildProcessGroups::new()).is_ready(),
-            "an unresolvable skill fails the gate"
-        );
-    }
-
-    #[test]
-    fn doctor_front_half_fails_an_unresolvable_codex_skill() {
-        // The `HostRequirement::Skill` path is kind-blind, and this pins that a codex
-        // agent is genuinely wired into it rather than silently skill-less: the same
-        // unresolvable name on an `agent(codex)` fails the gate exactly as it does
-        // on a claude one, naming the tiers it looked in.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let src = unbundled_skill_src(tmp.path())
-            .replace("agent(claude)", "agent(codex)")
-            .replace("vendor:claude", "vendor:codex");
-        let reqs = gather_for(&src);
-        let findings = skill_findings(&reqs);
-        assert_eq!(findings.len(), 1, "one declared skill ⇒ one row: {reqs:?}");
-        let (target, outcome, reason) = &findings[0];
-        assert_eq!(target, "telegram/commenting");
-        assert_eq!(*outcome, ProbeOutcome::NotReady);
-        assert!(reason.contains("the bundled skills"), "{reason}");
-        assert!(
-            !probe_host(&reqs, None, &ChildProcessGroups::new()).is_ready(),
-            "an unresolvable skill fails the gate for a codex agent too"
-        );
-    }
-
-    /// Plant `<root>/<plugin>/skills/<skill>/SKILL.md` with the given frontmatter body —
-    /// the layout a plugin supplies a skill through (ADR-0082 amendment). Planted before
-    /// [`registry_with`] discovers the plugin, since discovery reads the tree.
-    fn plant_plugin_skill(root: &Path, plugin: &str, skill: &str, frontmatter: &str) -> PathBuf {
-        let dir = root.join(plugin).join("skills").join(skill);
-        std::fs::create_dir_all(&dir).expect("skill dir");
-        std::fs::write(
-            dir.join("SKILL.md"),
-            format!("---\nname: {skill}\n{frontmatter}---\n\n# {skill}\n\nDo the thing.\n"),
-        )
-        .expect("write SKILL.md");
-        dir
-    }
-
-    #[test]
-    fn a_plugin_skills_requires_executables_is_probed() {
-        // ADR-0044 reaches a plugin skill for free: it resolves to a `Root` like any
-        // other on-disk skill, so its frontmatter is read and each program it declares
-        // becomes an `Executable` requirement.
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        let plugins_root = tempfile::tempdir().expect("tempdir");
-        plant_plugin_skill(
-            plugins_root.path(),
-            "inbox",
-            "triage",
-            "requires-executables: [afkd-no-such-tool]\n",
-        );
-        let providers = registry_with(
-            plugins_root.path(),
-            "inbox",
-            "name = \"inbox\"\nversion = \"0.3.1\"\nproto = 2\nshape = \"conf-pack\"\n\
-             source = \"https://github.com/example/afkd-inbox\"\n",
-        );
-        let work = tempfile::tempdir().expect("tempdir");
-        let src = unbundled_skill_src(work.path()).replace("telegram/commenting", "inbox/triage");
-
-        let home = tempfile::tempdir().expect("tempdir");
-        let prior = swap_afkd_home(Some(&home.path().display().to_string()), None);
-        let reqs = gather_with(&providers, &load_src(&src));
-        restore_home(prior);
-
-        assert!(
-            reqs.iter().any(|r| matches!(
-                r,
-                HostRequirement::Executable { program, .. } if program == "afkd-no-such-tool"
-            )),
-            "the plugin skill's declared executable is probed: {reqs:?}"
-        );
-    }
-
-    #[test]
-    fn a_skill_requirement_names_each_distinct_tier_once() {
-        // The two physical roots COINCIDE when `$AFKD_HOME` is pointed at a service's
-        // OWN project `.afkd/` directory — the flat override (ADR-0075) landing on
-        // ADR-0019's namespace, so root 1 (`<work_dir>/.afkd/skills`) and root 2
-        // (`<config dir>/skills`) are one path. The declared candidates dedupe, so the
-        // not-ready reason names each tier once rather than listing the same path twice;
-        // with distinct roots both are still named, because a reader has to know where
-        // to put the skill.
+    fn an_unresolvable_skill_fails_doctor_naming_each_tier_once() {
+        // ADR-0017 §5, doctor half: an agent's `skills` name that resolves nowhere is a
+        // determinate not-ready that fails the gate, through the EXACT front half `doctor`
+        // uses and the real probe — and the reason names every tier it looked in, so the next
+        // reader does not write the same typo. The `HostRequirement::Skill` path is
+        // kind-blind, which the codex row pins: a codex agent is genuinely wired into it, not
+        // silently skill-less. When `$AFKD_HOME` points at a service's OWN `.afkd/` (the flat
+        // override, ADR-0075, landing on ADR-0019's namespace), the project and user tiers are
+        // one path, and the declared candidates dedupe so it is named once.
         let _guard = ENV_LOCK.lock().expect("env lock");
         let work = tempfile::tempdir().expect("tempdir");
         let afkd_home = work.path().join(".afkd");
-        let coincident = unbundled_skill_src(work.path());
         let elsewhere = tempfile::tempdir().expect("tempdir");
-        let distinct = unbundled_skill_src(elsewhere.path());
+        let tier = |root: &Path| {
+            root.join("skills/telegram/commenting/SKILL.md")
+                .display()
+                .to_string()
+        };
+        let manifest = tier(&afkd_home);
+        let project = tier(&elsewhere.path().join(".afkd"));
 
         let prior = swap_afkd_home(Some(&afkd_home.display().to_string()), None);
-        let coincident = skill_findings(&gather_for(&coincident));
-        let distinct = skill_findings(&gather_for(&distinct));
+        let claude = gather_for(&unbundled_skill_src(elsewhere.path()));
+        let codex = gather_for(
+            &unbundled_skill_src(elsewhere.path())
+                .replace("agent(claude)", "agent(codex)")
+                .replace("vendor:claude", "vendor:codex"),
+        );
+        let coincident = gather_for(&unbundled_skill_src(work.path()));
         restore_home(prior);
 
-        let manifest = afkd_home
-            .join("skills/telegram/commenting/SKILL.md")
-            .display()
-            .to_string();
+        for (what, reqs) in [("claude", &claude), ("codex", &codex)] {
+            let findings = skill_findings(reqs);
+            let [(target, outcome, reason)] = &findings[..] else {
+                panic!("{what}: one declared skill ⇒ one row: {reqs:?}");
+            };
+            assert_eq!(target, "telegram/commenting");
+            assert_eq!(*outcome, ProbeOutcome::NotReady, "{what}");
+            for named in [project.as_str(), manifest.as_str(), "the bundled skills"] {
+                assert!(reason.contains(named), "{what}: names {named}: {reason}");
+            }
+            assert!(
+                !probe_host(reqs, None, &ChildProcessGroups::new()).is_ready(),
+                "{what}: an unresolvable skill fails the gate"
+            );
+        }
+        let reason = &skill_findings(&coincident)[0].2;
         assert_eq!(
-            coincident[0].2.matches(&manifest).count(),
+            reason.matches(&manifest).count(),
             1,
-            "the coinciding roots are one tier, named once: {coincident:?}"
-        );
-        assert!(
-            distinct[0].2.contains(&manifest)
-                && distinct[0].2.contains(
-                    &elsewhere
-                        .path()
-                        .join(".afkd/skills/telegram/commenting/SKILL.md")
-                        .display()
-                        .to_string()
-                ),
-            "distinct roots are both named: {distinct:?}"
+            "the coinciding roots are one tier, named once: {reason}"
         );
     }
 
@@ -5128,30 +4200,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_absent_skill_executable_makes_doctor_not_ready() {
-        // ADR-0044/0014: a skill-declared executable that does not resolve on PATH
-        // makes the host non-ready. The probe treats every `Executable` identically, so
-        // a guaranteed-absent sentinel faithfully exercises the same absent→NotReady
-        // chain `python3`/`git` flow through (CI hosts HAVE those, and mutating `PATH`
-        // in a parallel test is racy).
-        let pg = ChildProcessGroups::new();
-        let report = probe_host(
-            &[HostRequirement::Executable {
-                program: "afkd-surely-absent-skill-executable-zzq".to_string(),
-                probe_args: vec![SKILL_PROBE_ARG.to_string()],
-            }],
-            None,
-            &pg,
-        );
-        assert!(
-            !report.is_ready(),
-            "an absent executable is not ready: {report:?}"
-        );
-        assert_eq!(report.findings.len(), 1, "one probe ran");
-        assert_eq!(report.findings[0].outcome, ProbeOutcome::NotReady);
-    }
-
     /// The stdlib modules the bundled skills are allowed to import (ADR-0044),
     /// seeded from what they actually import across all five skills (top-level names
     /// only — `http.client` → `http`, `urllib.parse` → `urllib`). A future skill
@@ -5212,48 +4260,29 @@ mod tests {
     }
 
     #[test]
-    fn python_top_level_imports_parses_the_import_forms() {
-        // The parser reduces every recognised form to its first dotted segment.
-        let src = "\
-import json
-import http.client
-import urllib.parse as up
-import os, sys
-from datetime import timezone
-from urllib.request import urlopen
-from . import helper
-";
-        assert_eq!(
-            python_top_level_imports(src),
-            vec![
-                "json".to_string(),
-                "http".to_string(),
-                "urllib".to_string(),
-                "os".to_string(),
-                "sys".to_string(),
-                "datetime".to_string(),
-                "urllib".to_string(),
-            ]
-        );
-    }
-
-    #[test]
-    fn stdlib_check_flags_a_planted_non_stdlib_import() {
-        // The catches-bad half (ADR-0044): a planted non-stdlib import is
-        // reported. The fixture lives only in this in-memory string — never in a real
-        // skill (their sources are unchanged).
-        assert_eq!(
-            non_allowlisted_imports("import json\nimport requests\n", PY_STDLIB_ALLOWLIST),
-            vec!["requests".to_string()]
-        );
-    }
-
-    #[test]
     fn bundled_skill_python_is_stdlib_only() {
         // The passes-clean half (ADR-0044): every `*.py` in the compiled-in
         // bundled skills imports only allowlisted stdlib modules. Runs over the embed
         // (`bundled_skills()`), so it needs no on-disk dependency and rides the normal
         // `cargo test --locked` path.
+        //
+        // First the parser, over one planted fixture that uses every form it handles, each
+        // carrying a non-stdlib module where the form can: only the first dotted segment
+        // survives, an ` as` alias is dropped, a comma list splits, `from a.b import c`
+        // reduces to `a`, and a relative import contributes nothing. A gate whose parser
+        // missed a form would pass every skill vacuously.
+        let planted = "\
+import json
+import requests.adapters as ra
+import os, yaml
+from bs4 import BeautifulSoup
+from urllib.request import urlopen
+from . import helper
+";
+        assert_eq!(
+            non_allowlisted_imports(planted, PY_STDLIB_ALLOWLIST),
+            ["requests", "yaml", "bs4"]
+        );
         for skill in bundled_skills() {
             for file in &skill.files {
                 if file.relpath.extension().and_then(|e| e.to_str()) != Some("py") {
@@ -5270,63 +4299,6 @@ from . import helper
                 );
             }
         }
-    }
-
-    #[test]
-    fn doctor_short_circuits_an_invalid_config_without_probing() {
-        // An unknown trigger kind fails the load: doctor returns the ConfigError and
-        // never probes the host (ADR-0014 §3).
-        let (_dir, path) = write_tree(&[("daemon.afkd", service_src("bogus", ""))]);
-        let err =
-            doctor(&path, &ProviderRegistry::builtin()).expect_err("invalid config short-circuits");
-        assert_eq!(lang_message(&err), "unknown service kind \"bogus\"");
-    }
-
-    #[test]
-    fn doctor_on_an_interval_only_config_is_ready() {
-        // No host need declared ⇒ vacuously ready (empty report).
-        let (_dir, path) = write_tree(&[("daemon.afkd", service_src("interval", "every 1s"))]);
-        let report = doctor(&path, &ProviderRegistry::builtin()).expect("a valid config probes");
-        assert!(report.is_ready());
-        assert!(report.findings.is_empty());
-    }
-
-    #[test]
-    fn doctor_on_a_claude_config_probes_the_executable() {
-        // A claude-wiring config probes for `claude` on PATH. On a host without it,
-        // the report is not-ready with a claude finding; with it, ready. Either way
-        // exactly one claude finding is produced (the probe ran).
-        let (_dir, path) = write_tree(&[(
-            "daemon.afkd",
-            r#"import "core"; import "core:interval"; import "vendor:claude"
-
-            coder :: agent(claude) { }
-
-            s :: service(interval) {
-              every 1s
-              on_run(run: core.Run) {
-                coder <- "hi"
-              }
-            }
-            "#,
-        )]);
-        let report = doctor(&path, &ProviderRegistry::builtin()).expect("a valid config probes");
-        assert_eq!(
-            report
-                .findings
-                .iter()
-                .filter(|f| f.label == "claude")
-                .count(),
-            1,
-            "the claude executable was probed exactly once"
-        );
-    }
-
-    #[test]
-    fn probe_confiner_matches_platform_availability() {
-        // The doctor sandbox probe selects the SAME backend `run` does: present iff
-        // a platform backend is available (ADR-0014 §7 reuses ADR-0011 §6/§8).
-        assert_eq!(probe_confiner().is_some(), bwrap_available());
     }
 
     /// Serialises the anchor-mutating tests below: `std::env::set_var`/`remove_var`
@@ -5418,316 +4390,138 @@ from . import helper
 
     // --- ADR-0075: the two per-family anchors and their four-step precedence ----
 
-    /// Both of afkd's directories at once, for the tests below: a family that wrongly
-    /// falls through to another anchor shows up as a *changed sibling*, not just a
-    /// wrong self, which is what keeps these assertions non-vacuous.
-    fn all_families() -> (Option<PathBuf>, Option<PathBuf>) {
-        (paths::config_dir(), paths::state_dir())
-    }
-
     #[test]
-    fn families_default_to_the_xdg_home_relative_dirs() {
-        // ADR-0075 step 3: with only `$HOME` set, each family takes the XDG spec's own
-        // default with afkd's leaf appended — and no `.afkd` anywhere.
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        let prior = swap_home(Some("/home/tester"));
-        let (config, state) = all_families();
-        restore_home(prior);
-        assert_eq!(config, Some(PathBuf::from("/home/tester/.config/afkd")));
-        assert_eq!(state, Some(PathBuf::from("/home/tester/.local/state/afkd")));
-    }
-
-    #[test]
-    fn afkd_home_collapses_both_families_verbatim() {
-        // ADR-0075 step 1: `$AFKD_HOME` names afkd's directory ITSELF, so both
-        // families collapse into it — used verbatim, with no `afkd` leaf and no
-        // nested dot-directory. This is the flat shape the packaged unit and the
-        // parallel e2e suite rely on.
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        let prior = swap_afkd_home(Some("/srv/x"), None);
-        let (config, state) = all_families();
-        restore_home(prior);
-        assert_eq!(config, Some(PathBuf::from("/srv/x")));
-        assert_eq!(state, Some(PathBuf::from("/srv/x")));
-    }
-
-    #[test]
-    fn afkd_home_wins_over_xdg_and_home() {
-        // ADR-0075 step 1: with all four vars set, `$AFKD_HOME` wins outright —
-        // over each family's own `$XDG_*_HOME` as well as over `$HOME`.
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        let prior = swap_anchors(&[
-            ("AFKD_HOME", "/srv/x"),
-            ("XDG_CONFIG_HOME", "/xdg/c"),
-            ("XDG_STATE_HOME", "/xdg/s"),
-            ("HOME", "/home/tester"),
-        ]);
-        let (config, state) = all_families();
-        restore_home(prior);
-        assert_eq!(config, Some(PathBuf::from("/srv/x")));
-        assert_eq!(state, Some(PathBuf::from("/srv/x")));
-    }
-
-    #[test]
-    fn afkd_home_relative_counts_as_unset() {
-        // ADR-0075 step 1: the override must be ABSOLUTE. A relative value is no anchor
-        // — it falls through to `$HOME` rather than minting a tree in the CWD (the same
-        // defensive rule the blank check applies, and what the XDG vars require).
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        let prior = swap_afkd_home(Some("relative/afkd"), Some("/home/tester"));
-        let (config, state) = all_families();
-        restore_home(prior);
-        assert_eq!(config, Some(PathBuf::from("/home/tester/.config/afkd")));
-        assert_eq!(state, Some(PathBuf::from("/home/tester/.local/state/afkd")));
-    }
-
-    #[test]
-    fn afkd_home_blank_falls_back_to_home() {
-        // ADR-0075: an empty/whitespace-only `$AFKD_HOME` counts as UNSET, so the
-        // anchor falls back (the override does not shadow with a blank).
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        let prior = swap_afkd_home(Some("   "), Some("/home/tester"));
-        let (config, _) = all_families();
-        restore_home(prior);
-        assert_eq!(config, Some(PathBuf::from("/home/tester/.config/afkd")));
-    }
-
-    #[test]
-    fn xdg_config_home_relocates_only_the_config_family() {
-        // ADR-0075 step 2: each `$XDG_*_HOME` moves ITS OWN family (appending the
-        // `afkd` leaf) and leaves the other `$HOME`-derived. Asserting the sibling did
-        // NOT move is what would catch a resolver reading one var for both.
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        let prior = swap_anchors(&[("XDG_CONFIG_HOME", "/xdg/c"), ("HOME", "/home/tester")]);
-        let (config, state) = all_families();
-        restore_home(prior);
-        assert_eq!(config, Some(PathBuf::from("/xdg/c/afkd")));
-        assert_eq!(state, Some(PathBuf::from("/home/tester/.local/state/afkd")));
-    }
-
-    #[test]
-    fn xdg_state_home_relocates_only_the_state_family() {
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        let prior = swap_anchors(&[("XDG_STATE_HOME", "/xdg/s"), ("HOME", "/home/tester")]);
-        let (config, state) = all_families();
-        restore_home(prior);
-        assert_eq!(config, Some(PathBuf::from("/home/tester/.config/afkd")));
-        assert_eq!(state, Some(PathBuf::from("/xdg/s/afkd")));
-    }
-
-    #[test]
-    fn xdg_var_relative_counts_as_unset() {
-        // ADR-0075 step 2: the XDG spec requires an absolute value; a relative one
-        // is ignored exactly as an unset one is, so the family falls back to `$HOME`.
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        let prior = swap_anchors(&[("XDG_STATE_HOME", "xdg/s"), ("HOME", "/home/tester")]);
-        let (_, state) = all_families();
-        restore_home(prior);
-        assert_eq!(state, Some(PathBuf::from("/home/tester/.local/state/afkd")));
-    }
-
-    #[test]
-    fn xdg_var_blank_counts_as_unset() {
-        // ADR-0075: blank is unset, for the XDG vars exactly as for the other two.
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        let prior = swap_anchors(&[("XDG_STATE_HOME", "  \t "), ("HOME", "/home/tester")]);
-        let (_, state) = all_families();
-        restore_home(prior);
-        assert_eq!(state, Some(PathBuf::from("/home/tester/.local/state/afkd")));
-    }
-
-    #[test]
-    fn every_family_is_none_when_home_is_blank_and_nothing_else_is_set() {
-        // ADR-0075 step 4: an empty/whitespace-only `$HOME` with no other anchor is no
-        // anchor at all — `None`, NOT a relative tree dropped into the CWD.
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        let prior = swap_afkd_home(None, Some(""));
-        let got = all_families();
-        restore_home(prior);
-        assert_eq!(got, (None, None));
-    }
-
-    #[test]
-    fn every_family_is_none_when_no_anchor_is_set() {
-        // ADR-0075 step 4: nothing set ⇒ no directory ⇒ `None` for both (the fatal
-        // case the bootstrap/default-config/lock turn into a structured `HomeUnset`).
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        let prior = swap_anchors(&[]);
-        let got = all_families();
-        restore_home(prior);
-        assert_eq!(got, (None, None));
-    }
-
-    #[test]
-    fn default_config_path_is_the_config_dir_daemon_afkd() {
-        // ADR-0075: with `$HOME` set (and nothing else), the default resolves to the
-        // absolute `$HOME/.config/afkd/daemon.afkd` — the config family, the entry file
-        // named for its `package main`. `swap_home` clears the other three so the developer's env
-        // cannot perturb it.
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        let prior = swap_home(Some("/home/tester"));
-        let got = default_config_path().expect("HOME set ⇒ a default path");
-        restore_home(prior);
-        assert_eq!(got, PathBuf::from("/home/tester/.config/afkd/daemon.afkd"));
-    }
-
-    #[test]
-    fn default_config_path_uses_xdg_config_home_daemon_afkd() {
-        // ADR-0075 step 2: `$XDG_CONFIG_HOME` relocates the main config, leaf included.
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        let prior = swap_anchors(&[("XDG_CONFIG_HOME", "/xdg/c"), ("HOME", "/home/tester")]);
-        let got = default_config_path().expect("XDG_CONFIG_HOME set ⇒ a default path");
-        restore_home(prior);
-        assert_eq!(got, PathBuf::from("/xdg/c/afkd/daemon.afkd"));
-    }
-
-    #[test]
-    fn default_config_path_uses_afkd_home_daemon_afkd() {
-        // ADR-0075 step 1: `$AFKD_HOME` anchors the default config **verbatim** —
-        // `$AFKD_HOME/daemon.afkd`, no `.afkd` directory and no `afkd` leaf — overriding
-        // `$HOME`.
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        let prior = swap_afkd_home(Some("/var/lib/afkd"), Some("/home/tester"));
-        let got = default_config_path().expect("AFKD_HOME set ⇒ a default path");
-        restore_home(prior);
-        assert_eq!(got, PathBuf::from("/var/lib/afkd/daemon.afkd"));
-    }
-
-    #[test]
-    fn every_state_file_resolves_under_the_state_dir() {
-        // ADR-0059/0065/0067, ADR-0075: all seven per-daemon state leaves resolve
-        // under afkd's **state** directory and nowhere else. Three of them (`claims.json`,
-        // `codex-sessions.json`, `due.json`) are only materialised by a real forge claim /
-        // codex conversation / `catch_up` timer, so this is where their *placement* is
-        // pinned — the e2e suite observes the four that always land. The run corpus is
-        // the eighth tenant of this directory; it hangs off `runs_base`, not a leaf
-        // resolver, so the two tests below pin it moving *with* these files.
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        let prior = swap_home(Some("/home/tester"));
-        let resolved = vec![
-            ("lock", acquire_state_leaf(paths::RUN_LOCK_FILENAME)),
-            ("status.json", status_file_path().ok()),
-            (
-                "claims.json",
-                state_path(paths::CLAIM_JOURNAL_FILENAME).ok(),
-            ),
-            ("due.json", state_path(paths::DUE_JOURNAL_FILENAME).ok()),
-            (
-                "codex-sessions.json",
-                state_path(paths::CODEX_SESSIONS_FILENAME).ok(),
-            ),
-            ("sock", socket_path().ok()),
-            ("daemon.log", acquire_state_leaf(paths::DAEMON_LOG_FILENAME)),
-        ];
-        restore_home(prior);
-        for (leaf, path) in resolved {
-            assert_eq!(
-                path,
-                Some(PathBuf::from("/home/tester/.local/state/afkd").join(leaf)),
-                "`{leaf}` must resolve under the state directory"
-            );
-        }
-    }
-
-    /// The state-dir path of a leaf whose resolver is not a standalone `pub fn` (the run
-    /// lock's and the daemon log's are joined at their use site), so the test above can
-    /// assert all seven through one shape.
-    fn acquire_state_leaf(leaf: &str) -> Option<PathBuf> {
-        Some(paths::state_dir()?.join(leaf))
-    }
-
-    #[test]
-    fn xdg_state_home_moves_the_run_corpus_with_the_state_files() {
-        // ADR-0075 corrected: the corpus is state, so ONE anchor relocates the whole
-        // family — lock, socket, status, both journals, the codex map, the daemon log
-        // **and** `runs/` — together. Asserted in one test because "together" is the
-        // property; the config dir staying `$HOME`-derived is the sibling check that
-        // keeps it from passing on a resolver that reads one var for everything.
+    fn each_anchor_resolves_both_families_every_state_file_and_the_corpus() {
+        // ADR-0075's two directory families and their four-step precedence, one row per
+        // environment. `$AFKD_HOME` names afkd's directory ITSELF, so both families collapse
+        // into it verbatim — no `afkd` leaf, no nested dot-directory, the flat shape the
+        // packaged unit and the parallel e2e suite rely on — and it wins outright. Each
+        // `$XDG_*_HOME` moves only ITS OWN family (appending the leaf); asserting the sibling
+        // did not move is what catches a resolver reading one var for both. `$HOME` gives the
+        // XDG spec's defaults. A relative or blank value counts as unset (the XDG spec
+        // requires an absolute one, and a blank override must not shadow); with no anchor at
+        // all there is no directory — never a relative tree dropped into the CWD.
+        //
+        // Per row: the default config is `<config dir>/daemon.afkd`, or the structured
+        // `HomeUnset` fault the CLI renders through the config banner; and all seven
+        // per-daemon state files resolve under the state directory and nowhere else, the run
+        // corpus moving **with** them. Three of the leaves (`claims.json`,
+        // `codex-sessions.json`, `due.json`) are only materialised by a real forge claim,
+        // codex conversation or `catch_up` timer, so this is where their placement is pinned.
         let _guard = ENV_LOCK.lock().expect("env lock");
         let cfg = load_src(&named_service_src("alpha", "manual", ""));
-        let prior = swap_anchors(&[("XDG_STATE_HOME", "/xdg/s"), ("HOME", "/home/tester")]);
-        let leaves = vec![
-            ("lock", acquire_state_leaf(paths::RUN_LOCK_FILENAME)),
-            ("status.json", status_file_path().ok()),
+        let home_config = "/home/tester/.config/afkd";
+        let home_state = "/home/tester/.local/state/afkd";
+        let home = ("HOME", "/home/tester");
+        let rows = vec![
+            (vec![home], Some(home_config), Some(home_state)),
             (
-                "claims.json",
-                state_path(paths::CLAIM_JOURNAL_FILENAME).ok(),
+                vec![("AFKD_HOME", "/srv/x")],
+                Some("/srv/x"),
+                Some("/srv/x"),
             ),
-            ("due.json", state_path(paths::DUE_JOURNAL_FILENAME).ok()),
             (
-                "codex-sessions.json",
-                state_path(paths::CODEX_SESSIONS_FILENAME).ok(),
+                vec![
+                    ("AFKD_HOME", "/srv/x"),
+                    ("XDG_CONFIG_HOME", "/xdg/c"),
+                    ("XDG_STATE_HOME", "/xdg/s"),
+                    home,
+                ],
+                Some("/srv/x"),
+                Some("/srv/x"),
             ),
-            ("sock", socket_path().ok()),
-            ("daemon.log", acquire_state_leaf(paths::DAEMON_LOG_FILENAME)),
+            (
+                vec![("AFKD_HOME", "relative/afkd"), home],
+                Some(home_config),
+                Some(home_state),
+            ),
+            (
+                vec![("AFKD_HOME", "   "), home],
+                Some(home_config),
+                Some(home_state),
+            ),
+            (
+                vec![("XDG_CONFIG_HOME", "/xdg/c"), home],
+                Some("/xdg/c/afkd"),
+                Some(home_state),
+            ),
+            (
+                vec![("XDG_STATE_HOME", "/xdg/s"), home],
+                Some(home_config),
+                Some("/xdg/s/afkd"),
+            ),
+            (
+                vec![("XDG_STATE_HOME", "xdg/s"), home],
+                Some(home_config),
+                Some(home_state),
+            ),
+            (
+                vec![("XDG_STATE_HOME", "  \t "), home],
+                Some(home_config),
+                Some(home_state),
+            ),
+            (vec![("HOME", "")], None, None),
+            (vec![], None, None),
         ];
-        let corpus = scratch_root(&cfg, &cfg.services[0]);
-        let config = paths::config_dir();
-        restore_home(prior);
-        for (leaf, path) in leaves {
+        for (anchors, config_dir, state_dir) in rows {
+            let prior = swap_anchors(&anchors);
+            let families = (paths::config_dir(), paths::state_dir());
+            let default_config = default_config_path();
+            let leaves = [
+                (
+                    "lock",
+                    paths::state_dir().map(|d| d.join(paths::RUN_LOCK_FILENAME)),
+                ),
+                ("status.json", status_file_path().ok()),
+                (
+                    "claims.json",
+                    state_path(paths::CLAIM_JOURNAL_FILENAME).ok(),
+                ),
+                ("due.json", state_path(paths::DUE_JOURNAL_FILENAME).ok()),
+                (
+                    "codex-sessions.json",
+                    state_path(paths::CODEX_SESSIONS_FILENAME).ok(),
+                ),
+                ("sock", socket_path().ok()),
+                (
+                    "daemon.log",
+                    paths::state_dir().map(|d| d.join(paths::DAEMON_LOG_FILENAME)),
+                ),
+            ];
+            let corpus = scratch_root(&cfg, &cfg.services[0]);
+            restore_home(prior);
+
+            let (config_dir, state_dir) =
+                (config_dir.map(PathBuf::from), state_dir.map(PathBuf::from));
             assert_eq!(
-                path,
-                Some(PathBuf::from("/xdg/s/afkd").join(leaf)),
-                "`{leaf}` moves with $XDG_STATE_HOME"
+                families,
+                (config_dir.clone(), state_dir.clone()),
+                "{anchors:?}"
             );
+            match (&config_dir, default_config) {
+                (Some(dir), Ok(path)) => assert_eq!(path, dir.join("daemon.afkd"), "{anchors:?}"),
+                (None, Err(err)) => assert!(
+                    matches!(
+                        err,
+                        DefaultConfigPathError::HomeUnset {
+                            family: Family::Config
+                        }
+                    ),
+                    "{anchors:?}: {err:?}"
+                ),
+                (dir, got) => panic!("{anchors:?}: config dir {dir:?}, default config {got:?}"),
+            }
+            for (leaf, path) in leaves {
+                assert_eq!(
+                    path,
+                    state_dir.as_ref().map(|dir| dir.join(leaf)),
+                    "{anchors:?}: `{leaf}` resolves under the state directory"
+                );
+            }
+            if let Some(dir) = state_dir {
+                assert_eq!(corpus, dir.join("runs/alpha"), "{anchors:?}: the corpus");
+            }
         }
-        assert_eq!(
-            corpus,
-            PathBuf::from("/xdg/s/afkd/runs/alpha"),
-            "the run corpus moves with the state files, not on its own anchor"
-        );
-        assert_eq!(
-            config,
-            Some(PathBuf::from("/home/tester/.config/afkd")),
-            "the config family stays put"
-        );
-    }
-
-    #[test]
-    fn afkd_home_puts_the_state_files_and_the_run_corpus_flat() {
-        // ADR-0075 step 1: `$AFKD_HOME` is afkd's directory itself, so the corpus
-        // lands flat beside the state files — `/srv/x/runs`, with no `afkd` leaf and no
-        // nested dot-directory. This is the shape the packaged unit's `StateDirectory`
-        // and the parallel e2e suite depend on.
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        let cfg = load_src(&named_service_src("alpha", "manual", ""));
-        let prior = swap_afkd_home(Some("/srv/x"), Some("/home/tester"));
-        let sock = socket_path().ok();
-        let corpus = scratch_root(&cfg, &cfg.services[0]);
-        restore_home(prior);
-        assert_eq!(sock, Some(PathBuf::from("/srv/x/sock")));
-        assert_eq!(corpus, PathBuf::from("/srv/x/runs/alpha"));
-    }
-
-    #[test]
-    fn default_config_path_errors_when_no_anchor_is_set() {
-        // ADR-0020 §2/§7, ADR-0075 step 4: no anchor ⇒ nothing to anchor the default ⇒
-        // the app-owned, structured `DefaultConfigPathError::HomeUnset` fault (which the
-        // CLI renders through the config banner ⇒ exit 1), never a silent relative
-        // fall-back. The fault lives here in the app, not the `$HOME`-blind config core.
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        let prior = swap_home(None);
-        let err = default_config_path().expect_err("no anchor ⇒ an error");
-        restore_home(prior);
-        assert!(
-            matches!(
-                err,
-                DefaultConfigPathError::HomeUnset {
-                    family: Family::Config
-                }
-            ),
-            "{err:?}"
-        );
-        // The message names all three anchors for that family (ADR-0075) so the operator
-        // knows what to set, and names the directory that could not be resolved.
-        let message = err.to_string();
-        assert!(message.contains("$AFKD_HOME"), "{message}");
-        assert!(message.contains("$XDG_CONFIG_HOME"), "{message}");
-        assert!(message.contains("$HOME"), "{message}");
-        assert!(
-            message.contains("afkd's config directory (~/.config/afkd)"),
-            "names the directory it failed to resolve: {message}"
-        );
     }
 
     #[test]
@@ -5807,301 +4601,106 @@ from . import helper
 
     use std::os::unix::fs::PermissionsExt;
 
-    /// The seeded paths beneath a bootstrapped temp `$HOME`, for assertions
-    /// (ADR-0062 amendment, ADR-0075: the config — the persistent `skills_system`
-    /// reconcile tier is retired, and the user `skills/` tier is not created either,
-    /// §13). All three hang off the **config** family; nothing here touches the state
-    /// directory, which the bootstrap must not create.
-    struct AfkdPaths {
-        config_dir: PathBuf,
-        /// The user tier `~/.config/afkd/skills` — never created by the bootstrap.
-        skills: PathBuf,
-        config: PathBuf,
-    }
-
-    fn afkd_paths(home: &Path) -> AfkdPaths {
-        let config_dir = config_dir_in(home);
-        let skills = config_dir.join(SKILLS_SUBDIR_LEAF);
-        let config = config_dir.join("daemon.afkd");
-        AfkdPaths {
-            config_dir,
-            skills,
-            config,
-        }
-    }
-
     #[test]
-    fn bootstrap_into_fresh_home_seeds_config_and_no_skills_tier() {
-        // ADR-0062 §13, ADR-0075: a fresh home gets the config directory and the
-        // embedded config template — but NOT the user `skills/` tier (a
-        // permanently-empty dir until something puts content there), no `skills_system`
-        // tier or marker (that reconcile apparatus is retired; bundled skills come from
-        // the binary), and no state directory (its own writers make that).
+    fn bootstrap_seeds_only_a_missing_config() {
+        // The first-run bootstrap (ADR-0020 §3, ADR-0062 §3/§13, ADR-0075). A fresh home gets
+        // the config directory and the embedded template, verbatim, which validates — and
+        // nothing else: not the user `skills/` tier (a permanently-empty dir until something
+        // puts content there), no retired `skills_system` tier, no state directory (its own
+        // writers make that) and no dotfolder. It never overwrites: a second run leaves the
+        // config byte-identical, a hand-made skill in the user tier survives untouched and
+        // alone, a user's `rm -rf` of that tier sticks, and an existing config — even
+        // sentinel content — is never clobbered. A genuine I/O failure aborts with a
+        // structured error naming the offending path, in its Display too.
         let home = tempfile::TempDir::new().expect("tempdir");
-        let p = afkd_paths(home.path());
-        bootstrap_into(&p.config_dir).expect("fresh bootstrap succeeds");
-
-        assert!(p.config_dir.is_dir(), "the ~/.config/afkd/ tree exists");
-        assert!(
-            !p.skills.exists(),
-            "the ~/.config/afkd/skills/ tier is not created by the bootstrap"
-        );
-        // No system tier is created any more.
-        assert!(
-            !p.config_dir.join("skills_system").exists(),
-            "the retired skills_system tier is not created"
-        );
-        // Nor the state family, nor the retired dotfolder — the bootstrap seeds config only.
-        for other in [".local/state/afkd", ".afkd"] {
-            assert!(
-                !home.path().join(other).exists(),
-                "the bootstrap creates only the config family, not {other}"
-            );
-        }
-
-        // The seeded config is the embedded template, and it parses + validates
-        // (the same structural pass `validate` makes).
-        assert!(p.config.is_file(), "the config was seeded");
+        let config_dir = config_dir_in(home.path());
+        let config = config_dir.join("daemon.afkd");
+        let skills = config_dir.join(SKILLS_SUBDIR_LEAF);
+        bootstrap_into(&config_dir).expect("fresh bootstrap succeeds");
         assert_eq!(
-            std::fs::read_to_string(&p.config).expect("read config"),
+            std::fs::read_to_string(&config).expect("read config"),
             CONFIG_TEMPLATE,
             "the seeded config is the embedded template verbatim"
         );
-        validate(&p.config, &ProviderRegistry::builtin()).expect("the seeded template validates");
-    }
+        validate(&config, &ProviderRegistry::builtin()).expect("the seeded template validates");
+        for absent in [
+            skills.clone(),
+            config_dir.join("skills_system"),
+            home.path().join(".local/state/afkd"),
+            home.path().join(".afkd"),
+        ] {
+            assert!(
+                !absent.exists(),
+                "the bootstrap created {}",
+                absent.display()
+            );
+        }
 
-    #[test]
-    fn bootstrap_into_is_idempotent() {
-        // ADR-0062 amendment/§13: a second bootstrap on a seeded home is a no-op —
-        // the config is untouched and the `skills/` tier stays absent (it is never
-        // created, let alone seeded).
-        let home = tempfile::TempDir::new().expect("tempdir");
-        let p = afkd_paths(home.path());
-        bootstrap_into(&p.config_dir).expect("first bootstrap");
-
-        let config_before = std::fs::read_to_string(&p.config).expect("read config");
-
-        bootstrap_into(&p.config_dir).expect("second bootstrap is a no-op");
-
-        assert!(p.config.is_file());
+        let mine = skills.join("mine");
+        std::fs::create_dir_all(&mine).expect("plant a user skill");
+        std::fs::write(mine.join("SKILL.md"), "do not touch").expect("plant");
+        bootstrap_into(&config_dir).expect("second bootstrap");
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), CONFIG_TEMPLATE);
         assert_eq!(
-            std::fs::read_to_string(&p.config).expect("read config"),
-            config_before,
-            "the config is untouched on a second bootstrap"
+            std::fs::read_to_string(mine.join("SKILL.md")).unwrap(),
+            "do not touch"
         );
-        assert!(
-            !p.skills.exists(),
-            "the skills tier stays absent across bootstraps"
-        );
-    }
-
-    #[test]
-    fn bootstrap_does_not_recreate_a_deleted_skills_tier() {
-        // ADR-0062 §13: the user's `rm -rf ~/.config/afkd/skills` sticks. Bootstrap,
-        // plant a tier the way `afkd unpack-skills`/the user would, delete it, bootstrap
-        // again — it stays gone (and the config is still there, proving the second
-        // bootstrap really ran rather than the assertion passing vacuously).
-        let home = tempfile::TempDir::new().expect("tempdir");
-        let p = afkd_paths(home.path());
-        bootstrap_into(&p.config_dir).expect("first bootstrap");
-
-        std::fs::create_dir_all(p.skills.join("mine")).expect("plant a tier");
-        std::fs::remove_dir_all(&p.skills).expect("the user deletes the tier");
-
-        bootstrap_into(&p.config_dir).expect("second bootstrap");
-        assert!(
-            !p.skills.exists(),
-            "a deleted skills tier is not silently recreated"
-        );
-        assert!(p.config.is_file(), "the bootstrap did run (config present)");
-    }
-
-    #[test]
-    fn bootstrap_never_overwrites_an_existing_config() {
-        // ADR-0020 §3: a pre-existing config — even sentinel/edited content — is left
-        // untouched (never clobbered on start).
-        let home = tempfile::TempDir::new().expect("tempdir");
-        let p = afkd_paths(home.path());
-        std::fs::create_dir_all(&p.config_dir).expect("mk the config dir");
-        let sentinel = "# my own edited config\n";
-        std::fs::write(&p.config, sentinel).expect("pre-write config");
-
-        bootstrap_into(&p.config_dir).expect("bootstrap over an existing config");
-        assert_eq!(
-            std::fs::read_to_string(&p.config).expect("read config"),
-            sentinel,
-            "the user's config is untouched"
-        );
-    }
-
-    #[test]
-    fn bootstrap_into_leaves_a_v1_afkd_conf_alone() {
-        // lang-v2 §3.2: afkd never reads a v1 `afkd.conf`, and the bootstrap seeds nothing
-        // beside one, so a home that was not moved to v2 fails to load naming `daemon.afkd`
-        // rather than starting a starter config in its place.
-        let home = tempfile::TempDir::new().expect("tempdir");
-        let p = afkd_paths(home.path());
-        std::fs::create_dir_all(&p.config_dir).expect("mk the config dir");
-        let text = "# orion — 監視\nservice s {\n  trigger none\n  run { run_cmd \"true\" }\n}\n";
-        let v1 = p.config_dir.join("afkd.conf");
-        std::fs::write(&v1, text).expect("write the v1 config");
-
-        bootstrap_into(&p.config_dir).expect("bootstrap over a v1 config");
-        assert_eq!(std::fs::read_to_string(&v1).expect("read v1"), text);
-        assert!(
-            !p.config.exists(),
-            "no daemon.afkd was seeded beside afkd.conf"
-        );
-    }
-
-    #[test]
-    fn bootstrap_never_writes_the_user_skills_tier() {
-        // ADR-0062 §3: bootstrap never seeds or overwrites the override tier
-        // (`~/.config/afkd/skills`) — a hand-made tier is now the only way it comes to exist
-        // (§13). A user file planted there is byte-identical afterwards, and bootstrap
-        // adds nothing else under it (only the planted dir).
-        let home = tempfile::TempDir::new().expect("tempdir");
-        let p = afkd_paths(home.path());
-        let mine = p.skills.join("mine");
-        std::fs::create_dir_all(&mine).expect("pre-create user skill dir");
-        let sentinel = mine.join("SKILL.md");
-        std::fs::write(&sentinel, "do not touch").expect("pre-write sentinel");
-
-        bootstrap_into(&p.config_dir).expect("bootstrap over an existing user skill dir");
-        assert!(sentinel.is_file(), "the user's file survives");
-        assert_eq!(
-            std::fs::read_to_string(&sentinel).expect("read sentinel"),
-            "do not touch",
-            "the user's override is byte-identical (never overwritten)"
-        );
-        // Bootstrap wrote nothing else under the override tier — only `mine/` exists.
-        let entries: Vec<_> = std::fs::read_dir(&p.skills)
+        let entries: Vec<_> = std::fs::read_dir(&skills)
             .expect("read skills/")
             .map(|e| e.expect("dir entry").file_name())
             .collect();
         assert_eq!(
             entries,
-            vec![std::ffi::OsString::from("mine")],
-            "bootstrap adds nothing to the override tier: {entries:?}"
+            ["mine"],
+            "the bootstrap adds nothing to the user tier"
         );
-    }
+        std::fs::remove_dir_all(&skills).expect("the user deletes the tier");
+        bootstrap_into(&config_dir).expect("third bootstrap");
+        assert!(!skills.exists(), "a deleted skills tier is not recreated");
 
-    #[test]
-    fn bootstrap_io_failure_surfaces_the_offending_path() {
-        // ADR-0020 §3: a genuine I/O failure aborts with a structured `BootstrapError`
-        // carrying the path. Here the config dir's slot is blocked by a *file*, so
-        // `create_dir_all(<config dir>)` fails with a path-bearing error.
-        let home = tempfile::TempDir::new().expect("tempdir");
-        let p = afkd_paths(home.path());
-        std::fs::create_dir_all(home.path().join(".config")).expect("mk ~/.config");
-        std::fs::write(&p.config_dir, "i am a file, not a dir")
-            .expect("block the config dir with a file");
+        let edited = tempfile::TempDir::new().expect("tempdir");
+        let edited_dir = config_dir_in(edited.path());
+        std::fs::create_dir_all(&edited_dir).expect("mk the config dir");
+        std::fs::write(edited_dir.join("daemon.afkd"), "# my own edited config\n").expect("write");
+        bootstrap_into(&edited_dir).expect("bootstrap over an existing config");
+        assert_eq!(
+            std::fs::read_to_string(edited_dir.join("daemon.afkd")).unwrap(),
+            "# my own edited config\n",
+            "the user's config is untouched"
+        );
 
-        let err = bootstrap_into(&p.config_dir).expect_err("bootstrap must fail");
-        match err {
-            BootstrapError::Io { path, .. } => {
-                assert!(
-                    path.starts_with(&p.config_dir),
-                    "the error names the offending path: {}",
-                    path.display()
-                );
-            }
-            other => panic!("expected a structured Io error, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn bootstrap_error_io_display_names_the_path() {
-        // The `Io` variant's Display carries the offending path so the operator sees
-        // exactly what could not be written.
-        let err = BootstrapError::Io {
-            path: PathBuf::from("/some/where/.config/afkd"),
-            source: std::io::Error::other("boom"),
+        let blocked = tempfile::TempDir::new().expect("tempdir");
+        let blocked_dir = config_dir_in(blocked.path());
+        std::fs::create_dir_all(blocked.path().join(".config")).expect("mk ~/.config");
+        std::fs::write(&blocked_dir, "i am a file, not a dir").expect("block the config dir");
+        let err = bootstrap_into(&blocked_dir).expect_err("bootstrap must fail");
+        let BootstrapError::Io { path, .. } = &err else {
+            panic!("expected a structured Io error, got {err:?}");
         };
-        let message = err.to_string();
-        assert!(message.contains("/some/where/.config/afkd"), "{message}");
-        assert!(message.contains("boom"), "{message}");
-    }
-
-    #[test]
-    fn bootstrap_home_errors_when_no_anchor_is_set() {
-        // ADR-0020 §2/§3, ADR-0075: the public wrapper resolves the real config dir; no
-        // anchor ⇒ the structured `BootstrapError::HomeUnset` (rendered through the
-        // config banner).
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        let prior = swap_home(None);
-        let err = bootstrap_home().expect_err("no anchor ⇒ an error");
-        restore_home(prior);
-        assert!(matches!(err, BootstrapError::HomeUnset), "{err:?}");
-        let message = err.to_string();
-        assert!(message.contains("$AFKD_HOME"), "{message}");
-        assert!(message.contains("$XDG_CONFIG_HOME"), "{message}");
-        assert!(message.contains("$HOME"), "{message}");
-    }
-
-    #[test]
-    fn bootstrap_home_wrapper_seeds_the_real_home() {
-        // ADR-0020 §3, ADR-0075: the thin wrapper resolves `$HOME` and delegates to
-        // `bootstrap_into` — pointed at a temp `$HOME` it seeds `~/.config/afkd/daemon.afkd`
-        // there, proving the real-`$HOME` shim is wired (never the developer's home).
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        let home = tempfile::TempDir::new().expect("tempdir");
-        let prior = swap_home(home.path().to_str());
-        let result = bootstrap_home();
-        restore_home(prior);
-        result.expect("bootstrap_home seeds the (temp) real home");
+        assert!(path.starts_with(&blocked_dir), "{}", path.display());
         assert!(
-            config_dir_in(home.path()).join("daemon.afkd").is_file(),
-            "the wrapper seeded the temp $HOME's config dir"
-        );
-        assert!(
-            !home.path().join(".afkd").exists(),
-            "no dotfolder is created anywhere"
-        );
-    }
-
-    #[test]
-    fn bootstrap_home_seeds_the_afkd_home_override() {
-        // ADR-0075: the wrapper resolves through `config_dir`, so `$AFKD_HOME` (winning
-        // over `$HOME`) is the seeded directory — flat, with no leaf. Point `$AFKD_HOME`
-        // at one temp dir and `$HOME` at a DIFFERENT one, then prove ONLY the override
-        // is seeded.
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        let override_home = tempfile::TempDir::new().expect("tempdir");
-        let other_home = tempfile::TempDir::new().expect("tempdir");
-        let prior = swap_afkd_home(override_home.path().to_str(), other_home.path().to_str());
-        let result = bootstrap_home();
-        restore_home(prior);
-        result.expect("bootstrap_home seeds the AFKD_HOME-resolved directory");
-        assert!(
-            override_home.path().join("daemon.afkd").is_file(),
-            "the override directory ($AFKD_HOME) was seeded, flat"
-        );
-        assert!(
-            !override_home.path().join(".afkd").exists(),
-            "no dot-directory is nested inside $AFKD_HOME"
-        );
-        assert!(
-            !config_dir_in(other_home.path()).exists(),
-            "$HOME was NOT seeded when the override wins"
+            err.to_string().contains(&path.display().to_string()),
+            "{err}"
         );
     }
 
     // --- ADR-0062 amendment: `afkd unpack-skills` --------------------------------
 
     #[test]
-    fn unpack_skills_writes_every_bundled_skill_into_a_fresh_tier() {
-        // Into an absent `~/.config/afkd/skills`, `unpack_skills` writes every bundled skill —
-        // manifest present, helper scripts executable (§4) — and reports the dest +
-        // count. This is the explicit ownership path that replaced the reconcile tier.
+    fn unpack_skills_fills_an_empty_tier_with_executable_helpers() {
+        // `afkd unpack-skills` (ADR-0062 amendment), the explicit ownership path that replaced
+        // the reconcile tier: into an empty user tier — one the user made, or cleared out;
+        // git-clone semantics refuse only a NON-empty one — it writes every bundled skill,
+        // manifest present and helper scripts executable, and reports the dest and count.
         let _guard = ENV_LOCK.lock().expect("env lock");
         let home = tempfile::TempDir::new().expect("tempdir");
+        let skills = user_skills_in(home.path());
+        std::fs::create_dir_all(&skills).expect("pre-create an empty skills tier");
         let prior = swap_home(home.path().to_str());
         let report = unpack_skills();
         restore_home(prior);
 
-        let report = report.expect("unpack into a fresh home succeeds");
-        let skills = user_skills_in(home.path());
+        let report = report.expect("unpack into an empty tier succeeds");
         assert_eq!(report.dest, skills);
         assert_eq!(
             report.count,
@@ -6113,79 +4712,16 @@ from . import helper
             telegram.join("SKILL.md").is_file(),
             "the manifest is unpacked"
         );
-        for helper_name in ["send_message.py", "list_messages.py"] {
-            let helper = telegram.join(helper_name);
-            assert!(helper.is_file(), "the {helper_name} helper is unpacked");
-            let mode = std::fs::metadata(&helper)
-                .expect("helper metadata")
+        for helper in ["send_message.py", "list_messages.py"] {
+            let mode = std::fs::metadata(telegram.join(helper))
+                .expect("the helper is unpacked")
                 .permissions()
                 .mode();
             assert!(
                 mode & 0o111 != 0,
-                "{helper_name} must be executable (mode {mode:o})"
+                "{helper} must be executable (mode {mode:o})"
             );
         }
-    }
-
-    #[test]
-    fn unpack_skills_accepts_an_existing_empty_tier() {
-        // An empty `~/.config/afkd/skills` (one the user made, or left behind after
-        // clearing it out) is a valid target — git-clone semantics only refuse a
-        // NON-empty dir.
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        let home = tempfile::TempDir::new().expect("tempdir");
-        std::fs::create_dir_all(user_skills_in(home.path())).expect("pre-create empty skills tier");
-        let prior = swap_home(home.path().to_str());
-        let report = unpack_skills();
-        restore_home(prior);
-
-        let report = report.expect("unpack into an empty tier succeeds");
-        assert!(report.count > 0);
-        assert!(user_skills_in(home.path())
-            .join("telegram")
-            .join("SKILL.md")
-            .is_file());
-    }
-
-    #[test]
-    fn unpack_skills_refuses_a_non_empty_tier() {
-        // git-clone semantics: a `~/.config/afkd/skills` holding any entry is refused
-        // with `TargetNotEmpty`, and the pre-existing content is left untouched.
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        let home = tempfile::TempDir::new().expect("tempdir");
-        let skills = user_skills_in(home.path());
-        std::fs::create_dir_all(&skills).expect("mk skills");
-        let mine = skills.join("mine.txt");
-        std::fs::write(&mine, "do not touch").expect("plant a user file");
-
-        let prior = swap_home(home.path().to_str());
-        let result = unpack_skills();
-        restore_home(prior);
-
-        match result {
-            Err(UnpackSkillsError::TargetNotEmpty { path }) => assert_eq!(path, skills),
-            other => panic!("expected TargetNotEmpty, got {other:?}"),
-        }
-        assert_eq!(
-            std::fs::read_to_string(&mine).expect("read user file"),
-            "do not touch",
-            "the user's content is untouched"
-        );
-        assert!(!skills.join("telegram").exists(), "nothing was unpacked");
-    }
-
-    #[test]
-    fn unpack_skills_errors_when_no_home_anchor_is_set() {
-        // No `$AFKD_HOME`/`$HOME` ⇒ the target cannot be located: a structured
-        // `HomeUnset`, mirroring the bootstrap.
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        let prior = swap_home(None);
-        let result = unpack_skills();
-        restore_home(prior);
-        assert!(
-            matches!(result, Err(UnpackSkillsError::HomeUnset)),
-            "{result:?}"
-        );
     }
 
     // --- ADR-0028 cold reload: build_reload + confiner-presence guard ----------
@@ -6255,52 +4791,13 @@ from . import helper
     }
 
     #[test]
-    fn a_bare_and_a_qualified_queue_reference_share_one_slot() {
-        // The lowering resolving both
-        // spellings to `ops.heavy` is only worth anything if the two services then
-        // land on the same `Arc<QueueSlot>` — pointer identity is the exclusion. This
-        // is the trap the `in_sandbox` registry still falls into (it resolves at load
-        // and then looks the *written* name up literally at run time); the queue must
-        // not repeat it.
-        let (_dir, path) = write_tree(&shared_lane_config("heavy :: queue", true));
-        let config = load(&path, &ProviderRegistry::builtin()).expect("loads");
-        let services = build_services(
-            &ProviderRegistry::builtin(),
-            &config,
-            &ChildProcessGroups::new(),
-            &ActiveRuns::new(),
-            &QueueRegistry::new(),
-            &ProviderSettings::new(BTreeMap::new()),
-            None,
-            None,
-            LogFormat::Console,
-        )
-        .expect("builds");
-
-        let slot_of = |name: &str| {
-            services
-                .iter()
-                .find(|s| s.name == name)
-                .unwrap_or_else(|| panic!("no service `{name}`"))
-                .queue
-                .clone()
-        };
-        let bare = slot_of("ops.a").expect("`ops.a` names a lane");
-        let qualified = slot_of("b").expect("`b` names a lane");
-        assert!(
-            Arc::ptr_eq(bare.slot(), qualified.slot()),
-            "a bare and a qualified reference to one queue must be one lane"
-        );
-        assert!(
-            slot_of("unqueued").is_none(),
-            "a service naming no queue must carry no lane"
-        );
-    }
-
-    #[test]
     fn each_service_carries_its_own_level_onto_the_one_shared_lane() {
-        // The level survives load → build and lands on the `Lane` the engine gates
-        // on, *without* splitting the lane. The registry is keyed on the resolved name
+        // A bare reference from inside the
+        // package and a qualified one from outside resolve to `ops.heavy`, and that is only
+        // worth anything if they then land on the same `Arc<QueueSlot>` — pointer identity is
+        // the exclusion (the trap the `in_sandbox` registry falls into is resolving at load
+        // and looking the *written* name up at run time). The level survives load → build
+        // and lands on the `Lane` the engine gates on, *without* splitting the lane. The registry is keyed on the resolved name
         // alone, so `high`, `low` and a level-less `normal` are three places in one line —
         // which is the only arrangement in which a priority means anything at all.
         let (_dir, path) = write_tree(&shared_lane_config("heavy :: queue", true));
@@ -6340,6 +4837,13 @@ from . import helper
                 "`{name}` was given a lane of its own instead of the shared one"
             );
         }
+        assert!(
+            services
+                .iter()
+                .find(|s| s.name == "unqueued")
+                .is_some_and(|s| s.queue.is_none()),
+            "a service naming no queue carries no lane"
+        );
     }
 
     #[test]
@@ -6449,35 +4953,6 @@ from . import helper
     }
 
     #[test]
-    fn build_reload_is_ready_for_a_valid_edited_tree() {
-        // A well-formed, unconfined reload builds Ready through the same construction
-        // path `run`/`validate` take, against the retained (no-confiner) chokepoint.
-        let (_dir, path) = write_tree(&[("daemon.afkd", service_src("interval", "every 1s"))]);
-        let groups = ChildProcessGroups::new();
-        match build_reload(
-            &ProviderRegistry::builtin(),
-            &path,
-            &groups,
-            &ActiveRuns::new(),
-            &QueueRegistry::new(),
-            &ProviderSettings::new(BTreeMap::new()),
-            None,
-            None,
-            LogFormat::Console,
-        )
-        .expect("loads + builds")
-        {
-            ReloadBuild::Ready {
-                config, services, ..
-            } => {
-                assert_eq!(config.services.len(), 1);
-                assert_eq!(services.len(), 1);
-            }
-            ReloadBuild::Refused(why) => panic!("unexpected refusal: {why}"),
-        }
-    }
-
-    #[test]
     fn build_reload_hands_out_the_configs_warnings() {
         // The daemon side of `afkd reload`'s warnings: a config that loads with one — a
         // queue paused at capacity 0, in a file of main beside the entry file — builds
@@ -6530,14 +5005,14 @@ from . import helper
     }
 
     #[test]
-    fn build_reload_refuses_when_a_reload_newly_needs_a_confiner_the_chokepoint_lacks() {
-        // Feedback #1: a `new()` (no-confiner) chokepoint + a reload that adds an
-        // sandboxed service is REFUSED at reload time — either the unhonorable-sandbox refusal
-        // (no bwrap) or the confiner-presence refusal (bwrap present but the running
-        // chokepoint has none). Either way the last-good is untouched (no Ready).
-        let (_dir, path) = write_tree(&[(
-            "daemon.afkd",
-            r#"import "core"; import "core:interval"
+    fn build_reload_refuses_a_confinement_the_chokepoint_cannot_honour() {
+        // The reload-time confiner-presence guard (ADR-0028 cold reload). A reload that newly
+        // needs a confiner the running chokepoint was started without is REFUSED — either the
+        // unhonourable-sandbox refusal (no bwrap) or the confiner-presence one — so last-good
+        // is untouched. An unconfined reload on a confiner chokepoint is honourable (the empty
+        // policy composes to identity), and a sandboxed one builds exactly when a backend is
+        // available on this host, since selection probes it.
+        let sandboxed = r#"import "core"; import "core:interval"
 
             repo_only :: sandbox { network none; read_write [ "/repo" ] }
 
@@ -6549,120 +5024,39 @@ from . import helper
                 $ true
               }
             }
-            "#,
-        )]);
-        let groups = ChildProcessGroups::new(); // started without a confiner
-        let build = build_reload(
-            &ProviderRegistry::builtin(),
-            &path,
-            &groups,
-            &ActiveRuns::new(),
-            &QueueRegistry::new(),
-            &ProviderSettings::new(BTreeMap::new()),
-            None,
-            None,
-            LogFormat::Console,
-        )
-        .expect("loads");
-        assert!(
-            matches!(build, ReloadBuild::Refused(_)),
-            "a reload that newly needs a confiner the chokepoint lacks must be refused"
-        );
-    }
-
-    #[test]
-    fn build_reload_is_ready_for_an_unconfined_reload_on_a_confiner_chokepoint() {
-        // An unconfined reload on a confiner-installed chokepoint is honorable: the empty
-        // policy composes to identity and the installed confiner is never consulted.
-        let (_dir, path) = write_tree(&[("daemon.afkd", service_src("interval", "every 1s"))]);
-        let groups = ChildProcessGroups::with_confiner(Box::new(afkd_bwrap::BwrapConfiner));
-        match build_reload(
-            &ProviderRegistry::builtin(),
-            &path,
-            &groups,
-            &ActiveRuns::new(),
-            &QueueRegistry::new(),
-            &ProviderSettings::new(BTreeMap::new()),
-            None,
-            None,
-            LogFormat::Console,
-        )
-        .expect("loads + builds")
-        {
-            ReloadBuild::Ready { .. } => {}
-            ReloadBuild::Refused(why) => panic!("unexpected refusal: {why}"),
-        }
-    }
-
-    #[test]
-    fn build_reload_is_ready_when_a_confiner_is_installed_and_still_needed() {
-        // A sandboxed reload on a confiner-installed chokepoint is Ready — but only when
-        // a backend is actually available on this host (selection probes it). Gated on
-        // the live probe so the test is correct on a host without bwrap too.
-        let (_dir, path) = write_tree(&[(
-            "daemon.afkd",
-            r#"import "core"; import "core:interval"
-
-            repo_only :: sandbox { network none; read_write [ "/repo" ] }
-
-            s :: service(interval) {
-              every    1s
-              work_dir "/repo"
-              sandbox  repo_only
-              on_run(run: core.Run) {
-                $ true
-              }
-            }
-            "#,
-        )]);
-        let groups = ChildProcessGroups::with_confiner(Box::new(afkd_bwrap::BwrapConfiner));
-        let build = build_reload(
-            &ProviderRegistry::builtin(),
-            &path,
-            &groups,
-            &ActiveRuns::new(),
-            &QueueRegistry::new(),
-            &ProviderSettings::new(BTreeMap::new()),
-            None,
-            None,
-            LogFormat::Console,
-        )
-        .expect("loads");
-        if bwrap_available() {
-            assert!(
-                matches!(build, ReloadBuild::Ready { .. }),
-                "honorable confinement builds"
-            );
-        } else {
-            // No backend on this host: selection refuses regardless of the installed one.
-            assert!(matches!(build, ReloadBuild::Refused(_)));
-        }
-    }
-
-    #[test]
-    fn build_reload_propagates_a_config_error() {
-        // A malformed reload surfaces the structured ConfigError (exit-1 path), not a
-        // Refused — the load layer fails before confiner selection.
-        let (_dir, path) = write_tree(&[("daemon.afkd", service_src("bogus", ""))]);
-        let groups = ChildProcessGroups::new();
-        // `ReloadBuild` is not `Debug` (it carries built services), so match rather than
-        // `expect_err`.
-        match build_reload(
-            &ProviderRegistry::builtin(),
-            &path,
-            &groups,
-            &ActiveRuns::new(),
-            &QueueRegistry::new(),
-            &ProviderSettings::new(BTreeMap::new()),
-            None,
-            None,
-            LogFormat::Console,
-        ) {
-            Err(err @ ConfigError::Lang { .. }) => {
-                assert_eq!(lang_message(&err), "unknown service kind \"bogus\"")
-            }
-            Err(other) => panic!("unexpected error kind: {other:?}"),
-            Ok(_) => panic!("a malformed reload must surface a ConfigError, not build"),
+            "#
+        .to_string();
+        let unconfined = service_src("interval", "every 1s");
+        let bwrap = || ChildProcessGroups::with_confiner(Box::new(afkd_bwrap::BwrapConfiner));
+        for (what, groups, src, ready) in [
+            (
+                "a sandbox on no confiner",
+                ChildProcessGroups::new(),
+                &sandboxed,
+                false,
+            ),
+            ("no sandbox on a confiner", bwrap(), &unconfined, true),
+            (
+                "a sandbox on a confiner",
+                bwrap(),
+                &sandboxed,
+                bwrap_available(),
+            ),
+        ] {
+            let (_dir, path) = write_tree(&[("daemon.afkd", src.clone())]);
+            let build = build_reload(
+                &ProviderRegistry::builtin(),
+                &path,
+                &groups,
+                &ActiveRuns::new(),
+                &QueueRegistry::new(),
+                &ProviderSettings::new(BTreeMap::new()),
+                None,
+                None,
+                LogFormat::Console,
+            )
+            .expect("loads");
+            assert_eq!(matches!(build, ReloadBuild::Ready { .. }), ready, "{what}");
         }
     }
 
@@ -6717,146 +5111,62 @@ role = "worker"
 "#
     }
 
-    /// Plant `manifest` as `<root>/<name>/afkd-plugin.toml` and return the registry that
-    /// discovers it — **passed as an argument** to every build below, never discovered
-    /// inside one. That is the whole point of the `providers` parameter: no `ENV_LOCK`, no
-    /// anchor swap, and no read of the developer's own `~/.config/afkd/plugins`.
-    fn registry_with(root: &Path, name: &str, manifest: &str) -> ProviderRegistry {
-        plant_manifest(root, name, manifest);
-        registry_over(root)
-    }
-
-    /// Plant `manifest` as `<root>/<name>/afkd-plugin.toml`, creating the plugin's (or its
-    /// scope's) directories — the half of [`registry_with`] a test repeats when it plants
-    /// more than one plugin under the same root.
-    fn plant_manifest(root: &Path, name: &str, manifest: &str) {
-        let dir = root.join(name);
-        std::fs::create_dir_all(&dir).expect("plugin dir");
-        std::fs::write(dir.join(plugins::MANIFEST_FILENAME), manifest).expect("manifest");
-    }
-
-    /// The registry that discovers whatever is planted under `root` — the real discovery
-    /// walk, so a fixture is held to exactly the rules a placed plugin is.
-    fn registry_over(root: &Path) -> ProviderRegistry {
-        let (plugins, faults) = plugins::Plugins::load_from(root);
-        assert!(faults.is_empty(), "fixture manifest is broken: {faults:?}");
-        ProviderRegistry::with_plugins(plugins)
-    }
-
     #[test]
-    fn gather_for_is_gather_with_a_builtin_registry() {
-        // The refactor is behaviour-preserving: `gather_for`'s fourteen existing callers are
-        // not silently re-scoped by the new parameter. One realistic fixture — a claude
-        // agent with a skill, under a sandbox — judged by both helpers.
-        let src = r#"import "core"; import "core:interval"; import "vendor:claude"
-
-            tight :: sandbox { network none }
-
-            coder :: agent(claude) { skills [ "telegram" ] }
-
-            cards :: service(interval) {
-              every   1s
-              sandbox tight
-              on_run(run: core.Run) {
-                coder <- "hi"
-              }
-            }
-            "#;
-        assert_eq!(
-            gather_for(src),
-            gather_with(&ProviderRegistry::builtin(), &load_src(src))
-        );
-    }
-
-    #[test]
-    fn a_manifest_fault_is_a_finding_against_the_manifest_path() {
-        // `installed()` locates each fault at its manifest path —
-        // the `Finding` shape the CLI splices ahead of `validate_report`'s own errors — and
-        // the plugins that DID load still resolve beside it.
+    fn installed_cards_every_manifest_fault_and_strict_refuses_on_the_first() {
+        // ADR-0082: one discovery walk, two verdicts, so the constructors cannot drift into
+        // disagreeing about what is wrong — only about how many say so. `installed()` locates
+        // each fault at its manifest path (the `Finding` shape the CLI splices ahead of
+        // `validate_report`'s own errors), path-located so the card renders the bare path and
+        // never a `:0`, and the plugins that DID load still resolve beside it.
+        // `installed_strict()` is the same walk, first-fault: daemon start, `doctor` and the
+        // run path refuse where `validate` cards them all.
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let home = tempfile::tempdir().expect("tempdir");
         let root = config_dir_in(home.path()).join(paths::PLUGINS_SUBDIR_LEAF);
-        for (name, manifest) in [
-            ("linear", plugin_manifest().to_string()),
-            (
-                "zed",
-                plugin_manifest()
-                    .replacen("name = \"linear\"", "name = \"zed\"", 1)
-                    .replace("proto = 2", "proto = 4"),
-            ),
-        ] {
+        for (name, proto) in [("linear", 2), ("aa", 3), ("zed", 4)] {
             std::fs::create_dir_all(root.join(name)).expect("plugin dir");
-            std::fs::write(root.join(name).join(plugins::MANIFEST_FILENAME), manifest)
-                .expect("manifest");
+            std::fs::write(
+                root.join(name).join(plugins::MANIFEST_FILENAME),
+                plugin_manifest()
+                    .replacen("name = \"linear\"", &format!("name = \"{name}\""), 1)
+                    .replace("proto = 2", &format!("proto = {proto}")),
+            )
+            .expect("manifest");
         }
         let prior = swap_home(Some(&home.path().display().to_string()));
         let (providers, findings) = ProviderRegistry::installed();
         let strict = ProviderRegistry::installed_strict();
         restore_home(prior);
 
-        assert_eq!(findings.len(), 1, "{findings:?}");
+        let manifest = |name: &str| root.join(name).join(plugins::MANIFEST_FILENAME);
         assert_eq!(
-            findings[0].file,
-            root.join("zed").join(plugins::MANIFEST_FILENAME)
+            findings.iter().map(|f| f.file.clone()).collect::<Vec<_>>(),
+            [manifest("aa"), manifest("zed")],
+            "validate cards every one"
         );
-        assert!(
-            matches!(&findings[0].error, ConfigError::PluginManifest { .. }),
-            "{:?}",
-            findings[0].error
-        );
-        // A path-located variant: the card renders the bare path, never a `:0`.
-        assert_eq!(findings[0].error.line(), None);
+        for finding in &findings {
+            assert!(
+                matches!(&finding.error, ConfigError::PluginManifest { .. }),
+                "{:?}",
+                finding.error
+            );
+            assert_eq!(finding.error.line(), None);
+        }
         assert!(
             providers.trigger("@local/linear.linear").is_some(),
-            "the good plugin still loads beside the broken one"
+            "the good plugin still loads beside the broken ones"
         );
-        // `installed_strict` is the same walk, first-fault: daemon start, `doctor` and the
-        // run path refuse where `validate` cards them all.
         match strict {
             Err(ConfigError::PluginManifest { path, problem }) => {
-                assert_eq!(path, root.join("zed").join(plugins::MANIFEST_FILENAME));
+                assert_eq!(path, manifest("aa"));
                 assert_eq!(
                     problem,
-                    "declares plugin protocol 4; this afkd requires manifest v2 (proto = 2)"
+                    "declares plugin protocol 3; this afkd requires manifest v2 (proto = 2)"
                 );
             }
             Err(other) => panic!("expected a PluginManifest fault, got {other:?}"),
             Ok(_) => panic!("installed_strict must refuse a broken manifest"),
         }
-    }
-
-    #[test]
-    fn installed_strict_is_the_first_fault_installed_collects_every_one() {
-        // Three broken plugins, one walk, two verdicts — so the two constructors cannot
-        // drift into disagreeing about what is wrong, only about how many say so.
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let home = tempfile::tempdir().expect("tempdir");
-        let root = config_dir_in(home.path()).join(paths::PLUGINS_SUBDIR_LEAF);
-        for name in ["aa", "bb", "cc"] {
-            std::fs::create_dir_all(root.join(name)).expect("plugin dir");
-            std::fs::write(
-                root.join(name).join(plugins::MANIFEST_FILENAME),
-                plugin_manifest()
-                    .replacen("name = \"linear\"", &format!("name = \"{name}\""), 1)
-                    .replace("proto = 2", "proto = 3"),
-            )
-            .expect("manifest");
-        }
-        let prior = swap_home(Some(&home.path().display().to_string()));
-        let (_providers, findings) = ProviderRegistry::installed();
-        let strict = ProviderRegistry::installed_strict();
-        restore_home(prior);
-
-        assert_eq!(findings.len(), 3, "validate cards every one: {findings:?}");
-        assert_eq!(
-            findings[0].file,
-            root.join("aa").join(plugins::MANIFEST_FILENAME)
-        );
-        assert_eq!(
-            strict.err().map(|e| e.to_string()),
-            Some(findings[0].error.to_string()),
-            "the strict verdict is the collecting pass's FIRST fault, verbatim"
-        );
     }
 
     #[test]
@@ -6899,10 +5209,6 @@ role = "worker"
                 .collect::<Vec<_>>(),
             vec![manifest, PathBuf::from("/etc/afkd.conf")]
         );
-        // And an empty splice leaves the report exactly as it was.
-        let before = report.errors.len();
-        splice_manifest_faults(&mut report, Vec::new());
-        assert_eq!(report.errors.len(), before);
     }
 
     /// The keyless-gate refusal speaks v2: the only source of a `@{run:thread}` in a

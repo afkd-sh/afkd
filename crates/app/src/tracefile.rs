@@ -673,7 +673,7 @@ mod tests {
                 .map(|f| Box::new(f) as Box<dyn std::io::Write + Send>)
         }));
         // A workflow root with two run_cmd children, all closed Ok — the shape
-        // `top.rs`'s `apply_frame_folds_a_trace_into_the_service_tree` folds off the wire.
+        // `parity::remote_served_tree_equals_local_backfilled_tree` folds off the wire.
         for ev in [
             opened(1, None, NodeKind::Workflow, "wf"),
             opened(2, Some(1), NodeKind::Cmd, "true"),

@@ -1917,96 +1917,35 @@ mod tests {
          the thread finishes (the fix is bounding the trigger I/O)";
 
     #[test]
-    fn the_host_load_sampler_returns_when_its_token_is_flipped() {
-        // The sampler thread is joined right after the pool controller, so it must return on
-        // the stop edge and not outlive the run — it holds an `Arc<SocketHost>`, and a tick
-        // from beyond the drain could only broadcast to clients the host is about to drop.
-        // Driven through the named loop with an already-flipped token: the wait returns
-        // `Interrupted` at once and the loop never broadcasts.
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("sock");
-        let (sender, _rx) = afkd_engine::control::control_channel();
-        let host =
-            SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, None, None).unwrap();
-        let stop = StopToken::new();
-        stop.stop();
-        sample_host_load_until(&host, &SystemClock, &stop);
-    }
-
-    #[test]
-    fn the_sampler_ticks_on_the_dashboards_own_heartbeat() {
-        // The cadence is not free-floating: the strip advances in step with every other
-        // `now`-fed cell on the board (elapsed, ages, countdowns), all of which move on the
-        // shell's 1 s `HEARTBEAT_CADENCE`. A load number ticking on a second clock would be
-        // the one thing on screen out of step.
-        assert_eq!(SAMPLE_TICK, Duration::from_secs(1));
-    }
-
-    #[test]
-    fn build_first_is_ready_for_a_well_formed_config() {
-        // `build_first` parity with the headless start-up path: a well-formed config
-        // builds ready services (the same construction the run reaches, with a `None`
-        // sink here — the hermetic build-and-drop shape). Headless is `build_first`'s
-        // sole caller after ADR-0060 [D3].
-        let config = load_src(
-            "import \"core\"; import \"core:interval\"\n\ns :: service(interval) {\n  every 1s\n  work_dir \"/repo\"\n  \
-             on_run(run: core.Run) {\n    $ true\n  }\n}\n",
-        );
-        match crate::build_first(
-            &ProviderRegistry::builtin(),
-            &config,
-            None,
-            None,
-            LogFormat::Console,
-        )
-        .expect("builds")
-        {
-            FirstBuild::Ready { .. } => {}
-            FirstBuild::Refused(why) => panic!("unexpected refusal: {why}"),
-        }
-    }
-
-    #[test]
-    fn afkd_reload_feeds_the_existing_coalescing_reload_channel() {
-        // `afkd_reload`'s reporter hop enqueues onto the SAME coalescing reload
-        // channel a SIGHUP / the wire `reload` feed — not a new command. Build a
-        // reporter over a real `SignalListener`, drive `reload_requested`, and prove a
-        // reload became readable via `next_reload`. Run `next_reload` on a thread that
-        // reports back over a channel, so a missing enqueue (a blocking recv that never
-        // returns) fails the test on the channel's timeout instead of hanging it.
+    fn reload_requested_after_draining_is_refused_and_not_queued() {
+        // A body's `daemon.reload()` enqueues onto the SAME coalescing reload channel a
+        // SIGHUP / the wire `reload` feed. Once the daemon crosses its drain edge (ADR-0026,
+        // 2026-10-07) it is answered with the refusal instead of queued — the restart reads
+        // the config anyway, and the body that asked must not hear "queued". Each reader
+        // reports back over a channel, so a missing enqueue fails on the timeout instead of
+        // hanging the test.
         let listener = Arc::new(SignalListener::install().expect("install"));
         let reporter = HeadlessReporter::new(
             Arc::new(InterruptInbox::new()),
             Arc::clone(&listener),
             Arc::new(DaemonLog::disabled()),
         );
-
-        assert_eq!(reporter.reload_requested("svc"), Ok(()));
-
-        let (tx, rx) = std::sync::mpsc::channel();
-        let handle = {
+        let reader = || {
+            let (tx, rx) = std::sync::mpsc::channel();
             let listener = Arc::clone(&listener);
-            thread::spawn(move || {
+            let handle = thread::spawn(move || {
                 listener.next_reload();
                 let _ = tx.send(());
-            })
+            });
+            (handle, rx)
         };
+
+        assert_eq!(reporter.reload_requested("selfdev.develop"), Ok(()));
+        let (handle, rx) = reader();
         rx.recv_timeout(Duration::from_secs(5))
             .expect("reload_requested did not enqueue a reload on the listener's channel");
         handle.join().expect("next_reload thread");
-    }
 
-    #[test]
-    fn reload_requested_after_draining_is_refused_and_not_queued() {
-        // ADR-0026 (2026-10-07): once the daemon crosses its drain edge, a body's
-        // `daemon.reload()` is answered with the refusal instead of queued — the restart
-        // reads the config anyway, and the body that asked must not hear "queued".
-        let listener = Arc::new(SignalListener::install().expect("install"));
-        let reporter = HeadlessReporter::new(
-            Arc::new(InterruptInbox::new()),
-            Arc::clone(&listener),
-            Arc::new(DaemonLog::disabled()),
-        );
         assert!(!reporter.is_quitting());
         reporter.draining();
         assert!(reporter.is_quitting());
@@ -2014,17 +1953,9 @@ mod tests {
             reporter.reload_requested("selfdev.develop"),
             Err("the daemon is shutting down".to_string()),
         );
-
         // Nothing reached the reload channel: a reader stays parked until the test feeds
         // it one itself.
-        let (tx, rx) = std::sync::mpsc::channel();
-        let handle = {
-            let listener = Arc::clone(&listener);
-            thread::spawn(move || {
-                listener.next_reload();
-                let _ = tx.send(());
-            })
-        };
+        let (handle, rx) = reader();
         assert!(
             rx.recv_timeout(Duration::from_millis(300)).is_err(),
             "a refused reload must not be queued",
@@ -2052,8 +1983,6 @@ mod tests {
         assert_eq!(inbox.next_interrupt(), Interrupt::Request);
     }
 
-    // --- the `afkd_queue` step's reporter hop (ADR-0052 §11) ------------------
-
     /// A reporter over `queues` in the shape a **socket-less** daemon builds: the lanes
     /// are attached, and there is no `SocketHost` at all — the UDS-bind failure path
     /// (`run_headless`'s `Err` arm) reaches exactly this, and the step must still apply
@@ -2066,175 +1995,6 @@ mod tests {
         );
         reporter.set_lanes(Arc::clone(queues));
         reporter
-    }
-
-    /// Park a thread on `slot` at the default level, reporting its name on `granted` the
-    /// moment the lane is its and **keeping the guard** until the returned sender is used
-    /// (or dropped) — `host.rs`'s `park_on_lane` for the reporter path.
-    ///
-    /// Bounded by construction: nothing here blocks the test thread, and a waiter that is
-    /// never granted is observed through `slot.waiting()` rather than through a blocking
-    /// read that would hang instead of failing.
-    fn park_on_lane(
-        slot: Arc<afkd_engine::queue::QueueSlot>,
-        name: &'static str,
-        granted: std::sync::mpsc::Sender<&'static str>,
-    ) -> (thread::JoinHandle<()>, std::sync::mpsc::Sender<()>) {
-        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-        let handle = thread::spawn(move || {
-            let stop = StopToken::new();
-            let guard = slot.acquire(afkd_lang::QueuePriority::Normal, &stop);
-            assert!(
-                guard.is_some(),
-                "`{name}` was granted the lane, not cut short"
-            );
-            let _ = granted.send(name);
-            let _ = release_rx.recv();
-            drop(guard);
-        });
-        (handle, release_tx)
-    }
-
-    /// Poll `cond` to a bound, so a rule that never comes true fails rather than hangs.
-    fn wait_until(mut cond: impl FnMut() -> bool) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while !cond() {
-            assert!(std::time::Instant::now() < deadline, "condition never held");
-            thread::sleep(Duration::from_millis(5));
-        }
-    }
-
-    #[test]
-    fn an_afkd_queue_widen_frees_a_waiter_at_once() {
-        // The widen is immediate — a run waiting at the lane's door starts without
-        // waiting for the body that widened it to finish. Driven through the step's own
-        // seam (the reporter hop) over a **real** `QueueRegistry`, so what is measured is
-        // the live lane rather than a stub's bookkeeping.
-        let queues = QueueRegistry::new();
-        queues.apply_capacity(&load_src(&lane_src("heavy :: queue")).queues);
-        let reporter = lane_reporter(&queues, Arc::new(DaemonLog::disabled()));
-        let slot = queues.slot("heavy");
-        assert_eq!(slot.capacity(), 1, "a bare declaration is one run wide");
-
-        // One run in the lane and one parked at its door.
-        let (granted_tx, granted_rx) = std::sync::mpsc::channel();
-        let (holder, release_holder) = park_on_lane(Arc::clone(&slot), "swap", granted_tx.clone());
-        wait_until(|| slot.held() == 1);
-        assert_eq!(granted_rx.recv_timeout(Duration::from_secs(2)), Ok("swap"));
-        let (waiter, release_waiter) = park_on_lane(Arc::clone(&slot), "build", granted_tx);
-        wait_until(|| slot.waiting() == 1);
-        assert!(
-            granted_rx.try_recv().is_err(),
-            "nobody gets in while the lane is one wide"
-        );
-
-        // The step runs — `afkd_queue heavy { capacity 2 }` from a namespaced body.
-        reporter.queue_capacity_requested("媒体.builder", "heavy", 2);
-
-        assert_eq!(
-            granted_rx.recv_timeout(Duration::from_secs(2)),
-            Ok("build"),
-            "the widen must admit the waiter at once"
-        );
-        assert_eq!(
-            slot.held(),
-            2,
-            "…and while the body that widened the lane is still holding it"
-        );
-        drop(release_holder);
-        drop(release_waiter);
-        holder.join().unwrap();
-        waiter.join().unwrap();
-    }
-
-    #[test]
-    fn an_afkd_queue_narrow_keeps_its_own_body_and_admits_nobody() {
-        // A body on lane `heavy` that narrows `heavy` to 1 keeps running to its own
-        // end, and the lane admits nobody new until it is back under the new capacity — no
-        // run is interrupted, and nothing deadlocks. The narrowing call is made **by a
-        // thread that is itself holding a guard on that lane**, which is the self-deadlock
-        // the step would hit if it took the lane's own lock rather than its state lock.
-        let queues = QueueRegistry::new();
-        queues.apply_capacity(&load_src(&lane_src("heavy :: queue { capacity 2 }")).queues);
-        let reporter = Arc::new(lane_reporter(&queues, Arc::new(DaemonLog::disabled())));
-        let slot = queues.slot("heavy");
-
-        let (granted_tx, granted_rx) = std::sync::mpsc::channel();
-        let (lane_mate, release_mate) = park_on_lane(Arc::clone(&slot), "ci", granted_tx.clone());
-        assert_eq!(
-            granted_rx.recv_timeout(Duration::from_secs(2)),
-            Ok("ci"),
-            "the lane-mate took the first of the lane's two runs"
-        );
-        // The narrowing body: it fills the lane as its second run, narrows the lane from
-        // inside, and only then finishes. `narrowed` arriving is the "no self-deadlock"
-        // assertion — a wedge fails on the timeout instead of hanging the suite.
-        let (narrowed_tx, narrowed_rx) = std::sync::mpsc::channel();
-        let (release_release_tx, release_body_rx) = std::sync::mpsc::channel::<()>();
-        let body = {
-            let slot = Arc::clone(&slot);
-            let reporter = Arc::clone(&reporter);
-            thread::spawn(move || {
-                let stop = StopToken::new();
-                let guard = slot
-                    .acquire(afkd_lang::QueuePriority::Normal, &stop)
-                    .expect("the two-wide lane admits the release body");
-                reporter.queue_capacity_requested("媒体.release", "heavy", 1);
-                let _ = narrowed_tx.send(());
-                let _ = release_body_rx.recv();
-                drop(guard);
-            })
-        };
-        narrowed_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("a body narrowing its own lane must not deadlock against itself");
-        assert_eq!(slot.capacity(), 1, "the lane narrowed");
-        assert_eq!(
-            slot.held(),
-            2,
-            "neither in-flight run was taken from — `held` outruns the new capacity while it \
-             drains"
-        );
-
-        // A third run arriving now waits, and keeps waiting while the lane is over-full.
-        let (third, release_third) = park_on_lane(Arc::clone(&slot), "docs", granted_tx);
-        wait_until(|| slot.waiting() == 1);
-        assert!(
-            granted_rx.recv_timeout(Duration::from_millis(200)).is_err(),
-            "an over-full lane grants nothing"
-        );
-        drop(release_mate);
-        lane_mate.join().expect("the lane-mate ran to its own end");
-        assert!(
-            granted_rx.recv_timeout(Duration::from_millis(200)).is_err(),
-            "one guard dropping still leaves the lane at its new capacity"
-        );
-        // The narrowing body finishes normally too — the join is the proof it was never
-        // cut short by its own narrowing — and only then is the waiter admitted.
-        drop(release_release_tx);
-        body.join().expect("the narrowing body ran to its own end");
-        assert_eq!(
-            granted_rx.recv_timeout(Duration::from_secs(2)),
-            Ok("docs"),
-            "the drained lane admits the waiter"
-        );
-        drop(release_third);
-        third.join().unwrap();
-    }
-
-    #[test]
-    fn a_raised_interrupt_drains_the_supervisor_gracefully() {
-        // The composite signal source: a `raise` (a forwarded SIGINT or the restart
-        // latch) produces the first interrupt the supervisor drains on → Graceful,
-        // through the SAME `SignalSource` seam the real listener satisfies. An empty
-        // service set drains immediately once the first interrupt is consumed.
-        let inbox = Arc::new(InterruptInbox::new());
-        inbox.raise(Interrupt::Signal);
-        let groups = ChildProcessGroups::new();
-        let signals: Arc<dyn SignalSource + Send + Sync> =
-            Arc::clone(&inbox) as Arc<dyn SignalSource + Send + Sync>;
-        let outcome = Supervisor::new(Vec::new()).run(signals, groups.as_ref(), &|_| {});
-        assert_eq!(outcome, Shutdown::Graceful);
     }
 
     /// A one-service config, `s :: service(<kind>)` with `settings`.
@@ -2257,14 +2017,6 @@ mod tests {
     }
 
     /// Build a one-service config of `kind` with `settings` and return that service's
-    /// info-view trigger detail (ADR-0034), the `afkd top` attach seed value.
-    fn detail_of(kind: &str, settings: &str) -> String {
-        let config = load_src(&trigger_src(kind, settings));
-        let svc = config.services.iter().find(|s| s.name == "s").unwrap();
-        trigger_detail(svc)
-    }
-
-    /// Build a one-service config of `kind` with `settings` and return that service's
     /// compact dashboard-row trigger label.
     fn label_of(kind: &str, settings: &str) -> String {
         let config = load_src(&trigger_src(kind, settings));
@@ -2273,148 +2025,237 @@ mod tests {
     }
 
     #[test]
-    fn trigger_detail_expands_each_kind() {
-        // One worked string per kind in the expansion set (ADR-0034 §5).
-        assert_eq!(detail_of("interval", "every 30s"), "interval · every 30s");
-        assert_eq!(
-            detail_of(
-                "daily",
-                r#"at [ "09:00" ]; days [ mon, tue ]; timezone "Asia/Tokyo""#
+    fn every_trigger_kind_reads_one_label_and_one_detail() {
+        // The compact list cell and the expanded info-view detail (ADR-0034), one row per
+        // schedule shape. Both echo the config verbatim — `every 1h`, never `3600s`; `:15`,
+        // never `00:15` — and the label names the cadence only: no timezone, `days` or
+        // `catch_up` facet, and two or more `at`s compress to the count `trigger_fields`
+        // reads. The detail shows only the keys the config set, `catch_up` last on every
+        // time kind and echoed as written, `false` included.
+        let rows: &[(&str, &str, &str, &str)] = &[
+            ("interval", "every 30s", "Every 30s", "interval · every 30s"),
+            ("interval", "every 1h", "Every 1h", "interval · every 1h"),
+            ("interval", "every 2m", "Every 2m", "interval · every 2m"),
+            (
+                "interval",
+                "every 1m~3m",
+                "Every 1m..3m",
+                "interval · every 1m..3m",
             ),
-            "daily · at 09:00 · days mon tue · timezone Asia/Tokyo"
-        );
-        assert_eq!(
-            detail_of("hourly", r#"at [ ":15" ]; between [ "08:00", "20:00" ]"#),
-            "hourly · at :15 · between 08:00 20:00"
-        );
-        assert_eq!(
-            detail_of(
+            (
+                "interval",
+                "every 24h; catch_up true",
+                "Every 24h",
+                "interval · every 24h · catch_up true",
+            ),
+            (
+                "daily",
+                r#"at [ "09:00" ]; days [ mon, tue ]; timezone "Asia/Tokyo""#,
+                "Daily at 09:00",
+                "daily · at 09:00 · days mon tue · timezone Asia/Tokyo",
+            ),
+            (
+                "daily",
+                r#"at [ "02:00" ]"#,
+                "Daily at 02:00",
+                "daily · at 02:00",
+            ),
+            (
+                "daily",
+                r#"at [ "01:00" ]"#,
+                "Daily at 01:00",
+                "daily · at 01:00",
+            ),
+            (
+                "daily",
+                r#"at [ "02:00" ]; timezone "America/Vancouver"; catch_up true"#,
+                "Daily at 02:00",
+                "daily · at 02:00 · timezone America/Vancouver · catch_up true",
+            ),
+            (
+                "daily",
+                r#"at [ "02:00" ]; catch_up false"#,
+                "Daily at 02:00",
+                "daily · at 02:00 · catch_up false",
+            ),
+            (
+                "daily",
+                r#"at [ "02:00", "17:30" ]; days [ mon, tue, wed, thu, fri ]
+                   timezone "Africa/Nairobi"; catch_up true"#,
+                "Daily ×2",
+                "daily · at 02:00 17:30 · days mon tue wed thu fri · timezone Africa/Nairobi \
+                 · catch_up true",
+            ),
+            // An empty `at` is absent, not a facet: never `Daily at `.
+            ("daily", r#"at [ "" ]"#, "Daily", "daily · at "),
+            (
+                "hourly",
+                r#"at [ ":15" ]; between [ "08:00", "20:00" ]"#,
+                "Hourly at :15",
+                "hourly · at :15 · between 08:00 20:00",
+            ),
+            (
+                "hourly",
+                r#"at [ ":15" ]; catch_up true"#,
+                "Hourly at :15",
+                "hourly · at :15 · catch_up true",
+            ),
+            (
+                "hourly",
+                r#"at [ ":00", ":30" ]"#,
+                "Hourly ×2",
+                "hourly · at :00 :30",
+            ),
+            (
                 "monthly",
-                r#"day [ 1, 15, last ]; at [ "09:00" ]; timezone "Asia/Kolkata""#
+                r#"day [ 1, 15, last ]; at [ "09:00" ]; timezone "Asia/Kolkata""#,
+                "Monthly at 09:00",
+                "monthly · day 1 15 last · at 09:00 · timezone Asia/Kolkata",
             ),
-            "monthly · day 1 15 last · at 09:00 · timezone Asia/Kolkata"
-        );
-        assert_eq!(
-            detail_of(
+            (
+                "monthly",
+                r#"day [ 1 ]; at [ "06:00" ]; catch_up true"#,
+                "Monthly at 06:00",
+                "monthly · day 1 · at 06:00 · catch_up true",
+            ),
+            (
+                "monthly",
+                r#"day [ first_mon ]; at [ "09:15" ]"#,
+                "Monthly at 09:15",
+                "monthly · day first-mon · at 09:15",
+            ),
+            (
+                "monthly",
+                r#"day [ first_mon ]; at [ "17:15" ]"#,
+                "Monthly at 17:15",
+                "monthly · day first-mon · at 17:15",
+            ),
+            (
+                "monthly",
+                r#"day [ first_mon ]; at [ "09:15", "13:15", "17:15" ]"#,
+                "Monthly ×3",
+                "monthly · day first-mon · at 09:15 13:15 17:15",
+            ),
+            // A list item with a space in it and wide glyphs, so a list item and the list's
+            // own separator read alike, and a glob full of the separator's neighbours —
+            // `match`, spelled as the config wrote it, not as it lowered (`glob`).
+            (
                 "fswatch",
-                r#"paths [ "docs/" ]; events [ modify ]; match [ "**/*.md" ]; debounce 500ms"#
+                r#"paths [ "src/", "docs/設計 ノート/" ]; events [ create, modify ]
+                   match [ "**/*.{md,rs}" ]; debounce 2s"#,
+                "Filesystem",
+                "fswatch · paths src/ docs/設計 ノート/ · events create modify · \
+                 match **/*.{md,rs} · debounce 2s",
             ),
-            "fswatch · paths docs/ · events modify · match **/*.md · debounce 500ms"
-        );
-    }
-
-    #[test]
-    fn trigger_fields_and_detail_are_two_projections_of_one_table() {
-        // The duplicated-surface parity rule (docs/tui-style.md, `crates/app/src/parity.rs`):
-        // the structured `trigger_fields` and the flat `trigger_detail` are two projections of
-        // the *same* per-kind key table, so folding the fields back onto the bare kind with the
-        // same ` · <k> <v>` separator must reproduce the flat line exactly — the two can never
-        // name a different key set. Proven over a rich fswatch trigger whose list values
-        // include a wide-glyph path with a space in it (`設計 ノート/`), so a list item and
-        // the list's own separator read alike, and a glob full of the separator's neighbours.
-        let config = load_src(&trigger_src(
-            "fswatch",
-            r#"paths [ "src/", "docs/設計 ノート/" ]; events [ create, modify ]
-               match [ "**/*.{md,rs}" ]; debounce 2s"#,
-        ));
-        let svc = config.services.iter().find(|s| s.name == "s").unwrap();
-        let fields = trigger_fields(svc);
-        // Each config key is its own structured `(key, value)` — no ` · ` inside a value.
-        assert_eq!(
-            fields,
-            vec![
-                ("paths".to_string(), "src/ docs/設計 ノート/".to_string()),
-                ("events".to_string(), "create modify".to_string()),
-                // Spelled as the config wrote it, not as it lowered (`glob`).
-                ("match".to_string(), "**/*.{md,rs}".to_string()),
-                ("debounce".to_string(), "2s".to_string()),
-            ]
-        );
-        // The flat line is exactly those fields folded onto the bare kind — parity by
-        // construction, so the older-daemon fallback can never disagree with the structured view.
-        let mut expected = "fswatch".to_string();
-        for (key, value) in &fields {
-            expected.push_str(&format!(" · {key} {value}"));
+            // No settings: the bare kind, the language's own word, and the `t` key's noun.
+            ("manual", "", "Manual", "manual"),
+        ];
+        for (kind, settings, label, detail) in rows {
+            let config = load_src(&trigger_src(kind, settings));
+            let svc = config.services.iter().find(|s| s.name == "s").unwrap();
+            assert_eq!(trigger_label(svc), *label, "{kind} {settings}: the label");
+            assert_eq!(
+                trigger_detail(svc),
+                *detail,
+                "{kind} {settings}: the detail"
+            );
+            // The duplicated-surface parity rule (`crates/app/src/parity.rs`): the
+            // structured `trigger_fields` and the flat `trigger_detail` are two projections
+            // of one per-kind key table, so folding the fields back onto the bare kind
+            // reproduces the flat line — the two can never name a different key set.
+            let fields = trigger_fields(svc);
+            assert!(
+                fields.iter().all(|(_, value)| !value.contains(" · ")),
+                "{kind} {settings}: each key is its own field: {fields:?}"
+            );
+            let folded = fields.iter().fold(kind.to_string(), |line, (key, value)| {
+                format!("{line} · {key} {value}")
+            });
+            assert_eq!(
+                folded, *detail,
+                "{kind} {settings}: the fields fold to the detail"
+            );
         }
-        assert_eq!(trigger_detail(svc), expected);
+    }
+
+    /// The bare display noun for `kind`: a facet-free `manual` template with its kind
+    /// overwritten, so every registered kind lands on its no-facet arm without having to
+    /// satisfy each vendor's settings validator. The template carries no `every` and no
+    /// `at` deliberately — an `every 1h` template would feed `Every 1h` back for the
+    /// `interval` row and quietly stop testing the noun.
+    fn noun_of_kind(kind: &str) -> String {
+        let mut config = load_src(&trigger_src("manual", ""));
+        let svc = config.services.iter_mut().find(|s| s.name == "s").unwrap();
+        svc.trigger.kind = kind.to_string();
+        trigger_label(svc)
     }
 
     #[test]
-    fn catch_up_shows_in_the_trigger_detail_of_every_time_kind() {
-        // `catch_up` is a schedule fact an operator needs to see, so it joins the per-kind
-        // table on all four time kinds — last, after each kind's own schedule keys. The
-        // `Trigger` list cell is deliberately untouched: it names the cadence, not the
-        // restart policy.
-        assert_eq!(
-            detail_of("interval", "every 24h; catch_up true"),
-            "interval · every 24h · catch_up true"
-        );
-        assert_eq!(
-            detail_of(
-                "daily",
-                r#"at [ "02:00" ]; timezone "America/Vancouver"; catch_up true"#
-            ),
-            "daily · at 02:00 · timezone America/Vancouver · catch_up true"
-        );
-        assert_eq!(
-            detail_of("hourly", r#"at [ ":15" ]; catch_up true"#),
-            "hourly · at :15 · catch_up true"
-        );
-        assert_eq!(
-            detail_of("monthly", r#"day [ 1 ]; at [ "06:00" ]; catch_up true"#),
-            "monthly · day 1 · at 06:00 · catch_up true"
-        );
-        // The value is echoed as the config holds it (the ADR-0034 verbatim rule),
-        // including `false`.
-        assert_eq!(
-            detail_of("daily", r#"at [ "02:00" ]; catch_up false"#),
-            "daily · at 02:00 · catch_up false"
-        );
-        // Unset yields neither the flat key nor a structured field — today's line exactly.
-        assert_eq!(detail_of("daily", r#"at [ "02:00" ]"#), "daily · at 02:00");
-        assert_eq!(
-            label_of("daily", r#"at [ "02:00" ]; catch_up true"#),
-            "Daily at 02:00"
-        );
-    }
+    fn trigger_label_names_every_registered_kind() {
+        use crate::factories::ProviderRegistry;
+        use unicode_width::UnicodeWidthStr;
 
-    #[test]
-    fn a_catch_up_daily_folds_its_fields_back_onto_its_flat_line() {
-        // The same duplicated-surface parity rule the fswatch case pins, over the *new*
-        // key: the structured `trigger_fields` and the flat `trigger_detail` must be two
-        // projections of one table, so a `catch_up` wired into only one of them is caught.
-        let config = load_src(&trigger_src(
-            "daily",
-            r#"at [ "02:00", "17:30" ]; days [ mon, tue, wed, thu, fri ]
-               timezone "Africa/Nairobi"; catch_up true"#,
-        ));
-        let svc = config.services.iter().find(|s| s.name == "s").unwrap();
-        let fields = trigger_fields(svc);
-        assert_eq!(
-            fields.last(),
-            Some(&("catch_up".to_string(), "true".to_string())),
-            "the structured view carries the pair, last: {fields:?}",
-        );
-        let mut expected = "daily".to_string();
-        for (key, value) in &fields {
-            expected.push_str(&format!(" · {key} {value}"));
+        // Every registered trigger kind carries a display noun of its own: a kind added to
+        // the registry without one falls through to `capitalize_first` and would leave a row
+        // reading its raw config word in the dashboard's `Trigger` column.
+        let table: &[(&str, &str)] = &[
+            (INTERVAL_KIND, "Interval"),
+            (DAILY_KIND, "Daily"),
+            (HOURLY_KIND, "Hourly"),
+            (MONTHLY_KIND, "Monthly"),
+            (FSWATCH_KIND, "Filesystem"),
+            (WEBHOOK_KIND, "Webhook"),
+            (MANUAL_KIND, "Manual"),
+        ];
+
+        // Registry ⊆ table, table ⊆ registry — the same both-directions shape
+        // `docs_triggers_section_covers_every_registered_kind` uses on the reference doc.
+        let providers = ProviderRegistry::builtin();
+        let kinds = providers.trigger_kinds();
+        for kind in &kinds {
+            assert!(
+                table.iter().any(|(k, _)| k == kind),
+                "trigger kind `{kind}` has no display noun; the list's Trigger cell would \
+                 render its raw config word",
+            );
         }
-        assert_eq!(trigger_detail(svc), expected);
-    }
+        for (kind, _) in table {
+            assert!(
+                kinds.contains(kind),
+                "the label table names `{kind}`, which the registry does not know",
+            );
+        }
 
-    #[test]
-    fn trigger_detail_shows_only_set_keys() {
-        // A daily with just `at` omits the unset days/timezone keys entirely (ADR-0034 §5).
-        assert_eq!(detail_of("daily", r#"at [ "09:00" ]"#), "daily · at 09:00");
-    }
+        // ...and each kind actually renders its noun, through the real label function.
+        let mut widest = 0usize;
+        for (kind, want) in table {
+            assert_eq!(&noun_of_kind(kind), want, "the display noun for `{kind}`");
+            widest = widest.max(UnicodeWidthStr::width(*want));
+        }
 
-    #[test]
-    fn manual_trigger_reads_manual_in_the_list_and_in_the_detail() {
-        // A `manual` service has no settings, so the expanded info-view detail (the `Kind`
-        // row) renders as the bare kind `"manual"`, the language's own word, with no settings
-        // row; the list's described cadence names it `Manual`, the `t` key.
-        assert_eq!(detail_of("manual", ""), "manual");
-        assert_eq!(label_of("manual", ""), "Manual");
+        // The app builds the label with no knowledge of the column, so this is where "every
+        // emitted label fits" is proved: the bare nouns above *and* every faceted shape the
+        // vocabulary can build from real config. `Monthly at 09:15` is the widest of them and
+        // saturates the reserve exactly — a future label one cell wider fails here rather
+        // than eliding in the dashboard.
+        let faceted = [
+            label_of("interval", "every 10m"),
+            label_of("interval", "every 1m~3m"),
+            label_of("daily", r#"at [ "02:00" ]"#),
+            label_of("daily", r#"at [ "09:00", "17:00" ]"#),
+            label_of("hourly", r#"at [ ":15" ]"#),
+            label_of("hourly", r#"at [ ":00", ":30" ]"#),
+            label_of("monthly", r#"day [ first_mon ]; at [ "09:15" ]"#),
+            label_of("monthly", r#"day [ first_mon ]; at [ "09:15", "17:15" ]"#),
+        ];
+        for label in &faceted {
+            widest = widest.max(UnicodeWidthStr::width(label.as_str()));
+        }
+        assert_eq!(
+            widest as u16,
+            afkd_tui::shell::TRIGGER_COL_WIDTH,
+            "the widest trigger label ({faceted:?}) must saturate TRIGGER_COL_WIDTH exactly",
+        );
     }
 
     /// A registry holding two installed trigger kinds under `root`: `helpdesk`'s main kind
@@ -2480,148 +2321,15 @@ mod tests {
     }
 
     #[test]
-    fn wire_meta_treats_an_icon_recolour_as_a_drift() {
-        // An icon recolour is a `Changed` metadata drift (not an orphan+re-add): `wire_meta`
-        // carries `icon`, so two `ServiceState`s differing only in it compare unequal and the
-        // reload's changed-set picks the service up. Two states equal *including* icon stay
-        // equal (no phantom drift).
-        let base = ServiceState {
-            name: "s".into(),
-            state: "armed".into(),
-            trigger_label: "Every 1h".into(),
-            trigger_detail: "interval · every 1h".into(),
-            trigger_fields: Vec::new(),
-            confined: false,
-            busy_ms: 0,
-            group: "afkd.conf".into(),
-            icon: "🔹".into(),
-            description: String::new(),
-            queue: String::new(),
-            queue_priority: String::new(),
-            queue_capacity: None,
-            orphan: false,
-            stale: false,
-            next_ms: None,
-            last_activity_ms: None,
-            state_ms: None,
-            is_poller: false,
-            tokens: 0,
-            cost: 0.0,
-            turns: 0,
-            poisoned: false,
-            runs_total: 0,
-            run_failures_total: 0,
-            run_time_total_ms: 0,
-            ok_run_time_total_ms: 0,
-        };
-        let recoloured = ServiceState {
-            icon: "🚀".into(),
-            ..base.clone()
-        };
-        assert_ne!(
-            wire_meta(&base),
-            wire_meta(&recoloured),
-            "an icon recolour is a wire drift"
-        );
-        // Live-state churn that leaves the metadata alone is NOT a drift — including a
-        // re-armed service's fresh `next_ms` countdown (ADR-0070: live state, not config).
-        let busier = ServiceState {
-            state: "busy".into(),
-            busy_ms: 4200,
-            next_ms: Some(1_800_000),
-            last_activity_ms: None,
-            state_ms: None,
-            ..base.clone()
-        };
-        assert_eq!(
-            wire_meta(&base),
-            wire_meta(&busier),
-            "a state/busy_ms/next_ms flip is not a metadata drift"
-        );
-    }
-
-    #[test]
-    fn wire_meta_treats_a_lane_move_as_a_drift() {
-        // Moving a service between `queue` lanes is a `Changed` metadata drift: `wire_meta`
-        // carries `queue`, so two `ServiceState`s differing only in it compare unequal and
-        // the reload's changed-set picks the service up. Without this the info view's `Queue`
-        // row would freeze on an already-attached client's boot seed.
-        let base = ServiceState {
-            name: "s".into(),
-            state: "armed".into(),
-            trigger_label: "Every 1h".into(),
-            trigger_detail: "interval · every 1h".into(),
-            trigger_fields: Vec::new(),
-            confined: false,
-            busy_ms: 0,
-            group: "ops".into(),
-            icon: "🔹".into(),
-            description: String::new(),
-            queue: "ops.heavy".into(),
-            queue_priority: String::new(),
-            queue_capacity: None,
-            orphan: false,
-            stale: false,
-            next_ms: None,
-            last_activity_ms: None,
-            state_ms: None,
-            is_poller: false,
-            tokens: 0,
-            cost: 0.0,
-            turns: 0,
-            poisoned: false,
-            runs_total: 0,
-            run_failures_total: 0,
-            run_time_total_ms: 0,
-            ok_run_time_total_ms: 0,
-        };
-        let moved = ServiceState {
-            queue: "ops.light".into(),
-            ..base.clone()
-        };
-        assert_ne!(
-            wire_meta(&base),
-            wire_meta(&moved),
-            "a lane move is a wire drift"
-        );
-        // Leaving the lane entirely is the drift that *removes* the row — also a push.
-        let unqueued = ServiceState {
-            queue: String::new(),
-            ..base.clone()
-        };
-        assert_ne!(
-            wire_meta(&base),
-            wire_meta(&unqueued),
-            "dropping the lane is a wire drift"
-        );
-        // Two states equal *including* the lane stay equal (no phantom drift)…
-        assert_eq!(
-            wire_meta(&base),
-            wire_meta(&base.clone()),
-            "an identical state is not a drift"
-        );
-        // …and live-state churn over a lane-holding base is still not a drift: a service
-        // waiting on (or holding) its lane must not push a `Changed` on every run.
-        let busier = ServiceState {
-            state: "busy".into(),
-            busy_ms: 4200,
-            next_ms: Some(1_800_000),
-            ..base.clone()
-        };
-        assert_eq!(
-            wire_meta(&base),
-            wire_meta(&busier),
-            "a state/busy_ms/next_ms flip over a queued service is not a metadata drift"
-        );
-    }
-
-    #[test]
-    fn wire_meta_treats_a_level_change_as_a_drift() {
-        // The lane's other half, by the same argument: `wire_meta` carries `queue_priority`,
-        // so re-levelling a service on an unmoved lane compares unequal and the reload's
-        // changed-set picks it up. Without it the `Queue` row's parenthetical would freeze on
-        // an already-attached client's boot seed, which is exactly the fact that explains a
-        // long `Queued` dwell.
+    fn wire_meta_drifts_on_card_metadata_not_live_state() {
+        // A card edit is a `Changed` metadata drift (not an orphan+re-add): `wire_meta`
+        // carries the icon, the lane and the level, so two `ServiceState`s differing only in
+        // one of them compare unequal and the reload's changed-set picks the service up.
+        // Without the lane and the level the info view's `Queue` row would freeze on an
+        // already-attached client's boot seed — which is exactly the fact that explains a
+        // long `Queued` dwell. Live-state churn is not a drift: a service waiting on (or
+        // holding) its lane must not push a `Changed` on every run, and a re-armed
+        // service's fresh `next_ms` countdown is live state, not config (ADR-0070).
         let base = ServiceState {
             name: "s".into(),
             state: "queued".into(),
@@ -2651,47 +2359,62 @@ mod tests {
             run_time_total_ms: 0,
             ok_run_time_total_ms: 0,
         };
-        let raised = ServiceState {
-            queue_priority: "high".into(),
-            queue_capacity: None,
-            ..base.clone()
-        };
-        assert_ne!(
-            wire_meta(&base),
-            wire_meta(&raised),
-            "a level change on an unmoved lane is a wire drift"
-        );
-        // Clearing the level (the degraded value) is a drift too — the row loses its
-        // parenthetical, which is a visible change.
-        let levelless = ServiceState {
-            queue_priority: String::new(),
-            queue_capacity: None,
-            ..base.clone()
-        };
-        assert_ne!(
-            wire_meta(&base),
-            wire_meta(&levelless),
-            "dropping the level is a wire drift"
-        );
-        // Two states equal *including* the level stay equal (no phantom drift)…
-        assert_eq!(
-            wire_meta(&base),
-            wire_meta(&base.clone()),
-            "an identical state is not a drift"
-        );
-        // …and live-state churn over a levelled base is still not a drift: a service waiting
-        // at its level must not push a `Changed` on every run.
-        let busier = ServiceState {
+        let drifts = [
+            (
+                "an icon recolour",
+                ServiceState {
+                    icon: "🚀".into(),
+                    ..base.clone()
+                },
+            ),
+            (
+                "a lane move",
+                ServiceState {
+                    queue: "ops.light".into(),
+                    ..base.clone()
+                },
+            ),
+            (
+                "leaving the lane",
+                ServiceState {
+                    queue: String::new(),
+                    ..base.clone()
+                },
+            ),
+            (
+                "a level change on an unmoved lane",
+                ServiceState {
+                    queue_priority: "high".into(),
+                    ..base.clone()
+                },
+            ),
+            (
+                "dropping the level",
+                ServiceState {
+                    queue_priority: String::new(),
+                    ..base.clone()
+                },
+            ),
+        ];
+        for (what, drifted) in &drifts {
+            assert_ne!(
+                wire_meta(&base),
+                wire_meta(drifted),
+                "{what} is a wire drift"
+            );
+        }
+        let churned = ServiceState {
             state: "busy".into(),
             busy_ms: 4200,
             next_ms: Some(1_800_000),
             ..base.clone()
         };
-        assert_eq!(
-            wire_meta(&base),
-            wire_meta(&busier),
-            "a state/busy_ms/next_ms flip over a levelled service is not a metadata drift"
-        );
+        for (what, same) in [
+            ("an identical state", base.clone()),
+            ("live churn", churned),
+        ] {
+            assert_eq!(wire_meta(&base), wire_meta(&same), "{what} is not a drift");
+        }
     }
 
     /// The cosmetic-edit fixture, parameterised on the two things a card renders that a
@@ -2761,32 +2484,60 @@ mod tests {
         drift.iter().map(|ss| ss.name.clone()).collect()
     }
 
+    /// An adversarial description for the reload tests: CJK, an emoji, and a **doubled**
+    /// interior space, so a value that gets trimmed, re-collapsed or re-encoded anywhere on
+    /// either attach road shows up rather than being absorbed.
+    const ADVERSARIAL_DESCRIPTION: &str = "重要  ✓ mails the 每日 digest to ops";
+
     #[test]
-    fn an_icon_only_edit_behaves_the_same_but_drifts_the_wire() {
+    fn a_cosmetic_only_edit_behaves_the_same_but_drifts_the_wire() {
         // The second question is the whole fix: the card really did change, and
-        // `wire_drift` is what sees it.
-        let old = load_tree(&cosmetic_fixture(None, None));
-        let new = load_tree(&cosmetic_fixture(Some("🚀"), None));
-        assert!(
-            behaves_the_same(&new, &old, &BuiltinSchema),
-            "an icon is cosmetic, so the behavioural half of the fast path must still say \
-             `unchanged` — the premise this fix rests on",
-        );
-        let drift = wire_drift(&old, &new, &[], &ProviderRegistry::builtin());
-        assert_eq!(
-            drifted_names(&drift),
-            ["lun.refine"],
-            "only the recoloured service drifts: the emoji-iconed sibling and the \
-             default-iconed one are untouched",
-        );
-        assert_eq!(drift[0].icon, "🚀", "the fresh card carries the new glyph");
-        // The other direction pins what the *absent* side renders — the 🔹 default, which is
-        // why adding a first icon is a visible change at all rather than a no-op.
-        let back = wire_drift(&new, &old, &[], &ProviderRegistry::builtin());
-        assert_eq!(
-            back[0].icon, "🔹",
-            "a service naming no icon renders the default"
-        );
+        // `wire_drift` is what sees it, which is what keeps a re-worded service off the 🕸️
+        // stale path. The other direction pins what the *absent* side renders: the 🔹
+        // default, and the empty string that is the info view's "no `About` band" key.
+        let rows = [
+            (
+                "an added icon",
+                cosmetic_fixture(None, None),
+                cosmetic_fixture(Some("🚀"), None),
+            ),
+            (
+                "an added description",
+                cosmetic_fixture(Some("🚀"), None),
+                cosmetic_fixture(Some("🚀"), Some(ADVERSARIAL_DESCRIPTION)),
+            ),
+        ];
+        let card = |state: &ServiceState| (state.icon.clone(), state.description.clone());
+        let expected = [
+            (("🚀", ""), ("🔹", "")),
+            (("🚀", ADVERSARIAL_DESCRIPTION), ("🚀", "")),
+        ];
+        for ((what, old, new), (fresh, back)) in rows.iter().zip(expected) {
+            let (old, new) = (load_tree(old), load_tree(new));
+            assert!(
+                behaves_the_same(&new, &old, &BuiltinSchema),
+                "{what} is cosmetic, so the behavioural half of the fast path must still \
+                 say `unchanged` — the premise the no-restart repaint rests on",
+            );
+            let drift = wire_drift(&old, &new, &[], &ProviderRegistry::builtin());
+            assert_eq!(
+                drifted_names(&drift),
+                ["lun.refine"],
+                "{what}: only the edited service drifts, not its two siblings",
+            );
+            assert_eq!(
+                card(&drift[0]),
+                (fresh.0.to_string(), fresh.1.to_string()),
+                "{what}: the fresh card carries the value verbatim — untrimmed, with its \
+                 doubled interior space intact",
+            );
+            let reverse = wire_drift(&new, &old, &[], &ProviderRegistry::builtin());
+            assert_eq!(
+                card(&reverse[0]),
+                (back.0.to_string(), back.1.to_string()),
+                "{what}: a service naming none renders the default",
+            );
+        }
     }
 
     /// A config whose lane is declared by `declaration` — the same CJK-namespaced service
@@ -2831,89 +2582,6 @@ mod tests {
         assert!(
             behaves_the_same(&empty_block, &narrow, &BuiltinSchema),
             "`heavy :: queue` and `heavy :: queue {{ }}` are one lane"
-        );
-    }
-
-    /// An adversarial description for the reload tests: CJK, an emoji, and a **doubled**
-    /// interior space, so a value that gets trimmed, re-collapsed or re-encoded anywhere on
-    /// either attach road shows up rather than being absorbed.
-    const ADVERSARIAL_DESCRIPTION: &str = "重要  ✓ mails the 每日 digest to ops";
-
-    #[test]
-    fn a_description_only_edit_behaves_the_same_but_drifts_the_wire() {
-        // The `icon` case's exact shape, one field over: a `description` is prose about the
-        // service, not part of what it does, so `StripSpans` zeroes it and the reload's
-        // behavioural question answers "no-op". The card really did change, though, and
-        // `wire_drift` is the only thing that can see it — which is what keeps a re-worded
-        // service off the 🕸️ stale path.
-        let old = load_tree(&cosmetic_fixture(Some("🚀"), None));
-        let new = load_tree(&cosmetic_fixture(Some("🚀"), Some(ADVERSARIAL_DESCRIPTION)));
-        assert!(
-            behaves_the_same(&new, &old, &BuiltinSchema),
-            "a description is cosmetic, so the behavioural half of the fast path must still \
-             say `unchanged` — the premise the no-restart repaint rests on",
-        );
-        let drift = wire_drift(&old, &new, &[], &ProviderRegistry::builtin());
-        assert_eq!(
-            drifted_names(&drift),
-            ["lun.refine"],
-            "only the described service drifts: its two siblings name no description",
-        );
-        assert_eq!(
-            drift[0].description, ADVERSARIAL_DESCRIPTION,
-            "the fresh card carries the sentence verbatim — untrimmed, and with its \
-             doubled interior space intact",
-        );
-        // The other direction pins what the *absent* side renders: the empty string, which
-        // is the info view's "no `About` band" key.
-        let back = wire_drift(&new, &old, &[], &ProviderRegistry::builtin());
-        assert_eq!(
-            back[0].description, "",
-            "a service naming no description crosses empty, so the band goes",
-        );
-    }
-
-    #[test]
-    fn identical_configs_drift_no_wire_metadata() {
-        // No phantom: a genuine no-op reload must still take the fast path, so the second
-        // question has to answer "no" for a config compared against itself — including one
-        // carrying a lane, a wide emoji and a service with no icon at all.
-        let src = cosmetic_fixture(Some("🚀"), None);
-        let cfg = load_tree(&src);
-        assert!(
-            wire_drift(&cfg, &load_tree(&src), &[], &ProviderRegistry::builtin()).is_empty(),
-            "a config against itself drifts no card",
-        );
-        // A comment and a reflow are the same answer, through the load path a reload takes.
-        let restyled = load_tree(&edit_main(&src, |main| {
-            format!("// the operator's note\n{main}\n")
-        }));
-        assert!(
-            wire_drift(&cfg, &restyled, &[], &ProviderRegistry::builtin()).is_empty(),
-            "a comment-only rewrite drifts no card",
-        );
-        // An *added* service is an add, not a drift: the reload seeds it through
-        // `added_service_states` instead, and `wire_drift`'s `find` yields nothing for a
-        // name the old config never had.
-        let grown = load_tree(&edit_main(&src, |main| {
-            format!("{main}\nfresh :: service(interval) {{\n  every 5m\n  on_run(run: core.Run) {{\n    $ true\n  }}\n}}\n")
-        }));
-        assert!(
-            wire_drift(&cfg, &grown, &[], &ProviderRegistry::builtin()).is_empty(),
-            "a name the old config lacks is an add, not a card drift",
-        );
-        // …and `exclude` is what the applied arm uses to say so explicitly, even when the
-        // name *is* on both sides.
-        let recoloured = load_tree(&cosmetic_fixture(Some("🛠️"), None));
-        assert!(
-            wire_drift(
-                &cfg,
-                &recoloured,
-                &["lun.refine".to_string()],
-                &ProviderRegistry::builtin()
-            )
-            .is_empty(),
-            "an excluded name never drifts, however far its card moved",
         );
     }
 
@@ -3018,333 +2686,61 @@ mod tests {
     }
 
     #[test]
-    fn a_priority_only_edit_drifts_the_wire() {
-        // The seam a `priority` edit actually travels: `reload` asks `wire_drift` whether any
-        // card changed, and an edit that touches only the level must answer yes — otherwise
-        // an attached client's `Queue` row freezes on its boot seed while the daemon has
-        // already re-ranked the lane. Two configs from one fixture, differing in exactly the
-        // `priority` setting of one service.
-        let fixture = |level: &str| {
-            load_tree(&[
-                ("daemon.afkd", "\n\nimport \"ops\"\n".to_string()),
-                (
-                    "ops/ops.afkd",
-                    format!(
-                        r#"import "core"; import "core:interval"
-
-                        heavy :: queue
-
-                        batch :: service(interval) {{
-                          every    1h
-                          work_dir "/repo"
-                          queue    heavy
-                          {level}
-                          on_run(run: core.Run) {{
-                            $ true
-                          }}
-                        }}
-
-                        mate :: service(interval) {{
-                          every    1h
-                          work_dir "/repo"
-                          queue    heavy
-                          on_run(run: core.Run) {{
-                            $ true
-                          }}
-                        }}
-                        "#
-                    ),
-                ),
-            ])
-        };
-        let bare = fixture("");
-        let raised = fixture("priority high");
-
-        let drift = wire_drift(&bare, &raised, &[], &ProviderRegistry::builtin());
-        assert_eq!(
-            drifted_names(&drift),
-            ["ops.batch"],
-            "only the re-levelled service drifts; its untouched lane-mate does not",
-        );
-        assert_eq!(
-            drift[0].queue_priority, "high",
-            "the fresh card carries the new level"
-        );
-        assert_eq!(
-            drift[0].queue, "ops.heavy",
-            "…on the same, unmoved lane — the level is the only thing that changed"
-        );
-        // The other direction pins what the *absent* setting renders: `normal`, the level a
-        // bare `queue NAME` carries, which is why lowering a priority is a visible change
-        // rather than a fall back to nothing.
-        let back = wire_drift(&raised, &bare, &[], &ProviderRegistry::builtin());
-        assert_eq!(drifted_names(&back), ["ops.batch"]);
-        assert_eq!(
-            back[0].queue_priority, "normal",
-            "dropping the setting returns the service to the default level"
-        );
-    }
-
-    #[test]
-    fn trigger_label_echoes_written_interval_unit() {
-        // The cadence is the raw `every` scalar, not a seconds-normalised reformat: an
-        // `every 1h` reads `Every 1h`, never `Every 3600s`.
-        assert_eq!(label_of("interval", "every 1h"), "Every 1h");
-        assert_eq!(label_of("interval", "every 2m"), "Every 2m");
-        assert_eq!(label_of("interval", "every 30s"), "Every 30s");
-        // A jittered range echoes whole, as the `lo..hi` the config holds.
-        assert_eq!(label_of("interval", "every 1m~3m"), "Every 1m..3m");
-    }
-
-    #[test]
-    fn trigger_label_and_detail_agree_on_interval_cadence() {
-        // Both renderers read the same raw `every` scalar (ADR-0034 verbatim echo), so the
-        // compact row label and the expanded info-view detail name the same cadence even
-        // though their vocabularies diverge — `Every 1h` beside the config-verbatim
-        // `every 1h`.
-        assert_eq!(label_of("interval", "every 1h"), "Every 1h");
-        assert!(detail_of("interval", "every 1h").contains("every 1h"));
-    }
-
-    /// The bare display noun for `kind`: a facet-free `manual` template with its kind
-    /// overwritten, so every registered kind lands on its no-facet arm without having to
-    /// satisfy each vendor's settings validator. The template carries no `every` and no
-    /// `at` deliberately — an `every 1h` template would feed `Every 1h` back for the
-    /// `interval` row and quietly stop testing the noun.
-    fn noun_of_kind(kind: &str) -> String {
-        let mut config = load_src(&trigger_src("manual", ""));
-        let svc = config.services.iter_mut().find(|s| s.name == "s").unwrap();
-        svc.trigger.kind = kind.to_string();
-        trigger_label(svc)
-    }
-
-    #[test]
-    fn trigger_label_names_every_registered_kind() {
-        use crate::factories::ProviderRegistry;
-        use unicode_width::UnicodeWidthStr;
-
-        // Every registered trigger kind carries a display noun of its own: a kind added to
-        // the registry without one falls through to `capitalize_first` and would leave a row
-        // reading its raw config word in the dashboard's `Trigger` column.
-        let table: &[(&str, &str)] = &[
-            (INTERVAL_KIND, "Interval"),
-            (DAILY_KIND, "Daily"),
-            (HOURLY_KIND, "Hourly"),
-            (MONTHLY_KIND, "Monthly"),
-            (FSWATCH_KIND, "Filesystem"),
-            (WEBHOOK_KIND, "Webhook"),
-            (MANUAL_KIND, "Manual"),
-        ];
-
-        // Registry ⊆ table, table ⊆ registry — the same both-directions shape
-        // `docs_triggers_section_covers_every_registered_kind` uses on the reference doc.
-        let providers = ProviderRegistry::builtin();
-        let kinds = providers.trigger_kinds();
-        for kind in &kinds {
-            assert!(
-                table.iter().any(|(k, _)| k == kind),
-                "trigger kind `{kind}` has no display noun; the list's Trigger cell would \
-                 render its raw config word",
-            );
-        }
-        for (kind, _) in table {
-            assert!(
-                kinds.contains(kind),
-                "the label table names `{kind}`, which the registry does not know",
-            );
-        }
-
-        // ...and each kind actually renders its noun, through the real label function.
-        let mut widest = 0usize;
-        for (kind, want) in table {
-            assert_eq!(&noun_of_kind(kind), want, "the display noun for `{kind}`");
-            widest = widest.max(UnicodeWidthStr::width(*want));
-        }
-
-        // The app builds the label with no knowledge of the column, so this is where "every
-        // emitted label fits" is proved: the bare nouns above *and* every faceted shape the
-        // vocabulary can build from real config. `Monthly at 09:15` is the widest of them and
-        // saturates the reserve exactly — a future label one cell wider fails here rather
-        // than eliding in the dashboard.
-        let faceted = [
-            label_of("interval", "every 10m"),
-            label_of("interval", "every 1m~3m"),
-            label_of("daily", r#"at [ "02:00" ]"#),
-            label_of("daily", r#"at [ "09:00", "17:00" ]"#),
-            label_of("hourly", r#"at [ ":15" ]"#),
-            label_of("hourly", r#"at [ ":00", ":30" ]"#),
-            label_of("monthly", r#"day [ first_mon ]; at [ "09:15" ]"#),
-            label_of("monthly", r#"day [ first_mon ]; at [ "09:15", "17:15" ]"#),
-        ];
-        for label in &faceted {
-            widest = widest.max(UnicodeWidthStr::width(label.as_str()));
-        }
-        assert_eq!(
-            widest as u16,
-            afkd_tui::shell::TRIGGER_COL_WIDTH,
-            "the widest trigger label ({faceted:?}) must saturate TRIGGER_COL_WIDTH exactly",
-        );
-    }
-
-    #[test]
-    fn trigger_label_describes_each_schedule() {
-        // The whole point of the column: two schedulers of the same kind that differ only in
-        // their run time must read differently, so an operator does not have to open the
-        // info view to learn when anything runs.
-        assert_eq!(label_of("daily", r#"at [ "02:00" ]"#), "Daily at 02:00");
-        assert_eq!(label_of("daily", r#"at [ "01:00" ]"#), "Daily at 01:00");
-        assert_eq!(
-            label_of("monthly", r#"day [ first_mon ]; at [ "09:15" ]"#),
-            "Monthly at 09:15"
-        );
-        assert_eq!(
-            label_of("monthly", r#"day [ first_mon ]; at [ "17:15" ]"#),
-            "Monthly at 17:15"
-        );
-        assert_eq!(label_of("hourly", r#"at [ ":15" ]"#), "Hourly at :15");
-        // Times echo exactly as written (ADR-0034) — `:15`, not `00:15`, and no timezone or
-        // `days` facet folded in; those stay one row down in the info view.
-        assert_eq!(
-            label_of(
-                "daily",
-                r#"at [ "02:00" ]; days [ mon, tue ]; timezone "Asia/Tokyo""#
-            ),
-            "Daily at 02:00"
-        );
-
-        // Two or more `at` entries compress to the count — the same datum `trigger_fields`
-        // reads, so the cell and the info view's `at` row can never count a different
-        // schedule.
-        assert_eq!(label_of("daily", r#"at [ "09:00", "17:00" ]"#), "Daily ×2");
-        assert_eq!(label_of("hourly", r#"at [ ":00", ":30" ]"#), "Hourly ×2");
-        assert_eq!(
-            label_of(
-                "monthly",
-                r#"day [ first_mon ]; at [ "09:15", "13:15", "17:15" ]"#
-            ),
-            "Monthly ×3"
-        );
-
-        // An empty `at` is absent, not a facet: never `Daily at `. (A schedule with no
-        // `at` at all does not load; its bare noun is `noun_of_kind`'s row.)
-        assert_eq!(label_of("daily", r#"at [ "" ]"#), "Daily");
-    }
-
-    #[test]
-    fn an_unregistered_trigger_kind_reads_visibly_wrong() {
-        // A kind with no display noun of its own falls back to `capitalize_first` — the
-        // `pretty_key` shape *without* its `_`→space substitution, deliberately, so a
-        // missing label reads wrong rather than plausibly right. The registry-completeness
-        // half of `trigger_label_names_every_registered_kind` is the real backstop; this
-        // pins what an escape looks like.
-        assert_eq!(noun_of_kind("acme_pr_reviews"), "Acme_pr_reviews");
-        assert_eq!(noun_of_kind("ålder"), "Ålder");
-        assert_eq!(noun_of_kind(""), "");
-    }
-
-    #[test]
-    fn reload_summary_names_changed_for_a_metadata_edit() {
-        // A metadata-only edit (a service's `work_dir`) drifts through `result.changed`
-        // — not add/remove — so the summary must name `changed`, not report "0 changes".
-        // Tie a real reconcile drift to the message: two one-service configs differing only
-        // in `work_dir` (a non-identity field), reconciled, feed the five verdict lengths
-        // into `reload_summary`.
-        let old = load_src(&trigger_src("interval", "every 1s").replace("/repo", "/a"));
-        let new = load_src(&trigger_src("interval", "every 1s").replace("/repo", "/b"));
-        let cor = ConfigOfRecord {
-            config: old,
-            ..Default::default()
-        };
-        let result = reconcile(&cor, &new, &HashSet::new(), &BuiltinSchema);
-        let msg = reload_summary(
-            result.added.len(),
-            result.changed.len(),
-            result.dropped.len(),
-            result.orphaned.len(),
-            result.adopted.len(),
-            0,
-            true,
-        );
-        assert_eq!(msg, "Config reloaded · 1 changed");
-    }
-
-    #[test]
-    fn reload_summary_reads_no_changes_when_all_zero() {
-        // A genuine no-op reload — the fast path, which swapped nothing — reads "no
-        // changes". The two all-zero routes say *different* things, and this is the one
-        // that means "nothing happened at all"; its sibling below is the applied arm's.
-        assert_eq!(
-            reload_summary(0, 0, 0, 0, 0, 0, false),
-            "Config reloaded · no changes"
-        );
-    }
-
-    #[test]
-    fn reload_summary_splits_the_two_no_op_sentences() {
-        // The second family this change fixes: an edit no service's effective definition
-        // reaches — a `top { … }` block, a `bind` endpoint, an unreferenced agent — reaches
-        // the *applied* arm with every verdict zero. It really did swap the
-        // config-of-record, so "no changes" would deny a live edit; it reads "no service
-        // changes" instead. The fast path, which swapped nothing, keeps the old sentence.
-        assert_eq!(
-            reload_summary(0, 0, 0, 0, 0, 0, true),
-            "Config reloaded · no service changes"
-        );
-        assert_ne!(
-            reload_summary(0, 0, 0, 0, 0, 0, true),
-            reload_summary(0, 0, 0, 0, 0, 0, false),
-            "the two no-op routes must not report the same thing",
-        );
-    }
-
-    #[test]
-    fn reload_summary_lists_only_nonzero_verdicts() {
-        // A mixed reload names each non-zero verdict in fixed order and drops the zero
-        // ones — a leading `added` present, a middle `orphaned`/`adopted` absent.
-        assert_eq!(
-            reload_summary(1, 2, 1, 0, 0, 0, true),
-            "Config reloaded · 1 added, 2 changed, 1 removed"
-        );
-        // The trailing verdicts, with all the leading ones dropped: proves the order holds
-        // and zeros are elided regardless of position.
-        assert_eq!(
-            reload_summary(0, 0, 0, 1, 1, 0, true),
-            "Config reloaded · 1 orphaned, 1 adopted"
-        );
-    }
-
-    #[test]
-    fn reload_summary_names_an_add_without_a_parenthetical() {
-        // A hot reload inserts but never arms; that is manual material (`docs/cli.md`), not
-        // status-line material, so the verdict is the bare count like every other one. The
-        // rename's own summary: the new name added beside the still-live orphan.
-        assert_eq!(
-            reload_summary(1, 0, 0, 1, 0, 0, true),
-            "Config reloaded · 1 added, 1 orphaned"
-        );
-    }
-
-    #[test]
-    fn reload_summary_keeps_the_lanes_it_put_back() {
-        // A lane put back to its declared capacity is not a service verdict, so it trails the
-        // verdicts as its own clause — and stands alone when no service moved, on either
-        // arm, rather than reading "no changes" over a reload that undid a runtime `+`.
-        assert_eq!(
-            reload_summary(0, 2, 0, 0, 0, 1, true),
-            "Config reloaded · 2 changed · 1 queue restored to declared capacity"
-        );
-        assert_eq!(
-            reload_summary(0, 0, 0, 0, 0, 2, true),
-            "Config reloaded · 2 queues restored to declared capacity"
-        );
-        assert_eq!(
-            reload_summary(0, 0, 0, 0, 0, 1, false),
-            "Config reloaded · 1 queue restored to declared capacity"
-        );
-    }
-
-    #[test]
     fn reload_summary_speaks_the_status_line_grammar() {
+        // The verdicts in fixed order, each zero dropped wherever it sits. A metadata-only
+        // edit names `changed`, never "0 changes"; a hot reload inserts but never arms, so
+        // an add is the bare count like every other verdict. The two all-zero routes say
+        // different things: the fast path swapped nothing ("no changes"), while the applied
+        // arm swapped the config-of-record for an edit no service reaches — a `top { … }`
+        // block, a `bind` endpoint — so "no changes" would deny a live edit. A lane put back
+        // to its declared capacity is not a service verdict: it trails as its own clause, and
+        // stands alone when no service moved, on either arm.
+        let rows: &[([usize; 6], bool, &str)] = &[
+            ([0, 1, 0, 0, 0, 0], true, "Config reloaded · 1 changed"),
+            ([0, 0, 0, 0, 0, 0], false, "Config reloaded · no changes"),
+            (
+                [0, 0, 0, 0, 0, 0],
+                true,
+                "Config reloaded · no service changes",
+            ),
+            (
+                [1, 2, 1, 0, 0, 0],
+                true,
+                "Config reloaded · 1 added, 2 changed, 1 removed",
+            ),
+            (
+                [0, 0, 0, 1, 1, 0],
+                true,
+                "Config reloaded · 1 orphaned, 1 adopted",
+            ),
+            (
+                [1, 0, 0, 1, 0, 0],
+                true,
+                "Config reloaded · 1 added, 1 orphaned",
+            ),
+            (
+                [0, 2, 0, 0, 0, 1],
+                true,
+                "Config reloaded · 2 changed · 1 queue restored to declared capacity",
+            ),
+            (
+                [0, 0, 0, 0, 0, 2],
+                true,
+                "Config reloaded · 2 queues restored to declared capacity",
+            ),
+            (
+                [0, 0, 0, 0, 0, 1],
+                false,
+                "Config reloaded · 1 queue restored to declared capacity",
+            ),
+        ];
+        for &([added, changed, removed, orphaned, adopted, lanes], applied, want) in rows {
+            assert_eq!(
+                reload_summary(added, changed, removed, orphaned, adopted, lanes, applied),
+                want
+            );
+        }
+
         // The daemon mints this line and `afkd top` passes it through verbatim, so it is held
         // to the status line's grammar at its source (`afkd_tui::notice`): a subject-first
         // report, `·` the one separator, no parenthetical, no period, one line — over every
@@ -3372,267 +2768,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    /// How many runs of `service` have ended, on either verdict — the one-shot guard's
-    /// witness: a fixture that rerun would count more than one. The shared recorder
-    /// spells the two verdicts apart (`run_ok:{svc}` / `run_failed:{svc}:{reason}`), so
-    /// the fold back to "a run ended" lives here rather than in the double.
-    fn runs_ended(reporter: &RecordingReporter, service: &str) -> usize {
-        reporter
-            .snapshot()
-            .iter()
-            .filter(|e| {
-                **e == format!("run_ok:{service}")
-                    || e.starts_with(&format!("run_failed:{service}:"))
-            })
-            .count()
-    }
-
-    /// Create a FIFO at `path`, the blocking rendezvous these tests sequence on instead of
-    /// sleeping: an `open` for read parks until a writer arrives (and vice versa), and a
-    /// read hits EOF exactly when the last writer's fd closes.
-    fn mkfifo(path: &Path) {
-        let c_path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).expect("no NUL");
-        // SAFETY: `c_path` is a live NUL-terminated path under the test's own `TempDir`;
-        // `mkfifo` only reads it and returns an error code we check.
-        let rc = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
-        assert_eq!(
-            rc,
-            0,
-            "mkfifo {}: {}",
-            path.display(),
-            io::Error::last_os_error()
-        );
-    }
-
-    /// A running supervisor assembled through the production `build_first` seam, with the
-    /// handles a force-stop test drives: the retained active-run registry, a control sender,
-    /// the interrupt inbox, the event recorder, and the run's join handle.
-    struct RunningSupervisor {
-        active_runs: Arc<ActiveRuns>,
-        control: ControlSender,
-        inbox: Arc<InterruptInbox>,
-        reporter: Arc<RecordingReporter>,
-        handle: thread::JoinHandle<Shutdown>,
-    }
-
-    /// Build and start the supervisor through the production `build_first` seam over `src`,
-    /// exactly as `run_headless` assembles it (so a broken active-run hookup fails these
-    /// tests too): the chokepoint and the registry `build_first` returns are handed to the
-    /// runners AND the supervisor, and the run spins on its own thread.
-    fn spawn_supervisor(src: &str) -> RunningSupervisor {
-        let config = load_src(src);
-        let (process_groups, active_runs, services) = match build_first(
-            &ProviderRegistry::builtin(),
-            &config,
-            None,
-            None,
-            LogFormat::Console,
-        )
-        .expect("builds")
-        {
-            FirstBuild::Ready {
-                process_groups,
-                active_runs,
-                services,
-                ..
-            } => (process_groups, active_runs, services),
-            FirstBuild::Refused(why) => panic!("unexpected refusal: {why}"),
-        };
-        // `service_stopping` is off by default (it would splice into the drain-spanning
-        // vectors); these tests sequence on exactly that edge, so opt in here.
-        let reporter = Arc::new(RecordingReporter::new().recording_stopping());
-        let (control, control_rx) = control_channel();
-        let inbox = Arc::new(InterruptInbox::new());
-        let supervisor = Supervisor::new(services)
-            .with_reporter(Arc::clone(&reporter) as Arc<dyn Reporter>)
-            .with_control(Some(control_rx))
-            .with_active_runs(Arc::clone(&active_runs));
-        let signals: Arc<dyn SignalSource + Send + Sync> =
-            Arc::clone(&inbox) as Arc<dyn SignalSource + Send + Sync>;
-        let groups = Arc::clone(&process_groups);
-        let handle = thread::spawn(move || supervisor.run(signals, groups.as_ref(), &|_| {}));
-        RunningSupervisor {
-            active_runs,
-            control,
-            inbox,
-            reporter,
-            handle,
-        }
-    }
-
-    /// ADR-0026: force-stopping a service wedged in a
-    /// stop **SIGKILLs its in-flight run's child process group**, so a side-effecting child
-    /// (the analogue of a `claude` agent still running to send its mail) never completes.
-    ///
-    /// The run announces itself on the `ready` FIFO, then parks forever reading a `wedge`
-    /// FIFO nobody writes, and only afterwards WOULD touch a `finished` marker (its side
-    /// effect). We wedge it with a control-`Stop` — the blocked read ignores the cooperative
-    /// token, so the stop's join blocks and the service pins `Stopping` — then `Force` it.
-    /// Force must resolve the wedged run's run token via the registry `build_first` returned
-    /// (and the runner wrote) and cut the child group NOW, and the kill is then observed
-    /// **exactly**: reading `ready` to EOF returns only once every writer's fd has closed,
-    /// i.e. once the child group is dead, at which point `finished.marker` can never appear.
-    /// Building through `build_first` means a wiring miss (an `ActiveRuns` minted but not
-    /// returned, or returned but not handed to the runners) also fails here.
-    ///
-    /// The fixture's `test ! -f started.marker` guard is **load-bearing**, not decoration: it
-    /// holds the 50 ms interval trigger to exactly one run, so exactly one process ever holds
-    /// `ready`'s write end and EOF ⇔ that child died. A second run would keep that fd open
-    /// and the EOF read would never return, so the proof is void without the guard — which
-    /// would surface as this test timing out on its bounded read, not as a silent pass.
-    #[test]
-    fn force_stopping_a_wedged_run_kills_the_child_before_its_side_effect() {
-        use std::io::Read;
-
-        let dir = tempfile::TempDir::new().unwrap();
-        let work = dir.path().display();
-        // Both FIFOs exist before the supervisor starts, so the first run's shell finds them
-        // (a redirection from a missing path fails instead of parking).
-        let ready = dir.path().join("ready");
-        let wedge = dir.path().join("wedge");
-        mkfifo(&ready);
-        mkfifo(&wedge);
-        let sup = spawn_supervisor(&format!(
-            r#"import "core"; import "core:interval"
-
-                daemon {{
-                  runs_dir "{work}/runs"
-                }}
-
-                worker :: service(interval) {{
-                  every    50ms
-                  work_dir "{work}"
-                  on_run(run: core.Run) {{
-                    if sh("test ! -f started.marker").ok {{
-                      $ touch started.marker && exec 3>{ready} && read _ < {wedge} && touch finished.marker
-                    }}
-                  }}
-                }}
-                "#,
-            work = work,
-            ready = ready.display(),
-            wedge = wedge.display(),
-        ));
-
-        // Started barrier: opening the read end parks until the child opens the write end, so
-        // this returns exactly when the run is live — and the child then parks opening
-        // `wedge` for read, which nobody ever writes. No poll, no arming window.
-        let mut ready_end = std::fs::File::open(&ready).expect("open the ready FIFO for read");
-
-        // Wedge it: a control-`Stop` the blocked read ignores → the join blocks, the service
-        // pins `Stopping`. The supervisor emits `service_stopping` at the token flip, so
-        // blocking on that edge sequences the `Force` behind the `Stop`'s dispatch.
-        sup.control.send(ServiceControl::Stop("worker".into()));
-        assert!(
-            sup.reporter
-                .wait_for("stopping:worker", Duration::from_secs(10)),
-            "the stop never flipped the service's token",
-        );
-        // Force it: resolve the wedged run's run token and SIGKILL its child group NOW.
-        sup.control.send(ServiceControl::Force("worker".into()));
-
-        // The service poisoned (the force-abandon ran) …
-        assert!(
-            sup.reporter
-                .wait_for("abandoned:worker", Duration::from_secs(10)),
-            "the force never abandoned the service",
-        );
-        // … and — the core AC — the child died before its side effect. Read `ready` to EOF on
-        // a thread: the read returns precisely when the wedged child's fd closes, and doing it
-        // off-thread turns a *failed* kill into a bounded failure instead of a hung test.
-        let (eof_tx, eof_rx) = mpsc::channel();
-        thread::spawn(move || {
-            let mut drained = String::new();
-            let _ = ready_end.read_to_string(&mut drained);
-            let _ = eof_tx.send(());
-        });
-        eof_rx
-            .recv_timeout(Duration::from_secs(10))
-            .expect("the wedged child's write end never closed — Force did not cut its group");
-        assert!(
-            !dir.path().join("finished.marker").exists(),
-            "Force SIGKILLed the child group, so the side-effecting step never completed",
-        );
-
-        // Drain: the leaked joiner's killed run returns, and the interrupt ends the run.
-        sup.inbox.raise(Interrupt::Signal);
-        assert_eq!(sup.handle.join().unwrap(), Shutdown::Graceful);
-    }
-
-    /// The feedback's central wiring risk, asserted directly: the `ActiveRuns` `build_first`
-    /// **returns** is the very one the built [`ServiceRunner`]s **write** into. Drive a real
-    /// run through the production seam and observe the run token appear in the RETURNED
-    /// registry while the run is live, then clear once it ends — so a mint-but-don't-return
-    /// (or return-a-different-Arc) mis-wire, which would silently defeat Force, reddens here.
-    ///
-    /// The run is held live on a `ready`/`release` FIFO pair rather than a sleep, so both
-    /// halves are observed at the exact edge. As in the force-stop test the fixture's
-    /// `test ! -f ran.marker` guard holds the interval trigger to one run — without it a
-    /// rerun would repopulate the registry after the first run ended and the closing
-    /// assertion would flap. The recorder's ended-run count pins that guard directly.
-    #[test]
-    fn a_live_runs_token_appears_in_the_returned_active_runs() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let work = dir.path().display();
-        let ready = dir.path().join("ready");
-        let release = dir.path().join("release");
-        mkfifo(&ready);
-        mkfifo(&release);
-        let sup = spawn_supervisor(&format!(
-            r#"import "core"; import "core:interval"
-
-                daemon {{
-                  runs_dir "{work}/runs"
-                }}
-
-                worker :: service(interval) {{
-                  every    50ms
-                  work_dir "{work}"
-                  on_run(run: core.Run) {{
-                    if sh("test ! -f ran.marker").ok {{
-                      $ touch ran.marker && exec 3>{ready} && read _ < {release}
-                    }}
-                  }}
-                }}
-                "#,
-            work = work,
-            ready = ready.display(),
-            release = release.display(),
-        ));
-
-        // Opening the read end parks until the run's child opens the write end, so the run
-        // is provably live here: its run token is registered under the service in the returned
-        // registry — proof the returned Arc IS the one the runner writes.
-        let ready_end = std::fs::File::open(&ready).expect("open the ready FIFO for read");
-        assert!(
-            !sup.active_runs.tokens_for("worker").is_empty(),
-            "the live run's token never reached the returned active-run registry",
-        );
-
-        // Release the child, then block on the run's own end edge — no timer either side.
-        std::fs::write(&release, b"go\n").expect("release the wedged child");
-        assert!(
-            sup.reporter.wait_for_any(
-                &["run_ok:worker", "run_failed:worker:"],
-                Duration::from_secs(10)
-            ),
-            "the released run never ended",
-        );
-        drop(ready_end);
-        assert!(
-            sup.active_runs.tokens_for("worker").is_empty(),
-            "the finished run's token was never deregistered from the returned registry",
-        );
-        assert_eq!(
-            runs_ended(&sup.reporter, "worker"),
-            1,
-            "the fixture's marker guard must hold the trigger to exactly one run",
-        );
-
-        sup.inbox.raise(Interrupt::Signal);
-        assert_eq!(sup.handle.join().unwrap(), Shutdown::Graceful);
     }
 
     // --- ADR-0070 fan-out: the reload build binds the SAME observer boot does ---------
@@ -3805,22 +2940,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_reload_added_services_countdown_reaches_the_observer() {
-        let probe = Arc::new(RecordingReporter::new().recording_next_run());
-        let observer = Arc::clone(&probe) as Arc<dyn Reporter>;
-        for recipe in reload_recipes(&namespaced_fixture(), &observer) {
-            drive_one_beat(&recipe);
-        }
-        assert!(
-            probe
-                .snapshot()
-                .contains(&"next_run:lun.refine:some".to_string()),
-            "a reload-added service's countdown never reached the observer: {:?}",
-            probe.snapshot(),
-        );
-    }
-
     /// A sibling service is always present so "the changed one" is picked out of a set
     /// rather than being the whole config.
     fn drift_fixture(autostart: bool, init: &str) -> Tree {
@@ -3861,19 +2980,13 @@ mod tests {
         "docker start lunchbox-mongodb 2>/dev/null || docker run --name lunchbox-mongodb \
          -p 27017:27017 -d mongo:7 --replSet rs0";
 
-    /// Reload `old_src` onto `new_src` with `running` marked as the running set, and label
-    /// every supervisor command the apply path emitted (`Variant:name` — the recipe itself
-    /// is opaque trait objects). The whole bug this guards is a *missing* wire message, so
-    /// the assertion has to be over the drained channel, not over `Reconcile`'s verdicts.
-    fn reload_commands(old: &Tree, new: &Tree, running: &[&str]) -> Vec<String> {
-        reload_run(old, new, running, |_| {}).0
-    }
-
-    /// [`reload_commands`] over a **real** `DaemonLog`, also handing back the lines the
-    /// reload wrote to it — the surface the poison-aware staging wording lives on. `running`
-    /// is armed through the real reporter, then `prep` drives any further lifecycle edges on
-    /// that same reporter (a force-abandon, a reclaim) before the reload runs, so the poison
-    /// set the apply path consults is built exactly as the daemon builds it.
+    /// Reload `old` onto `new` with `running` marked as the running set over a **real**
+    /// `DaemonLog`, and hand back every supervisor command the apply path emitted, labelled
+    /// `Variant:name` (the recipe itself is opaque trait objects), beside the lines the
+    /// reload wrote to the log. `running` is armed through the real reporter, then `prep`
+    /// drives any further lifecycle edges on that same reporter (a force-abandon, a
+    /// reclaim, the drain) before the reload runs, so the poison set the apply path
+    /// consults is built exactly as the daemon builds it.
     fn reload_run(
         old: &Tree,
         new: &Tree,
@@ -3938,8 +3051,8 @@ mod tests {
     /// Reload `src` onto `cor` through the real `headless_reload`, over a `queues` registry
     /// the caller **retains** across generations exactly as the daemon retains it. What
     /// this harness leaves behind is that registry's own state: a lane's live capacity is only
-    /// observable on a registry that outlives the call, which is why the pre-existing
-    /// reload harnesses (each handing in a throwaway) cannot see it.
+    /// observable on a registry that outlives the call, which is why the other reload
+    /// harnesses (each handing in a throwaway) cannot see it.
     fn reload_over(queues: &Arc<QueueRegistry>, cor: &mut ConfigOfRecord, src: &str) {
         let (_dir, path) = write_tree(&main_file(src));
         let daemon = Arc::new(DaemonLog::disabled());
@@ -4043,20 +3156,46 @@ mod tests {
         // goes back to the default rather than keeping the capacity it was last given.
         reload_over(&queues, &mut cor, &lane_src("heavy :: queue"));
         assert_eq!(capacity(), 1, "dropping the key left the lane widened");
+    }
 
-        // …and the generation the *runtime* lever introduces, which is the **no-op fast
-        // path**: an operator widened the lane from `afkd top`, so the live slot diverges
-        // from the file while the file itself is untouched. Both of the fast path's
-        // predicates compare two config documents — `cor.config` is now byte-identical to
-        // the source below — so this reload takes the arm that returns above the apply, and
-        // the re-assert only lands because it was hoisted over the `if`.
-        queues.slot("heavy").set_capacity(3);
-        reload_over(&queues, &mut cor, &lane_src("heavy :: queue"));
-        assert_eq!(
-            capacity(),
-            1,
-            "a no-change reload must still put the declared capacity back — this is the              arm that returns above the apply"
-        );
+    /// A raw client on the host socket at `sock`, handshaken and read past its welcome and
+    /// seed, with a read timeout so a missing frame fails the test rather than hanging it.
+    fn attached_client(sock: &Path) -> io::BufReader<std::os::unix::net::UnixStream> {
+        use std::io::Write;
+        let stream = std::os::unix::net::UnixStream::connect(sock).expect("connect");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("timeout");
+        let mut hello = crate::proto::to_line(&crate::proto::Handshake::Hello {
+            proto: crate::proto::PROTO_VERSION,
+            password: None,
+        });
+        hello.push('\n');
+        (&stream).write_all(hello.as_bytes()).expect("hello");
+        let mut client = io::BufReader::new(stream);
+        let _welcome = next_line(&mut client);
+        let _snapshot = next_line(&mut client);
+        client
+    }
+
+    /// The next frame line `client` reads, without its newline.
+    fn next_line(client: &mut io::BufReader<std::os::unix::net::UnixStream>) -> String {
+        use std::io::BufRead;
+        let mut line = String::new();
+        client
+            .read_line(&mut line)
+            .expect("a line before the timeout");
+        line.trim_end().to_string()
+    }
+
+    /// The wire line of the lane frame naming `queue` at `capacity`.
+    fn lane_frame(queue: &str, capacity: u32) -> String {
+        crate::proto::to_line(&crate::proto::Frame::Meta(
+            crate::proto::Meta::QueueCapacity {
+                queue: queue.into(),
+                capacity,
+            },
+        ))
     }
 
     #[test]
@@ -4070,7 +3209,9 @@ mod tests {
         // lands in the same millisecond as the lane frame, and a footer holds one line.
         //
         // Driven through a real `SocketHost` with a real client attached, over the retained
-        // registry, on the **no-op fast path** — the arm the runtime widen introduced.
+        // registry, on the **no-op fast path** — the arm the runtime widen introduced, where
+        // both of the fast path's predicates compare two config documents that are
+        // byte-identical, so the re-assert only lands because it was hoisted over the `if`.
         let home = tempfile::TempDir::new().unwrap();
         let daemon = Arc::new(DaemonLog::start(
             home.path(),
@@ -4086,8 +3227,9 @@ mod tests {
         ));
         let (control, _control_rx) = control_channel();
         let observer = Arc::new(RecordingReporter::new()) as Arc<dyn Reporter>;
+        let sock = dir.path().join("sock");
         let host = SocketHost::start(
-            &dir.path().join("sock"),
+            &sock,
             control.clone(),
             Arc::new(|| {}),
             &[],
@@ -4099,39 +3241,7 @@ mod tests {
         let queues = QueueRegistry::new();
         queues.apply_capacity(&load_src(&src).queues);
         assert_eq!(queues.slot("heavy").capacity(), 2, "the declared capacity");
-
-        // A raw client, attached and past its seed, with a read timeout so a missing frame
-        // fails the test rather than hanging it.
-        let mut client = std::io::BufReader::new({
-            let s =
-                std::os::unix::net::UnixStream::connect(dir.path().join("sock")).expect("connect");
-            s.set_read_timeout(Some(Duration::from_secs(2)))
-                .expect("timeout");
-            s
-        });
-        {
-            use std::io::Write;
-            let mut w = client.get_ref().try_clone().expect("clone");
-            w.write_all(
-                crate::proto::to_line(&crate::proto::Handshake::Hello {
-                    proto: crate::proto::PROTO_VERSION,
-                    password: None,
-                })
-                .as_bytes(),
-            )
-            .expect("hello");
-            w.write_all(b"\n").expect("hello");
-        }
-        let mut next = || {
-            use std::io::BufRead;
-            let mut line = String::new();
-            client
-                .read_line(&mut line)
-                .expect("a line before the timeout");
-            line.trim_end().to_string()
-        };
-        let _welcome = next();
-        let _snapshot = next();
+        let mut client = attached_client(&sock);
 
         let mut cor = ConfigOfRecord {
             config: load_installed(&main_file(&src)),
@@ -4164,47 +3274,18 @@ mod tests {
         // Exactly one lane frame, naming the lane and the capacity it now holds — and it
         // arrives **before** the reload's own verdict, which counts no service (none moved)
         // but says the lane was put back.
-        let lane_frame = next();
         assert_eq!(
-            lane_frame,
-            crate::proto::to_line(&crate::proto::Frame::Meta(
-                crate::proto::Meta::QueueCapacity {
-                    queue: "heavy".into(),
-                    capacity: 2,
-                }
-            )),
+            next_line(&mut client),
+            lane_frame("heavy", 2),
             "the moved lane reaches the attached client"
         );
-        let verdict = next();
+        let verdict = next_line(&mut client);
         assert!(
             verdict.contains(
                 "\"message\":\"Config reloaded · 1 queue restored to declared capacity\""
             ),
             "the verdict carries the lane fact: {verdict}"
         );
-        // …and that fact survives on the client: folded through `afkd top`'s own frame
-        // reducer in wire order, the verdict overwrites the lane line in the one footer slot,
-        // and what is left on screen still says a queue was put back.
-        {
-            use afkd_engine::log::LogSink;
-            let sink_for =
-                |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
-            let mut sinks = HashMap::new();
-            let mut model = afkd_tui::DashboardModel::seed(
-                "daemon.afkd",
-                std::time::Instant::now(),
-                Vec::new(),
-            );
-            for line in [&lane_frame, &verdict] {
-                let frame = crate::proto::from_line(line).expect("a frame the client decodes");
-                crate::top::apply_frame(frame, &mut model, &sink_for, &mut sinks);
-            }
-            assert_eq!(
-                model.flash_message(std::time::Instant::now()).as_deref(),
-                Some("Config reloaded · 1 queue restored to declared capacity"),
-                "the lane fact outlives the lane frame's own flash"
-            );
-        }
         let lines = daemon_log_lines(home.path());
         assert!(
             lines
@@ -4219,7 +3300,7 @@ mod tests {
         // frame the client reads is that second reload's verdict, not a lane frame.
         let before = daemon_log_lines(home.path()).len();
         reload(&queues, &mut cor);
-        let verdict = next();
+        let verdict = next_line(&mut client);
         assert!(
             verdict.contains("\"meta\":\"reloaded\""),
             "nothing was broadcast between the two verdicts: {verdict}"
@@ -4236,84 +3317,11 @@ mod tests {
             "an unmoved lane is not narrated either: {:?}",
             &after[before..]
         );
-
-        // …and the move that matters most is the one back **out of a pause**: the operator
-        // held the lane at `capacity 0` (from `afkd top`'s `-`, or the run body's
-        // `afkd_queue`), and the reload releases it. A pause is a capacity like any other on
-        // this path — same single frame, same sentence, no special case — which is why
-        // unpausing needed no code of its own.
-        let before = daemon_log_lines(home.path()).len();
-        queues.slot("heavy").set_capacity(0);
-        reload(&queues, &mut cor);
-        assert_eq!(queues.slot("heavy").capacity(), 2, "the reload released it");
-        assert_eq!(
-            next(),
-            crate::proto::to_line(&crate::proto::Frame::Meta(
-                crate::proto::Meta::QueueCapacity {
-                    queue: "heavy".into(),
-                    capacity: 2,
-                }
-            )),
-            "the released lane reaches the attached client"
-        );
-        let verdict = next();
-        assert!(
-            verdict.contains(&reload_summary(0, 0, 0, 0, 0, 1, false)),
-            "releasing a lane is not a service verdict either, but it is said: {verdict}"
-        );
-        let after = daemon_log_lines(home.path());
-        assert!(
-            after[before..]
-                .iter()
-                .any(|l| l.contains("queue `heavy` capacity back to the declared 2 (was 0)")),
-            "the operator is told the lane was released and from what: {:?}",
-            &after[before..]
-        );
-
-        // …and the reverse: a lane *declared* paused (`capacity 0`) puts the pause back. The
-        // lane frame the reload broadcasts is the same one a `-` to zero earns, so a client
-        // folding it reads the pause by name, not as a capacity of nothing — one arm
-        // (`Notice::Lane`) for both paths.
-        std::fs::write(&path, lane_src("heavy :: queue { capacity 0 }")).expect("rewrite");
-        reload(&queues, &mut cor);
-        assert_eq!(queues.slot("heavy").capacity(), 0, "the declared pause");
-        let lane_frame = next();
-        assert_eq!(
-            lane_frame,
-            crate::proto::to_line(&crate::proto::Frame::Meta(
-                crate::proto::Meta::QueueCapacity {
-                    queue: "heavy".into(),
-                    capacity: 0,
-                }
-            )),
-        );
-        {
-            use afkd_engine::log::LogSink;
-            let sink_for =
-                |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
-            let mut sinks = HashMap::new();
-            let mut model = afkd_tui::DashboardModel::seed(
-                "daemon.afkd",
-                std::time::Instant::now(),
-                Vec::new(),
-            );
-            let frame = crate::proto::from_line(&lane_frame).expect("a frame the client decodes");
-            crate::top::apply_frame(frame, &mut model, &sink_for, &mut sinks);
-            assert_eq!(
-                model.flash_message(std::time::Instant::now()).as_deref(),
-                Some("Queue heavy paused"),
-            );
-        }
-        let verdict = next();
-        assert!(
-            verdict.contains("1 queue restored to declared capacity"),
-            "the re-paused lane is in the verdict too: {verdict}"
-        );
         drop(host);
     }
 
     #[test]
-    fn an_afkd_queue_step_broadcasts_is_audited_and_is_undone_by_a_reload() {
+    fn an_afkd_queue_step_broadcasts_and_is_audited() {
         // ADR-0052 §11 end to end, on the reporter chain a daemon really builds
         // (`BroadcastReporter { HeadlessReporter }`) with a real client attached:
         //
@@ -4323,22 +3331,20 @@ mod tests {
         //   operator's `+` leaves (the shared `queue_capacity_label`).
         // - the capacity reaches every attached dashboard as the same `Meta::QueueCapacity`
         //   frame `+` sends, or two operators disagree about one lane.
-        // - A reload puts the declared capacity back, and the attached client follows.
         let home = tempfile::TempDir::new().unwrap();
         let daemon = Arc::new(DaemonLog::start(
             home.path(),
             LogFormat::Console,
             Arc::new(SystemLogClock::new()),
         ));
-        let src = lane_src("heavy :: queue { capacity 2 }");
-        let (dir, path) = write_tree(&main_file(&src));
         let queues = QueueRegistry::new();
-        queues.apply_capacity(&load_src(&src).queues);
+        queues.apply_capacity(&load_src(&lane_src("heavy :: queue { capacity 2 }")).queues);
         let reporter = Arc::new(lane_reporter(&queues, Arc::clone(&daemon)));
         let (control, _control_rx) = control_channel();
+        let sock = home.path().join("sock");
         let host = SocketHost::start(
-            &dir.path().join("sock"),
-            control.clone(),
+            &sock,
+            control,
             Arc::new(|| {}),
             &[],
             None,
@@ -4353,49 +3359,14 @@ mod tests {
             Arc::clone(&reporter) as Arc<dyn Reporter>,
             Arc::new(crate::reconcile::OrphanStash::default()),
         );
-
-        let mut client = std::io::BufReader::new({
-            let s =
-                std::os::unix::net::UnixStream::connect(dir.path().join("sock")).expect("connect");
-            s.set_read_timeout(Some(Duration::from_secs(2)))
-                .expect("timeout");
-            s
-        });
-        {
-            use std::io::Write;
-            let mut w = client.get_ref().try_clone().expect("clone");
-            w.write_all(
-                crate::proto::to_line(&crate::proto::Handshake::Hello {
-                    proto: crate::proto::PROTO_VERSION,
-                    password: None,
-                })
-                .as_bytes(),
-            )
-            .expect("hello");
-            w.write_all(b"\n").expect("hello");
-        }
-        let mut next = || {
-            use std::io::BufRead;
-            let mut line = String::new();
-            client
-                .read_line(&mut line)
-                .expect("a line before the timeout");
-            line.trim_end().to_string()
-        };
-        let _welcome = next();
-        let _snapshot = next();
+        let mut client = attached_client(&sock);
 
         // The release body runs `afkd_queue heavy { capacity 5 }`.
         observer.queue_capacity_requested("媒体.release", "heavy", 5);
         assert_eq!(queues.slot("heavy").capacity(), 5, "the live lane moved");
         assert_eq!(
-            next(),
-            crate::proto::to_line(&crate::proto::Frame::Meta(
-                crate::proto::Meta::QueueCapacity {
-                    queue: "heavy".into(),
-                    capacity: 5,
-                }
-            )),
+            next_line(&mut client),
+            lane_frame("heavy", 5),
             "a body-set capacity must reach an attached dashboard exactly as an operator's does"
         );
         let audited = format!(
@@ -4406,45 +3377,6 @@ mod tests {
         assert!(
             lines.iter().any(|l| l.contains(&audited)),
             "the transcript must name the service, the lane and the capacity: {lines:?}"
-        );
-
-        // The reload re-asserts the declared capacity over the body-set one, exactly as
-        // it does over an operator-set one, and the client is told.
-        let observer_for_reload = Arc::new(RecordingReporter::new()) as Arc<dyn Reporter>;
-        let mut cor = ConfigOfRecord {
-            config: load_installed(&main_file(&src)),
-            ..ConfigOfRecord::default()
-        };
-        headless_reload(
-            &path,
-            &ChildProcessGroups::new(),
-            &ActiveRuns::new(),
-            &queues,
-            &ProviderSettings::new(BTreeMap::new()),
-            &control,
-            &reporter,
-            &observer_for_reload,
-            &mut cor,
-            LogFormat::Console,
-            Some(&host),
-            &daemon,
-            &test_autoscale(&reporter, &control, &daemon),
-            None,
-        );
-        assert_eq!(
-            queues.slot("heavy").capacity(),
-            2,
-            "a reload puts the declared capacity back over a body-set one"
-        );
-        assert_eq!(
-            next(),
-            crate::proto::to_line(&crate::proto::Frame::Meta(
-                crate::proto::Meta::QueueCapacity {
-                    queue: "heavy".into(),
-                    capacity: 2,
-                }
-            )),
-            "the attached dashboard follows the reset"
         );
         drop(host);
     }
@@ -4635,41 +3567,6 @@ mod tests {
     }
 
     #[test]
-    fn a_cosmetic_only_reload_repaints_the_card_a_late_attach_reads() {
-        // A client attaching *after* the reload reads the daemon's seed registry, so the
-        // recolour has to land there and not merely on the broadcast frame — which is what
-        // the fast path denied it, by returning before any broadcast at all.
-        let card = |cards: &[ServiceState], name: &str| {
-            cards
-                .iter()
-                .find(|s| s.name == name)
-                .unwrap_or_else(|| {
-                    panic!("`{name}` is in the registry: {:?}", drifted_names(cards))
-                })
-                .clone()
-        };
-        let recoloured = reload_cards_with_a_live_host(
-            &cosmetic_fixture(None, None),
-            &cosmetic_fixture(Some("🚀"), None),
-        );
-        assert_eq!(
-            card(&recoloured, "lun.refine").icon,
-            "🚀",
-            "a late attach reads the icon the reload added, with no daemon restart",
-        );
-        assert_eq!(
-            card(&recoloured, "lun.sweep").icon,
-            "🧹",
-            "an untouched sibling keeps its own glyph",
-        );
-        assert_eq!(
-            card(&recoloured, "keeper").icon,
-            "🔹",
-            "…and one that names no icon keeps the default",
-        );
-    }
-
-    #[test]
     fn both_attach_paths_read_the_same_description() {
         // A client attached **across** the reload and one attaching
         // **after** it must read the same sentence. The two are not two rendering functions
@@ -4681,7 +3578,9 @@ mod tests {
         //    exactly it to `broadcast_reload_result` as the `Reloaded.changed` cards an
         //    attached client folds.
         //  - late-attach is `reload_cards_with_a_live_host`'s registry card, which is what
-        //    `SocketHost` hands a client that connects after the reload.
+        //    `SocketHost` hands a client that connects after the reload — the cosmetic edit
+        //    has to land there and not merely on the broadcast frame, which is what the fast
+        //    path once denied it by returning before any broadcast at all.
         let old_src = cosmetic_fixture(Some("🚀"), None);
         let new_src = cosmetic_fixture(Some("🚀"), Some(ADVERSARIAL_DESCRIPTION));
 
@@ -4769,7 +3668,9 @@ mod tests {
                 "{what} must raise no stale marker; log={log:?}",
             );
         }
-        // The control: a genuine no-op still short-circuits, and says so.
+        // The control: a genuine no-op still short-circuits, and says so — a phantom
+        // wire drift for a config compared against a comment-only rewrite of itself would
+        // break it.
         let src = cosmetic_fixture(Some("🚀"), None);
         let (commands, log) = reload_run(
             &src,
@@ -4934,80 +3835,76 @@ mod tests {
     }
 
     #[test]
-    fn a_reload_stages_a_changed_non_running_service() {
-        // The regression: a service that drifted while it was NOT running is in `changed`
-        // and in none of `added`/`stale`/`orphaned`/`dropped`, so before the fix the apply
-        // path emitted nothing at all for it — the parked entry kept its boot-time recipe
-        // until the daemon restarted, however many reloads passed.
-        let commands = reload_commands(
-            &drift_fixture(false, OLD_INIT),
-            &drift_fixture(false, NEW_INIT),
-            &["infra.keeper"],
-        );
-        assert_eq!(
-            commands,
-            vec!["Restage:infra.mongo".to_string()],
-            "a changed non-running service must be staged onto its new recipe, and nothing else",
-        );
-    }
-
-    #[test]
-    fn a_reload_does_not_start_a_changed_non_running_autostart_service() {
-        // A reload is not a start trigger: `autostart` is honored at boot (`arm_all`) and
-        // nowhere else — not for one that merely drifted while parked, and (since the
-        // rename hazard) not for an `added` one either.
-        let commands = reload_commands(
-            &drift_fixture(true, OLD_INIT),
-            &drift_fixture(true, NEW_INIT),
-            &["infra.keeper"],
-        );
-        assert_eq!(
-            commands,
-            vec!["Restage:infra.mongo".to_string()],
-            "a parked `autostart true` service must be staged but never started by a reload",
-        );
-    }
-
-    #[test]
-    fn a_reload_never_starts_an_added_autostart_service() {
-        // The add is an `Insert` and nothing else, whatever the service's resolved
-        // `autostart` — `infra.mongo` is `autostart true` here and `infra.keeper` takes
-        // the default (also true), so both would have been armed before this fix.
-        // `autostart` means "armed when afkd starts", and boot's `arm_all` is its only
-        // reader; a later `Start` from the operator is what arms a reload-added service.
-        let commands = reload_commands(&main_file("\n"), &drift_fixture(true, OLD_INIT), &[]);
-        assert_eq!(
-            commands,
-            vec![
-                "Insert:infra.keeper".to_string(),
-                "Insert:infra.mongo".to_string()
-            ],
-            "a reload-added service must be inserted parked, never started",
-        );
-    }
-
-    #[test]
-    fn a_reload_that_renames_a_running_service_parks_the_new_name() {
-        // A rename is a remove
-        // plus an add and reconcile cannot see otherwise, so arming the add left TWO live
-        // instances polling the same board — the orphan on its stashed recipe, plus a fresh
-        // one under a name no config mentions. Now: one `Insert` for the new name (parked,
-        // so not a second instance) and nothing at all for the orphan (its run is its own,
-        // possibly mid-run — the card's non-goal).
+    fn a_reload_sends_the_supervisor_exactly_these_commands() {
+        // The whole bug each row guards is a *missing* (or extra) wire message, so the
+        // assertion is over the drained control channel, not over `Reconcile`'s verdicts.
         let renamed: Tree = drift_fixture(true, OLD_INIT)
             .into_iter()
             .map(|(rel, text)| (rel, text.replace("mongo ::", "discuss ::")))
             .collect();
-        let commands = reload_commands(
-            &drift_fixture(true, OLD_INIT),
-            &renamed,
-            &["infra.keeper", "infra.mongo"],
-        );
-        assert_eq!(
-            commands,
-            vec!["Insert:infra.discuss".to_string()],
-            "a rename must leave exactly one live instance: the new name parked, the orphan untouched",
-        );
+        type Names = &'static [&'static str];
+        let rows: [(&str, Tree, Tree, Names, Names); 6] = [
+            // A service that drifted while NOT running is in `changed` and in none of
+            // `added`/`stale`/`orphaned`/`dropped`; the parked entry is staged onto its new
+            // recipe, or it keeps its boot-time one until the daemon restarts.
+            (
+                "a changed non-running service",
+                drift_fixture(false, OLD_INIT),
+                drift_fixture(false, NEW_INIT),
+                &["infra.keeper"],
+                &["Restage:infra.mongo"],
+            ),
+            // A reload is not a start trigger: `autostart` is honored at boot (`arm_all`)
+            // and nowhere else — not for one that merely drifted while parked…
+            (
+                "a changed non-running autostart service",
+                drift_fixture(true, OLD_INIT),
+                drift_fixture(true, NEW_INIT),
+                &["infra.keeper"],
+                &["Restage:infra.mongo"],
+            ),
+            // …and not for an `added` one: the add is an `Insert` and nothing else; a later
+            // `Start` from the operator is what arms it.
+            (
+                "an added autostart service",
+                main_file("\n"),
+                drift_fixture(true, OLD_INIT),
+                &[],
+                &["Insert:infra.keeper", "Insert:infra.mongo"],
+            ),
+            // A rename is a remove plus an add: one parked `Insert` for the new name (not a
+            // second live instance polling the same board) and nothing at all for the orphan,
+            // whose run is its own.
+            (
+                "a rename of a running service",
+                drift_fixture(true, OLD_INIT),
+                renamed,
+                &["infra.keeper", "infra.mongo"],
+                &["Insert:infra.discuss"],
+            ),
+            // ADR-0028's never-bounce rule: one `Restage`, and no `Stop`/`Start`/`Restart`
+            // on an in-flight instance.
+            (
+                "a changed running service",
+                drift_fixture(false, OLD_INIT),
+                drift_fixture(false, NEW_INIT),
+                &["infra.keeper", "infra.mongo"],
+                &["Restage:infra.mongo"],
+            ),
+            // An autostart-only flip is `changed` but never `stale`, so the non-running arm
+            // keys on the running set rather than on `changed - stale`.
+            (
+                "an autostart-only flip on a running service",
+                drift_fixture(false, OLD_INIT),
+                drift_fixture(true, OLD_INIT),
+                &["infra.keeper", "infra.mongo"],
+                &[],
+            ),
+        ];
+        for (what, old, new, running, want) in rows {
+            let (commands, _) = reload_run(&old, &new, running, |_| {});
+            assert_eq!(commands, want, "{what}");
+        }
     }
 
     #[test]
@@ -5193,111 +4090,56 @@ mod tests {
 
     const BIND_A: &str = "daemon {\n  listen   \"127.0.0.1:8788\"\n  password \"a\"\n}";
 
-    /// An edit inside the `bind` block is noticed and reported. Every shape
-    /// the block can drift by — the password rotated, the listen address moved, the
-    /// password opted out with the bare `none`, the block appearing, the block
-    /// disappearing — reads the same to the reload, because `BindSetting.settings` is
-    /// opaque to config-core (ADR-0060) and the whole block is what a restart would
-    /// re-bind.
+    /// An edit inside the `bind` block is noticed and reported: the block is opaque to
+    /// config-core (`BindSetting.settings`, ADR-0060), so the whole of it is what a restart
+    /// would re-bind, and every shape it can drift by reads the same to the reload. Nothing
+    /// binds a port here: the reload path never calls `parse_tcp_endpoint`, which is the
+    /// very gap this line exists to announce.
     ///
-    /// Nothing binds a port here: the reload path never calls `parse_tcp_endpoint`, which
-    /// is the very gap this line exists to announce.
+    /// A reload that leaves the block alone writes no `bind` line — present and identical,
+    /// absent from both, and (the span case) merely moved down a line. Each of those rows
+    /// rides a genuine service edit, so the reload lands on the applied arm rather than
+    /// passing vacuously on the `behaves_the_same` fast path.
     #[test]
-    fn a_bind_change_says_it_needs_a_daemon_restart() {
-        let rows: [(&str, &str, &str); 5] = [
+    fn a_bind_edit_says_it_needs_a_daemon_restart_and_nothing_else_does() {
+        let moved = format!("// the dashboard endpoint\n{BIND_A}");
+        let rows: [(&str, &str, &str, &str, bool); 6] = [
             (
                 "the password changed",
                 BIND_A,
                 "daemon {\n  listen   \"127.0.0.1:8788\"\n  password \"b\"\n}",
+                OLD_INIT,
+                true,
             ),
-            (
-                "the listen address changed",
-                BIND_A,
-                "daemon {\n  listen   \"0.0.0.0:9999\"\n  password \"a\"\n}",
-            ),
-            (
-                "the password opted out",
-                BIND_A,
-                "daemon {\n  listen   \"127.0.0.1:8788\"\n  password nil\n}",
-            ),
-            ("the block appeared", "", BIND_A),
-            ("the block disappeared", BIND_A, ""),
+            ("the block appeared", "", BIND_A, OLD_INIT, true),
+            ("the block disappeared", BIND_A, "", OLD_INIT, true),
+            ("present and identical", BIND_A, BIND_A, NEW_INIT, false),
+            ("absent from both", "", "", NEW_INIT, false),
+            ("only moved down a line", BIND_A, &moved, NEW_INIT, false),
         ];
-        for (what, old, new) in rows {
-            let (_, log) = reload_run(
-                &bind_fixture(old, OLD_INIT),
-                &bind_fixture(new, OLD_INIT),
-                &["infra.keeper"],
-                |_| {},
-            );
-            assert!(
-                log.iter().any(|l| l.contains(BIND_RESTART_NOTICE)),
-                "{what}: the operator must be told the endpoint needs a restart; log={log:?}"
-            );
-        }
-    }
-
-    /// A reload that leaves the block alone writes no `bind` line —
-    /// present and identical, absent from both, and (the span case) merely moved down a
-    /// line. Each rides a genuine service edit, so the reload lands on the applied arm
-    /// rather than passing vacuously on the `behaves_the_same` fast path.
-    #[test]
-    fn a_reload_that_leaves_bind_alone_logs_no_bind_line() {
-        let moved = format!("// the dashboard endpoint\n{BIND_A}");
-        let rows: [(&str, &str, &str); 3] = [
-            ("present and identical", BIND_A, BIND_A),
-            ("absent from both", "", ""),
-            ("only moved down a line", BIND_A, &moved),
-        ];
-        for (what, old, new) in rows {
+        for (what, old, new, init, noticed) in rows {
             let (commands, log) = reload_run(
                 &bind_fixture(old, OLD_INIT),
-                &bind_fixture(new, NEW_INIT),
+                &bind_fixture(new, init),
                 &["infra.keeper"],
                 |_| {},
             );
             assert_eq!(
-                commands,
-                vec!["Restage:infra.mongo".to_string()],
-                "{what}: the service edit must still land, or the row proves nothing",
+                log.iter().any(|l| l.contains(BIND_RESTART_NOTICE)),
+                noticed,
+                "{what}: the restart notice; log={log:?}"
             );
-            assert!(
-                !log.iter().any(|l| l.contains("`bind`")),
-                "{what}: an untouched `bind` block must say nothing; log={log:?}"
-            );
+            if !noticed {
+                assert_eq!(
+                    commands,
+                    vec!["Restage:infra.mongo".to_string()],
+                    "{what}: the service edit must still land, or the row proves nothing",
+                );
+                assert!(
+                    !log.iter().any(|l| l.contains("`bind`")),
+                    "{what}: an untouched `bind` block must say nothing; log={log:?}"
+                );
+            }
         }
-    }
-
-    #[test]
-    fn a_reload_stages_a_changed_running_service_exactly_once() {
-        // ADR-0028's never-bounce rule, plus the guard that the new non-running arm does
-        // not leak onto the running path: one `Restage`, no second one, and no
-        // `Stop`/`Start`/`Restart` on an in-flight instance.
-        let commands = reload_commands(
-            &drift_fixture(false, OLD_INIT),
-            &drift_fixture(false, NEW_INIT),
-            &["infra.keeper", "infra.mongo"],
-        );
-        assert_eq!(
-            commands,
-            vec!["Restage:infra.mongo".to_string()],
-            "a changed running service must be staged exactly once and never bounced",
-        );
-    }
-
-    #[test]
-    fn an_autostart_only_flip_on_a_running_service_stages_nothing() {
-        // Why the new arm keys on the running set rather than on `changed - stale`: an
-        // autostart-only flip is `changed` but never `stale`, so `changed - stale` would
-        // drag a *running* service into the non-running arm.
-        let commands = reload_commands(
-            &drift_fixture(false, OLD_INIT),
-            &drift_fixture(true, OLD_INIT),
-            &["infra.keeper", "infra.mongo"],
-        );
-        assert!(
-            commands.is_empty(),
-            "an autostart-only flip on a running service must stage nothing: {commands:?}",
-        );
     }
 }

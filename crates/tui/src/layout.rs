@@ -10972,7 +10972,7 @@ mod tests {
         // the machine it describes is whichever one sent them. Driven over a reading no
         // machine running this test could produce — a 7.6 TB working set on an 8 TiB box
         // moving 3 GiB/s — which a strip fed by a local `/proc` read could never show.
-        // `top::tests::a_host_load_frame_folds_the_daemons_numbers_verbatim` is the other
+        // `top::tests::apply_frame_classifies_telemetry_apart_from_state_changes` is the other
         // half: those same numbers arriving off the wire.
         let remote = HostLoad {
             cpu_pct: 97,

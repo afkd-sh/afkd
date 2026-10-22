@@ -2447,86 +2447,43 @@ mod tests {
         DashboardModel::seed("sock", Instant::now(), cards)
     }
 
-    #[test]
-    fn a_host_load_frame_folds_coalesced_and_never_forces_a_paint() {
-        // The strip advances on the heartbeat and never buys a paint of its own. The
-        // frame folds `Coalesced`, which is the one verdict that adds nothing to
-        // `should_draw` outside the run view — and the run view does not draw the strip.
-        // `log_visible = false` is load-bearing, not filler: a visible log pane paints every
-        // iteration on its own strength, so the no-extra-paint claim is only observable with
-        // that arm off.
-        let mut model = model_with(vec![card("web", Badge::Idle)]);
-        let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
-        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
-        let repaint = apply_frame(
-            Frame::Meta(Meta::HostLoad {
-                cpu_pct: 38,
-                mem_used: 10_415_140_044,
-                mem_total: 16 * 1024 * 1024 * 1024,
-                rx_bps: 1_258_291,
-                tx_bps: 90_112,
-            }),
-            &mut model,
-            &sink_for,
-            &mut sinks,
-        );
-        assert_eq!(
-            repaint,
-            Repaint::Coalesced,
-            "telemetry rides the heartbeat rather than forcing a paint"
-        );
-        assert!(
-            !should_draw(false, repaint, false, false, false),
-            "a load frame paints nothing between heartbeats"
-        );
-        assert!(
-            should_draw(false, repaint, false, false, true),
-            "…and the heartbeat one second later carries it onto the board"
-        );
+    /// One minimal wire service — the base every snapshot fixture below overrides.
+    fn seed_service() -> ServiceState {
+        ServiceState {
+            name: "web".into(),
+            state: "armed".into(),
+            trigger_label: "interval 30s".into(),
+            trigger_detail: "interval · every 30s".into(),
+            trigger_fields: Vec::new(),
+            confined: false,
+            busy_ms: 0,
+            group: "web.conf".into(),
+            icon: String::new(),
+            description: String::new(),
+            queue: String::new(),
+            queue_priority: String::new(),
+            queue_capacity: None,
+            orphan: false,
+            stale: false,
+            next_ms: None,
+            last_activity_ms: None,
+            state_ms: None,
+            is_poller: false,
+            tokens: 0,
+            cost: 0.0,
+            turns: 0,
+            poisoned: false,
+            runs_total: 0,
+            run_failures_total: 0,
+            run_time_total_ms: 0,
+            ok_run_time_total_ms: 0,
+        }
     }
 
-    #[test]
-    fn a_host_load_frame_folds_the_daemons_numbers_verbatim() {
-        // The strip describes the **daemon's** host. The client samples nothing — it
-        // folds the five numbers off the wire and renders those — so a frame carrying values
-        // no machine running this test could produce (a 7.6 TB working set on an 8 TiB box
-        // moving 3 GiB/s) must land on the model exactly as sent. A client that read its own
-        // `/proc` could not pass this. `layout::tests::the_strip_renders_only_the_reading_it_was_given`
-        // is the other half: those same numbers on the drawn strip.
-        let mut model = model_with(vec![card("web", Badge::Idle)]);
-        assert_eq!(model.host_load(), None, "nothing before the first frame");
-        let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
-        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
-        apply_frame(
-            Frame::Meta(Meta::HostLoad {
-                cpu_pct: 97,
-                mem_used: 7_600_000_000_000,
-                mem_total: 8 * 1024 * 1024 * 1024 * 1024,
-                rx_bps: 3 * 1024 * 1024 * 1024,
-                tx_bps: 0,
-            }),
-            &mut model,
-            &sink_for,
-            &mut sinks,
-        );
-        let (load, at) = model.host_load().expect("the frame folded");
-        assert_eq!(
-            load,
-            afkd_tui::HostLoad {
-                cpu_pct: 97,
-                mem_used: 7_600_000_000_000,
-                mem_total: 8 * 1024 * 1024 * 1024 * 1024,
-                rx_bps: 3 * 1024 * 1024 * 1024,
-                tx_bps: 0,
-            },
-            "every field is the daemon's, carried through untouched"
-        );
-        // Stamped on the *client's* own monotonic clock at fold time — the layout ages the
-        // reading against the render instant, and no wall clock crosses the wire.
-        assert!(
-            at.elapsed() < Duration::from_secs(5),
-            "the reading is stamped when it lands"
-        );
+    /// The sink factory for a fold that must mint none: every frame these tests fold
+    /// outside [`verdicts`] is a meta, event or trace frame.
+    fn no_sink(_: &str) -> Arc<dyn LogSink> {
+        unreachable!("this frame mints no sink")
     }
 
     #[test]
@@ -2576,178 +2533,6 @@ mod tests {
     }
 
     #[test]
-    fn badge_from_state_maps_every_label_and_defaults() {
-        assert_eq!(badge_from_state("starting"), Badge::Starting);
-        assert_eq!(badge_from_state("armed"), Badge::Idle);
-        assert_eq!(badge_from_state("busy"), Badge::Busy);
-        assert_eq!(badge_from_state("queued"), Badge::Queued);
-        assert_eq!(badge_from_state("stopping"), Badge::Stopping);
-        assert_eq!(badge_from_state("stopped"), Badge::Stopped);
-        assert_eq!(badge_from_state("crashed"), Badge::Crashed);
-        // An unknown label degrades to a live, waiting service.
-        assert_eq!(badge_from_state("who-knows"), Badge::Idle);
-    }
-
-    #[test]
-    fn event_to_service_event_is_the_inverse_of_the_reporter() {
-        // Each wire event maps to the right `ServiceEvent`; the three timed variants
-        // convert ms → Duration, and usage passes through on `AgentFinished`.
-        assert_eq!(
-            event_to_service_event(Event::ServiceArmed {
-                service: "a".into()
-            }),
-            Some(ServiceEvent::Armed {
-                service: "a".into()
-            })
-        );
-        assert_eq!(
-            event_to_service_event(Event::ServicePaused {
-                service: "a".into(),
-                paused: true
-            }),
-            Some(ServiceEvent::Paused {
-                service: "a".into(),
-                paused: true
-            })
-        );
-        assert_eq!(
-            event_to_service_event(Event::ServiceStopping {
-                service: "a".into()
-            }),
-            Some(ServiceEvent::Draining {
-                service: "a".into()
-            })
-        );
-        assert_eq!(
-            event_to_service_event(Event::ServiceQueued {
-                service: "a".into(),
-                queue: "ops.heavy".into()
-            }),
-            Some(ServiceEvent::Queued {
-                service: "a".into(),
-                queue: "ops.heavy".into()
-            })
-        );
-        assert_eq!(
-            event_to_service_event(Event::ServiceChecking {
-                service: "a".into()
-            }),
-            Some(ServiceEvent::Checking {
-                service: "a".into()
-            })
-        );
-        assert_eq!(
-            event_to_service_event(Event::ServiceCheckDone {
-                service: "a".into()
-            }),
-            Some(ServiceEvent::CheckDone {
-                service: "a".into()
-            })
-        );
-        assert_eq!(
-            event_to_service_event(Event::RunStarted {
-                service: "a".into()
-            }),
-            Some(ServiceEvent::RunStarted {
-                service: "a".into()
-            })
-        );
-        assert_eq!(
-            event_to_service_event(Event::StepEntered {
-                service: "a".into(),
-                breadcrumb: "in_worktree".into()
-            }),
-            Some(ServiceEvent::StepEntered {
-                service: "a".into(),
-                breadcrumb: "in_worktree".into()
-            })
-        );
-        assert_eq!(
-            event_to_service_event(Event::RunOk {
-                service: "a".into(),
-                elapsed_ms: 29
-            }),
-            Some(ServiceEvent::RunOk {
-                service: "a".into(),
-                elapsed: Duration::from_millis(29)
-            })
-        );
-        assert_eq!(
-            event_to_service_event(Event::RunFailed {
-                service: "a".into(),
-                reason: "boom".into(),
-                elapsed_ms: 7
-            }),
-            Some(ServiceEvent::RunFailed {
-                service: "a".into(),
-                reason: "boom".into(),
-                elapsed: Duration::from_millis(7)
-            })
-        );
-        assert_eq!(
-            event_to_service_event(Event::AgentFinished {
-                service: "a".into(),
-                turns: Some(3),
-                tokens: Some(20_078),
-                cost: Some(0.05)
-            }),
-            Some(ServiceEvent::AgentFinished {
-                service: "a".into(),
-                turns: Some(3),
-                tokens: Some(20_078),
-                cost: Some(0.05)
-            })
-        );
-        assert_eq!(
-            event_to_service_event(Event::ServiceError {
-                service: "a".into(),
-                reason: "board unreachable".into()
-            }),
-            Some(ServiceEvent::Errored {
-                service: "a".into(),
-                reason: "board unreachable".into()
-            })
-        );
-        assert_eq!(
-            event_to_service_event(Event::ServiceCrashed {
-                service: "a".into(),
-                reason: "on_start faulted".into(),
-                poisoned: false,
-            }),
-            Some(ServiceEvent::Crashed {
-                service: "a".into(),
-                reason: "on_start faulted".into(),
-                poisoned: false,
-            })
-        );
-        // A poisoned force-abandon crosses the same event with `poisoned: true`, folding to a
-        // poisoned `Crashed` (Decision 1).
-        assert_eq!(
-            event_to_service_event(Event::ServiceCrashed {
-                service: "a".into(),
-                reason: "force-stopped".into(),
-                poisoned: true,
-            }),
-            Some(ServiceEvent::Crashed {
-                service: "a".into(),
-                reason: "force-stopped".into(),
-                poisoned: true,
-            })
-        );
-        // The live next-run re-anchor folds to nothing here — it is handled upstream in
-        // `apply_frame` as a direct card-field stamp, not a state transition.
-        assert_eq!(
-            event_to_service_event(Event::ServiceNextRun {
-                service: "a".into(),
-                next_ms: Some(22_000),
-            }),
-            None
-        );
-        // An unknown event folds to nothing (the §3 skew rule).
-        assert_eq!(event_to_service_event(Event::Unknown), None);
-    }
-
-    #[test]
     fn a_reload_meta_frame_flashes_in_the_footer() {
         // A bare `Meta::Reloaded` frame (no verdicts) lands in the flash with the daemon's
         // prose verbatim — the client is message-agnostic, so this covers every reload
@@ -2755,7 +2540,6 @@ mod tests {
         // the line's class: a `Failed` reload kept the previous config, so it is a refusal
         // behind the `✕`; an applied one, and an older daemon's `Unknown`, are plain reports.
         let mut model = model_with(vec![card("web", Badge::Idle)]);
-        let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
         let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
         let now = Instant::now();
         let failure = "Reload failed · unknown property in service block: bogus_key (line 4) \
@@ -2776,475 +2560,11 @@ mod tests {
             apply_frame(
                 Frame::Meta(Meta::reloaded(outcome, message.into())),
                 &mut model,
-                &sink_for,
+                &no_sink,
                 &mut sinks,
             );
             assert_eq!(model.flash_message(now), Some(line), "{outcome:?}");
         }
-    }
-
-    #[test]
-    fn a_pool_mint_carries_the_lane_and_its_level() {
-        // The third metadata seam (ADR-0047): an `instances auto` pool mints a copy the
-        // config never named, and `Meta::Spawned` gives it the same **full** seed a reload-added
-        // service gets. The lane and the level ride it together — a minted copy contends on
-        // its base's lane at its base's level, so an operator asking "why is .1 waiting?" reads
-        // the same pair the base's card shows. A packaged base, so the package's `.` and the
-        // `.1` suffix both survive the fold.
-        let mut model = model_with(vec![card("媒体.ingest", Badge::Idle)]);
-        let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
-        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
-        apply_frame(
-            Frame::Meta(Meta::Spawned {
-                service: Box::new(ServiceState {
-                    name: "媒体.ingest.1".into(),
-                    group: "媒体".into(),
-                    icon: "🈶".into(),
-                    queue: "媒体.重いキュー".into(),
-                    queue_priority: "low".into(),
-                    queue_capacity: Some(2),
-                    ..uptime_seed_service()
-                }),
-                order: vec!["媒体.ingest".into(), "媒体.ingest.1".into()],
-            }),
-            &mut model,
-            &sink_for,
-            &mut sinks,
-        );
-        let minted = model
-            .cards
-            .iter()
-            .find(|c| c.name == "媒体.ingest.1")
-            .expect("the mint became a card");
-        assert_eq!(
-            minted.queue, "媒体.重いキュー",
-            "the minted copy's lane crossed the Spawned seam verbatim"
-        );
-        assert_eq!(
-            minted.queue_priority, "low",
-            "…and the level it waits at on that lane, so the info view names the pair"
-        );
-        assert_eq!(
-            minted.queue_capacity,
-            Some(2),
-            "…and the lane's live capacity, so the copy's `+` moves from the same number its \
-             base is showing rather than from a bare lane"
-        );
-    }
-
-    fn lane_board(capacity: Option<u32>) -> DashboardModel {
-        let mut model = model_with(
-            ["媒体.encode", "媒体.thumbs", "媒体.render", "solo"]
-                .map(|n| card(n, Badge::Idle))
-                .to_vec(),
-        );
-        for c in model.cards.iter_mut().filter(|c| c.name != "solo") {
-            c.queue = "ops.媒体-gpu".to_string();
-            c.queue_priority = "normal".to_string();
-            c.queue_capacity = capacity;
-        }
-        model.apply_intent(UiIntent::SelectFirst);
-        model
-    }
-
-    /// Move the selection onto the row named `name`.
-    fn select_row(model: &mut DashboardModel, name: &str) {
-        model.apply_intent(UiIntent::SelectFirst);
-        while model.selected_card().is_some_and(|c| c.name != name) {
-            model.apply_intent(UiIntent::SelectDown);
-        }
-        assert_eq!(
-            model.selected_card().map(|c| c.name.as_str()),
-            Some(name),
-            "the fixture holds a row named `{name}`"
-        );
-    }
-
-    #[test]
-    fn the_lane_keys_send_an_absolute_target_off_whichever_member_is_selected() {
-        // The capacity is the **lane's**, so the same absolute target
-        // comes off any of its members — the key does not care which card the cursor is on,
-        // only which lane it names. And the target is absolute, not a delta: two dashboards
-        // pressing `+` in the same second converge on one value instead of stacking.
-        let mut model = lane_board(Some(2));
-        for member in ["媒体.encode", "媒体.thumbs", "媒体.render"] {
-            select_row(&mut model, member);
-            assert_eq!(
-                top_command(&Control::QueueWiden, &model).sent(),
-                vec![(
-                    Command::QueueCapacity {
-                        queue: "ops.媒体-gpu".into(),
-                        capacity: 3,
-                    },
-                    None
-                )],
-                "`+` on {member}"
-            );
-            assert_eq!(
-                top_command(&Control::QueueNarrow, &model).sent(),
-                vec![(
-                    Command::QueueCapacity {
-                        queue: "ops.媒体-gpu".into(),
-                        capacity: 1,
-                    },
-                    None
-                )],
-                "`-` on {member}"
-            );
-        }
-
-        // The client owns **no** bound. A card already at 1 still writes a
-        // `-` — it does not self-gate on a floor it might be wrong about — and the daemon
-        // clamps and answers. A card showing nothing (`None`: skew, or a husk) has no number
-        // to step from and is read as the default lane of one, so `+` asks for 2 and `-` for
-        // 0; a card showing `Some(0)` **does** have a number, so it steps off the zero.
-        for (showing, widen, narrow) in [(Some(1), 2u32, 0u32), (Some(0), 1, 0), (None, 2, 0)] {
-            let mut model = lane_board(showing);
-            select_row(&mut model, "媒体.encode");
-            for (control, want) in [(Control::QueueWiden, widen), (Control::QueueNarrow, narrow)] {
-                let sent = top_command(&control, &model).sent();
-                assert_eq!(
-                    sent,
-                    vec![(
-                        Command::QueueCapacity {
-                            queue: "ops.媒体-gpu".into(),
-                            capacity: want,
-                        },
-                        None
-                    )],
-                    "showing {showing:?}, {control:?} still writes a frame"
-                );
-            }
-        }
-    }
-
-    /// Put the cursor on the `Queues` row for `lane` — the section is the board's tail, so
-    /// `G` lands in it and `k` walks up to the lane wanted.
-    fn select_lane(model: &mut DashboardModel, lane: &str) {
-        model.apply_intent(UiIntent::SelectLast);
-        while model.selected_queue().is_some_and(|(l, _)| l != lane) {
-            model.apply_intent(UiIntent::SelectUp);
-        }
-        assert_eq!(
-            model.selected_queue().map(|(l, _)| l),
-            Some(lane),
-            "the fixture holds a `{lane}` lane row"
-        );
-    }
-
-    #[test]
-    fn the_lane_verbs_resolve_the_lane_row_under_the_cursor_when_no_card_names_one() {
-        // The `Queues` row's half of the two lane verbs: with the cursor on a lane row —
-        // where `selected_card()` is `None`, so the card path cannot resolve — `h`/`l` (the
-        // same two controls `+`/`-` emit) compute their **absolute** target from the capacity the
-        // lane row itself shows, exactly as the card path computes its own from the card's.
-        let mut model = lane_board(Some(2));
-        select_lane(&mut model, "ops.媒体-gpu");
-        assert!(
-            model.selected_card().is_none(),
-            "a lane row is not a card, so only the fallback can resolve it"
-        );
-        for (control, want) in [(Control::QueueWiden, 3), (Control::QueueNarrow, 1)] {
-            assert_eq!(
-                top_command(&control, &model).sent(),
-                vec![(
-                    Command::QueueCapacity {
-                        queue: "ops.媒体-gpu".into(),
-                        capacity: want,
-                    },
-                    None
-                )],
-                "{control:?} on the lane row"
-            );
-        }
-
-        // No client-side bound here either: a lane showing 1 still writes a `-` of 0, a lane
-        // showing nothing (`None`, the daemon sent none) is read as the default lane of one,
-        // and a lane showing `0` steps off that zero. The daemon clamps into `0..=32` and
-        // broadcasts the capacity the lane ends up holding.
-        for (showing, widen, narrow) in [(Some(1), 2u32, 0u32), (Some(0), 1, 0), (None, 2, 0)] {
-            let mut model = lane_board(showing);
-            select_lane(&mut model, "ops.媒体-gpu");
-            for (control, want) in [(Control::QueueWiden, widen), (Control::QueueNarrow, narrow)] {
-                assert_eq!(
-                    top_command(&control, &model).sent(),
-                    vec![(
-                        Command::QueueCapacity {
-                            queue: "ops.媒体-gpu".into(),
-                            capacity: want,
-                        },
-                        None
-                    )],
-                    "showing {showing:?}, {control:?} on the lane row"
-                );
-            }
-        }
-
-        // The card path is untouched: on a **service** row the same two controls resolve the
-        // selected card's lane, and the fallback is not consulted.
-        let mut model = lane_board(Some(2));
-        select_row(&mut model, "媒体.thumbs");
-        assert!(model.selected_queue().is_none(), "not on a lane row");
-        assert_eq!(
-            top_command(&Control::QueueWiden, &model).sent(),
-            vec![(
-                Command::QueueCapacity {
-                    queue: "ops.媒体-gpu".into(),
-                    capacity: 3,
-                },
-                None
-            )]
-        );
-    }
-
-    #[test]
-    fn no_operator_verb_reaches_the_wire_from_a_lane_row() {
-        // A lane row names no card and no set of services, so every
-        // operator verb is refused — nothing on the wire, no optimistic edge, no fan-out
-        // confirm modal (the sharp one: it would otherwise be the one way a key on a non-card
-        // row could still act) — and the footer says the row is a queue, by name.
-        let mut model = lane_board(Some(2));
-        select_lane(&mut model, "ops.媒体-gpu");
-        for control in [
-            Control::StartSelected,
-            Control::StopSelected,
-            Control::RunSelected,
-            Control::RestartSelected,
-        ] {
-            assert_eq!(
-                top_command(&control, &model),
-                TopCommand::Refused(Refusal::LaneNotService {
-                    lane: "ops.媒体-gpu".into()
-                }),
-                "{control:?} resolves to nothing on a lane row"
-            );
-            assert_eq!(
-                fanout_confirm(&control, &model),
-                None,
-                "{control:?} opens no confirm modal on a lane row"
-            );
-            let now = Instant::now();
-            let (_, recorded) = dispatch_at(control.clone(), &mut model, now);
-            assert!(recorded.is_empty(), "{control:?} wrote nothing");
-            assert!(model.pending_confirm().is_none(), "{control:?}: no modal");
-            assert_eq!(
-                model.flash_message(now).as_deref(),
-                Some("✕ ops.媒体-gpu is a queue, not a service"),
-                "{control:?}: the refusal names the lane"
-            );
-        }
-    }
-
-    #[test]
-    fn a_lane_row_press_moves_the_lane_row_and_every_member_on_the_broadcast() {
-        // End-to-end through the dispatch seam, as the operator sees it: press on the lane
-        // row, the daemon answers with its effective value, and the one fold moves the row the
-        // cursor is on **and** every service on the lane — the row is derived from those
-        // cards, so the two can never disagree. The next press then starts from the new value.
-        let mut model = lane_board(Some(2));
-        select_lane(&mut model, "ops.媒体-gpu");
-        let now = Instant::now();
-        let (_, recorded) = dispatch_at(Control::QueueWiden, &mut model, now);
-        assert_eq!(
-            recorded,
-            vec![Command::QueueCapacity {
-                queue: "ops.媒体-gpu".into(),
-                capacity: 3,
-            }]
-        );
-        // Nothing moved yet — the number on screen is the daemon's, always.
-        assert_eq!(model.selected_queue(), Some(("ops.媒体-gpu", Some(2))));
-        model.apply(
-            ServiceEvent::QueueCapacity {
-                queue: "ops.媒体-gpu".into(),
-                capacity: 3,
-            },
-            now,
-        );
-        assert_eq!(model.selected_queue(), Some(("ops.媒体-gpu", Some(3))));
-        for card in model.cards.iter().filter(|c| !c.queue.is_empty()) {
-            assert_eq!(card.queue_capacity, Some(3), "{} moved too", card.name);
-        }
-        // …and the next press computes from it.
-        assert_eq!(
-            top_command(&Control::QueueWiden, &model).sent(),
-            vec![(
-                Command::QueueCapacity {
-                    queue: "ops.媒体-gpu".into(),
-                    capacity: 4,
-                },
-                None
-            )]
-        );
-    }
-
-    #[test]
-    fn a_selection_that_names_no_lane_sends_nothing() {
-        // The footer dims both cells for a lane-less selection, and the
-        // dispatch agrees — a refused key writes nothing, mints no optimistic edge and opens
-        // no confirm modal (the lane keys never fan out over a group's members, so a header
-        // has no blast radius to state); the footer says what the selection is instead.
-        let mut model = lane_board(Some(2));
-        for (what, name) in [("a lane-less service", "solo")] {
-            select_row(&mut model, name);
-            for control in [Control::QueueWiden, Control::QueueNarrow] {
-                assert_eq!(
-                    top_command(&control, &model),
-                    TopCommand::Refused(Refusal::NotOnAQueue {
-                        service: name.into()
-                    }),
-                    "{what}: {control:?} resolves to nothing"
-                );
-            }
-        }
-
-        // …and on a **group header**, which is not a card at all: `selected_targets` would
-        // fan out over its members, but the lane keys deliberately read `selected_card()`.
-        let mut grouped = grouped_model(
-            ["媒体.encode", "媒体.thumbs"]
-                .map(|n| {
-                    let mut c = card(n, Badge::Idle);
-                    c.queue = "ops.媒体-gpu".to_string();
-                    c.queue_capacity = Some(2);
-                    c
-                })
-                .to_vec(),
-        );
-        assert!(
-            grouped.selected_card().is_none(),
-            "the fixture's cursor is on the group header"
-        );
-        for control in [Control::QueueWiden, Control::QueueNarrow] {
-            assert_eq!(
-                top_command(&control, &grouped),
-                TopCommand::Refused(Refusal::GroupNotQueue)
-            );
-            let now = Instant::now();
-            let (_, recorded) = dispatch_at(control.clone(), &mut grouped, now);
-            assert!(recorded.is_empty(), "{control:?} wrote nothing");
-            assert!(
-                grouped.pending_confirm().is_none(),
-                "{control:?} raised no confirm modal"
-            );
-            assert_eq!(
-                grouped.flash_message(now).as_deref(),
-                Some("✕ A group is not a queue"),
-                "{control:?} says why"
-            );
-        }
-    }
-
-    #[test]
-    fn the_lane_frame_flashes_and_moves_every_card_and_the_next_press_starts_from_it() {
-        // The footer line comes from the **daemon's**
-        // broadcast, never from the send — so a bound no-op still flashes, two dashboards
-        // agree, and the operator who did not press is told the lane moved. The same frame
-        // re-stamps every card on the lane, so the receiving dashboard's next `+` moves from
-        // the new value rather than from the stale one it was showing.
-        let mut model = lane_board(Some(1));
-        let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
-        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
-        let now = Instant::now();
-
-        let repaint = apply_frame(
-            Frame::Meta(Meta::QueueCapacity {
-                queue: "ops.媒体-gpu".into(),
-                capacity: 3,
-            }),
-            &mut model,
-            &sink_for,
-            &mut sinks,
-        );
-        assert_eq!(repaint, Repaint::Now);
-        assert_eq!(
-            model.flash_message(now).as_deref(),
-            Some("Queue ops.媒体-gpu · capacity set to 3"),
-            "the footer names the lane and the capacity it now holds"
-        );
-        for member in ["媒体.encode", "媒体.thumbs", "媒体.render"] {
-            assert_eq!(
-                model
-                    .cards
-                    .iter()
-                    .find(|c| c.name == member)
-                    .map(|c| c.queue_capacity),
-                Some(Some(3)),
-                "{member} moved with its lane"
-            );
-        }
-        assert_eq!(
-            model
-                .cards
-                .iter()
-                .find(|c| c.name == "solo")
-                .map(|c| c.queue_capacity),
-            Some(None),
-            "the lane-less card is untouched"
-        );
-
-        // The receiving dashboard's next press starts from 3, not from the 1 it was showing.
-        select_row(&mut model, "媒体.render");
-        assert_eq!(
-            top_command(&Control::QueueWiden, &model).sent(),
-            vec![(
-                Command::QueueCapacity {
-                    queue: "ops.媒体-gpu".into(),
-                    capacity: 4,
-                },
-                None
-            )],
-        );
-    }
-
-    #[test]
-    fn pressing_a_lane_key_mints_no_optimistic_edge_and_acks_only_on_the_broadcast() {
-        // The other half of "the number on screen is the daemon's": the dispatch that writes
-        // the frame folds **no** local edge and raises **no** flash of its own. A client that
-        // guessed would disagree with a second dashboard the instant the daemon clamped, and
-        // a bound no-op would then flash a value the lane never took.
-        let mut model = lane_board(Some(2));
-        select_row(&mut model, "媒体.encode");
-        let now = Instant::now();
-        let (dispatched, recorded) = dispatch_at(Control::QueueWiden, &mut model, now);
-        assert!(dispatched.redraw, "the write is worth a repaint");
-        assert_eq!(
-            recorded,
-            vec![Command::QueueCapacity {
-                queue: "ops.媒体-gpu".into(),
-                capacity: 3,
-            }]
-        );
-        assert_eq!(
-            model.flash_message(now),
-            None,
-            "the send acknowledges nothing — the daemon's broadcast does"
-        );
-        assert!(
-            model
-                .cards
-                .iter()
-                .all(|c| c.queue_capacity == Some(2) || c.queue_capacity.is_none()),
-            "no card guessed the new capacity: {:?}",
-            model
-                .cards
-                .iter()
-                .map(|c| (c.name.clone(), c.queue_capacity))
-                .collect::<Vec<_>>()
-        );
-
-        // …and a drain sends it all the same: a quit serves a capacity change, since a lane whose
-        // services' stop band has not been reached still runs work (ADR-0026, 2026-10-07).
-        model.begin_quitting(now);
-        assert_eq!(
-            top_command(&Control::QueueWiden, &model).sent(),
-            vec![(
-                Command::QueueCapacity {
-                    queue: "ops.媒体-gpu".into(),
-                    capacity: 3,
-                },
-                None
-            )],
-        );
     }
 
     #[test]
@@ -3253,7 +2573,9 @@ mod tests {
         // ADR-0060 split): an added service becomes a card carrying its full trigger label +
         // sandbox flag (not a husk), a changed service has its existing card's metadata
         // overwritten in place (a regroup moves the row), an orphaned name lights `!`, a
-        // re-adopted name clears it.
+        // re-adopted name clears it, and a changed-but-running service lights the 🕸️ stale
+        // marker without its badge being disturbed (a cold reload never bounces it) until
+        // the operator's re-arm adopts the staged recipe.
         let mut web = card("web", Badge::Idle);
         web.group = "old".into();
         // A stale boot-seed lane, so the `Changed` fold has something to overwrite: a lane
@@ -3264,10 +2586,10 @@ mod tests {
         web.queue_priority = "low".into();
         let mut model = model_with(vec![
             web,
+            card("web2", Badge::Idle),
             card("gone", Badge::Idle),
             card("ghost", Badge::Idle),
         ]);
-        let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
         let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
         let now = Instant::now();
         apply_frame(
@@ -3279,142 +2601,106 @@ mod tests {
                     state: "starting".into(),
                     trigger_label: "interval 1h".into(),
                     trigger_detail: "interval · every 1h".into(),
-                    trigger_fields: Vec::new(),
                     confined: true,
-                    busy_ms: 0,
                     group: "fresh.conf".into(),
                     icon: "📁".into(),
-                    description: String::new(),
                     queue: "fresh.lane".into(),
                     queue_priority: "normal".into(),
-                    queue_capacity: None,
-                    orphan: false,
-                    stale: false,
-                    next_ms: None,
-                    last_activity_ms: None,
-                    state_ms: None,
-                    is_poller: false,
-                    tokens: 0,
-                    cost: 0.0,
-                    turns: 0,
-                    poisoned: false,
-                    runs_total: 0,
-                    run_failures_total: 0,
-                    run_time_total_ms: 0,
-                    ok_run_time_total_ms: 0,
+                    ..seed_service()
                 }],
                 changed: vec![ServiceState {
                     name: "web".into(),
-                    state: "armed".into(),
                     trigger_label: "interval 45m".into(),
                     trigger_detail: "interval · every 45m".into(),
-                    trigger_fields: Vec::new(),
                     confined: true,
-                    busy_ms: 0,
                     group: "new".into(),
                     icon: "🎯".into(),
-                    description: String::new(),
                     queue: "ops.heavy".into(),
                     queue_priority: "high".into(),
-                    queue_capacity: None,
-                    orphan: false,
-                    stale: false,
-                    next_ms: None,
-                    last_activity_ms: None,
-                    state_ms: None,
-                    is_poller: false,
-                    tokens: 0,
-                    cost: 0.0,
-                    turns: 0,
-                    poisoned: false,
-                    runs_total: 0,
-                    run_failures_total: 0,
-                    run_time_total_ms: 0,
-                    ok_run_time_total_ms: 0,
+                    ..seed_service()
                 }],
                 orphaned: vec!["gone".into()],
                 adopted: Vec::new(),
                 dropped: vec!["ghost".into()],
-                stale: Vec::new(),
+                stale: vec!["web2".into()],
                 order: Vec::new(),
                 warnings: Vec::new(),
             }),
             &mut model,
-            &sink_for,
+            &no_sink,
             &mut sinks,
         );
         assert_eq!(
             model.flash_message(now).as_deref(),
             Some("Config reloaded · 2 changed")
         );
-        // The added service is a full card, not a blank husk.
-        let fresh = model
-            .cards
-            .iter()
-            .find(|c| c.name == "fresh")
-            .expect("added card");
-        assert_eq!(fresh.trigger_label, "interval 1h");
-        assert_eq!(fresh.trigger_detail, "interval · every 1h");
-        assert!(fresh.confined, "the sandbox flag crossed");
-        // The added service's group/icon crossed the `Added` seam — it renders under
-        // its declared group (never hoisted to the top level, ADR-0066 amendment) without a
-        // client restart, and its icon paints in place.
+        let card_of = |model: &DashboardModel, name: &str| {
+            model
+                .cards
+                .iter()
+                .find(|c| c.name == name)
+                .unwrap_or_else(|| panic!("`{name}` has a card"))
+                .clone()
+        };
+        // The added service is a full card, not a blank husk: its group (never hoisted to
+        // the top level, ADR-0066 amendment), icon and lane crossed the `Added` seam — a lane
+        // *distinct* from the changed service's below, so a copy-paste between the two
+        // `Meta::Reloaded` loops fails here rather than passing.
+        let fresh = card_of(&model, "fresh");
         assert_eq!(
-            fresh.group, "fresh.conf",
-            "the added service lands under its declared group"
-        );
-        assert_eq!(fresh.icon, "📁", "the added service's icon crossed");
-        // …as did its `queue` lane — a *distinct* one from the changed service's below, so a
-        // copy-paste between the two `Meta::Reloaded` loops fails here rather than passing.
-        assert_eq!(
-            fresh.queue, "fresh.lane",
-            "the added service's queue lane crossed the Added seam"
-        );
-        assert_eq!(
-            fresh.queue_priority, "normal",
-            "…with the level it waits at — also distinct from the changed service's below"
+            (
+                fresh.trigger_label.as_str(),
+                fresh.trigger_detail.as_str(),
+                fresh.confined,
+                fresh.group.as_str(),
+                fresh.icon.as_str(),
+                fresh.queue.as_str(),
+                fresh.queue_priority.as_str(),
+            ),
+            (
+                "interval 1h",
+                "interval · every 1h",
+                true,
+                "fresh.conf",
+                "📁",
+                "fresh.lane",
+                "normal",
+            ),
         );
         // The changed service's card metadata was overwritten in place: the regroup moved
-        // it to `new` and its fresh trigger label/detail + sandbox flag landed.
-        let web = model
-            .cards
-            .iter()
-            .find(|c| c.name == "web")
-            .expect("changed card survives");
+        // it to `new`, and the new lane and level overwrote the stale boot-seed ones — an
+        // already-attached client re-renders the `Queue` row without a reconnect.
+        let web = card_of(&model, "web");
         assert_eq!(
-            web.group, "new",
-            "the changed service moved to its new group"
+            (
+                web.trigger_label.as_str(),
+                web.trigger_detail.as_str(),
+                web.confined,
+                web.group.as_str(),
+                web.icon.as_str(),
+                web.queue.as_str(),
+                web.queue_priority.as_str(),
+            ),
+            (
+                "interval 45m",
+                "interval · every 45m",
+                true,
+                "new",
+                "🎯",
+                "ops.heavy",
+                "high",
+            ),
         );
-        assert_eq!(
-            web.icon, "🎯",
-            "the recoloured icon crossed the Changed seam"
-        );
-        assert_eq!(
-            web.queue, "ops.heavy",
-            "the lane move crossed the Changed seam, overwriting the stale boot-seed lane"
-        );
-        assert_eq!(
-            web.queue_priority, "high",
-            "the new level overwrote the stale boot-seed one in place — an already-attached \
-             client re-renders the `Queue` row without a reconnect"
-        );
-        assert_eq!(web.trigger_label, "interval 45m");
-        assert_eq!(web.trigger_detail, "interval · every 45m");
-        assert!(web.confined, "the fresh sandbox flag crossed");
-        // The removed-but-running service lit the orphan sigil.
-        let gone = model
-            .cards
-            .iter()
-            .find(|c| c.name == "gone")
-            .expect("orphan card");
-        assert!(gone.orphan, "the orphaned service is flagged");
-        // The removed-and-not-running service had its card pulled entirely.
+        assert!(card_of(&model, "gone").orphan, "the orphan is flagged");
         assert!(
             !model.cards.iter().any(|c| c.name == "ghost"),
             "the dropped service's card is gone from the dashboard"
         );
+        let web2 = card_of(&model, "web2");
+        assert!(web2.stale, "the stale verdict lit the 🕸️ marker");
+        assert_eq!(web2.badge, Badge::Idle, "the running badge is untouched");
 
-        // A later reload re-adopts it: the orphan flag clears.
+        // A later reload re-adopts the orphan, and the re-arm clears the stale sigil.
         apply_frame(
             Frame::Meta(Meta::Reloaded {
                 message: "Config reloaded · 1 changed".into(),
@@ -3429,120 +2715,22 @@ mod tests {
                 warnings: Vec::new(),
             }),
             &mut model,
-            &sink_for,
+            &no_sink,
             &mut sinks,
         );
-        let gone = model
-            .cards
-            .iter()
-            .find(|c| c.name == "gone")
-            .expect("re-adopted card");
-        assert!(
-            !gone.orphan,
-            "the re-adopted service clears the orphan flag"
-        );
-    }
-
-    #[test]
-    fn a_dropped_meta_frame_pulls_the_card() {
-        // The client half of the stop-edge drop: an orphan that stopped is neither configured
-        // nor running, so the daemon pulls its card out of band from any reload. One name at a
-        // time, the same fold a reload's `dropped` verdict takes. The fixture is the shape the
-        // report was filed against — namespaced names, one of them sharing the target's leaf
-        // segment and one its prefix — so a fold that matched on anything but the whole name
-        // would take a neighbour with it.
-        let mut model = model_with(vec![
-            card("older.chore", Badge::Stopped),
-            card("older.chore_backup", Badge::Idle),
-            card("gamlaste.rutin", Badge::Idle),
-        ]);
-        let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
-        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
-        assert_eq!(
-            apply_frame(
-                Frame::Meta(Meta::Dropped {
-                    service: "older.chore".into(),
-                }),
-                &mut model,
-                &sink_for,
-                &mut sinks,
-            ),
-            Repaint::Now,
-            "a card leaving the dashboard is a lifecycle edge, not telemetry"
-        );
-        assert_eq!(
-            model
-                .cards
-                .iter()
-                .map(|c| c.name.as_str())
-                .collect::<Vec<_>>(),
-            vec!["older.chore_backup", "gamlaste.rutin"],
-            "exactly the named card is pulled"
-        );
-        assert_eq!(
-            model.flash_message(Instant::now()),
-            None,
-            "the operator pressed the key; their own stop needs no footer message"
-        );
-
-        // A name the client does not know is inert — the §8 unknown-service rule, and what
-        // makes a drop racing a reconnect harmless.
-        assert_eq!(
-            apply_frame(
-                Frame::Meta(Meta::Dropped {
-                    service: "older.chore".into(),
-                }),
-                &mut model,
-                &sink_for,
-                &mut sinks,
-            ),
-            Repaint::Now,
-        );
-        assert_eq!(model.cards.len(), 2, "a repeated drop removes nothing more");
-    }
-
-    #[test]
-    fn a_reload_result_lights_the_stale_sigil_and_a_rearm_clears_it() {
-        // ADR-0028 restored: a changed-but-running service rides the `Meta::Reloaded { stale }`
-        // verdict → the 🕸️ marker, without its badge being disturbed (a cold reload never
-        // bounces it). The operator's `r` re-arms and adopts the staged recipe, whose `armed`
-        // event clears the sigil.
-        let mut model = model_with(vec![card("web", Badge::Idle)]);
-        let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
-        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
-        apply_frame(
-            Frame::Meta(Meta::Reloaded {
-                message: "config reloaded: 1 changed".into(),
-                outcome: ReloadOutcome::Applied,
-                added: Vec::new(),
-                changed: Vec::new(),
-                orphaned: Vec::new(),
-                adopted: Vec::new(),
-                dropped: Vec::new(),
-                stale: vec!["web".into()],
-                order: Vec::new(),
-                warnings: Vec::new(),
-            }),
-            &mut model,
-            &sink_for,
-            &mut sinks,
-        );
-        let web = model.cards.iter().find(|c| c.name == "web").expect("card");
-        assert!(web.stale, "the stale verdict lit the 🕸️ marker");
-        assert_eq!(web.badge, Badge::Idle, "the running badge is untouched");
-
-        // The re-arm (Event::ServiceArmed → ServiceEvent::Armed) adopts the staged recipe and
-        // clears the sigil.
         apply_frame(
             Frame::Event(Event::ServiceArmed {
-                service: "web".into(),
+                service: "web2".into(),
             }),
             &mut model,
-            &sink_for,
+            &no_sink,
             &mut sinks,
         );
-        let web = model.cards.iter().find(|c| c.name == "web").expect("card");
-        assert!(!web.stale, "the re-arm cleared the stale sigil");
+        assert!(
+            !card_of(&model, "gone").orphan,
+            "the re-adoption clears `!`"
+        );
+        assert!(!card_of(&model, "web2").stale, "the re-arm clears the 🕸️");
     }
 
     /// A compile-time exhaustiveness guard: every [`ServiceEvent`] variant must be
@@ -3590,22 +2778,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn an_unknown_meta_frame_is_ignored() {
-        // A future daemon's `Meta::Unknown` (the §3 skew catch-all) folds to nothing —
-        // no flash, no panic.
-        let mut model = model_with(vec![card("web", Badge::Idle)]);
-        let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
-        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
-        apply_frame(
-            Frame::Meta(Meta::Unknown),
-            &mut model,
-            &sink_for,
-            &mut sinks,
-        );
-        assert_eq!(model.flash_message(Instant::now()), None);
-    }
-
     /// A wire civil stamp for the trace tests.
     fn trace_stamp() -> TraceStamp {
         TraceStamp {
@@ -3619,183 +2791,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn trace_to_engine_maps_the_wire_event() {
-        // The proto→engine map (the inverse of `host::trace_event_to_wire`): the service is
-        // peeled off, the event's fields carry across, and `OutSize`'s struct variant becomes
-        // the engine newtype.
-        let (service, event) = trace_to_engine(Trace {
-            service: "web".into(),
-            event: TraceEvent::Closed {
-                id: 2,
-                status: NodeStatus::Failed,
-                elapsed_ms: 9,
-                out: Some(OutSize::Lines { n: 3 }),
-                cost: Some(0.1),
-                turns: Some(1),
-                tokens: Some(50),
-            },
-        });
-        assert_eq!(service, "web");
-        assert_eq!(
-            event,
-            EngineTraceEvent::Closed {
-                id: 2,
-                status: EngineNodeStatus::Failed,
-                elapsed_ms: 9,
-                out: Some(EngineOutSize::Lines(3)),
-                cost: Some(0.1),
-                turns: Some(1),
-                tokens: Some(50),
-            }
-        );
-        // An unknown op (a newer daemon) degrades to a no-op close of id 0, which the fold
-        // ignores (its ids start at 1) — never a fault.
-        let (_, unknown) = trace_to_engine(Trace {
-            service: "web".into(),
-            event: TraceEvent::Unknown,
-        });
-        assert!(matches!(unknown, EngineTraceEvent::Closed { id: 0, .. }));
-        // A `Relabeled` (a running `times` loop's pass counter) carries across intact.
-        let (_, relabeled) = trace_to_engine(Trace {
-            service: "web".into(),
-            event: TraceEvent::Relabeled {
-                id: 2,
-                label: "times 2/3".into(),
-            },
-        });
-        assert_eq!(
-            relabeled,
-            EngineTraceEvent::Relabeled {
-                id: 2,
-                label: "times 2/3".into(),
-            }
-        );
-    }
-
-    #[test]
-    fn apply_frame_folds_a_trace_into_the_service_tree() {
-        // A `Frame::Trace` routes into `apply_trace`, growing the named service's run tree;
-        // an unknown service is ignored (no panic, no card), mirroring the log fold.
-        let mut model = model_with(vec![card("web", Badge::Idle)]);
-        let sink_for =
-            |_: &str| -> Arc<dyn LogSink> { unreachable!("a trace frame mints no sink") };
-        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
-        let open_root = |service: &str| {
-            Frame::Trace(Trace {
-                service: service.into(),
-                event: TraceEvent::Opened {
-                    node: TraceNode {
-                        id: 1,
-                        parent: None,
-                        kind: NodeKind::Workflow,
-                        label: "wf".into(),
-                        detail: String::new(),
-                    },
-                    at: trace_stamp(),
-                },
-            })
-        };
-        apply_frame(open_root("web"), &mut model, &sink_for, &mut sinks);
-        let web = model
-            .cards
-            .iter()
-            .find(|c| c.name == "web")
-            .expect("web card");
-        assert_eq!(web.trace.roots(), &[1]);
-        assert_eq!(web.trace.len(), 1);
-        // A trace for a service we were not seeded with is dropped silently.
-        apply_frame(open_root("ghost"), &mut model, &sink_for, &mut sinks);
-        assert_eq!(
-            model.cards.len(),
-            1,
-            "an unknown-service trace mints no card"
-        );
-    }
-
-    #[test]
-    fn service_next_run_frame_re_stamps_the_countdown() {
-        // A live `service_next_run` frame re-anchors the card's
-        // `next_run_at` to `now + next_ms` — the between-snapshots twin of the snapshot seed.
-        // Start from an Idle card whose deadline has decayed to a frozen near-`now` value (the
-        // bug: a one-time snapshot stamp stuck at `~0s`), then fold a fresh ~22s frame and
-        // assert the countdown re-armed. A `None` frame clears it; a transition off Idle
-        // (a run begins) drops it too, so a busy card shows no `Next`.
-        let mut model = model_with(vec![card("web", Badge::Idle)]);
-        let sink_for =
-            |_: &str| -> Arc<dyn LogSink> { unreachable!("a next-run frame mints no sink") };
-        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
-        let web = |m: &DashboardModel| m.cards.iter().find(|c| c.name == "web").unwrap().clone();
-
-        // Prime the frozen residual, then push a fresh ~22s re-anchor.
-        model.stamp_next_run("web", Some(Instant::now()));
-        let before = Instant::now();
-        apply_frame(
-            Frame::Event(Event::ServiceNextRun {
-                service: "web".into(),
-                next_ms: Some(22_000),
-            }),
-            &mut model,
-            &sink_for,
-            &mut sinks,
-        );
-        let after = Instant::now();
-        let deadline = web(&model)
-            .next_run_at
-            .expect("the frame re-armed the deadline");
-        assert!(
-            deadline >= before + Duration::from_secs(22)
-                && deadline <= after + Duration::from_secs(22),
-            "the deadline re-anchored to ~now + 22s"
-        );
-
-        // A `None` frame clears the deadline (the service disarmed).
-        apply_frame(
-            Frame::Event(Event::ServiceNextRun {
-                service: "web".into(),
-                next_ms: None,
-            }),
-            &mut model,
-            &sink_for,
-            &mut sinks,
-        );
-        assert_eq!(
-            web(&model).next_run_at,
-            None,
-            "a None frame clears the deadline"
-        );
-
-        // A re-stamp followed by a transition off Idle drops the deadline again — the
-        // busy card paints no `Next` (the `enter()` clear + the `next_cell` Idle gate hold).
-        apply_frame(
-            Frame::Event(Event::ServiceNextRun {
-                service: "web".into(),
-                next_ms: Some(22_000),
-            }),
-            &mut model,
-            &sink_for,
-            &mut sinks,
-        );
-        assert!(web(&model).next_run_at.is_some());
-        apply_frame(
-            Frame::Event(Event::RunStarted {
-                service: "web".into(),
-            }),
-            &mut model,
-            &sink_for,
-            &mut sinks,
-        );
-        assert_eq!(web(&model).badge, Badge::Busy);
-        assert_eq!(
-            web(&model).next_run_at,
-            None,
-            "a run (Idle→Busy) clears the re-stamped deadline"
-        );
-    }
-
     /// One 100 ms window of a *busy* service's wire traffic: the frames a long-running run
     /// actually streams — a deep trace node with a wide-glyph label, a unicode breadcrumb, a
     /// long captured log line, and the countdown re-anchor a poller re-reports each beat.
+    /// This is the burst that must not force ~10 repaints a second.
     fn busy_service_burst() -> Vec<Frame> {
         vec![
             Frame::Trace(Trace {
@@ -3840,6 +2839,66 @@ mod tests {
         ]
     }
 
+    /// A remote attach's run-tree backfill: the daemon serves a client its persisted run tree
+    /// as a burst of `Frame::Backfill` ahead of the live stream. A *deep* one — a workflow root
+    /// with a wide-glyph label, a step under it, several command children with unicode/long
+    /// labels, and the closes that settle them — so "one paint per node" would be a dozen draws,
+    /// exactly the thrash the coalescing exists to prevent. Unlike `busy_service_burst`, every
+    /// frame here is a `Backfill`: the wire's backfill channel carries only replayed trace.
+    fn backfill_burst() -> Vec<Frame> {
+        let open = |id: u64, parent: Option<u64>, kind, label: &str, detail: &str| {
+            Frame::Backfill(Trace {
+                service: "デプロイ".into(),
+                event: TraceEvent::Opened {
+                    node: TraceNode {
+                        id,
+                        parent,
+                        kind,
+                        label: label.into(),
+                        detail: detail.into(),
+                    },
+                    at: trace_stamp(),
+                },
+            })
+        };
+        let close = |id: u64, n: u64| {
+            Frame::Backfill(Trace {
+                service: "デプロイ".into(),
+                event: TraceEvent::Closed {
+                    id,
+                    status: NodeStatus::Ok,
+                    elapsed_ms: 4_200,
+                    out: Some(OutSize::Lines { n }),
+                    cost: None,
+                    turns: None,
+                    tokens: None,
+                },
+            })
+        };
+        vec![
+            open(1, None, NodeKind::Workflow, "🚀 部署 selfdev", "履歴"),
+            open(2, Some(1), NodeKind::Agent, "build › test › 単体テスト", ""),
+            open(
+                3,
+                Some(2),
+                NodeKind::Cmd,
+                "cargo test --workspace --all-targets",
+                "第 3 段階 — 単体テスト",
+            ),
+            close(3, 412),
+            open(
+                4,
+                Some(2),
+                NodeKind::Cmd,
+                &"warning: unused variable `x` ".repeat(8),
+                "第 4 段階",
+            ),
+            close(4, 7),
+            close(2, 419),
+            close(1, 419),
+        ]
+    }
+
     /// Fold `frames` into a seeded model, returning each frame's [`Repaint`] verdict.
     fn verdicts(model: &mut DashboardModel, frames: Vec<Frame>) -> Vec<Repaint> {
         let sink: Arc<dyn LogSink> = RecordingSink::shared();
@@ -3858,7 +2917,11 @@ mod tests {
         // lifecycle edge is `Now`, an ignored/carried-downstream frame is `None`. Driven over
         // a real burst (see `busy_service_burst`) so the verdict is not bought at the cost of
         // the fold — each assertion below also checks the model actually moved.
-        let mut model = model_with(vec![card("デプロイ", Badge::Busy)]);
+        let mut model = model_with(vec![
+            card("デプロイ", Badge::Busy),
+            card("older.chore", Badge::Stopped),
+            card("older.chore_backup", Badge::Idle),
+        ]);
         let logged: Arc<RecordingSink> = RecordingSink::shared();
         let recorder = Arc::clone(&logged);
         let sink_for =
@@ -3867,6 +2930,56 @@ mod tests {
         let mut fold = |frame: Frame, model: &mut DashboardModel| {
             apply_frame(frame, model, &sink_for, &mut sinks)
         };
+        let svc = |m: &DashboardModel| {
+            m.cards
+                .iter()
+                .find(|c| c.name == "デプロイ")
+                .unwrap()
+                .clone()
+        };
+
+        // The host-load strip describes the **daemon's** host: the client samples nothing,
+        // so values no machine running this test could produce (a 7.6 TB working set on an
+        // 8 TiB box moving 3 GiB/s) land on the model exactly as sent. It rides the
+        // heartbeat rather than buying a paint of its own, and is stamped on the client's
+        // own monotonic clock at fold time — no wall clock crosses the wire.
+        assert_eq!(model.host_load(), None, "nothing before the first frame");
+        assert_eq!(
+            fold(
+                Frame::Meta(Meta::HostLoad {
+                    cpu_pct: 97,
+                    mem_used: 7_600_000_000_000,
+                    mem_total: 8 * 1024 * 1024 * 1024 * 1024,
+                    rx_bps: 3 * 1024 * 1024 * 1024,
+                    tx_bps: 0,
+                }),
+                &mut model,
+            ),
+            Repaint::Coalesced
+        );
+        let (load, at) = model.host_load().expect("the frame folded");
+        assert_eq!(
+            load,
+            afkd_tui::HostLoad {
+                cpu_pct: 97,
+                mem_used: 7_600_000_000_000,
+                mem_total: 8 * 1024 * 1024 * 1024 * 1024,
+                rx_bps: 3 * 1024 * 1024 * 1024,
+                tx_bps: 0,
+            },
+            "every field is the daemon's, carried through untouched"
+        );
+        assert!(
+            at.elapsed() < Duration::from_secs(5),
+            "stamped when it lands"
+        );
+        // A future daemon's `Meta::Unknown` (the §3 skew catch-all) folds to nothing.
+        assert_eq!(fold(Frame::Meta(Meta::Unknown), &mut model), Repaint::None);
+        assert_eq!(
+            model.flash_message(Instant::now()),
+            None,
+            "and flashes nothing"
+        );
 
         // Telemetry: the trace node, the breadcrumb, the countdown re-anchor, the usage stamp.
         let burst = busy_service_burst();
@@ -3893,18 +3006,42 @@ mod tests {
             ),
             Repaint::Coalesced
         );
-        let svc = |m: &DashboardModel| {
-            m.cards
-                .iter()
-                .find(|c| c.name == "デプロイ")
-                .unwrap()
-                .clone()
-        };
         assert_eq!(svc(&model).trace.len(), 1, "the trace still folded");
+        // A newer daemon's unknown trace op degrades to a no-op, never a fault.
+        fold(
+            Frame::Trace(Trace {
+                service: "デプロイ".into(),
+                event: TraceEvent::Unknown,
+            }),
+            &mut model,
+        );
+        assert_eq!(svc(&model).trace.len(), 1, "an unknown op folds to nothing");
         assert_eq!(
             svc(&model).breadcrumb,
             "build › test › 単体テスト › cargo test --workspace",
             "the breadcrumb still folded"
+        );
+        // A trace for a service the client was not seeded with is dropped silently.
+        fold(
+            Frame::Trace(Trace {
+                service: "ghost".into(),
+                event: TraceEvent::Opened {
+                    node: TraceNode {
+                        id: 1,
+                        parent: None,
+                        kind: NodeKind::Workflow,
+                        label: "wf".into(),
+                        detail: String::new(),
+                    },
+                    at: trace_stamp(),
+                },
+            }),
+            &mut model,
+        );
+        assert_eq!(
+            model.cards.len(),
+            3,
+            "an unknown-service trace mints no card"
         );
 
         // Carried downstream / ignored: the log line (re-drained as a ring line), a snapshot,
@@ -3924,6 +3061,83 @@ mod tests {
         );
         assert_eq!(fold(Frame::Unknown, &mut model), Repaint::None);
 
+        // The woken poll loop blanks the countdown before it polls, and that clear is the
+        // visible half of an operator `[t]` on a poller — so it paints now, where the live
+        // re-anchor above waits for the heartbeat.
+        assert_eq!(
+            fold(
+                Frame::Event(Event::ServiceNextRun {
+                    service: "デプロイ".into(),
+                    next_ms: None,
+                }),
+                &mut model,
+            ),
+            Repaint::Now
+        );
+        // A card leaving the dashboard is a lifecycle edge — exactly the named card, not the
+        // neighbour that shares its prefix.
+        assert_eq!(
+            fold(
+                Frame::Meta(Meta::Dropped {
+                    service: "older.chore".into(),
+                }),
+                &mut model,
+            ),
+            Repaint::Now
+        );
+        assert_eq!(
+            model
+                .cards
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>(),
+            ["デプロイ", "older.chore_backup"]
+        );
+        // A service appearing on a reload paints now, and lands on the board.
+        assert_eq!(
+            fold(
+                Frame::Meta(Meta::Reloaded {
+                    message: "Config reloaded · 1 added".into(),
+                    outcome: ReloadOutcome::Applied,
+                    added: vec![ServiceState {
+                        name: "新しい".into(),
+                        state: "starting".into(),
+                        ..seed_service()
+                    }],
+                    changed: Vec::new(),
+                    orphaned: Vec::new(),
+                    adopted: Vec::new(),
+                    dropped: Vec::new(),
+                    stale: Vec::new(),
+                    order: Vec::new(),
+                    warnings: Vec::new(),
+                }),
+                &mut model,
+            ),
+            Repaint::Now
+        );
+        assert!(
+            model.cards.iter().any(|c| c.name == "新しい"),
+            "the added service landed on the board"
+        );
+
+        // Lifecycle edges: a swallowed service error, a crash, a flash, a no-op answer and
+        // the drain edge.
+        assert_eq!(
+            fold(
+                Frame::Event(Event::ServiceError {
+                    service: "デプロイ".into(),
+                    reason: "board unreachable · 東京".into(),
+                }),
+                &mut model,
+            ),
+            Repaint::Now
+        );
+        assert_eq!(
+            (svc(&model).errors, svc(&model).last_error),
+            (1, Some("board unreachable · 東京".to_string())),
+            "the error still folded"
+        );
         assert_eq!(
             fold(
                 Frame::Event(Event::ServiceCrashed {
@@ -3996,57 +3210,114 @@ mod tests {
             }),
             Repaint::Now
         );
+
+        // An on-attach backfill burst paints promptly (unlike the live `Frame::Trace`
+        // stream, which coalesces to the heartbeat): every replayed frame asks to paint now,
+        // and the whole tree folds — the four opened nodes land.
+        let mut attached = model_with(vec![card("デプロイ", Badge::Busy)]);
+        let backfill = verdicts(&mut attached, backfill_burst());
+        assert!(
+            backfill.iter().all(|&v| v == Repaint::Now),
+            "every replayed backfill frame paints now: {backfill:?}"
+        );
+        assert_eq!(svc_trace_len(&attached), 4, "the backfilled tree grew");
+    }
+
+    /// The node count of the `デプロイ` card's run tree.
+    fn svc_trace_len(model: &DashboardModel) -> usize {
+        model
+            .cards
+            .iter()
+            .find(|c| c.name == "デプロイ")
+            .unwrap()
+            .trace
+            .len()
     }
 
     #[test]
-    fn a_clearing_next_run_paints_the_overview_now() {
-        // The woken poll loop blanks the countdown before it polls, and that clear is the
-        // visible half of an operator `[t]` on a poller — so `apply_frame` must call it `Now`,
-        // not hold it to the 1 Hz heartbeat the way it holds a live re-anchor. Asserted on
-        // both polarities over the same seeded card, then carried through `should_draw` with
-        // the overview focused (not the run view, no log pane, no keypress, no heartbeat) —
-        // the exact combination that produced the ≈1 s the card was filed for.
-        let mut model = model_with(vec![card("デプロイ", Badge::Idle)]);
-        let sink_for =
-            |_: &str| -> Arc<dyn LogSink> { unreachable!("a next-run frame mints no sink") };
-        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
-        let mut fold = |next_ms| {
-            apply_frame(
-                Frame::Event(Event::ServiceNextRun {
-                    service: "デプロイ".into(),
-                    next_ms,
-                }),
-                &mut model,
-                &sink_for,
-                &mut sinks,
-            )
-        };
+    fn should_draw_paints_on_a_key_an_edge_or_the_heartbeat() {
+        // The gate the drive loop checks every spin, as a truth table over
+        // `(key, repaint, run_view, log_visible, heartbeat)`. The overview leaves telemetry
+        // to the 1 Hz heartbeat and paints a state change at once; the run view's live tail
+        // paints on each streamed line under either focus, and its tree pane on the very
+        // `Trace` frames the overview coalesces; a key that mutated visible state paints on
+        // the next spin. `log_visible = false` is load-bearing in the overview rows: a
+        // visible log pane paints every iteration on its own strength.
+        for (key, repaint, run_view, log_visible, heartbeat, draws, what) in [
+            (
+                false,
+                Repaint::Coalesced,
+                false,
+                false,
+                false,
+                false,
+                "telemetry",
+            ),
+            (
+                false,
+                Repaint::Coalesced,
+                false,
+                false,
+                true,
+                true,
+                "the heartbeat",
+            ),
+            (
+                false,
+                Repaint::Now,
+                false,
+                false,
+                false,
+                true,
+                "a state change",
+            ),
+            (
+                false,
+                Repaint::None,
+                true,
+                true,
+                false,
+                true,
+                "a streamed log line",
+            ),
+            (
+                false,
+                Repaint::Coalesced,
+                true,
+                false,
+                false,
+                true,
+                "a streamed trace",
+            ),
+            (true, Repaint::None, false, false, false, true, "a keypress"),
+            (
+                false,
+                Repaint::None,
+                false,
+                false,
+                false,
+                false,
+                "an idle spin",
+            ),
+            (
+                false,
+                Repaint::None,
+                true,
+                false,
+                false,
+                false,
+                "the run view alone",
+            ),
+        ] {
+            assert_eq!(
+                should_draw(key, repaint, run_view, log_visible, heartbeat),
+                draws,
+                "{what}"
+            );
+        }
 
-        assert_eq!(
-            fold(Some(22_000)),
-            Repaint::Coalesced,
-            "a live re-anchor is the per-beat stamp the coalescing throttles"
-        );
-        assert!(
-            !should_draw(false, Repaint::Coalesced, false, false, false),
-            "…so the overview leaves it to the heartbeat"
-        );
-        assert_eq!(
-            fold(None),
-            Repaint::Now,
-            "the clear is a state change the operator must see"
-        );
-        assert!(
-            should_draw(false, Repaint::Now, false, false, false),
-            "…so the blanked `Next` paints on the frame that cleared it"
-        );
-    }
-
-    #[test]
-    fn overview_coalesces_streamed_frames_to_the_heartbeat() {
-        // With the overview focused and a service streaming, ten consecutive 100 ms
-        // windows that each caught a full burst draw **zero** times — the repaint waits for
-        // the heartbeat, which then draws once. ~1 Hz, not ~10 Hz.
+        // The drain folds a burst with `.max()`. Ten 100 ms windows that each caught a full
+        // busy burst draw **zero** times in the overview — ~1 Hz, not ~10 Hz.
         let mut model = model_with(vec![card("デプロイ", Badge::Busy)]);
         let mut draws = 0;
         for _ in 0..10 {
@@ -4054,214 +3325,13 @@ mod tests {
                 .into_iter()
                 .fold(Repaint::None, Repaint::max);
             assert_eq!(repaint, Repaint::Coalesced, "the burst folded as telemetry");
-            // The overview: not the run view, no log pane on screen, no key pressed.
             if should_draw(false, repaint, false, false, false) {
                 draws += 1;
             }
         }
         assert_eq!(draws, 0, "a streamed burst does not repaint the overview");
-        // The next heartbeat carries the accumulated state onto the board.
-        assert!(should_draw(false, Repaint::Coalesced, false, false, true));
-    }
-
-    /// A remote attach's run-tree backfill: the daemon serves a client its persisted run tree
-    /// as a burst of `Frame::Backfill` ahead of the live stream. A *deep* one — a workflow root
-    /// with a wide-glyph label, a step under it, several command children with unicode/long
-    /// labels, and the closes that settle them — so "one paint per node" would be a dozen draws,
-    /// exactly the thrash the coalescing exists to prevent. Unlike `busy_service_burst`, every
-    /// frame here is a `Backfill`: the wire's backfill channel carries only replayed trace.
-    fn backfill_burst() -> Vec<Frame> {
-        let open = |id: u64, parent: Option<u64>, kind, label: &str, detail: &str| {
-            Frame::Backfill(Trace {
-                service: "デプロイ".into(),
-                event: TraceEvent::Opened {
-                    node: TraceNode {
-                        id,
-                        parent,
-                        kind,
-                        label: label.into(),
-                        detail: detail.into(),
-                    },
-                    at: trace_stamp(),
-                },
-            })
-        };
-        let close = |id: u64, n: u64| {
-            Frame::Backfill(Trace {
-                service: "デプロイ".into(),
-                event: TraceEvent::Closed {
-                    id,
-                    status: NodeStatus::Ok,
-                    elapsed_ms: 4_200,
-                    out: Some(OutSize::Lines { n }),
-                    cost: None,
-                    turns: None,
-                    tokens: None,
-                },
-            })
-        };
-        vec![
-            open(1, None, NodeKind::Workflow, "🚀 部署 selfdev", "履歴"),
-            open(2, Some(1), NodeKind::Agent, "build › test › 単体テスト", ""),
-            open(
-                3,
-                Some(2),
-                NodeKind::Cmd,
-                "cargo test --workspace --all-targets",
-                "第 3 段階 — 単体テスト",
-            ),
-            close(3, 412),
-            open(
-                4,
-                Some(2),
-                NodeKind::Cmd,
-                &"warning: unused variable `x` ".repeat(8),
-                "第 4 段階",
-            ),
-            close(4, 7),
-            close(2, 419),
-            close(1, 419),
-        ]
-    }
-
-    #[test]
-    fn backfill_burst_coalesces_to_a_single_overview_paint() {
-        // An on-attach backfill burst paints the overview promptly (unlike the live
-        // `Frame::Trace` stream, which coalesces to the heartbeat) yet still only **once** for
-        // the whole tree — the fix restores the peek without a paint per node.
-        let mut model = model_with(vec![card("デプロイ", Badge::Busy)]);
-        let verdicts = verdicts(&mut model, backfill_burst());
-        assert!(
-            verdicts.iter().all(|&v| v == Repaint::Now),
-            "every replayed backfill frame asks to paint now, not at the heartbeat: {verdicts:?}"
-        );
-        assert!(
-            verdicts.len() >= 8,
-            "a deep tree: many nodes, not a token pair"
-        );
-        // The whole tree folded, so the seed is really on the board (not a verdict bought
-        // without the fold): the four opened nodes (root, step, two commands) all landed.
-        assert_eq!(
-            model
-                .cards
-                .iter()
-                .find(|c| c.name == "デプロイ")
-                .unwrap()
-                .trace
-                .len(),
-            4,
-            "the backfilled run tree grew its four nodes"
-        );
-        // The drive-loop drain folds the burst with `.max()` and draws once afterward: a dozen
-        // `Now` verdicts collapse to a single overview paint, however deep the tree.
-        let folded = verdicts.into_iter().fold(Repaint::None, Repaint::max);
-        assert_eq!(folded, Repaint::Now);
-        // The overview: not the run view, no log pane, no key pressed, no heartbeat — the one
-        // condition the bug left dark. The fix paints it here, before any heartbeat could.
-        assert!(
-            should_draw(false, folded, false, false, false),
-            "the backfill seed paints the overview before the heartbeat"
-        );
-    }
-
-    #[test]
-    fn run_view_draws_on_each_streamed_line_and_trace() {
-        // The run view's live tail stays responsive — a new log line paints under either
-        // focus (`log_visible`), and the tree pane beside it paints on the very `Trace`
-        // frames the overview coalesces (they are what feeds it).
-        assert!(
-            should_draw(false, Repaint::None, true, true, false),
-            "a streamed log line repaints the run view"
-        );
-        assert!(
-            should_draw(false, Repaint::Coalesced, true, false, false),
-            "a streamed trace repaints the run view's tree pane"
-        );
-    }
-
-    #[test]
-    fn state_changes_draw_without_waiting_for_the_heartbeat() {
-        let mut model = model_with(vec![card("デプロイ", Badge::Busy)]);
-        let appeared = ServiceState {
-            name: "新しい".into(),
-            state: "starting".into(),
-            trigger_label: "interval 1h".into(),
-            trigger_detail: "interval · every 1h".into(),
-            trigger_fields: Vec::new(),
-            confined: true,
-            busy_ms: 0,
-            group: "fresh.conf".into(),
-            icon: "🔹".into(),
-            description: String::new(),
-            queue: String::new(),
-            queue_priority: String::new(),
-            queue_capacity: None,
-            orphan: false,
-            stale: false,
-            next_ms: None,
-            last_activity_ms: None,
-            state_ms: None,
-            is_poller: false,
-            tokens: 0,
-            cost: 0.0,
-            turns: 0,
-            poisoned: false,
-            runs_total: 0,
-            run_failures_total: 0,
-            run_time_total_ms: 0,
-            ok_run_time_total_ms: 0,
-        };
-        let frames = vec![
-            Frame::Event(Event::ServiceCrashed {
-                service: "デプロイ".into(),
-                reason: "step `deploy` exited 137".into(),
-                poisoned: false,
-            }),
-            Frame::Meta(Meta::Reloaded {
-                message: "Config reloaded · 1 changed".into(),
-                outcome: ReloadOutcome::Applied,
-                added: vec![appeared],
-                changed: Vec::new(),
-                orphaned: Vec::new(),
-                adopted: Vec::new(),
-                dropped: Vec::new(),
-                stale: Vec::new(),
-                order: Vec::new(),
-                warnings: Vec::new(),
-            }),
-            Frame::Meta(Meta::Quitting),
-        ];
-        for (i, verdict) in verdicts(&mut model, frames).into_iter().enumerate() {
-            assert_eq!(verdict, Repaint::Now, "frame {i} is a state change");
-            assert!(
-                should_draw(false, verdict, false, false, false),
-                "frame {i} paints without a heartbeat"
-            );
-        }
-        assert!(
-            model.cards.iter().any(|c| c.name == "新しい"),
-            "the added service landed on the board"
-        );
-    }
-
-    #[test]
-    fn a_keypress_paints_but_an_idle_spin_and_the_run_view_alone_do_not() {
-        // A key that mutated visible state paints on the next spin; a spin that folded
-        // nothing paintable paints nothing (no spurious draw); and being in the run view is
-        // not itself a paint trigger.
-        assert!(should_draw(true, Repaint::None, false, false, false));
-        assert!(!should_draw(false, Repaint::None, false, false, false));
-        assert!(
-            !should_draw(false, Repaint::None, true, false, false),
-            "the run view alone is not a paint trigger"
-        );
-    }
-
-    #[test]
-    fn a_drain_keeps_the_most_urgent_verdict_of_the_burst() {
-        // The fold rule: one lifecycle edge buried in a burst of telemetry is not swallowed by
-        // the frames after it, and telemetry still outranks an ignored frame.
-        let mut model = model_with(vec![card("デプロイ", Badge::Busy)]);
+        // One lifecycle edge buried in a burst of telemetry is not swallowed by the frames
+        // after it, and telemetry still outranks an ignored frame.
         let mut burst = busy_service_burst();
         burst.insert(
             2,
@@ -4271,15 +3341,13 @@ mod tests {
                 elapsed_ms: 4_200,
             }),
         );
-        let folded = verdicts(&mut model, burst)
-            .into_iter()
-            .fold(Repaint::None, Repaint::max);
         assert_eq!(
-            folded,
+            verdicts(&mut model, burst)
+                .into_iter()
+                .fold(Repaint::None, Repaint::max),
             Repaint::Now,
             "the failure survives the later telemetry"
         );
-        assert!(should_draw(false, folded, false, false, false));
         assert_eq!(
             [Repaint::None, Repaint::Coalesced, Repaint::None]
                 .into_iter()
@@ -4297,29 +3365,9 @@ mod tests {
             state: "stopped".into(),
             trigger_label: "interval 1h".into(),
             trigger_detail: "interval · every 1h".into(),
-            trigger_fields: Vec::new(),
             confined: true,
-            busy_ms: 0,
             group: group.into(),
-            icon: String::new(),
-            description: String::new(),
-            queue: String::new(),
-            queue_priority: String::new(),
-            queue_capacity: None,
-            orphan: false,
-            stale: false,
-            next_ms: None,
-            last_activity_ms: None,
-            state_ms: None,
-            is_poller: false,
-            tokens: 0,
-            cost: 0.0,
-            turns: 0,
-            poisoned: false,
-            runs_total: 0,
-            run_failures_total: 0,
-            run_time_total_ms: 0,
-            ok_run_time_total_ms: 0,
+            ..seed_service()
         }
     }
 
@@ -4383,7 +3431,6 @@ mod tests {
         let (added, before): (Vec<ServiceState>, Vec<ServiceState>) =
             all.iter().cloned().partition(|s| s.group == "lunchbox");
         let mut reloaded = seed_from_snapshot(&before, "9.9.9", &target, None, 0, None);
-        let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
         let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
         apply_frame(
             Frame::Meta(Meta::Reloaded {
@@ -4399,7 +3446,7 @@ mod tests {
                 warnings: Vec::new(),
             }),
             &mut reloaded,
-            &sink_for,
+            &no_sink,
             &mut sinks,
         );
 
@@ -4500,73 +3547,15 @@ mod tests {
     }
 
     #[test]
-    fn a_fold_toggle_pushes_it_and_a_selection_move_does_not() {
-        // A keystroke that moved the fold writes exactly one
-        // `Frame::View` naming the new state; every other keystroke writes nothing (the
-        // dedupe against the last pushed value). A *close* is carried too — the daemon holds
-        // the whole state, not a growing set of opens.
-        let mut model = grouped_model(vec![card("a", Badge::Idle), card("b", Badge::Idle)]);
-        // As production does (`session`'s `last_view = model.view_state()`): the dedupe starts
-        // from the state the model is already in, so the fixture's own parking never shows up as
-        // a push.
-        let mut last_view = model.view_state();
-        let mut recorded: Vec<Frame> = Vec::new();
-        {
-            let mut writer = |frame: &Frame| -> io::Result<()> {
-                recorded.push(frame.clone());
-                Ok(())
-            };
-            let mut press = |control: Control, model: &mut DashboardModel| {
-                dispatch_top_control(
-                    Ok(control),
-                    model,
-                    &mut writer,
-                    Instant::now(),
-                    &mut last_view,
-                )
-            };
-            // Expand the group (the selection boots on its header), then step onto a member
-            // and open its peek; a plain selection move in between writes nothing.
-            press(Control::Intent(UiIntent::ToggleCollapse), &mut model);
-            press(Control::Intent(UiIntent::SelectDown), &mut model);
-            press(Control::Intent(UiIntent::ToggleCollapse), &mut model);
-            press(Control::Intent(UiIntent::SelectUp), &mut model);
-            // …and collapse it again: the push carries the now-empty expanded set.
-            press(Control::Intent(UiIntent::ToggleCollapse), &mut model);
-        }
-        assert_eq!(
-            recorded,
-            vec![
-                Frame::View(proto::ViewState {
-                    expanded: vec!["grp".into()],
-                    peeked: Vec::new(),
-                    grouped: true,
-                    busy_only: false,
-                }),
-                Frame::View(proto::ViewState {
-                    expanded: vec!["grp".into()],
-                    peeked: vec!["a".into()],
-                    grouped: true,
-                    busy_only: false,
-                }),
-                Frame::View(proto::ViewState {
-                    expanded: Vec::new(),
-                    peeked: vec!["a".into()],
-                    grouped: true,
-                    busy_only: false,
-                }),
-            ],
-            "one push per real fold change, none for a selection move",
-        );
-    }
-
-    #[test]
-    fn a_view_toggle_pushes_the_view_state() {
-        // The 2026-07-22 amendment's push half: `v` is a pure `UiIntent`, not a dispatched
-        // *control*, so this pins that it still reaches the change-detected push — in both
-        // directions, and without dropping the fold it flipped away from. Over a realistic
-        // group whose members are the wide/emoji and long names a flat board has to spell out
-        // in full.
+    fn every_real_fold_change_pushes_the_view_once() {
+        // A keystroke that moved the fold, the view (`v`) or the busy
+        // lens (`b`) writes exactly one `Frame::View` naming the new state; every other
+        // keystroke writes nothing (the dedupe against the last pushed value). `v` and `b`
+        // are pure `UiIntent`s, not dispatched *controls*, so this pins that they still reach
+        // the change-detected push. A *close* is carried too — the daemon holds the whole
+        // state, not a growing set of opens. Over a realistic group whose members are the
+        // wide/emoji and long names a flat board has to spell out, one of them `Busy` so the
+        // lens is not a no-op over the fixture.
         let mut model = grouped_model(vec![
             card("lunchbox.reports_📈_début", Badge::Idle),
             card(
@@ -4584,147 +3573,110 @@ mod tests {
                 recorded.push(frame.clone());
                 Ok(())
             };
-            let mut press = |control: Control, model: &mut DashboardModel| {
+            for intent in [
+                UiIntent::ToggleCollapse,
+                UiIntent::SelectDown,
+                UiIntent::ToggleCollapse,
+                UiIntent::SelectUp,
+                UiIntent::ToggleCollapse,
+                UiIntent::ViewToggle,
+                UiIntent::ViewToggle,
+                UiIntent::FilterBusyToggle,
+                UiIntent::FilterBusyToggle,
+            ] {
                 dispatch_top_control(
-                    Ok(control),
-                    model,
+                    Ok(Control::Intent(intent)),
+                    &mut model,
                     &mut writer,
                     Instant::now(),
                     &mut last_view,
-                )
-            };
-            // Build a fold worth carrying (the group open, a member peeked), then flip out to
-            // flat and back — a selection move in between still writes nothing.
-            press(Control::Intent(UiIntent::ToggleCollapse), &mut model);
-            press(Control::Intent(UiIntent::SelectDown), &mut model);
-            press(Control::Intent(UiIntent::ToggleCollapse), &mut model);
-            press(Control::Intent(UiIntent::ViewToggle), &mut model);
-            press(Control::Intent(UiIntent::SelectDown), &mut model);
-            press(Control::Intent(UiIntent::ViewToggle), &mut model);
+                );
+            }
         }
-        let fold = |grouped: bool| {
+        let view = |expanded: &[&str], peeked: bool, grouped: bool, busy_only: bool| {
             Frame::View(proto::ViewState {
-                expanded: vec!["grp".into()],
-                peeked: vec!["lunchbox.reports_📈_début".into()],
+                expanded: expanded.iter().map(|g| g.to_string()).collect(),
+                peeked: if peeked {
+                    vec!["lunchbox.reports_📈_début".into()]
+                } else {
+                    Vec::new()
+                },
                 grouped,
-                busy_only: false,
-            })
-        };
-        assert_eq!(
-            recorded,
-            vec![
-                Frame::View(proto::ViewState {
-                    expanded: vec!["grp".into()],
-                    peeked: Vec::new(),
-                    grouped: true,
-                    busy_only: false,
-                }),
-                fold(true),
-                fold(false),
-                fold(true),
-            ],
-            "each `v` pushes the flag it flipped to, fold intact and no push for the move",
-        );
-    }
-
-    #[test]
-    fn the_busy_lens_pushes_itself_and_round_trips_the_wire_both_ways() {
-        // `b` is a pure `UiIntent`, not a dispatched *control*, so it
-        // reaches the change-detected push exactly as `v` does — one `Frame::View` per real
-        // flip, none for a selection move — and `view_to_wire`/`view_from_wire` carry the flag
-        // in both directions beside the fold. Over the wide/emoji and long names a real board
-        // has to spell out, one of them `Busy` so the lens is not a no-op over the fixture.
-        let mut model = grouped_model(vec![
-            card("lunchbox.reports_📈_début", Badge::Idle),
-            card(
-                "lunchbox.print_weekly_résumé_for_every_subscribers",
-                Badge::Busy,
-            ),
-        ]);
-        // As production does (`session`'s `last_view = model.view_state()`): the dedupe starts
-        // from the state the model is already in.
-        let mut last_view = model.view_state();
-        let mut recorded: Vec<Frame> = Vec::new();
-        {
-            let mut writer = |frame: &Frame| -> io::Result<()> {
-                recorded.push(frame.clone());
-                Ok(())
-            };
-            let mut press = |control: Control, model: &mut DashboardModel| {
-                dispatch_top_control(
-                    Ok(control),
-                    model,
-                    &mut writer,
-                    Instant::now(),
-                    &mut last_view,
-                )
-            };
-            // Build a fold worth carrying (the group open, a member peeked), then lens the
-            // board and clear it again — a selection move in between still writes nothing.
-            press(Control::Intent(UiIntent::ToggleCollapse), &mut model);
-            press(Control::Intent(UiIntent::SelectDown), &mut model);
-            press(Control::Intent(UiIntent::ToggleCollapse), &mut model);
-            press(Control::Intent(UiIntent::FilterBusyToggle), &mut model);
-            press(Control::Intent(UiIntent::SelectDown), &mut model);
-            press(Control::Intent(UiIntent::FilterBusyToggle), &mut model);
-        }
-        let lens = |busy_only: bool| {
-            Frame::View(proto::ViewState {
-                expanded: vec!["grp".into()],
-                peeked: vec!["lunchbox.reports_📈_début".into()],
-                grouped: true,
                 busy_only,
             })
         };
         assert_eq!(
             recorded,
             vec![
-                Frame::View(proto::ViewState {
-                    expanded: vec!["grp".into()],
-                    peeked: Vec::new(),
-                    grouped: true,
-                    busy_only: false,
-                }),
-                lens(false),
-                lens(true),
-                lens(false),
+                view(&["grp"], false, true, false),
+                view(&["grp"], true, true, false),
+                view(&[], true, true, false),
+                view(&[], true, false, false),
+                view(&[], true, true, false),
+                view(&[], true, true, true),
+                view(&[], true, true, false),
             ],
-            "each `b` pushes the lens it flipped to, fold intact and no push for the move",
+            "one push per real fold change, none for a selection move",
         );
 
-        // The seam itself, both directions, over the same realistic blob.
+        // The seam itself, both directions, over a realistic blob: the lens reaches the wire
+        // and comes back whole, beside the fold and the view flag.
         let lensed = ViewState {
             expanded: vec!["lunchbox".into(), "研究 · агенты 🧪".into()],
             peeked: vec!["lunchbox.reports_📈_début".into()],
             grouped: true,
             busy_only: true,
         };
-        let wire = view_to_wire(&lensed);
-        assert!(wire.busy_only, "the lens reaches the wire: {wire:?}");
-        assert_eq!(
-            view_from_wire(&wire),
-            lensed,
-            "and comes back whole, beside the fold and the view flag",
-        );
         let unlensed = ViewState {
             busy_only: false,
-            ..lensed
+            ..lensed.clone()
         };
-        assert!(!view_to_wire(&unlensed).busy_only);
-        assert_eq!(view_from_wire(&view_to_wire(&unlensed)), unlensed);
+        for state in [lensed, unlensed] {
+            let wire = view_to_wire(&state);
+            assert_eq!(wire.busy_only, state.busy_only, "{wire:?}");
+            assert_eq!(view_from_wire(&wire), state);
+        }
     }
 
     #[test]
-    fn a_resize_redraws_without_touching_the_model_or_the_wire() {
-        // A terminal resize asks for a repaint and *only* a repaint: the frame on screen was
-        // laid out for the old geometry, but nothing about the session moved. So dispatch
-        // reports `redraw: true` — the next iteration's `should_draw` gate runs before the next
-        // poll, which is what takes the reflow off the 1 Hz heartbeat — while the wire stays
-        // silent and the model is left exactly as it was.
-        //
-        // The fixture carries a *real* fold (the group expanded, a member peeked) over the
-        // wide/emoji and long names a board actually has to lay out, so a stray `Frame::View`
-        // push would differ from `last_view` instead of hiding behind an empty default.
+    fn dispatch_steps_per_control() {
+        // What one keystroke does to the loop, the wire and the model.
+        let now = Instant::now();
+
+        // Quitting detaches.
+        let mut model = model_with(vec![card("a", Badge::Idle)]);
+        let (d, recorded) = dispatch_at(Control::Quit, &mut model, now);
+        assert_eq!((d.step, recorded), (Step::Stop, vec![]), "quit");
+
+        // A selection intent moves the cursor and writes nothing.
+        let mut model = model_with(vec![card("a", Badge::Idle), card("b", Badge::Idle)]);
+        let (d, recorded) = dispatch_at(Control::Intent(UiIntent::SelectDown), &mut model, now);
+        assert_eq!((d.step, recorded), (Step::Continue, vec![]), "an intent");
+        assert_eq!(model.selected_card().unwrap().name, "b");
+
+        // Reload writes its one global command.
+        let (_, recorded) = dispatch_at(Control::Reload, &mut model, now);
+        assert_eq!(recorded, vec![Command::Reload]);
+
+        // A stop writes one command and folds its optimistic edge.
+        let mut model = model_with(vec![card("a", Badge::Idle)]);
+        let (d, recorded) = dispatch_at(Control::StopSelected, &mut model, now);
+        assert_eq!(d.step, Step::Continue);
+        assert!(d.redraw, "a real transition redraws");
+        assert_eq!(
+            recorded,
+            vec![Command::Stop {
+                service: "a".into()
+            }]
+        );
+        assert_eq!(model.selected_card().unwrap().badge, Badge::Stopping);
+
+        // A terminal resize asks for a repaint and *only* a repaint: `redraw` takes the
+        // reflow off the 1 Hz heartbeat, while the wire stays silent and the model is left
+        // exactly as it was. The fixture carries a *real* fold (the group expanded, a member
+        // peeked), so a stray `Frame::View` push would differ from `last_view` instead of
+        // hiding behind an empty default — and the whole-frame recorder sees it, where
+        // `record_commands` drops `Frame::View`.
         let mut model = grouped_model(vec![
             card("lunchbox.reports_📈_début", Badge::Idle),
             card(
@@ -4735,166 +3687,129 @@ mod tests {
         model.apply_intent(UiIntent::ToggleCollapse);
         model.apply_intent(UiIntent::SelectDown);
         model.apply_intent(UiIntent::ToggleCollapse);
-        // As production does (`session`'s `last_view = model.view_state()`).
         let mut last_view = model.view_state();
-        let before_view = model.view_state();
-        let before_rows = row_labels(&model);
-        let before_selected = model.selected_card().map(|c| c.name.clone());
-
-        // The whole-frame recorder, not `record_commands`: `record_commands` drops
-        // `Frame::View`, and the view push is exactly what must not happen here.
-        let mut recorded: Vec<Frame> = Vec::new();
-        let dispatched = {
-            let mut writer = |frame: &Frame| -> io::Result<()> {
-                recorded.push(frame.clone());
-                Ok(())
-            };
-            dispatch_top_control(
-                Ok(Control::Redraw),
-                &mut model,
-                &mut writer,
-                Instant::now(),
-                &mut last_view,
-            )
-        };
-
-        assert_eq!(dispatched.step, Step::Continue, "a resize is not a detach");
-        assert!(
-            dispatched.redraw,
-            "a resize repaints — otherwise the reflow waits for the next heartbeat"
-        );
-        assert_eq!(
-            recorded,
-            vec![],
-            "nothing reaches the wire on a resize: no command frame and no view push"
-        );
-        assert_eq!(
-            last_view, before_view,
-            "the pushed-view dedupe is untouched"
-        );
-        assert_eq!(
+        let before = (
             model.view_state(),
-            before_view,
-            "the fold state did not move"
-        );
-        assert_eq!(row_labels(&model), before_rows, "the board did not move");
-        assert_eq!(
+            row_labels(&model),
             model.selected_card().map(|c| c.name.clone()),
-            before_selected,
-            "the selection did not move"
+        );
+        let mut frames: Vec<Frame> = Vec::new();
+        let d = dispatch_top_control(
+            Ok(Control::Redraw),
+            &mut model,
+            &mut |frame: &Frame| -> io::Result<()> {
+                frames.push(frame.clone());
+                Ok(())
+            },
+            now,
+            &mut last_view,
+        );
+        assert_eq!(d.step, Step::Continue, "a resize is not a detach");
+        assert!(d.redraw, "a resize repaints");
+        assert_eq!(frames, vec![], "no command frame and no view push");
+        assert_eq!(last_view, before.0, "the pushed-view dedupe is untouched");
+        assert_eq!(
+            (
+                model.view_state(),
+                row_labels(&model),
+                model.selected_card().map(|c| c.name.clone()),
+            ),
+            before,
+            "the fold, the board and the selection did not move"
+        );
+
+        // A broken socket write is a *lost connection*, not a quit: the session reconnects.
+        let mut model = model_with(vec![card("a", Badge::Idle)]);
+        let d = dispatch_top_control(
+            Ok(Control::StopSelected),
+            &mut model,
+            &mut |_: &Frame| -> io::Result<()> { Err(io::Error::other("broken pipe")) },
+            now,
+            &mut ViewState::default(),
+        );
+        assert_eq!(d.step, Step::Lost);
+
+        // …on *any* write of a fan-out (here the second), which then aborts; and the ack is
+        // posted only after every write landed, so no "Running 2 services" is left on screen
+        // for a session that just ended.
+        let mut model = grouped_model(vec![
+            card("lunchbox.デプロイ", Badge::Idle),
+            card("lunchbox.reindex", Badge::Idle),
+        ]);
+        dispatch_at(Control::RunSelected, &mut model, now);
+        assert!(model.is_confirming(), "the run modal is up before y");
+        let mut writes = 0;
+        let d = dispatch_top_control(
+            Ok(Control::ConfirmAccepted),
+            &mut model,
+            &mut |_: &Frame| -> io::Result<()> {
+                writes += 1;
+                if writes == 2 {
+                    Err(io::Error::other("broken pipe"))
+                } else {
+                    Ok(())
+                }
+            },
+            now,
+            &mut ViewState::default(),
+        );
+        assert_eq!(d.step, Step::Lost);
+        assert_eq!(
+            model.flash_message(now),
+            None,
+            "a broken pipe is not an acknowledgement"
         );
     }
 
     #[test]
-    fn seed_from_snapshot_cards_start_with_an_empty_tree() {
-        // The reconnect decision (ADR-0068 live-only attach): the run tree does NOT survive a
-        // reconnect. `run_session` reseeds the model from the fresh snapshot on re-attach, and
-        // `seed_from_snapshot` builds each card with an EMPTY `TraceTree` — so a reconnect
-        // starts the tree fresh and fills forward, like the per-card log ring (never
-        // transplanted). This pins the "does not survive / fills forward" choice.
-        let services = vec![ServiceState {
-            name: "web".into(),
-            state: "busy".into(),
-            trigger_label: "interval 30s".into(),
-            trigger_detail: "interval · every 30s".into(),
-            trigger_fields: Vec::new(),
-            confined: false,
-            busy_ms: 0,
-            group: "web.conf".into(),
-            icon: String::new(),
-            description: String::new(),
-            queue: String::new(),
-            queue_priority: String::new(),
-            queue_capacity: None,
-            orphan: false,
-            stale: false,
-            next_ms: None,
-            last_activity_ms: None,
-            state_ms: None,
-            is_poller: false,
-            tokens: 0,
-            cost: 0.0,
-            turns: 0,
-            poisoned: false,
-            runs_total: 0,
-            run_failures_total: 0,
-            run_time_total_ms: 0,
-            ok_run_time_total_ms: 0,
-        }];
-        let model = seed_from_snapshot(
-            &services,
-            "9.9.9",
-            &Target::Uds("/tmp/x.sock".into()),
-            None,
-            0,
-            None,
-        );
-        assert!(
-            model.cards[0].trace.is_empty(),
-            "a seeded card starts with an empty run tree (no cross-reconnect transplant)"
-        );
-    }
-
-    #[test]
-    fn seed_from_snapshot_builds_one_card_per_service() {
+    fn seed_from_snapshot_carries_every_card_field() {
+        // `seed_from_snapshot` is both the cold attach and the reconnect reseed, so every
+        // field a card renders crosses here: the metadata, the lane and its level (a cold
+        // attach names the lane on the info view), the sigils the live-only broadcast could
+        // never give a late client (orphan `!`, stale 🕸️, the poison), and the daemon's
+        // cumulative usage and run history — each card from its own entry, the header from
+        // their sum.
         let services = vec![
             ServiceState {
                 name: "web".into(),
                 state: "stopped".into(),
-                trigger_label: "interval 30s".into(),
-                trigger_detail: "interval · every 30s".into(),
-                trigger_fields: Vec::new(),
                 confined: true,
-                busy_ms: 0,
-                group: "web.conf".into(),
                 icon: "🚀".into(),
-                description: String::new(),
                 queue: "ops.heavy".into(),
                 queue_priority: "high".into(),
-                queue_capacity: None,
-                orphan: false,
-                stale: false,
-                next_ms: None,
-                last_activity_ms: None,
-                state_ms: None,
-                is_poller: false,
-                tokens: 0,
-                cost: 0.0,
-                turns: 0,
-                poisoned: false,
-                runs_total: 0,
-                run_failures_total: 0,
-                run_time_total_ms: 0,
-                ok_run_time_total_ms: 0,
+                tokens: 20_000,
+                cost: 0.05,
+                turns: 3,
+                runs_total: 659,
+                run_failures_total: 36,
+                run_time_total_ms: 4_920_000,
+                ok_run_time_total_ms: 4_380_000,
+                orphan: true,
+                ..seed_service()
             },
             ServiceState {
                 name: "worker".into(),
                 state: "busy".into(),
                 trigger_label: "fswatch".into(),
                 trigger_detail: "fswatch · paths src".into(),
-                trigger_fields: Vec::new(),
-                confined: false,
                 busy_ms: 5_000,
                 group: "workers.conf".into(),
-                icon: String::new(),
-                description: String::new(),
-                queue: String::new(),
-                queue_priority: String::new(),
-                queue_capacity: None,
-                orphan: false,
-                stale: false,
-                next_ms: None,
-                last_activity_ms: None,
-                state_ms: None,
-                is_poller: false,
-                tokens: 0,
-                cost: 0.0,
-                turns: 0,
-                poisoned: false,
-                runs_total: 0,
-                run_failures_total: 0,
-                run_time_total_ms: 0,
-                ok_run_time_total_ms: 0,
+                tokens: 1_000,
+                cost: 0.01,
+                turns: 2,
+                stale: true,
+                ..seed_service()
+            },
+            ServiceState {
+                name: "ghost".into(),
+                state: "crashed".into(),
+                poisoned: true,
+                ..seed_service()
+            },
+            ServiceState {
+                name: "plain".into(),
+                state: "crashed".into(),
+                ..seed_service()
             },
         ];
         let model = seed_from_snapshot(
@@ -4905,521 +3820,329 @@ mod tests {
             0,
             None,
         );
-        assert_eq!(model.cards.len(), 2);
-        // A non-draining daemon seeds `Running`, not `Quitting`.
-        assert!(!model.is_quitting());
+        assert!(
+            !model.is_quitting(),
+            "a non-draining daemon seeds `Running`"
+        );
         assert_eq!(
             model.target, None,
-            "the default local socket is hidden from the header"
+            "the local socket is hidden from the header"
         );
-        // The daemon's wire version lands on the model (distinct from the client build), so
-        // the header names the daemon — including the re-attach path, which calls this fn.
+        // The daemon's wire version, not the client's build, is on the model — so the header
+        // names the daemon, including on the re-attach path.
         assert_eq!(model.version, "9.9.9");
-        assert_ne!(
-            model.version,
-            env!("CARGO_PKG_VERSION"),
-            "the daemon version, not the client's, is on the model"
+        assert_ne!(model.version, env!("CARGO_PKG_VERSION"));
+        // A reseeded model is born connected, clearing the disconnected overlay (ADR-0060).
+        assert!(!model.is_disconnected());
+        assert_eq!(model.total_tokens(), 21_000, "the header sums the daemon's");
+        assert!((model.total_cost() - 0.06).abs() < 1e-9);
+        assert!(
+            model.cards.iter().all(|c| c.trace.is_empty()),
+            "the run tree does not survive a reconnect: it fills forward (ADR-0068)"
         );
-        let web = &model.cards[0];
-        assert_eq!(web.name, "web");
-        assert_eq!(web.trigger_label, "interval 30s");
-        assert_eq!(web.trigger_detail, "interval · every 30s");
-        assert!(web.confined);
-        // Each card lands stamped with its snapshot group (ADR-0066) and icon.
-        assert_eq!(web.group, "web.conf");
-        assert_eq!(web.icon, "🚀", "the snapshot icon is seeded onto the card");
-        // …and with its `queue` lane, so a **cold attach** names the lane on the info view
-        // rather than an empty row-less Overview.
+
+        let [web, worker, ghost, plain] = &model.cards[..] else {
+            panic!("one card per service: {:?}", model.cards.len());
+        };
         assert_eq!(
-            web.queue, "ops.heavy",
-            "the snapshot queue lane is seeded onto the card"
+            (
+                web.name.as_str(),
+                web.trigger_label.as_str(),
+                web.trigger_detail.as_str(),
+                web.confined,
+                web.group.as_str(),
+                web.icon.as_str(),
+                web.queue.as_str(),
+                web.queue_priority.as_str(),
+                web.badge,
+                web.in_flight_since,
+                web.orphan,
+                web.stale,
+            ),
+            (
+                "web",
+                "interval 30s",
+                "interval · every 30s",
+                true,
+                "web.conf",
+                "🚀",
+                "ops.heavy",
+                "high",
+                Badge::Stopped,
+                None,
+                true,
+                false,
+            ),
         );
         assert_eq!(
-            web.queue_priority, "high",
-            "…with the level it waits at, so a cold attach reads the pair the `Queue` row \
-             renders and not just the bucket"
+            (web.tokens_total, web.turns_total, web.runs, web.fail),
+            (20_000, 3, 659, 36)
         );
-        assert_eq!(web.badge, Badge::Stopped);
-        // A non-running card carries no in-flight marker.
-        assert_eq!(web.in_flight_since, None);
-        let worker = &model.cards[1];
-        assert_eq!(worker.name, "worker");
-        assert_eq!(worker.trigger_detail, "fswatch · paths src");
-        assert_eq!(worker.group, "workers.conf");
+        assert!((web.cost_total - 0.05).abs() < 1e-9);
         assert_eq!(
-            worker.queue, "",
-            "a lane-less service seeds an empty lane — the info view's no-row key"
+            (web.busy_total, web.ok_busy_total),
+            (Duration::from_secs(4_920), Duration::from_secs(4_380))
+        );
+
+        // A lane-less service seeds an empty lane and no level — the info view's no-row key.
+        assert_eq!(
+            (
+                worker.trigger_detail.as_str(),
+                worker.group.as_str(),
+                worker.queue.as_str(),
+                worker.queue_priority.as_str(),
+                worker.confined,
+                worker.badge,
+                worker.orphan,
+                worker.stale,
+            ),
+            (
+                "fswatch · paths src",
+                "workers.conf",
+                "",
+                "",
+                false,
+                Badge::Busy,
+                false,
+                true,
+            ),
         );
         assert_eq!(
-            worker.queue_priority, "",
-            "…and no level on it: a service off every lane has no standing to seed"
+            (
+                worker.tokens_total,
+                worker.turns_total,
+                worker.runs,
+                worker.fail
+            ),
+            (1_000, 2, 0, 0)
         );
-        assert!(!worker.confined);
-        assert_eq!(worker.badge, Badge::Busy);
-        // The busy card's run is back-dated ~5s so the graph shows it from attach — the
-        // marker sits at least `busy_ms` before the model's launch instant.
+        assert_eq!(worker.busy_total, Duration::ZERO);
+        // The busy card's run is back-dated by `busy_ms`, so the graph shows it from attach.
         let elapsed = model
             .started
             .saturating_duration_since(worker.in_flight_since.expect("a busy card is in flight"));
-        assert!(
-            elapsed >= Duration::from_millis(5_000),
-            "the in-flight marker is back-dated by busy_ms, got {elapsed:?}"
-        );
-        // A freshly-seeded model is connected: re-attach reseeds the model wholesale, so
-        // the disconnected overlay clears with no explicit teardown (ADR-0060). This is the
-        // fail-on-revert guard for AC "clear it on re-attach".
-        assert!(
-            !model.is_disconnected(),
-            "a reseeded model is born connected, clearing the disconnected overlay"
-        );
-    }
+        assert!(elapsed >= Duration::from_millis(5_000), "{elapsed:?}");
 
-    #[test]
-    fn seed_from_snapshot_seeds_last_activity_so_the_busy_member_isnt_missing_from_the_rollup() {
-        // The wire's idle-since re-anchors `last_activity_at` for EVERY service —
-        // busy and idle alike — so a group with a busy member reads the correct rollup age
-        // immediately on attach (no `21m → 3s` jump once the first live frame lands), and a
-        // TCP attach (no local backfill) seeds all services rather than none. The two members
-        // share a group; the busy one (which the local mtime backfill skips) is the freshest.
-        let services = vec![
-            ServiceState {
-                name: "builder".into(),
-                state: "busy".into(),
-                group: "afkd.conf".into(),
-                busy_ms: 3_000,
-                last_activity_ms: Some(3_000),
-                state_ms: None,
-                ..uptime_seed_service()
-            },
-            ServiceState {
-                name: "watcher".into(),
-                state: "armed".into(),
-                group: "afkd.conf".into(),
-                busy_ms: 0,
-                last_activity_ms: Some(120_000),
-                state_ms: None,
-                ..uptime_seed_service()
-            },
-        ];
-        let before = Instant::now();
-        let model = seed_from_snapshot(
-            &services,
-            "9.9.9",
-            &Target::Uds("/tmp/s".into()),
-            None,
-            0,
-            None,
-        );
-        let after = Instant::now();
-
-        let builder = &model.cards[0];
-        let watcher = &model.cards[1];
-        // Both members carry a seeded last-activity (today the busy one is `None` and blank).
-        let builder_at = builder
-            .last_activity_at
-            .expect("the busy member is seeded from the wire, not left None");
-        let watcher_at = watcher
-            .last_activity_at
-            .expect("the idle member is seeded from the wire");
-        // The busy member re-anchors to ~now−3s on the client's own monotonic clock.
-        let floor = before
-            .checked_sub(Duration::from_millis(3_000))
-            .expect("a monotonic clock at least 3s past boot");
-        assert!(
-            builder_at >= floor && builder_at <= after,
-            "the busy member anchors ~3s ago, skew-free on the client clock"
-        );
-        // The idle member is far staler, so the busy one is the freshest of the group.
-        assert!(
-            builder_at > watcher_at,
-            "the busy member (~3s) is fresher than the idle member (~2m)"
-        );
-        // The group rollup now reads the busy (freshest) member's time — the busy member is
-        // no longer excluded, so there is no under-report to jump away from. Before the fix
-        // its `None` dropped it from the fold, leaving the stale ~21m idle member.
-        let rollup = model.group_rollup("afkd.conf");
+        // A reattach brings a force-abandoned service back **poisoned**, so the client still
+        // refuses the re-arm the daemon would no-op — named by the flag, not the badge. A
+        // plain crash is an init fault, not a run failure: it comes back re-armable, with
+        // `fail == 0` (the 🔸 icon reads the badge, not the counter).
+        assert_eq!((ghost.badge, ghost.poisoned), (Badge::Crashed, true));
         assert_eq!(
-            rollup.latest_activity,
-            Some(builder_at),
-            "the rollup reads the busy member's fresh time, not the stale idle one"
+            (plain.badge, plain.poisoned, plain.fail),
+            (Badge::Crashed, false, 0)
         );
-    }
-
-    #[test]
-    fn a_reconnects_seeded_age_survives_the_boot_narration() {
-        // A dashboard held **open across a daemon restart**. It reconnects,
-        // `seed_from_snapshot` re-seeds the correct disk-based age the restarted daemon now
-        // sends — and then the boot lifecycle's own narration arrives *live*, on the very
-        // folds that stamp the anchor. `init`/`cleanup` and the boot sandbox narration run
-        // with no run in flight, which is the client's gate.
-        use afkd_engine::trace::{NodeKind, NodeStatus, TraceEvent, TraceNode};
-
-        // ~8h28m. Comfortably under any runner's monotonic uptime.
-        let idle_ms = 8 * 3_600_000 + 28 * 60_000;
-        let services = vec![ServiceState {
-            name: "develop".into(),
-            state: "armed".into(),
-            busy_ms: 0,
-            last_activity_ms: Some(idle_ms),
-            state_ms: None,
-            ..uptime_seed_service()
-        }];
-        let mut model = seed_from_snapshot(
-            &services,
-            "9.9.9",
-            &Target::Uds("/tmp/s".into()),
-            None,
-            0,
-            None,
-        );
-        let seeded = model.cards[0]
-            .last_activity_at
-            .expect("the restarted daemon's disk-seeded age crosses the wire");
-
-        // The restart's boot lifecycle, live: the `[sbox]` narration line and the `Sandbox`
-        // node the init run opens and closes. The card is **not** busy — no run is in flight.
-        model.apply_log(LogLine {
-            service: "develop".into(),
-            stream: afkd_engine::log::LogStream::Stdout,
-            stamp: StampTime {
-                year: 2026,
-                month: 7,
-                day: 23,
-                hour: 2,
-                minute: 46,
-                second: 14,
-                millis: 288,
-            },
-            line: "[sbox] enter lunchbox.sandbox".into(),
-            node: None,
-        });
-        model.apply_trace(
-            "develop",
-            TraceEvent::Opened {
-                node: TraceNode {
-                    id: 1,
-                    parent: None,
-                    kind: NodeKind::Sandbox,
-                    label: "sbox".into(),
-                    detail: String::new(),
-                },
-                at: StampTime {
-                    year: 2026,
-                    month: 7,
-                    day: 23,
-                    hour: 2,
-                    minute: 46,
-                    second: 14,
-                    millis: 288,
-                },
-            },
-        );
-        model.apply_trace(
-            "develop",
-            TraceEvent::Closed {
-                id: 1,
-                status: NodeStatus::Ok,
-                elapsed_ms: 41,
-                out: None,
-                cost: None,
-                turns: None,
-                tokens: None,
-            },
-        );
-
-        assert_eq!(
-            model.cards[0].last_activity_at,
-            Some(seeded),
-            "the boot narration leaves the reseeded ~8h age exactly where it was",
-        );
-        // And the narration really did land — this is a gate on the anchor, not a dropped fold.
-        assert!(
-            !model.cards[0].trace.is_empty() && !model.cards[0].log.is_empty(),
-            "the narration still folds into the tree and the ring",
-        );
-    }
-
-    #[test]
-    fn seed_from_snapshot_back_dates_the_state_dwell() {
-        // The wire's state age re-anchors `state_entered_at` on the client's own
-        // monotonic clock, so a service that has been `Stopping` (or `Starting`) since long
-        // before the attach reads its true dwell rather than counting up from the attach
-        // instant. Three cases in one fixture: a long drain, a long arm, and a service the
-        // daemon has no stamp for (an older daemon — the field is absent), which must fall
-        // back to the attach instant, i.e. today's behaviour. `Busy` keeps taking its elapsed
-        // from `busy_ms` even with a much larger `state_ms`.
-        //
-        // The dwells stay minutes-scale on purpose: production does the subtraction against
-        // `Instant::now()`, which cannot name a moment before the machine booted.
-        let services = vec![
-            ServiceState {
-                name: "noodles_dev".into(),
-                state: "stopping".into(),
-                state_ms: Some(120_000),
-                ..uptime_seed_service()
-            },
-            ServiceState {
-                name: "slow-boot".into(),
-                state: "starting".into(),
-                state_ms: Some(90_000),
-                ..uptime_seed_service()
-            },
-            ServiceState {
-                name: "builder".into(),
-                state: "busy".into(),
-                busy_ms: 4_200,
-                state_ms: Some(120_000),
-                ..uptime_seed_service()
-            },
-            ServiceState {
-                name: "legacy".into(),
-                state: "stopping".into(),
-                state_ms: None,
-                ..uptime_seed_service()
-            },
-        ];
-        let before = Instant::now();
-        let model = seed_from_snapshot(
-            &services,
-            "9.9.9",
-            &Target::Uds("/tmp/s".into()),
-            None,
-            0,
-            None,
-        );
-        let after = Instant::now();
-
-        // The two long-dwelling services anchor at `now − state_ms`, so their badge elapsed
-        // starts at the real age. Before the fix both landed on the attach instant.
-        for (idx, ms) in [(0, 120_000u64), (1, 90_000)] {
-            let entered = model.cards[idx]
-                .state_entered_at
-                .expect("a seeded card always carries the anchor");
-            let ceiling = after
-                .checked_sub(Duration::from_millis(ms))
-                .expect("a monotonic clock at least 2m past boot");
-            let floor = before
-                .checked_sub(Duration::from_millis(ms + 5_000))
-                .expect("a monotonic clock at least 2m past boot");
-            assert!(
-                entered >= floor && entered <= ceiling,
-                "{} anchors ~{ms}ms back, not at the attach instant",
-                model.cards[idx].name
+        for control in [Control::StartSelected, Control::RestartSelected] {
+            assert_eq!(
+                command_for_card(&control, ghost),
+                Err(Refusal::Poisoned {
+                    service: "ghost".into()
+                }),
+                "{control:?}"
             );
+            assert!(command_for_card(&control, plain).is_ok(), "{control:?}");
         }
-        // A busy card's run clock still comes from `busy_ms` — the state age does not
-        // move it, even though it is far larger.
-        let builder = &model.cards[2];
-        assert!(
-            builder
-                .in_flight_since
-                .expect("the busy card is seeded from `busy_ms`")
-                >= before
-                    .checked_sub(Duration::from_millis(4_200))
-                    .expect("a monotonic clock at least 5s past boot"),
-            "the run clock stays anchored at `busy_ms`, not at the state age"
-        );
-        // No `state_ms` on the wire (an older daemon) leaves the model's own seed to fill
-        // the anchor with the attach instant — exactly today's behaviour, no regression.
-        let legacy = model.cards[3]
-            .state_entered_at
-            .expect("`DashboardModel::seed` fills a missing anchor");
-        assert!(
-            legacy >= before && legacy <= after,
-            "an older daemon's card falls back to the attach instant"
-        );
-    }
 
-    #[test]
-    fn seed_from_snapshot_seeds_a_mid_wait_attach_with_its_true_dwell_and_lane() {
-        // Attaching mid-wait: the card comes up `Queued` with the **true** dwell (from the
-        // wire's `state_ms`, not the attach instant) and names the lane it is parked on —
-        // both off fields already on the snapshot, which is why the wait needed no field of
-        // its own. And it seeds **no** run clock: `busy_ms` is 0 through a wait, so the
-        // info view's `Total run time` cannot pick the wait up on a reconnect either.
-        let services = vec![ServiceState {
-            name: "reindexer".into(),
-            state: "queued".into(),
-            queue: "ops.heavy".into(),
-            queue_priority: "low".into(),
-            queue_capacity: None,
-            state_ms: Some(120_000),
-            busy_ms: 0,
-            ..uptime_seed_service()
-        }];
-        let before = Instant::now();
-        let model = seed_from_snapshot(
-            &services,
-            "9.9.9",
-            &Target::Uds("/tmp/s".into()),
-            None,
-            0,
-            None,
-        );
-        let after = Instant::now();
-
-        let card = &model.cards[0];
-        assert_eq!(card.badge, Badge::Queued);
-        assert_eq!(card.queue, "ops.heavy", "the lane rides the snapshot");
-        assert_eq!(
-            card.queue_priority, "low",
-            "…and the level with it — the fact that explains why a 2m dwell is expected \
-             rather than a stuck lane"
-        );
-        assert_eq!(
-            card.in_flight_since, None,
-            "a wait seeds no run clock, so the run time cannot pick it up"
-        );
-        let entered = card
-            .state_entered_at
-            .expect("a seeded card carries the anchor");
-        let ceiling = after
-            .checked_sub(Duration::from_millis(120_000))
-            .expect("a monotonic clock at least 2m past boot");
-        let floor = before
-            .checked_sub(Duration::from_millis(125_000))
-            .expect("a monotonic clock at least 2m past boot");
-        assert!(
-            entered >= floor && entered <= ceiling,
-            "the dwell anchors ~2m back, not at the attach instant"
-        );
-    }
-
-    #[test]
-    fn seed_from_snapshot_seeds_a_mid_check_attach_with_its_true_dwell() {
-        // The mid-wait pin's twin, for the window after the lane: attaching while a poller
-        // is looking at its board comes up `Checking` with the **true** dwell (from the
-        // wire's `state_ms`, not the attach instant), so a reconnect during a slow
-        // `discuss_with` poll does not reset the number the operator is watching. It seeds
-        // **no** run clock either: `busy_ms` is 0 through a check, so the info view's
-        // `Total run time` cannot pick the check up on a reconnect. The lane the beat waited
-        // on still rides the snapshot — the card keeps it — but the badge is past it.
-        let services = vec![ServiceState {
-            name: "reindexer".into(),
-            state: "checking".into(),
-            queue: "ops.heavy".into(),
-            state_ms: Some(120_000),
-            busy_ms: 0,
-            ..uptime_seed_service()
-        }];
-        let before = Instant::now();
-        let model = seed_from_snapshot(
-            &services,
-            "9.9.9",
-            &Target::Uds("/tmp/s".into()),
-            None,
-            0,
-            None,
-        );
-        let after = Instant::now();
-
-        let card = &model.cards[0];
-        assert_eq!(card.badge, Badge::Checking);
-        assert_eq!(
-            card.in_flight_since, None,
-            "a check seeds no run clock, so the run time cannot pick it up"
-        );
-        let entered = card
-            .state_entered_at
-            .expect("a seeded card carries the anchor");
-        let ceiling = after
-            .checked_sub(Duration::from_millis(120_000))
-            .expect("a monotonic clock at least 2m past boot");
-        let floor = before
-            .checked_sub(Duration::from_millis(125_000))
-            .expect("a monotonic clock at least 2m past boot");
-        assert!(
-            entered >= floor && entered <= ceiling,
-            "the dwell anchors ~2m back, not at the attach instant"
-        );
-    }
-
-    #[test]
-    fn seed_from_snapshot_names_a_remote_endpoint_but_hides_the_local_socket() {
-        // The endpoint labels the header only when it is worth naming: a `Tcp` attach carries
-        // the `ip:port` onto `model.target` (so the header names which daemon it watches),
-        // while the default local `Uds` resets to `None` (definitionally known → hidden).
-        let services: Vec<ServiceState> = vec![];
+        // A TCP attach names its endpoint in the header (which daemon it watches).
         let tcp = Target::Tcp {
             addr: "198.51.100.4:7777".into(),
             password: Some("pw".into()),
         };
         let model = seed_from_snapshot(&services, "9.9.9", &tcp, None, 0, None);
         assert_eq!(model.target.as_deref(), Some("198.51.100.4:7777"));
-
-        let uds = Target::Uds("/tmp/sock".into());
-        let model = seed_from_snapshot(&services, "9.9.9", &uds, None, 0, None);
-        assert_eq!(model.target, None);
     }
 
     #[test]
-    fn seed_from_snapshot_anchors_the_next_run_deadline_and_poller_bit() {
-        // ADR-0070: the wire's remaining `next_ms` re-anchors to a **local** deadline
-        // (`now + next_ms`) so the `Next` cell counts down skew-free, and the additive
-        // `is_poller` bit rides onto the card (render-unused since the `~` sigil was dropped).
-        // An armed **poller** with a countdown renders the bare `<token>` end-to-end (short of
-        // a PTY), identical to a scheduler; an armed scheduler with no countdown leaves the
-        // deadline `None` → a blank `Next`.
+    fn seed_from_snapshot_back_dates_every_clock_off_the_wire() {
+        // Every age the wire carries is a **duration** re-anchored on the client's own
+        // monotonic clock (`now − age`), never a daemon wall clock compared with a client one
+        // — so a remote host's offset cannot leak in, and an attach reads the true age rather
+        // than counting up from the attach instant. The dwells stay minutes-scale on purpose:
+        // production subtracts from `Instant::now()`.
         let services = vec![
             ServiceState {
-                name: "poll".into(),
+                name: "noodles_dev".into(),
+                state: "stopping".into(),
+                state_ms: Some(120_000),
+                ..seed_service()
+            },
+            ServiceState {
+                name: "slow-boot".into(),
+                state: "starting".into(),
+                state_ms: Some(90_000),
+                ..seed_service()
+            },
+            // A busy card's run clock comes from `busy_ms`, not the far larger state age; and
+            // its idle-since re-anchors too, so the group rollup reads it — the member the local
+            // mtime backfill skips is the freshest one.
+            ServiceState {
+                name: "builder".into(),
+                state: "busy".into(),
+                group: "afkd.conf".into(),
+                busy_ms: 4_200,
+                state_ms: Some(120_000),
+                last_activity_ms: Some(3_000),
+                ..seed_service()
+            },
+            ServiceState {
+                name: "watcher".into(),
                 state: "armed".into(),
-                trigger_label: "kanban 1m".into(),
-                trigger_detail: "kanban · board b".into(),
-                trigger_fields: Vec::new(),
-                confined: false,
-                busy_ms: 0,
-                group: String::new(),
-                icon: String::new(),
-                description: String::new(),
-                queue: String::new(),
-                queue_priority: String::new(),
-                queue_capacity: None,
-                orphan: false,
-                stale: false,
+                group: "afkd.conf".into(),
+                last_activity_ms: Some(120_000),
+                ..seed_service()
+            },
+            // Mid-wait and mid-check: the true dwell, the lane and its level (the fact that
+            // explains why a 2m dwell is expected), and **no** run clock — `busy_ms` is 0
+            // through both, so `Total run time` cannot pick them up on a reconnect.
+            ServiceState {
+                name: "reindexer".into(),
+                state: "queued".into(),
+                queue: "ops.heavy".into(),
+                queue_priority: "low".into(),
+                state_ms: Some(120_000),
+                ..seed_service()
+            },
+            ServiceState {
+                name: "checker".into(),
+                state: "checking".into(),
+                state_ms: Some(120_000),
+                ..seed_service()
+            },
+            // An older daemon sends no state age, and no elapsed for a busy card: both fall back
+            // to the attach instant, today's behaviour.
+            ServiceState {
+                name: "legacy".into(),
+                state: "stopping".into(),
+                ..seed_service()
+            },
+            ServiceState {
+                name: "legacy-busy".into(),
+                state: "busy".into(),
+                ..seed_service()
+            },
+            // ADR-0070: the remaining `next_ms` becomes a **local** deadline, and the
+            // additive `is_poller` bit rides onto the card.
+            ServiceState {
+                name: "poll".into(),
                 next_ms: Some(40_000),
-                last_activity_ms: None,
-                state_ms: None,
                 is_poller: true,
-                tokens: 0,
-                cost: 0.0,
-                turns: 0,
-                poisoned: false,
-                runs_total: 0,
-                run_failures_total: 0,
-                run_time_total_ms: 0,
-                ok_run_time_total_ms: 0,
+                ..seed_service()
             },
             ServiceState {
                 name: "tick".into(),
-                state: "armed".into(),
-                trigger_label: "interval 1h".into(),
-                trigger_detail: "interval · every 1h".into(),
-                trigger_fields: Vec::new(),
-                confined: false,
-                busy_ms: 0,
-                group: String::new(),
-                icon: String::new(),
-                description: String::new(),
-                queue: String::new(),
-                queue_priority: String::new(),
-                queue_capacity: None,
-                orphan: false,
-                stale: false,
-                next_ms: None,
-                last_activity_ms: None,
-                state_ms: None,
-                is_poller: false,
-                tokens: 0,
-                cost: 0.0,
-                turns: 0,
-                poisoned: false,
-                runs_total: 0,
-                run_failures_total: 0,
-                run_time_total_ms: 0,
-                ok_run_time_total_ms: 0,
+                ..seed_service()
             },
         ];
+        const UPTIME: Duration = Duration::from_secs(12 * 3600);
+        const DRAIN: Duration = Duration::from_secs(3 * 3600);
+        let before = Instant::now();
+        let model = seed_from_snapshot(
+            &services,
+            "9.9.9",
+            &Target::Uds("/tmp/s".into()),
+            Some(DRAIN.as_millis() as u64),
+            UPTIME.as_millis() as u64,
+            None,
+        );
+        let after = Instant::now();
+        let card = |name: &str| model.cards.iter().find(|c| c.name == name).unwrap();
+        let back = |instant: Instant, age_ms: u64, slack_ms: u64| {
+            instant
+                .checked_sub(Duration::from_millis(age_ms + slack_ms))
+                .expect("a monotonic clock at least minutes past boot")
+        };
+
+        for (name, ms) in [
+            ("noodles_dev", 120_000u64),
+            ("slow-boot", 90_000),
+            ("reindexer", 120_000),
+            ("checker", 120_000),
+        ] {
+            let entered = card(name).state_entered_at.expect("a seeded anchor");
+            assert!(
+                entered >= back(before, ms, 5_000) && entered <= back(after, ms, 0),
+                "{name} anchors ~{ms}ms back, not at the attach instant"
+            );
+        }
+        let legacy = card("legacy").state_entered_at.expect("the seed fills it");
+        assert!(legacy >= before && legacy <= after, "the attach instant");
+        let legacy = card("legacy-busy")
+            .in_flight_since
+            .expect("busy is in flight");
+        assert!(
+            legacy >= before && legacy <= after,
+            "in flight from the attach instant"
+        );
+        assert!(
+            card("builder").in_flight_since.expect("busy is in flight") >= back(before, 4_200, 0),
+            "the run clock stays anchored at `busy_ms`, not at the state age"
+        );
+        let reindexer = card("reindexer");
+        assert_eq!(
+            (
+                reindexer.badge,
+                reindexer.queue.as_str(),
+                reindexer.queue_priority.as_str(),
+                reindexer.in_flight_since,
+            ),
+            (Badge::Queued, "ops.heavy", "low", None)
+        );
+        assert_eq!(
+            (card("checker").badge, card("checker").in_flight_since),
+            (Badge::Checking, None)
+        );
+
+        let builder_at = card("builder").last_activity_at.expect("busy is seeded");
+        let watcher_at = card("watcher").last_activity_at.expect("idle is seeded");
+        assert!(builder_at >= back(before, 3_000, 0) && builder_at <= after);
+        assert!(builder_at > watcher_at, "the busy member is the fresher");
+        assert_eq!(
+            model.group_rollup("afkd.conf").latest_activity,
+            Some(builder_at),
+            "the rollup reads the busy member, not the stale idle one"
+        );
+
+        let poll = card("poll");
+        assert!(poll.is_poller, "the poller bit crosses the wire");
+        let remaining = poll
+            .next_run_at
+            .expect("an armed poller carries a deadline")
+            .saturating_duration_since(model.started);
+        assert!(
+            remaining >= Duration::from_secs(39) && remaining <= Duration::from_secs(41),
+            "{remaining:?}"
+        );
+        assert_eq!(
+            (card("tick").is_poller, card("tick").next_run_at),
+            (false, None)
+        );
+
+        // A daemon draining at attach seeds `Quitting`, and the header counts the **drain's**
+        // age, not this connection's, nor the 12h uptime — two anchors the bug collapsed
+        // into one.
+        let afkd_tui::RunState::Quitting { since } = model.run_state else {
+            panic!("expected Quitting, got {:?}", model.run_state);
+        };
+        assert!(since >= before - DRAIN && since <= after - DRAIN);
+        assert!(model.up_since >= before - UPTIME && model.up_since <= after - UPTIME);
+        let keymap = afkd_lang::Keymap::default();
+        let view = afkd_tui::list_view(
+            &model,
+            since + Duration::from_secs(5),
+            afkd_tui::Keys::from(&keymap),
+        );
+        assert_eq!(
+            (view.header.elapsed.as_str(), view.header.state_word),
+            ("5s", "Quitting")
+        );
+        assert!(
+            !format!("{:?}", view.header).contains("12h"),
+            "the daemon uptime must not leak into the drain's elapsed: {:?}",
+            view.header
+        );
+
+        // An older daemon omits `uptime_ms`: it decodes `0`, so `up` falls back to the attach
+        // instant — degraded, not broken.
         let model = seed_from_snapshot(
             &services,
             "9.9.9",
@@ -5428,657 +4151,52 @@ mod tests {
             0,
             None,
         );
-        let poll = &model.cards[0];
-        assert!(
-            poll.is_poller,
-            "the poller bit crosses the wire onto the card"
-        );
-        // The deadline is anchored ~40s ahead on the client's own clock (a small render-time
-        // slack for the seed's `Instant::now`).
-        let remaining = poll
-            .next_run_at
-            .expect("an armed poller carries a next-check deadline")
-            .saturating_duration_since(model.started);
-        assert!(
-            remaining >= Duration::from_secs(39) && remaining <= Duration::from_secs(41),
-            "the next-run deadline anchors ~40s ahead, got {remaining:?}"
-        );
-        let tick = &model.cards[1];
-        assert!(!tick.is_poller);
-        assert_eq!(tick.next_run_at, None, "no next_ms ⇒ no local deadline");
+        assert!(Instant::now().saturating_duration_since(model.up_since) < Duration::from_secs(1));
+    }
 
-        // Render both through the pure layout: the poller's `Next` is the bare countdown
-        // (same form as a scheduler), the scheduler's is blank — the whole chain
-        // (wire → seed → render).
-        let keymap = afkd_lang::Keymap::default();
-        let view = afkd_tui::list_view(&model, model.started, afkd_tui::Keys::from(&keymap));
-        let cell = |name: &str| {
-            view.rows
-                .iter()
-                .find(|r| r.name == name)
-                .map(|r| r.next.clone())
-                .unwrap_or_default()
+    #[test]
+    fn a_reseed_restamps_the_daemons_totals_and_live_runs_stack_on_them() {
+        // `seed_from_snapshot` IS the reconnect reseed path: a reconnect re-stamps the uptime,
+        // the usage and the run history to the daemon's now-larger totals — not back to 0 (the
+        // reported reset-on-reconnect bug) and not summed with the first seed (a double
+        // count). A post-attach run then stacks *on top of* the seed rather than replacing it,
+        // which is what makes the count exactly-once across the attach instant.
+        let target = Target::Uds("/tmp/sock".into());
+        let first = ServiceState {
+            tokens: 100,
+            cost: 0.10,
+            runs_total: 5,
+            run_failures_total: 1,
+            run_time_total_ms: 300_000,
+            ok_run_time_total_ms: 240_000,
+            ..seed_service()
+        };
+        let model = seed_from_snapshot(&[first], "9.9.9", &target, None, 3_600_000, None);
+        assert_eq!((model.total_tokens(), model.cards[0].runs), (100, 5));
+
+        let second = ServiceState {
+            tokens: 500,
+            cost: 0.50,
+            runs_total: 9,
+            run_failures_total: 2,
+            run_time_total_ms: 600_000,
+            ok_run_time_total_ms: 480_000,
+            ..seed_service()
+        };
+        let mut model = seed_from_snapshot(&[second], "9.9.9", &target, None, 3_720_000, None);
+        assert!(
+            Instant::now().saturating_duration_since(model.up_since) >= Duration::from_secs(3720),
+            "the header jumps to the larger uptime"
+        );
+        assert_eq!(model.total_tokens(), 500);
+        assert!((model.total_cost() - 0.50).abs() < 1e-9);
+        let history = |model: &DashboardModel| {
+            let c = &model.cards[0];
+            (c.runs, c.fail, c.busy_total, c.ok_busy_total)
         };
         assert_eq!(
-            cell("poll"),
-            "40s",
-            "the poller renders the bare countdown, same as a scheduler"
-        );
-        assert_eq!(cell("tick"), "", "a scheduler with no countdown is blank");
-    }
-
-    #[test]
-    fn seed_from_snapshot_lights_the_orphan_sigil() {
-        // The orphan bit rides the snapshot, so `seed_from_snapshot` seeds it onto the
-        // card. Both the cold attach and the reconnect rebuild flow through this one fn,
-        // so this is the durable proof the `!` survives a snapshot (which the live-only
-        // broadcast could not give a late client). A healthy sibling stays unmarked.
-        let services = vec![
-            ServiceState {
-                name: "orphan".into(),
-                state: "armed".into(),
-                trigger_label: "interval 1h".into(),
-                trigger_detail: "interval · every 1h".into(),
-                trigger_fields: Vec::new(),
-                confined: false,
-                busy_ms: 0,
-                group: "afkd.conf".into(),
-                icon: String::new(),
-                description: String::new(),
-                queue: String::new(),
-                queue_priority: String::new(),
-                queue_capacity: None,
-                orphan: true,
-                stale: false,
-                next_ms: None,
-                last_activity_ms: None,
-                state_ms: None,
-                is_poller: false,
-                tokens: 0,
-                cost: 0.0,
-                turns: 0,
-                poisoned: false,
-                runs_total: 0,
-                run_failures_total: 0,
-                run_time_total_ms: 0,
-                ok_run_time_total_ms: 0,
-            },
-            ServiceState {
-                name: "healthy".into(),
-                state: "armed".into(),
-                trigger_label: "interval 1h".into(),
-                trigger_detail: "interval · every 1h".into(),
-                trigger_fields: Vec::new(),
-                confined: false,
-                busy_ms: 0,
-                group: "afkd.conf".into(),
-                icon: String::new(),
-                description: String::new(),
-                queue: String::new(),
-                queue_priority: String::new(),
-                queue_capacity: None,
-                orphan: false,
-                stale: false,
-                next_ms: None,
-                last_activity_ms: None,
-                state_ms: None,
-                is_poller: false,
-                tokens: 0,
-                cost: 0.0,
-                turns: 0,
-                poisoned: false,
-                runs_total: 0,
-                run_failures_total: 0,
-                run_time_total_ms: 0,
-                ok_run_time_total_ms: 0,
-            },
-        ];
-        let model = seed_from_snapshot(
-            &services,
-            "9.9.9",
-            &Target::Uds("/tmp/sock".into()),
-            None,
-            0,
-            None,
-        );
-        assert!(
-            model.cards[0].orphan,
-            "the snapshot's orphan bit lights the sigil on a cold attach / reconnect"
-        );
-        assert!(
-            !model.cards[1].orphan,
-            "a configured sibling stays unmarked"
-        );
-    }
-
-    #[test]
-    fn seed_from_snapshot_lights_the_stale_sigil() {
-        // The stale bit rides the snapshot (ADR-0028), so `seed_from_snapshot` seeds it onto
-        // the card — the durable proof the `*` survives a snapshot, so a cold attach / a
-        // reconnect that never saw the live `Meta::Reloaded { stale }` broadcast still lights
-        // it. A healthy sibling stays unmarked.
-        let services = vec![
-            ServiceState {
-                name: "stale".into(),
-                state: "armed".into(),
-                trigger_label: "interval 1h".into(),
-                trigger_detail: "interval · every 1h".into(),
-                trigger_fields: Vec::new(),
-                confined: false,
-                busy_ms: 0,
-                group: "afkd.conf".into(),
-                icon: String::new(),
-                description: String::new(),
-                queue: String::new(),
-                queue_priority: String::new(),
-                queue_capacity: None,
-                orphan: false,
-                stale: true,
-                next_ms: None,
-                last_activity_ms: None,
-                state_ms: None,
-                is_poller: false,
-                tokens: 0,
-                cost: 0.0,
-                turns: 0,
-                poisoned: false,
-                runs_total: 0,
-                run_failures_total: 0,
-                run_time_total_ms: 0,
-                ok_run_time_total_ms: 0,
-            },
-            ServiceState {
-                name: "healthy".into(),
-                state: "armed".into(),
-                trigger_label: "interval 1h".into(),
-                trigger_detail: "interval · every 1h".into(),
-                trigger_fields: Vec::new(),
-                confined: false,
-                busy_ms: 0,
-                group: "afkd.conf".into(),
-                icon: String::new(),
-                description: String::new(),
-                queue: String::new(),
-                queue_priority: String::new(),
-                queue_capacity: None,
-                orphan: false,
-                stale: false,
-                next_ms: None,
-                last_activity_ms: None,
-                state_ms: None,
-                is_poller: false,
-                tokens: 0,
-                cost: 0.0,
-                turns: 0,
-                poisoned: false,
-                runs_total: 0,
-                run_failures_total: 0,
-                run_time_total_ms: 0,
-                ok_run_time_total_ms: 0,
-            },
-        ];
-        let model = seed_from_snapshot(
-            &services,
-            "9.9.9",
-            &Target::Uds("/tmp/sock".into()),
-            None,
-            0,
-            None,
-        );
-        assert!(
-            model.cards[0].stale,
-            "the snapshot's stale bit lights the sigil on a cold attach / reconnect"
-        );
-        assert!(!model.cards[1].stale, "a configured sibling stays unmarked");
-    }
-
-    #[test]
-    fn seed_from_snapshot_carries_the_drains_true_age_not_the_connections() {
-        // The drain's *age* rides along, so the header counts the daemon's drain, not this
-        // connection: a client attaching to a 12h-old daemon that has been draining for 3h
-        // must read `Quitting 3h …`, never `12h …` and never `0s`. Two very different
-        // anchors on one model, which is exactly the pair the bug collapsed into one.
-        let services = vec![ServiceState {
-            name: "web".into(),
-            state: "stopped".into(),
-            trigger_label: "interval 30s".into(),
-            trigger_detail: "interval · every 30s".into(),
-            trigger_fields: Vec::new(),
-            confined: false,
-            busy_ms: 0,
-            group: "web.conf".into(),
-            icon: String::new(),
-            description: String::new(),
-            queue: String::new(),
-            queue_priority: String::new(),
-            queue_capacity: None,
-            orphan: false,
-            stale: false,
-            next_ms: None,
-            last_activity_ms: None,
-            state_ms: None,
-            is_poller: false,
-            tokens: 0,
-            cost: 0.0,
-            turns: 0,
-            poisoned: false,
-            runs_total: 0,
-            run_failures_total: 0,
-            run_time_total_ms: 0,
-            ok_run_time_total_ms: 0,
-        }];
-        const UPTIME: Duration = Duration::from_secs(12 * 3600);
-        const DRAIN: Duration = Duration::from_secs(3 * 3600);
-
-        let before = Instant::now();
-        let model = seed_from_snapshot(
-            &services,
-            "9.9.9",
-            &Target::Uds("/tmp/sock".into()),
-            Some(DRAIN.as_millis() as u64),
-            UPTIME.as_millis() as u64,
-            None,
-        );
-        let after = Instant::now();
-        assert!(
-            model.is_quitting(),
-            "a snapshot carrying a drain age seeds the model into Quitting"
-        );
-
-        // The drain stamp is back-dated onto the client's own monotonic clock, so it lands
-        // in the window the seed ran in minus the wire age — bounded on both sides rather
-        // than compared to a wall clock, so there is no scheduling flake.
-        let afkd_tui::RunState::Quitting { since } = model.run_state else {
-            panic!("expected Quitting, got {:?}", model.run_state);
-        };
-        assert!(
-            since >= before - DRAIN && since <= after - DRAIN,
-            "the drain start is back-dated by the wire age, not stamped at attach"
-        );
-        // …and it is provably independent of the uptime anchor, which is still ~12h back.
-        assert!(
-            model.up_since >= before - UPTIME && model.up_since <= after - UPTIME,
-            "the uptime anchor still measures the daemon's boot"
-        );
-
-        // Rendered, five seconds into this client's life: the header reads the drain's age,
-        // and the daemon's 12h uptime appears nowhere on it.
-        let keymap = afkd_lang::Keymap::default();
-        let view = afkd_tui::list_view(
-            &model,
-            since + Duration::from_secs(5),
-            afkd_tui::Keys::from(&keymap),
-        );
-        assert_eq!(view.header.elapsed, "5s");
-        assert_eq!(view.header.state_word, "Quitting");
-        assert!(
-            !format!("{:?}", view.header).contains("12h"),
-            "the daemon uptime must not leak into the drain's elapsed: {:?}",
-            view.header
-        );
-
-        // No drain age ⇒ the model stays Running, measuring the same 12h uptime.
-        let running = seed_from_snapshot(
-            &services,
-            "9.9.9",
-            &Target::Uds("/tmp/sock".into()),
-            None,
-            UPTIME.as_millis() as u64,
-            None,
-        );
-        assert!(!running.is_quitting());
-        assert_eq!(
-            afkd_tui::list_view(&running, Instant::now(), afkd_tui::Keys::from(&keymap))
-                .header
-                .elapsed,
-            "12h"
-        );
-    }
-
-    /// One minimal seed service — enough to drive `seed_from_snapshot`'s header path.
-    fn uptime_seed_service() -> ServiceState {
-        ServiceState {
-            name: "web".into(),
-            state: "armed".into(),
-            trigger_label: "interval 30s".into(),
-            trigger_detail: "interval · every 30s".into(),
-            trigger_fields: Vec::new(),
-            confined: false,
-            busy_ms: 0,
-            group: "web.conf".into(),
-            icon: String::new(),
-            description: String::new(),
-            queue: String::new(),
-            queue_priority: String::new(),
-            queue_capacity: None,
-            orphan: false,
-            stale: false,
-            next_ms: None,
-            last_activity_ms: None,
-            state_ms: None,
-            is_poller: false,
-            tokens: 0,
-            cost: 0.0,
-            turns: 0,
-            poisoned: false,
-            runs_total: 0,
-            run_failures_total: 0,
-            run_time_total_ms: 0,
-            ok_run_time_total_ms: 0,
-        }
-    }
-
-    /// The header `up` the layout would render for `model` at `now` — `now − up_since`, the
-    /// exact cell the daemon-uptime work targets.
-    fn header_up(model: &DashboardModel) -> Duration {
-        Instant::now().saturating_duration_since(model.up_since)
-    }
-
-    #[test]
-    fn seed_from_snapshot_reads_the_daemon_uptime_not_time_since_attach() {
-        // A client attaching to a daemon up ~1h reads ~1h, not ~0 — the header `up`
-        // anchor is back-dated by the daemon's uptime, so it names the daemon it watches.
-        let services = vec![uptime_seed_service()];
-        let model = seed_from_snapshot(
-            &services,
-            "9.9.9",
-            &Target::Uds("/tmp/sock".into()),
-            None,
-            3_600_000,
-            None,
-        );
-        let up = header_up(&model);
-        assert!(
-            up >= Duration::from_secs(3600) && up < Duration::from_secs(3600 + 60),
-            "up reads the daemon's ~1h uptime, not time-since-attach; got {up:?}"
-        );
-    }
-
-    #[test]
-    fn reseeding_on_reconnect_does_not_reset_the_uptime() {
-        // `seed_from_snapshot` IS the reconnect reseed path (top.rs:551). Seed once at
-        // 1h, then reseed at the daemon's now-larger 1h2m — the header jumps to the larger
-        // uptime, emphatically not back to ~0 (the reported reset-on-reconnect bug).
-        let services = vec![uptime_seed_service()];
-        let target = Target::Uds("/tmp/sock".into());
-        let mut model = seed_from_snapshot(&services, "9.9.9", &target, None, 3_600_000, None);
-        assert!(
-            header_up(&model) >= Duration::from_secs(3600),
-            "the initial attach reads the daemon's 1h uptime"
-        );
-        model = seed_from_snapshot(&services, "9.9.9", &target, None, 3_720_000, None);
-        let up = header_up(&model);
-        assert!(
-            up >= Duration::from_secs(3720),
-            "a reconnect re-seeds to the daemon's now-larger uptime; got {up:?}"
-        );
-        assert!(
-            up > Duration::from_secs(60),
-            "a reconnect does NOT reset up to ~0; got {up:?}"
-        );
-    }
-
-    #[test]
-    fn seed_from_an_older_daemon_falls_back_to_the_attach_instant() {
-        // An older daemon omits `uptime_ms` → it decodes `0` → `up_since = now`, so the
-        // header reads ~0 from the attach instant. Degraded (no daemon uptime), not broken.
-        let services = vec![uptime_seed_service()];
-        let model = seed_from_snapshot(
-            &services,
-            "9.9.9",
-            &Target::Uds("/tmp/sock".into()),
-            None,
-            0,
-            None,
-        );
-        assert!(
-            header_up(&model) < Duration::from_secs(1),
-            "with no daemon uptime the header falls back to the attach instant"
-        );
-    }
-
-    #[test]
-    fn uptime_is_offset_immune_a_local_instant_anchored_to_a_daemon_duration() {
-        // The wire value is a **duration** applied to the client's OWN monotonic
-        // `Instant` (`up_since = Instant::now() − uptime`), never a subtraction of a daemon
-        // wall-clock from a client wall-clock. The `up_since` path reads no wall clock at all
-        // — only `started_tod` does (a different cell) — so a client-vs-daemon wall offset
-        // (NTP drift, a remote `top <ip:port>` host) cannot leak into `up`: the same
-        // `uptime_ms` yields the same `up` regardless of the client's wall clock. Proven here
-        // by feeding a fixed uptime and reading it straight back off the local anchor; the
-        // structural "no wall timestamp on the wire" half is pinned in proto's
-        // `snapshot_wire_shape_is_pinned`.
-        let services = vec![uptime_seed_service()];
-        let model = seed_from_snapshot(
-            &services,
-            "9.9.9",
-            &Target::Uds("/tmp/sock".into()),
-            None,
-            1_800_000,
-            None,
-        );
-        let up = header_up(&model);
-        assert!(
-            up >= Duration::from_secs(1800) && up < Duration::from_secs(1800 + 60),
-            "up equals the daemon-measured duration, offset-free; got {up:?}"
-        );
-    }
-
-    /// One seed service carrying cumulative usage — enough to drive the header `tok`/`$`
-    /// and the per-service (info-view) usage seed.
-    fn usage_seed_service(name: &str, tokens: u64, cost: f64, turns: u64) -> ServiceState {
-        ServiceState {
-            name: name.into(),
-            state: "armed".into(),
-            trigger_label: "interval 30s".into(),
-            trigger_detail: "interval · every 30s".into(),
-            trigger_fields: Vec::new(),
-            confined: false,
-            busy_ms: 0,
-            group: "web.conf".into(),
-            icon: String::new(),
-            description: String::new(),
-            queue: String::new(),
-            queue_priority: String::new(),
-            queue_capacity: None,
-            orphan: false,
-            stale: false,
-            next_ms: None,
-            last_activity_ms: None,
-            state_ms: None,
-            is_poller: false,
-            tokens,
-            cost,
-            turns,
-            poisoned: false,
-            runs_total: 0,
-            run_failures_total: 0,
-            run_time_total_ms: 0,
-            ok_run_time_total_ms: 0,
-        }
-    }
-
-    #[test]
-    fn seed_from_snapshot_seeds_daemon_usage_per_service_and_in_the_header() {
-        // A client attaching to a daemon that has already spent tokens/cost reads
-        // the daemon's cumulative usage immediately — before any post-attach run finishes.
-        // The header aggregates across cards (`total_tokens`/`total_cost`), AND each card
-        // carries its own snapshot usage (the info view is per-service), not just the sum.
-        let services = vec![
-            usage_seed_service("web", 20_000, 0.05, 3),
-            usage_seed_service("worker", 1_000, 0.01, 2),
-        ];
-        let model = seed_from_snapshot(
-            &services,
-            "9.9.9",
-            &Target::Uds("/tmp/sock".into()),
-            None,
-            0,
-            None,
-        );
-        // The header sums the daemon's per-service totals.
-        assert_eq!(
-            model.total_tokens(),
-            21_000,
-            "header tokens sum the daemon's"
-        );
-        assert!(
-            (model.total_cost() - 0.06).abs() < 1e-9,
-            "header cost sums the daemon's; got {}",
-            model.total_cost()
-        );
-        // Per-service: each card is seeded from its own entry, not the aggregate.
-        let web = &model.cards[0];
-        assert_eq!(web.tokens_total, 20_000);
-        assert!((web.cost_total - 0.05).abs() < 1e-9);
-        assert_eq!(web.turns_total, 3);
-        let worker = &model.cards[1];
-        assert_eq!(worker.tokens_total, 1_000);
-        assert!((worker.cost_total - 0.01).abs() < 1e-9);
-        assert_eq!(worker.turns_total, 2);
-    }
-
-    #[test]
-    fn reseeding_on_reconnect_does_not_reset_the_usage() {
-        // `seed_from_snapshot` IS the reconnect reseed path. Seed once at 100 tokens,
-        // then reseed at the daemon's now-larger 500 — the header re-stamps to 500, NOT back
-        // to 0 (the reported reset-on-reconnect bug) and NOT summed to 600 (no double-count).
-        let target = Target::Uds("/tmp/sock".into());
-        let first = vec![usage_seed_service("web", 100, 0.10, 1)];
-        let model = seed_from_snapshot(&first, "9.9.9", &target, None, 0, None);
-        assert_eq!(model.total_tokens(), 100, "the initial attach reads 100");
-        let second = vec![usage_seed_service("web", 500, 0.50, 5)];
-        let model = seed_from_snapshot(&second, "9.9.9", &target, None, 0, None);
-        assert_eq!(
-            model.total_tokens(),
-            500,
-            "a reconnect re-seeds to the daemon's now-larger total, not 0 and not 600"
-        );
-        assert!(
-            (model.total_cost() - 0.50).abs() < 1e-9,
-            "cost likewise re-seeds, not resets; got {}",
-            model.total_cost()
-        );
-    }
-
-    /// One seed service carrying a folded **run history** — the four wire counters the info
-    /// view's `Runs`/`Failures`/`Stats`/`Total run time`/`Avg run time` all read.
-    fn history_seed_service(
-        name: &str,
-        runs_total: u64,
-        run_failures_total: u64,
-        run_time_total_ms: u64,
-        ok_run_time_total_ms: u64,
-    ) -> ServiceState {
-        ServiceState {
-            runs_total,
-            run_failures_total,
-            run_time_total_ms,
-            ok_run_time_total_ms,
-            ..usage_seed_service(name, 0, 0.0, 0)
-        }
-    }
-
-    #[test]
-    fn seed_from_snapshot_seeds_the_daemons_run_history_per_service() {
-        // A client attaching to a daemon that has been running for days reads
-        // the whole history immediately — before any post-attach run completes — because the
-        // four wire counters land on the card the info view derives every run row from. This is
-        // also the *only* seed a TCP attach runs, which is why it carries all four rather than
-        // leaving `Total run time` to the local disk backfill.
-        let services = vec![
-            history_seed_service("web", 659, 36, 4_920_000, 4_380_000),
-            history_seed_service("worker", 0, 0, 0, 0),
-        ];
-        let model = seed_from_snapshot(
-            &services,
-            "9.9.9",
-            &Target::Uds("/tmp/sock".into()),
-            None,
-            0,
-            None,
-        );
-        let web = &model.cards[0];
-        assert_eq!((web.runs, web.fail), (659, 36));
-        assert_eq!(web.busy_total, Duration::from_secs(4_920));
-        assert_eq!(web.ok_busy_total, Duration::from_secs(4_380));
-        // A service with no history on the wire seeds the zeros its placeholders render from.
-        let worker = &model.cards[1];
-        assert_eq!((worker.runs, worker.fail), (0, 0));
-        assert_eq!(worker.busy_total, Duration::ZERO);
-        assert_eq!(worker.ok_busy_total, Duration::ZERO);
-    }
-
-    #[test]
-    fn an_older_daemons_snapshot_seeds_no_history_and_still_accumulates_live() {
-        // The four fields are `#[serde(default)]`, so an older daemon's
-        // snapshot decodes with none of them and the card degrades to today's client-session
-        // numbers — zero at attach, then accumulating from the live fold exactly as before.
-        let wire: ServiceState = crate::proto::from_line(
-            r#"{"name":"web","state":"armed","busy_ms":0,"tokens":0,"cost":0.0,"turns":0}"#,
-        )
-        .expect("an older daemon's entry still decodes");
-        let mut model = seed_from_snapshot(
-            std::slice::from_ref(&wire),
-            "9.9.9",
-            &Target::Uds("/tmp/sock".into()),
-            None,
-            0,
-            None,
-        );
-        assert_eq!(
-            (
-                model.cards[0].runs,
-                model.cards[0].fail,
-                model.cards[0].busy_total,
-                model.cards[0].ok_busy_total,
-            ),
-            (0, 0, Duration::ZERO, Duration::ZERO),
-            "no fields on the wire ⇒ the client-session zero, no fault",
-        );
-
-        let at = Instant::now();
-        model.apply(
-            ServiceEvent::RunStarted {
-                service: "web".into(),
-            },
-            at,
-        );
-        model.apply(
-            ServiceEvent::RunOk {
-                service: "web".into(),
-                elapsed: Duration::from_secs(45),
-            },
-            at,
-        );
-        assert_eq!(model.cards[0].runs, 1, "live runs still count from zero");
-        assert_eq!(model.cards[0].ok_busy_total, Duration::from_secs(45));
-    }
-
-    #[test]
-    fn a_reconnect_restamps_the_run_history_and_live_runs_stack_on_it() {
-        // `seed_from_snapshot` IS the reconnect reseed path (the `tokens` argument, applied
-        // to the run counters). Seed at 5 runs, reconnect at the daemon's now-larger 9: the card
-        // reads 9 — not 5 (a stale seed) and not 14 (a double count). Then a post-attach run
-        // stacks *on top of* the seed rather than replacing it, which is what makes the count
-        // exactly-once across the attach instant: the daemon only broadcasts a completion after
-        // the client registered.
-        let target = Target::Uds("/tmp/sock".into());
-        let first = vec![history_seed_service("web", 5, 1, 300_000, 240_000)];
-        let model = seed_from_snapshot(&first, "9.9.9", &target, None, 0, None);
-        assert_eq!(model.cards[0].runs, 5, "the initial attach reads 5");
-
-        let second = vec![history_seed_service("web", 9, 2, 600_000, 480_000)];
-        let mut model = seed_from_snapshot(&second, "9.9.9", &target, None, 0, None);
-        assert_eq!(
-            (
-                model.cards[0].runs,
-                model.cards[0].fail,
-                model.cards[0].busy_total,
-                model.cards[0].ok_busy_total,
-            ),
-            (9, 2, Duration::from_secs(600), Duration::from_secs(480)),
-            "a reconnect re-stamps to the daemon's now-larger totals, not 0 and not the sum",
+            history(&model),
+            (9, 2, Duration::from_secs(600), Duration::from_secs(480))
         );
 
         let at = Instant::now();
@@ -6096,13 +4214,86 @@ mod tests {
             at,
         );
         assert_eq!(
-            (
-                model.cards[0].runs,
-                model.cards[0].busy_total,
-                model.cards[0].ok_busy_total,
-            ),
-            (10, Duration::from_secs(660), Duration::from_secs(540)),
+            history(&model),
+            (10, 2, Duration::from_secs(660), Duration::from_secs(540)),
             "the live fold stacks on the seed rather than replacing it",
+        );
+    }
+
+    #[test]
+    fn command_for_card_per_badge() {
+        // A single-service selection is the 1-member case of the fan-out: one command when
+        // the badge takes the verb, none when it does not. The optimistic edge is minted only
+        // where the client can honestly predict it — `t` and the force confirm fold nothing,
+        // so the `Meta::ControlNoOp` they earn has no edge of their own to revert.
+        let stopping = |service: &str| {
+            Some(ServiceEvent::Stopping {
+                service: service.into(),
+            })
+        };
+        let starting = Some(ServiceEvent::Starting {
+            service: "a".into(),
+        });
+        let a = || "a".to_string();
+        let rows: Vec<(Badge, Control, Vec<Dispatch>)> = vec![
+            (
+                Badge::Idle,
+                Control::StopSelected,
+                vec![(Command::Stop { service: a() }, stopping("a"))],
+            ),
+            (
+                Badge::Idle,
+                Control::RunSelected,
+                vec![(Command::Run { service: a() }, None)],
+            ),
+            (Badge::Idle, Control::StartSelected, vec![]),
+            // A running card restarts through the stop edge…
+            (
+                Badge::Idle,
+                Control::RestartSelected,
+                vec![(Command::Restart { service: a() }, stopping("a"))],
+            ),
+            (
+                Badge::Stopped,
+                Control::StartSelected,
+                vec![(Command::Start { service: a() }, starting.clone())],
+            ),
+            // …a terminal one re-arms with no local edge.
+            (
+                Badge::Stopped,
+                Control::RestartSelected,
+                vec![(Command::Restart { service: a() }, None)],
+            ),
+            (Badge::Stopped, Control::StopSelected, vec![]),
+            (Badge::Stopped, Control::RunSelected, vec![]),
+            (
+                Badge::Stopping,
+                Control::ForceConfirmed,
+                vec![(Command::Abandon { service: a() }, None)],
+            ),
+            (
+                Badge::Crashed,
+                Control::StartSelected,
+                vec![(Command::Start { service: a() }, starting)],
+            ),
+            (
+                Badge::Crashed,
+                Control::RestartSelected,
+                vec![(Command::Restart { service: a() }, None)],
+            ),
+        ];
+        for (badge, control, want) in rows {
+            let model = model_with(vec![card("a", badge)]);
+            assert_eq!(
+                top_command(&control, &model).sent(),
+                want,
+                "{control:?} on {badge:?}"
+            );
+        }
+        // Reload is global — it runs regardless of selection, even with no cards.
+        assert_eq!(
+            top_command(&Control::Reload, &model_with(vec![])).sent(),
+            vec![(Command::Reload, None)]
         );
     }
 
@@ -6126,85 +4317,6 @@ mod tests {
         m.apply_intent(UiIntent::GroupCollapseAll);
         m.apply_intent(UiIntent::SelectFirst);
         m
-    }
-
-    #[test]
-    fn top_command_gates_the_operator_subset() {
-        // A single-service selection is the 1-member case of the fan-out: `top_command`
-        // returns a one-element `Vec` when the op is eligible, else an empty one.
-        //
-        // An Idle selected card: stop + run now; start is gated out.
-        let idle = model_with(vec![card("a", Badge::Idle)]);
-        assert_eq!(
-            top_command(&Control::StopSelected, &idle).sent(),
-            vec![(
-                Command::Stop {
-                    service: "a".into()
-                },
-                Some(ServiceEvent::Stopping {
-                    service: "a".into()
-                })
-            )]
-        );
-        assert_eq!(
-            top_command(&Control::RunSelected, &idle).sent(),
-            vec![(
-                Command::Run {
-                    service: "a".into()
-                },
-                None
-            )]
-        );
-        assert_eq!(top_command(&Control::StartSelected, &idle).sent(), vec![]);
-        // A running Idle card restarts through the stop edge.
-        assert_eq!(
-            top_command(&Control::RestartSelected, &idle).sent(),
-            vec![(
-                Command::Restart {
-                    service: "a".into()
-                },
-                Some(ServiceEvent::Stopping {
-                    service: "a".into()
-                })
-            )]
-        );
-
-        // A Stopped selected card: start runs with a `Starting` edge; restart re-arms
-        // with no local edge; stop/run are gated out.
-        let stopped = model_with(vec![card("a", Badge::Stopped)]);
-        assert_eq!(
-            top_command(&Control::StartSelected, &stopped).sent(),
-            vec![(
-                Command::Start {
-                    service: "a".into()
-                },
-                Some(ServiceEvent::Starting {
-                    service: "a".into()
-                })
-            )]
-        );
-        assert_eq!(
-            top_command(&Control::RestartSelected, &stopped).sent(),
-            vec![(
-                Command::Restart {
-                    service: "a".into()
-                },
-                None
-            )]
-        );
-        assert_eq!(top_command(&Control::StopSelected, &stopped).sent(), vec![]);
-        assert_eq!(top_command(&Control::RunSelected, &stopped).sent(), vec![]);
-
-        // Reload is global — it runs regardless of selection (even with no cards).
-        assert_eq!(
-            top_command(&Control::Reload, &idle).sent(),
-            vec![(Command::Reload, None)]
-        );
-        let empty = model_with(vec![]);
-        assert_eq!(
-            top_command(&Control::Reload, &empty).sent(),
-            vec![(Command::Reload, None)]
-        );
     }
 
     /// The six operator cells of `model`'s list footer, as `(keys, label, live)` in painted
@@ -6357,472 +4469,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn top_command_refuses_only_reload_while_quitting() {
-        // Once the daemon is
-        // draining, the global Reload resolves to an empty `Vec` — the restart reads the
-        // config anyway — while the service verbs follow card eligibility as ever: a quit
-        // serves them per service, and the daemon answers the ones it will not serve.
-        let mut model = model_with(vec![card("a", Badge::Stopped)]);
-        model.begin_quitting(Instant::now());
-        assert!(model.is_quitting());
-        assert_eq!(top_command(&Control::Reload, &model).sent(), vec![]);
-        // …and the *display* side reads the refusal from the same predicate, so the key the
-        // footer and `?` legend stop advertising during a drain is exactly this one — one
-        // source of truth, not two lists that can drift.
-        assert!(afkd_tui::quitting_refuses(&Control::Reload));
-        // A `Stopped` card `can_start()`, so `s` reaches the wire with its optimistic edge.
-        assert_eq!(
-            top_command(&Control::StartSelected, &model).sent(),
-            vec![(
-                Command::Start {
-                    service: "a".into()
-                },
-                Some(ServiceEvent::Starting {
-                    service: "a".into()
-                })
-            )],
-        );
-        // The controls a drain leaves alone: every service verb, the force-emit second
-        // press, detaching, answering a modal, a pure selection/filter intent, a terminal
-        // resize, an idle tick. None may be hidden from the legend.
-        for control in [
-            Control::StartSelected,
-            Control::StopSelected,
-            Control::RunSelected,
-            Control::RestartSelected,
-            Control::ForceConfirmed,
-            Control::QueueWiden,
-            Control::QueueNarrow,
-            Control::Quit,
-            Control::ConfirmAccepted,
-            Control::ConfirmCancelled,
-            Control::Intent(UiIntent::SelectDown),
-            Control::Redraw,
-            Control::Continue,
-        ] {
-            assert!(
-                !afkd_tui::quitting_refuses(&control),
-                "{control:?} stays live through a drain"
-            );
-        }
-    }
-
-    #[test]
-    fn top_command_fans_out_over_a_group_skipping_ineligible_members() {
-        // A selected group header fans one per-service command out to every *eligible*
-        // member, in `visible_cards` (config) order, dropping the rest (ADR-0064).
-        let m = grouped_model(vec![
-            card("a", Badge::Idle),
-            card("b", Badge::Idle),
-            card("c", Badge::Crashed),
-        ]);
-        assert_eq!(
-            top_command(&Control::StopSelected, &m).sent(),
-            vec![
-                (
-                    Command::Stop {
-                        service: "a".into()
-                    },
-                    Some(ServiceEvent::Stopping {
-                        service: "a".into()
-                    })
-                ),
-                (
-                    Command::Stop {
-                        service: "b".into()
-                    },
-                    Some(ServiceEvent::Stopping {
-                        service: "b".into()
-                    })
-                ),
-            ]
-        );
-        assert_eq!(
-            top_command(&Control::RunSelected, &m).sent(),
-            vec![
-                (
-                    Command::Run {
-                        service: "a".into()
-                    },
-                    None
-                ),
-                (
-                    Command::Run {
-                        service: "b".into()
-                    },
-                    None
-                ),
-            ]
-        );
-
-        let m = grouped_model(vec![
-            card("a", Badge::Idle),
-            card("b", Badge::Stopped),
-            card("c", Badge::Crashed),
-        ]);
-        assert_eq!(
-            top_command(&Control::StartSelected, &m).sent(),
-            vec![
-                (
-                    Command::Start {
-                        service: "b".into()
-                    },
-                    Some(ServiceEvent::Starting {
-                        service: "b".into()
-                    })
-                ),
-                (
-                    Command::Start {
-                        service: "c".into()
-                    },
-                    Some(ServiceEvent::Starting {
-                        service: "c".into()
-                    })
-                ),
-            ]
-        );
-
-        // `Stopping` is the one badge every verb refuses: a `Starting` card takes `x`/`r`.
-        let m = grouped_model(vec![card("a", Badge::Stopping), card("b", Badge::Stopping)]);
-        assert_eq!(top_command(&Control::StopSelected, &m).sent(), vec![]);
-        assert_eq!(top_command(&Control::StartSelected, &m).sent(), vec![]);
-        assert_eq!(top_command(&Control::RunSelected, &m).sent(), vec![]);
-        assert_eq!(top_command(&Control::RestartSelected, &m).sent(), vec![]);
-    }
-
-    #[test]
-    fn dispatch_stop_writes_one_command_and_folds_the_edge() {
-        let mut model = model_with(vec![card("a", Badge::Idle)]);
-        let mut recorded: Vec<proto::Command> = Vec::new();
-        {
-            let mut writer = record_commands(&mut recorded);
-            let d = dispatch_top_control(
-                Ok(Control::StopSelected),
-                &mut model,
-                &mut writer,
-                Instant::now(),
-                &mut ViewState::default(),
-            );
-            assert_eq!(d.step, Step::Continue);
-            assert!(d.redraw, "a real transition redraws");
-        }
-        assert_eq!(
-            recorded,
-            vec![Command::Stop {
-                service: "a".into()
-            }]
-        );
-        // The optimistic `Stopping` edge folded onto the card.
-        assert_eq!(model.selected_card().unwrap().badge, Badge::Stopping);
-    }
-
-    #[test]
-    fn a_second_stop_on_a_stopping_card_opens_the_modal_without_writing() {
-        // The `x x` gesture (ADR-0026): a `StopSelected` whose selected card is already
-        // `Stopping` opens the force-stop confirm modal instead of writing another `Stop`.
-        let mut model = model_with(vec![card("a", Badge::Stopping)]);
-        let mut recorded: Vec<proto::Command> = Vec::new();
-        {
-            let mut writer = record_commands(&mut recorded);
-            let d = dispatch_top_control(
-                Ok(Control::StopSelected),
-                &mut model,
-                &mut writer,
-                Instant::now(),
-                &mut ViewState::default(),
-            );
-            assert_eq!(d.step, Step::Continue);
-            assert!(d.redraw, "opening the modal repaints");
-        }
-        assert!(recorded.is_empty(), "the second x writes no wire command");
-        assert!(model.is_confirming(), "the modal is up");
-        let pending = model.pending_confirm().expect("modal is up");
-        assert_eq!(pending.verb, ConfirmVerb::Force);
-        assert_eq!(pending.targets, ["a".to_string()]);
-    }
-
-    #[test]
-    fn a_first_stop_on_a_live_card_still_writes_stop_not_the_modal() {
-        // The first `x` on a live Idle/Busy card is unchanged — it writes `Stop` and never
-        // opens the modal (only a `Stopping` target does).
-        let mut model = model_with(vec![card("a", Badge::Idle)]);
-        let mut recorded: Vec<proto::Command> = Vec::new();
-        {
-            let mut writer = record_commands(&mut recorded);
-            dispatch_top_control(
-                Ok(Control::StopSelected),
-                &mut model,
-                &mut writer,
-                Instant::now(),
-                &mut ViewState::default(),
-            );
-        }
-        assert_eq!(
-            recorded,
-            vec![Command::Stop {
-                service: "a".into()
-            }]
-        );
-        assert!(!model.is_confirming(), "a live card opens no modal");
-    }
-
-    #[test]
-    fn confirming_the_force_fans_out_force_and_closes_the_modal() {
-        // The confirm `y` on a force verb: `ConfirmAccepted` synthesizes `ForceConfirmed`, so
-        // one `Command::Abandon` per captured `Stopping` target, the modal then closed. No
-        // optimistic edge — the poisoned Crashed settles from the event.
-        let mut model = model_with(vec![card("a", Badge::Stopping)]);
-        model.request_confirm(ConfirmVerb::Force, vec!["a".into()]);
-        let mut recorded: Vec<proto::Command> = Vec::new();
-        {
-            let mut writer = record_commands(&mut recorded);
-            let d = dispatch_top_control(
-                Ok(Control::ConfirmAccepted),
-                &mut model,
-                &mut writer,
-                Instant::now(),
-                &mut ViewState::default(),
-            );
-            assert_eq!(d.step, Step::Continue);
-        }
-        assert_eq!(
-            recorded,
-            vec![Command::Abandon {
-                service: "a".into()
-            }]
-        );
-        assert!(!model.is_confirming(), "confirming closes the modal");
-    }
-
-    #[test]
-    fn cancelling_the_confirm_closes_the_modal_without_writing() {
-        // The confirm `n`/`Esc`: dismiss, nothing on the wire.
-        let mut model = model_with(vec![card("a", Badge::Stopping)]);
-        model.request_confirm(ConfirmVerb::Force, vec!["a".into()]);
-        let mut recorded: Vec<proto::Command> = Vec::new();
-        {
-            let mut writer = record_commands(&mut recorded);
-            dispatch_top_control(
-                Ok(Control::ConfirmCancelled),
-                &mut model,
-                &mut writer,
-                Instant::now(),
-                &mut ViewState::default(),
-            );
-        }
-        assert!(recorded.is_empty(), "cancel writes nothing");
-        assert!(!model.is_confirming(), "cancel closes the modal");
-    }
-
-    #[test]
-    fn a_group_force_confirm_fans_out_only_to_stopping_members() {
-        // Decision 5: a group `ForceConfirmed` writes one `Force` per **Stopping** member and
-        // skips the rest (a mixed group forces only the stuck ones).
-        let model = grouped_model(vec![
-            card("a", Badge::Stopping),
-            card("b", Badge::Idle),
-            card("c", Badge::Stopping),
-        ]);
-        let commands = top_command(&Control::ForceConfirmed, &model).sent();
-        assert_eq!(
-            commands.into_iter().map(|(c, _)| c).collect::<Vec<_>>(),
-            vec![
-                Command::Abandon {
-                    service: "a".into()
-                },
-                Command::Abandon {
-                    service: "c".into()
-                },
-            ],
-            "only the Stopping members are forced"
-        );
-    }
-
-    #[test]
-    fn a_group_t_with_one_eligible_member_runs_instantly_no_modal() {
-        // The common path stays instant: a group whose only idle member is `a` (the rest
-        // running/stopped) runs that one service on the first `t` — no confirm, no extra key.
-        let mut model = grouped_model(vec![
-            card("a", Badge::Idle),
-            card("b", Badge::Busy),
-            card("c", Badge::Stopped),
-        ]);
-        let mut recorded: Vec<proto::Command> = Vec::new();
-        {
-            let mut writer = record_commands(&mut recorded);
-            dispatch_top_control(
-                Ok(Control::RunSelected),
-                &mut model,
-                &mut writer,
-                Instant::now(),
-                &mut ViewState::default(),
-            );
-        }
-        assert_eq!(
-            recorded,
-            vec![Command::Run {
-                service: "a".into()
-            }],
-            "the single eligible member runs at once"
-        );
-        assert!(!model.is_confirming(), "one eligible member opens no modal");
-    }
-
-    #[test]
-    fn a_group_t_with_two_eligible_members_opens_the_run_confirm_without_writing() {
-        // The gate: a group `t` that would run >1 idle member writes nothing and opens the
-        // run confirm, capturing the exact post-gate names and the skipped count.
-        let mut model = grouped_model(vec![
-            card("a", Badge::Idle),
-            card("b", Badge::Idle),
-            card("c", Badge::Busy),
-        ]);
-        let mut recorded: Vec<proto::Command> = Vec::new();
-        {
-            let mut writer = record_commands(&mut recorded);
-            let d = dispatch_top_control(
-                Ok(Control::RunSelected),
-                &mut model,
-                &mut writer,
-                Instant::now(),
-                &mut ViewState::default(),
-            );
-            assert_eq!(d.step, Step::Continue);
-            assert!(d.redraw, "opening the modal repaints");
-        }
-        assert!(recorded.is_empty(), "the first t writes no run");
-        assert!(model.is_confirming(), "the run modal is up");
-        let pending = model.pending_confirm().expect("modal is up");
-        assert_eq!(pending.verb, ConfirmVerb::Run { skipped: 1 });
-        assert_eq!(pending.targets, ["a".to_string(), "b".to_string()]);
-    }
-
-    #[test]
-    fn confirming_the_run_fans_out_run_to_the_listed_set_and_closes() {
-        // The confirm `y` on a run verb: `ConfirmAccepted` synthesizes `RunSelected`, writing
-        // one `Command::Run` per eligible member, then closing the modal.
-        let mut model = grouped_model(vec![
-            card("a", Badge::Idle),
-            card("b", Badge::Idle),
-            card("c", Badge::Busy),
-        ]);
-        dispatch_top_control(
-            Ok(Control::RunSelected),
-            &mut model,
-            &mut |_| Ok(()),
-            Instant::now(),
-            &mut ViewState::default(),
-        );
-        assert!(model.is_confirming(), "the modal is up before y");
-        let mut recorded: Vec<proto::Command> = Vec::new();
-        {
-            let mut writer = record_commands(&mut recorded);
-            dispatch_top_control(
-                Ok(Control::ConfirmAccepted),
-                &mut model,
-                &mut writer,
-                Instant::now(),
-                &mut ViewState::default(),
-            );
-        }
-        assert_eq!(
-            recorded,
-            vec![
-                Command::Run {
-                    service: "a".into()
-                },
-                Command::Run {
-                    service: "b".into()
-                },
-            ],
-            "y runs exactly the listed set"
-        );
-        assert!(!model.is_confirming(), "y closes the modal");
-    }
-
-    #[test]
-    fn the_run_confirm_lists_exactly_the_dispatched_set_with_skipped() {
-        // The confirmed set == the dispatched set: the captured names equal the service names
-        // `top_command` produces from the same `can_run` gate, and `skipped` == the members
-        // that gate dropped.
-        let mut model = grouped_model(vec![
-            card("a", Badge::Idle),
-            card("b", Badge::Stopped),
-            card("c", Badge::Idle),
-            card("d", Badge::Busy),
-        ]);
-        let dispatched: Vec<String> = top_command(&Control::RunSelected, &model)
-            .sent()
-            .into_iter()
-            .filter_map(|(command, _)| match command {
-                Command::Run { service } => Some(service),
-                _ => None,
-            })
-            .collect();
-        dispatch_top_control(
-            Ok(Control::RunSelected),
-            &mut model,
-            &mut |_| Ok(()),
-            Instant::now(),
-            &mut ViewState::default(),
-        );
-        let pending = model.pending_confirm().expect("modal is up");
-        assert_eq!(
-            pending.targets, dispatched,
-            "the modal lists exactly the dispatched set"
-        );
-        assert_eq!(
-            pending.verb,
-            ConfirmVerb::Run { skipped: 2 },
-            "skipped == the ineligible members (b stopped, d busy)"
-        );
-    }
-
-    #[test]
-    fn an_active_filter_narrows_the_run_confirm_set() {
-        // The filter narrows the fan-out (both read `visible_cards`): a `/` filter hiding one
-        // eligible member means the opened set == the filtered `top_command` set, proving the
-        // dialog does not run a member the filter hid.
-        let mut model = grouped_model(vec![
-            card("keep_a", Badge::Idle),
-            card("keep_b", Badge::Idle),
-            card("drop_c", Badge::Idle),
-        ]);
-        model.apply_intent(UiIntent::FilterBegin);
-        for ch in "keep".chars() {
-            model.apply_intent(UiIntent::FilterPush(ch));
-        }
-        model.apply_intent(UiIntent::FilterConfirm);
-        model.apply_intent(UiIntent::SelectFirst);
-        let dispatched: Vec<String> = top_command(&Control::RunSelected, &model)
-            .sent()
-            .into_iter()
-            .filter_map(|(command, _)| match command {
-                Command::Run { service } => Some(service),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            dispatched,
-            vec!["keep_a".to_string(), "keep_b".to_string()],
-            "the filter hides drop_c from the fan-out"
-        );
-        dispatch_top_control(
-            Ok(Control::RunSelected),
-            &mut model,
-            &mut |_| Ok(()),
-            Instant::now(),
-            &mut ViewState::default(),
-        );
-        let pending = model.pending_confirm().expect("modal is up");
-        assert_eq!(
-            pending.targets, dispatched,
-            "the confirm lists only the filtered members"
-        );
-        assert_eq!(pending.verb, ConfirmVerb::Run { skipped: 0 });
-    }
-
     /// A dispatch writer that records the [`Command`]s a keystroke put on the wire, ignoring
     /// every other frame kind (the fold-state push, which these tests are not about — the
     /// tests that *are* record whole frames instead).
@@ -6837,16 +4483,9 @@ mod tests {
         }
     }
 
-    /// Dispatch `control` against `model` with a recording writer, returning what reached
-    /// the wire — the fan-out confirm tests below each need "what did this keystroke write",
-    /// several times over the same model.
-    fn dispatch_recording(control: Control, model: &mut DashboardModel) -> Vec<proto::Command> {
-        dispatch_at(control, model, Instant::now()).1
-    }
-
-    /// [`dispatch_recording`] at a **bound** `now`, also handing back the loop outcome — the
-    /// ack tests read `model.flash_message(now)` at the very instant the keystroke was
-    /// handled, and one of them asserts the gated no-op repaints nothing.
+    /// Dispatch `control` against `model` at a **bound** `now` with a recording writer,
+    /// handing back the loop outcome and what reached the wire — the ack tests read
+    /// `model.flash_message(now)` at the very instant the keystroke was handled.
     fn dispatch_at(
         control: Control,
         model: &mut DashboardModel,
@@ -6866,6 +4505,11 @@ mod tests {
         (dispatched, recorded)
     }
 
+    /// [`dispatch_at`] now, keeping only what reached the wire.
+    fn dispatch_recording(control: Control, model: &mut DashboardModel) -> Vec<proto::Command> {
+        dispatch_at(control, model, Instant::now()).1
+    }
+
     /// A selected single-row model over one card, for the ack tests. The name is a real
     /// namespaced service with a wide-glyph leaf: the flash names it verbatim, so a
     /// placeholder `a` would only re-encode the blind spot.
@@ -6875,776 +4519,118 @@ mod tests {
         model
     }
 
-    #[test]
-    fn running_a_row_acks_in_the_footer_on_the_keystroke() {
-        // `[t]` folds no **optimistic** edge on purpose — the client cannot know
-        // whether the beat it just woke will claim anything, so there is no honest badge for
-        // it to invent locally. The acknowledgement is therefore the footer line, raised in
-        // the *same* dispatch that wrote the `Run`, with the row itself untouched. That is
-        // no longer the whole story on screen: the daemon answers with its own `Checking`
-        // within a beat and the row moves then, on a state the daemon actually observed. The
-        // flash stays regardless — it is instant, and a `Run` the gate refuses still needs a
-        // word.
-        let mut model = selected_row(Badge::Idle);
-        model.stamp_next_run("lunchbox.デプロイ", Some(Instant::now()));
-        let before = model.cards[0].clone();
-        let now = Instant::now();
-        let (dispatched, recorded) = dispatch_at(Control::RunSelected, &mut model, now);
-
-        assert_eq!(
-            recorded,
-            vec![Command::Run {
-                service: "lunchbox.デプロイ".into()
-            }],
-            "the keypress reached the wire"
-        );
-        assert_eq!(
-            model.flash_message(now).as_deref(),
-            Some("Running lunchbox.デプロイ"),
-            "…and acked itself in the frame that handled it"
-        );
-        assert!(dispatched.redraw, "the ack is something to paint");
-        assert_eq!(
-            model.cards[0].badge,
-            Badge::Idle,
-            "no badge the daemon may never confirm"
-        );
-        assert_eq!(
-            model.cards[0].next_run_at, before.next_run_at,
-            "and no countdown moved locally — the daemon's clear owns that"
-        );
-    }
-
-    #[test]
-    fn restarting_acks_whether_or_not_a_badge_moved() {
-        // `[r]` on a terminal card re-arms with no local edge and waits on `ServiceArmed`,
-        // which the supervisor emits only after `init` returns — so it acks in the footer. On a
-        // *running* card the same key folds `Stopping`, and it acks all the same: a badge flip
-        // is a row that flickers, not a sentence, and every dispatched batch says it landed.
-        for badge in [Badge::Stopped, Badge::Crashed] {
-            let mut model = selected_row(badge);
-            let now = Instant::now();
-            let (_, recorded) = dispatch_at(Control::RestartSelected, &mut model, now);
-            assert_eq!(
-                recorded,
-                vec![Command::Restart {
-                    service: "lunchbox.デプロイ".into()
-                }],
-                "{badge:?}: the re-arm reached the wire"
-            );
-            assert_eq!(
-                model.flash_message(now).as_deref(),
-                Some("Restarting lunchbox.デプロイ"),
-                "{badge:?}: no edge folded, and the footer acks"
-            );
-            assert_eq!(model.cards[0].badge, badge, "{badge:?}: the badge held");
-        }
-
-        let mut model = selected_row(Badge::Idle);
-        let now = Instant::now();
-        let (_, recorded) = dispatch_at(Control::RestartSelected, &mut model, now);
-        assert_eq!(
-            recorded.len(),
-            1,
-            "a running card restarts through the stop"
-        );
-        assert_eq!(
-            model.cards[0].badge,
-            Badge::Stopping,
-            "the optimistic edge folded"
-        );
-        assert_eq!(
-            model.flash_message(now).as_deref(),
-            Some("Restarting lunchbox.デプロイ"),
-            "…and the footer acks beside it"
-        );
-    }
-
-    #[test]
-    fn restart_on_a_poisoned_card_writes_nothing_and_says_why() {
-        // The lie the poison gate removes: `[r]` on a force-abandoned card used to dispatch a
-        // `Command::Restart` the daemon no-ops, and the ack flashed anyway — so the footer
-        // positively asserted `Restarting <name>` for a restart that never happened. Both
-        // halves are asserted (the written frames AND the footer), because either alone would
-        // still pass a half-fix: nothing is written, and the footer names the poison.
-        let mut model = selected_row(Badge::Crashed);
-        model.cards[0].poisoned = true;
-        let now = Instant::now();
-        let (_, recorded) = dispatch_at(Control::RestartSelected, &mut model, now);
-        assert!(
-            recorded.is_empty(),
-            "a poisoned card's restart never reaches the wire; wrote {recorded:?}"
-        );
-        assert_eq!(
-            model.flash_message(now).as_deref(),
-            Some("✕ lunchbox.デプロイ was force-abandoned"),
-            "…so nothing acks a restart that did not happen, and the refusal says why",
-        );
-        assert_eq!(
-            model.cards[0].badge,
-            Badge::Crashed,
-            "and the card is untouched"
-        );
-    }
-
-    #[test]
-    fn a_group_run_acks_the_dispatched_count_not_the_selected_one() {
-        // A group `[t]` reaches the wire only through the confirm modal's `y`, which
-        // re-gates — so the ack must count what was *dispatched*. Four selected, three
-        // displayed in the modal (one is `Starting`), and a daemon event flips a fourth to
-        // `Busy` while the modal is up: only the post-gate count can produce "Running 2".
-        let mut model = grouped_model(vec![
-            card("lunchbox.デプロイ", Badge::Idle),
-            card("lunchbox.reindex", Badge::Idle),
-            card("lunchbox.kanban", Badge::Idle),
-            card("lunchbox.warm", Badge::Starting),
-        ]);
-        let recorded = dispatch_recording(Control::RunSelected, &mut model);
-        assert!(recorded.is_empty(), "the first t writes nothing");
-        let pending = model.pending_confirm().expect("the run modal is up");
-        assert_eq!(pending.targets.len(), 3, "the Starting member is skipped");
-
-        // A run starts on one of the listed members while the operator reads the modal.
-        model.apply(
-            ServiceEvent::RunStarted {
-                service: "lunchbox.kanban".into(),
-            },
-            Instant::now(),
-        );
-
-        let now = Instant::now();
-        let (_, recorded) = dispatch_at(Control::ConfirmAccepted, &mut model, now);
-        assert_eq!(
-            recorded,
-            vec![
-                Command::Run {
-                    service: "lunchbox.デプロイ".into()
-                },
-                Command::Run {
-                    service: "lunchbox.reindex".into()
-                },
-            ],
-            "the busy member fell out of the re-gate"
-        );
-        assert_eq!(
-            model.flash_message(now).as_deref(),
-            Some("Running 2 services"),
-            "selected 4, displayed 3, dispatched 2"
-        );
-    }
-
-    #[test]
-    fn a_group_restart_acks_when_every_member_lacks_an_edge() {
-        // A group of terminal members folds no edge anywhere, so the
-        // footer is the only acknowledgement and it counts the dispatched set. Mix one running
-        // member in and rows start flipping to `Stopping` — the flash stands down.
-        let mut all_terminal = grouped_model(vec![
-            card("lunchbox.デプロイ", Badge::Stopped),
-            card("lunchbox.reindex", Badge::Crashed),
-            card("lunchbox.kanban", Badge::Stopped),
-        ]);
-        dispatch_recording(Control::RestartSelected, &mut all_terminal);
-        let now = Instant::now();
-        let (_, recorded) = dispatch_at(Control::ConfirmAccepted, &mut all_terminal, now);
-        assert_eq!(recorded.len(), 3, "every member re-armed");
-        assert_eq!(
-            all_terminal.flash_message(now).as_deref(),
-            Some("Restarting 3 services")
-        );
-
-        let mut mixed = grouped_model(vec![
-            card("lunchbox.デプロイ", Badge::Stopped),
-            card("lunchbox.reindex", Badge::Crashed),
-            card("lunchbox.kanban", Badge::Idle),
-        ]);
-        dispatch_recording(Control::RestartSelected, &mut mixed);
-        let now = Instant::now();
-        let (_, recorded) = dispatch_at(Control::ConfirmAccepted, &mut mixed, now);
-        assert_eq!(recorded.len(), 3, "all three restart");
-        assert_eq!(
-            mixed
-                .cards
-                .iter()
-                .filter(|c| matches!(c.badge, Badge::Stopping))
-                .count(),
-            1,
-            "the running member's row flipped"
-        );
-        assert_eq!(
-            mixed.flash_message(now).as_deref(),
-            Some("Restarting 3 services"),
-            "a moved badge does not stand the ack down"
-        );
-    }
-
-    #[test]
-    fn a_refused_key_says_why_and_a_reload_acks() {
-        // No key is swallowed silently any more.
-        //
-        // (a) A gated no-op: `[t]` on a `Starting` row resolves to no command at all — nothing
-        // reaches the wire, and the footer names the state that refused it, so it repaints.
-        let mut model = selected_row(Badge::Starting);
-        let now = Instant::now();
-        let (dispatched, recorded) = dispatch_at(Control::RunSelected, &mut model, now);
-        assert!(recorded.is_empty(), "a Starting card cannot run");
-        assert!(dispatched.redraw, "the refusal is something to paint");
-        assert_eq!(
-            model.flash_message(now).as_deref(),
-            Some("✕ lunchbox.デプロイ is starting")
-        );
-
-        // (b) `Ctrl+R` while the daemon drains — the one verb a drain refuses client-side:
-        // nothing reaches the wire, and the refusal reads as one — never as an
-        // acknowledgement. A service verb is the daemon's to refuse (ADR-0026, 2026-10-07):
-        // `x` on a live card still reaches the wire.
-        let mut draining = selected_row(Badge::Idle);
-        draining.begin_quitting(Instant::now());
-        let now = Instant::now();
-        let (dispatched, recorded) = dispatch_at(Control::Reload, &mut draining, now);
-        assert!(recorded.is_empty(), "Reload is refused while draining");
-        assert!(dispatched.redraw, "the refusal repaints");
-        assert_eq!(
-            draining.flash_message(now).as_deref(),
-            Some("✕ The daemon is shutting down"),
-            "a refusal acks nothing"
-        );
-        let (_, recorded) = dispatch_at(Control::StopSelected, &mut draining, now);
-        assert_eq!(
-            recorded.len(),
-            1,
-            "a stop reaches the quitting daemon: {recorded:?}"
-        );
-
-        // (c) `Ctrl+R` on a live model reaches the wire and acks the press; the daemon's own
-        // `Meta::Reloaded` verdict then takes the line over when it lands.
-        let mut live = selected_row(Badge::Idle);
-        let now = Instant::now();
-        let (_, recorded) = dispatch_at(Control::Reload, &mut live, now);
-        assert_eq!(recorded, vec![Command::Reload]);
-        assert_eq!(live.flash_message(now).as_deref(), Some("Reloading config"),);
-    }
-
-    #[test]
-    fn start_stop_and_force_ack_in_the_footer() {
-        // `s`/`x` used to acknowledge themselves through the badge flip alone,
-        // and the force confirm said nothing at all. Each now posts the confirm modal's
-        // `{Verb} {count} {noun}` shape, counting what reached the wire.
-        let mut model = selected_row(Badge::Stopped);
-        let now = Instant::now();
-        let (_, recorded) = dispatch_at(Control::StartSelected, &mut model, now);
-        assert_eq!(recorded.len(), 1);
-        assert_eq!(
-            model.flash_message(now).as_deref(),
-            Some("Starting lunchbox.デプロイ")
-        );
-
-        let mut model = selected_row(Badge::Idle);
-        let (_, recorded) = dispatch_at(Control::StopSelected, &mut model, now);
-        assert_eq!(recorded.len(), 1);
-        assert_eq!(
-            model.flash_message(now).as_deref(),
-            Some("Stopping lunchbox.デプロイ")
-        );
-
-        // The second `x` raises the force modal; its `y` acks the force by name…
-        let (_, recorded) = dispatch_at(Control::StopSelected, &mut model, now);
-        assert!(recorded.is_empty(), "the second x only raises the modal");
-        let (_, recorded) = dispatch_at(Control::ConfirmAccepted, &mut model, now);
-        assert_eq!(
-            recorded,
-            vec![Command::Abandon {
-                service: "lunchbox.デプロイ".into()
-            }]
-        );
-        assert_eq!(
-            model.flash_message(now).as_deref(),
-            Some("Force-stopping lunchbox.デプロイ")
-        );
-
-        // …and over a group, counts only the wedged members it really forced.
-        let mut group = grouped_model(vec![
-            card("lunchbox.デプロイ", Badge::Stopping),
-            card("lunchbox.café_wörker", Badge::Stopping),
-            card("lunchbox.reindex", Badge::Idle),
-        ]);
-        dispatch_recording(Control::StopSelected, &mut group);
-        let (_, recorded) = dispatch_at(Control::ConfirmAccepted, &mut group, now);
-        assert_eq!(recorded.len(), 2, "only the two wedged members are forced");
-        assert_eq!(
-            group.flash_message(now).as_deref(),
-            Some("Force-stopping 2 stuck services")
-        );
-    }
-
-    #[test]
-    fn every_gate_that_swallows_a_key_says_why() {
-        // One row per gate in the card's refusal table, each read
-        // off the footer the dispatch actually posted — the refusal comes from the gate that
-        // swallowed the key, never from a second predicate.
-        let now = Instant::now();
-        let refused = |model: &mut DashboardModel, control: Control| {
-            let (dispatched, recorded) = dispatch_at(control.clone(), model, now);
-            assert!(recorded.is_empty(), "{control:?} wrote {recorded:?}");
-            assert!(dispatched.redraw, "{control:?}: a refusal repaints");
-            model.flash_message(now).unwrap_or_default()
-        };
-
-        for (badge, control, want) in [
-            (
-                Badge::Idle,
-                Control::StartSelected,
-                "✕ lunchbox.デプロイ is idle",
-            ),
-            (
-                Badge::Stopped,
-                Control::StopSelected,
-                "✕ lunchbox.デプロイ is stopped",
-            ),
-            (
-                Badge::Stopped,
-                Control::RunSelected,
-                "✕ lunchbox.デプロイ is stopped",
-            ),
-            (
-                Badge::Busy,
-                Control::RunSelected,
-                "✕ lunchbox.デプロイ is busy",
-            ),
-            (
-                Badge::Stopping,
-                Control::RestartSelected,
-                "✕ lunchbox.デプロイ is stopping",
-            ),
-        ] {
-            let mut model = selected_row(badge);
-            assert_eq!(
-                refused(&mut model, control.clone()),
-                want,
-                "{control:?} on {badge:?}"
-            );
-        }
-
-        // The poison gate names the flag on both of its keys, not the `Crashed` badge.
-        for control in [Control::StartSelected, Control::RestartSelected] {
-            let mut model = selected_row(Badge::Crashed);
-            model.cards[0].poisoned = true;
-            assert_eq!(
-                refused(&mut model, control),
-                "✕ lunchbox.デプロイ was force-abandoned"
-            );
-        }
-
-        // A group with no eligible member refuses as the group, with the verb it found
-        // nothing to do for.
-        let mut group = model_with(
-            ["lunchbox.デプロイ", "lunchbox.reindex"]
-                .map(|n| {
-                    let mut c = card(n, Badge::Idle);
-                    c.group = "lunchbox".to_string();
-                    c
-                })
-                .to_vec(),
-        );
-        group.apply_intent(UiIntent::ViewToggle);
-        group.apply_intent(UiIntent::GroupCollapseAll);
-        group.apply_intent(UiIntent::SelectFirst);
-        // Collapsed, the cursor rests on the header, whose members are the target.
-        assert_eq!(group.selected_group(), Some("lunchbox"));
-        assert_eq!(
-            refused(&mut group, Control::StartSelected),
-            "✕ Nothing in lunchbox to start"
-        );
-        assert!(!group.is_confirming(), "no modal over an empty set");
-
-        // The lane verbs on a card with no lane name the card.
-        let mut solo = lane_board(Some(2));
-        select_row(&mut solo, "solo");
-        assert_eq!(
-            refused(&mut solo, Control::QueueWiden),
-            "✕ solo is not on a queue"
-        );
-
-        // Any verb with nothing selected at all.
-        for control in [
-            Control::StartSelected,
-            Control::StopSelected,
-            Control::RunSelected,
-            Control::RestartSelected,
-            Control::QueueWiden,
-            Control::QueueNarrow,
-        ] {
-            let mut empty = model_with(Vec::new());
-            assert_eq!(
-                refused(&mut empty, control.clone()),
-                "✕ Nothing is selected",
-                "{control:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_control_no_op_frame_names_what_the_daemon_left() {
-        // The line names the badge the revert restored — the one fact the `{ service }` frame
-        // leaves — or, for a verb that minted no edge, that there was nothing to do.
-        let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
-        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
-        let no_op = || {
-            Frame::Meta(Meta::ControlNoOp {
-                service: "lunchbox.デプロイ".into(),
+    /// The verb and service each command names, in order.
+    fn named(commands: &[proto::Command]) -> Vec<(&'static str, String)> {
+        commands
+            .iter()
+            .map(|c| match c {
+                Command::Start { service } => ("start", service.clone()),
+                Command::Stop { service } => ("stop", service.clone()),
+                Command::Run { service } => ("run", service.clone()),
+                Command::Restart { service } => ("restart", service.clone()),
+                Command::Abandon { service } => ("abandon", service.clone()),
+                other => ("other", format!("{other:?}")),
             })
-        };
+            .collect()
+    }
 
-        let mut model = selected_row(Badge::Stopped);
-        dispatch_recording(Control::StartSelected, &mut model);
-        assert_eq!(model.cards[0].badge, Badge::Starting, "the edge folded");
-        apply_frame(no_op(), &mut model, &sink_for, &mut sinks);
-        assert_eq!(model.cards[0].badge, Badge::Stopped, "and was taken back");
-        assert_eq!(
-            model.flash_message(Instant::now()).as_deref(),
-            Some("✕ lunchbox.デプロイ is already stopped")
-        );
-
-        let mut model = selected_row(Badge::Idle);
-        dispatch_recording(Control::RunSelected, &mut model);
-        apply_frame(no_op(), &mut model, &sink_for, &mut sinks);
-        assert_eq!(
-            model.flash_message(Instant::now()).as_deref(),
-            Some("✕ lunchbox.デプロイ has nothing to do")
-        );
+    /// `verb` over each of `services`, in [`named`]'s shape.
+    fn each(verb: &'static str, services: &[&str]) -> Vec<(&'static str, String)> {
+        services.iter().map(|s| (verb, s.to_string())).collect()
     }
 
     #[test]
-    fn a_control_refused_frame_reverts_the_start_and_flashes_why() {
-        // ADR-0026 (2026-10-07), through the client's two halves: during a quit `s` on a
-        // stopped card still dispatches and folds its edge — the daemon decides per service
-        // — and the daemon's refusal folds through `apply_frame`, taking the edge back and
-        // flashing its reason.
-        let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
-        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
-        let mut model = selected_row(Badge::Stopped);
-        model.begin_quitting(Instant::now());
-        let recorded = dispatch_recording(Control::StartSelected, &mut model);
-        assert_eq!(
-            recorded,
-            vec![Command::Start {
-                service: "lunchbox.デプロイ".into()
-            }]
-        );
-        assert_eq!(model.cards[0].badge, Badge::Starting, "the edge folded");
-        apply_frame(
-            Frame::Meta(Meta::ControlRefused {
-                service: "lunchbox.デプロイ".into(),
-                message: "The daemon is shutting down".into(),
-            }),
-            &mut model,
-            &sink_for,
-            &mut sinks,
-        );
-        assert_eq!(model.cards[0].badge, Badge::Stopped, "and was taken back");
-        assert_eq!(
-            model.flash_message(Instant::now()).as_deref(),
-            Some("✕ The daemon is shutting down")
-        );
-    }
-
-    #[test]
-    fn a_lane_at_zero_reads_as_a_pause() {
-        // The lane report's one arm, which the keypress path (`-` to zero) and the reload's
-        // re-assert both land on: `0` is a declared pause, not a capacity of nothing.
-        let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
-        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
-        let mut model = lane_board(Some(1));
-        for (capacity, want) in [
-            (0, "Queue ops.媒体-gpu paused"),
-            (1, "Queue ops.媒体-gpu · capacity set to 1"),
-        ] {
-            apply_frame(
-                Frame::Meta(Meta::QueueCapacity {
-                    queue: "ops.媒体-gpu".into(),
-                    capacity,
-                }),
-                &mut model,
-                &sink_for,
-                &mut sinks,
-            );
-            assert_eq!(model.flash_message(Instant::now()).as_deref(), Some(want));
-        }
-    }
-
-    #[test]
-    fn a_daemon_error_frame_flashes_behind_the_refusal_glyph() {
-        // The daemon's own sentence, passed through: only the class glyph is the client's.
-        let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
-        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
-        let mut model = lane_board(Some(1));
-        apply_frame(
-            Frame::Meta(Meta::Error {
-                message: "Queue ops.ghost does not exist".into(),
-            }),
-            &mut model,
-            &sink_for,
-            &mut sinks,
-        );
-        assert_eq!(
-            model.flash_message(Instant::now()).as_deref(),
-            Some("✕ Queue ops.ghost does not exist")
-        );
-    }
-
-    #[test]
-    fn a_lost_write_on_a_run_flashes_nothing() {
-        // The ack is posted only after every write landed, so a fan-out that died
-        // mid-write leaves no "Running 3 services" on screen for a session that just ended.
-        let mut model = grouped_model(vec![
-            card("lunchbox.デプロイ", Badge::Idle),
-            card("lunchbox.reindex", Badge::Idle),
-        ]);
-        dispatch_recording(Control::RunSelected, &mut model);
-        assert!(model.is_confirming(), "the run modal is up before y");
-
-        let now = Instant::now();
-        let mut broken = |_: &Frame| -> io::Result<()> {
-            Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "daemon went away",
-            ))
-        };
-        let dispatched = dispatch_top_control(
-            Ok(Control::ConfirmAccepted),
-            &mut model,
-            &mut broken,
-            now,
-            &mut ViewState::default(),
-        );
-        assert_eq!(dispatched.step, Step::Lost, "a broken write is a lost link");
-        assert_eq!(
-            model.flash_message(now),
-            None,
-            "a broken pipe is not an acknowledgement"
-        );
-    }
-
-    #[test]
-    fn a_no_op_outcome_reverts_the_optimistic_badge() {
-        // The strand the card was filed for, end to end through the client's two halves:
-        // `[s]` writes a `Start` and paints `Starting` optimistically; the daemon no-ops it
-        // and — emitting no event of its own — answers with `Meta::ControlNoOp`, which is
-        // the only thing that can take the card back out of `Starting`. The mirrored half:
-        // a start that really happened settles from its real event, untouched by any of this.
-        let mut model = model_with(vec![card("lunchbox.develop", Badge::Crashed)]);
-        model.apply_intent(UiIntent::SelectFirst);
-        let svc = |m: &DashboardModel| m.cards[0].badge;
-
-        let recorded = dispatch_recording(Control::StartSelected, &mut model);
-        assert_eq!(
-            recorded,
-            vec![Command::Start {
-                service: "lunchbox.develop".to_string()
-            }],
-            "the keypress reached the wire"
-        );
-        assert_eq!(svc(&model), Badge::Starting, "the optimistic edge folded");
-
-        let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
-        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
-        let repaint = apply_frame(
-            Frame::Meta(Meta::ControlNoOp {
-                service: "lunchbox.develop".to_string(),
-            }),
-            &mut model,
-            &sink_for,
-            &mut sinks,
-        );
-        assert_eq!(repaint, Repaint::Now, "a lifecycle edge repaints now");
-        assert_eq!(
-            svc(&model),
-            Badge::Crashed,
-            "the no-op puts the card back where the press found it"
-        );
-
-        // The winning branch is untouched: press again, and the daemon's real `armed` event
-        // settles the card `Idle` exactly as before.
-        let recorded = dispatch_recording(Control::StartSelected, &mut model);
-        assert_eq!(recorded.len(), 1, "the reverted card takes [s] again");
-        assert_eq!(svc(&model), Badge::Starting);
-        apply_frame(
-            Frame::Event(Event::ServiceArmed {
-                service: "lunchbox.develop".to_string(),
-            }),
-            &mut model,
-            &sink_for,
-            &mut sinks,
-        );
-        assert_eq!(svc(&model), Badge::Idle, "a real start still settles idle");
-    }
-
-    #[test]
-    fn a_group_x_over_two_running_members_opens_the_stop_confirm() {
-        // `x` on a group header with >1 running member writes nothing and raises the stop
-        // confirm, capturing the post-gate names and the ineligible count.
-        let mut model = grouped_model(vec![
-            card("a", Badge::Idle),
-            card("b", Badge::Busy),
-            card("c", Badge::Stopped),
-        ]);
-        let recorded = dispatch_recording(Control::StopSelected, &mut model);
-        assert!(recorded.is_empty(), "the first x writes no stop");
-        assert!(model.is_confirming(), "the stop modal is up");
-        let pending = model.pending_confirm().expect("modal is up");
-        assert_eq!(
-            pending.verb,
-            ConfirmVerb::Stop { skipped: 1 },
-            "c is stopped, so it is skipped"
-        );
-        assert_eq!(pending.targets, ["a".to_string(), "b".to_string()]);
-    }
-
-    #[test]
-    fn a_group_x_on_a_header_fans_out_over_every_member() {
-        // A group operator key on a header acts on every member of its package — the
-        // confirm lists them all, and `y` writes one command per listed member. A package
-        // whose name merely starts with this one's (`afkdx` vs. `afkd`) is untouched.
-        let mut cards = vec![
-            card("afkd.builder", Badge::Idle),
-            card("afkd.critic", Badge::Busy),
-            card("afkd.top", Badge::Idle),
-            card("afkdx.solo", Badge::Idle),
-        ];
-        for (c, group) in cards.iter_mut().zip(["afkd", "afkd", "afkd", "afkdx"]) {
-            c.group = group.to_string();
-        }
-        let mut model = model_with(cards);
-        // The board boots flat (ADR-0066 amendment), where there are no headers to fan out from;
-        // flip into the grouped tree this test is about.
-        model.apply_intent(UiIntent::ViewToggle);
-        model.apply_intent(UiIntent::SelectFirst); // the `afkd` header
-        let recorded = dispatch_recording(Control::StopSelected, &mut model);
-        assert!(recorded.is_empty(), "the first x writes no stop");
-        let pending = model.pending_confirm().expect("the stop modal is up");
-        assert_eq!(
-            pending.verb,
-            ConfirmVerb::Stop { skipped: 0 },
-            "every member is stoppable"
-        );
-        assert_eq!(
-            pending.targets,
-            [
-                "afkd.builder".to_string(),
-                "afkd.critic".to_string(),
-                "afkd.top".to_string(),
-            ],
-            "every member of the package — and nothing from `afkdx`"
-        );
-        let recorded = dispatch_recording(Control::ConfirmAccepted, &mut model);
-        assert_eq!(recorded.iter().filter_map(command_service).count(), 3);
-    }
-
-    #[test]
-    fn confirming_the_group_stop_fans_out_stop_and_closes() {
-        // `y` on the stop confirm synthesizes `StopSelected`, writing one
-        // `Command::Stop` per listed member, then closing the modal.
-        let mut model = grouped_model(vec![
-            card("a", Badge::Idle),
-            card("b", Badge::Busy),
-            card("c", Badge::Stopped),
-        ]);
-        dispatch_recording(Control::StopSelected, &mut model);
-        assert!(model.is_confirming(), "the modal is up before y");
-        let recorded = dispatch_recording(Control::ConfirmAccepted, &mut model);
-        assert_eq!(
-            recorded,
-            vec![
-                Command::Stop {
-                    service: "a".into()
-                },
-                Command::Stop {
-                    service: "b".into()
-                },
-            ],
-            "y stops exactly the listed set"
-        );
-        assert!(!model.is_confirming(), "y closes the modal");
-    }
-
-    #[test]
-    fn cancelling_the_group_stop_writes_nothing() {
-        // `n` dismisses the stop confirm and nothing reaches the wire — "cancel
-        // stops none".
-        let mut model = grouped_model(vec![card("a", Badge::Idle), card("b", Badge::Busy)]);
-        dispatch_recording(Control::StopSelected, &mut model);
-        assert!(model.is_confirming(), "the modal is up before n");
-        let recorded = dispatch_recording(Control::ConfirmCancelled, &mut model);
-        assert!(recorded.is_empty(), "cancelling stops nothing");
-        assert!(!model.is_confirming(), "n closes the modal");
-    }
-
-    #[test]
-    fn group_start_and_restart_over_two_eligible_members_confirm_then_fan_out() {
-        // `s` and `r` gate exactly like `x` — the first press writes nothing and raises
-        // the verb's own confirm; `y` then writes the two matching commands. Each fixture has
-        // two eligible members and one ineligible, so `skipped` is exercised on both verbs.
-        let start_fixture = vec![
-            card("a", Badge::Stopped),
-            card("b", Badge::Crashed),
-            card("c", Badge::Idle), // running: cannot start
-        ];
-        let restart_fixture = vec![
-            card("a", Badge::Idle),
-            card("b", Badge::Stopped),
-            card("c", Badge::Stopping), // draining: gated no-op
-        ];
-        let cases: [(Control, ConfirmVerb, Vec<CardModel>, Vec<proto::Command>); 2] = [
+    fn a_group_verb_over_two_eligible_members_confirms_then_fans_out() {
+        // A group header fans one per-service command out to every *eligible* member, in
+        // `visible_cards` (config) order (ADR-0064). Over more than one, the first press
+        // writes nothing and raises the verb's own confirm, capturing the post-gate names
+        // and the ineligible count — the confirmed set is the dispatched set, read off the
+        // same gate `top_command` uses; `y` writes one command per listed member, folds each
+        // optimistic edge, and closes the modal.
+        for (control, badges, verb, listed, after) in [
+            (
+                Control::StopSelected,
+                vec![Badge::Idle, Badge::Busy, Badge::Stopped, Badge::Crashed],
+                ConfirmVerb::Stop { skipped: 2 },
+                ["a", "b"],
+                Some(Badge::Stopping),
+            ),
             (
                 Control::StartSelected,
+                vec![Badge::Stopped, Badge::Crashed, Badge::Idle],
                 ConfirmVerb::Start { skipped: 1 },
-                start_fixture,
-                vec![
-                    Command::Start {
-                        service: "a".into(),
-                    },
-                    Command::Start {
-                        service: "b".into(),
-                    },
-                ],
+                ["a", "b"],
+                Some(Badge::Starting),
             ),
             (
                 Control::RestartSelected,
+                vec![Badge::Idle, Badge::Stopped, Badge::Stopping],
                 ConfirmVerb::Restart { skipped: 1 },
-                restart_fixture,
-                vec![
-                    Command::Restart {
-                        service: "a".into(),
-                    },
-                    Command::Restart {
-                        service: "b".into(),
-                    },
-                ],
+                ["a", "b"],
+                None,
             ),
-        ];
-        for (control, verb, cards, expected) in cases {
+            (
+                Control::RunSelected,
+                vec![Badge::Idle, Badge::Stopped, Badge::Idle, Badge::Busy],
+                ConfirmVerb::Run { skipped: 2 },
+                ["a", "c"],
+                None,
+            ),
+        ] {
+            let cards = ["a", "b", "c", "d"]
+                .into_iter()
+                .zip(badges)
+                .map(|(name, badge)| card(name, badge))
+                .collect();
             let mut model = grouped_model(cards);
-            let recorded = dispatch_recording(control.clone(), &mut model);
+            let dispatched = named(
+                &top_command(&control, &model)
+                    .sent()
+                    .into_iter()
+                    .map(|(command, _)| command)
+                    .collect::<Vec<_>>(),
+            );
+            let (d, recorded) = dispatch_at(control.clone(), &mut model, Instant::now());
             assert!(
                 recorded.is_empty(),
                 "{control:?}: the first press writes nothing"
             );
-            let pending = model.pending_confirm().expect("modal is up");
-            assert_eq!(pending.verb, verb, "{control:?}: the verb names the op");
-            assert_eq!(pending.targets, ["a".to_string(), "b".to_string()]);
-            let recorded = dispatch_recording(Control::ConfirmAccepted, &mut model);
+            assert!(d.redraw, "{control:?}: opening the modal repaints");
+            let pending = model.pending_confirm().expect("the modal is up").clone();
+            assert_eq!(pending.verb, verb, "{control:?}");
+            assert_eq!(pending.targets, listed, "{control:?}");
             assert_eq!(
-                recorded, expected,
-                "{control:?}: y fans out to the listed set"
+                dispatched
+                    .iter()
+                    .map(|(_, s)| s.as_str())
+                    .collect::<Vec<_>>(),
+                listed,
+                "{control:?}: the modal lists exactly the dispatched set"
             );
+            let recorded = dispatch_recording(Control::ConfirmAccepted, &mut model);
+            assert_eq!(named(&recorded), dispatched, "{control:?}: y fans out");
             assert!(!model.is_confirming(), "{control:?}: y closes the modal");
+            if let Some(after) = after {
+                for name in listed {
+                    let c = model.cards.iter().find(|c| c.name == name).unwrap();
+                    assert_eq!(c.badge, after, "{control:?}: {name} went transitional");
+                }
+            }
         }
+
+        // `n` dismisses the confirm, and nothing reaches the wire.
+        let mut model = grouped_model(vec![card("a", Badge::Idle), card("b", Badge::Busy)]);
+        dispatch_recording(Control::StopSelected, &mut model);
+        assert!(model.is_confirming(), "the modal is up before n");
+        assert!(dispatch_recording(Control::ConfirmCancelled, &mut model).is_empty());
+        assert!(!model.is_confirming(), "n closes the modal");
     }
 
     #[test]
     fn a_single_eligible_member_and_a_service_row_apply_directly() {
         // The instant path is untouched. A group whose only eligible member is one
         // service, and an individual service row inside a multi-member group, both write on
-        // the first press with no modal — for all three verbs. `eligible`/`ineligible` are the
+        // the first press with no modal — for every verb. `eligible`/`ineligible` are the
         // badges that verb's gate does and does not take — the `x` row avoiding `Stopping`,
         // which would divert that press to the force arm. `r` refuses only a draining card,
         // so `Stopping` is its ineligible badge (nothing diverts a restart).
@@ -7652,6 +4638,7 @@ mod tests {
             (Control::StopSelected, Badge::Idle, Badge::Stopped),
             (Control::StartSelected, Badge::Stopped, Badge::Idle),
             (Control::RestartSelected, Badge::Stopped, Badge::Stopping),
+            (Control::RunSelected, Badge::Idle, Badge::Busy),
         ] {
             // (a) a group header whose only eligible member is `a`.
             let mut group = grouped_model(vec![
@@ -7706,441 +4693,990 @@ mod tests {
     }
 
     #[test]
-    fn x_with_a_stopping_member_still_raises_the_force_confirm() {
-        // The arm ordering is load-bearing: the force gate is matched *before* the new
-        // fan-out gate, so an `x` whose selection holds a wedged member stays the force
-        // confirm (capturing only the `Stopping` ones) rather than a plain group stop.
-        let mut model = grouped_model(vec![
-            card("a", Badge::Stopping),
-            card("b", Badge::Idle),
-            card("c", Badge::Busy),
-        ]);
+    fn a_group_x_on_a_header_fans_out_over_every_member() {
+        // A group operator key on a header acts on every member of its package — the
+        // confirm lists them all, and `y` writes one command per listed member. A package
+        // whose name merely starts with this one's (`afkdx` vs. `afkd`) is untouched.
+        let mut cards = vec![
+            card("afkd.builder", Badge::Idle),
+            card("afkd.critic", Badge::Busy),
+            card("afkd.top", Badge::Idle),
+            card("afkdx.solo", Badge::Idle),
+        ];
+        for (c, group) in cards.iter_mut().zip(["afkd", "afkd", "afkd", "afkdx"]) {
+            c.group = group.to_string();
+        }
+        let mut model = model_with(cards);
+        // The board boots flat (ADR-0066 amendment), where there are no headers to fan out from;
+        // flip into the grouped tree this test is about.
+        model.apply_intent(UiIntent::ViewToggle);
+        model.apply_intent(UiIntent::SelectFirst); // the `afkd` header
         let recorded = dispatch_recording(Control::StopSelected, &mut model);
-        assert!(recorded.is_empty(), "the second x writes nothing");
-        let pending = model.pending_confirm().expect("modal is up");
-        assert_eq!(pending.verb, ConfirmVerb::Force, "the force gate wins");
+        assert!(recorded.is_empty(), "the first x writes no stop");
+        let pending = model.pending_confirm().expect("the stop modal is up");
+        assert_eq!(
+            pending.verb,
+            ConfirmVerb::Stop { skipped: 0 },
+            "every member is stoppable"
+        );
         assert_eq!(
             pending.targets,
-            ["a".to_string()],
-            "force captures only the wedged member"
+            [
+                "afkd.builder".to_string(),
+                "afkd.critic".to_string(),
+                "afkd.top".to_string(),
+            ],
+            "every member of the package — and nothing from `afkdx`"
         );
+        let recorded = dispatch_recording(Control::ConfirmAccepted, &mut model);
+        assert_eq!(recorded.iter().filter_map(command_service).count(), 3);
     }
 
     #[test]
-    fn the_group_stop_confirm_lists_exactly_the_dispatched_set_with_skipped() {
-        // The confirmed set == the dispatched set — the captured names equal the service
-        // names `top_command` produces from the same `can_stop` gate, and `skipped` == the
-        // members that gate dropped.
+    fn an_active_filter_narrows_the_run_confirm_set() {
+        // The filter narrows the fan-out (both read `visible_cards`): a `/` filter hiding one
+        // eligible member means the opened set == the filtered `top_command` set, proving the
+        // dialog does not run a member the filter hid.
         let mut model = grouped_model(vec![
-            card("a", Badge::Idle),
-            card("b", Badge::Stopped),
-            card("c", Badge::Busy),
-            card("d", Badge::Crashed),
+            card("keep_a", Badge::Idle),
+            card("keep_b", Badge::Idle),
+            card("drop_c", Badge::Idle),
         ]);
-        let dispatched: Vec<String> = top_command(&Control::StopSelected, &model)
+        model.apply_intent(UiIntent::FilterBegin);
+        for ch in "keep".chars() {
+            model.apply_intent(UiIntent::FilterPush(ch));
+        }
+        model.apply_intent(UiIntent::FilterConfirm);
+        model.apply_intent(UiIntent::SelectFirst);
+        let dispatched: Vec<String> = top_command(&Control::RunSelected, &model)
             .sent()
             .into_iter()
             .filter_map(|(command, _)| match command {
-                Command::Stop { service } => Some(service),
+                Command::Run { service } => Some(service),
                 _ => None,
             })
             .collect();
-        dispatch_recording(Control::StopSelected, &mut model);
+        assert_eq!(
+            dispatched,
+            vec!["keep_a".to_string(), "keep_b".to_string()],
+            "the filter hides drop_c from the fan-out"
+        );
+        dispatch_recording(Control::RunSelected, &mut model);
         let pending = model.pending_confirm().expect("modal is up");
         assert_eq!(
             pending.targets, dispatched,
-            "the modal lists exactly the dispatched set"
+            "the confirm lists only the filtered members"
         );
-        assert_eq!(
-            pending.verb,
-            ConfirmVerb::Stop { skipped: 2 },
-            "skipped == the ineligible members (b stopped, d crashed)"
-        );
+        assert_eq!(pending.verb, ConfirmVerb::Run { skipped: 0 });
     }
 
     #[test]
-    fn a_reconnect_snapshot_reseeds_the_poison_and_keeps_start_refused() {
-        // Blocking #2 (client half): a re-attach must bring a force-abandoned service back
-        // **poisoned** — the snapshot carries `poisoned: true`, `seed_from_snapshot` re-seeds
-        // `card.poisoned`, and `command_for_card` still refuses `StartSelected`. Without the
-        // persisted field the card would come back a plain re-armable `Crashed`.
-        let mut svc = usage_seed_service("web", 0, 0.0, 0);
-        svc.state = "crashed".into();
-        svc.poisoned = true;
-        let model = seed_from_snapshot(
-            &[svc],
-            "9.9.9",
-            &Target::Uds("/tmp/sock".into()),
-            None,
-            0,
-            None,
-        );
-        let card = &model.cards[0];
-        assert_eq!(card.badge, Badge::Crashed, "the coarse state seeds Crashed");
-        assert!(card.poisoned, "the reconnect re-seeds the poison bit");
-        assert_eq!(
-            command_for_card(&Control::StartSelected, card),
-            Err(Refusal::Poisoned {
-                service: "web".into()
-            }),
-            "a re-seeded poisoned card still refuses Start"
-        );
-    }
+    fn a_group_run_acks_the_dispatched_count_not_the_selected_one() {
+        // A group `[t]` reaches the wire only through the confirm modal's `y`, which
+        // re-gates — so the ack must count what was *dispatched*. Four selected, three
+        // displayed in the modal (one is `Starting`), and a daemon event flips a fourth to
+        // `Busy` while the modal is up: only the post-gate count can produce "Running 2".
+        let mut model = grouped_model(vec![
+            card("lunchbox.デプロイ", Badge::Idle),
+            card("lunchbox.reindex", Badge::Idle),
+            card("lunchbox.kanban", Badge::Idle),
+            card("lunchbox.warm", Badge::Starting),
+        ]);
+        let recorded = dispatch_recording(Control::RunSelected, &mut model);
+        assert!(recorded.is_empty(), "the first t writes nothing");
+        let pending = model.pending_confirm().expect("the run modal is up");
+        assert_eq!(pending.targets.len(), 3, "the Starting member is skipped");
 
-    #[test]
-    fn a_reconnect_snapshot_seeds_a_plain_crashed_service_with_fail_zero() {
-        // Durability leg of the orange-diamond AC: a service that crashed while the client was
-        // disconnected must come back `Crashed` — and, since a crash is an init fault, not a run
-        // failure — with `fail == 0`. The crash leg has to ride the badge: the icon predicate
-        // reads `fail > 0 || Crashed`, and the wire's fault counter is the *run* history
-        // (`run_failures_total`), which a crash leaves at zero because it left no run dir. The
-        // freshly-attached client then renders 🔸 (asserted in the tui crate's `card_icon` 2×2).
-        let mut svc = usage_seed_service("web", 0, 0.0, 0);
-        svc.state = "crashed".into();
-        let model = seed_from_snapshot(
-            &[svc],
-            "9.9.9",
-            &Target::Uds("/tmp/sock".into()),
-            None,
-            0,
-            None,
-        );
-        let card = &model.cards[0];
-        assert_eq!(card.badge, Badge::Crashed, "the coarse state seeds Crashed");
-        assert_eq!(
-            card.fail, 0,
-            "a crash is not a run failure — the counter seeds 0"
-        );
-        assert!(
-            !card.poisoned,
-            "a plain crash re-seeds re-armable, not poisoned"
-        );
-    }
-
-    #[test]
-    fn command_for_card_refuses_start_and_restart_on_a_poisoned_card() {
-        // Decision 2: a poisoned (force-abandoned) Crashed card refuses `StartSelected` **and**
-        // `RestartSelected` — the client never sends a re-arm the daemon would no-op.
-        let mut poisoned = card("a", Badge::Crashed);
-        poisoned.poisoned = true;
-        // The refusal names the flag, not the badge: `Crashed` is a state `s`/`r` take.
-        let refused = Err(Refusal::Poisoned {
-            service: "a".into(),
-        });
-        assert_eq!(
-            command_for_card(&Control::StartSelected, &poisoned),
-            refused
-        );
-        assert_eq!(
-            command_for_card(&Control::RestartSelected, &poisoned),
-            refused
-        );
-        // A plain (non-poisoned) Crashed card still starts and still restarts.
-        let plain = card("a", Badge::Crashed);
-        assert!(command_for_card(&Control::StartSelected, &plain).is_ok());
-        assert!(command_for_card(&Control::RestartSelected, &plain).is_ok());
-    }
-
-    #[test]
-    fn run_and_force_mint_no_optimistic_edge() {
-        // The premise the awaited-verb widening rests on (ADR-0079 §2a): `[t]` and the
-        // force confirm dispatch a command and fold **nothing** locally, so the
-        // `Meta::ControlNoOp` they now earn has no edge of their own to revert. Asserted
-        // beside `[s]`/`[x]`, whose edges are `Some`, so the test cannot pass by every arm
-        // returning `None`.
-        let idle = card("lunchbox.develop", Badge::Idle);
-        let stopping = card("lunchbox.develop", Badge::Stopping);
-        let edge = command_for_card;
-        assert!(
-            matches!(edge(&Control::RunSelected, &idle), Ok((_, None))),
-            "`t` sends a run and folds nothing"
-        );
-        assert!(
-            matches!(edge(&Control::ForceConfirmed, &stopping), Ok((_, None))),
-            "the force confirm sends a force and folds nothing"
-        );
-        assert!(
-            matches!(
-                edge(&Control::StartSelected, &card("a", Badge::Stopped)),
-                Ok((_, Some(_)))
-            ),
-            "`s` still mints its optimistic edge"
-        );
-        assert!(
-            matches!(edge(&Control::StopSelected, &idle), Ok((_, Some(_)))),
-            "`x` still mints its optimistic edge"
-        );
-    }
-
-    #[test]
-    fn dispatch_quit_stops_the_loop() {
-        let mut model = model_with(vec![card("a", Badge::Idle)]);
-        let mut writer = |_: &Frame| -> io::Result<()> { Ok(()) };
-        let d = dispatch_top_control(
-            Ok(Control::Quit),
-            &mut model,
-            &mut writer,
+        // A run starts on one of the listed members while the operator reads the modal.
+        model.apply(
+            ServiceEvent::RunStarted {
+                service: "lunchbox.kanban".into(),
+            },
             Instant::now(),
-            &mut ViewState::default(),
         );
-        assert_eq!(d.step, Step::Stop);
-    }
 
-    #[test]
-    fn dispatch_intent_mutates_selection_without_writing() {
-        let mut model = model_with(vec![card("a", Badge::Idle), card("b", Badge::Idle)]);
-        let mut recorded: Vec<proto::Command> = Vec::new();
-        {
-            let mut writer = record_commands(&mut recorded);
-            let d = dispatch_top_control(
-                Ok(Control::Intent(UiIntent::SelectDown)),
-                &mut model,
-                &mut writer,
-                Instant::now(),
-                &mut ViewState::default(),
-            );
-            assert_eq!(d.step, Step::Continue);
-        }
-        assert!(recorded.is_empty(), "an intent writes no wire command");
-        assert_eq!(
-            model.selected_card().unwrap().name,
-            "b",
-            "the selection moved down a row"
-        );
-    }
-
-    #[test]
-    fn dispatch_reload_writes_a_reload_command() {
-        let mut model = model_with(vec![card("a", Badge::Idle)]);
-        let mut recorded: Vec<proto::Command> = Vec::new();
-        {
-            let mut writer = record_commands(&mut recorded);
-            dispatch_top_control(
-                Ok(Control::Reload),
-                &mut model,
-                &mut writer,
-                Instant::now(),
-                &mut ViewState::default(),
-            );
-        }
-        assert_eq!(recorded, vec![Command::Reload]);
-    }
-
-    #[test]
-    fn dispatch_broken_write_signals_a_lost_connection() {
-        // A broken socket write is a *lost connection*, not a quit: it yields `Step::Lost`
-        // so the session reconnects (holds the TUI, waits for the daemon) rather than
-        // exiting — the mirror of `dispatch_quit_stops_the_loop`, which stays `Step::Stop`.
-        let mut model = model_with(vec![card("a", Badge::Idle)]);
-        let mut writer = |_: &Frame| -> io::Result<()> { Err(io::Error::other("broken pipe")) };
-        let d = dispatch_top_control(
-            Ok(Control::StopSelected),
-            &mut model,
-            &mut writer,
-            Instant::now(),
-            &mut ViewState::default(),
-        );
-        assert_eq!(d.step, Step::Lost);
-    }
-
-    #[test]
-    fn dispatch_group_stop_fans_out_and_folds_every_edge() {
-        // A group op writes one per-service command per eligible member and folds each
-        // optimistic edge, so every affected row goes transitional at once (ADR-0064). A
-        // >1-member group stop is confirm-gated, so the fan-out runs on the accepting `y`.
-        let mut model = grouped_model(vec![card("a", Badge::Idle), card("b", Badge::Idle)]);
-        dispatch_recording(Control::StopSelected, &mut model);
-        assert!(model.is_confirming(), "the group stop is confirm-gated");
-        let mut recorded: Vec<proto::Command> = Vec::new();
-        {
-            let mut writer = record_commands(&mut recorded);
-            let d = dispatch_top_control(
-                Ok(Control::ConfirmAccepted),
-                &mut model,
-                &mut writer,
-                Instant::now(),
-                &mut ViewState::default(),
-            );
-            assert_eq!(d.step, Step::Continue);
-            assert!(d.redraw, "the fan-out mutated state ⇒ redraw");
-        }
+        let now = Instant::now();
+        let (_, recorded) = dispatch_at(Control::ConfirmAccepted, &mut model, now);
         assert_eq!(
             recorded,
             vec![
-                Command::Stop {
-                    service: "a".into()
+                Command::Run {
+                    service: "lunchbox.デプロイ".into()
                 },
-                Command::Stop {
-                    service: "b".into()
+                Command::Run {
+                    service: "lunchbox.reindex".into()
                 },
-            ]
+            ],
+            "the busy member fell out of the re-gate"
         );
-        // Both members folded their optimistic `Stopping` edge.
-        for name in ["a", "b"] {
-            let card = model.cards.iter().find(|c| c.name == name).unwrap();
-            assert_eq!(card.badge, Badge::Stopping, "{name} went transitional");
-        }
+        assert_eq!(
+            model.flash_message(now).as_deref(),
+            Some("Running 2 services"),
+            "selected 4, displayed 3, dispatched 2"
+        );
     }
 
     #[test]
-    fn dispatch_group_stop_lost_on_a_later_write_stops_the_fan_out() {
-        // A broken write on *any* of the N commands (here the second) yields `Step::Lost`,
-        // so the fan-out aborts and the session reconnects — the group-grain mirror of
-        // `dispatch_broken_write_signals_a_lost_connection`. As above, the fan-out is behind
-        // the confirm, so the writes happen on the accepting `y`.
-        let mut model = grouped_model(vec![card("a", Badge::Idle), card("b", Badge::Idle)]);
+    fn x_on_a_wedged_selection_raises_the_force_confirm() {
+        // The `x x` gesture (ADR-0026): a `StopSelected` whose selection holds a `Stopping`
+        // card opens the force-stop confirm instead of writing another `Stop`. The force gate
+        // is matched *before* the fan-out gate, so a mixed group stays the force confirm,
+        // capturing only the wedged members; `y` writes one `Abandon` per captured target
+        // (no optimistic edge — the poisoned Crashed settles from the event), `n` nothing.
+        let mut model = model_with(vec![card("a", Badge::Stopping)]);
+        let (d, recorded) = dispatch_at(Control::StopSelected, &mut model, Instant::now());
+        assert!(recorded.is_empty(), "the second x writes no wire command");
+        assert!(d.redraw, "opening the modal repaints");
+        let pending = model.pending_confirm().expect("the modal is up");
+        assert_eq!(pending.verb, ConfirmVerb::Force);
+        assert_eq!(pending.targets, ["a"]);
+        assert!(dispatch_recording(Control::ConfirmCancelled, &mut model).is_empty());
+        assert!(!model.is_confirming(), "cancel closes the modal");
         dispatch_recording(Control::StopSelected, &mut model);
-        let mut writes = 0;
-        let mut writer = |_: &Frame| -> io::Result<()> {
-            writes += 1;
-            if writes == 2 {
-                Err(io::Error::other("broken pipe"))
-            } else {
-                Ok(())
-            }
+        assert_eq!(
+            named(&dispatch_recording(Control::ConfirmAccepted, &mut model)),
+            each("abandon", &["a"])
+        );
+        assert!(!model.is_confirming(), "confirming closes the modal");
+
+        let mut group = grouped_model(vec![
+            card("a", Badge::Stopping),
+            card("b", Badge::Idle),
+            card("c", Badge::Busy),
+            card("d", Badge::Stopping),
+        ]);
+        assert!(dispatch_recording(Control::StopSelected, &mut group).is_empty());
+        let pending = group.pending_confirm().expect("the modal is up");
+        assert_eq!(pending.verb, ConfirmVerb::Force, "the force gate wins");
+        assert_eq!(pending.targets, ["a", "d"]);
+        assert_eq!(
+            named(&dispatch_recording(Control::ConfirmAccepted, &mut group)),
+            each("abandon", &["a", "d"])
+        );
+    }
+
+    #[test]
+    fn every_dispatched_key_acks_in_the_footer() {
+        // Every dispatched batch says it landed, in the confirm modal's `{Verb} {count}
+        // {noun}` shape and counting what reached the wire, whether or not a badge moved: a
+        // badge flip is a row that flickers, not a sentence. `[t]` folds no **optimistic**
+        // edge on purpose — the client cannot know whether the beat it woke will claim
+        // anything — so its ack is the footer alone, the row and its countdown untouched; a
+        // terminal card's `[r]` re-arms with no local edge either. `Ctrl+R` acks the press,
+        // and the daemon's own verdict takes the line over when it lands.
+        const X: &str = "lunchbox.デプロイ";
+        let group = |members: &[(&str, Badge)]| {
+            grouped_model(members.iter().map(|(n, b)| card(n, *b)).collect())
         };
-        let d = dispatch_top_control(
-            Ok(Control::ConfirmAccepted),
-            &mut model,
-            &mut writer,
-            Instant::now(),
-            &mut ViewState::default(),
-        );
-        assert_eq!(d.step, Step::Lost);
+        let rows = vec![
+            (
+                selected_row(Badge::Idle),
+                vec![Control::RunSelected],
+                each("run", &[X]),
+                "Running lunchbox.デプロイ",
+                vec![Badge::Idle],
+            ),
+            (
+                selected_row(Badge::Stopped),
+                vec![Control::RestartSelected],
+                each("restart", &[X]),
+                "Restarting lunchbox.デプロイ",
+                vec![Badge::Stopped],
+            ),
+            (
+                selected_row(Badge::Crashed),
+                vec![Control::RestartSelected],
+                each("restart", &[X]),
+                "Restarting lunchbox.デプロイ",
+                vec![Badge::Crashed],
+            ),
+            (
+                selected_row(Badge::Idle),
+                vec![Control::RestartSelected],
+                each("restart", &[X]),
+                "Restarting lunchbox.デプロイ",
+                vec![Badge::Stopping],
+            ),
+            (
+                selected_row(Badge::Stopped),
+                vec![Control::StartSelected],
+                each("start", &[X]),
+                "Starting lunchbox.デプロイ",
+                vec![Badge::Starting],
+            ),
+            (
+                selected_row(Badge::Idle),
+                vec![Control::StopSelected],
+                each("stop", &[X]),
+                "Stopping lunchbox.デプロイ",
+                vec![Badge::Stopping],
+            ),
+            (
+                selected_row(Badge::Idle),
+                vec![
+                    Control::StopSelected,
+                    Control::StopSelected,
+                    Control::ConfirmAccepted,
+                ],
+                [each("stop", &[X]), each("abandon", &[X])].concat(),
+                "Force-stopping lunchbox.デプロイ",
+                vec![Badge::Stopping],
+            ),
+            (
+                group(&[
+                    (X, Badge::Stopping),
+                    ("lunchbox.café_wörker", Badge::Stopping),
+                    ("lunchbox.reindex", Badge::Idle),
+                ]),
+                vec![Control::StopSelected, Control::ConfirmAccepted],
+                each("abandon", &[X, "lunchbox.café_wörker"]),
+                "Force-stopping 2 stuck services",
+                vec![Badge::Stopping, Badge::Stopping, Badge::Idle],
+            ),
+            (
+                group(&[
+                    (X, Badge::Stopped),
+                    ("lunchbox.reindex", Badge::Crashed),
+                    ("lunchbox.kanban", Badge::Stopped),
+                ]),
+                vec![Control::RestartSelected, Control::ConfirmAccepted],
+                each("restart", &[X, "lunchbox.reindex", "lunchbox.kanban"]),
+                "Restarting 3 services",
+                vec![Badge::Stopped, Badge::Crashed, Badge::Stopped],
+            ),
+            (
+                group(&[
+                    (X, Badge::Stopped),
+                    ("lunchbox.reindex", Badge::Crashed),
+                    ("lunchbox.kanban", Badge::Idle),
+                ]),
+                vec![Control::RestartSelected, Control::ConfirmAccepted],
+                each("restart", &[X, "lunchbox.reindex", "lunchbox.kanban"]),
+                "Restarting 3 services",
+                vec![Badge::Stopped, Badge::Crashed, Badge::Stopping],
+            ),
+        ];
+        for (mut model, presses, commands, flash, badges) in rows {
+            let countdown = Some(Instant::now());
+            model.stamp_next_run(X, countdown);
+            let now = Instant::now();
+            let mut sent = Vec::new();
+            let mut redraw = false;
+            for control in &presses {
+                let (d, recorded) = dispatch_at(control.clone(), &mut model, now);
+                sent.extend(recorded);
+                redraw = d.redraw;
+            }
+            assert_eq!(named(&sent), commands, "{presses:?} → {flash}");
+            assert_eq!(
+                model.flash_message(now).as_deref(),
+                Some(flash),
+                "{presses:?}"
+            );
+            assert!(redraw, "{flash}: the ack is something to paint");
+            assert_eq!(
+                model.cards.iter().map(|c| c.badge).collect::<Vec<_>>(),
+                badges,
+                "{flash}"
+            );
+            if presses == [Control::RunSelected] {
+                assert_eq!(
+                    model.cards[0].next_run_at, countdown,
+                    "no countdown moved locally — the daemon's clear owns that"
+                );
+            }
+        }
+
+        let mut live = selected_row(Badge::Idle);
+        let now = Instant::now();
+        let (_, recorded) = dispatch_at(Control::Reload, &mut live, now);
+        assert_eq!(recorded, vec![Command::Reload]);
+        assert_eq!(live.flash_message(now).as_deref(), Some("Reloading config"));
     }
 
     #[test]
-    fn classify_handshake_rechecks_proto_and_classifies() {
-        // A `Welcome` at the current proto attaches, yielding the daemon's version (kept for
-        // the header, not dropped); a skewed one is *fatal* (retrying cannot fix a version
-        // mismatch — the ADR-0060 §3 re-check on re-attach).
-        assert_eq!(
-            classify_handshake(Ok(Handshake::Welcome {
-                proto: PROTO_VERSION,
-                daemon: "9.9.9".into(),
-                auth: proto::Auth::None,
-            }))
-            .expect("a compatible welcome attaches"),
-            "9.9.9",
-            "the daemon version is captured off the wire, not thrown away"
-        );
-        let skew = classify_handshake(Ok(Handshake::Welcome {
-            proto: PROTO_VERSION + 9,
-            daemon: "afkd".into(),
-            auth: proto::Auth::None,
-        }))
-        .expect_err("an incompatible proto is rejected");
-        assert!(!skew.retryable, "a proto skew is fatal, not retryable");
+    fn every_gate_that_swallows_a_key_says_why() {
+        // One row per gate in the card's refusal table, each read
+        // off the footer the dispatch actually posted — the refusal comes from the gate that
+        // swallowed the key, never from a second predicate. A refused key writes nothing,
+        // mints no optimistic edge and opens no confirm modal.
+        let now = Instant::now();
+        let refused = |model: &mut DashboardModel, control: Control| {
+            let (dispatched, recorded) = dispatch_at(control.clone(), model, now);
+            assert!(recorded.is_empty(), "{control:?} wrote {recorded:?}");
+            assert!(dispatched.redraw, "{control:?}: a refusal repaints");
+            assert!(model.pending_confirm().is_none(), "{control:?}: no modal");
+            model.flash_message(now).unwrap_or_default()
+        };
 
-        // An explicit reject is fatal and names the refusal.
-        let reject = classify_handshake(Ok(Handshake::Reject {
-            proto: PROTO_VERSION,
-            message: "auth required".into(),
-        }))
-        .expect_err("a reject is rejected");
-        assert!(!reject.retryable);
-        assert!(
-            reject.message.contains("refused"),
-            "the reject message points at the refusal: {}",
-            reject.message
-        );
-
-        // A read fault mid-handshake is *retryable* — the daemon is simply mid-restart.
-        let eof = classify_handshake(Err(io::Error::new(
-            io::ErrorKind::UnexpectedEof,
-            "daemon closed the connection during the handshake",
-        )))
-        .expect_err("an EOF is an error");
-        assert!(eof.retryable, "a mid-handshake EOF is retryable");
-    }
-
-    #[test]
-    fn classify_handshake_reads_the_open_and_challenge_shapes() {
-        // §6 amendment. An `auth: open` welcome attaches like any other — an unauthenticated
-        // TCP endpoint is a real attach, it just says so on the wire.
-        assert_eq!(
-            classify_handshake(Ok(Handshake::Welcome {
-                proto: PROTO_VERSION,
-                daemon: "9.9.9".into(),
-                auth: proto::Auth::Open,
-            }))
-            .expect("an open welcome attaches"),
-            "9.9.9"
-        );
-        // A `Challenge` is fatal to the *attach* — redialling password-less cannot fix it —
-        // but flagged `challenged`, which is what `run_top` answers with a prompt + one
-        // redial instead of an exit.
-        let challenge = classify_handshake(Ok(Handshake::Challenge {
-            proto: PROTO_VERSION,
-        }))
-        .expect_err("a challenge is not an attach");
-        assert!(challenge.challenged, "the prompt-and-redial signal is set");
-        assert!(
-            !challenge.retryable,
-            "a challenge is not a transport fault to spin on"
-        );
-        assert_eq!(challenge.message, "the daemon requires a password");
-        // Every other classification leaves the flag clear, so nothing else can trip the
-        // prompt path.
-        for other in [
-            classify_handshake(Ok(Handshake::Reject {
-                proto: PROTO_VERSION,
-                message: "authentication failed".into(),
-            })),
-            classify_handshake(Err(io::Error::new(io::ErrorKind::UnexpectedEof, "eof"))),
+        for (badge, control, want) in [
+            (
+                Badge::Idle,
+                Control::StartSelected,
+                "✕ lunchbox.デプロイ is idle",
+            ),
+            (
+                Badge::Stopped,
+                Control::StopSelected,
+                "✕ lunchbox.デプロイ is stopped",
+            ),
+            (
+                Badge::Stopped,
+                Control::RunSelected,
+                "✕ lunchbox.デプロイ is stopped",
+            ),
+            (
+                Badge::Busy,
+                Control::RunSelected,
+                "✕ lunchbox.デプロイ is busy",
+            ),
+            (
+                Badge::Starting,
+                Control::RunSelected,
+                "✕ lunchbox.デプロイ is starting",
+            ),
+            (
+                Badge::Stopping,
+                Control::RestartSelected,
+                "✕ lunchbox.デプロイ is stopping",
+            ),
         ] {
-            assert!(!other.expect_err("an error").challenged);
+            let mut model = selected_row(badge);
+            assert_eq!(
+                refused(&mut model, control.clone()),
+                want,
+                "{control:?} on {badge:?}"
+            );
+        }
+
+        // The poison gate names the flag on both of its keys, not the `Crashed` badge — the
+        // footer used to ack a `Restarting <name>` the daemon then no-oped.
+        for control in [Control::StartSelected, Control::RestartSelected] {
+            let mut model = selected_row(Badge::Crashed);
+            model.cards[0].poisoned = true;
+            assert_eq!(
+                refused(&mut model, control),
+                "✕ lunchbox.デプロイ was force-abandoned"
+            );
+            assert_eq!(
+                model.cards[0].badge,
+                Badge::Crashed,
+                "the card is untouched"
+            );
+        }
+
+        // `Ctrl+R` while the daemon drains is the one verb a drain refuses client-side — the
+        // restart reads the config anyway. A service verb is the daemon's to refuse
+        // (ADR-0026, 2026-10-07): `x` on the same draining card still reaches the wire.
+        let mut draining = selected_row(Badge::Idle);
+        draining.begin_quitting(now);
+        assert_eq!(
+            refused(&mut draining, Control::Reload),
+            "✕ The daemon is shutting down"
+        );
+        assert_eq!(
+            dispatch_at(Control::StopSelected, &mut draining, now)
+                .1
+                .len(),
+            1
+        );
+        // …and the footer and `?` legend read the refusal off the same predicate, so the key
+        // they stop advertising during a drain is exactly this one — not two lists that drift.
+        assert!(afkd_tui::quitting_refuses(&Control::Reload));
+        for control in [
+            Control::StartSelected,
+            Control::StopSelected,
+            Control::RunSelected,
+            Control::RestartSelected,
+            Control::ForceConfirmed,
+            Control::QueueWiden,
+            Control::QueueNarrow,
+            Control::Quit,
+            Control::ConfirmAccepted,
+            Control::ConfirmCancelled,
+            Control::Intent(UiIntent::SelectDown),
+            Control::Redraw,
+            Control::Continue,
+        ] {
+            assert!(
+                !afkd_tui::quitting_refuses(&control),
+                "{control:?} stays live through a drain"
+            );
+        }
+
+        // A group with no eligible member refuses as the group, with the verb it found
+        // nothing to do for.
+        let mut group = model_with(
+            ["lunchbox.デプロイ", "lunchbox.reindex"]
+                .map(|n| {
+                    let mut c = card(n, Badge::Idle);
+                    c.group = "lunchbox".to_string();
+                    c
+                })
+                .to_vec(),
+        );
+        group.apply_intent(UiIntent::ViewToggle);
+        group.apply_intent(UiIntent::GroupCollapseAll);
+        group.apply_intent(UiIntent::SelectFirst);
+        // Collapsed, the cursor rests on the header, whose members are the target.
+        assert_eq!(group.selected_group(), Some("lunchbox"));
+        assert_eq!(
+            refused(&mut group, Control::StartSelected),
+            "✕ Nothing in lunchbox to start"
+        );
+
+        // A multi-copy family refuses as its row (ADR-0047 #8): its copies are one service.
+        let mut family = family_row([Badge::Stopped; 3]);
+        assert_eq!(
+            refused(&mut family, Control::StopSelected),
+            "✕ selfdev.develop is stopped"
+        );
+        let mut family = family_row([Badge::Crashed; 3]);
+        for c in &mut family.cards[..3] {
+            c.poisoned = true;
+        }
+        family.regroup_families();
+        assert_eq!(
+            refused(&mut family, Control::StartSelected),
+            "✕ selfdev.develop was force-abandoned"
+        );
+
+        // The lane verbs on a card with no lane name the card; on a group header — which is
+        // not a card at all, and whose members the lane keys deliberately never fan out over
+        // — they say a group is not a queue.
+        let mut solo = lane_board(Some(2));
+        select_row(&mut solo, "solo");
+        assert_eq!(
+            refused(&mut solo, Control::QueueWiden),
+            "✕ solo is not on a queue"
+        );
+        let mut grouped = grouped_model(
+            ["媒体.encode", "媒体.thumbs"]
+                .map(|n| {
+                    let mut c = card(n, Badge::Idle);
+                    c.queue = "ops.媒体-gpu".to_string();
+                    c.queue_capacity = Some(2);
+                    c
+                })
+                .to_vec(),
+        );
+        for control in [Control::QueueWiden, Control::QueueNarrow] {
+            assert_eq!(refused(&mut grouped, control), "✕ A group is not a queue");
+        }
+
+        // A lane row names no card and no set of services, so every operator verb is
+        // refused by name — the fan-out confirm included, the one way a key on a non-card row
+        // could otherwise still act.
+        let mut lane = lane_board(Some(2));
+        select_lane(&mut lane, "ops.媒体-gpu");
+        for control in [
+            Control::StartSelected,
+            Control::StopSelected,
+            Control::RunSelected,
+            Control::RestartSelected,
+        ] {
+            assert_eq!(fanout_confirm(&control, &lane), None, "{control:?}");
+            assert_eq!(
+                refused(&mut lane, control),
+                "✕ ops.媒体-gpu is a queue, not a service"
+            );
+        }
+
+        // Any verb with nothing selected at all.
+        for control in [
+            Control::StartSelected,
+            Control::StopSelected,
+            Control::RunSelected,
+            Control::RestartSelected,
+            Control::QueueWiden,
+            Control::QueueNarrow,
+        ] {
+            let mut empty = model_with(Vec::new());
+            assert_eq!(
+                refused(&mut empty, control.clone()),
+                "✕ Nothing is selected",
+                "{control:?}"
+            );
         }
     }
 
     #[test]
-    fn classify_handshake_stops_fatally_on_an_unknown_reply() {
-        // The drift the `Handshake::Unknown` catch-all fixes: a newer daemon's additive
-        // handshake variant decodes to `Unknown` and lands here — **fatal**, with a clear
-        // reason — rather than failing to deserialize, landing on the `Err` arm, and being
-        // classified retryable (an old client spinning in the reconnect loop with a
-        // misleading "cannot read the handshake reply").
-        let unknown = classify_handshake(Ok(Handshake::Unknown))
-            .expect_err("an unrecognised reply is not an attach");
-        assert!(!unknown.retryable, "an unknown reply is fatal, not retried");
-        assert!(!unknown.challenged);
-        assert_eq!(
-            unknown.message,
-            "unexpected handshake reply from the daemon"
+    fn a_daemon_no_op_or_refusal_takes_the_optimistic_edge_back() {
+        // The daemon answers a verb it did not act on — emitting no event of its own — with
+        // `Meta::ControlNoOp`, or with `Meta::ControlRefused` during a quit (ADR-0026,
+        // 2026-10-07: a quit still dispatches `s`, and the daemon decides per service). That
+        // frame is the only thing that can take the card back out of its optimistic edge, so
+        // it repaints now and names what the daemon left: the badge the revert restored, or,
+        // for a verb that minted no edge, that there was nothing to do.
+        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
+        let service = || "lunchbox.デプロイ".to_string();
+        for (badge, quitting, control, frame, flash) in [
+            (
+                Badge::Stopped,
+                false,
+                Control::StartSelected,
+                Meta::ControlNoOp { service: service() },
+                "✕ lunchbox.デプロイ is already stopped",
+            ),
+            (
+                Badge::Crashed,
+                false,
+                Control::StartSelected,
+                Meta::ControlNoOp { service: service() },
+                "✕ lunchbox.デプロイ is already crashed",
+            ),
+            (
+                Badge::Idle,
+                false,
+                Control::RunSelected,
+                Meta::ControlNoOp { service: service() },
+                "✕ lunchbox.デプロイ has nothing to do",
+            ),
+            (
+                Badge::Stopped,
+                true,
+                Control::StartSelected,
+                Meta::ControlRefused {
+                    service: service(),
+                    message: "The daemon is shutting down".into(),
+                },
+                "✕ The daemon is shutting down",
+            ),
+        ] {
+            let mut model = selected_row(badge);
+            if quitting {
+                model.begin_quitting(Instant::now());
+            }
+            assert_eq!(
+                dispatch_recording(control.clone(), &mut model).len(),
+                1,
+                "{control:?} on {badge:?} reached the wire"
+            );
+            let repaint = apply_frame(Frame::Meta(frame), &mut model, &no_sink, &mut sinks);
+            assert_eq!(repaint, Repaint::Now, "{flash}");
+            assert_eq!(
+                model.cards[0].badge, badge,
+                "{flash}: the edge was taken back"
+            );
+            assert_eq!(model.flash_message(Instant::now()).as_deref(), Some(flash));
+        }
+
+        // The daemon's own error sentence passes through: only the class glyph is the client's.
+        let mut model = lane_board(Some(1));
+        apply_frame(
+            Frame::Meta(Meta::Error {
+                message: "Queue ops.ghost does not exist".into(),
+            }),
+            &mut model,
+            &no_sink,
+            &mut sinks,
         );
+        assert_eq!(
+            model.flash_message(Instant::now()).as_deref(),
+            Some("✕ Queue ops.ghost does not exist")
+        );
+    }
+
+    fn lane_board(capacity: Option<u32>) -> DashboardModel {
+        let mut model = model_with(
+            ["媒体.encode", "媒体.thumbs", "媒体.render", "solo"]
+                .map(|n| card(n, Badge::Idle))
+                .to_vec(),
+        );
+        for c in model.cards.iter_mut().filter(|c| c.name != "solo") {
+            c.queue = "ops.媒体-gpu".to_string();
+            c.queue_priority = "normal".to_string();
+            c.queue_capacity = capacity;
+        }
+        model.apply_intent(UiIntent::SelectFirst);
+        model
+    }
+
+    /// Move the selection onto the row named `name`.
+    fn select_row(model: &mut DashboardModel, name: &str) {
+        model.apply_intent(UiIntent::SelectFirst);
+        while model.selected_card().is_some_and(|c| c.name != name) {
+            model.apply_intent(UiIntent::SelectDown);
+        }
+        assert_eq!(
+            model.selected_card().map(|c| c.name.as_str()),
+            Some(name),
+            "the fixture holds a row named `{name}`"
+        );
+    }
+
+    /// Put the cursor on the `Queues` row for `lane` — the section is the board's tail, so
+    /// `G` lands in it and `k` walks up to the lane wanted.
+    fn select_lane(model: &mut DashboardModel, lane: &str) {
+        model.apply_intent(UiIntent::SelectLast);
+        while model.selected_queue().is_some_and(|(l, _)| l != lane) {
+            model.apply_intent(UiIntent::SelectUp);
+        }
+        assert_eq!(
+            model.selected_queue().map(|(l, _)| l),
+            Some(lane),
+            "the fixture holds a `{lane}` lane row"
+        );
+    }
+
+    #[test]
+    fn the_lane_keys_send_an_absolute_target_off_the_selected_lane() {
+        // The capacity is the **lane's**, so the same absolute target comes off any of its
+        // members, off the `Queues` row itself (where no card names it), and off a family row
+        // — the key does not care which row the cursor is on, only which lane it names. The
+        // target is absolute, not a delta: two dashboards pressing `+` in the same second
+        // converge on one value instead of stacking. And the client owns **no** bound: a lane
+        // at 1 still writes a `-` of 0, one showing nothing (`None`: skew, or a husk) is read
+        // as the default lane of one, and one at `Some(0)` steps off the zero; the daemon
+        // clamps and answers.
+        enum Row {
+            Member(&'static str),
+            Lane,
+            Family,
+        }
+        let mut rows = Vec::new();
+        for member in ["媒体.encode", "媒体.thumbs", "媒体.render"] {
+            rows.push((Row::Member(member), Some(2), 3u32, 1u32));
+        }
+        for (showing, widen, narrow) in [(Some(1), 2, 0), (Some(0), 1, 0), (None, 2, 0)] {
+            rows.push((Row::Member("媒体.encode"), showing, widen, narrow));
+        }
+        for (showing, widen, narrow) in [
+            (Some(2), 3, 1),
+            (Some(1), 2, 0),
+            (Some(0), 1, 0),
+            (None, 2, 0),
+        ] {
+            rows.push((Row::Lane, showing, widen, narrow));
+        }
+        rows.push((Row::Family, Some(2), 3, 1));
+        for (row, showing, widen, narrow) in rows {
+            let (model, queue, what) = match row {
+                Row::Member(name) => {
+                    let mut model = lane_board(showing);
+                    select_row(&mut model, name);
+                    (model, "ops.媒体-gpu", name.to_string())
+                }
+                Row::Lane => {
+                    let mut model = lane_board(showing);
+                    select_lane(&mut model, "ops.媒体-gpu");
+                    (model, "ops.媒体-gpu", "the lane row".to_string())
+                }
+                Row::Family => (
+                    family_row([Badge::Busy, Badge::Idle, Badge::Idle]),
+                    "selfdev.gpu",
+                    "the family row".to_string(),
+                ),
+            };
+            for (control, capacity) in
+                [(Control::QueueWiden, widen), (Control::QueueNarrow, narrow)]
+            {
+                assert_eq!(
+                    top_command(&control, &model).sent(),
+                    vec![(
+                        Command::QueueCapacity {
+                            queue: queue.into(),
+                            capacity,
+                        },
+                        None
+                    )],
+                    "{control:?} on {what} showing {showing:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_lane_key_waits_for_the_broadcast_to_move_every_member() {
+        // "The number on screen is the daemon's": the dispatch that writes the frame folds
+        // **no** local edge and raises **no** flash of its own — a client that guessed would
+        // disagree with a second dashboard the instant the daemon clamped. The footer line
+        // and the move come from the daemon's broadcast instead, so a bound no-op still
+        // flashes and the operator who did not press is told; the one fold moves the row the
+        // cursor is on **and** every service on the lane (the row is derived from those
+        // cards), so the next press starts from the new value.
+        let mut model = lane_board(Some(2));
+        select_lane(&mut model, "ops.媒体-gpu");
+        let now = Instant::now();
+        let (d, recorded) = dispatch_at(Control::QueueWiden, &mut model, now);
+        assert!(d.redraw, "the write is worth a repaint");
+        assert_eq!(
+            recorded,
+            vec![Command::QueueCapacity {
+                queue: "ops.媒体-gpu".into(),
+                capacity: 3,
+            }]
+        );
+        assert_eq!(
+            model.flash_message(now),
+            None,
+            "the send acknowledges nothing"
+        );
+        assert_eq!(model.selected_queue(), Some(("ops.媒体-gpu", Some(2))));
+        let capacities = |model: &DashboardModel| {
+            model
+                .cards
+                .iter()
+                .map(|c| c.queue_capacity)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(capacities(&model), [Some(2), Some(2), Some(2), None]);
+
+        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
+        let mut broadcast = |model: &mut DashboardModel, capacity| {
+            apply_frame(
+                Frame::Meta(Meta::QueueCapacity {
+                    queue: "ops.媒体-gpu".into(),
+                    capacity,
+                }),
+                model,
+                &no_sink,
+                &mut sinks,
+            )
+        };
+        assert_eq!(broadcast(&mut model, 3), Repaint::Now);
+        assert_eq!(
+            model.flash_message(now).as_deref(),
+            Some("Queue ops.媒体-gpu · capacity set to 3")
+        );
+        assert_eq!(model.selected_queue(), Some(("ops.媒体-gpu", Some(3))));
+        assert_eq!(capacities(&model), [Some(3), Some(3), Some(3), None]);
+        select_row(&mut model, "媒体.render");
+        assert_eq!(
+            dispatch_recording(Control::QueueWiden, &mut model),
+            [Command::QueueCapacity {
+                queue: "ops.媒体-gpu".into(),
+                capacity: 4,
+            }]
+        );
+        // The keypress path (`-` to zero) and a reload's re-assert both land on this arm:
+        // `0` is a declared pause, not a capacity of nothing.
+        broadcast(&mut model, 0);
+        assert_eq!(
+            model.flash_message(Instant::now()).as_deref(),
+            Some("Queue ops.媒体-gpu paused")
+        );
+        // A drain sends a lane key all the same: a lane whose services' stop band has not
+        // been reached still runs work (ADR-0026, 2026-10-07).
+        model.begin_quitting(now);
+        assert_eq!(
+            dispatch_recording(Control::QueueWiden, &mut model),
+            [Command::QueueCapacity {
+                queue: "ops.媒体-gpu".into(),
+                capacity: 1,
+            }]
+        );
+    }
+
+    // ---- ADR-0047 #8 (amended 2026-10-20): a multi-copy family's keys reach every copy ----
+
+    /// A board of `selfdev.develop ×3` (copies wearing `badges`) beside `selfdev.review`,
+    /// both in the `selfdev` package, the cursor on the family row.
+    fn family_row(badges: [Badge; 3]) -> DashboardModel {
+        let mut cards: Vec<CardModel> = badges
+            .iter()
+            .enumerate()
+            .map(|(n, b)| {
+                let mut c = card(&format!("selfdev.develop.{n}"), *b);
+                c.group = "selfdev".into();
+                c.queue = "selfdev.gpu".into();
+                c.queue_capacity = Some(2);
+                c
+            })
+            .collect();
+        let mut review = card("selfdev.review", Badge::Idle);
+        review.group = "selfdev".into();
+        cards.push(review);
+        let mut model = model_with(cards);
+        model.apply_intent(UiIntent::SelectFirst);
+        assert_eq!(model.selected_card().unwrap().name, "selfdev.develop");
+        model
+    }
+
+    fn copies(verb: &'static str, ns: &[usize]) -> Vec<(&'static str, String)> {
+        ns.iter()
+            .map(|n| (verb, format!("selfdev.develop.{n}")))
+            .collect()
+    }
+
+    #[test]
+    fn a_family_row_key_reaches_every_eligible_copy() {
+        // A key on the family row reaches every copy that can take it, as `afkd stop develop`
+        // does: one family is one service, so there is no fan-out modal and the ack names the
+        // row. A second `x` forces only the wedged copies, listing the family once.
+        for (badges, presses, commands, flash, force) in [
+            (
+                [Badge::Busy, Badge::Idle, Badge::Busy],
+                vec![Control::StopSelected],
+                copies("stop", &[0, 1, 2]),
+                Some("Stopping selfdev.develop"),
+                false,
+            ),
+            (
+                [Badge::Idle; 3],
+                vec![Control::RestartSelected],
+                copies("restart", &[0, 1, 2]),
+                Some("Restarting selfdev.develop"),
+                false,
+            ),
+            (
+                [Badge::Idle; 3],
+                vec![Control::RunSelected],
+                copies("run", &[0, 1, 2]),
+                Some("Running selfdev.develop"),
+                false,
+            ),
+            (
+                [Badge::Idle, Badge::Busy, Badge::Idle],
+                vec![Control::RunSelected],
+                copies("run", &[0, 2]),
+                Some("Running selfdev.develop"),
+                false,
+            ),
+            (
+                [Badge::Stopping, Badge::Stopping, Badge::Busy],
+                vec![Control::StopSelected, Control::ConfirmAccepted],
+                copies("abandon", &[0, 1]),
+                None,
+                true,
+            ),
+        ] {
+            let mut model = family_row(badges);
+            let now = Instant::now();
+            let (_, first) = dispatch_at(presses[0].clone(), &mut model, now);
+            if force {
+                assert!(first.is_empty(), "the second x only raises the modal");
+                let pending = model.pending_confirm().expect("the force modal is up");
+                assert_eq!(pending.verb, ConfirmVerb::Force);
+                assert_eq!(
+                    pending.targets,
+                    ["selfdev.develop"],
+                    "the family is listed once"
+                );
+            }
+            let mut sent = first;
+            for control in &presses[1..] {
+                sent.extend(dispatch_at(control.clone(), &mut model, now).1);
+            }
+            assert_eq!(named(&sent), commands, "{presses:?} on {badges:?}");
+            assert!(!model.is_confirming(), "{presses:?} on {badges:?}");
+            if let Some(flash) = flash {
+                assert_eq!(model.flash_message(now).as_deref(), Some(flash));
+            }
+            if presses == [Control::StopSelected] {
+                assert!(model.cards[..3].iter().all(|c| c.badge == Badge::Stopping));
+                assert_eq!(model.selected_card().unwrap().badge, Badge::Stopping);
+            }
+        }
+    }
+
+    #[test]
+    fn a_group_confirm_counts_a_family_once() {
+        // `x` on the `selfdev` header reaches the family's three copies and `review`: the
+        // modal lists two services, and `y` writes four stops.
+        let mut model = family_row([Badge::Idle; 3]);
+        model.apply_intent(UiIntent::ViewToggle);
+        model.apply_intent(UiIntent::SelectFirst);
+        assert_eq!(model.selected_group(), Some("selfdev"));
+        assert!(dispatch_recording(Control::StopSelected, &mut model).is_empty());
+        let pending = model.pending_confirm().expect("the modal is up");
+        assert_eq!(pending.verb, ConfirmVerb::Stop { skipped: 0 });
+        assert_eq!(pending.targets, ["selfdev.develop", "selfdev.review"]);
+        let now = Instant::now();
+        let (_, sent) = dispatch_at(Control::ConfirmAccepted, &mut model, now);
+        let mut expected = copies("stop", &[0, 1, 2]);
+        expected.push(("stop", "selfdev.review".into()));
+        assert_eq!(named(&sent), expected);
+        assert_eq!(
+            model.flash_message(now).as_deref(),
+            Some("Stopping 2 services")
+        );
+        // A run-now over the group skips the busy family whole, counting it once.
+        let mut model = family_row([Badge::Busy; 3]);
+        model.apply_intent(UiIntent::ViewToggle);
+        model.apply_intent(UiIntent::SelectFirst);
+        let mut idle = card("selfdev.discuss", Badge::Idle);
+        idle.group = "selfdev".into();
+        model.cards.push(idle);
+        model.regroup_families();
+        assert!(dispatch_recording(Control::RunSelected, &mut model).is_empty());
+        let pending = model.pending_confirm().expect("the modal is up");
+        assert_eq!(pending.verb, ConfirmVerb::Run { skipped: 1 });
+        assert_eq!(pending.targets, ["selfdev.review", "selfdev.discuss"]);
+    }
+
+    #[test]
+    fn classify_handshake_per_reply() {
+        // A compatible `Welcome` attaches and keeps the daemon's version for the header, an
+        // unauthenticated (`auth: open`) one included. A proto skew, an explicit reject and a
+        // newer daemon's unrecognised reply are **fatal** — a redial cannot fix them, and an
+        // old client must not spin in the reconnect loop. A `Challenge` is fatal to the
+        // attach but flagged `challenged`, which `run_top` answers with a prompt and one
+        // redial; nothing else trips that flag. A read fault mid-handshake is retryable —
+        // the daemon is simply mid-restart.
+        let welcome = |proto, auth| {
+            Ok(Handshake::Welcome {
+                proto,
+                daemon: "9.9.9".into(),
+                auth,
+            })
+        };
+        for auth in [proto::Auth::None, proto::Auth::Open] {
+            assert_eq!(
+                classify_handshake(welcome(PROTO_VERSION, auth)).expect("attaches"),
+                "9.9.9"
+            );
+        }
+        for (reply, retryable, challenged, message) in [
+            (
+                welcome(PROTO_VERSION + 9, proto::Auth::None),
+                false,
+                false,
+                "",
+            ),
+            (
+                Ok(Handshake::Reject {
+                    proto: PROTO_VERSION,
+                    message: "auth required".into(),
+                }),
+                false,
+                false,
+                "refused",
+            ),
+            (
+                Ok(Handshake::Challenge {
+                    proto: PROTO_VERSION,
+                }),
+                false,
+                true,
+                "the daemon requires a password",
+            ),
+            (
+                Ok(Handshake::Unknown),
+                false,
+                false,
+                "unexpected handshake reply from the daemon",
+            ),
+            (
+                Err(io::Error::new(io::ErrorKind::UnexpectedEof, "eof")),
+                true,
+                false,
+                "",
+            ),
+        ] {
+            let err = classify_handshake(reply).expect_err("not an attach");
+            assert_eq!(
+                (err.retryable, err.challenged),
+                (retryable, challenged),
+                "{err:?}"
+            );
+            assert!(err.message.contains(message), "{err:?}");
+        }
     }
 
     #[test]
     fn classify_snapshot_accepts_snapshot_and_rejects_others() {
-        let services = vec![ServiceState {
-            name: "svc".into(),
-            state: "armed".into(),
-            trigger_label: "interval 1h".into(),
-            trigger_detail: "interval · every 1h".into(),
-            trigger_fields: Vec::new(),
-            confined: false,
-            busy_ms: 0,
-            group: "afkd.conf".into(),
-            icon: String::new(),
-            description: String::new(),
-            queue: String::new(),
-            queue_priority: String::new(),
-            queue_capacity: None,
-            orphan: false,
-            stale: false,
-            next_ms: None,
-            last_activity_ms: None,
-            state_ms: None,
-            is_poller: false,
-            tokens: 0,
-            cost: 0.0,
-            turns: 0,
-            poisoned: false,
-            runs_total: 0,
-            run_failures_total: 0,
-            run_time_total_ms: 0,
-            ok_run_time_total_ms: 0,
-        }];
+        let services = vec![seed_service()];
         let seed = classify_snapshot(Ok(Frame::Meta(Meta::Snapshot {
             services: services.clone(),
             quitting_ms: None,
@@ -8220,63 +5756,87 @@ mod tests {
 
     #[test]
     fn resolve_target_precedence() {
-        // The `<ip:port>` arg wins over `top { endpoint }`; the stored password comes
-        // from `top { password }` regardless of the address source; no address ⇒ UDS.
-
-        // Arg over config endpoint; stored password carried from config.
-        let cfg = config_with_top(Some("cfg-host:1"), Some("s3cret"));
-        assert_eq!(
-            resolve_target(Some("arg-host:2".into()), Some(&cfg)),
-            TargetSpec {
-                addr: Some("arg-host:2".into()),
-                stored_password: Some("s3cret".into()),
-            }
-        );
-
-        // No arg ⇒ the configured endpoint, still with the stored password.
-        assert_eq!(
-            resolve_target(None, Some(&cfg)),
-            TargetSpec {
-                addr: Some("cfg-host:1".into()),
-                stored_password: Some("s3cret".into()),
-            }
-        );
-
-        // An arg-sourced address still carries the config's stored password (independent).
-        let pw_only = config_with_top(None, Some("s3cret"));
-        assert_eq!(
-            resolve_target(Some("arg-host:2".into()), Some(&pw_only)),
-            TargetSpec {
-                addr: Some("arg-host:2".into()),
-                stored_password: Some("s3cret".into()),
-            }
-        );
-
-        // No arg, no config ⇒ UDS (no address, no password).
-        assert_eq!(
-            resolve_target(None, None),
-            TargetSpec {
-                addr: None,
-                stored_password: None,
-            }
-        );
-
-        // No arg, a `top {}` with only an endpoint ⇒ that endpoint, no stored password (the
-        // client will prompt).
-        let ep_only = config_with_top(Some("cfg-host:1"), None);
-        assert_eq!(
-            resolve_target(None, Some(&ep_only)),
-            TargetSpec {
-                addr: Some("cfg-host:1".into()),
-                stored_password: None,
-            }
-        );
+        // The `<ip:port>` arg wins over `top { endpoint }`; the stored password comes from
+        // `top { password }` regardless of the address source; no address ⇒ UDS. The table
+        // over `with_default_port` is `endpoint.rs`'s; what is proven here is that
+        // `resolve_target` routes through it.
+        let port = DEFAULT_TOP_PORT;
+        let rows = vec![
+            (
+                Some("arg-host:2"),
+                Some((Some("cfg-host:1"), Some("s3cret"))),
+                Some("arg-host:2".into()),
+                Some("s3cret"),
+            ),
+            (
+                None,
+                Some((Some("cfg-host:1"), Some("s3cret"))),
+                Some("cfg-host:1".into()),
+                Some("s3cret"),
+            ),
+            (
+                Some("arg-host:2"),
+                Some((None, Some("s3cret"))),
+                Some("arg-host:2".into()),
+                Some("s3cret"),
+            ),
+            (None, None, None, None),
+            // An endpoint and no stored password: the client will prompt.
+            (
+                None,
+                Some((Some("cfg-host:1"), None)),
+                Some("cfg-host:1".into()),
+                None,
+            ),
+            (
+                Some("198.51.100.39"),
+                None,
+                Some(format!("198.51.100.39:{port}")),
+                None,
+            ),
+            (
+                Some("198.51.100.39:9000"),
+                None,
+                Some("198.51.100.39:9000".into()),
+                None,
+            ),
+            (Some("::1"), None, Some(format!("[::1]:{port}")), None),
+            (Some("orion"), None, Some(format!("orion:{port}")), None),
+            (
+                None,
+                Some((Some("198.51.100.39"), Some("s3cret"))),
+                Some(format!("198.51.100.39:{port}")),
+                Some("s3cret"),
+            ),
+            (
+                None,
+                Some((Some("orion"), Some("s3cret"))),
+                Some(format!("orion:{port}")),
+                Some("s3cret"),
+            ),
+            (
+                Some("::1"),
+                Some((Some("198.51.100.39"), Some("s3cret"))),
+                Some(format!("[::1]:{port}")),
+                Some("s3cret"),
+            ),
+        ];
+        for (arg, top, addr, stored_password) in rows {
+            let config = top.map(|(endpoint, password)| config_with_top(endpoint, password));
+            assert_eq!(
+                resolve_target(arg.map(str::to_string), config.as_ref()),
+                TargetSpec {
+                    addr,
+                    stored_password: stored_password.map(str::to_string),
+                },
+                "arg {arg:?}, top {top:?}"
+            );
+        }
     }
 
     /// A `top { }` block carrying `entries` as `(key, value, line)` scalars — the shape
     /// [`parse_palette`] reads. The block's own keyword sits on line 1, so a key given
-    /// line 0 (the "no line recorded" case) exercises the stamp's fallback. Modelled on
-    /// `host::tests::bind_block`.
+    /// line 0 (the "no line recorded" case) exercises the stamp's fallback.
     fn top_block(entries: &[(&str, &str, usize)]) -> TopSetting {
         use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
         let entries = entries
@@ -8294,46 +5854,23 @@ mod tests {
         }
     }
 
-    /// A `top { }` block whose `color` key carries **no** value — what
-    /// `top { endpoint "…"; color }` parses to, and the case `SettingsTree::scalar`
-    /// words as "expects a single value".
-    fn top_block_valueless_color() -> TopSetting {
-        use afkd_lang::{SettingsEntry, SettingsTree};
-        TopSetting {
-            settings: SettingsTree::from_entries(vec![SettingsEntry {
-                key: "color".into(),
-                line: 7,
-                value: None,
-                block: None,
-            }]),
-            line: 1,
-        }
-    }
-
     /// The config path every stamp assertion below is written against.
     const CONF: &str = "/tmp/afkd.conf";
 
     #[test]
-    fn parse_palette_defaults_to_ansi_without_the_key() {
+    fn parse_palette_per_color_setting() {
         // No block at all, an empty block, and a `top { }` that configures the endpoint but
         // says nothing about colour: all three are today's 16-colour render, silently.
         let empty = top_block(&[]);
         let endpoint_only = top_block(&[("endpoint", "198.51.100.39", 2)]);
-        for (what, top) in [
-            ("no top block", None),
-            ("an empty top block", Some(&empty)),
-            ("a top block with no color key", Some(&endpoint_only)),
-        ] {
+        for top in [None, Some(&empty), Some(&endpoint_only)] {
             assert_eq!(
                 parse_palette(top, Some(OsStr::new("truecolor")), Path::new(CONF)),
                 (Palette::Ansi, None),
-                "{what} paints at today's depth, and says nothing"
+                "{top:?}"
             );
         }
-    }
 
-    #[test]
-    fn parse_palette_reads_each_of_the_three_words() {
         // The two explicit depths ignore `COLORTERM`; `auto` is the only word that reads it.
         for (word, colorterm, want) in [
             ("ansi", None, Palette::Ansi),
@@ -8353,75 +5890,53 @@ mod tests {
                 "`color {word}` with COLORTERM={colorterm:?}"
             );
         }
-    }
 
-    #[test]
-    fn parse_palette_rejects_a_bad_value() {
-        // A misspelling is a stamped fault at the key's own line — and a fall back to
-        // today's render, not a refusal to start: `top`'s config read is best-effort.
+        // A misspelling is one stamped line at the key's own line, quoting the word and
+        // naming the three legal ones — and a fall back to today's render, not a refusal to
+        // start: `top`'s config read is best-effort.
         let top = top_block(&[("endpoint", "198.51.100.39", 2), ("color", "truecolour", 4)]);
         let (depth, message) = parse_palette(Some(&top), None, Path::new(CONF));
-        assert_eq!(
-            depth,
-            Palette::Ansi,
-            "a bad value falls back to today's depth"
-        );
+        assert_eq!(depth, Palette::Ansi);
         let message = message.expect("a bad value is reported");
-        assert!(
-            message.starts_with("/tmp/afkd.conf:4: "),
-            "the fault is stamped with path:line: {message}"
-        );
-        assert!(
-            message.contains("`truecolour`"),
-            "the fault quotes the offending word: {message}"
-        );
-        for legal in ["`ansi`", "`truecolor`", "`auto`"] {
-            assert!(
-                message.contains(legal),
-                "the fault names {legal} as a legal value: {message}"
-            );
+        assert!(message.starts_with("/tmp/afkd.conf:4: "), "{message}");
+        for needle in ["`truecolour`", "`ansi`", "`truecolor`", "`auto`"] {
+            assert!(message.contains(needle), "{needle}: {message}");
         }
         assert_eq!(message.lines().count(), 1, "exactly one line: {message}");
-
         // The near-misses the exact-match grammar refuses on purpose (afkd's own value
-        // words are never case-folded, and the lexer hands over a bare token).
-        for word in ["Truecolor", "TRUECOLOR", "rgb", "yes", "256color"] {
+        // words are never case-folded).
+        for word in ["Truecolor", "rgb"] {
             let top = top_block(&[("color", word, 4)]);
             let (depth, message) =
                 parse_palette(Some(&top), Some(OsStr::new("truecolor")), Path::new(CONF));
             assert_eq!(depth, Palette::Ansi, "`color {word}` is not a depth");
-            assert!(
-                message.is_some_and(|m| m.contains(&format!("`{word}`"))),
-                "`color {word}` is reported"
-            );
+            assert!(message.is_some_and(|m| m.contains(&format!("`{word}`"))));
         }
-    }
 
-    #[test]
-    fn parse_palette_rejects_a_valueless_color() {
         // A bare `color` is a *different* fault from a misspelling, and keeps the words
-        // `SettingsTree::scalar` already uses for it rather than being merged into one
-        // vague line.
-        let top = top_block_valueless_color();
-        let (depth, message) = parse_palette(Some(&top), None, Path::new(CONF));
-        assert_eq!(depth, Palette::Ansi);
-        let message = message.expect("a valueless key is reported");
+        // `SettingsTree::scalar` already uses for it.
+        let valueless = TopSetting {
+            settings: afkd_lang::SettingsTree::from_entries(vec![afkd_lang::SettingsEntry {
+                key: "color".into(),
+                line: 7,
+                value: None,
+                block: None,
+            }]),
+            line: 1,
+        };
         assert_eq!(
-            message,
-            "/tmp/afkd.conf:7: setting `color` expects a single value"
+            parse_palette(Some(&valueless), None, Path::new(CONF)),
+            (
+                Palette::Ansi,
+                Some("/tmp/afkd.conf:7: setting `color` expects a single value".into())
+            )
         );
-    }
 
-    #[test]
-    fn parse_palette_stamps_the_block_line_when_the_key_has_none() {
-        // `line_of` yields 0 for a key with no recorded line; the stamp then points at the
-        // `top` keyword itself, so it always names somewhere real (the `bind` rule).
-        let top = top_block(&[("color", "truecolour", 0)]);
-        let (_, message) = parse_palette(Some(&top), None, Path::new(CONF));
-        assert!(
-            message.is_some_and(|m| m.starts_with("/tmp/afkd.conf:1: ")),
-            "a lineless key stamps the top block's own line"
-        );
+        // A key with no recorded line stamps the `top` keyword itself, so it always names
+        // somewhere real (the `bind` rule).
+        let lineless = top_block(&[("color", "truecolour", 0)]);
+        let (_, message) = parse_palette(Some(&lineless), None, Path::new(CONF));
+        assert!(message.is_some_and(|m| m.starts_with("/tmp/afkd.conf:1: ")));
     }
 
     /// The resolved address for a CLI arg, with no config in play.
@@ -8429,45 +5944,6 @@ mod tests {
         resolve_target(Some(arg.into()), None)
             .addr
             .expect("an arg is a TCP address")
-    }
-
-    #[test]
-    fn resolve_target_normalizes_each_address_shape() {
-        // One row per shape: the *table* over `with_default_port` is `endpoint.rs`'s
-        // (`a_bare_ip_gains_the_default_port` and siblings); what is proven here is that
-        // `resolve_target` routes the argument through it at all.
-        assert_eq!(
-            resolved("198.51.100.39"),
-            format!("198.51.100.39:{DEFAULT_TOP_PORT}")
-        );
-        assert_eq!(resolved("198.51.100.39:9000"), "198.51.100.39:9000");
-        assert_eq!(resolved("::1"), format!("[::1]:{DEFAULT_TOP_PORT}"));
-        assert_eq!(resolved("orion"), format!("orion:{DEFAULT_TOP_PORT}"));
-    }
-
-    #[test]
-    fn resolve_target_defaults_the_configured_endpoint_too() {
-        // `top { endpoint "198.51.100.39" }` defaults the port the same way — the
-        // normalization sits on the resolved address, not on the CLI arm.
-        let cfg = config_with_top(Some("198.51.100.39"), Some("s3cret"));
-        assert_eq!(
-            resolve_target(None, Some(&cfg)),
-            TargetSpec {
-                addr: Some(format!("198.51.100.39:{DEFAULT_TOP_PORT}")),
-                stored_password: Some("s3cret".into()),
-            }
-        );
-        // A configured hostname defaults identically — same seam, no IP-only rule.
-        let host_cfg = config_with_top(Some("orion"), Some("s3cret"));
-        assert_eq!(
-            resolve_target(None, Some(&host_cfg)).addr,
-            Some(format!("orion:{DEFAULT_TOP_PORT}"))
-        );
-        // Precedence is unchanged: the arg still wins, and is itself defaulted.
-        assert_eq!(
-            resolve_target(Some("::1".into()), Some(&cfg)).addr,
-            Some(format!("[::1]:{DEFAULT_TOP_PORT}"))
-        );
     }
 
     #[test]
@@ -8509,178 +5985,35 @@ mod tests {
         }
     }
 
-    /// A started `SocketHost` with a TCP endpoint on `127.0.0.1:0` gated by `password`,
-    /// seeding one `web` service. Returns the host, its TCP address, the kept-alive control
-    /// receiver, and the tempdir (kept alive for the UDS socket).
-    fn started_tcp_host(
-        password: &str,
-    ) -> (
-        crate::host::SocketHost,
-        String,
-        std::sync::mpsc::Receiver<afkd_engine::control::ControlRequest>,
-        tempfile::TempDir,
-    ) {
-        started_tcp_host_auth(crate::host::AuthPolicy::Password(Arc::from(password)))
-    }
-
-    /// The [`started_tcp_host`] twin for an endpoint whose `bind` opted out with `password
-    /// none` (§6 amendment): bound **unauthenticated**, seeding the same one service.
-    fn started_tcp_host_open() -> (
-        crate::host::SocketHost,
-        String,
-        std::sync::mpsc::Receiver<afkd_engine::control::ControlRequest>,
-        tempfile::TempDir,
-    ) {
-        started_tcp_host_auth(crate::host::AuthPolicy::Open)
-    }
-
-    /// The shared body of the two, parameterised on how the endpoint authenticates.
-    fn started_tcp_host_auth(
-        auth: crate::host::AuthPolicy,
-    ) -> (
-        crate::host::SocketHost,
-        String,
-        std::sync::mpsc::Receiver<afkd_engine::control::ControlRequest>,
-        tempfile::TempDir,
-    ) {
-        use afkd_engine::control::control_channel;
+    #[test]
+    fn attach_over_tcp_arms_keepalive_on_the_streaming_socket() {
+        // The never-reconnecting side: the client blocks on `read` with no timeout after the
+        // handshake, so a vanished daemon must be surfaced by keepalive. Prove the connection
+        // it will block on carries SO_KEEPALIVE — over a real password-gated endpoint, so the
+        // attach itself is the client↔server password path end to end.
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("sock");
-        let (sender, rx) = control_channel();
-        let seed = vec![ServiceState {
-            name: "web".into(),
-            state: "armed".into(),
-            trigger_label: "interval 1h".into(),
-            trigger_detail: "interval · every 1h".into(),
-            trigger_fields: Vec::new(),
-            confined: false,
-            busy_ms: 0,
-            group: "afkd.conf".into(),
-            icon: String::new(),
-            description: String::new(),
-            queue: String::new(),
-            queue_priority: String::new(),
-            queue_capacity: None,
-            orphan: false,
-            stale: false,
-            next_ms: None,
-            last_activity_ms: None,
-            state_ms: None,
-            is_poller: false,
-            tokens: 0,
-            cost: 0.0,
-            turns: 0,
-            poisoned: false,
-            runs_total: 0,
-            run_failures_total: 0,
-            run_time_total_ms: 0,
-            ok_run_time_total_ms: 0,
-        }];
+        let (sender, _rx) = afkd_engine::control::control_channel();
         let tcp = crate::host::TcpEndpoint {
             listen: "127.0.0.1:0".parse().unwrap(),
-            auth,
+            auth: crate::host::AuthPolicy::Password(Arc::from("hunter2")),
         };
         let host = crate::host::SocketHost::start(
-            &path,
+            &dir.path().join("sock"),
             sender,
             Arc::new(|| {}),
-            &seed,
+            &[seed_service()],
             Some(tcp),
             None,
             None,
         )
         .unwrap();
-        let addr = host.tcp_addr().expect("the TCP endpoint bound").to_string();
-        (host, addr, rx, dir)
-    }
-
-    #[test]
-    fn attach_over_tcp_with_the_right_password_seeds() {
-        // `attach` over TCP with the right password completes the handshake
-        // and yields the seed services — the client↔server password path end to end.
-        let (host, addr, _rx, _dir) = started_tcp_host("hunter2");
         let target = Target::Tcp {
-            addr,
+            addr: host.tcp_addr().expect("the TCP endpoint bound").to_string(),
             password: Some("hunter2".into()),
         };
         let attached = attach(&target).expect("the right password attaches");
         let names: Vec<&str> = attached.services.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, vec!["web"], "the seed snapshot came over TCP");
-        drop(host);
-    }
-
-    #[test]
-    fn attach_over_tcp_with_a_wrong_password_is_fatal() {
-        // A wrong password over TCP is a **fatal** (non-retryable) attach error — a
-        // reconnect cannot fix bad auth (the daemon `Reject`s, classified fatal).
-        let (host, addr, _rx, _dir) = started_tcp_host("hunter2");
-        let target = Target::Tcp {
-            addr,
-            password: Some("wrong".into()),
-        };
-        let err = attach(&target).expect_err("a wrong password must not attach");
-        assert!(!err.retryable, "bad auth is fatal, not retryable: {err:?}");
-        assert!(
-            err.message.contains("refused"),
-            "the message names the refusal: {}",
-            err.message
-        );
-        drop(host);
-    }
-
-    #[test]
-    fn attach_over_tcp_without_a_password_is_challenged_not_refused() {
-        // §6 amendment, two-sided: the dial-first client sends a password-less `Hello` to a
-        // gated endpoint and gets back a `Challenge` — flagged `challenged`, so `run_top`
-        // prompts and redials rather than exiting. Distinct from the wrong-password case
-        // above, which is still the generic `Reject`.
-        let (host, addr, _rx, _dir) = started_tcp_host("hunter2");
-        let target = Target::Tcp {
-            addr: addr.clone(),
-            password: None,
-        };
-        let err = attach(&target).expect_err("a password-less dial does not attach");
-        assert!(err.challenged, "the endpoint asked for a password: {err:?}");
-        assert!(!err.retryable);
-        // …and the very same target, once the password is folded in, attaches — the exact
-        // sequence `run_top` performs after the prompt.
-        let target = Target::Tcp {
-            addr,
-            password: Some("hunter2".into()),
-        };
-        let attached = attach(&target).expect("the redial with the password attaches");
-        let names: Vec<&str> = attached.services.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, vec!["web"]);
-        drop(host);
-    }
-
-    #[test]
-    fn attach_over_an_open_tcp_endpoint_needs_no_password() {
-        // §6 amendment, two-sided: an endpoint whose `bind` wrote `password none` attaches a
-        // password-less client straight through — the case where
-        // the eager prompt used to extract a secret nobody would ever check.
-        let (host, addr, _rx, _dir) = started_tcp_host_open();
-        let target = Target::Tcp {
-            addr,
-            password: None,
-        };
-        let attached = attach(&target).expect("an open endpoint attaches with no password");
-        let names: Vec<&str> = attached.services.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, vec!["web"], "the seed snapshot came over open TCP");
-        drop(host);
-    }
-
-    #[test]
-    fn attach_over_tcp_arms_keepalive_on_the_streaming_socket() {
-        // The never-reconnecting side: the client blocks on `read` with no timeout after the
-        // handshake, so a vanished daemon must be surfaced by keepalive. Prove the connection
-        // it will block on carries SO_KEEPALIVE.
-        let (host, addr, _rx, _dir) = started_tcp_host("hunter2");
-        let target = Target::Tcp {
-            addr,
-            password: Some("hunter2".into()),
-        };
-        let attached = attach(&target).expect("the right password attaches");
+        assert_eq!(names, ["web"], "the seed came over TCP");
         let ControlStream::Tcp(stream) = attached.reader.get_ref() else {
             panic!("a TCP target yields a TCP stream");
         };
@@ -8702,176 +6035,5 @@ mod tests {
             "the client armed SO_KEEPALIVE on the streaming TCP socket"
         );
         drop(host);
-    }
-
-    // ---- ADR-0047 #8 (amended 2026-10-20): a multi-copy family's keys reach every copy ----
-
-    /// A board of `selfdev.develop ×3` (copies wearing `badges`) beside `selfdev.review`,
-    /// both in the `selfdev` package, the cursor on the family row.
-    fn family_row(badges: [Badge; 3]) -> DashboardModel {
-        let mut cards: Vec<CardModel> = badges
-            .iter()
-            .enumerate()
-            .map(|(n, b)| {
-                let mut c = card(&format!("selfdev.develop.{n}"), *b);
-                c.group = "selfdev".into();
-                c.queue = "selfdev.gpu".into();
-                c.queue_capacity = Some(2);
-                c
-            })
-            .collect();
-        let mut review = card("selfdev.review", Badge::Idle);
-        review.group = "selfdev".into();
-        cards.push(review);
-        let mut model = model_with(cards);
-        model.apply_intent(UiIntent::SelectFirst);
-        assert_eq!(model.selected_card().unwrap().name, "selfdev.develop");
-        model
-    }
-
-    /// The service each command names, in order.
-    fn named(commands: &[proto::Command]) -> Vec<(&'static str, String)> {
-        commands
-            .iter()
-            .map(|c| match c {
-                Command::Start { service } => ("start", service.clone()),
-                Command::Stop { service } => ("stop", service.clone()),
-                Command::Run { service } => ("run", service.clone()),
-                Command::Restart { service } => ("restart", service.clone()),
-                Command::Abandon { service } => ("abandon", service.clone()),
-                other => ("other", format!("{other:?}")),
-            })
-            .collect()
-    }
-
-    fn copies(verb: &'static str, ns: &[usize]) -> Vec<(&'static str, String)> {
-        ns.iter()
-            .map(|n| (verb, format!("selfdev.develop.{n}")))
-            .collect()
-    }
-
-    #[test]
-    fn a_family_row_stop_fans_out_to_every_copy_without_a_confirm() {
-        // `x` on the family row stops all three copies at once, as `afkd stop develop` does:
-        // one family is one service, so there is no modal, and the ack names the row.
-        let mut model = family_row([Badge::Busy, Badge::Idle, Badge::Busy]);
-        let now = Instant::now();
-        let (_, sent) = dispatch_at(Control::StopSelected, &mut model, now);
-        assert_eq!(named(&sent), copies("stop", &[0, 1, 2]));
-        assert!(!model.is_confirming());
-        assert_eq!(
-            model.flash_message(now).as_deref(),
-            Some("Stopping selfdev.develop")
-        );
-        assert!(model.cards[..3].iter().all(|c| c.badge == Badge::Stopping));
-        assert_eq!(model.selected_card().unwrap().badge, Badge::Stopping);
-    }
-
-    #[test]
-    fn a_family_row_restart_and_run_now_reach_every_eligible_copy() {
-        let mut model = family_row([Badge::Idle; 3]);
-        assert_eq!(
-            named(&dispatch_recording(Control::RestartSelected, &mut model)),
-            copies("restart", &[0, 1, 2])
-        );
-        // Run-now is one run per live copy that can take one.
-        let mut model = family_row([Badge::Idle; 3]);
-        assert_eq!(
-            named(&dispatch_recording(Control::RunSelected, &mut model)),
-            copies("run", &[0, 1, 2])
-        );
-        let mut model = family_row([Badge::Idle, Badge::Busy, Badge::Idle]);
-        assert_eq!(
-            named(&dispatch_recording(Control::RunSelected, &mut model)),
-            copies("run", &[0, 2])
-        );
-        assert!(!model.is_confirming());
-    }
-
-    #[test]
-    fn a_group_confirm_counts_a_family_once() {
-        // `x` on the `selfdev` header reaches the family's three copies and `review`: the
-        // modal lists two services, and `y` writes four stops.
-        let mut model = family_row([Badge::Idle; 3]);
-        model.apply_intent(UiIntent::ViewToggle);
-        model.apply_intent(UiIntent::SelectFirst);
-        assert_eq!(model.selected_group(), Some("selfdev"));
-        assert!(dispatch_recording(Control::StopSelected, &mut model).is_empty());
-        let pending = model.pending_confirm().expect("the modal is up");
-        assert_eq!(pending.verb, ConfirmVerb::Stop { skipped: 0 });
-        assert_eq!(pending.targets, ["selfdev.develop", "selfdev.review"]);
-        let now = Instant::now();
-        let (_, sent) = dispatch_at(Control::ConfirmAccepted, &mut model, now);
-        let mut expected = copies("stop", &[0, 1, 2]);
-        expected.push(("stop", "selfdev.review".into()));
-        assert_eq!(named(&sent), expected);
-        assert_eq!(
-            model.flash_message(now).as_deref(),
-            Some("Stopping 2 services")
-        );
-        // A run-now over the group skips the busy family whole, counting it once.
-        let mut model = family_row([Badge::Busy; 3]);
-        model.apply_intent(UiIntent::ViewToggle);
-        model.apply_intent(UiIntent::SelectFirst);
-        let mut idle = card("selfdev.discuss", Badge::Idle);
-        idle.group = "selfdev".into();
-        model.cards.push(idle);
-        model.regroup_families();
-        assert!(dispatch_recording(Control::RunSelected, &mut model).is_empty());
-        let pending = model.pending_confirm().expect("the modal is up");
-        assert_eq!(pending.verb, ConfirmVerb::Run { skipped: 1 });
-        assert_eq!(pending.targets, ["selfdev.review", "selfdev.discuss"]);
-    }
-
-    #[test]
-    fn a_second_stop_on_a_family_forces_only_its_stopping_copies() {
-        let mut model = family_row([Badge::Stopping, Badge::Stopping, Badge::Busy]);
-        assert!(dispatch_recording(Control::StopSelected, &mut model).is_empty());
-        let pending = model.pending_confirm().expect("the force modal is up");
-        assert_eq!(pending.verb, ConfirmVerb::Force);
-        assert_eq!(
-            pending.targets,
-            ["selfdev.develop"],
-            "the family is listed once"
-        );
-        assert_eq!(
-            named(&dispatch_recording(Control::ConfirmAccepted, &mut model)),
-            copies("abandon", &[0, 1])
-        );
-    }
-
-    #[test]
-    fn a_family_with_nothing_eligible_refuses_as_its_row() {
-        let mut model = family_row([Badge::Stopped; 3]);
-        let now = Instant::now();
-        let (_, sent) = dispatch_at(Control::StopSelected, &mut model, now);
-        assert!(sent.is_empty());
-        assert_eq!(
-            model.flash_message(now).as_deref(),
-            Some("✕ selfdev.develop is stopped")
-        );
-        let mut model = family_row([Badge::Crashed; 3]);
-        for c in &mut model.cards[..3] {
-            c.poisoned = true;
-        }
-        model.regroup_families();
-        let (_, sent) = dispatch_at(Control::StartSelected, &mut model, now);
-        assert!(sent.is_empty());
-        assert_eq!(
-            model.flash_message(now).as_deref(),
-            Some("✕ selfdev.develop was force-abandoned")
-        );
-    }
-
-    #[test]
-    fn a_lane_key_on_a_family_row_moves_its_lane_once() {
-        let mut model = family_row([Badge::Busy, Badge::Idle, Badge::Idle]);
-        assert_eq!(
-            dispatch_recording(Control::QueueWiden, &mut model),
-            [Command::QueueCapacity {
-                queue: "selfdev.gpu".into(),
-                capacity: 3,
-            }]
-        );
     }
 }

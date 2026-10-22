@@ -15080,7 +15080,7 @@ mod tests {
         // The `state/afkd`/`sock` needles below are shown to bite by the paired positive,
         // `split_header_needles_catch_a_default_socket_path`; the *behavioural* hide (the
         // `Uds` → `None` reset) is `app`'s
-        // `seed_from_snapshot_names_a_remote_endpoint_but_hides_the_local_socket`, and its
+        // `seed_from_snapshot_carries_every_card_field`, and its
         // end-to-end witness is `e2e_top`'s split-header test against a real client target.
         let (w, h) = (100u16, 24u16);
         let terminal = render_list_buf(&split_header_model(None), w, h, Palette::Plain);

@@ -185,9 +185,9 @@ fn bwrap_on_path() -> bool {
     if !ok {
         eprintln!(
             "SKIP e2e_service_sandbox booted: no `bwrap` on PATH, so a config applying a \
-             sandbox policy will not boot here. The hermetic app-crate tests \
-             (afkd_app::the_service_sandbox_property_leaves_an_empty_lifecycle_body_empty \
-             and ::wrap_service_sandbox_leaves_an_empty_body_unwrapped) remain the proof."
+             sandbox policy will not boot here. The hermetic app-crate test \
+             (afkd_app::wrap_service_sandbox_leaves_an_empty_body_unwrapped, the one helper \
+             every lifecycle body takes) remains the proof."
         );
     }
     ok

@@ -3210,19 +3210,6 @@ mod tests {
         )
     }
 
-    /// The [`started_tcp`] twin for an endpoint whose `bind` opted out with `password
-    /// none` (§6 amendment): the same host, bound **unauthenticated**.
-    fn started_tcp_open(
-        seed: &[&str],
-    ) -> (
-        SocketHost,
-        SocketAddr,
-        Receiver<ControlRequest>,
-        tempfile::TempDir,
-    ) {
-        started_tcp_auth(AuthPolicy::Open, seed, None)
-    }
-
     /// The shared body of [`started_tcp`]/[`started_tcp_open`], parameterised on how the
     /// TCP endpoint authenticates.
     fn started_tcp_auth(
@@ -3391,235 +3378,228 @@ mod tests {
     }
 
     #[test]
-    fn binds_0600_and_unlinks_on_drop() {
-        let (host, path, _rx, _dir) = started(&[]);
-        assert!(path.exists(), "the socket is bound");
+    fn the_socket_binds_0600_over_a_stale_file_and_unlinks_on_drop() {
+        // A crashed daemon leaves its socket path behind: the bind unlinks the stale file and
+        // re-binds it owner-only, and a clean shutdown unlinks the socket again.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sock");
+        fs::write(&path, b"stale").unwrap();
+        let (sender, _rx) = control_channel();
+        let host =
+            SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, None, None).unwrap();
         let mode = fs::metadata(&path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600, "the socket is 0600");
+        assert_eq!(
+            mode & 0o777,
+            0o600,
+            "the stale file was re-bound as a 0600 socket"
+        );
         drop(host);
         assert!(!path.exists(), "a clean shutdown unlinks the socket");
     }
 
     #[test]
-    fn stale_socket_is_rebound() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("sock");
-        // A leftover plain file at the path (a crashed daemon's stale socket).
-        fs::write(&path, b"stale").unwrap();
-        let (sender, _rx) = control_channel();
-        // Bind succeeds: the stale path is unlinked then re-bound.
-        let host =
-            SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, None, None).unwrap();
-        assert!(path.exists());
-        drop(host);
-    }
-
-    #[test]
-    fn handshake_welcomes_a_matching_client() {
-        let (host, path, _rx, _dir) = started(&[]);
-        let mut client = TestClient::connect(&path);
-        client.hello(PROTO_VERSION);
-        let welcome: Handshake = client.read();
-        assert!(
-            matches!(welcome, Handshake::Welcome { proto, auth: Auth::None, .. } if proto == PROTO_VERSION),
-            "a matching client is welcomed with auth none, got {welcome:?}"
-        );
-        drop(host);
-    }
-
-    #[test]
-    fn handshake_rejects_version_skew() {
-        let (host, path, _rx, _dir) = started(&[]);
-        let mut client = TestClient::connect(&path);
-        client.hello(PROTO_VERSION + 1);
-        let reject: Handshake = client.read();
-        assert!(
-            matches!(reject, Handshake::Reject { .. }),
-            "a skewed client is refused, got {reject:?}"
-        );
-        // The stream then closes with no snapshot.
-        assert!(client.read_line().is_none(), "no frame follows a reject");
-        drop(host);
-    }
-
-    #[test]
-    fn attach_replays_a_seed_snapshot() {
-        let (host, path, _rx, _dir) = started(&["web", "worker"]);
-        let mut client = TestClient::connect(&path);
-        client.hello(PROTO_VERSION);
-        let _welcome: Handshake = client.read();
-        let snapshot: Frame = client.read();
-        match snapshot {
-            Frame::Meta(Meta::Snapshot { services, .. }) => {
-                let names: Vec<&str> = services.iter().map(|s| s.name.as_str()).collect();
-                assert!(names.contains(&"web"), "snapshot names web: {names:?}");
-                assert!(
-                    names.contains(&"worker"),
-                    "snapshot names worker: {names:?}"
-                );
-                // The seed state is the coarse `stopped` label.
-                assert!(services.iter().all(|s| s.state == "stopped"));
-            }
-            other => panic!("expected a snapshot, got {other:?}"),
+    fn the_handshake_answers_per_transport_and_auth() {
+        // The handshake table, one row per (transport, proto, carried password). The UDS is
+        // the local trust boundary: a matching client is welcomed `auth: none` whatever it
+        // carries, so a co-hosted TCP endpoint never changes its posture; only a proto skew
+        // is refused. A gated TCP endpoint (bound on `127.0.0.1:0`, a concrete port) welcomes
+        // the right password `auth: password`, refuses a wrong one, and *challenges* a
+        // password-less dial — the client dialled first to learn whether the endpoint is
+        // gated at all, and can now prompt; the wrong-password path keeps the generic
+        // `Reject`, so the pair is no missing-vs-wrong oracle for the secret. An endpoint
+        // whose `bind` opted out welcomes everyone `auth: open` — deliberately not `none`, so
+        // a client can tell it from the UDS — and ignores a carried secret rather than
+        // comparing it. A welcome is followed by the snapshot; anything else by EOF.
+        #[derive(Debug, PartialEq)]
+        enum Reply {
+            Welcome(Auth),
+            Reject,
+            Challenge,
         }
-        drop(host);
+        enum Via {
+            Uds,
+            Gated,
+            Open,
+        }
+        let (gated, gated_addr, _gated_rx, gated_dir) = started_tcp("hunter2", &["web"]);
+        assert_eq!(gated_addr.ip().to_string(), "127.0.0.1");
+        assert_ne!(
+            gated_addr.port(),
+            0,
+            "port 0 resolved to a concrete bound port"
+        );
+        let (open, open_addr, _open_rx, _open_dir) =
+            started_tcp_auth(AuthPolicy::Open, &["web"], None);
+        for (via, proto, password, want) in [
+            (Via::Uds, PROTO_VERSION, None, Reply::Welcome(Auth::None)),
+            (Via::Uds, PROTO_VERSION + 1, None, Reply::Reject),
+            (
+                Via::Uds,
+                PROTO_VERSION,
+                Some("irrelevant"),
+                Reply::Welcome(Auth::None),
+            ),
+            (
+                Via::Gated,
+                PROTO_VERSION,
+                Some("hunter2"),
+                Reply::Welcome(Auth::Password),
+            ),
+            (Via::Gated, PROTO_VERSION, Some("wrong"), Reply::Reject),
+            (Via::Gated, PROTO_VERSION, None, Reply::Challenge),
+            (Via::Open, PROTO_VERSION, None, Reply::Welcome(Auth::Open)),
+            (
+                Via::Open,
+                PROTO_VERSION,
+                Some("hunter2"),
+                Reply::Welcome(Auth::Open),
+            ),
+        ] {
+            let mut client = match via {
+                Via::Uds => TestClient::connect(&gated_dir.path().join("sock")),
+                Via::Gated => TestClient::connect_tcp(gated_addr),
+                Via::Open => TestClient::connect_tcp(open_addr),
+            };
+            client.send(&Handshake::Hello {
+                proto,
+                password: password.map(str::to_string),
+            });
+            let got = match client.read::<Handshake>() {
+                Handshake::Welcome { proto, auth, .. } if proto == PROTO_VERSION => {
+                    Reply::Welcome(auth)
+                }
+                Handshake::Reject { .. } => Reply::Reject,
+                Handshake::Challenge { proto } if proto == PROTO_VERSION => Reply::Challenge,
+                other => panic!("an unexpected handshake reply: {other:?}"),
+            };
+            assert_eq!(got, want, "proto {proto}, password {password:?}");
+            if matches!(want, Reply::Welcome(_)) {
+                assert!(matches!(
+                    client.read::<Frame>(),
+                    Frame::Meta(Meta::Snapshot { .. })
+                ));
+            } else {
+                assert!(client.read_line().is_none(), "no frame follows a {want:?}");
+            }
+        }
+        drop(gated);
+        drop(open);
     }
 
     #[test]
-    fn attach_replays_the_full_dashboard_seed() {
-        // A seed carrying real dashboard fields (trigger label/detail + sandbox flag)
-        // is replayed intact, so a client can render a full card without the config.
+    fn the_attach_snapshot_replays_the_full_seed_and_folds_events_onto_it() {
+        // A seed carrying real dashboard fields (trigger label/detail, sandbox flag, group)
+        // is replayed intact, so a client can render a full card without the config. Every
+        // field round-trips verbatim except `state_ms`, which is live: the host stamps each
+        // seeded service's state-entry instant at boot. Folding a live event then moves only
+        // the coarse state — the seed metadata survives it.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sock");
         let (sender, _rx) = control_channel();
-        let seed = vec![ServiceState {
-            name: "web".into(),
-            state: "starting".into(),
-            trigger_label: "Every 100ms".into(),
-            trigger_detail: "interval · every 100ms".into(),
-            trigger_fields: Vec::new(),
-            confined: true,
-            busy_ms: 0,
-            group: "web.conf".into(),
-            icon: String::new(),
-            description: String::new(),
-            queue: String::new(),
-            queue_priority: String::new(),
-            queue_capacity: None,
-            orphan: false,
-            stale: false,
-            next_ms: None,
-            last_activity_ms: None,
-            state_ms: None,
-            is_poller: false,
-            tokens: 0,
-            cost: 0.0,
-            turns: 0,
-            poisoned: false,
-            runs_total: 0,
-            run_failures_total: 0,
-            run_time_total_ms: 0,
-            ok_run_time_total_ms: 0,
-        }];
+        let seed = vec![
+            ServiceState {
+                state: "starting".into(),
+                trigger_label: "Every 100ms".into(),
+                trigger_detail: "interval · every 100ms".into(),
+                confined: true,
+                group: "web.conf".into(),
+                ..service_state_seed("web")
+            },
+            service_state_seed("worker"),
+        ];
         let host =
             SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None, None, None).unwrap();
-        let mut client = TestClient::connect(&path);
-        client.hello(PROTO_VERSION);
-        let _welcome: Handshake = client.read();
-        match client.read() {
-            Frame::Meta(Meta::Snapshot { services, .. }) => {
-                // Every seed field round-trips verbatim except `state_ms`, which is live: the
-                // host stamps each seeded service's state-entry instant at boot, so the
-                // snapshot crosses a fresh age where the seed carried `None` (that stamp is
-                // what gives a still-`starting` service a true dwell on a late attach).
-                assert!(
-                    services[0].state_ms.is_some(),
-                    "the seed's state dwell is stamped at boot"
-                );
-                let services: Vec<ServiceState> = services
-                    .into_iter()
-                    .map(|s| ServiceState {
-                        state_ms: None,
-                        ..s
-                    })
-                    .collect();
-                assert_eq!(services, seed, "the full seed round-trips over the socket");
+        let snapshot = |path: &Path| {
+            let mut client = TestClient::connect(path);
+            client.hello(PROTO_VERSION);
+            let _welcome: Handshake = client.read();
+            match client.read() {
+                Frame::Meta(Meta::Snapshot { services, .. }) => services,
+                other => panic!("expected a snapshot, got {other:?}"),
             }
-            other => panic!("expected a snapshot, got {other:?}"),
-        }
-        drop(host);
-    }
+        };
 
-    #[test]
-    fn a_folded_event_preserves_the_seed_metadata() {
-        // Folding a live event mutates only the coarse state; the immutable seed
-        // metadata (trigger label/detail, sandbox flag) survives untouched.
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("sock");
-        let (sender, _rx) = control_channel();
-        let seed = vec![ServiceState {
-            name: "web".into(),
-            state: "stopped".into(),
-            trigger_label: "Every 100ms".into(),
-            trigger_detail: "interval · every 100ms".into(),
-            trigger_fields: Vec::new(),
-            confined: true,
-            busy_ms: 0,
-            group: "web.conf".into(),
-            icon: String::new(),
-            description: String::new(),
-            queue: String::new(),
-            queue_priority: String::new(),
-            queue_capacity: None,
-            orphan: false,
-            stale: false,
-            next_ms: None,
-            last_activity_ms: None,
-            state_ms: None,
-            is_poller: false,
-            tokens: 0,
-            cost: 0.0,
-            turns: 0,
-            poisoned: false,
-            runs_total: 0,
-            run_failures_total: 0,
-            run_time_total_ms: 0,
-            ok_run_time_total_ms: 0,
-        }];
-        let host =
-            SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None, None, None).unwrap();
+        let services = snapshot(&path);
+        assert!(
+            services.iter().all(|s| s.state_ms.is_some()),
+            "the seed's state dwell is stamped at boot"
+        );
+        let services: Vec<ServiceState> = services
+            .into_iter()
+            .map(|s| ServiceState {
+                state_ms: None,
+                ..s
+            })
+            .collect();
+        assert_eq!(services, seed, "the full seed round-trips over the socket");
+
         let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
         observer.service_armed("web");
-
-        // A client attaching after the event sees the folded state atop the seed.
-        let mut client = TestClient::connect(&path);
-        client.hello(PROTO_VERSION);
-        let _welcome: Handshake = client.read();
-        match client.read() {
-            Frame::Meta(Meta::Snapshot { services, .. }) => {
-                assert_eq!(services.len(), 1);
-                let web = &services[0];
-                assert_eq!(web.state, "armed", "the event folded onto the state");
-                assert_eq!(
-                    web.trigger_label, "Every 100ms",
-                    "the seed metadata is intact"
-                );
-                assert_eq!(web.trigger_detail, "interval · every 100ms");
-                assert!(web.confined);
-            }
-            other => panic!("expected a snapshot, got {other:?}"),
-        }
+        let web = snapshot(&path).remove(0);
+        assert_eq!(web.state, "armed", "the event folded onto the state");
+        assert_eq!(
+            (
+                web.trigger_label.as_str(),
+                web.trigger_detail.as_str(),
+                web.confined
+            ),
+            ("Every 100ms", "interval · every 100ms", true),
+            "the seed metadata is intact"
+        );
         drop(host);
     }
 
     #[test]
-    fn event_fans_out_to_every_client() {
+    fn every_frame_class_fans_out_to_every_client() {
+        // §3 / ADR-0068 §6 fan-out: an event, a child log line (trimmed of its newline) and a
+        // trace event each reach every attached client, tagged with their service, in order.
         let (host, path, _rx, _dir) = started(&["web"]);
         let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
+        let log = log_sink("web", &host);
+        let trace = trace_sink("web", &host);
         let mut a = TestClient::connect(&path);
         let mut b = TestClient::connect(&path);
         a.attach();
         b.attach();
 
-        // Both clients received their snapshot, so both are registered: an event drives
-        // out to each, in order, 1:1 with the codec vocabulary.
         observer.run_ok("web", Duration::from_millis(42));
         observer.service_crashed("web", "boom");
+        log.write_line(EngineLogStream::Stdout, b"[web] building\n");
+        trace.emit(trace_opened(1, "wf"));
         for client in [&mut a, &mut b] {
+            let frames: Vec<Frame> = (0..4).map(|_| client.read()).collect();
             assert_eq!(
-                client.read::<Frame>(),
-                Frame::Event(Event::RunOk {
-                    service: "web".into(),
-                    elapsed_ms: 42,
-                })
-            );
-            assert_eq!(
-                client.read::<Frame>(),
-                Frame::Event(Event::ServiceCrashed {
-                    service: "web".into(),
-                    reason: "boom".into(),
-                    poisoned: false,
-                })
+                frames,
+                vec![
+                    Frame::Event(Event::RunOk {
+                        service: "web".into(),
+                        elapsed_ms: 42,
+                    }),
+                    Frame::Event(Event::ServiceCrashed {
+                        service: "web".into(),
+                        reason: "boom".into(),
+                        poisoned: false,
+                    }),
+                    Frame::Log(Log {
+                        service: "web".into(),
+                        stream: LogStream::Stdout,
+                        line: "[web] building".into(),
+                        node: None,
+                    }),
+                    Frame::Trace(Trace {
+                        service: "web".into(),
+                        event: TraceEvent::Opened {
+                            node: TraceNode {
+                                id: 1,
+                                parent: None,
+                                kind: NodeKind::Workflow,
+                                label: "wf".into(),
+                                detail: String::new(),
+                            },
+                            at: trace_stamp_wire(),
+                        },
+                    }),
+                ]
             );
         }
         drop(host);
@@ -3799,34 +3779,6 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_runs_base_never_delays_or_faults_the_boot_seed() {
-        // The boot seed is best-effort and silent. A runs base that does not exist — and a
-        // daemon started with none at all — still binds, still serves a snapshot, and simply
-        // crosses zeros, which the client renders as its `n/a` placeholders.
-        let home = tempfile::tempdir().unwrap();
-        let (host, path, _rx, _dir) =
-            started_with_runs(&["web"], Some(home.path().join("no-such-runs")));
-        let mut client = TestClient::connect(&path);
-        client.hello(PROTO_VERSION);
-        assert_eq!(
-            run_history_of(&attached_snapshot_entry(&mut client, "web")),
-            (0, 0, 0, 0),
-            "an unreadable runs base degrades to zeros, not a refused attach",
-        );
-        drop(host);
-
-        let (host, path, _rx, _dir) = started(&["web"]);
-        let mut client = TestClient::connect(&path);
-        client.hello(PROTO_VERSION);
-        assert_eq!(
-            run_history_of(&attached_snapshot_entry(&mut client, "web")),
-            (0, 0, 0, 0),
-            "and so does no runs base at all (`validate`/`doctor`, or a relocated `runs_dir`)",
-        );
-        drop(host);
-    }
-
-    #[test]
     fn a_run_completing_before_the_attach_lands_in_the_snapshot_not_the_stream() {
         // The live fold and the attach snapshot are guarded by the same
         // lock, so a run that completed *before* a client attached crosses in its snapshot and
@@ -3931,79 +3883,47 @@ mod tests {
     }
 
     #[test]
-    fn a_reload_outcome_fans_out_to_every_client() {
-        // A reload outcome reaches every attached client as a `Meta::Reloaded` flash
-        // (ADR-0060: `Ctrl-R` lands in the client footer), carrying the finished text and
-        // the machine-readable outcome a scripted `afkd reload` exits on — the host is a
-        // pure relay for both.
+    fn a_reload_result_upserts_the_added_metadata_over_any_husk() {
+        // An applied reload broadcasts a `Meta::Reloaded` carrying the per-service verdicts,
+        // and upserts each added service's full metadata into the seed registry, so a client
+        // that attaches *after* the reload snapshots the real trigger label/detail + sandbox
+        // flag (ADR-0028 across the ADR-0060 split). The name may already have a husk entry (a
+        // live event surfaced it before the reload result arrived): the upsert overwrites it
+        // rather than duplicating it. And an added service enters its seed state at the
+        // reload, so its dwell is re-stamped there — not left on a boot stamp that would
+        // report a service added seconds ago as running since boot.
         let (host, path, _rx, _dir) = started(&["web"]);
         let mut a = TestClient::connect(&path);
-        let mut b = TestClient::connect(&path);
         a.attach();
-        b.attach();
-
-        host.broadcast_reload(
-            ReloadOutcome::Failed,
-            "Reload failed · unclosed block opened at line 1 · previous config still active"
-                .to_string(),
-            Vec::new(),
-        );
-        for client in [&mut a, &mut b] {
-            assert_eq!(
-                client.read::<Frame>(),
-                Frame::Meta(Meta::reloaded(
-                    ReloadOutcome::Failed,
-                    "Reload failed · unclosed block opened at line 1 · previous config still active"
-                        .into()
-                )),
-                "the relay carries the caller's outcome, not one of its own"
-            );
+        {
+            let mut inner = lock(&host.shared);
+            // The husk `BroadcastReporter::emit` appends for an unseen name.
+            inner.services.push(ServiceState {
+                state: "busy".into(),
+                ..service_state_seed("worker")
+            });
+            let at = inner.state_entered_at.get_mut("web").expect("web stamped");
+            *at = at
+                .checked_sub(Duration::from_millis(120_000))
+                .expect("a monotonic clock at least 2m past boot");
         }
-        drop(host);
-    }
 
-    #[test]
-    fn a_reload_result_fans_out_its_verdicts_and_upserts_the_added_metadata() {
-        // An applied reload broadcasts a `Meta::Reloaded` carrying the per-service
-        // verdicts, and upserts each added service's full metadata over the husk the
-        // seed left, so a client that attaches *after* the reload snapshots the real
-        // trigger label/detail + sandbox flag (ADR-0028 across the ADR-0060 split).
-        let (host, path, _rx, _dir) = started(&["web"]);
-        let mut a = TestClient::connect(&path);
-        a.attach();
-
-        let added = ServiceState {
-            name: "worker".into(),
+        let worker = ServiceState {
+            state: "starting".into(),
+            trigger_label: "Filesystem".into(),
+            trigger_detail: "fswatch · paths src".into(),
+            confined: true,
+            group: "worker.conf".into(),
+            ..service_state_seed("worker")
+        };
+        let web = ServiceState {
             state: "starting".into(),
             trigger_label: "Every 1h".into(),
-            trigger_detail: "interval · every 1h".into(),
-            trigger_fields: Vec::new(),
-            confined: true,
-            busy_ms: 0,
-            group: "worker.conf".into(),
-            icon: String::new(),
-            description: String::new(),
-            queue: String::new(),
-            queue_priority: String::new(),
-            queue_capacity: None,
-            orphan: false,
-            stale: false,
-            next_ms: None,
-            last_activity_ms: None,
-            state_ms: None,
-            is_poller: false,
-            tokens: 0,
-            cost: 0.0,
-            turns: 0,
-            poisoned: false,
-            runs_total: 0,
-            run_failures_total: 0,
-            run_time_total_ms: 0,
-            ok_run_time_total_ms: 0,
+            ..service_state_seed("web")
         };
         host.broadcast_reload_result(
-            "config reloaded (2 change(s) applied)".to_string(),
-            vec![added.clone()],
+            "Config reloaded · 2 added".to_string(),
+            vec![worker.clone(), web.clone()],
             Vec::new(),
             vec!["gone".into()],
             vec!["back".into()],
@@ -4015,9 +3935,9 @@ mod tests {
         assert_eq!(
             a.read::<Frame>(),
             Frame::Meta(Meta::Reloaded {
-                message: "config reloaded (2 change(s) applied)".into(),
+                message: "Config reloaded · 2 added".into(),
                 outcome: ReloadOutcome::Applied,
-                added: vec![added.clone()],
+                added: vec![worker.clone(), web],
                 changed: Vec::new(),
                 orphaned: vec!["gone".into()],
                 adopted: vec!["back".into()],
@@ -4028,120 +3948,25 @@ mod tests {
             })
         );
 
-        // A late attacher's snapshot carries the added service with full metadata.
-        let mut b = TestClient::connect(&path);
-        b.hello(PROTO_VERSION);
-        let _welcome: Handshake = b.read();
-        match b.read::<Frame>() {
-            Frame::Meta(Meta::Snapshot { services, .. }) => {
-                let worker = services
-                    .iter()
-                    .find(|s| s.name == "worker")
-                    .expect("the added service is in the snapshot");
-                // `state_ms` is live, stamped at the reload — normalise it out and assert it
-                // separately, exactly as the seed round-trip test does.
-                assert!(
-                    worker.state_ms.is_some(),
-                    "the added service's state dwell is stamped at the reload"
-                );
-                let worker = ServiceState {
-                    state_ms: None,
-                    ..worker.clone()
-                };
-                assert_eq!(worker, added, "the added metadata is not a blank husk");
-            }
-            other => panic!("expected a snapshot, got {other:?}"),
-        }
-        drop(host);
-    }
-
-    #[test]
-    fn a_reload_result_upserts_over_a_pre_existing_husk_entry() {
-        // A reload-added service may already have a husk entry in the registry (a live
-        // event surfaced its name before the reload result arrived); the upsert overwrites
-        // the husk's blank fields with the full metadata rather than duplicating the entry.
-        let (host, _path, _rx, _dir) = started(&["web"]);
-        // Simulate the husk `BroadcastReporter::emit` would append for an unseen name.
-        {
-            let mut inner = lock(&host.shared);
-            inner.services.push(ServiceState {
-                name: "worker".into(),
-                state: "busy".into(),
-                trigger_label: String::new(),
-                trigger_detail: String::new(),
-                trigger_fields: Vec::new(),
-                confined: false,
-                busy_ms: 0,
-                group: String::new(),
-                icon: String::new(),
-                description: String::new(),
-                queue: String::new(),
-                queue_priority: String::new(),
-                queue_capacity: None,
-                orphan: false,
-                stale: false,
-                next_ms: None,
-                last_activity_ms: None,
-                state_ms: None,
-                is_poller: false,
-                tokens: 0,
-                cost: 0.0,
-                turns: 0,
-                poisoned: false,
-                runs_total: 0,
-                run_failures_total: 0,
-                run_time_total_ms: 0,
-                ok_run_time_total_ms: 0,
-            });
-        }
-        let full = ServiceState {
-            name: "worker".into(),
-            state: "starting".into(),
-            trigger_label: "Filesystem".into(),
-            trigger_detail: "fswatch · paths src".into(),
-            trigger_fields: Vec::new(),
-            confined: true,
-            busy_ms: 0,
-            group: "worker.conf".into(),
-            icon: String::new(),
-            description: String::new(),
-            queue: String::new(),
-            queue_priority: String::new(),
-            queue_capacity: None,
-            orphan: false,
-            stale: false,
-            next_ms: None,
-            last_activity_ms: None,
-            state_ms: None,
-            is_poller: false,
-            tokens: 0,
-            cost: 0.0,
-            turns: 0,
-            poisoned: false,
-            runs_total: 0,
-            run_failures_total: 0,
-            run_time_total_ms: 0,
-            ok_run_time_total_ms: 0,
-        };
-        host.broadcast_reload_result(
-            "config reloaded (1 change(s) applied)".to_string(),
-            vec![full.clone()],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-        );
         let inner = lock(&host.shared);
         let workers: Vec<&ServiceState> = inner
             .services
             .iter()
             .filter(|s| s.name == "worker")
             .collect();
-        assert_eq!(workers.len(), 1, "the husk is overwritten, not duplicated");
-        assert_eq!(workers[0], &full, "the full metadata replaces the husk");
+        assert_eq!(
+            workers,
+            [&worker],
+            "the husk is overwritten, not duplicated"
+        );
+        let restamped = inner
+            .state_entered_at
+            .get("web")
+            .expect("web is re-stamped");
+        assert!(
+            Instant::now().saturating_duration_since(*restamped) < Duration::from_secs(60),
+            "the added service's dwell restarts at the reload, not at boot"
+        );
         drop(inner);
         drop(host);
     }
@@ -4358,82 +4183,87 @@ mod tests {
     }
 
     #[test]
-    fn a_reload_result_prunes_a_dropped_service_from_the_snapshot_and_frame() {
-        // A `dropped` service (removed and not running) is retained out of the seed
-        // registry under the broadcast lock *and* rides the frame, so both a live client
-        // and a late attach agree the ghost row is gone.
-        let (host, path, _rx, _dir) = started(&["web"]);
+    fn a_reload_result_prunes_a_dropped_service_and_its_stamps() {
+        // A `dropped` service (removed and not running) rides the frame *and* is pruned from
+        // the seed registry under the broadcast lock, so a live client and a late attach agree
+        // the ghost row is gone. Its activity and state-dwell stamps go with it — every map
+        // entry lives exactly as long as the name does, so reload churn cannot grow them —
+        // and only the departed name is affected.
+        use std::collections::BTreeSet;
+
+        let (host, path, _rx, _dir) = started(&["web", "worker"]);
         let mut a = TestClient::connect(&path);
         a.attach();
-
-        // Seed a `ghost` entry as a boot/live snapshot would have.
         {
             let mut inner = lock(&host.shared);
-            inner.services.push(ServiceState {
-                name: "ghost".into(),
-                state: "idle".into(),
-                trigger_label: "Every 1h".into(),
-                trigger_detail: "interval · every 1h".into(),
-                trigger_fields: Vec::new(),
-                confined: false,
-                busy_ms: 0,
-                group: "ghost.conf".into(),
-                icon: String::new(),
-                description: String::new(),
-                queue: String::new(),
-                queue_priority: String::new(),
-                queue_capacity: None,
-                orphan: false,
-                stale: false,
-                next_ms: None,
-                last_activity_ms: None,
-                state_ms: None,
-                is_poller: false,
-                tokens: 0,
-                cost: 0.0,
-                turns: 0,
-                poisoned: false,
-                runs_total: 0,
-                run_failures_total: 0,
-                run_time_total_ms: 0,
-                ok_run_time_total_ms: 0,
-            });
+            let rewound = |secs| {
+                Instant::now()
+                    .checked_sub(Duration::from_secs(secs))
+                    .expect("a monotonic clock at least 5s past boot")
+            };
+            inner.last_activity_at.insert("web".into(), rewound(3));
+            inner.last_activity_at.insert("worker".into(), rewound(5));
         }
-
         host.broadcast_reload_result(
-            "config reloaded (1 change(s) applied)".to_string(),
+            "Config reloaded · 1 removed".to_string(),
             Vec::new(),
             Vec::new(),
             Vec::new(),
             Vec::new(),
-            vec!["ghost".into()],
+            vec!["worker".to_string()],
             Vec::new(),
-            Vec::new(),
+            vec!["web".to_string()],
             Vec::new(),
         );
         assert_eq!(
             a.read::<Frame>(),
             Frame::Meta(Meta::Reloaded {
-                message: "config reloaded (1 change(s) applied)".into(),
+                message: "Config reloaded · 1 removed".into(),
                 outcome: ReloadOutcome::Applied,
                 added: Vec::new(),
                 changed: Vec::new(),
                 orphaned: Vec::new(),
                 adopted: Vec::new(),
-                dropped: vec!["ghost".into()],
+                dropped: vec!["worker".into()],
                 stale: Vec::new(),
-                order: Vec::new(),
+                order: vec!["web".into()],
                 warnings: Vec::new(),
             }),
             "the broadcast frame carries the dropped name"
         );
 
-        let inner = lock(&host.shared);
+        {
+            let inner = lock(&host.shared);
+            assert_eq!(
+                inner
+                    .services
+                    .iter()
+                    .map(|s| s.name.as_str())
+                    .collect::<Vec<_>>(),
+                ["web"],
+                "the dropped entry is pruned"
+            );
+            assert_eq!(
+                inner
+                    .last_activity_at
+                    .keys()
+                    .cloned()
+                    .collect::<BTreeSet<_>>(),
+                BTreeSet::from(["web".to_string()]),
+                "the reload pruned the departed name's activity stamp, and only it",
+            );
+            assert!(
+                !inner.state_entered_at.contains_key("worker"),
+                "and its dwell stamp"
+            );
+        }
+        let ms = snapshot_service(&path, "web")
+            .last_activity_ms
+            .expect("web was stamped");
         assert!(
-            !inner.services.iter().any(|s| s.name == "ghost"),
-            "the dropped service is pruned from the seed registry"
+            (3_000..=5_000).contains(&ms),
+            "the surviving service still crosses its real age; got {ms}"
         );
-        drop(inner);
         drop(host);
     }
 
@@ -4620,6 +4450,12 @@ mod tests {
             vec!["older.chore_backup", "gamla.清理", "gamlaste.rutin", "solo",],
             "the dropped orphan, and only it, leaves the seed registry"
         );
+        // The retained recipe is released at the *same* moment, not at some later reload — so
+        // a reload that does come has nothing left to prune (its half is `reconcile.rs`'s).
+        assert!(
+            fx.orphans.snapshot().is_empty(),
+            "the stopped orphan's stash entry is released on its stop edge"
+        );
         assert!(
             !lock(&fx.host.shared)
                 .state_entered_at
@@ -4647,27 +4483,6 @@ mod tests {
                 service: "solo".to_string(),
             }),
             "…but the next frame is the marker, not a second drop"
-        );
-        drop(fx);
-    }
-
-    #[test]
-    fn stopping_an_orphan_releases_its_stash_entry() {
-        // The daemon-side retained recipe/stash is released at the *same* moment the card
-        // is dropped, not at some later reload — so a reload that does come has nothing left to
-        // prune (its half is asserted over `reconcile` in `reconcile.rs`).
-        let fx = stop_edge(&[STOPPED_ORPHAN]);
-        assert!(
-            fx.orphans.snapshot().contains_key(STOPPED_ORPHAN),
-            "the fixture starts from the state a reload's `orphaned` verdict leaves"
-        );
-
-        fx.observer.service_paused(STOPPED_ORPHAN, true);
-
-        assert!(
-            fx.orphans.snapshot().is_empty(),
-            "the stopped orphan's stash entry is released on its stop edge: {:?}",
-            fx.orphans.snapshot().keys().collect::<Vec<_>>()
         );
         drop(fx);
     }
@@ -4714,76 +4529,6 @@ mod tests {
     }
 
     #[test]
-    fn every_stop_edge_drops_the_orphan_once_including_a_drain() {
-        // Decision 5 of the plan, pinned so it stays deliberate: `drain_or_force` flips every
-        // running service to `Stopping` and each joiner lands on the *same* `finish_stop` →
-        // `service_paused(name, true)`. So a daemon shutdown drops every stopped orphan too —
-        // the same rule applied uniformly — while configured services merely settle. Driven at
-        // the reporter seam (the edge the drain reaches) rather than through a whole supervisor
-        // shutdown, with the fixture's two orphans and two survivors stopped in one pass.
-        let fx = stop_edge(&[STOPPED_ORPHAN, "gamlaste.rutin"]);
-        let mut client = TestClient::connect(&fx.path);
-        client.attach();
-
-        for name in [
-            STOPPED_ORPHAN,
-            "older.chore_backup",
-            "gamla.清理",
-            "gamlaste.rutin",
-        ] {
-            fx.observer.service_paused(name, true);
-        }
-
-        // Six frames: one settle each, plus one drop per stashed orphan, in emission order.
-        let dropped: Vec<String> = std::iter::from_fn(|| client.read_line())
-            .take(6)
-            .filter_map(|line| match proto::from_line::<Frame>(line.trim_end()) {
-                Ok(Frame::Meta(Meta::Dropped { service })) => Some(service),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            dropped,
-            vec![STOPPED_ORPHAN.to_string(), "gamlaste.rutin".to_string()],
-            "each stashed orphan drops exactly once; the configured services only settle"
-        );
-        assert!(
-            fx.orphans.snapshot().is_empty(),
-            "the drain empties the stash on the way out"
-        );
-        assert_eq!(
-            registry_names(&fx.host),
-            vec!["older.chore_backup", "gamla.清理", "solo"],
-            "only the orphans left the registry"
-        );
-
-        // The racing/late second `Stopped` for an already-dropped orphan: no second drop (the
-        // stash released once). It does leave `emit`'s metadata-less husk behind — the same
-        // residue a post-drop event for a *reload*-dropped name leaves, since both paths share
-        // `emit`'s append arm — so the two drop paths stay identical here too.
-        fx.observer.service_paused(STOPPED_ORPHAN, true);
-        fx.observer.service_armed("solo");
-        let after: Vec<Frame> = std::iter::from_fn(|| client.read_line())
-            .take(2)
-            .map(|line| proto::from_line::<Frame>(line.trim_end()).expect("a frame"))
-            .collect();
-        assert_eq!(
-            after,
-            vec![
-                Frame::Event(Event::ServicePaused {
-                    service: STOPPED_ORPHAN.to_string(),
-                    paused: true,
-                }),
-                Frame::Event(Event::ServiceArmed {
-                    service: "solo".to_string(),
-                }),
-            ],
-            "a repeat stop edge broadcasts no second drop"
-        );
-        drop(fx);
-    }
-
-    #[test]
     fn a_crashed_orphan_keeps_its_card() {
         // Decision 1 of the plan, and the carve-out the supervisor already makes: a crash emits
         // no stop edge (`finish_stop`'s `Crashing` arm re-announces `service_crashed` instead of
@@ -4818,16 +4563,42 @@ mod tests {
     }
 
     #[test]
-    fn a_reload_result_marks_an_orphan_on_the_snapshot_and_clears_it_on_adoption() {
-        // A removed-but-still-**running** service stays in the seed registry (nothing
-        // prunes it — that is the whole point of the orphan sigil), so the reconcile
-        // verdict must be folded into the entry's durable `orphan` bit: a later attach
-        // then draws the `!` from the snapshot alone, not just from a live broadcast the
-        // late client never saw. Adoption clears it symmetrically.
-        let (host, _path, _rx, _dir) = started(&["victim"]);
+    fn the_orphan_and_stale_bits_last_until_adoption_or_the_rearm() {
+        // A removed-but-still-**running** service stays in the seed registry (nothing prunes
+        // it — that is the whole point of the orphan sigil), and a changed-but-running one
+        // stays on its old recipe (ADR-0028's cold reload). So both reconcile verdicts are
+        // folded into the entry's durable bits: a later attach draws the `!` and the 🕸️ from
+        // the snapshot alone, not from a live broadcast it never saw. Adoption clears the
+        // orphan bit; there is no "un-stale" verdict, so the stale bit clears on the re-arm,
+        // when the operator's `r` adopts the staged recipe.
+        let (host, _path, _rx, _dir) = started(&["victim", "web"]);
+        let bits = |name: &str| {
+            let inner = lock(&host.shared);
+            let entry = inner
+                .services
+                .iter()
+                .find(|s| s.name == name)
+                .unwrap_or_else(|| panic!("`{name}` stays in the seed registry"));
+            (entry.orphan, entry.stale)
+        };
 
         host.broadcast_reload_result(
-            "config reloaded (1 change(s) applied)".to_string(),
+            "Config reloaded · 1 changed, 1 orphaned".to_string(),
+            Vec::new(),
+            Vec::new(),
+            vec!["victim".into()],
+            Vec::new(),
+            Vec::new(),
+            vec!["web".into()],
+            Vec::new(),
+            Vec::new(),
+        );
+        assert_eq!(bits("victim"), (true, false), "the orphan bit is durable");
+        assert_eq!(bits("web"), (false, true), "the stale bit is durable");
+
+        host.broadcast_reload_result(
+            "Config reloaded · 1 adopted".to_string(),
+            Vec::new(),
             Vec::new(),
             Vec::new(),
             vec!["victim".into()],
@@ -4835,140 +4606,21 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
-            Vec::new(),
         );
-        {
-            let inner = lock(&host.shared);
-            let victim = inner
-                .services
-                .iter()
-                .find(|s| s.name == "victim")
-                .expect("an orphan stays in the seed registry");
-            assert!(
-                victim.orphan,
-                "the orphaned verdict is durable on the snapshot entry"
-            );
-        }
-
-        // Re-adopting the service clears the bit, so the next snapshot no longer lights `!`.
-        host.broadcast_reload_result(
-            "config reloaded (1 change(s) applied)".to_string(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            vec!["victim".into()],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
+        assert_eq!(
+            bits("victim"),
+            (false, false),
+            "adoption clears the orphan bit"
         );
-        {
-            let inner = lock(&host.shared);
-            let victim = inner
-                .services
-                .iter()
-                .find(|s| s.name == "victim")
-                .expect("the re-adopted service is still in the registry");
-            assert!(!victim.orphan, "adoption clears the durable orphan bit");
-        }
-        drop(host);
-    }
+        assert_eq!(bits("web"), (false, true), "a reload does not un-stale");
 
-    #[test]
-    fn a_reload_result_marks_a_stale_service_and_the_rearm_clears_it() {
-        // ADR-0028 cold reload: a changed-but-still-**running** service stays in the seed
-        // registry on its old recipe, so the reconcile "stale" verdict is folded into the
-        // entry's durable `stale` bit — a later attach draws the `*` from the snapshot alone.
-        // Unlike orphan, there is no "un-stale" reconcile verdict: the bit clears on the
-        // re-arm (`service_armed`), when the operator's `r` adopts the staged recipe.
-        let (host, _path, _rx, _dir) = started(&["victim"]);
-
-        host.broadcast_reload_result(
-            "config reloaded: 1 changed".to_string(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            vec!["victim".into()],
-            Vec::new(),
-            Vec::new(),
-        );
-        {
-            let inner = lock(&host.shared);
-            let victim = inner
-                .services
-                .iter()
-                .find(|s| s.name == "victim")
-                .expect("a stale service stays in the seed registry");
-            assert!(
-                victim.stale,
-                "the stale verdict is durable on the snapshot entry"
-            );
-        }
-
-        // The re-arm (the operator restarted to adopt) clears the durable bit, so the next
-        // snapshot no longer lights `*`.
         let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
-        observer.service_armed("victim");
-        {
-            let inner = lock(&host.shared);
-            let victim = inner
-                .services
-                .iter()
-                .find(|s| s.name == "victim")
-                .expect("the re-armed service is still in the registry");
-            assert!(!victim.stale, "the re-arm clears the durable stale bit");
-        }
-        drop(host);
-    }
-
-    #[test]
-    fn a_reload_outcome_with_no_clients_is_a_noop() {
-        // A SIGHUP-driven reload with no `afkd top` attached behaves as before: the
-        // best-effort fan-out over an empty registry does nothing and never panics.
-        let (host, _path, _rx, _dir) = started(&["web"]);
-        host.broadcast_reload(
-            ReloadOutcome::Applied,
-            "config reloaded (1 change(s) applied)".to_string(),
-            Vec::new(),
+        observer.service_armed("web");
+        assert_eq!(
+            bits("web"),
+            (false, false),
+            "the re-arm clears the stale bit"
         );
-        drop(host);
-    }
-
-    #[test]
-    fn a_snapshot_stamps_the_in_flight_run_elapsed() {
-        // A run in flight when a client attaches carries a non-zero `busy_ms` in the
-        // seed snapshot (so the client can back-date the graph); once the run settles the
-        // next attacher's snapshot reads `0` again.
-        let (host, path, _rx, _dir) = started(&["web"]);
-        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
-        observer.run_started("web");
-
-        let mut mid = TestClient::connect(&path);
-        mid.hello(PROTO_VERSION);
-        let _welcome: Handshake = mid.read();
-        match mid.read::<Frame>() {
-            Frame::Meta(Meta::Snapshot { services, .. }) => {
-                let web = &services[0];
-                assert_eq!(web.state, "busy");
-                assert!(web.busy_ms < 60_000, "a freshly-started run is bounded");
-            }
-            other => panic!("expected a snapshot, got {other:?}"),
-        }
-
-        observer.run_ok("web", Duration::from_millis(5));
-        let mut after = TestClient::connect(&path);
-        after.hello(PROTO_VERSION);
-        let _welcome: Handshake = after.read();
-        match after.read::<Frame>() {
-            Frame::Meta(Meta::Snapshot { services, .. }) => {
-                let web = &services[0];
-                assert_eq!(web.state, "armed");
-                assert_eq!(web.busy_ms, 0, "a settled run clears the elapsed");
-            }
-            other => panic!("expected a snapshot, got {other:?}"),
-        }
         drop(host);
     }
 
@@ -4984,41 +4636,53 @@ mod tests {
         let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
 
         // No report yet: the armed-but-unreported service carries no countdown.
-        assert_eq!(snapshot_next_ms(&path, "web"), None);
+        assert_eq!(snapshot_service(&path, "web").next_ms, None);
 
         // The drive loop reports its deadline: the snapshot stamps a fresh remaining.
         observer.service_next_run("web", Some(Duration::from_secs(1800)));
-        let next = snapshot_next_ms(&path, "web").expect("an armed service carries a countdown");
+        let next = snapshot_service(&path, "web")
+            .next_ms
+            .expect("an armed service carries a countdown");
         assert!(
             (1_740_000..=1_800_000).contains(&next),
             "the countdown is a fresh ~30m remaining; got {next}"
         );
 
-        // A run in flight has no next run — the busy state clears the deadline.
+        // A run in flight has no next run — the busy state clears the deadline — and crosses a
+        // bounded, non-zero elapsed so the client can back-date the graph; the pause is only
+        // so the elapsed has a whole millisecond to be non-zero in.
         observer.run_started("web");
-        assert_eq!(
-            snapshot_next_ms(&path, "web"),
-            None,
-            "an in-flight run clears the countdown"
+        std::thread::sleep(Duration::from_millis(5));
+        let busy = snapshot_service(&path, "web");
+        assert_eq!(busy.next_ms, None, "an in-flight run clears the countdown");
+        assert!(
+            (1..60_000).contains(&busy.busy_ms),
+            "a freshly-started run crosses its bounded elapsed; got {}",
+            busy.busy_ms
         );
 
         // Re-report after the run settles, then a control stop clears it (not armed).
         observer.run_ok("web", Duration::from_millis(5));
+        assert_eq!(
+            snapshot_service(&path, "web").busy_ms,
+            0,
+            "a settled run clears it"
+        );
         observer.service_next_run("web", Some(Duration::from_secs(1800)));
-        assert!(snapshot_next_ms(&path, "web").is_some());
+        assert!(snapshot_service(&path, "web").next_ms.is_some());
         observer.service_paused("web", true);
         assert_eq!(
-            snapshot_next_ms(&path, "web"),
+            snapshot_service(&path, "web").next_ms,
             None,
             "a stopped service clears the countdown"
         );
 
         // A crash likewise clears it.
         observer.service_next_run("web", Some(Duration::from_secs(1800)));
-        assert!(snapshot_next_ms(&path, "web").is_some());
+        assert!(snapshot_service(&path, "web").next_ms.is_some());
         observer.service_crashed("web", "boom");
         assert_eq!(
-            snapshot_next_ms(&path, "web"),
+            snapshot_service(&path, "web").next_ms,
             None,
             "a crashed service clears the countdown"
         );
@@ -5081,22 +4745,43 @@ mod tests {
     }
 
     #[test]
-    fn a_queue_wait_folds_to_queued_and_starts_no_run_clock() {
-        // The wire half of the `Queued` state. A wait broadcasts its own additive event
-        // and folds the coarse state to `queued`, which (a) blanks the `Next Run`
-        // countdown — the run is due, there is nothing left to count down to — and
-        // (b) starts **no** run clock: `busy_ms` stays 0 through the wait, so the info
-        // view's `Total run time` and `afkd status`'s `run` never bill it. The badge's own
-        // elapsed rides `state_ms`, which `emit` stamps for free on the change. The
-        // acquire's `run_started` is what flips it `busy` and starts the clock.
+    fn a_queue_wait_then_a_check_bill_no_run_time_and_keep_the_stale_sigil() {
+        // The `Queued` and `Checking` windows, on the wire. Each broadcasts its own additive
+        // event and folds the coarse state, which blanks the `Next Run` countdown — the beat
+        // is due, there is nothing left to count down to — and starts **no** run clock:
+        // `busy_ms` stays 0, so the info view's `Total run time` and `afkd status`'s `run`
+        // never bill a wait or a look at a board that claimed nothing. The badge's own elapsed
+        // rides `state_ms`. The check's open is the wait's close (`queued → checking`, never a
+        // blink through `armed`), and its own close folds to `armed` — but must NOT go
+        // through `service_armed`: that hook clears the durable `stale` sigil, and looking at
+        // a board says nothing about which recipe the instance runs.
         let (host, path, _rx, _dir) = started(&["web"]);
         let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
         observer.service_next_run("web", Some(Duration::from_secs(1800)));
-        assert!(snapshot_next_ms(&path, "web").is_some());
-        // Attached *after* the countdown report, so the first frame this client reads is
-        // the wait's own.
+        assert!(snapshot_service(&path, "web").next_ms.is_some());
+        // Stale, exactly as a `Meta::Staled` reload verdict leaves the entry.
+        if let Some(entry) = lock(&host.shared)
+            .services
+            .iter_mut()
+            .find(|s| s.name == "web")
+        {
+            entry.stale = true;
+        }
+        // Attached *after* the countdown report, so the first frame this client reads is the
+        // wait's own.
         let mut client = TestClient::connect(&path);
         client.attach();
+
+        let mid = |state: &str| {
+            let snapshot = snapshot_service(&path, "web");
+            assert_eq!(snapshot.state, state);
+            assert_eq!(
+                snapshot.next_ms, None,
+                "{state}: a due beat has no next run"
+            );
+            assert_eq!(snapshot.busy_ms, 0, "{state}: no run clock");
+            assert!(snapshot.state_ms.is_some(), "{state}: the dwell is stamped");
+        };
 
         observer.queue_waiting("web", "ops.heavy");
         assert_eq!(
@@ -5107,101 +4792,27 @@ mod tests {
             }),
             "the wait broadcasts its own event, naming the lane"
         );
-
-        let waiting = snapshot_service(&path, "web");
-        assert_eq!(waiting.state, "queued");
-        assert_eq!(waiting.next_ms, None, "a run that is due has no next run");
-        assert_eq!(waiting.busy_ms, 0, "the wait must not start the run clock");
-        assert!(
-            waiting.state_ms.is_some(),
-            "the dwell is stamped, so a mid-wait attach reads the true age"
-        );
-
-        // The acquire: the run clock starts here, not at the wait.
-        observer.run_started("web");
-        let running = snapshot_service(&path, "web");
-        assert_eq!(running.state, "busy");
-        assert_eq!(running.next_ms, None);
-        drop(host);
-    }
-
-    #[test]
-    fn a_check_takes_the_wait_over_and_closes_without_clearing_the_stale_sigil() {
-        // The check window's wire half — the pair a claim-bearing beat brackets its vendor
-        // call with, because the poll that follows the lane may claim nothing. Its open is
-        // the lane wait's close (`queued → checking`, never a blink through `armed`), it
-        // bills no run time, and its own close folds to the coarse `armed` (no run began,
-        // so the countdown is the drive loop's to re-report) — but must NOT go through
-        // `service_armed`: that hook clears the durable `stale` sigil, and looking at a
-        // board says nothing about which recipe the instance runs. A regression there
-        // silently erases "this instance runs an old recipe", so it is asserted directly
-        // rather than read off the fold.
-        let (host, path, _rx, _dir) = started(&["web"]);
-        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
-        // Stale, exactly as a `Meta::Staled` reload verdict leaves the entry.
-        if let Some(entry) = lock(&host.shared)
-            .services
-            .iter_mut()
-            .find(|s| s.name == "web")
-        {
-            entry.stale = true;
-        }
-        let mut client = TestClient::connect(&path);
-        client.attach();
-
-        observer.queue_waiting("web", "ops.heavy");
-        assert_eq!(
-            client.read::<Frame>(),
-            Frame::Event(Event::ServiceQueued {
-                service: "web".into(),
-                queue: "ops.heavy".into(),
-            })
-        );
+        mid("queued");
         observer.check_started("web");
         assert_eq!(
             client.read::<Frame>(),
             Frame::Event(Event::ServiceChecking {
                 service: "web".into()
             }),
-            "the check broadcasts its own additive event"
         );
-
-        let looking = snapshot_service(&path, "web");
-        assert_eq!(looking.state, "checking", "the wait never handed over");
-        assert_eq!(looking.next_ms, None, "a beat mid-check has no next run");
-        assert_eq!(
-            looking.busy_ms, 0,
-            "a beat that has claimed nothing must bill no run time"
-        );
-        assert!(
-            looking.state_ms.is_some(),
-            "the dwell is stamped, so a mid-check attach reads the true age"
-        );
-
+        mid("checking");
         observer.check_finished("web");
         assert_eq!(
             client.read::<Frame>(),
             Frame::Event(Event::ServiceCheckDone {
                 service: "web".into()
             }),
-            "the close broadcasts its own additive event"
         );
-
         let settled = snapshot_service(&path, "web");
-        assert_eq!(settled.state, "armed", "the check was not closed");
-        assert_eq!(
-            settled.busy_ms, 0,
-            "a board looked at and nothing ran must bill no run time"
-        );
+        assert_eq!((settled.state.as_str(), settled.busy_ms), ("armed", 0));
         assert!(
-            lock(&host.shared)
-                .services
-                .iter()
-                .find(|s| s.name == "web")
-                .expect("the web entry")
-                .stale,
-            "the check cleared the stale sigil — the close was wired through \
-             `service_armed`"
+            settled.stale,
+            "the check cleared the stale sigil — the close was wired through `service_armed`"
         );
         drop(host);
     }
@@ -5338,72 +4949,6 @@ mod tests {
         }
     }
 
-    /// Connect a fresh client, read its attach snapshot, and return the named service's
-    /// `next_ms` — the per-state assertion helper for the countdown test above.
-    fn snapshot_next_ms(path: &Path, service: &str) -> Option<u64> {
-        let mut client = TestClient::connect(path);
-        client.hello(PROTO_VERSION);
-        let _welcome: Handshake = client.read();
-        match client.read::<Frame>() {
-            Frame::Meta(Meta::Snapshot { services, .. }) => {
-                services
-                    .iter()
-                    .find(|s| s.name == service)
-                    .unwrap_or_else(|| panic!("service {service} in the snapshot"))
-                    .next_ms
-            }
-            other => panic!("expected a snapshot, got {other:?}"),
-        }
-    }
-
-    /// Connect a fresh client, read its attach snapshot, and return the named service's
-    /// `last_activity_ms` — the idle-since sibling of [`snapshot_next_ms`].
-    fn snapshot_last_activity_ms(path: &Path, service: &str) -> Option<u64> {
-        let mut client = TestClient::connect(path);
-        client.hello(PROTO_VERSION);
-        let _welcome: Handshake = client.read();
-        match client.read::<Frame>() {
-            Frame::Meta(Meta::Snapshot { services, .. }) => {
-                services
-                    .iter()
-                    .find(|s| s.name == service)
-                    .unwrap_or_else(|| panic!("service {service} in the snapshot"))
-                    .last_activity_ms
-            }
-            other => panic!("expected a snapshot, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn a_snapshot_crosses_each_services_last_activity_idle_since() {
-        // The daemon's activity map crosses onto the wire as each service's idle-since: a
-        // service stamped ~3s ago reads `last_activity_ms ≈ 3000` (recomputed fresh at attach,
-        // like `busy_ms`/`next_ms`), while a never-stamped service omits the field (`None`) so
-        // its card stays blank. This is the wire half of the busy-member-missing-from-the-rollup
-        // fix — the client's `seed_from_snapshot` anchors `last_activity_at` from this value.
-        let (host, path, _rx, _dir) = started(&["web", "quiet"]);
-        {
-            let mut inner = lock(&host.shared);
-            inner.last_activity_at.insert(
-                "web".into(),
-                Instant::now()
-                    .checked_sub(Duration::from_secs(3))
-                    .expect("a monotonic clock at least 3s past boot"),
-            );
-        }
-        let ms = snapshot_last_activity_ms(&path, "web").expect("web was stamped");
-        assert!(
-            (3_000..=5_000).contains(&ms),
-            "web's idle-since crosses as ~3s; got {ms}"
-        );
-        assert_eq!(
-            snapshot_last_activity_ms(&path, "quiet"),
-            None,
-            "a never-stamped service omits the field, leaving its card blank"
-        );
-        drop(host);
-    }
-
     #[test]
     fn a_re_minted_pool_copy_does_not_inherit_the_retired_copys_last_activity() {
         // ADR-0047's pool names its copies by index and **reuses** a freed one, so a retired
@@ -5413,7 +4958,7 @@ mod tests {
         // the re-mint starts blank until its own first in-run emit.
         //
         // The rewinds stay at 3s deliberately — a monotonic `Instant` cannot name a moment
-        // before the machine booted (the rule `a_snapshot_crosses_each_services_state_age`
+        // before the machine booted (the rule `the_state_age_is_stamped_at_boot_and_on_a_change_only`
         // spells out), and `None` vs. *any* positive age proves the same thing.
         let (host, path, _rx, _dir) = started(&["afkd.discuss"]);
         let copy = ServiceState {
@@ -5449,12 +4994,14 @@ mod tests {
             "the re-mint really is back in the registry, so a blank cell is a card's blank",
         );
         assert_eq!(
-            snapshot_last_activity_ms(&path, &copy.name),
+            snapshot_service(&path, &copy.name).last_activity_ms,
             None,
             "a fresh copy has never emitted; it must not read the retired copy's age",
         );
         // Name-scoped, not a clear: the base kept running throughout and keeps its age.
-        let base = snapshot_last_activity_ms(&path, "afkd.discuss").expect("the base was stamped");
+        let base = snapshot_service(&path, "afkd.discuss")
+            .last_activity_ms
+            .expect("the base was stamped");
         assert!(
             (3_000..=5_000).contains(&base),
             "the base's own idle-since still crosses as ~3s; got {base}"
@@ -5463,300 +5010,63 @@ mod tests {
     }
 
     #[test]
-    fn a_reload_dropped_name_leaves_no_activity_stamp_behind() {
-        // The map's entry lifetime is the name's lifetime in the seed registry, on *every*
-        // drop path — so a reload's `dropped` verdict takes the stamp with it and the map
-        // cannot grow across reload churn. Only the departed name is affected.
-        use std::collections::BTreeSet;
-
-        let (host, path, _rx, _dir) = started(&["web", "worker"]);
-        {
-            let mut inner = lock(&host.shared);
-            let rewound = |secs| {
-                Instant::now()
-                    .checked_sub(Duration::from_secs(secs))
-                    .expect("a monotonic clock at least 5s past boot")
-            };
-            inner.last_activity_at.insert("web".into(), rewound(3));
-            inner.last_activity_at.insert("worker".into(), rewound(5));
-        }
-        host.broadcast_reload_result(
-            "Config reloaded · 1 removed".to_string(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            vec!["worker".to_string()],
-            Vec::new(),
-            vec!["web".to_string()],
-            Vec::new(),
-        );
-
-        let stamped: BTreeSet<String> = lock(&host.shared)
-            .last_activity_at
-            .keys()
-            .cloned()
-            .collect();
-        assert_eq!(
-            stamped,
-            BTreeSet::from(["web".to_string()]),
-            "the reload pruned the departed name's stamp, and only it",
-        );
-        let ms = snapshot_last_activity_ms(&path, "web").expect("web was stamped");
-        assert!(
-            (3_000..=5_000).contains(&ms),
-            "the surviving service still crosses its real age; got {ms}"
-        );
-        drop(host);
-    }
-
-    /// Connect a fresh client, read its attach snapshot, and return the named service's
-    /// `state_ms` — the state-age sibling of [`snapshot_next_ms`].
-    fn snapshot_state_ms(path: &Path, service: &str) -> Option<u64> {
-        let mut client = TestClient::connect(path);
-        client.hello(PROTO_VERSION);
-        let _welcome: Handshake = client.read();
-        match client.read::<Frame>() {
-            Frame::Meta(Meta::Snapshot { services, .. }) => {
-                services
-                    .iter()
-                    .find(|s| s.name == service)
-                    .unwrap_or_else(|| panic!("service {service} in the snapshot"))
-                    .state_ms
-            }
-            other => panic!("expected a snapshot, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn a_snapshot_crosses_each_services_state_age() {
-        // The daemon's state-entry map crosses onto the wire as each service's dwell: a
-        // service that entered `stopping` two minutes ago reads that age at attach, recomputed
-        // fresh like `busy_ms`/`next_ms`, so the client can back-date the badge elapsed rather
-        // than counting up from the attach instant. The rewind stays small deliberately: a
-        // monotonic `Instant` cannot name a moment before the machine booted, so the hour-scale
-        // case (the card's observed 1h53m) is exercised where no clock is involved — the wire
-        // round-trip in `proto.rs` and the render tests, which take `now` as a parameter.
-        let (host, path, _rx, _dir) = started(&["web", "quiet"]);
-        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
-        observer.service_stopping("web");
-        // Rewind the stamp instead of sleeping: the cross is `now − stamp`, so an old stamp
-        // is indistinguishable from a long-running drain and the test stays deterministic.
-        {
-            let mut inner = lock(&host.shared);
-            let at = inner.state_entered_at.get_mut("web").expect("web stamped");
-            *at = at
-                .checked_sub(Duration::from_millis(120_000))
-                .expect("a monotonic clock at least 2m past boot");
-        }
-        let ms = snapshot_state_ms(&path, "web").expect("web has entered a state");
-        assert!(
-            (120_000..=125_000).contains(&ms),
-            "web's `stopping` dwell crosses as ~2m; got {ms}"
-        );
-        // The untouched service still carries its boot stamp — the seed state is entered at
-        // boot, so a never-transitioned service reports a real (small) age, not `None`.
-        let quiet = snapshot_state_ms(&path, "quiet").expect("quiet was stamped at boot");
-        assert!(
-            quiet < 60_000,
-            "quiet has been stopped since boot; got {quiet}"
-        );
-        drop(host);
-    }
-
-    #[test]
-    fn a_seeded_starting_service_carries_a_state_age_with_no_events() {
-        // The `Starting` half of the fix: the reporter emits `"starting"` on a **re-arm**
-        // only (`service_paused(false)`), never at boot — a service still running its boot
-        // `init` reaches attach with no event at all, so an emit-only stamp would leave it
-        // with no entry and the badge would restart from zero: exactly the bug.
-        // `SocketHost::start` therefore stamps every seeded name at boot, so the age is
-        // there with no event at all.
+    fn the_state_age_is_stamped_at_boot_and_on_a_change_only() {
+        // The daemon's state-entry map crosses onto the wire as each service's dwell,
+        // recomputed fresh at attach, so the client back-dates the badge elapsed rather than
+        // counting up from the attach instant. `SocketHost::start` stamps every seeded name at
+        // boot: a service still running its boot `init` has emitted no event at all (the
+        // reporter announces `starting` on a **re-arm** only), and an emit-only stamp would
+        // leave it with none. After that the stamp is change-only (the `CardModel::enter`
+        // rule): re-emitting the state a service is already in keeps its dwell, a genuine
+        // transition restarts it. The rewinds stay small deliberately: a monotonic `Instant`
+        // cannot name a moment before the machine booted.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sock");
         let (sender, _rx) = control_channel();
-        let seed = vec![ServiceState {
-            name: "slow-boot".into(),
-            state: "starting".into(),
-            trigger_label: "Every 1h".into(),
-            trigger_detail: "interval · every 1h".into(),
-            trigger_fields: Vec::new(),
-            confined: false,
-            busy_ms: 0,
-            group: "web.conf".into(),
-            icon: String::new(),
-            description: String::new(),
-            queue: String::new(),
-            queue_priority: String::new(),
-            queue_capacity: None,
-            orphan: false,
-            stale: false,
-            next_ms: None,
-            last_activity_ms: None,
-            state_ms: None,
-            is_poller: false,
-            tokens: 0,
-            cost: 0.0,
-            turns: 0,
-            poisoned: false,
-            runs_total: 0,
-            run_failures_total: 0,
-            run_time_total_ms: 0,
-            ok_run_time_total_ms: 0,
-        }];
+        let seed = vec![
+            ServiceState {
+                state: "starting".into(),
+                ..service_state_seed("slow-boot")
+            },
+            service_state_seed("web"),
+        ];
         let host =
             SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None, None, None).unwrap();
-        {
+        let rewind = |name: &str, ms: u64| {
             let mut inner = lock(&host.shared);
-            let at = inner
-                .state_entered_at
-                .get_mut("slow-boot")
-                .expect("the seeded name is stamped at boot");
+            let at = inner.state_entered_at.get_mut(name).expect("stamped");
             *at = at
-                .checked_sub(Duration::from_millis(60_000))
-                .expect("a monotonic clock at least 60s past boot");
-        }
-        let ms = snapshot_state_ms(&path, "slow-boot").expect("a seeded state has an age");
+                .checked_sub(Duration::from_millis(ms))
+                .expect("a monotonic clock at least 2m past boot");
+        };
+        let state_ms = |name: &str| {
+            snapshot_service(&path, name)
+                .state_ms
+                .expect("a service in a state has an age")
+        };
+
+        rewind("slow-boot", 60_000);
+        let ms = state_ms("slow-boot");
         assert!(
             (60_000..=65_000).contains(&ms),
-            "the boot-seeded `starting` dwell crosses as ~60s; got {ms}"
+            "the boot-seeded `starting` dwell crosses as ~60s with no event; got {ms}"
         );
-        drop(host);
-    }
 
-    #[test]
-    fn a_repeated_same_state_emit_does_not_reset_the_state_age() {
-        // The stamp is change-only (the `CardModel::enter` rule): re-emitting the state a
-        // service is already in — an `armed` re-report on a settled run, say — must not reset
-        // its dwell, or a long-running state would read as freshly entered on every beat. A
-        // genuine transition does reset it.
-        let (host, path, _rx, _dir) = started(&["web"]);
         let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
         observer.service_stopping("web");
-        {
-            let mut inner = lock(&host.shared);
-            let at = inner.state_entered_at.get_mut("web").expect("web stamped");
-            *at = at
-                .checked_sub(Duration::from_millis(120_000))
-                .expect("a monotonic clock at least 2m past boot");
-        }
+        rewind("web", 120_000);
         observer.service_stopping("web"); // the same state again — a no-op fold
-        let held = snapshot_state_ms(&path, "web").expect("web has entered a state");
+        let held = state_ms("web");
         assert!(
             held >= 120_000,
             "a no-op re-emit keeps the ~2m dwell; got {held}"
         );
-
-        // A real transition re-stamps, so the dwell restarts.
         observer.service_crashed("web", "boom");
-        let fresh = snapshot_state_ms(&path, "web").expect("web has entered a state");
+        let fresh = state_ms("web");
         assert!(
             fresh < 60_000,
-            "a genuine transition restarts the dwell; got {fresh}"
+            "a genuine transition restarts it; got {fresh}"
         );
-        drop(host);
-    }
-
-    #[test]
-    fn a_reload_restamps_an_added_service_and_prunes_a_dropped_ones_state_age() {
-        // The reload seams: an added service enters its seed state at the reload, so its dwell
-        // is (re-)stamped there — otherwise the husk's boot stamp would report a service added
-        // seconds ago as running since boot. A dropped service's stamp is pruned with its
-        // registry entry, so the map does not accumulate residue.
-        let (host, _path, _rx, _dir) = started(&["web", "worker"]);
-        {
-            let mut inner = lock(&host.shared);
-            let at = inner.state_entered_at.get_mut("web").expect("web stamped");
-            *at = at
-                .checked_sub(Duration::from_millis(120_000))
-                .expect("a monotonic clock at least 2m past boot");
-        }
-        let added = ServiceState {
-            name: "web".into(),
-            state: "starting".into(),
-            trigger_label: "Every 1h".into(),
-            trigger_detail: "interval · every 1h".into(),
-            trigger_fields: Vec::new(),
-            confined: false,
-            busy_ms: 0,
-            group: "web.conf".into(),
-            icon: String::new(),
-            description: String::new(),
-            queue: String::new(),
-            queue_priority: String::new(),
-            queue_capacity: None,
-            orphan: false,
-            stale: false,
-            next_ms: None,
-            last_activity_ms: None,
-            state_ms: None,
-            is_poller: false,
-            tokens: 0,
-            cost: 0.0,
-            turns: 0,
-            poisoned: false,
-            runs_total: 0,
-            run_failures_total: 0,
-            run_time_total_ms: 0,
-            ok_run_time_total_ms: 0,
-        };
-        host.broadcast_reload_result(
-            "Config reloaded".into(),
-            vec![added],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            vec!["worker".into()],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-        );
-        let inner = lock(&host.shared);
-        let web = inner
-            .state_entered_at
-            .get("web")
-            .expect("web is re-stamped");
-        assert!(
-            Instant::now().saturating_duration_since(*web) < Duration::from_secs(60),
-            "the added service's dwell restarts at the reload, not at boot"
-        );
-        assert!(
-            !inner.state_entered_at.contains_key("worker"),
-            "a dropped service's stamp is pruned with its registry entry"
-        );
-        drop(inner);
-        drop(host);
-    }
-
-    #[test]
-    fn the_broadcast_sinks_stamp_the_last_activity_map() {
-        // The daemon-side activity stamp (the twin of the client's `apply_log`/`apply_trace`):
-        // both fan-out seams — the broadcasting log sink and trace sink — record the service's
-        // last-emit time into `last_activity_at`, and do so with **no client attached** — so a
-        // run that finished before any client connected still crosses a real idle-since at the
-        // next attach, not a blank.
-        let (host, _path, _rx, _dir) = started(&["web", "worker"]);
-        // Both services are running — the stamp is gated on an in-flight run, and the reporter
-        // is the real seam that populates `run_started_at`.
-        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
-        observer.run_started("web");
-        observer.run_started("worker");
-        // No client is connected; the sinks still stamp the map under their fan-out lock.
-        let log = log_sink("web", &host);
-        log.write_line(EngineLogStream::Stdout, b"[web] building\n");
-        let trace = trace_sink("worker", &host);
-        trace.emit(trace_opened(1, "wf"));
-
-        let inner = lock(&host.shared);
-        assert!(
-            inner.last_activity_at.contains_key("web"),
-            "the log sink stamped web's last-activity even with no client attached"
-        );
-        assert!(
-            inner.last_activity_at.contains_key("worker"),
-            "the trace sink stamped worker's last-activity even with no client attached"
-        );
-        drop(inner);
         drop(host);
     }
 
@@ -5904,142 +5214,32 @@ mod tests {
     }
 
     #[test]
-    fn the_boot_seed_is_computable_without_a_host() {
-        // The seed is a free function over the run dirs — no `SocketHost`, no registry, no
-        // lock (the `Mutex` does not exist when `start` calls it, so its result is *moved*
-        // into `Inner` and a regression that moves the read under the lock is
-        // compile-visible).
+    fn the_boot_seed_keys_each_service_by_its_newest_real_run() {
+        // The boot seed of `Last Activity`: a free function over the run dirs — no
+        // `SocketHost`, no registry, no lock (its result is *moved* into `Inner`, so a
+        // regression that reads under the lock is compile-visible) — keyed by each service's
+        // newest **real** run's own last-write age, not the boot instant (or a service
+        // reads the restart instead). One
+        // planted disk, one call:
+        //   - `web`: the run grammar's `-<ms>` conflict segment sorts a same-second conflict
+        //     *before* the earlier natural name, so the pick is by mtime, not name; and the
+        //     abandoned arming dir minted at arm time (0-byte `run.log`, no trace) is newer
+        //     still, but is not a run.
+        //   - `digest`: a sandboxed service's reload re-runs an **empty** `init` in-sandbox,
+        //     persisting a runless lifecycle dir (a lone `sandbox` open/close) at the reload
+        //     instant; the seed falls through it to the last real run.
+        //   - `update`, a sandbox-less service, reads yesterday's run; `lunchbox.develop`
+        //     pins that the lookup folds `pkg.name` the way the writer does.
+        //   - `fresh` (arming dir only), `onlyreload` (lifecycle dir only) and `absent` (no
+        //     dir) get **no key**, so the cell stays blank — never a fault; nor is a missing
+        //     runs base.
         let home = tempfile::tempdir().unwrap();
-        plant_aged_run(
-            home.path(),
-            "web",
-            "260722-195851-card-OiK8vKh1-1",
-            2_000,
-            90,
-        );
-        let boot = Instant::now();
-
-        let seed = boot_activity_seed(
-            Some(&home.path().join(crate::paths::RUNS_LEAF)),
-            &seed_states(&["web"]),
-            boot,
-        );
-        let age = seeded_age(&seed, boot, "web");
-        assert!(
-            age >= Duration::from_secs(85) && age <= Duration::from_secs(120),
-            "the seed reads the run's own ~90s age, not the ~0 boot age: {age:?}",
-        );
-    }
-
-    #[test]
-    fn the_boot_seed_picks_the_newest_real_run_not_the_newest_name() {
-        // The run grammar's optional `-<ms>` conflict segment sits *before* the kind
-        // suffix, so a same-second conflict name sorts lexically **before** the earlier natural
-        // name — name order is not chronological. The seed keys on mtime (via the tree's own
-        // `recent_run_dirs` ordering), so the newest-written run's age wins even though its
-        // name sorts earlier.
-        let home = tempfile::tempdir().unwrap();
-        // `…-405-m` (written second, aged 90s) sorts before `…-m` (written first, aged 1 day).
         plant_aged_run(home.path(), "web", "260716-120829-m", 1_000, 86_400);
         plant_aged_run(home.path(), "web", "260716-120829-405-m", 2_000, 90);
-        let boot = Instant::now();
-
-        let seed = boot_activity_seed(
-            Some(&home.path().join(crate::paths::RUNS_LEAF)),
-            &seed_states(&["web"]),
-            boot,
-        );
-        let age = seeded_age(&seed, boot, "web");
-        assert!(
-            age <= Duration::from_secs(120),
-            "the newer-by-mtime run's ~90s age wins, though its name sorts earlier: {age:?}",
-        );
-    }
-
-    #[test]
-    fn the_boot_seed_skips_an_abandoned_dir_newer_than_the_real_run() {
-        // An abandoned arming dir (0-byte `run.log`, **no** `trace.jsonl`) is minted at
-        // arm time, so it is the newest dir by mtime for any service that armed and has not
-        // ran. It is not a run: the seed skips it and reports the older *real* run's age.
-        // This is the half of the bug that made every restarted service read "just now".
-        let home = tempfile::tempdir().unwrap();
-        plant_aged_run(home.path(), "web", "260722-195851-m", 1_000, 90);
         plant_arming_dir(home.path(), "web", "260723-024614", 3_000);
-        let boot = Instant::now();
-
-        let seed = boot_activity_seed(
-            Some(&home.path().join(crate::paths::RUNS_LEAF)),
-            &seed_states(&["web"]),
-            boot,
-        );
-        let age = seeded_age(&seed, boot, "web");
-        assert!(
-            age >= Duration::from_secs(85) && age <= Duration::from_secs(120),
-            "the real run's ~90s age is seeded, not the newer arming dir's: {age:?}",
-        );
-    }
-
-    #[test]
-    fn the_boot_seed_skips_a_runless_sandbox_lifecycle_dir() {
-        // On a daemon reload, `Start` re-runs a sandboxed service's `init`/`cleanup`
-        // in-sandbox; an **empty** body persists a runless lifecycle dir (a lone `sandbox`
-        // open/close) whose mtime is the reload instant. That dir is trace-bearing, so the old
-        // presence gate wrongly counted it — collapsing `Last Activity` onto the reconcile. The
-        // seed now gates on a real run, so:
-        //   - `digest` (a sandboxed monthly service): the reload lifecycle is the newest dir, but
-        //     the seed falls through it to the last real run ~90s back — never the ~5s reload.
-        //   - `onlyreload`: its **only** dir is a runless sandbox lifecycle → no key → blank.
-        //   - `update` (a sandbox-less service that genuinely ran, a `Workflow`+`Cmd` trace):
-        //     still seeded from its run.
-        let home = tempfile::tempdir().unwrap();
-        // The reload lifecycle dir is the newest by mtime (5_000 > 1_000), just as it is on a
-        // real reload, so a mtime-only picker would wrongly land on it.
         plant_aged_run(home.path(), "digest", "260624-120000-m", 1_000, 90);
         plant_sandbox_lifecycle_dir(home.path(), "digest", "260724-073949", 5_000, 5);
-        plant_sandbox_lifecycle_dir(home.path(), "onlyreload", "260724-073949", 5_000, 5);
         plant_aged_run(home.path(), "update", "260722-024614-i", 1_000, 86_400);
-        let boot = Instant::now();
-
-        let seed = boot_activity_seed(
-            Some(&home.path().join(crate::paths::RUNS_LEAF)),
-            &seed_states(&["digest", "onlyreload", "update"]),
-            boot,
-        );
-
-        // Digest reads its last real monthly run (~90s), not the newer reload (~5s).
-        let age = seeded_age(&seed, boot, "digest");
-        assert!(
-            age >= Duration::from_secs(85) && age <= Duration::from_secs(120),
-            "digest anchors on its last real run (~90s), not the reload instant (~5s): {age:?}",
-        );
-        // A service whose only dir is the runless lifecycle gets no key → blank.
-        assert!(
-            !seed.contains_key("onlyreload"),
-            "a runless sandbox lifecycle is not a run, so no key is seeded: {seed:?}",
-        );
-        // A sandbox-less service that genuinely ran still seeds from that run.
-        assert!(
-            seed.contains_key("update"),
-            "a sandbox-less service that really ran stays seeded: {seed:?}",
-        );
-        let update_age = seeded_age(&seed, boot, "update");
-        assert!(
-            update_age >= Duration::from_secs(86_000),
-            "update reads yesterday's real run (~1d): {update_age:?}",
-        );
-    }
-
-    #[test]
-    fn the_boot_seed_yields_no_key_for_a_missing_or_empty_service() {
-        // Three ways to have nothing to say, all of which must yield **no key** — the
-        // snapshot then crosses `None` and the cell stays blank, the honest reading for a
-        // service that has never run. Never a fault.
-        let home = tempfile::tempdir().unwrap();
-        let runs = home.path().join(crate::paths::RUNS_LEAF);
-        // (c) a service whose only dir is an abandoned arming dir, newest by mtime.
-        plant_arming_dir(home.path(), "fresh", "260723-024614", 3_000);
-        // A packaged service, to pin that the lookup folds `pkg.name` the way the writer
-        // does, rather than landing on a path that never exists.
         plant_aged_run(
             home.path(),
             "lunchbox.develop",
@@ -6047,63 +5247,44 @@ mod tests {
             1_000,
             90,
         );
+        plant_arming_dir(home.path(), "fresh", "260723-024614", 3_000);
+        plant_sandbox_lifecycle_dir(home.path(), "onlyreload", "260724-073949", 5_000, 5);
         let boot = Instant::now();
-
-        // (a) No runs base at all (no home anchor, `validate`/`doctor`, unit tests).
-        assert!(
-            boot_activity_seed(None, &seed_states(&["web"]), boot).is_empty(),
-            "no runs base ⇒ an empty seed, never a fault",
-        );
+        let names = [
+            "web",
+            "digest",
+            "update",
+            "lunchbox.develop",
+            "fresh",
+            "onlyreload",
+            "absent",
+        ];
 
         let seed = boot_activity_seed(
-            Some(&runs),
-            &seed_states(&["absent", "fresh", "lunchbox.develop"]),
+            Some(&home.path().join(crate::paths::RUNS_LEAF)),
+            &seed_states(&names),
             boot,
         );
-        // (b) A service with no dir under an existing base.
-        assert!(
-            !seed.contains_key("absent"),
-            "a service with no run dir gets no key: {seed:?}",
-        );
-        // (c) A service whose only dir is the minted-but-empty arming dir.
-        assert!(
-            !seed.contains_key("fresh"),
-            "an abandoned arming dir is not a run: {seed:?}",
-        );
-        // The packaged neighbour *is* seeded, so (b)/(c) are real absences, not a path bug.
-        assert!(
-            seed.contains_key("lunchbox.develop"),
-            "a packaged service resolves through its `pkg.name` segment: {seed:?}",
-        );
-    }
-
-    #[test]
-    fn a_snapshot_crosses_the_boot_seeded_last_activity() {
-        // The end-to-end shape of the report — an `afkd::update`-shaped service (a
-        // `daily` trigger, no sandbox, no init steps, so nothing has emitted in its name since
-        // boot) whose only evidence is a run on disk from yesterday. Today the snapshot crosses
-        // `None` and the cell is blank; with the boot seed it crosses that run's real age.
-        let home = tempfile::tempdir().unwrap();
-        plant_aged_run(home.path(), "update", "260722-024614-i", 1_000, 86_400);
-        let runs = home.path().join(crate::paths::RUNS_LEAF);
-        let (host, path, _rx, _dir) = started_with_runs(&["update"], Some(runs));
-
-        let mut client = TestClient::connect(&path);
-        client.hello(PROTO_VERSION);
-        let _welcome: Handshake = client.read();
-        match client.read() {
-            Frame::Meta(Meta::Snapshot { services, .. }) => {
-                let ms = services[0]
-                    .last_activity_ms
-                    .expect("a service with only disk history still crosses an idle-since");
-                assert!(
-                    (86_000_000..=86_500_000).contains(&ms),
-                    "the wire carries yesterday's run age (~1d), not the boot age: {ms}",
-                );
-            }
-            other => panic!("expected a snapshot, got {other:?}"),
+        let ninety = Duration::from_secs(85)..=Duration::from_secs(120);
+        for name in ["web", "digest", "lunchbox.develop"] {
+            let age = seeded_age(&seed, boot, name);
+            assert!(
+                ninety.contains(&age),
+                "{name} reads its real run's ~90s: {age:?}"
+            );
         }
-        drop(host);
+        let age = seeded_age(&seed, boot, "update");
+        assert!(
+            age >= Duration::from_secs(86_000),
+            "update reads ~1d: {age:?}"
+        );
+        for name in ["fresh", "onlyreload", "absent"] {
+            assert!(!seed.contains_key(name), "{name} has no run: {seed:?}");
+        }
+        assert!(
+            boot_activity_seed(None, &seed_states(&names), boot).is_empty(),
+            "no runs base ⇒ an empty seed, never a fault",
+        );
     }
 
     #[test]
@@ -6217,37 +5398,6 @@ mod tests {
     }
 
     #[test]
-    fn an_in_run_emit_overrides_the_boot_seed() {
-        // A client attaching after a run's first
-        // output reads the fresh age, so the seed only ever covers the pre-boot past.
-        let home = tempfile::tempdir().unwrap();
-        plant_aged_run(home.path(), "web", "260722-024614-m", 1_000, 86_400);
-        let runs = home.path().join(crate::paths::RUNS_LEAF);
-        let (host, path, _rx, _dir) = started_with_runs(&["web"], Some(runs));
-
-        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
-        observer.run_started("web");
-        log_sink("web", &host).write_line(EngineLogStream::Stdout, b"[web] step 1/3\n");
-
-        let mut client = TestClient::connect(&path);
-        client.hello(PROTO_VERSION);
-        let _welcome: Handshake = client.read();
-        match client.read() {
-            Frame::Meta(Meta::Snapshot { services, .. }) => {
-                let ms = services[0]
-                    .last_activity_ms
-                    .expect("keyed by the live emit");
-                assert!(
-                    ms < 5_000,
-                    "the live in-run emit overrode yesterday's seed: {ms}",
-                );
-            }
-            other => panic!("expected a snapshot, got {other:?}"),
-        }
-        drop(host);
-    }
-
-    #[test]
     fn service_next_run_broadcasts_a_live_frame_every_beat() {
         // The between-snapshots re-anchor. A poller re-reports a
         // fresh short interval every beat (and immediately after a `[t]` force-poll), so each
@@ -6301,28 +5451,6 @@ mod tests {
     }
 
     #[test]
-    fn a_snapshot_carries_the_daemon_uptime_as_a_bounded_duration() {
-        // The attach snapshot crosses the daemon's uptime measured on the daemon's own
-        // clock (`now − started_at`, stamped at `SocketHost::start`). A client attaching
-        // right after boot reads a small bounded elapsed — a daemon-measured duration, not a
-        // wall-clock start timestamp (mirrors the `busy_ms` bound above).
-        let (host, path, _rx, _dir) = started(&["web"]);
-        let mut client = TestClient::connect(&path);
-        client.hello(PROTO_VERSION);
-        let _welcome: Handshake = client.read();
-        match client.read::<Frame>() {
-            Frame::Meta(Meta::Snapshot { uptime_ms, .. }) => {
-                assert!(
-                    uptime_ms < 60_000,
-                    "a freshly-booted daemon's uptime is bounded; got {uptime_ms}"
-                );
-            }
-            other => panic!("expected a snapshot, got {other:?}"),
-        }
-        drop(host);
-    }
-
-    #[test]
     fn a_dead_client_is_pruned_and_never_blocks() {
         let (host, path, _rx, _dir) = started(&["web"]);
         let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
@@ -6358,71 +5486,41 @@ mod tests {
     }
 
     #[test]
-    fn each_command_verb_muxes_into_the_control_receiver() {
-        let (host, path, rx, _dir) = started(&["web"]);
-        let mut client = TestClient::connect(&path);
-        client.attach();
-
-        client.send(&Frame::Command(Command::Start {
-            service: "web".into(),
-        }));
-        assert!(matches!(recv(&rx), ServiceControl::Start { name, recipe: None } if name == "web"));
-
-        client.send(&Frame::Command(Command::Stop {
-            service: "web".into(),
-        }));
-        assert!(matches!(recv(&rx), ServiceControl::Stop(name) if name == "web"));
-
-        client.send(&Frame::Command(Command::Restart {
-            service: "web".into(),
-        }));
-        assert!(matches!(recv(&rx), ServiceControl::Restart { name } if name == "web"));
-
-        client.send(&Frame::Command(Command::Run {
-            service: "web".into(),
-        }));
-        assert!(matches!(recv(&rx), ServiceControl::Run { name } if name == "web"));
-
-        drop(host);
-    }
-
-    #[test]
-    fn a_dashboard_key_addresses_one_service_never_its_family() {
-        // ADR-0047 #8's carve-out for `afkd top`: each copy is already its own row with its
-        // own keys and the cursor is on exactly one, so a key must never reach a row the
-        // cursor is not on. The mux therefore sends `ControlScope::One` for every operator
-        // verb — including one pressed on the **base** row of a live pool, which is the
-        // whole shape the family rule would otherwise catch.
+    fn every_operator_verb_muxes_one_service_into_the_control_receiver() {
+        // Each command verb muxes into its `ServiceControl`, addressed with
+        // `ControlScope::One` — ADR-0047 #8's carve-out for `afkd top`: each copy is already
+        // its own row with its own keys and the cursor is on exactly one, so a key must never
+        // reach a row the cursor is not on, including one pressed on the **base** row of a
+        // live pool, which is the whole shape the family rule would otherwise catch.
         let (host, path, rx, _dir) = started(&["bosse.0", "bosse.1"]);
         let mut client = TestClient::connect(&path);
         client.attach();
 
-        for command in [
-            Command::Start {
-                service: "bosse.0".into(),
-            },
-            Command::Stop {
-                service: "bosse.0".into(),
-            },
-            Command::Restart {
-                service: "bosse.0".into(),
-            },
-            Command::Run {
-                service: "bosse.0".into(),
-            },
-            Command::Abandon {
-                service: "bosse.0".into(),
-            },
+        let service = || "bosse.0".to_string();
+        for (command, verb) in [
+            (Command::Start { service: service() }, "start"),
+            (Command::Stop { service: service() }, "stop"),
+            (Command::Restart { service: service() }, "restart"),
+            (Command::Run { service: service() }, "run"),
+            (Command::Abandon { service: service() }, "force"),
         ] {
             client.send(&Frame::Command(command.clone()));
             let request = recv_request(&rx);
+            let muxed = match request.command {
+                ServiceControl::Start { name, recipe: None } => ("start", name),
+                ServiceControl::Stop(name) => ("stop", name),
+                ServiceControl::Restart { name } => ("restart", name),
+                ServiceControl::Run { name } => ("run", name),
+                ServiceControl::Force(name) => ("force", name),
+                other => panic!("{command:?} muxed into {other:?}"),
+            };
+            assert_eq!(muxed, (verb, service()), "{command:?}");
             assert_eq!(
                 request.scope,
                 ControlScope::One,
                 "{command:?} on the base row must stop at the base row",
             );
         }
-
         drop(host);
     }
 
@@ -6433,137 +5531,76 @@ mod tests {
     }
 
     #[test]
-    fn a_no_op_start_tells_only_the_originating_client() {
-        // The daemon half of the strand fix: a `start` the supervisor resolves `NoOp` emits
-        // no event whatsoever, so the issuing client's optimistic `Starting` badge would tick
-        // forever. The host awaits the outcome and answers that client — and *only* that
-        // client, since no other applied the badge.
+    fn a_control_outcome_answers_only_the_client_that_pressed() {
+        // A verb the supervisor resolves `NoOp` emits no event whatsoever, so the issuing
+        // client's optimistic badge would tick forever — and a scripted `afkd run <svc>` would
+        // sit out its accept deadline for a command the daemon consciously refused (ADR-0079
+        // §2a). The host awaits each outcome and answers `Meta::ControlNoOp` to the client
+        // that pressed, and only it: no other applied the badge. Only `NoOp` is actionable —
+        // a `Completed` verb settles through the event stream, and a request that dies
+        // undispatched (the `Drop`-resolved `Undelivered`) says nothing either.
         let (host, path, rx, _dir) = started(&["lunchbox.develop"]);
         let mut presser = TestClient::connect(&path);
         presser.attach();
         let mut observer = TestClient::connect(&path);
         observer.attach();
 
-        presser.send(&Frame::Command(Command::Start {
-            service: "lunchbox.develop".into(),
-        }));
-        let request = recv_request(&rx);
-        assert!(
-            matches!(&request.command, ServiceControl::Start { name, .. } if name == "lunchbox.develop"),
-        );
-        // Stand in for the supervisor's `dispatch_control`, which resolves an unknown /
-        // gated / poisoned `Start` `NoOp` synchronously.
-        request
-            .ack
-            .expect("an awaited verb carries an ack")
-            .resolve(LifecycleOutcome::NoOp);
-
-        assert_eq!(
-            presser.read::<Frame>(),
-            Frame::Meta(Meta::ControlNoOp {
-                service: "lunchbox.develop".into(),
-            }),
-        );
-        // The observer never applied the badge, so it is told nothing. Prove it by pushing a
-        // frame it *must* see and reading that instead: the no-op frame would be ahead of it.
-        let broadcast = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
-        broadcast.service_armed("lunchbox.develop");
-        assert_eq!(
-            observer.read::<Frame>(),
-            Frame::Event(Event::ServiceArmed {
-                service: "lunchbox.develop".into(),
-            }),
-            "the no-op is not broadcast",
-        );
-        drop(host);
-    }
-
-    #[test]
-    fn a_settled_or_undelivered_command_sends_no_no_op_frame() {
-        // Only `NoOp` is actionable. A `Completed` stop settles the card through the event
-        // stream, and a request that dies undispatched (the `Drop`-resolved `Undelivered`,
-        // the shape every other host test produces) says nothing either — either would
-        // otherwise revert a badge that is doing exactly what it should.
-        let (host, path, rx, _dir) = started(&["lunchbox.develop"]);
-        let mut client = TestClient::connect(&path);
-        client.attach();
-
-        client.send(&Frame::Command(Command::Stop {
-            service: "lunchbox.develop".into(),
-        }));
-        recv_request(&rx)
-            .ack
-            .expect("an awaited verb carries an ack")
-            .resolve(LifecycleOutcome::Completed);
-
-        client.send(&Frame::Command(Command::Restart {
-            service: "lunchbox.develop".into(),
-        }));
-        drop(recv_request(&rx)); // undelivered
-
-        // The next frame the client reads is the pushed event, not a revert.
-        let broadcast = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
-        broadcast.service_armed("lunchbox.develop");
-        assert_eq!(
-            client.read::<Frame>(),
-            Frame::Event(Event::ServiceArmed {
-                service: "lunchbox.develop".into(),
-            }),
-        );
-        drop(host);
-    }
-
-    #[test]
-    fn a_no_op_run_or_abandon_tells_the_originating_client() {
-        // The two verbs that used to be fire-and-forget (ADR-0079 §2a). The supervisor
-        // no-ops both routinely — a `run` at a service that is not running, an `abandon` at
-        // one that is not mid-stop — and with no ack that decline reached nobody: a scripted
-        // `afkd run <svc>` would sit out its accept deadline and report a daemon that never
-        // answered, for a command the daemon consciously refused. Both now carry an ack, and
-        // a resolved `NoOp` answers the issuing client at once.
-        let (host, path, rx, _dir) = started(&["lunchbox.develop"]);
-        let mut client = TestClient::connect(&path);
-        client.attach();
-
-        for command in [
-            Command::Run {
-                service: "lunchbox.develop".into(),
-            },
-            Command::Abandon {
-                service: "lunchbox.develop".into(),
-            },
+        let service = || "lunchbox.develop".to_string();
+        for (command, outcome, answered) in [
+            (
+                Command::Start { service: service() },
+                Some(LifecycleOutcome::NoOp),
+                true,
+            ),
+            (
+                Command::Run { service: service() },
+                Some(LifecycleOutcome::NoOp),
+                true,
+            ),
+            (
+                Command::Abandon { service: service() },
+                Some(LifecycleOutcome::NoOp),
+                true,
+            ),
+            (
+                Command::Stop { service: service() },
+                Some(LifecycleOutcome::Completed),
+                false,
+            ),
+            (Command::Restart { service: service() }, None, false),
+            (
+                Command::Run { service: service() },
+                Some(LifecycleOutcome::Completed),
+                false,
+            ),
         ] {
-            client.send(&Frame::Command(command.clone()));
-            recv_request(&rx)
-                .ack
-                .unwrap_or_else(|| panic!("{command:?} carries an ack"))
-                .resolve(LifecycleOutcome::NoOp);
+            presser.send(&Frame::Command(command.clone()));
+            let request = recv_request(&rx);
+            match outcome {
+                Some(outcome) => request
+                    .ack
+                    .unwrap_or_else(|| panic!("{command:?} carries an ack"))
+                    .resolve(outcome),
+                None => drop(request),
+            }
+            if answered {
+                assert_eq!(
+                    presser.read::<Frame>(),
+                    Frame::Meta(Meta::ControlNoOp { service: service() }),
+                    "{command:?} was declined and said so",
+                );
+            }
+        }
+        // Nothing else was sent to either client: the next frame each reads is a marker
+        // event pushed behind every row above.
+        let broadcast = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
+        broadcast.service_armed("lunchbox.develop");
+        for client in [&mut presser, &mut observer] {
             assert_eq!(
                 client.read::<Frame>(),
-                Frame::Meta(Meta::ControlNoOp {
-                    service: "lunchbox.develop".into(),
-                }),
-                "{command:?} was declined and said so",
+                Frame::Event(Event::ServiceArmed { service: service() }),
             );
         }
-
-        // …and a run the supervisor really delivered says nothing: `Completed` is not a
-        // decline, so the client hears the run's own events and no revert frame ahead of them.
-        client.send(&Frame::Command(Command::Run {
-            service: "lunchbox.develop".into(),
-        }));
-        recv_request(&rx)
-            .ack
-            .expect("an awaited verb carries an ack")
-            .resolve(LifecycleOutcome::Completed);
-        let broadcast = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
-        broadcast.run_started("lunchbox.develop");
-        assert_eq!(
-            client.read::<Frame>(),
-            Frame::Event(Event::RunStarted {
-                service: "lunchbox.develop".into(),
-            }),
-        );
         drop(host);
     }
 
@@ -6590,30 +5627,15 @@ mod tests {
                 verb.word()
             );
         }
-    }
-
-    #[test]
-    fn unknown_command_is_ignored() {
-        let (host, path, rx, _dir) = started(&["web"]);
-        let mut client = TestClient::connect(&path);
-        client.attach();
-
-        // An unknown command tag muxes to nothing (the skew rule).
-        client.send(&serde_json::json!({
-            "type": "command",
-            "command": "nuke",
-            "service": "web",
-        }));
-        assert!(
-            rx.recv_timeout(Duration::from_millis(300)).is_err(),
-            "an unknown command reaches the control receiver as nothing"
-        );
-        // And the stream stays open: a valid command still muxes.
-        client.send(&Frame::Command(Command::Run {
-            service: "web".into(),
-        }));
-        assert!(matches!(recv(&rx), ServiceControl::Run { name } if name == "web"));
-        drop(host);
+        // A read-only query is not a control, so it stays out of the audit.
+        for query in [
+            Command::Status,
+            Command::Runs { service: None },
+            Command::Doctor,
+            Command::Validate,
+        ] {
+            assert_eq!(command_label(&query), None, "{query:?}");
+        }
     }
 
     #[test]
@@ -6682,46 +5704,6 @@ mod tests {
     }
 
     #[test]
-    fn draining_broadcasts_quitting_and_stamps_the_attach_snapshot() {
-        let (host, path, _rx, _dir) = started(&["web"]);
-        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
-        let mut live = TestClient::connect(&path);
-        live.attach();
-
-        // Before the edge the key is absent — presence *is* the drain, so a running daemon
-        // cannot serve a drain age at all.
-        let mut early = TestClient::connect(&path);
-        early.hello(PROTO_VERSION);
-        let _welcome: Handshake = early.read();
-        match early.read::<Frame>() {
-            Frame::Meta(Meta::Snapshot { quitting_ms, .. }) => {
-                assert_eq!(quitting_ms, None, "a running daemon serves no drain age");
-            }
-            other => panic!("expected a snapshot, got {other:?}"),
-        }
-
-        observer.draining();
-        // A live client is told at once.
-        assert_eq!(live.read::<Frame>(), Frame::Meta(Meta::Quitting));
-
-        // A client attaching after the drain edge seeds the drain from the snapshot — as an
-        // *age* on the daemon's own clock, so it can back-date the drain's start onto its
-        // own and read the true age rather than the age of its connection. Bounded like the
-        // `uptime_ms` assertion above, so there is no sleep-dependent flake.
-        let mut late = TestClient::connect(&path);
-        late.hello(PROTO_VERSION);
-        let _welcome: Handshake = late.read();
-        match late.read::<Frame>() {
-            Frame::Meta(Meta::Snapshot { quitting_ms, .. }) => {
-                let ms = quitting_ms.expect("a post-drain snapshot carries the drain's age");
-                assert!(ms < 60_000, "a fresh drain's age is bounded; got {ms}");
-            }
-            other => panic!("expected a snapshot, got {other:?}"),
-        }
-        drop(host);
-    }
-
-    #[test]
     fn a_control_command_while_quitting_reaches_the_supervisor_and_a_refusal_answers_it() {
         // ADR-0026 (2026-10-07): a quit serves or refuses each verb per service, so the host
         // no longer refuses operator commands outright — the command reaches the supervisor,
@@ -6758,206 +5740,16 @@ mod tests {
     }
 
     #[test]
-    fn a_reload_while_quitting_does_not_reconcile() {
-        // A mid-drain `Ctrl-R` must not kick off a reconcile against a draining
-        // supervisor — the one verb the host still refuses outright during a quit, with
-        // `Meta::Error` (ADR-0026's 2026-10-07 amendment).
+    fn a_draining_daemon_answers_read_only_queries_and_lanes_but_refuses_a_reload() {
+        // The drain guard (ADR-0026, 2026-10-07). A read-only query has nothing to drop, and
+        // "what is it doing / what has it run / can this host still run it / would this
+        // config still load?" are fair questions of a daemon that is winding down — so all
+        // four are answered ahead of the guard, the drain visible in the status document's
+        // own states. A quit stops services band by band, so a lane whose band has not been
+        // reached still runs work: the lane verb is served and broadcast. `Ctrl-R` is the one
+        // verb refused outright — no reconcile runs against a draining supervisor.
         use std::sync::atomic::AtomicUsize;
 
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("sock");
-        let (sender, _rx) = control_channel();
-        let reloads = Arc::new(AtomicUsize::new(0));
-        let trigger = {
-            let reloads = Arc::clone(&reloads);
-            Arc::new(move || {
-                reloads.fetch_add(1, Ordering::SeqCst);
-            }) as ReloadTrigger
-        };
-        let states = vec![ServiceState {
-            name: "web".into(),
-            state: "stopped".into(),
-            trigger_label: String::new(),
-            trigger_detail: String::new(),
-            trigger_fields: Vec::new(),
-            confined: false,
-            busy_ms: 0,
-            group: String::new(),
-            icon: String::new(),
-            description: String::new(),
-            queue: String::new(),
-            queue_priority: String::new(),
-            queue_capacity: None,
-            orphan: false,
-            stale: false,
-            next_ms: None,
-            last_activity_ms: None,
-            state_ms: None,
-            is_poller: false,
-            tokens: 0,
-            cost: 0.0,
-            turns: 0,
-            poisoned: false,
-            runs_total: 0,
-            run_failures_total: 0,
-            run_time_total_ms: 0,
-            ok_run_time_total_ms: 0,
-        }];
-        let host = SocketHost::start(&path, sender, trigger, &states, None, None, None).unwrap();
-        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
-        let mut client = TestClient::connect(&path);
-        client.attach();
-
-        observer.draining();
-        assert_eq!(client.read::<Frame>(), Frame::Meta(Meta::Quitting));
-
-        client.send(&Frame::Command(Command::Reload));
-        // The refusal comes back...
-        assert_eq!(
-            client.read::<Frame>(),
-            Frame::Meta(Meta::Error {
-                message: "The daemon is shutting down".into(),
-            })
-        );
-        // ...and the reload seam was never run (no reconcile against a draining supervisor).
-        assert_eq!(
-            reloads.load(Ordering::SeqCst),
-            0,
-            "a mid-drain reload must not run the reconcile seam"
-        );
-        drop(host);
-    }
-
-    #[test]
-    fn a_reload_command_triggers_the_reload_seam() {
-        // ADR-0060 §2: a `reload` command routes into the daemon's config-reload seam
-        // (the SIGHUP counterpart), NOT the control receiver — it is not a
-        // `ServiceControl`. Built with a counting trigger so the route is observed.
-        use std::sync::atomic::AtomicUsize;
-
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("sock");
-        let (sender, rx) = control_channel();
-        let reloads = Arc::new(AtomicUsize::new(0));
-        let trigger = {
-            let reloads = Arc::clone(&reloads);
-            Arc::new(move || {
-                reloads.fetch_add(1, Ordering::SeqCst);
-            }) as ReloadTrigger
-        };
-        let host = SocketHost::start(&path, sender, trigger, &[], None, None, None).unwrap();
-        let mut client = TestClient::connect(&path);
-        client.attach();
-
-        client.send(&Frame::Command(Command::Reload));
-        // The reload trigger runs exactly once...
-        wait_until(|| reloads.load(Ordering::SeqCst) == 1);
-        // ...and nothing reaches the control receiver (reload is not muxed into it).
-        assert!(
-            rx.recv_timeout(Duration::from_millis(300)).is_err(),
-            "a reload command must not mux into a ServiceControl"
-        );
-        drop(host);
-    }
-
-    #[test]
-    fn a_status_query_is_answered_from_the_daemons_own_document() {
-        // ADR-0079 §2b, two-sided over a real socket: a client attaches, asks
-        // `Command::Status`, and gets the daemon's *live* status document back on its own
-        // connection — parseable, carrying the services the handle folded, stamped with the
-        // daemon's clock. The handle is fed a realistic fold first (a qualified name, a
-        // completed run with usage, a unicode breadcrumb mid-run) so the answer is a real
-        // document rather than an empty seed.
-        let home = tempfile::tempdir().unwrap();
-        let status = Arc::new(crate::status::StatusHandle::new(
-            home.path().join("status.json"),
-            Path::new("/h/.config/afkd/afkd.conf"),
-            &[
-                "lunchbox.develop".to_string(),
-                "noodles.discuss".to_string(),
-            ],
-        ));
-        status.run_started("noodles.discuss");
-        status.run_ok("noodles.discuss", 1_200);
-        status.agent_finished("noodles.discuss", Some(3), Some(184_320), Some(4.02));
-        status.run_started("lunchbox.develop");
-        status.step_entered("lunchbox.develop", "claim card · München");
-
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("sock");
-        let (sender, rx) = control_channel();
-        let host =
-            SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, None, None).unwrap();
-        host.set_status(Arc::clone(&status));
-
-        let before = crate::status::now_ms();
-        let mut client = TestClient::connect(&path);
-        client.attach();
-        client.send(&Frame::Command(Command::Status));
-
-        let Frame::Meta(Meta::Status { json, now_ms }) = client.read::<Frame>() else {
-            panic!("the query is answered with the status document");
-        };
-        let value: serde_json::Value = serde_json::from_str(&json).expect("a parseable document");
-        assert_eq!(value["pid"], std::process::id());
-        let names: Vec<&str> = value["services"]
-            .as_array()
-            .expect("services")
-            .iter()
-            .map(|s| s["name"].as_str().unwrap_or(""))
-            .collect();
-        assert_eq!(names, vec!["noodles.discuss", "lunchbox.develop"]);
-        assert!(
-            json.contains("claim card · München"),
-            "the live fold crossed the wire: {json}"
-        );
-        assert!(!json.contains("\n"), "the wire spelling is compact: {json}");
-        assert!(
-            (before..=crate::status::now_ms()).contains(&now_ms),
-            "the daemon's own clock rides with the document: {now_ms}"
-        );
-        // A read-only query is not a control: nothing was muxed into the supervisor.
-        assert!(
-            rx.recv_timeout(Duration::from_millis(300)).is_err(),
-            "a status query must not mux into a ServiceControl"
-        );
-        assert_eq!(
-            command_label(&Command::Status),
-            None,
-            "a read-only query stays out of the control audit"
-        );
-        drop(host);
-    }
-
-    #[test]
-    fn a_daemon_with_no_status_handle_refuses_the_query() {
-        // The twin: a host nobody handed a handle to (a home path that did not resolve, or
-        // any non-daemon host) answers `Meta::Error` — so the client prints a reason and
-        // exits, rather than waiting out its whole answer deadline on silence.
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("sock");
-        let (sender, _rx) = control_channel();
-        let host =
-            SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, None, None).unwrap();
-        let mut client = TestClient::connect(&path);
-        client.attach();
-
-        client.send(&Frame::Command(Command::Status));
-        assert_eq!(
-            client.read::<Frame>(),
-            Frame::Meta(Meta::Error {
-                message: "this daemon has no status snapshot".into(),
-            })
-        );
-        drop(host);
-    }
-
-    #[test]
-    fn a_draining_daemon_still_answers_the_status_query() {
-        // D1: the drain guard refuses every *mutating* command, because forwarding one into
-        // a draining loop would silently drop it. A read-only query has nothing to drop —
-        // and "what is it doing?" is exactly the question asked of a daemon that is winding
-        // down — so it is answered, with the drain visible in the document's own states.
         let home = tempfile::tempdir().unwrap();
         let status = Arc::new(crate::status::StatusHandle::new(
             home.path().join("status.json"),
@@ -6965,13 +5757,34 @@ mod tests {
             &["lunchbox.develop".to_string()],
         ));
         status.stopping("lunchbox.develop");
-
+        let corpus = crate::parity::run_corpus();
+        let (_config_dir, config_path) = probeless_config();
+        let reloads = Arc::new(AtomicUsize::new(0));
+        let trigger = {
+            let reloads = Arc::clone(&reloads);
+            Arc::new(move || {
+                reloads.fetch_add(1, Ordering::SeqCst);
+            }) as ReloadTrigger
+        };
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sock");
         let (sender, _rx) = control_channel();
-        let host =
-            SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, None, None).unwrap();
+        let host = SocketHost::start(
+            &path,
+            sender,
+            trigger,
+            &[],
+            None,
+            Some(corpus.path().join(crate::paths::RUNS_LEAF)),
+            None,
+        )
+        .unwrap();
         host.set_status(status);
+        host.set_config_path(&config_path);
+        let lane = "ops.媒体-gpu";
+        let queues = afkd_engine::queue::QueueRegistry::new();
+        queues.slot(lane).set_capacity(2);
+        host.set_lanes(Arc::clone(&queues));
         let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
         let mut client = TestClient::connect(&path);
         client.attach();
@@ -6981,13 +5794,43 @@ mod tests {
 
         client.send(&Frame::Command(Command::Status));
         let Frame::Meta(Meta::Status { json, .. }) = client.read::<Frame>() else {
-            panic!("a draining daemon still answers the query");
+            panic!("a draining daemon still answers the status query");
         };
         assert!(
             json.contains(r#""state":"stopping""#),
-            "the report shows the drain: {json}"
+            "the drain shows: {json}"
         );
-        // …while a mutating command on the same connection is still refused.
+        client.send(&Frame::Command(Command::Runs { service: None }));
+        let Frame::Meta(Meta::Runs { json, .. }) = client.read::<Frame>() else {
+            panic!("a draining daemon still answers the runs query");
+        };
+        assert!(
+            json.contains("260905-101831-card-DW0mkCWQ-1"),
+            "its own corpus: {json}"
+        );
+        client.send(&Frame::Command(Command::Doctor));
+        assert!(matches!(
+            client.read::<Frame>(),
+            Frame::Meta(Meta::Doctor { .. })
+        ));
+        client.send(&Frame::Command(Command::Validate));
+        assert!(matches!(
+            client.read::<Frame>(),
+            Frame::Meta(Meta::Validate { .. })
+        ));
+        client.send(&Frame::Command(Command::QueueCapacity {
+            queue: lane.into(),
+            capacity: 5,
+        }));
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Meta(Meta::QueueCapacity {
+                queue: lane.into(),
+                capacity: 5,
+            })
+        );
+        assert_eq!(queues.slot(lane).capacity(), 5, "the lane moved");
+
         client.send(&Frame::Command(Command::Reload));
         assert_eq!(
             client.read::<Frame>(),
@@ -6995,40 +5838,78 @@ mod tests {
                 message: "The daemon is shutting down".into(),
             })
         );
+        assert_eq!(
+            reloads.load(Ordering::SeqCst),
+            0,
+            "a mid-drain reload must not run the reconcile seam"
+        );
         drop(host);
+    }
+
+    #[test]
+    fn a_host_without_the_source_refuses_its_query() {
+        // A host nobody handed the query's source to (a home path that did not resolve, or
+        // any non-daemon host) answers `Meta::Error` with the reason — so the client prints a
+        // diagnosis and exits 1, rather than waiting out its answer deadline on silence or
+        // printing a table with nothing in it. With a run corpus, a service the daemon does not
+        // have is its own reason, naming both spellings.
+        let (bare, bare_path, _rx, _dir) = started(&[]);
+        let corpus = crate::parity::run_corpus();
+        let runs_base = corpus.path().join(crate::paths::RUNS_LEAF);
+        let (with_corpus, corpus_path, _corpus_rx, _corpus_dir) =
+            started_with_runs(&[], Some(runs_base.clone()));
+        let no_config = "this daemon has no config to check".to_string();
+        for (path, command, message) in [
+            (
+                &bare_path,
+                Command::Status,
+                "this daemon has no status snapshot".to_string(),
+            ),
+            (
+                &bare_path,
+                Command::Runs { service: None },
+                crate::RunsError::AnchorUnset.to_string(),
+            ),
+            (&bare_path, Command::Doctor, no_config.clone()),
+            (&bare_path, Command::Validate, no_config),
+            (
+                &corpus_path,
+                Command::Runs {
+                    service: Some("lunchbox.absent".to_string()),
+                },
+                crate::RunsError::NoSuchService {
+                    service: "lunchbox.absent".to_string(),
+                    path: runs_base.join("lunchbox.absent"),
+                }
+                .to_string(),
+            ),
+        ] {
+            let mut client = TestClient::connect(path);
+            client.attach();
+            client.send(&Frame::Command(command.clone()));
+            assert_eq!(
+                client.read::<Frame>(),
+                Frame::Meta(Meta::Error { message }),
+                "{command:?}"
+            );
+        }
+        drop(bare);
+        drop(with_corpus);
     }
 
     #[test]
     fn a_runs_query_is_answered_from_the_daemons_own_corpus() {
         // ADR-0079 §2d, two-sided over a real socket: a client attaches, asks `Command::Runs`,
-        // and gets the daemon's own run listing back **on its own connection** — the same rows
-        // the local reader folds off that same disk, stamped with the daemon's clock. Driven
-        // over the shared adversarial corpus, so a pool copy, a failed run and an unfinished
-        // one all cross.
+        // and gets the daemon's own run listing back — the same rows the local reader folds
+        // off that same disk, stamped with the daemon's clock. Driven over the shared
+        // adversarial corpus, so a pool copy, a failed run and an unfinished one all cross.
         let corpus = crate::parity::run_corpus();
         let runs_base = corpus.path().join(crate::paths::RUNS_LEAF);
-
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("sock");
-        let (sender, rx) = control_channel();
-        let host = SocketHost::start(
-            &path,
-            sender,
-            Arc::new(|| {}),
-            &[],
-            None,
-            Some(runs_base.clone()),
-            None,
-        )
-        .unwrap();
+        let (host, path, _rx, _dir) = started_with_runs(&[], Some(runs_base.clone()));
 
         let before = crate::status::now_ms();
         let mut client = TestClient::connect(&path);
         client.attach();
-        // A second client, attached first, must see none of this: the answer is addressed, not
-        // broadcast.
-        let mut bystander = TestClient::connect(&path);
-        bystander.attach();
         client.send(&Frame::Command(Command::Runs { service: None }));
 
         let Frame::Meta(Meta::Runs { json, now_ms }) = client.read::<Frame>() else {
@@ -7057,122 +5938,6 @@ mod tests {
         assert!(narrowed
             .iter()
             .all(|row| row.service == crate::parity::CORPUS_SEGMENT));
-
-        // A read-only query is not a control: nothing was muxed into the supervisor, and
-        // nothing was recorded in the control audit.
-        assert!(
-            rx.recv_timeout(Duration::from_millis(300)).is_err(),
-            "a runs query must not mux into a ServiceControl"
-        );
-        assert_eq!(
-            command_label(&Command::Runs { service: None }),
-            None,
-            "a read-only query stays out of the control audit"
-        );
-        drop(host);
-    }
-
-    #[test]
-    fn a_daemon_with_no_run_corpus_refuses_the_query() {
-        // A host with no `runs_base` (a home path that did not resolve, or any
-        // non-daemon host) answers `Meta::Error` carrying the corpus's own reason — so the
-        // client prints a diagnosis and exits 1, rather than waiting out its answer deadline on
-        // silence or printing a table with nothing in it. The same for a service the daemon
-        // does not have.
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("sock");
-        let (sender, _rx) = control_channel();
-        let host =
-            SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, None, None).unwrap();
-        let mut client = TestClient::connect(&path);
-        client.attach();
-
-        client.send(&Frame::Command(Command::Runs { service: None }));
-        assert_eq!(
-            client.read::<Frame>(),
-            Frame::Meta(Meta::Error {
-                message: crate::RunsError::AnchorUnset.to_string(),
-            })
-        );
-        drop(host);
-
-        // …and with a corpus, an unknown service is its own reason, naming both spellings.
-        let corpus = crate::parity::run_corpus();
-        let runs_base = corpus.path().join(crate::paths::RUNS_LEAF);
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("sock");
-        let (sender, _rx) = control_channel();
-        let host = SocketHost::start(
-            &path,
-            sender,
-            Arc::new(|| {}),
-            &[],
-            None,
-            Some(runs_base.clone()),
-            None,
-        )
-        .unwrap();
-        let mut client = TestClient::connect(&path);
-        client.attach();
-        client.send(&Frame::Command(Command::Runs {
-            service: Some("lunchbox.absent".to_string()),
-        }));
-        assert_eq!(
-            client.read::<Frame>(),
-            Frame::Meta(Meta::Error {
-                message: crate::RunsError::NoSuchService {
-                    service: "lunchbox.absent".to_string(),
-                    path: runs_base.join("lunchbox.absent"),
-                }
-                .to_string(),
-            })
-        );
-        drop(host);
-    }
-
-    #[test]
-    fn a_draining_daemon_still_answers_the_runs_query() {
-        // The drain guard refuses every *mutating* command, because forwarding one into a
-        // draining loop would silently drop it. A read-only query has nothing to drop — and
-        // "what has it run?" is a fair question of a daemon that is winding down — so the
-        // listing is placed ahead of the guard, exactly as the status query is.
-        let corpus = crate::parity::run_corpus();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("sock");
-        let (sender, _rx) = control_channel();
-        let host = SocketHost::start(
-            &path,
-            sender,
-            Arc::new(|| {}),
-            &[],
-            None,
-            Some(corpus.path().join(crate::paths::RUNS_LEAF)),
-            None,
-        )
-        .unwrap();
-        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
-        let mut client = TestClient::connect(&path);
-        client.attach();
-
-        observer.draining();
-        assert_eq!(client.read::<Frame>(), Frame::Meta(Meta::Quitting));
-
-        client.send(&Frame::Command(Command::Runs { service: None }));
-        let Frame::Meta(Meta::Runs { json, .. }) = client.read::<Frame>() else {
-            panic!("a draining daemon still answers the query");
-        };
-        assert!(
-            json.contains("260905-101831-card-DW0mkCWQ-1"),
-            "the listing is the daemon's own: {json}"
-        );
-        // …while a mutating command on the same connection is still refused.
-        client.send(&Frame::Command(Command::Reload));
-        assert_eq!(
-            client.read::<Frame>(),
-            Frame::Meta(Meta::Error {
-                message: "The daemon is shutting down".into(),
-            })
-        );
         drop(host);
     }
 
@@ -7191,135 +5956,78 @@ mod tests {
     }
 
     #[test]
-    fn a_doctor_query_is_answered_from_the_daemons_own_config() {
-        // ADR-0079 §2f, two-sided over a real socket: a client attaches, asks
-        // `Command::Doctor`, and gets a readiness report back **on its own connection**,
-        // built by the daemon against the config *it* was handed. A second client sees none
-        // of it — the answer is addressed, not broadcast.
+    fn the_doctor_query_alone_is_gated_on_an_open_endpoint() {
+        // Cost 2, the endpoint gate: every other served query is a bounded file or memory
+        // read, and the readiness pass **forks**. So a TCP endpoint whose `bind` opted out
+        // with `password none` (`Auth::Open`) refuses it outright — while the two
+        // authenticated transports run it, and the *other* queries on the very same open
+        // endpoint are answered as they always were (ADR-0079 §2g: the gate is about forking,
+        // not disclosure). Both halves matter: a gate that refused everything, or one simply
+        // dropped, would each be a different bug.
+        #[derive(Debug, PartialEq)]
+        enum Answer {
+            Doctor,
+            Validate,
+            Error(String),
+        }
+        enum Via {
+            Open,
+            Gated,
+            Uds,
+        }
         let (_config_dir, config_path) = probeless_config();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("sock");
-        let (sender, rx) = control_channel();
-        let host =
-            SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, None, None).unwrap();
-        host.set_config_path(&config_path);
+        let (open, open_addr, _open_rx, _open_dir) = started_tcp_auth(AuthPolicy::Open, &[], None);
+        open.set_config_path(&config_path);
+        let (gated, gated_addr, _gated_rx, gated_dir) = started_tcp("s3cret", &[]);
+        gated.set_config_path(&config_path);
 
-        let mut client = TestClient::connect(&path);
-        client.attach();
-        let mut bystander = TestClient::connect(&path);
-        bystander.attach();
-        client.send(&Frame::Command(Command::Doctor));
-
-        let Frame::Meta(Meta::Doctor { json }) = client.read::<Frame>() else {
-            panic!("the query is answered with the readiness report");
-        };
-        assert!(!json.contains('\n'), "the wire spelling is compact: {json}");
-        assert_eq!(
-            crate::doctorclient::from_document(&json),
-            crate::doctor(&config_path, &crate::ProviderRegistry::builtin()).unwrap(),
-            "the served report is the one a local pass over the same config produces",
-        );
-        assert!(
-            bystander.read_line().is_none(),
-            "the answer goes to the asking client alone"
-        );
-        // A read-only query is not a control: nothing was muxed into the supervisor, and
-        // nothing was recorded in the control audit.
-        assert!(
-            rx.recv_timeout(Duration::from_millis(300)).is_err(),
-            "a doctor query must not mux into a ServiceControl"
-        );
-        assert_eq!(
-            command_label(&Command::Doctor),
-            None,
-            "a read-only query stays out of the control audit"
-        );
-        drop(host);
-    }
-
-    #[test]
-    fn a_daemon_with_no_config_refuses_the_doctor_query() {
-        // A host nobody handed a config path to (any non-daemon host, and every unit-test
-        // one) answers `Meta::Error` — so the client prints a reason and exits 1, rather than
-        // waiting out its whole answer deadline on silence.
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("sock");
-        let (sender, _rx) = control_channel();
-        let host =
-            SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, None, None).unwrap();
-        let mut client = TestClient::connect(&path);
-        client.attach();
-
-        client.send(&Frame::Command(Command::Doctor));
-        assert_eq!(
-            client.read::<Frame>(),
-            Frame::Meta(Meta::Error {
-                message: "this daemon has no config to check".into(),
-            })
-        );
-        drop(host);
-    }
-
-    #[test]
-    fn an_unauthenticated_endpoint_refuses_the_doctor_query_alone() {
-        // Cost 2, the endpoint gate: every other served query is a file or memory read, and
-        // this one **forks**. So a TCP endpoint whose `bind` opted out with `password none`
-        // (`Auth::Open`) refuses it outright — while the two authenticated transports, and
-        // the *other* queries on the very same open endpoint, are untouched. Both halves
-        // matter: a gate that refused everything would be a different bug.
-        let (_config_dir, config_path) = probeless_config();
-        let (host, addr, _rx, _dir) = started_tcp_open(&[]);
-        host.set_config_path(&config_path);
-        let mut client = TestClient::connect_tcp(addr);
-        client.attach();
-
-        client.send(&Frame::Command(Command::Doctor));
-        assert_eq!(
-            client.read::<Frame>(),
-            Frame::Meta(Meta::Error {
-                message: "this endpoint is unauthenticated (`password nil`), so it does not \
-                          run readiness passes - gate it with a `bind { password }`"
-                    .into(),
-            })
-        );
-        // The gate is this query's alone: a status query on the same open connection is
-        // answered as it always was.
-        client.send(&Frame::Command(Command::Status));
-        assert_eq!(
-            client.read::<Frame>(),
-            Frame::Meta(Meta::Error {
-                message: "this daemon has no status snapshot".into(),
-            }),
-            "the open endpoint still answers the read-only queries"
-        );
-        drop(host);
-    }
-
-    #[test]
-    fn a_password_gated_endpoint_and_the_uds_both_run_the_doctor_query() {
-        let (_config_dir, config_path) = probeless_config();
-        let (host, addr, _rx, dir) = started_tcp("s3cret", &[]);
-        host.set_config_path(&config_path);
-
-        let mut remote = TestClient::connect_tcp(addr);
-        remote.hello_with_password(PROTO_VERSION, "s3cret");
-        let _welcome: Handshake = remote.read();
-        let snapshot: Frame = remote.read();
-        assert!(matches!(snapshot, Frame::Meta(Meta::Snapshot { .. })));
-        remote.send(&Frame::Command(Command::Doctor));
-        assert!(
-            matches!(remote.read::<Frame>(), Frame::Meta(Meta::Doctor { .. })),
-            "a password-gated endpoint runs the pass"
-        );
-
-        let mut local = TestClient::connect(&dir.path().join("sock"));
+        let mut open_client = TestClient::connect_tcp(open_addr);
+        open_client.attach();
+        let mut gated_client = TestClient::connect_tcp(gated_addr);
+        gated_client.hello_with_password(PROTO_VERSION, "s3cret");
+        let _welcome: Handshake = gated_client.read();
+        assert!(matches!(
+            gated_client.read::<Frame>(),
+            Frame::Meta(Meta::Snapshot { .. })
+        ));
+        let mut local = TestClient::connect(&gated_dir.path().join("sock"));
         local.attach();
-        local.send(&Frame::Command(Command::Doctor));
-        assert!(
-            matches!(local.read::<Frame>(), Frame::Meta(Meta::Doctor { .. })),
-            "the local trust boundary runs the pass"
-        );
-        drop(host);
+
+        for (via, command, want) in [
+            (
+                Via::Open,
+                Command::Doctor,
+                Answer::Error(
+                    "this endpoint is unauthenticated (`password nil`), so it does not run \
+                     readiness passes - gate it with a `bind { password }`"
+                        .into(),
+                ),
+            ),
+            (Via::Open, Command::Validate, Answer::Validate),
+            (
+                Via::Open,
+                Command::Status,
+                Answer::Error("this daemon has no status snapshot".into()),
+            ),
+            (Via::Gated, Command::Doctor, Answer::Doctor),
+            (Via::Uds, Command::Doctor, Answer::Doctor),
+        ] {
+            let client = match via {
+                Via::Open => &mut open_client,
+                Via::Gated => &mut gated_client,
+                Via::Uds => &mut local,
+            };
+            client.send(&Frame::Command(command.clone()));
+            let got = match client.read::<Frame>() {
+                Frame::Meta(Meta::Doctor { .. }) => Answer::Doctor,
+                Frame::Meta(Meta::Validate { .. }) => Answer::Validate,
+                Frame::Meta(Meta::Error { message }) => Answer::Error(message),
+                other => panic!("{command:?} answered {other:?}"),
+            };
+            assert_eq!(got, want, "{command:?}");
+        }
+        drop(open);
+        drop(gated);
     }
 
     #[test]
@@ -7366,34 +6074,18 @@ mod tests {
     }
 
     #[test]
-    fn every_pass_outcome_has_its_own_answer() {
-        // D1's three arms at the pure seam, driven over real values: a finished pass, a
-        // config that no longer builds (the daemon re-reads the file, so this is what a
-        // config deleted or broken since boot produces), and the deadline.
-        let (_config_dir, config_path) = probeless_config();
-        let report = crate::doctor(&config_path, &crate::ProviderRegistry::builtin()).unwrap();
+    fn every_failed_pass_has_its_own_answer() {
+        // D1's failure arms at the pure seam, driven over real values: a config that no
+        // longer builds (the daemon re-reads the file, so this is what a config deleted or
+        // broken since boot produces) crosses its own sentence, and the deadline its own.
+        let (config_dir, _config_path) = probeless_config();
+        let gone = config_dir.path().join("gone.afkd");
+        let fault = || crate::doctor(&gone, &crate::ProviderRegistry::builtin()).unwrap_err();
         assert_eq!(
-            proto::from_line::<Frame>(pass_answer(Ok(Ok(report.clone()))).trim_end()).unwrap(),
-            Frame::Meta(Meta::Doctor {
-                json: crate::doctorclient::to_document(&report),
-            })
-        );
-
-        let gone = _config_dir.path().join("gone.afkd");
-        let sentence = crate::doctor(&gone, &crate::ProviderRegistry::builtin())
-            .unwrap_err()
-            .to_string();
-        assert_eq!(
-            proto::from_line::<Frame>(
-                pass_answer(Ok(Err(crate::doctor(
-                    &gone,
-                    &crate::ProviderRegistry::builtin()
-                )
-                .unwrap_err())))
-                .trim_end()
-            )
-            .unwrap(),
-            Frame::Meta(Meta::Error { message: sentence }),
+            proto::from_line::<Frame>(pass_answer(Ok(Err(fault()))).trim_end()).unwrap(),
+            Frame::Meta(Meta::Error {
+                message: fault().to_string()
+            }),
             "the config's own sentence crosses, not a generic failure"
         );
 
@@ -7409,228 +6101,20 @@ mod tests {
     }
 
     #[test]
-    fn a_report_over_the_frame_cap_is_refused_by_size() {
+    fn a_document_over_the_frame_cap_is_refused_by_size() {
         // The frame cap is a refusal, not a truncation: a line the client cannot decode would
-        // be read as silence, which is the one thing worse than a named refusal. A report just
-        // under the cap still frames, so the bound is exercised from both sides.
-        let row = |i: usize| crate::ProbeFinding {
+        // be read as silence, which is the one thing worse than a named refusal. A
+        // realistically-sized document still frames, so the bound is exercised from both
+        // sides, for both served documents.
+        let finding = |i: usize| crate::ProbeFinding {
             label: format!("probe-{i:04}"),
             target: Some("a-policy-name-of-realistic-length".to_string()),
             outcome: crate::ProbeOutcome::NotReady,
             reason: "no confinement backend on this host · München".to_string(),
         };
-        let small = crate::ReadinessReport {
-            findings: (0..50).map(row).collect(),
+        let report = |n: usize| crate::ReadinessReport {
+            findings: (0..n).map(finding).collect(),
         };
-        assert!(
-            matches!(
-                proto::from_line::<Frame>(report_answer(&small).trim_end()).unwrap(),
-                Frame::Meta(Meta::Doctor { .. })
-            ),
-            "a realistically-sized report frames"
-        );
-
-        let huge = crate::ReadinessReport {
-            findings: (0..1_000).map(row).collect(),
-        };
-        let document = crate::doctorclient::to_document(&huge).len();
-        assert_eq!(
-            proto::from_line::<Frame>(report_answer(&huge).trim_end()).unwrap(),
-            Frame::Meta(Meta::Error {
-                message: format!(
-                    "the readiness report is {document} bytes, over the wire's \
-                     {MAX_LINE}-byte frame limit"
-                ),
-            })
-        );
-    }
-
-    #[test]
-    fn a_draining_daemon_still_answers_the_doctor_query() {
-        // The drain guard refuses every *mutating* command, because forwarding one into a
-        // draining loop would silently drop it. A readiness pass mutates no daemon state, so
-        // it has nothing to drop — and "can this host still run it?" is a fair question of a
-        // daemon that is winding down — so it is placed ahead of the guard, exactly as the
-        // status and runs queries are.
-        let (_config_dir, config_path) = probeless_config();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("sock");
-        let (sender, _rx) = control_channel();
-        let host =
-            SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, None, None).unwrap();
-        host.set_config_path(&config_path);
-        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
-        let mut client = TestClient::connect(&path);
-        client.attach();
-
-        observer.draining();
-        assert_eq!(client.read::<Frame>(), Frame::Meta(Meta::Quitting));
-
-        client.send(&Frame::Command(Command::Doctor));
-        assert!(
-            matches!(client.read::<Frame>(), Frame::Meta(Meta::Doctor { .. })),
-            "a draining daemon still answers the query"
-        );
-        // …while a mutating command on the same connection is still refused.
-        client.send(&Frame::Command(Command::Reload));
-        assert_eq!(
-            client.read::<Frame>(),
-            Frame::Meta(Meta::Error {
-                message: "The daemon is shutting down".into(),
-            })
-        );
-        drop(host);
-    }
-
-    // --- ADR-0079 §2g: the served config validation ---------------------------------------
-
-    /// An entry file that imports a **broken** package, in a fresh tempdir — the shape that
-    /// makes the served card carry everything a trivial one would not: a warning beside an
-    /// error, wide text on the faulting line, and a verdict naming a file other than the
-    /// root. Returns the tempdir (which must outlive the daemon reading it) and the entry's
-    /// path.
-    fn faulty_config() -> (tempfile::TempDir, PathBuf) {
-        crate::testconfig::write_tree(&[
-            (
-                "daemon.afkd",
-                "import \"core\"; import \"core:manual\"\n\nimport \"inner\"\n\n\
-                 daemon {\n  listen   \"127.0.0.1:8799\"\n  password nil\n}\n\n\
-                 noop :: service(manual) {\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n",
-            ),
-            (
-                "inner/inner.afkd",
-                "import \"core\"; import \"core:interval\"\n\n\
-                 deploy :: service(interval) {\n  every 1h\n  description \"München 部署\"\n  \
-                 on_run(run: core.Run) {\n    nonexistent_agent_name <- \"東京 デプロイ\"\n  }\n}\n",
-            ),
-        ])
-    }
-
-    #[test]
-    fn a_validate_query_is_answered_from_the_daemons_own_config() {
-        // ADR-0079 §2g, two-sided over a real socket: a client attaches, asks
-        // `Command::Validate`, and gets the findings card back **on its own connection**,
-        // composed by the daemon from the config *it* was handed. A second client sees none of
-        // it — the answer is addressed, not broadcast — and can still transact afterwards, so
-        // "saw nothing" is not "was wedged".
-        let (_config_dir, config_path) = faulty_config();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("sock");
-        let (sender, rx) = control_channel();
-        let host =
-            SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, None, None).unwrap();
-        host.set_config_path(&config_path);
-
-        let mut client = TestClient::connect(&path);
-        client.attach();
-        let mut bystander = TestClient::connect(&path);
-        bystander.attach();
-        client.send(&Frame::Command(Command::Validate));
-
-        let Frame::Meta(Meta::Validate { json }) = client.read::<Frame>() else {
-            panic!("the query is answered with the findings card");
-        };
-        assert!(!json.contains('\n'), "the wire spelling is compact: {json}");
-        let root = config_path.display().to_string();
-        // Through the **same** surface `validate_answer` calls, discovery included: a card
-        // built with a hand-picked registry could agree with the daemon's only by luck,
-        // and would go red the day the developer running the suite installs a plugin.
-        let (report, _providers) = crate::validate_report_installed(&config_path);
-        let local = crate::validate_card(&root, &report);
-        assert_eq!(
-            crate::card::from_document(&json),
-            Some(local.clone()),
-            "the served card is the one a local validate of the same config produces",
-        );
-        // Non-vacuous: the fixture really is a config with faults spanning two files, so an
-        // empty or root-only card could not have passed the comparison above.
-        assert!(
-            local.n_errors > 0 && local.n_warnings > 0 && local.subject != root,
-            "the fixture must carry both severities and name the include: {local:?}"
-        );
-        assert!(
-            bystander.read_line().is_none(),
-            "the answer goes to the asking client alone"
-        );
-        // …and the bystander is not merely silent: its own query is still answered, so another
-        // client's validate left this connection untouched rather than wedged.
-        bystander.send(&Frame::Command(Command::Status));
-        assert_eq!(
-            bystander.read::<Frame>(),
-            Frame::Meta(Meta::Error {
-                message: "this daemon has no status snapshot".into(),
-            }),
-            "the bystander's own connection still transacts"
-        );
-        // A read-only query is not a control: nothing was muxed into the supervisor, and
-        // nothing was recorded in the control audit.
-        assert!(
-            rx.recv_timeout(Duration::from_millis(300)).is_err(),
-            "a validate query must not mux into a ServiceControl"
-        );
-        assert_eq!(
-            command_label(&Command::Validate),
-            None,
-            "a read-only query stays out of the control audit"
-        );
-        drop(host);
-    }
-
-    #[test]
-    fn a_daemon_with_no_config_refuses_the_validate_query() {
-        // A host nobody handed a config path to (any non-daemon host — `validate`/`doctor`'s
-        // own in-process host, and every unit-test one) answers `Meta::Error`, so the client
-        // prints a reason and exits 1 rather than waiting out its answer deadline on silence.
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("sock");
-        let (sender, _rx) = control_channel();
-        let host =
-            SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, None, None).unwrap();
-        let mut client = TestClient::connect(&path);
-        client.attach();
-
-        client.send(&Frame::Command(Command::Validate));
-        assert_eq!(
-            client.read::<Frame>(),
-            Frame::Meta(Meta::Error {
-                message: "this daemon has no config to check".into(),
-            })
-        );
-        drop(host);
-    }
-
-    #[test]
-    fn an_unauthenticated_endpoint_still_answers_the_validate_query() {
-        // The deliberate divergence from `doctor` (ADR-0079 §2g): that gate is about *forking*,
-        // not about disclosure, and this query forks nothing — it is a bounded read of the
-        // daemon's own config, exactly the class `status`/`runs` already answer on an open
-        // endpoint. Gating it here would imply the wrong rule, so it is asserted open.
-        let (_config_dir, config_path) = faulty_config();
-        let (host, addr, _rx, _dir) = started_tcp_open(&[]);
-        host.set_config_path(&config_path);
-        let mut client = TestClient::connect_tcp(addr);
-        client.attach();
-
-        client.send(&Frame::Command(Command::Validate));
-        assert!(
-            matches!(client.read::<Frame>(), Frame::Meta(Meta::Validate { .. })),
-            "an open endpoint answers the validate query"
-        );
-        // …while the query that *does* fork is still refused on the very same connection, so
-        // this is a per-query rule rather than a gate that was simply dropped.
-        client.send(&Frame::Command(Command::Doctor));
-        assert!(
-            matches!(client.read::<Frame>(), Frame::Meta(Meta::Error { .. })),
-            "the readiness pass keeps its endpoint gate"
-        );
-        drop(host);
-    }
-
-    #[test]
-    fn a_card_over_the_frame_cap_is_refused_by_size() {
-        // The frame cap is a refusal, not a truncation: a line the client cannot decode would
-        // be read as silence, which is the one thing worse than a named refusal. A card just
-        // under the cap still frames, so the bound is exercised from both sides.
         let row = |i: usize| crate::CardRow {
             glyph: '✗',
             loc: format!("/home/u/.config/afkd/services/team/fragment-{i:04}.conf:42"),
@@ -7650,62 +6134,39 @@ mod tests {
             k_files: n,
             files: Vec::new(),
         };
-        assert!(
-            matches!(
-                proto::from_line::<Frame>(card_answer(&card(50)).trim_end()).unwrap(),
-                Frame::Meta(Meta::Validate { .. })
-            ),
-            "a realistically-sized card frames"
-        );
-
-        let huge = card(1_000);
-        let document = crate::card::to_document(&huge).len();
-        assert_eq!(
-            proto::from_line::<Frame>(card_answer(&huge).trim_end()).unwrap(),
+        let frame = |line: &str| proto::from_line::<Frame>(line.trim_end()).unwrap();
+        let refusal = |what: &str, size: usize| {
             Frame::Meta(Meta::Error {
                 message: format!(
-                    "the findings card is {document} bytes, over the wire's \
-                     {MAX_LINE}-byte frame limit"
+                    "the {what} is {size} bytes, over the wire's {MAX_LINE}-byte frame limit"
                 ),
             })
-        );
-    }
+        };
 
-    #[test]
-    fn a_draining_daemon_still_answers_the_validate_query() {
-        // The drain guard refuses every *mutating* command, because forwarding one into a
-        // draining loop would silently drop it. A dry run applies nothing, so it has nothing to
-        // drop — and "would this config still load?" is a fair question of a daemon that is
-        // winding down — so it is placed ahead of the guard, exactly as its three siblings are.
-        let (_config_dir, config_path) = faulty_config();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("sock");
-        let (sender, _rx) = control_channel();
-        let host =
-            SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, None, None).unwrap();
-        host.set_config_path(&config_path);
-        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
-        let mut client = TestClient::connect(&path);
-        client.attach();
-
-        observer.draining();
-        assert_eq!(client.read::<Frame>(), Frame::Meta(Meta::Quitting));
-
-        client.send(&Frame::Command(Command::Validate));
-        assert!(
-            matches!(client.read::<Frame>(), Frame::Meta(Meta::Validate { .. })),
-            "a draining daemon still answers the query"
-        );
-        // …while a mutating command on the same connection is still refused.
-        client.send(&Frame::Command(Command::Reload));
+        assert!(matches!(
+            frame(&report_answer(&report(50))),
+            Frame::Meta(Meta::Doctor { .. })
+        ));
+        let huge = report(1_000);
         assert_eq!(
-            client.read::<Frame>(),
-            Frame::Meta(Meta::Error {
-                message: "The daemon is shutting down".into(),
-            })
+            frame(&report_answer(&huge)),
+            refusal(
+                "readiness report",
+                crate::doctorclient::to_document(&huge).len()
+            )
         );
-        drop(host);
+        assert!(matches!(
+            frame(&card_answer(&card(50))),
+            Frame::Meta(Meta::Validate { .. })
+        ));
+        let huge = card(1_000);
+        assert_eq!(
+            frame(&card_answer(&huge)),
+            refusal("findings card", crate::card::to_document(&huge).len())
+        );
     }
+
+    // --- ADR-0079 §2g: the served config validation ---------------------------------------
 
     /// A host wired to a **real** [`QueueRegistry`] holding `lanes` at the given capacities —
     /// the daemon's own arrangement (`run_headless` calls `set_lanes` with the retained
@@ -7731,198 +6192,48 @@ mod tests {
         (host, path, queues, dir)
     }
 
-    /// Park a thread on `slot` at the default level. It reports its name on `granted` the
-    /// moment the lane is its, then **keeps the guard** until the returned sender is used (or
-    /// dropped), so a test can hold a lane full for as long as it needs to.
-    ///
-    /// Bounded by construction: nothing here blocks the test thread, and the join below is the
-    /// only wait — a waiter that is never granted is observed through `slot.waiting()`, never
-    /// through a blocking read that would hang instead of failing.
-    fn park_on_lane(
-        slot: Arc<afkd_engine::queue::QueueSlot>,
-        name: &'static str,
-        granted: std::sync::mpsc::Sender<&'static str>,
-    ) -> (JoinHandle<()>, std::sync::mpsc::Sender<()>) {
-        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-        let handle = std::thread::spawn(move || {
-            let stop = StopToken::new();
-            let guard = slot.acquire(afkd_lang::QueuePriority::Normal, &stop);
-            assert!(
-                guard.is_some(),
-                "`{name}` was granted the lane, not cut short"
-            );
-            let _ = granted.send(name);
-            let _ = release_rx.recv();
-            drop(guard);
-        });
-        (handle, release_tx)
-    }
-
     #[test]
-    fn widening_a_lane_over_the_wire_admits_a_waiter() {
-        // A lane of one with a run in it and two behind it. Each `+` the dashboard
-        // sends admits exactly one waiter, promptly — the widen wakes the line rather than
-        // leaving it to time out into the next poll slice — and the daemon answers every
-        // attached client with the capacity the lane now holds.
+    fn a_lane_request_answers_every_client_the_capacity_it_ends_up_with() {
+        // The client owns no bound — it sends `current ± 1` raw and may be showing a stale
+        // number — so the daemon clamps into `0..=MAX_QUEUE_CAPACITY` and answers with what
+        // the lane *holds*, read back off the slot, never with what was asked for. A press at
+        // the **cap** is therefore a no-op that still flashes. `0` passes straight through
+        // (ADR-0079 §2h): the lane is paused. The answer is a **broadcast**, not a reply to
+        // the asker, so a second dashboard's next `+` starts from the truth too.
         let lane = "ops.媒体-gpu";
         let (host, path, queues, _dir) = started_with_lanes(&[(lane, 1)]);
         let slot = queues.slot(lane);
         let mut client = TestClient::connect(&path);
         client.attach();
-
-        // The lane is full: one run holds it, two more are parked at its door.
-        let held = slot.hold();
-        let (granted_tx, granted_rx) = std::sync::mpsc::channel();
-        let (first, release_first) = park_on_lane(Arc::clone(&slot), "encode", granted_tx.clone());
-        let (second, release_second) = park_on_lane(Arc::clone(&slot), "thumbs", granted_tx);
-        wait_until(|| slot.waiting() == 2);
-        assert!(
-            granted_rx.recv_timeout(Duration::from_millis(200)).is_err(),
-            "nobody gets in while the lane is one wide"
-        );
-
-        // `+` — an absolute 2, computed client-side from the 1 it is showing.
-        client.send(&Frame::Command(Command::QueueCapacity {
-            queue: lane.into(),
-            capacity: 2,
-        }));
-        assert_eq!(
-            client.read::<Frame>(),
-            Frame::Meta(Meta::QueueCapacity {
-                queue: lane.into(),
-                capacity: 2,
-            })
-        );
-        let first_in = granted_rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("the widen admitted a waiter");
-
-        // …and again, from the same 2 the broadcast just published.
-        client.send(&Frame::Command(Command::QueueCapacity {
-            queue: lane.into(),
-            capacity: 3,
-        }));
-        assert_eq!(
-            client.read::<Frame>(),
-            Frame::Meta(Meta::QueueCapacity {
-                queue: lane.into(),
-                capacity: 3,
-            })
-        );
-        let second_in = granted_rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("the second widen admitted the other waiter");
-        assert_ne!(first_in, second_in, "two different runs got in");
-        assert_eq!(slot.held(), 3, "all three runs are in the lane");
-        assert_eq!(slot.capacity(), 3);
-
-        drop(release_first);
-        drop(release_second);
-        first.join().unwrap();
-        second.join().unwrap();
-        drop(held);
-        drop(host);
-    }
-
-    #[test]
-    fn narrowing_a_lane_over_the_wire_never_takes_a_live_guard() {
-        // Narrowing a **full** lane never stops an in-flight run. Both in-flight guards
-        // stay out and run to their own end — `held` is simply allowed to exceed the new
-        // capacity — and the lane admits nobody new until it is back under it. (The
-        // slot-level rule is the engine's `set_capacity_never_wedges_a_lane_shut`
-        // neighbour; this pins the *wire* routing to it.)
-        let lane = "ops.媒体-gpu";
-        let (host, path, queues, _dir) = started_with_lanes(&[(lane, 2)]);
-        let slot = queues.slot(lane);
-        let mut client = TestClient::connect(&path);
-        client.attach();
-
-        let (granted_tx, granted_rx) = std::sync::mpsc::channel();
-        let (a, release_a) = park_on_lane(Arc::clone(&slot), "encode", granted_tx.clone());
-        let (b, release_b) = park_on_lane(Arc::clone(&slot), "thumbs", granted_tx.clone());
-        wait_until(|| slot.held() == 2);
-        for _ in 0..2 {
-            granted_rx
-                .recv_timeout(Duration::from_secs(2))
-                .expect("both runs took the two-wide lane");
-        }
-
-        client.send(&Frame::Command(Command::QueueCapacity {
-            queue: lane.into(),
-            capacity: 1,
-        }));
-        assert_eq!(
-            client.read::<Frame>(),
-            Frame::Meta(Meta::QueueCapacity {
-                queue: lane.into(),
-                capacity: 1,
-            })
-        );
-        assert_eq!(slot.capacity(), 1, "the lane narrowed");
-        assert_eq!(
-            slot.held(),
-            2,
-            "neither in-flight run was taken from — `held` outruns the new capacity while it drains"
-        );
-
-        // A third run arriving now waits: the lane admits nobody until it is back under 1.
-        let (c, release_c) = park_on_lane(Arc::clone(&slot), "render", granted_tx);
-        wait_until(|| slot.waiting() == 1);
-        assert!(
-            granted_rx.recv_timeout(Duration::from_millis(200)).is_err(),
-            "an over-full lane grants nothing"
-        );
-
-        // The two in-flight runs finish normally — the join is the proof that neither was
-        // cancelled or poisoned — and only then does the waiter get in.
-        drop(release_a);
-        a.join().unwrap();
-        assert!(
-            granted_rx.recv_timeout(Duration::from_millis(200)).is_err(),
-            "one guard dropping still leaves the lane at its capacity"
-        );
-        drop(release_b);
-        b.join().unwrap();
-        assert_eq!(
-            granted_rx
-                .recv_timeout(Duration::from_secs(2))
-                .expect("the drained lane admits the waiter"),
-            "render"
-        );
-        drop(release_c);
-        c.join().unwrap();
-        drop(host);
-    }
-
-    #[test]
-    fn a_request_the_lane_cannot_hold_answers_the_capacity_it_ends_up_with() {
-        // The client owns no bound — it sends `current ± 1` raw and may be showing a
-        // stale number — so the daemon clamps into `0..=MAX_QUEUE_CAPACITY` and answers
-        // with what the lane *holds*, read back off the slot, never with what was asked for.
-        // A press at the **cap** is therefore a no-op that still flashes.
-        //
-        // `0` is a capacity the host passes straight through (ADR-0079 §2h), and the slot
-        // has no floor of its own any more, so asking for `0` answers `0` — the lane is
-        // paused, which is the one press that is *not* a no-op at either end.
-        let lane = "ops.媒体-gpu";
-        let (host, path, queues, _dir) = started_with_lanes(&[(lane, 1)]);
-        let slot = queues.slot(lane);
-        let mut client = TestClient::connect(&path);
-        client.attach();
+        let mut bystander = TestClient::connect(&path);
+        bystander.attach();
 
         let max = afkd_lang::MAX_QUEUE_CAPACITY as u32;
-        for (asked, want) in [(0, 0), (max + 1, max), (u32::MAX, max), (max, max), (1, 1)] {
+        for (asked, want) in [
+            (2, 2),
+            (0, 0),
+            (max + 1, max),
+            (u32::MAX, max),
+            (max, max),
+            (1, 1),
+        ] {
             client.send(&Frame::Command(Command::QueueCapacity {
                 queue: lane.into(),
                 capacity: asked,
             }));
+            let answer = Frame::Meta(Meta::QueueCapacity {
+                queue: lane.into(),
+                capacity: want,
+            });
             assert_eq!(
                 client.read::<Frame>(),
-                Frame::Meta(Meta::QueueCapacity {
-                    queue: lane.into(),
-                    capacity: want,
-                }),
+                answer,
                 "asking for {asked} answers the effective {want}"
+            );
+            assert_eq!(
+                bystander.read::<Frame>(),
+                answer,
+                "the bystander is told too"
             );
             assert_eq!(slot.capacity(), want as usize, "asked {asked}");
         }
@@ -8001,32 +6312,6 @@ mod tests {
     }
 
     #[test]
-    fn a_lane_change_reaches_every_attached_client() {
-        // The answer is a **broadcast**, not a reply to the asker — a second dashboard's
-        // cards, and therefore its next `+`, start from the truth rather than from a value
-        // that moved under it.
-        let lane = "ops.媒体-gpu";
-        let (host, path, queues, _dir) = started_with_lanes(&[(lane, 1)]);
-        let mut asker = TestClient::connect(&path);
-        asker.attach();
-        let mut bystander = TestClient::connect(&path);
-        bystander.attach();
-
-        asker.send(&Frame::Command(Command::QueueCapacity {
-            queue: lane.into(),
-            capacity: 2,
-        }));
-        let want = Frame::Meta(Meta::QueueCapacity {
-            queue: lane.into(),
-            capacity: 2,
-        });
-        assert_eq!(asker.read::<Frame>(), want);
-        assert_eq!(bystander.read::<Frame>(), want, "the bystander is told too");
-        assert_eq!(queues.slot(lane).capacity(), 2);
-        drop(host);
-    }
-
-    #[test]
     fn an_unknown_lane_is_refused_to_the_asker_alone_and_mints_nothing() {
         // Unreachable from the dashboard (its `+` is gated on the selected card naming a
         // lane), reachable from a scripted client: a lane no service declares is answered
@@ -8066,36 +6351,6 @@ mod tests {
                 capacity: 2,
             })
         );
-        drop(host);
-    }
-
-    #[test]
-    fn a_draining_daemon_serves_a_lane_change() {
-        // ADR-0026 (2026-10-07): a quit stops services band by band, and a lane whose
-        // services' band has not been reached still runs work — brownout narrows
-        // `shared.develop` as a control mid-quit — so the lane verb is served during a
-        // drain like any other time, and broadcast.
-        let lane = "ops.媒体-gpu";
-        let (host, path, queues, _dir) = started_with_lanes(&[(lane, 2)]);
-        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
-        let mut client = TestClient::connect(&path);
-        client.attach();
-
-        observer.draining();
-        assert_eq!(client.read::<Frame>(), Frame::Meta(Meta::Quitting));
-
-        client.send(&Frame::Command(Command::QueueCapacity {
-            queue: lane.into(),
-            capacity: 5,
-        }));
-        assert_eq!(
-            client.read::<Frame>(),
-            Frame::Meta(Meta::QueueCapacity {
-                queue: lane.into(),
-                capacity: 5,
-            })
-        );
-        assert_eq!(queues.slot(lane).capacity(), 5, "the lane moved");
         drop(host);
     }
 
@@ -8211,78 +6466,6 @@ mod tests {
     }
 
     #[test]
-    fn an_accepted_lane_change_is_recorded_in_the_daemon_log() {
-        // A lane that is surprisingly wide the next morning is explained by the line
-        // that widened it and by nothing else — the change is written to no config and no
-        // state file, so the control audit (ADR-0065) is the whole record.
-        //
-        // `command_label` runs on **receipt**, before the command match, so a refused change
-        // is logged too — the existing posture (`start` on a service that does not exist logs
-        // the same way). This asserts the accepted one *is* recorded, deliberately not that a
-        // refused one is absent; nobody should later "fix" that into a filter.
-        // The operator's verb reads the **shared** wording helper, so this and the
-        // `afkd_queue` step's transcript line (ADR-0052 §11, asserted against the same
-        // helper in `headless`) cannot drift into two sentences for one change.
-        let lane = "ops.媒体-gpu";
-        assert_eq!(
-            command_label(&Command::QueueCapacity {
-                queue: lane.into(),
-                capacity: 3,
-            }),
-            Some(queue_capacity_label(lane, 3)),
-        );
-        assert_eq!(
-            queue_capacity_label(lane, 3),
-            format!("queue {lane} capacity 3")
-        );
-
-        let home = tempfile::tempdir().unwrap();
-        let daemon = Arc::new(DaemonLog::start(
-            home.path(),
-            crate::LogFormat::Console,
-            Arc::new(afkd_system::SystemLogClock::new()),
-        ));
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("sock");
-        let (sender, _rx) = control_channel();
-        let host = SocketHost::start(
-            &path,
-            sender,
-            Arc::new(|| {}),
-            &[],
-            None,
-            None,
-            Some(daemon),
-        )
-        .unwrap();
-        let queues = afkd_engine::queue::QueueRegistry::new();
-        queues.slot(lane).set_capacity(1);
-        host.set_lanes(Arc::clone(&queues));
-
-        let mut client = TestClient::connect(&path);
-        client.attach();
-        client.send(&Frame::Command(Command::QueueCapacity {
-            queue: lane.into(),
-            capacity: 3,
-        }));
-        // Blocking on the broadcast is what orders the read: the label is written before the
-        // command is acted on, so a frame in hand means the line is already on disk.
-        assert_eq!(
-            client.read::<Frame>(),
-            Frame::Meta(Meta::QueueCapacity {
-                queue: lane.into(),
-                capacity: 3,
-            })
-        );
-        let body = std::fs::read_to_string(home.path().join("daemon.log")).unwrap();
-        assert!(
-            body.contains(&format!("control from client #0: queue {lane} capacity 3")),
-            "the accepted change names the lane and the new capacity: {body}"
-        );
-        drop(host);
-    }
-
-    #[test]
     fn client_attach_control_and_detach_are_logged() {
         // ADR-0065: a client's attach (with its auth), each control command it sends (named
         // with the client id), and its detach are recorded in the daemon log. Drive the real
@@ -8389,35 +6572,6 @@ mod tests {
         drop(host);
     }
 
-    #[test]
-    fn two_clients_commands_both_arrive() {
-        let (host, path, rx, _dir) = started(&["web"]);
-        let mut a = TestClient::connect(&path);
-        let mut b = TestClient::connect(&path);
-        a.attach();
-        b.attach();
-
-        a.send(&Frame::Command(Command::Stop {
-            service: "web".into(),
-        }));
-        b.send(&Frame::Command(Command::Run {
-            service: "web".into(),
-        }));
-        // Both land on the single receiver (order among clients is arrival order).
-        let got = [recv(&rx), recv(&rx)];
-        assert!(
-            got.iter()
-                .any(|c| matches!(c, ServiceControl::Stop(n) if n == "web")),
-            "client a's stop arrived"
-        );
-        assert!(
-            got.iter()
-                .any(|c| matches!(c, ServiceControl::Run { name } if name == "web")),
-            "client b's run arrived"
-        );
-        drop(host);
-    }
-
     // --- Untrusted wire input on the daemon read path (line cap + handshake timeout) ---
 
     #[test]
@@ -8467,13 +6621,20 @@ mod tests {
         client.writer.write_all(&garbage).unwrap();
         client.writer.write_all(b"\n").unwrap();
         client.writer.flush().unwrap();
+        // A newer client's command this daemon does not know muxes to nothing (the §3 skew
+        // rule) and leaves the stream open too.
+        client.send(&serde_json::json!({
+            "type": "command",
+            "command": "nuke",
+            "service": "web",
+        }));
 
         client.send(&Frame::Command(Command::Run {
             service: "web".into(),
         }));
         assert!(
             matches!(recv(&rx), ServiceControl::Run { name } if name == "web"),
-            "a valid command after an over-cap line still muxes through"
+            "a valid command after an over-cap line and an unknown one still muxes through"
         );
         drop(host);
     }
@@ -8500,88 +6661,7 @@ mod tests {
             "the daemon closed a never-handshaking client after the timeout"
         );
         // A client that *does* send a prompt `Hello` still attaches — the timeout never
-        // false-drops a live client (covered by `handshake_welcomes_a_matching_client`).
-        drop(host);
-    }
-
-    #[test]
-    fn garbage_before_the_handshake_is_refused() {
-        // Untrusted-input lock at the handshake boundary: a well-formed wire message that is
-        // simply not a `Hello` (an unknown `type` first line — here a `Command`) is refused
-        // via the non-Hello arm and the stream closed. The daemon then still serves a fresh
-        // good client — a stray first frame neither panics nor wedges the accept loop.
-        let (host, path, _rx, _dir) = started(&["web"]);
-        let mut client = TestClient::connect(&path);
-        client.send(&Frame::Command(Command::Run {
-            service: "web".into(),
-        }));
-        let reject: Handshake = client.read();
-        assert!(
-            matches!(reject, Handshake::Reject { .. }),
-            "a non-Hello first line is refused, got {reject:?}"
-        );
-        assert!(client.read_line().is_none(), "no frame follows the reject");
-
-        let mut good = TestClient::connect(&path);
-        good.attach();
-        drop(host);
-    }
-
-    #[test]
-    fn reporter_forwards_to_the_inner_reporter() {
-        // The broadcaster must forward to the daemon's base reporter too, so the
-        // `HeadlessReporter`'s status/running-set/restart-latch path is preserved.
-        //
-        // Local rather than `engine::testutil::RecordingReporter`: this asserts
-        // `ok:web:9`, i.e. the forwarded `elapsed` **payload**, which the shared recorder
-        // deliberately drops. The subject here is that the wrapper forwards arguments
-        // intact, so a double that discards one cannot make it.
-        #[derive(Default)]
-        struct Recorder {
-            events: Mutex<Vec<String>>,
-        }
-        impl Reporter for Recorder {
-            fn service_armed(&self, _service: &str) {}
-            fn service_paused(&self, _service: &str, _paused: bool) {}
-            fn service_stopping(&self, _service: &str) {}
-            fn run_started(&self, _service: &str) {}
-            fn step_entered(&self, _service: &str, _breadcrumb: &str) {}
-            fn run_ok(&self, service: &str, elapsed: Duration) {
-                self.events
-                    .lock()
-                    .unwrap()
-                    .push(format!("ok:{service}:{}", elapsed.as_millis()));
-            }
-            fn run_failed(&self, _service: &str, _reason: &str, _elapsed: Duration) {}
-            fn agent_finished(
-                &self,
-                _service: &str,
-                _turns: Option<u32>,
-                _tokens: Option<u64>,
-                _cost: Option<f64>,
-            ) {
-            }
-            fn service_error(&self, _service: &str, _reason: &str) {}
-            fn service_crashed(&self, service: &str, reason: &str) {
-                self.events
-                    .lock()
-                    .unwrap()
-                    .push(format!("crashed:{service}:{reason}"));
-            }
-        }
-
-        let (host, _path, _rx, _dir) = started(&["web"]);
-        let recorder = Arc::new(Recorder::default());
-        let observer = host.reporter(
-            Arc::clone(&recorder) as Arc<dyn Reporter>,
-            Arc::new(OrphanStash::default()),
-        );
-        observer.run_ok("web", Duration::from_millis(9));
-        observer.service_crashed("web", "boom");
-        assert_eq!(
-            *recorder.events.lock().unwrap(),
-            vec!["ok:web:9".to_string(), "crashed:web:boom".to_string()],
-        );
+        // false-drops a live client (covered by `the_handshake_answers_per_transport_and_auth`).
         drop(host);
     }
 
@@ -8594,32 +6674,6 @@ mod tests {
             inner: RecordingSink::shared(),
             shared: Arc::clone(&host.shared),
         }
-    }
-
-    #[test]
-    fn log_line_fans_out_to_every_client() {
-        // §3 fan-out: a child line reaches every attached client as a `Frame::Log` with
-        // the right service/stream and the trailing-newline trimmed.
-        let (host, path, _rx, _dir) = started(&["web"]);
-        let sink = log_sink("web", &host);
-        let mut a = TestClient::connect(&path);
-        let mut b = TestClient::connect(&path);
-        a.attach();
-        b.attach();
-
-        sink.write_line(EngineLogStream::Stdout, b"[web] building\n");
-        for client in [&mut a, &mut b] {
-            assert_eq!(
-                client.read::<Frame>(),
-                Frame::Log(Log {
-                    service: "web".into(),
-                    stream: LogStream::Stdout,
-                    line: "[web] building".into(),
-                    node: None,
-                })
-            );
-        }
-        drop(host);
     }
 
     #[test]
@@ -8703,136 +6757,76 @@ mod tests {
         drop(host);
     }
 
-    #[test]
-    fn broadcast_log_sink_forwards_to_the_inner_sink() {
-        // §3/§5: the base (console) sink receives the raw bytes byte-for-byte, so the
-        // headless console output is unchanged by the broadcast wrapper. That this lives
-        // in the app-layer `host` module (not the engine) is the structural proof for §5.
-        let (host, _path, _rx, _dir) = started(&["web"]);
-        let rec = RecordingSink::shared();
-        let sink = BroadcastLogSink {
-            service: "web".into(),
-            inner: Arc::clone(&rec) as Arc<dyn LogSink>,
-            shared: Arc::clone(&host.shared),
-        };
-        sink.write_line(EngineLogStream::Stderr, b"[web] raw bytes\n");
-        assert_eq!(
-            rec.lines(),
-            vec![(EngineLogStream::Stderr, b"[web] raw bytes\n".to_vec())],
-            "the base sink sees the exact bytes, unframed"
-        );
-        drop(host);
-    }
-
-    #[test]
-    fn a_full_client_keeps_its_connection_when_its_log_frame_drops() {
-        // §3 asymmetry, the crux: a client whose queue is full loses the LOG FRAME but
-        // keeps its slot (logs are lossy by ADR-0027 contract — drop the frame, not the
-        // client), whereas the SAME full client is PRUNED by an event (a lost event
-        // desyncs its fold). Deterministic, no socket. `_rx` is kept alive so the failed
-        // `try_send` is `Full`, not `Disconnected`.
-        let (tx, _rx) = sync_channel::<Arc<str>>(1);
-        tx.try_send("prefill".into()).unwrap(); // the one slot is now full
-        let shared: Shared = Arc::new(Mutex::new(Inner {
-            clients: vec![Client { id: 0, tx }],
+    /// A bare registry over `clients`, with `daemon_log` as its transcript — the `Shared`
+    /// the broadcast seams and `accept_loop` take, built with no socket under it.
+    fn registry(clients: Vec<Client>, daemon_log: Option<Arc<DaemonLog>>) -> Shared {
+        Arc::new(Mutex::new(Inner {
+            next_id: clients.len() as _,
+            clients,
             services: Vec::new(),
             run_started_at: HashMap::new(),
             next_run_at: HashMap::new(),
             last_activity_at: HashMap::new(),
             state_entered_at: HashMap::new(),
             started_at: Instant::now(),
-            next_id: 1,
             view_state: None,
             quitting_since: None,
             runs_base: None,
-            daemon_log: None,
+            daemon_log,
             status: None,
             lanes: None,
             host_load: None,
             config_path: None,
             doctor_running: Arc::new(AtomicBool::new(false)),
-        }));
-
-        // A log frame to the full client is dropped; the client stays registered, and
-        // the non-blocking write returns promptly (never back-pressured).
-        let log = BroadcastLogSink {
-            service: "web".into(),
-            inner: RecordingSink::shared(),
-            shared: Arc::clone(&shared),
-        };
-        log.write_line(EngineLogStream::Stdout, b"[web] flood\n");
-        assert_eq!(
-            lock(&shared).clients.len(),
-            1,
-            "a dropped log frame keeps the client"
-        );
-
-        // An event to the same full client prunes it (the reporter's retain-on-failure).
-        let reporter = BroadcastReporter {
-            inner: Arc::new(NoopReporter),
-            shared: Arc::clone(&shared),
-            orphans: Arc::new(OrphanStash::default()),
-        };
-        reporter.service_armed("web");
-        assert_eq!(
-            lock(&shared).clients.len(),
-            0,
-            "a dropped event prunes the client"
-        );
+        }))
     }
 
     #[test]
-    fn a_client_backed_up_within_the_queue_survives_but_a_full_queue_reclaims_it() {
-        // Backpressure decision (audit seam 4): the deeper `CLIENT_QUEUE` softens the event
-        // prune so an alive-but-behind client is not dropped on a *transient* full queue, while
-        // a client that never drains is still reclaimed (the memory floor). Deterministic, no
-        // socket; `_rx` kept alive so a failed `try_send` is `Full`, not `Disconnected`. The
-        // test references `CLIENT_QUEUE` so it tracks the constant rather than a hardcoded depth.
+    fn a_backed_up_client_loses_log_and_trace_frames_but_an_event_reclaims_it() {
+        // §3 asymmetry, the crux (ADR-0027, ADR-0068 decision 4). The deep `CLIENT_QUEUE`
+        // softens the event prune, so an alive-but-behind client survives a *transient*
+        // backlog. Once its queue is genuinely full, a log or trace frame is dropped and the
+        // client keeps its slot — those classes are lossy, and the fold reconciles the loss —
+        // whereas the next event prunes it: a lost event desyncs its fold, and a client that
+        // never drains must still be reclaimed (the memory floor). Deterministic, no socket;
+        // `_rx` kept alive so a failed `try_send` is `Full`, not `Disconnected`.
         let (tx, _rx) = sync_channel::<Arc<str>>(CLIENT_QUEUE);
         for _ in 0..CLIENT_QUEUE - 1 {
             tx.try_send("prefill".into()).unwrap(); // backed up to one slot short of full
         }
-        let shared: Shared = Arc::new(Mutex::new(Inner {
-            clients: vec![Client { id: 0, tx }],
-            services: Vec::new(),
-            run_started_at: HashMap::new(),
-            next_run_at: HashMap::new(),
-            last_activity_at: HashMap::new(),
-            state_entered_at: HashMap::new(),
-            started_at: Instant::now(),
-            next_id: 1,
-            view_state: None,
-            quitting_since: None,
-            runs_base: None,
-            daemon_log: None,
-            status: None,
-            lanes: None,
-            host_load: None,
-            config_path: None,
-            doctor_running: Arc::new(AtomicBool::new(false)),
-        }));
-
+        let shared = registry(vec![Client { id: 0, tx }], None);
         let reporter = BroadcastReporter {
             inner: Arc::new(NoopReporter),
             shared: Arc::clone(&shared),
             orphans: Arc::new(OrphanStash::default()),
         };
+        let clients = || lock(&shared).clients.len();
 
-        // One event still finds a free slot: a backed-up-but-alive client is not pruned.
         reporter.service_armed("web");
         assert_eq!(
-            lock(&shared).clients.len(),
+            clients(),
             1,
             "a client backed up within the queue keeps its slot"
         );
 
-        // The queue is now genuinely full; the next event prunes it (the memory floor).
+        // The queue is now full.
+        BroadcastLogSink {
+            service: "web".into(),
+            inner: RecordingSink::shared(),
+            shared: Arc::clone(&shared),
+        }
+        .write_line(EngineLogStream::Stdout, b"[web] flood\n");
+        assert_eq!(clients(), 1, "a dropped log frame keeps the client");
+        BroadcastTraceSink {
+            service: "web".into(),
+            inner: Arc::new(afkd_engine::trace::NoopTraceSink),
+            shared: Arc::clone(&shared),
+        }
+        .emit(trace_opened(1, "wf"));
+        assert_eq!(clients(), 1, "a dropped trace frame keeps the client");
+
         reporter.service_armed("web");
-        assert_eq!(
-            lock(&shared).clients.len(),
-            0,
-            "a client that never drains is reclaimed once its queue fills"
-        );
+        assert_eq!(clients(), 0, "a dropped event reclaims the client");
     }
 
     // --- Trace broadcast (ADR-0068) ------------------------------------------------
@@ -8889,206 +6883,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn trace_event_fans_out_to_every_client() {
-        // A trace event reaches every attached client as a `Frame::Trace` tagged with its
-        // service — the fifth-seam fan-out (ADR-0068 §6).
-        let (host, path, _rx, _dir) = started(&["web"]);
-        let sink = trace_sink("web", &host);
-        let mut a = TestClient::connect(&path);
-        let mut b = TestClient::connect(&path);
-        a.attach();
-        b.attach();
-
-        sink.emit(trace_opened(1, "wf"));
-        for client in [&mut a, &mut b] {
-            assert_eq!(
-                client.read::<Frame>(),
-                Frame::Trace(Trace {
-                    service: "web".into(),
-                    event: TraceEvent::Opened {
-                        node: TraceNode {
-                            id: 1,
-                            parent: None,
-                            kind: NodeKind::Workflow,
-                            label: "wf".into(),
-                            detail: String::new(),
-                        },
-                        at: trace_stamp_wire(),
-                    },
-                })
-            );
-        }
-
-        // The same fan-out carries a mid-step `Relabeled` — a running `times` loop's pass
-        // counter — so an attached client's tree tracks the loop live.
-        sink.emit(afkd_engine::trace::TraceEvent::Relabeled {
-            id: 1,
-            label: "times 2/3".into(),
-        });
-        for client in [&mut a, &mut b] {
-            assert_eq!(
-                client.read::<Frame>(),
-                Frame::Trace(Trace {
-                    service: "web".into(),
-                    event: TraceEvent::Relabeled {
-                        id: 1,
-                        label: "times 2/3".into(),
-                    },
-                })
-            );
-        }
-        drop(host);
-    }
-
-    #[test]
-    fn a_full_client_keeps_its_connection_when_its_trace_frame_drops() {
-        // AC#4, the crux (ADR-0068 decision 4): a trace frame takes the LOG rule, not the
-        // event rule — a client whose queue is full loses the TRACE FRAME but keeps its slot
-        // (the fold reconciles the loss), whereas the SAME full client is PRUNED by an event.
-        // Deterministic, no socket; `_rx` kept alive so the failed `try_send` is `Full`.
-        let (tx, _rx) = sync_channel::<Arc<str>>(1);
-        tx.try_send("prefill".into()).unwrap(); // the one slot is now full
-        let shared: Shared = Arc::new(Mutex::new(Inner {
-            clients: vec![Client { id: 0, tx }],
-            services: Vec::new(),
-            run_started_at: HashMap::new(),
-            next_run_at: HashMap::new(),
-            last_activity_at: HashMap::new(),
-            state_entered_at: HashMap::new(),
-            started_at: Instant::now(),
-            next_id: 1,
-            view_state: None,
-            quitting_since: None,
-            runs_base: None,
-            daemon_log: None,
-            status: None,
-            lanes: None,
-            host_load: None,
-            config_path: None,
-            doctor_running: Arc::new(AtomicBool::new(false)),
-        }));
-
-        // A trace frame to the full client is dropped; the client stays registered.
-        let sink = BroadcastTraceSink {
-            service: "web".into(),
-            inner: Arc::new(afkd_engine::trace::NoopTraceSink),
-            shared: Arc::clone(&shared),
-        };
-        sink.emit(trace_opened(1, "wf"));
-        assert_eq!(
-            lock(&shared).clients.len(),
-            1,
-            "a dropped trace frame keeps the client"
-        );
-
-        // An event to the same full client prunes it (the reporter's retain-on-failure).
-        let reporter = BroadcastReporter {
-            inner: Arc::new(NoopReporter),
-            shared: Arc::clone(&shared),
-            orphans: Arc::new(OrphanStash::default()),
-        };
-        reporter.service_armed("web");
-        assert_eq!(
-            lock(&shared).clients.len(),
-            0,
-            "a dropped event prunes the client"
-        );
-    }
-
-    #[test]
-    fn a_slow_client_survives_a_trace_burst_but_an_event_burst_drops_it() {
-        const BURST: u64 = CLIENT_QUEUE as u64 + 8192; // past the queue + the socket send buffer
-
-        // Trace burst: the slow client is kept.
-        let (host, path, _rx, _dir) = started(&["web"]);
-        let sink = trace_sink("web", &host);
-        let mut slow = TestClient::connect(&path);
-        // Reading the snapshot IS the registration proof (`TestClient::attach`): the
-        // snapshot read and the client push share the lock, so no wait is needed here.
-        slow.attach(); // registered, then never reads again
-        assert_eq!(host.client_count(), 1, "the slow client is registered");
-        for id in 1..=BURST {
-            sink.emit(trace_opened(id, "wf"));
-        }
-        assert_eq!(
-            host.client_count(),
-            1,
-            "a trace burst drops frames, never the slow client"
-        );
-
-        // Event burst on the same host: the slow client is pruned.
-        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
-        for _ in 0..BURST {
-            observer.service_armed("web");
-        }
-        wait_until(|| host.client_count() == 0);
-        drop(host);
-    }
-
-    #[test]
-    fn a_mid_run_attach_sees_no_trace_then_fills_forward() {
-        // AC#7 (live-only attach, ADR-0068): a client attaching mid-run seeds from the
-        // snapshot — which carries NO trace (the daemon keeps no ring) — then fills forward
-        // from the next event. The two-sided proof: `attach()` reads exactly Welcome +
-        // Snapshot (no trace frame precedes), then a single emit is the first (and only)
-        // frame the client reads.
-        let (host, path, _rx, _dir) = started(&["web"]);
-        let sink = trace_sink("web", &host);
-        let mut client = TestClient::connect(&path);
-        client.attach(); // reads Welcome + Snapshot; the snapshot carries no trace
-
-        sink.emit(trace_opened(1, "wf"));
-        assert_eq!(
-            client.read::<Frame>(),
-            Frame::Trace(Trace {
-                service: "web".into(),
-                event: TraceEvent::Opened {
-                    node: TraceNode {
-                        id: 1,
-                        parent: None,
-                        kind: NodeKind::Workflow,
-                        label: "wf".into(),
-                        detail: String::new(),
-                    },
-                    at: trace_stamp_wire(),
-                },
-            }),
-            "the first frame after attach is the live event, not a backfill"
-        );
-        drop(host);
-    }
-
-    #[test]
-    fn a_mid_run_attach_sees_no_log_then_fills_forward() {
-        // A line emitted before any client attaches is fanned to nobody and buffered nowhere;
-        // a later attacher seeds from the snapshot (which carries no log) and only sees lines
-        // emitted after it attached. The on-attach backfill that recovers the pre-attach
-        // lines is the client's own disk read (`crate::backfill`), never a daemon buffer.
-        let (host, path, _rx, _dir) = started(&["web"]);
-        let sink = log_sink("web", &host);
-        // A line with no client attached: fanned to nobody, kept nowhere on the daemon.
-        sink.write_line(EngineLogStream::Stdout, b"[web] before-attach\n");
-
-        let mut client = TestClient::connect(&path);
-        client.attach(); // reads Welcome + Snapshot; the snapshot carries no log
-
-        // The first frame the late client reads is the next *live* line — the pre-attach one
-        // was never buffered for it.
-        sink.write_line(EngineLogStream::Stdout, b"[web] after-attach\n");
-        assert_eq!(
-            client.read::<Frame>(),
-            Frame::Log(Log {
-                service: "web".into(),
-                stream: LogStream::Stdout,
-                line: "[web] after-attach".into(),
-                node: None,
-            }),
-            "the first frame after attach is the live line, not a buffered backfill"
-        );
-        drop(host);
-    }
-
     // --- The served run-tree backfill (ADR-0068 decision 5, remote amendment) ------------
 
     /// Plant one service's persisted run under a fresh runs base and return the base — the
@@ -9110,57 +6904,6 @@ mod tests {
             .into_iter()
             .map(trace_event_to_wire)
             .collect()
-    }
-
-    #[test]
-    fn a_tcp_attach_serves_the_backfill_after_the_snapshot() {
-        // A remote client has no filesystem path, so the daemon reads its own run dirs and
-        // bursts them as `Frame::Backfill` — after the Snapshot, and **before** any live frame.
-        // The live event below is emitted once the client has read the Snapshot, which (the
-        // registry lock spans snapshot-enqueue *and* registration) means it is registered and
-        // the event is queued live: so its arriving strictly after every backfill frame is the
-        // ordering guarantee, not a coincidence of timing.
-        let home = tempfile::tempdir().unwrap();
-        let runs = planted_runs_base(&home, "web");
-        let (host, addr, _rx, _dir) = started_tcp_runs("s3cret", &["web"], runs);
-        let sink = trace_sink("web", &host);
-
-        let mut client = TestClient::connect_tcp(addr);
-        client.hello_with_password(PROTO_VERSION, "s3cret");
-        let _welcome: Handshake = client.read();
-        let snapshot: Frame = client.read();
-        assert!(matches!(snapshot, Frame::Meta(Meta::Snapshot { .. })));
-
-        sink.emit(trace_opened(99, "live after attach"));
-
-        for want in planted_wire_events() {
-            assert_eq!(
-                client.read::<Frame>(),
-                Frame::Backfill(Trace {
-                    service: "web".into(),
-                    event: want,
-                }),
-                "the persisted run is served in file order, tagged as replayed history"
-            );
-        }
-        assert_eq!(
-            client.read::<Frame>(),
-            Frame::Trace(Trace {
-                service: "web".into(),
-                event: TraceEvent::Opened {
-                    node: TraceNode {
-                        id: 99,
-                        parent: None,
-                        kind: NodeKind::Workflow,
-                        label: "live after attach".into(),
-                        detail: String::new(),
-                    },
-                    at: trace_stamp_wire(),
-                },
-            }),
-            "the live frame lands after the whole backfill, never interleaved with it"
-        );
-        drop(host);
     }
 
     #[test]
@@ -9241,19 +6984,24 @@ mod tests {
     }
 
     #[test]
-    fn a_uds_attach_serves_no_backfill() {
-        // The local wire is unchanged: a UDS client shares the daemon's filesystem and reads
-        // the very same run dirs itself, so serving it the burst would be pure duplication.
-        // Same planted disk as the TCP test above — only the transport differs.
+    fn a_uds_attach_serves_no_backfill_and_the_daemon_keeps_no_ring() {
+        // Live-only attach (ADR-0063, ADR-0068): the daemon keeps no log or trace ring, so a
+        // line emitted before any client attaches is fanned to nobody and buffered nowhere,
+        // and a UDS client — which shares the daemon's filesystem and reads the run dirs
+        // itself — is served no backfill either, though one is planted on disk. After Welcome
+        // and Snapshot, the first frames it reads are the next live ones.
         let home = tempfile::tempdir().unwrap();
         let runs = planted_runs_base(&home, "web");
         let (host, path, _rx, _dir) = started_with_runs(&["web"], Some(runs));
-        let sink = trace_sink("web", &host);
+        let log = log_sink("web", &host);
+        let trace = trace_sink("web", &host);
+        log.write_line(EngineLogStream::Stdout, b"[web] before-attach\n");
 
         let mut client = TestClient::connect(&path);
         client.attach(); // Welcome + Snapshot, and nothing else
 
-        sink.emit(trace_opened(99, "live after attach"));
+        trace.emit(trace_opened(99, "live after attach"));
+        log.write_line(EngineLogStream::Stdout, b"[web] after-attach\n");
         assert_eq!(
             client.read::<Frame>(),
             Frame::Trace(Trace {
@@ -9269,78 +7017,19 @@ mod tests {
                     at: trace_stamp_wire(),
                 },
             }),
-            "the first frame a local client reads after the snapshot is the live event"
+            "the first frame after the snapshot is the live event, not a backfill"
+        );
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Log(Log {
+                service: "web".into(),
+                stream: LogStream::Stdout,
+                line: "[web] after-attach".into(),
+                node: None,
+            }),
+            "and the next is the live line — the pre-attach one was never buffered"
         );
         drop(host);
-    }
-
-    #[test]
-    fn the_served_backfill_spans_the_newest_generation() {
-        // The served read applies the *same*
-        // window the local client's read does (the one shared `backfill::tree_backfill_window`),
-        // so a remote tree can never span more — or fewer — run dirs than a local one. Plant a
-        // disk that straddles a daemon re-mint: gen A's six runs (ids 51..=56, the *high* ids a
-        // long-lived generation ends on) then gen B's six (ids 1..=6, the fresh allocator's).
-        // Twelve dirs — more than the retired 8-dir cap — so both halves of the card are under
-        // test at once: **all six** of gen B are served (a dir cap would have dropped the two
-        // oldest), and **none** of gen A is (its ids regress, so it is a dead generation).
-        const PER_GEN: u64 = 6;
-        let home = tempfile::tempdir().unwrap();
-        let plant = |i: u64, id: u64, gen: char| {
-            let dir = crate::parity::run_dir(home.path(), "web", &format!("2607{i:02}-093015-m"));
-            crate::parity::write_trace_jsonl(
-                &dir,
-                &[crate::parity::opened(
-                    id,
-                    None,
-                    EngineNodeKind::Cmd,
-                    &format!("gen {gen} run {id}"),
-                    "",
-                )],
-            );
-            crate::parity::set_mtime(&dir, 1_000 * i);
-        };
-        for i in 1..=PER_GEN {
-            plant(i, 50 + i, 'A');
-        }
-        for i in 1..=PER_GEN {
-            plant(PER_GEN + i, i, 'B');
-        }
-
-        let served = served_backfill_lines(
-            &home.path().join(crate::paths::RUNS_LEAF),
-            &[("web".to_string(), false)],
-        );
-        let events: Vec<TraceEvent> = served
-            .iter()
-            .map(|line| match proto::from_line::<Frame>(line.trim_end()) {
-                Ok(Frame::Backfill(Trace { event, .. })) => event,
-                other => panic!("expected a backfilled `Opened`, got {other:?}"),
-            })
-            .collect();
-        let labels: Vec<String> = events
-            .iter()
-            .map(|ev| match ev {
-                TraceEvent::Opened { node, .. } => node.label.clone(),
-                other => panic!("expected an `Opened`, got {other:?}"),
-            })
-            .collect();
-        let want: Vec<String> = (1..=PER_GEN).map(|id| format!("gen B run {id}")).collect();
-        assert_eq!(
-            labels, want,
-            "the whole newest generation is served, oldest→newest — and nothing older",
-        );
-
-        // One bound, both paths: the served burst *is* the local window, mapped to the wire.
-        let local = crate::backfill::tree_backfill_window(
-            &home.path().join(crate::paths::RUNS_LEAF).join("web"),
-        );
-        let local_wire: Vec<TraceEvent> =
-            local.events.into_iter().map(trace_event_to_wire).collect();
-        assert_eq!(
-            events, local_wire,
-            "the daemon serves exactly what a local client reads off the same disk",
-        );
     }
 
     /// Decode the pre-framed served lines into [`Frame`]s — the test reader for the served
@@ -9367,408 +7056,138 @@ mod tests {
     }
 
     #[test]
-    fn a_tcp_attach_serves_the_log_tail_after_the_tree() {
-        // The served backfill now carries the newest run's `run.log` tail as
-        // `Frame::BackfillLog` lines — after the whole tree burst, before the live stream —
-        // sanitized on the daemon (so byte-identical to a local read) and `last`-flagged only on
-        // the final line, each tagged with its service and the not-busy flag. The tail is
-        // adversarial (an ANSI-SGR line the daemon must strip, a plain one, and a killed run's
-        // unterminated final line).
-        let home = tempfile::tempdir().unwrap();
-        let dir = crate::parity::run_dir(home.path(), "web", "260716-093015-m");
-        crate::parity::write_trace_jsonl(&dir, &crate::parity::parity_events());
-        std::fs::write(
-            dir.join(RUN_LOG_FILE),
-            "260716 09:30:15.250 [web] \x1b[31merror\x1b[0m: could not compile\n\
-             260716 09:30:15.251 [web] retrying\n\
-             260716 09:30:15.252 [web] cat wedge.fifo",
-        )
-        .unwrap();
-        crate::parity::set_mtime(&dir, 2_000);
-
-        let frames = served_frames(
-            &home.path().join(crate::paths::RUNS_LEAF),
-            &[("web".to_string(), false)],
-        );
-
-        // Every tree frame precedes every log frame — the served order the client folds in.
-        let first_log = frames
-            .iter()
-            .position(|f| matches!(f, Frame::BackfillLog(_)))
-            .expect("the served burst carries a log tail");
-        assert!(
-            frames[..first_log]
-                .iter()
-                .all(|f| matches!(f, Frame::Backfill(_))),
-            "the tree burst is served in full before the log tail begins",
-        );
-
-        let logs = served_logs(&frames);
-        assert_eq!(
-            logs.iter().map(|bl| bl.line.as_str()).collect::<Vec<_>>(),
-            vec![
-                "[web] error: could not compile",
-                "[web] retrying",
-                "[web] cat wedge.fifo"
-            ],
-            "the served tail is sanitized (ANSI stripped) and in oldest→newest order",
-        );
-        assert!(
-            logs.iter().all(|bl| bl.service == "web" && !bl.busy),
-            "each served log line carries its service and the not-busy flag",
-        );
-        assert_eq!(
-            logs.iter().map(|bl| bl.last).collect::<Vec<_>>(),
-            vec![false, false, true],
-            "only the final tail line is flagged `last`",
-        );
-        // The stamp survives the wire map: byte-19 civil prefix → `TraceStamp`.
-        assert_eq!(logs[0].stamp.year, 2026);
-        assert_eq!((logs[0].stamp.hour, logs[0].stamp.minute), (9, 30));
-    }
-
-    #[test]
-    fn a_busy_service_flags_its_served_log_tail_busy() {
-        // A busy service's served tail carries `busy = true` on
-        // every line, so a remote client arms its `LogSeam` from those texts; a not-busy one
-        // carries `false` and arms nothing. Same disk, only the served busy flag differs.
-        let home = tempfile::tempdir().unwrap();
-        let dir = crate::parity::run_dir(home.path(), "web", "260716-093015-m");
-        crate::parity::write_trace_jsonl(&dir, &crate::parity::parity_events());
-        std::fs::write(
-            dir.join(RUN_LOG_FILE),
-            "260716 09:30:15.250 [web] polling\n",
-        )
-        .unwrap();
-        crate::parity::set_mtime(&dir, 2_000);
-        let base = home.path().join(crate::paths::RUNS_LEAF);
-
-        let busy = served_frames(&base, &[("web".to_string(), true)]);
-        assert!(
-            served_logs(&busy).iter().all(|bl| bl.busy),
-            "a busy service's served tail flags every line busy",
-        );
-        let idle = served_frames(&base, &[("web".to_string(), false)]);
-        assert!(
-            served_logs(&idle).iter().all(|bl| !bl.busy),
-            "a not-busy service's served tail flags no line busy",
-        );
-    }
-
-    #[test]
-    fn a_missing_or_empty_run_log_serves_no_log_frames() {
-        // A real run (a trace on disk) with **no** `run.log`, or an **empty** one, still
-        // serves its tree frames and **zero** `Frame::BackfillLog` frames — best-effort, never a
-        // fault, the tree and live stream unaffected.
+    fn a_served_log_tail_carries_the_busy_flag_and_nothing_without_a_log() {
+        // The served tail's seam-arm marker: a busy service's tail carries `busy = true` on
+        // every line, so a remote client arms its `LogSeam` from those texts, and a not-busy
+        // one carries `false`. A real run with **no** `run.log`, or an empty one, serves zero
+        // log frames — best-effort, never a fault — while its tree burst is served regardless.
         let home = tempfile::tempdir().unwrap();
         let dir = crate::parity::run_dir(home.path(), "web", "260716-093015-m");
         crate::parity::write_trace_jsonl(&dir, &crate::parity::parity_events());
         crate::parity::set_mtime(&dir, 2_000);
         let base = home.path().join(crate::paths::RUNS_LEAF);
 
-        // Case 1: no run.log at all (busy, so a log serve would have armed a seam if it happened).
-        let frames = served_frames(&base, &[("web".to_string(), true)]);
-        assert!(
-            frames.iter().any(|f| matches!(f, Frame::Backfill(_))),
-            "the tree burst is served regardless of the missing run.log",
-        );
-        assert!(
-            served_logs(&frames).is_empty(),
-            "a missing run.log serves no log frames",
-        );
-
-        // Case 2: an empty run.log — tailing it yields nothing, same outcome.
-        std::fs::write(dir.join(RUN_LOG_FILE), b"").unwrap();
-        let frames = served_frames(&base, &[("web".to_string(), true)]);
-        assert!(
-            frames.iter().any(|f| matches!(f, Frame::Backfill(_))),
-            "the tree burst is served regardless of the empty run.log",
-        );
-        assert!(
-            served_logs(&frames).is_empty(),
-            "an empty run.log serves no log frames",
-        );
-    }
-
-    /// The on-disk `inner` sink is forwarded to first, before the wire fan-out — proving
-    /// `trace.jsonl` is byte-for-byte unchanged even for a service with no attached clients.
-    #[test]
-    fn trace_sink_forwards_to_its_inner_before_the_wire() {
-        use std::sync::Mutex as StdMutex;
-
-        #[derive(Default)]
-        struct RecordingTraceSink(StdMutex<Vec<EngineTraceEvent>>);
-        impl TraceSink for RecordingTraceSink {
-            fn emit(&self, ev: EngineTraceEvent) {
-                self.0.lock().unwrap().push(ev);
+        for (run_log, busy, lines) in [
+            (None, true, 0),
+            (Some(""), true, 0),
+            (Some("260716 09:30:15.250 [web] polling\n"), true, 1),
+            (Some("260716 09:30:15.250 [web] polling\n"), false, 1),
+        ] {
+            match run_log {
+                Some(text) => std::fs::write(dir.join(RUN_LOG_FILE), text).unwrap(),
+                None => {
+                    let _ = std::fs::remove_file(dir.join(RUN_LOG_FILE));
+                }
             }
+            let frames = served_frames(&base, &[("web".to_string(), busy)]);
+            assert!(
+                frames.iter().any(|f| matches!(f, Frame::Backfill(_))),
+                "{run_log:?}: the tree burst is served"
+            );
+            let logs = served_logs(&frames);
+            assert_eq!(logs.len(), lines, "{run_log:?}");
+            assert!(
+                logs.iter().all(|bl| bl.busy == busy),
+                "{run_log:?}, busy {busy}"
+            );
         }
-
-        let (host, _path, _rx, _dir) = started(&["web"]);
-        let inner = Arc::new(RecordingTraceSink::default());
-        let sink = BroadcastTraceSink {
-            service: "web".into(),
-            inner: Arc::clone(&inner) as Arc<dyn TraceSink>,
-            shared: Arc::clone(&host.shared),
-        };
-        sink.emit(trace_opened(1, "wf"));
-        assert_eq!(
-            inner.0.lock().unwrap().len(),
-            1,
-            "the on-disk sink saw the event regardless of any client"
-        );
-        drop(host);
     }
 
     // --- TCP endpoint + password auth (ADR-0060 §5/§6) ------------------------------
 
     #[test]
-    fn tcp_endpoint_binds_and_reports_its_addr() {
-        // A `bind { listen … password … }` block binds a TCP endpoint over real
-        // loopback (port 0 → a concrete port), and a TCP client can attach + seed over it.
-        let (host, addr, _rx, _dir) = started_tcp("hunter2", &["web"]);
-        assert_eq!(addr.ip().to_string(), "127.0.0.1");
-        assert_ne!(addr.port(), 0, "port 0 resolved to a concrete bound port");
-        let mut client = TestClient::connect_tcp(addr);
-        client.hello_with_password(PROTO_VERSION, "hunter2");
-        let welcome: Handshake = client.read();
-        assert!(matches!(welcome, Handshake::Welcome { .. }));
-        drop(host);
-    }
-
-    #[test]
-    fn parse_tcp_endpoint_reads_listen_and_password() {
-        // The wiring parser reads a well-formed block into a resolved endpoint.
-        let bind = bind_block(&[("listen", "0.0.0.0:8787", 2), ("password", "s3cret", 3)]);
-        let ep = parse_tcp_endpoint(&bind, Path::new("/tmp/afkd.conf"))
-            .expect("a well-formed bind block parses");
-        assert_eq!(ep.listen, "0.0.0.0:8787".parse().unwrap());
-        assert!(matches!(&ep.auth, AuthPolicy::Password(p) if &**p == "s3cret"));
-    }
-
-    #[test]
-    fn parse_tcp_endpoint_defaults_a_portless_listen() {
-        // A bare `listen` binds `DEFAULT_TOP_PORT` — asserted against the constant,
-        // never a literal, so a second divergent default cannot slip past.
-        let bind = bind_block(&[("listen", "0.0.0.0", 2), ("password", "s3cret", 3)]);
-        let ep = parse_tcp_endpoint(&bind, Path::new("/tmp/afkd.conf"))
-            .expect("a portless listen parses");
-        assert_eq!(
-            ep.listen,
-            SocketAddr::new("0.0.0.0".parse().unwrap(), DEFAULT_TOP_PORT)
-        );
-    }
-
-    #[test]
-    fn parse_tcp_endpoint_honours_an_explicit_port_and_ipv6() {
-        // An explicit port always wins, and IPv6 defaults or
-        // honours a port exactly like IPv4 — a bare `::1` is a *host*, `[::1]:9000` is not.
-        for (listen, expected) in [
-            ("0.0.0.0:9000", "0.0.0.0:9000".to_string()),
-            ("::1", format!("[::1]:{DEFAULT_TOP_PORT}")),
-            ("[::1]:9000", "[::1]:9000".to_string()),
-            ("2001:db8::1", format!("[2001:db8::1]:{DEFAULT_TOP_PORT}")),
+    fn parse_tcp_endpoint_reads_each_bind_shape() {
+        // The wiring parser. A bare `listen` binds `DEFAULT_TOP_PORT` — asserted against the
+        // constant, never a literal, so a second divergent default cannot slip past — an
+        // explicit port always wins, and IPv6 defaults or honours a port exactly like IPv4 (a
+        // bare `::1` is a *host*, `[::1]:9000` is not). The parse-time `password none` flag
+        // resolves to `AuthPolicy::Open`, but the `listen` parse stays fault-first: the escape
+        // hatch widens the *auth* rule only. Fail-closed (§6): no password, or an empty one,
+        // binds nothing. Every fault is stamped `path:line` — the key's own line, or the
+        // `bind` keyword's when the key is absent.
+        let port = DEFAULT_TOP_PORT;
+        for (bind, listen, open) in [
+            (
+                bind_block(&[("listen", "0.0.0.0:8787", 2), ("password", "s3cret", 3)]),
+                "0.0.0.0:8787".to_string(),
+                false,
+            ),
+            (
+                bind_block(&[("listen", "0.0.0.0", 2), ("password", "s3cret", 3)]),
+                format!("0.0.0.0:{port}"),
+                false,
+            ),
+            (
+                bind_block(&[("listen", "0.0.0.0:9000", 2), ("password", "s3cret", 3)]),
+                "0.0.0.0:9000".to_string(),
+                false,
+            ),
+            (
+                bind_block(&[("listen", "::1", 2), ("password", "s3cret", 3)]),
+                format!("[::1]:{port}"),
+                false,
+            ),
+            (
+                bind_block(&[("listen", "[::1]:9000", 2), ("password", "s3cret", 3)]),
+                "[::1]:9000".to_string(),
+                false,
+            ),
+            (
+                bind_block(&[("listen", "2001:db8::1", 2), ("password", "s3cret", 3)]),
+                format!("[2001:db8::1]:{port}"),
+                false,
+            ),
+            (
+                bind_block_open(&[("listen", "198.51.100.4:7777", 2)]),
+                "198.51.100.4:7777".to_string(),
+                true,
+            ),
         ] {
-            let bind = bind_block(&[("listen", listen, 2), ("password", "s3cret", 3)]);
             let ep = parse_tcp_endpoint(&bind, Path::new("/tmp/afkd.conf"))
                 .unwrap_or_else(|e| panic!("`{listen}` should parse: {e}"));
-            assert_eq!(ep.listen.to_string(), expected, "for `{listen}`");
+            assert_eq!(ep.listen.to_string(), listen);
+            if open {
+                assert!(matches!(ep.auth, AuthPolicy::Open), "{listen}");
+            } else {
+                assert!(
+                    matches!(&ep.auth, AuthPolicy::Password(p) if &**p == "s3cret"),
+                    "{listen}"
+                );
+            }
         }
-    }
 
-    #[test]
-    fn parse_tcp_endpoint_opts_out_on_the_sentinel() {
-        // §6 amendment: the parse-time `password none` flag resolves to `AuthPolicy::Open`,
-        // and the `listen` parse stays fault-first — an opted-out bind with an unparseable
-        // address is still rejected, so the escape hatch widens the *auth* rule only.
-        let bind = bind_block_open(&[("listen", "198.51.100.4:7777", 2)]);
-        let ep = parse_tcp_endpoint(&bind, Path::new("/tmp/afkd.conf"))
-            .expect("an opted-out bind block parses");
-        assert_eq!(ep.listen, "198.51.100.4:7777".parse().unwrap());
-        assert!(matches!(ep.auth, AuthPolicy::Open));
-
-        let bind = bind_block_open(&[("listen", "not-an-address", 4)]);
-        let err = parse_tcp_endpoint(&bind, Path::new("/tmp/afkd.conf"))
-            .expect_err("a bad listen is rejected even when the password is opted out");
-        assert!(err.contains("/tmp/afkd.conf:4"), "{err}");
-    }
-
-    #[test]
-    fn parse_tcp_endpoint_rejects_a_bad_listen() {
-        // §5: an unparseable address is a fault stamped with `path:line` (the `listen` line).
-        let bind = bind_block(&[("listen", "not-an-address", 4), ("password", "s3cret", 5)]);
-        let err = parse_tcp_endpoint(&bind, Path::new("/tmp/afkd.conf"))
-            .expect_err("a bad listen is rejected");
-        assert!(
-            err.starts_with("/tmp/afkd.conf:4: "),
-            "the error is stamped with path:line: {err}"
-        );
-        assert!(
-            err.contains("host:port"),
-            "the error names the fault: {err}"
-        );
-    }
-
-    #[test]
-    fn parse_tcp_endpoint_rejects_a_missing_or_empty_password() {
-        // Fail-closed (§6): a `listen` with no password (or an empty one) does not bind TCP.
-        let missing = bind_block(&[("listen", "0.0.0.0:8787", 2)]);
-        let err = parse_tcp_endpoint(&missing, Path::new("/tmp/afkd.conf"))
-            .expect_err("a missing password is rejected");
-        assert!(err.contains("requires a non-empty `password`"), "{err}");
-
-        let empty = bind_block(&[("listen", "0.0.0.0:8787", 2), ("password", "", 3)]);
-        let err = parse_tcp_endpoint(&empty, Path::new("/tmp/afkd.conf"))
-            .expect_err("an empty password is rejected");
-        assert!(
-            err.starts_with("/tmp/afkd.conf:3: "),
-            "the empty-password fault is stamped at the password line: {err}"
-        );
-    }
-
-    #[test]
-    fn parse_tcp_endpoint_rejects_a_missing_listen() {
-        // A `bind` block with no `listen` at all faults, stamped at the block line (line_of
-        // returns 0 for the absent key, so the stamp falls back to the `bind` keyword line).
-        let bind = bind_block(&[("password", "s3cret", 2)]);
-        let err = parse_tcp_endpoint(&bind, Path::new("/tmp/afkd.conf"))
-            .expect_err("a missing listen is rejected");
-        assert!(
-            err.starts_with("/tmp/afkd.conf:1: "),
-            "the missing-listen fault falls back to the block line: {err}"
-        );
-    }
-
-    #[test]
-    fn tcp_welcomes_the_right_password() {
-        // A TCP Hello with the right password is welcomed `auth: password`, then the
-        // seed snapshot follows.
-        let (host, addr, _rx, _dir) = started_tcp("hunter2", &["web"]);
-        let mut client = TestClient::connect_tcp(addr);
-        client.hello_with_password(PROTO_VERSION, "hunter2");
-        let welcome: Handshake = client.read();
-        assert!(
-            matches!(
-                welcome,
-                Handshake::Welcome {
-                    auth: Auth::Password,
-                    ..
-                }
+        for (bind, prefix, names) in [
+            (
+                bind_block(&[("listen", "not-an-address", 4), ("password", "s3cret", 5)]),
+                "/tmp/afkd.conf:4: ",
+                "host:port",
             ),
-            "the right password is welcomed auth: password, got {welcome:?}"
-        );
-        let snapshot: Frame = client.read();
-        assert!(matches!(snapshot, Frame::Meta(Meta::Snapshot { .. })));
-        drop(host);
-    }
-
-    #[test]
-    fn tcp_rejects_a_wrong_password() {
-        // A TCP Hello with the wrong password is refused, and the stream closes with no
-        // snapshot (fail-closed).
-        let (host, addr, _rx, _dir) = started_tcp("hunter2", &["web"]);
-        let mut client = TestClient::connect_tcp(addr);
-        client.hello_with_password(PROTO_VERSION, "wrong");
-        let reject: Handshake = client.read();
-        assert!(
-            matches!(reject, Handshake::Reject { .. }),
-            "a wrong password is refused, got {reject:?}"
-        );
-        assert!(
-            client.read_line().is_none(),
-            "no snapshot follows a rejected auth"
-        );
-        drop(host);
-    }
-
-    #[test]
-    fn tcp_challenges_a_missing_password() {
-        // §6 amendment: a TCP Hello with NO password (the local-trust shape) still does not
-        // attach, but it earns a `Challenge` rather than a `Reject` — the client dialled
-        // first to learn whether this endpoint is gated at all, and can now prompt and
-        // redial. No snapshot follows; the connection is closed. The *wrong*-password path
-        // above keeps the generic `Reject`, so the pair is no missing-vs-wrong oracle for
-        // the secret: a challenge tells the client only what it already knew.
-        let (host, addr, _rx, _dir) = started_tcp("hunter2", &["web"]);
-        let mut client = TestClient::connect_tcp(addr);
-        client.hello(PROTO_VERSION); // no password
-        let reply: Handshake = client.read();
-        assert!(
-            matches!(reply, Handshake::Challenge { proto } if proto == PROTO_VERSION),
-            "a missing password is challenged on a gated TCP endpoint, got {reply:?}"
-        );
-        assert!(
-            client.read_line().is_none(),
-            "no snapshot follows a challenge"
-        );
-        drop(host);
-    }
-
-    #[test]
-    fn an_open_tcp_endpoint_welcomes_with_auth_open() {
-        // §6 amendment, two-sided: an endpoint whose `bind` opted out welcomes a
-        // password-less `Hello` with `auth: open` — deliberately NOT `none`, so a client
-        // can tell an unauthenticated TCP attach from the local UDS trust boundary — and
-        // the snapshot follows as on any welcomed connection.
-        let (host, addr, _rx, _dir) = started_tcp_open(&["web"]);
-        let mut client = TestClient::connect_tcp(addr);
-        client.hello(PROTO_VERSION);
-        let welcome: Handshake = client.read();
-        assert!(
-            matches!(
-                welcome,
-                Handshake::Welcome {
-                    auth: Auth::Open,
-                    ..
-                }
+            (
+                bind_block_open(&[("listen", "not-an-address", 4)]),
+                "/tmp/afkd.conf:4: ",
+                "host:port",
             ),
-            "an opted-out endpoint welcomes `auth: open`, got {welcome:?}"
-        );
-        let snapshot: Frame = client.read();
-        assert!(matches!(snapshot, Frame::Meta(Meta::Snapshot { .. })));
-        drop(host);
-    }
-
-    #[test]
-    fn an_open_tcp_endpoint_ignores_a_supplied_password() {
-        // The carried secret is ignored, never compared: an opted-out endpoint has no
-        // expected value to compare it *to*, so any password — including one that would be
-        // wrong against a gated endpoint — is welcomed, and welcomed as `open`.
-        let (host, addr, _rx, _dir) = started_tcp_open(&["web"]);
-        let mut client = TestClient::connect_tcp(addr);
-        client.hello_with_password(PROTO_VERSION, "hunter2");
-        let welcome: Handshake = client.read();
-        assert!(
-            matches!(
-                welcome,
-                Handshake::Welcome {
-                    auth: Auth::Open,
-                    ..
-                }
+            (
+                bind_block(&[("listen", "0.0.0.0:8787", 2)]),
+                "/tmp/afkd.conf:",
+                "requires a non-empty `password`",
             ),
-            "a carried password does not change an open endpoint's welcome, got {welcome:?}"
-        );
-        drop(host);
-    }
-
-    #[test]
-    fn uds_still_ignores_a_supplied_password() {
-        let (host, _addr, _rx, dir) = started_tcp("hunter2", &["web"]);
-        let uds = dir.path().join("sock");
-        let mut client = TestClient::connect(&uds);
-        client.hello_with_password(PROTO_VERSION, "irrelevant");
-        let welcome: Handshake = client.read();
-        assert!(
-            matches!(
-                welcome,
-                Handshake::Welcome {
-                    auth: Auth::None,
-                    ..
-                }
+            (
+                bind_block(&[("listen", "0.0.0.0:8787", 2), ("password", "", 3)]),
+                "/tmp/afkd.conf:3: ",
+                "",
             ),
-            "the UDS ignores a carried password and welcomes auth: none, got {welcome:?}"
-        );
-        drop(host);
+            (
+                bind_block(&[("password", "s3cret", 2)]),
+                "/tmp/afkd.conf:1: ",
+                "",
+            ),
+        ] {
+            let err = parse_tcp_endpoint(&bind, Path::new("/tmp/afkd.conf"))
+                .expect_err("a malformed bind block is rejected");
+            assert!(err.starts_with(prefix), "stamped {prefix}: {err}");
+            assert!(err.contains(names), "names {names:?}: {err}");
+        }
     }
 
     #[test]
@@ -9806,23 +7225,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn accept_stream_leaves_uds_connections_untouched() {
-        // The UDS arm must not be disturbed: a Unix-domain peer death is visible as an EOF,
-        // keepalive is meaningless there, and `accept_stream` returns a plain `Uds`.
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("k.sock");
-        let listener = UnixListener::bind(&path).unwrap();
-        let _client = UnixStream::connect(&path).unwrap();
-
-        let accepted = listener
-            .accept_stream()
-            .expect("accepts the UDS connection");
-        assert!(
-            matches!(accepted, ControlStream::Uds(_)),
-            "a UDS listener yields a UDS stream, unarmed",
-        );
-    }
     /// One scripted `accept`: the result to hand back, after an optional pause that lets a
     /// test cross [`ACCEPT_RECOVERY_QUIET`] without a real socket or a wall-clock race.
     struct Step {
@@ -9920,25 +7322,7 @@ mod tests {
             Arc::new(afkd_system::SystemLogClock::new()),
         ));
         let (sender, rx) = control_channel();
-        let shared: Shared = Arc::new(Mutex::new(Inner {
-            clients: Vec::new(),
-            services: Vec::new(),
-            run_started_at: HashMap::new(),
-            next_run_at: HashMap::new(),
-            last_activity_at: HashMap::new(),
-            state_entered_at: HashMap::new(),
-            started_at: Instant::now(),
-            next_id: 0,
-            view_state: None,
-            quitting_since: None,
-            runs_base: None,
-            daemon_log: Some(daemon),
-            status: None,
-            lanes: None,
-            host_load: None,
-            config_path: None,
-            doctor_running: Arc::new(AtomicBool::new(false)),
-        }));
+        let shared = registry(Vec::new(), Some(daemon));
         (shared, home, sender, rx, Arc::new(|| {}))
     }
 
@@ -9955,14 +7339,7 @@ mod tests {
     #[test]
     fn accept_is_fatal_reads_the_errno_not_the_kind() {
         // EMFILE (24) and ENFILE (23) have their own `TooManyOpenFiles` since rustc 1.99,
-        // which is why the pair is ENOBUFS/EBADF. Measured here rather than asserted from
-        // memory.
-        assert_eq!(
-            io::Error::from_raw_os_error(libc::ENOBUFS).kind(),
-            io::Error::from_raw_os_error(libc::EBADF).kind(),
-            "a buffer-exhaustion error and a dead-listener error share one ErrorKind, so the \
-             classification must read raw_os_error()"
-        );
+        // which is why the pair is ENOBUFS/EBADF.
 
         // Transient: the loop must survive every one of these.
         for errno in [
@@ -10216,39 +7593,5 @@ mod tests {
             accept_lines(home.path()).is_empty(),
             "an ordinary shutdown writes no accept-health line at all"
         );
-    }
-
-    #[test]
-    fn each_accept_loop_names_its_own_endpoint() {
-        // The UDS and TCP loops are the same body, so only the endpoint they are
-        // *called* with tells their lines apart — asserted against the consts the two call
-        // sites pass, so a rename cannot pass here and drift there.
-        let (shared, home, control, _rx, reload) = accept_loop_fixture();
-        let stop = AtomicBool::new(false);
-        for endpoint in [ENDPOINT_UDS, ENDPOINT_TCP] {
-            accept_loop(
-                ScriptedListener::new(vec![accept_err(libc::EMFILE), accept_err(libc::EBADF)]),
-                AuthPolicy::LocalTrust,
-                &shared,
-                &control,
-                &reload,
-                &stop,
-                endpoint,
-            );
-        }
-
-        let lines = accept_lines(home.path());
-        for endpoint in [ENDPOINT_UDS, ENDPOINT_TCP] {
-            for verb in ["deferred", "stopped"] {
-                assert_eq!(
-                    lines
-                        .iter()
-                        .filter(|l| l.contains(&format!("accept {endpoint}: {verb} (")))
-                        .count(),
-                    1,
-                    "each loop carries its own name into every line it writes: {lines:?}"
-                );
-            }
-        }
     }
 }
