@@ -23,7 +23,6 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
 
 /// What the loopback saw on the wire for one request.
 #[derive(Clone, Debug)]
@@ -34,9 +33,6 @@ pub(crate) struct Captured {
     pub target: String,
     /// The request body (empty when none).
     pub body: String,
-    /// The request headers, as `(name, value)` pairs in wire order. Names are
-    /// kept verbatim; a test that cares about case matches accordingly.
-    pub headers: Vec<(String, String)>,
 }
 
 impl Captured {
@@ -55,11 +51,10 @@ struct Route {
     body: String,
 }
 
-/// The ordered routing table plus the default answer for an unmatched request.
+/// The ordered routing table; an unmatched request is answered `200` with `[]`.
 #[derive(Default)]
 struct Router {
     routes: Vec<Route>,
-    default_body: String,
 }
 
 impl Router {
@@ -69,7 +64,7 @@ impl Router {
                 return (r.status, r.body.clone());
             }
         }
-        (200, self.default_body.clone())
+        (200, "[]".to_string())
     }
 }
 
@@ -125,17 +120,8 @@ impl LoopbackBuilder {
         self
     }
 
-    /// The body served for any request no route matched (defaults to `[]`).
-    pub(crate) fn default_body(mut self, body: &str) -> Self {
-        self.router.default_body = body.to_string();
-        self
-    }
-
     /// Bind `127.0.0.1:0` and start the accept loop.
-    pub(crate) fn start(mut self) -> Loopback {
-        if self.router.default_body.is_empty() {
-            self.router.default_body = "[]".to_string();
-        }
+    pub(crate) fn start(self) -> Loopback {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let port = listener.local_addr().unwrap().port();
         let captured = Arc::new(Mutex::new(Vec::new()));
@@ -191,7 +177,6 @@ fn handle_conn(
     let method = parts.next().unwrap_or("").to_string();
     let target = parts.next().unwrap_or("").to_string();
     let mut content_length = 0usize;
-    let mut headers = Vec::new();
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line).is_err() {
@@ -200,9 +185,6 @@ fn handle_conn(
         let trimmed = line.trim_end();
         if trimmed.is_empty() {
             break;
-        }
-        if let Some((name, value)) = trimmed.split_once(':') {
-            headers.push((name.trim().to_string(), value.trim().to_string()));
         }
         if let Some(rest) = trimmed.to_ascii_lowercase().strip_prefix("content-length:") {
             content_length = rest.trim().parse().unwrap_or(0);
@@ -235,7 +217,6 @@ fn handle_conn(
             method,
             target,
             body: String::from_utf8_lossy(&body).into_owned(),
-            headers,
         });
     let _ = stream.write_all(response.as_bytes());
     let _ = stream.flush();
@@ -274,61 +255,6 @@ impl Loopback {
         self.captured().iter().any(|c| {
             c.method == method && c.path().contains(path_contains) && c.body.contains(body_contains)
         })
-    }
-
-    /// Whether any captured request matches `method` and path, and carries a
-    /// header named `header_name` (case-insensitive) whose value contains
-    /// `value_contains` — the assertion the OAuth-header download test leans on.
-    pub(crate) fn saw_header(
-        &self,
-        method: &str,
-        path_contains: &str,
-        header_name: &str,
-        value_contains: &str,
-    ) -> bool {
-        self.captured().iter().any(|c| {
-            c.method == method
-                && c.path().contains(path_contains)
-                && c.headers.iter().any(|(name, value)| {
-                    name.eq_ignore_ascii_case(header_name) && value.contains(value_contains)
-                })
-        })
-    }
-
-    /// Poll until [`saw`](Self::saw) holds or `budget` elapses; returns whether it did.
-    pub(crate) fn wait_saw(&self, method: &str, path_contains: &str, budget: Duration) -> bool {
-        let deadline = Instant::now() + budget;
-        loop {
-            if self.saw(method, path_contains) {
-                return true;
-            }
-            if Instant::now() >= deadline {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-
-    /// [`wait_saw`](Self::wait_saw) for [`saw_body`](Self::saw_body): the shape a test
-    /// needs when the request it is waiting on shares a route with earlier ones and is
-    /// told apart only by what it carries.
-    pub(crate) fn wait_saw_body(
-        &self,
-        method: &str,
-        path_contains: &str,
-        body_contains: &str,
-        budget: Duration,
-    ) -> bool {
-        let deadline = Instant::now() + budget;
-        loop {
-            if self.saw_body(method, path_contains, body_contains) {
-                return true;
-            }
-            if Instant::now() >= deadline {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
     }
 }
 

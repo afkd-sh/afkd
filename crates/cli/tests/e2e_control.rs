@@ -975,9 +975,8 @@ fn every_control_verb_with_no_daemon_exits_one_with_the_pointer() {
 
 /// The TCP end of the same refusal: an `@host` target reaches the dial and names the
 /// **address**, not the socket path. The address is a bare IPv6 out of RFC 3849's
-/// documentation prefix for the reason `e2e_top.rs` states — it is never routed, needs no
-/// resolver, and cannot meet a real daemon (a `0.0.0.0:8788` listener on this host answers
-/// on every local address, `127.x` included).
+/// documentation prefix: it is never routed, needs no resolver, and cannot meet a real daemon
+/// (a `0.0.0.0:8788` listener on this host answers on every local address, `127.x` included).
 #[test]
 fn a_control_verb_at_an_unreachable_target_names_the_tcp_address() {
     let dir = dir_with_tree("", &[("lunchbox", DEVELOP)]);

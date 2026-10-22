@@ -520,30 +520,6 @@ impl CapturedTui {
             .contents()
     }
 
-    /// The distinct screen **columns** any cell whose *base* character is `g` occupies,
-    /// ascending. Lets a width-dependent-layout test assert column *alignment* directly
-    /// against the vt100 grid — e.g. a right-flushed rail's status glyph landing on one
-    /// column at every tree depth — which the trailing-blank-trimmed [`screen`](Self::screen)
-    /// string cannot show. Matches on the base char so a trailing VS15 (`\u{fe0e}`, the
-    /// text-presentation selector the tree glyphs carry) doesn't defeat the lookup.
-    pub(crate) fn glyph_columns(&self, g: char) -> Vec<u16> {
-        let parser = self.parser.lock().expect("parser mutex");
-        let screen = parser.screen();
-        let (rows, cols) = screen.size();
-        let mut set = std::collections::BTreeSet::new();
-        for r in 0..rows {
-            for c in 0..cols {
-                if screen
-                    .cell(r, c)
-                    .is_some_and(|cell| cell.contents().starts_with(g))
-                {
-                    set.insert(c);
-                }
-            }
-        }
-        set.into_iter().collect()
-    }
-
     /// Every visible cell of screen row `row`, left to right, as `(contents, fgcolor)` — the
     /// grid-level read [`screen`](Self::screen) cannot give (it drops every attribute). Lets a
     /// test assert a *styled run* end to end — e.g. that the header's whole drain segment
@@ -561,18 +537,6 @@ impl CapturedTui {
                 )
             })
             .collect()
-    }
-
-    /// Whether the cell at `(row, col)` carries `DIM` (SGR 2) — the one badge attribute
-    /// [`row_cells`](Self::row_cells) drops, and the weight half of the state ladder. A hue
-    /// assertion alone cannot tell "a new colour was added" from "the colour was swapped in
-    /// and the weight cue traded away", so a depth test reads both. `false` off the grid.
-    pub(crate) fn cell_is_dim(&self, row: u16, col: usize) -> bool {
-        let parser = self.parser.lock().expect("parser mutex");
-        parser
-            .screen()
-            .cell(row, u16::try_from(col).expect("a screen column"))
-            .is_some_and(vt100::Cell::dim)
     }
 
     /// The text of the `header` column on the first row naming `service`, sliced off the
@@ -615,8 +579,7 @@ impl CapturedTui {
 
     /// The trimmed text of every row carrying the **selection bar**, top to bottom.
     /// Selection is style-only (no cursor glyph), so it is invisible to
-    /// [`screen`](Self::screen); this reads the vt100 cell attributes instead, the same
-    /// "assert against the grid, not the text" idea as [`glyph_columns`](Self::glyph_columns).
+    /// [`screen`](Self::screen); this reads the vt100 cell attributes instead.
     /// A row counts as selected on **any** cue the TUI uses — the steel-blue `SELECTION_BG`
     /// (`Color::Indexed(24)`) at the 16-colour depth, its 24-bit spelling `#0d4a63` under
     /// `top { color truecolor }`, or `REVERSED` under `NO_COLOR` — so the assertion is
@@ -877,20 +840,6 @@ pub(crate) fn run_with_stderr_on_pty(dir: &Path, args: &[&str]) -> PtyRun {
         screen,
         code,
     }
-}
-
-/// Run a one-shot subcommand-style spawn with piped stdio (no PTY) — the historic
-/// helper kept for callers that do not drive the interactive TUI.
-pub(crate) fn spawn_with_args(dir: &Path, args: &[&str]) -> Daemon {
-    let mut cmd = Command::new(bin_path());
-    clear_layout_env(&mut cmd)
-        .current_dir(dir)
-        .env("HOME", dir)
-        .args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    arm_pdeathsig(&mut cmd);
-    Daemon::new(cmd.spawn().expect("spawn afkd"))
 }
 
 /// Run a one-shot subcommand (e.g. `validate`) in `dir` and collect its output.
@@ -1212,14 +1161,6 @@ pub(crate) fn run_observing(dir: &Path, sentinel: &str) -> Output {
     run_observing_headless(dir, &[], sentinel, libc::SIGINT)
 }
 
-/// The run/observe/drain cycle for a **bare** `afkd` (ADR-0029): no `[PATH]`.
-/// `HOME` is pinned to `dir` by [`spawn_headless`], so the empty args resolve the seeded
-/// default config ([`dir_with_config`]). Headless, a bare run and its `run`-alias are the
-/// same invocation, so this is a thin delegate to [`run_observing`].
-pub(crate) fn run_observing_bare(dir: &Path, sentinel: &str) -> Output {
-    run_observing(dir, sentinel)
-}
-
 /// The bare `afkd` run/observe/drain cycle with each `(name, value)` of `extra_env` set
 /// **on the child** — never through `std::env::set_var`, so parallel tests cannot race
 /// over the axis. Two axes need it: `AFKD_FAKE_NOW=<instant>` (see
@@ -1254,13 +1195,6 @@ pub(crate) fn run_observing_with_env(
 /// [`run_observing_with_env`] over that one variable.
 pub(crate) fn run_observing_bare_at(dir: &Path, sentinel: &str, fake_now: &str) -> Output {
     run_observing_with_env(dir, &[("AFKD_FAKE_NOW", fake_now)], sentinel)
-}
-
-/// The run/observe/drain cycle with explicit `args` — e.g. an explicit `[PATH]`
-/// (ADR-0029). Bare `afkd` already carries the run intent; the `args` are passed
-/// straight through to [`run_observing_headless`]. Panics if the sentinel never appears.
-pub(crate) fn run_observing_with_args(dir: &Path, args: &[&str], sentinel: &str) -> Output {
-    run_observing_headless(dir, args, sentinel, libc::SIGINT)
 }
 
 /// The per-run transcripts a service left under `<root>/.local/state/afkd/runs/<service>/`

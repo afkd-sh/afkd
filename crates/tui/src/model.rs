@@ -13911,6 +13911,62 @@ mod tests {
     }
 
     #[test]
+    fn a_copys_close_relabel_and_log_land_on_its_own_node_in_the_family_tree() {
+        // Both copies' allocators mint ids 1 and 2, so the family tree holds two nodes each
+        // copy calls `2`. A close, a relabel and a log line from copy 1 must reach copy 1's
+        // node — remapped onto the family's ids — and leave copy 0's same-numbered one alone.
+        let a = "selfdev.develop.0";
+        let b = "selfdev.develop.1";
+        let mut m = family_board();
+        topen_at(&mut m, a, 1, None, "run A1", tstamp_at(1, 0));
+        topen_at(
+            &mut m,
+            a,
+            2,
+            Some(1),
+            "cargo test — 解析",
+            tstamp_at(1, 100),
+        );
+        topen_at(&mut m, b, 1, None, "run B1", tstamp_at(2, 0));
+        topen_at(&mut m, b, 2, Some(1), "cargo build", tstamp_at(2, 100));
+        tclose(&mut m, b, 2, afkd_engine::trace::NodeStatus::Failed);
+        m.apply_trace(
+            b,
+            afkd_engine::trace::TraceEvent::Relabeled {
+                id: 1,
+                label: "run B1 · pass 2/3".into(),
+            },
+        );
+        tpush(&mut m, b, Some(2), "error[E0425]: cannot find value `解析`");
+
+        let row = m.row_card("selfdev.develop").unwrap();
+        let tree = &row.trace;
+        let [a1, b1] = tree.roots()[..] else {
+            panic!("one root per copy: {:?}", tree.roots());
+        };
+        let leaf = |root: u64| tree.get(tree.get(root).unwrap().children[0]).unwrap();
+        assert_eq!(
+            (leaf(b1).label.as_str(), leaf(b1).status),
+            ("cargo build", crate::tracetree::NodeStatus::Failed)
+        );
+        assert_eq!(
+            (leaf(a1).label.as_str(), leaf(a1).status),
+            ("cargo test — 解析", crate::tracetree::NodeStatus::Running),
+            "copy 0's node 2 is not the one that closed"
+        );
+        assert_eq!(
+            tree.get(b1).unwrap().relabel.as_deref(),
+            Some("run B1 · pass 2/3")
+        );
+        assert_eq!(tree.get(a1).unwrap().relabel, None);
+        assert_eq!(
+            row.log.iter().last().and_then(|e| e.node),
+            Some(leaf(b1).id),
+            "the family ring's line points at copy 1's leaf"
+        );
+    }
+
+    #[test]
     fn follow_mode_after_a_backfill_moves_to_the_first_live_open() {
         // After a copy-by-copy backfill the frontier is the last-backfilled copy's newest node
         // (the attach moment, accepted); the first live open on any copy moves it there.

@@ -843,9 +843,9 @@ fn queue_at_a_draining_daemon_is_served_and_moves_the_lane() {
 
 /// With nothing listening, the verb refuses with the same line `afkd top` prints — the same
 /// `AttachError::unreachable`, naming the **address** for a TCP target. The address is a bare
-/// IPv6 out of RFC 3849's documentation prefix for the reason `e2e_top.rs` states: it is never
-/// routed, needs no resolver, and cannot meet a real daemon (a `0.0.0.0:8788` listener on this
-/// host answers on every local address, `127.x` included).
+/// IPv6 out of RFC 3849's documentation prefix: it is never routed, needs no resolver, and
+/// cannot meet a real daemon (a `0.0.0.0:8788` listener on this host answers on every local
+/// address, `127.x` included).
 #[test]
 fn a_queue_at_an_unreachable_target_names_the_tcp_address() {
     let dir = tree("", &one_holder());

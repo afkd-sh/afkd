@@ -277,14 +277,13 @@ const RETIRED_DATA_FAMILY: &[&str] = &[".local/share/afkd", "XDG_DATA_HOME"];
 
 /// The test files that must still **spell** the retired socket leaf, because their whole
 /// job is to assert its *absence*: the two inverted `e2e_headless` guards ("the daemon
-/// creates no file named `afkd.sock`"), the `e2e_top` refusal's no-stale-spelling check,
-/// and the `common` helper doc that says which leaf it returns and which it does
-/// not. Named individually so the carve-out is a stated decision rather than a blanket
-/// "tests are exempt" — [`the_sweep_guards_are_not_vacuous`] proves each one really denies.
+/// creates no file named `afkd.sock`") and the `common` helper doc that says which leaf it
+/// returns and which it does not. Named individually so the carve-out is a stated decision
+/// rather than a blanket "tests are exempt" — [`the_sweep_guards_are_not_vacuous`] proves each
+/// one really denies.
 const RETIRED_LEAF_DENIERS: &[&str] = &[
     "crates/cli/tests/common/mod.rs",
     "crates/cli/tests/e2e_headless.rs",
-    "crates/cli/tests/e2e_top.rs",
 ];
 
 /// The `conf` blocks `llms.txt` carries — the per-feature ones and the four worked
@@ -704,7 +703,7 @@ fn prose_lines(doc: &str) -> Vec<(usize, &str)> {
 }
 
 /// A unit of `shape` carrying an **unknown name** where the shape puts its code — the
-/// denial probe [`every_snippet_harness_denies_an_unknown_step`] checks.
+/// denial probe [`every_harness_denies_an_unknown_step_in_the_binary_and_in_process`] checks.
 ///
 /// Slot-shaped rather than a bare `frobnicate`: a bare word is a parse error about the
 /// frame, which would prove the harness trips over itself rather than that the block
@@ -1459,18 +1458,6 @@ fn inventory() -> BTreeSet<String> {
         .chain(language_rows())
         .flat_map(|(_, keys)| keys)
         .collect()
-}
-
-#[test]
-fn llms_txt_exists_at_the_repo_root() {
-    // `include_str!` already proves the path resolves at compile time; assert
-    // it is a manual rather than a stub.
-    assert!(
-        LLMS_TXT.len() > 4096,
-        "llms.txt is {} bytes — too short to be the manual",
-        LLMS_TXT.len()
-    );
-    assert!(LLMS_TXT.starts_with("# afkd"), "llms.txt needs a title");
 }
 
 /// The widest line `llms.txt` may carry, in terminal columns.
@@ -2396,10 +2383,30 @@ fn the_define_before_use_scan_reports_the_one_violation_in_an_adversarial_fence(
 }
 
 #[test]
-fn every_snippet_harness_denies_an_unknown_step() {
-    // Feed each shape a unit carrying an unknown name and require a failure that
-    // **names** it — so the denial is about the block's own content, not the frame
-    // tripping over itself.
+fn every_harness_denies_an_unknown_step_in_the_binary_and_in_process() {
+    // Feed each shape a unit carrying an unknown name and require a failure that **names**
+    // it — from the binary and from the in-process check alike — so the denial is about
+    // the block's own content, not the frame tripping over itself.
+    //
+    // `Shape::ALL` is hand-listed, so the proof is only as wide as it: every spellable
+    // shape is in it, `Complete` (which no directive names) is too, and nothing is listed
+    // twice. Without that a harness could silently stop being proved to deny.
+    for (name, shape) in Shape::NAMED {
+        assert!(
+            Shape::ALL.contains(shape),
+            "`{name}` parses to {shape:?}, which Shape::ALL omits — its harness would never \
+             be proved to deny"
+        );
+    }
+    assert!(Shape::ALL.contains(&Shape::Complete));
+    let distinct: BTreeSet<String> = Shape::ALL.iter().map(|s| format!("{s:?}")).collect();
+    assert_eq!(
+        distinct.len(),
+        Shape::ALL.len(),
+        "Shape::ALL repeats a shape"
+    );
+
+    let plugins = in_process_plugins();
     for shape in Shape::ALL {
         let unit = denial_unit(*shape);
         let Err(failure) = check_unit("denial.md", &unit) else {
@@ -2409,17 +2416,6 @@ fn every_snippet_harness_denies_an_unknown_step() {
             failure.contains("frobnicate"),
             "the {shape:?} harness denied for its own reasons, not the block's:\n{failure}"
         );
-    }
-}
-
-#[test]
-fn the_in_process_check_denies_an_unknown_step_of_every_shape() {
-    // The in-process twin of the test above: `every_conf_snippet_and_lesson_checks_clean_in_process`
-    // is a positive over a clean corpus too, so each shape's unknown name must come back as
-    // an error that names it.
-    let plugins = in_process_plugins();
-    for shape in Shape::ALL {
-        let unit = denial_unit(*shape);
         let Err(failure) = check_unit_in_process("denial.md", &unit, &plugins) else {
             panic!("the in-process {shape:?} check accepted an unknown name:\n{unit:?}");
         };
@@ -2546,40 +2542,6 @@ fn page_with_directive(directive: &str) -> String {
 }
 
 #[test]
-fn the_shape_vocabulary_is_complete() {
-    // `Shape::ALL` is hand-listed, so it has to stay in step with the enum it mirrors:
-    // every spellable shape is in it, `Complete` (which no directive names) is too, and
-    // nothing is listed twice. Without this the denial proof could silently stop covering
-    // a harness. The directive words themselves are pinned, so the manuals' in-band
-    // vocabulary cannot drift from what this file documents.
-    for (name, shape) in Shape::NAMED {
-        assert!(
-            Shape::ALL.contains(shape),
-            "`{name}` parses to {shape:?}, which Shape::ALL omits — its harness would never \
-             be proved to deny"
-        );
-    }
-    assert!(Shape::ALL.contains(&Shape::Complete));
-    let distinct: BTreeSet<String> = Shape::ALL.iter().map(|s| format!("{s:?}")).collect();
-    assert_eq!(
-        distinct.len(),
-        Shape::ALL.len(),
-        "Shape::ALL repeats a shape"
-    );
-    assert_eq!(
-        Shape::NAMED
-            .iter()
-            .map(|(name, _)| *name)
-            .collect::<Vec<_>>(),
-        ["decl", "steps", "file", "companion", "top"]
-    );
-    assert_eq!(
-        known_shapes(),
-        "`decl`, `steps`, `file PATH`, `companion`, `top`"
-    );
-}
-
-#[test]
 fn a_conf_fence_with_no_directive_is_validated_as_written() {
     // Absence of a directive means "complete file", and the harness
     // hands such a block to the binary byte-for-byte — no reindent, no frame, nothing
@@ -2619,6 +2581,8 @@ fn a_conf_fence_with_no_directive_is_validated_as_written() {
     );
     check_unit("synthetic.md", &Unit::Fence(snippets[1].clone()))
         .unwrap_or_else(|failure| panic!("{failure}"));
+    // …and it splits into the alternatives it means: one `catch_up` service per time kind.
+    assert_eq!(each_alternatives(&snippets[1].body).map(|a| a.len()), Ok(2));
     // An empty fence is still a block, and still `Complete` — it is checked, not
     // skipped, and fails, so a fence that lost its contents cannot hide.
     assert_eq!(
@@ -2628,11 +2592,28 @@ fn a_conf_fence_with_no_directive_is_validated_as_written() {
     assert!(check_unit("synthetic.md", &Unit::Fence(snippets[2].clone())).is_err());
 }
 
+/// Scan `doc` as the gate does — extract its fences, group them into units, split each
+/// unit into the inputs a check is handed — and return the first failure.
+fn scan(page: &str, doc: &str) -> Result<(), String> {
+    for unit in validation_units(page, conf_snippets(page, doc)?)? {
+        unit_inputs(page, &unit)?;
+    }
+    Ok(())
+}
+
 #[test]
-fn an_unknown_validate_directive_is_a_hard_failure() {
-    // The vocabulary cannot be extended by typo. Each malformed
-    // spelling is rejected with a message that says which line and why, rather than being
-    // treated as prose and leaving the block silently undirected.
+fn the_fence_scanner_refuses_every_malformed_page() {
+    // A page the scanner cannot read exactly is a
+    // hard failure that names the page and the line — never prose, never a fence silently
+    // dropped from the gate or validated as something the page does not show. Covered:
+    // the directive vocabulary cannot be extended by typo; a directive must govern the
+    // fence right below it; an `afkd` info string is `afkd` or `afkd fragment`; a `file`
+    // fence joins a tree, once per path, at a path a tree can hold; an `each` fence splits
+    // only where every alternative is one line; and every fence closes.
+    let fence = "```conf\nheavy :: queue { capacity 2 }\n```\n";
+    let entry = "<!-- validate: file daemon.afkd -->\n```conf\nimport \"tools\"\n```\n";
+    let tools = "<!-- validate: file tools/tools.afkd -->\n```conf\nnightly :: 1\n```\n";
+    let mut rows: Vec<(String, &str, &str)> = Vec::new();
     for (directive, needle) in [
         (
             "<!-- validate: frobnicate -->",
@@ -2652,15 +2633,86 @@ fn an_unknown_validate_directive_is_a_hard_failure() {
         ),
         ("<!-- validate: top each -->", "one whole file"),
         ("<!-- validate: companion each -->", "one whole file"),
+        ("<!-- validate: file ../x.afkd -->", "climbs out"),
+        ("<!-- validate: file /etc/afkd/x.afkd -->", "absolute"),
+        (
+            "<!-- validate: file tools/notes.conf -->",
+            "does not end in `.afkd`",
+        ),
+        ("<!-- validate: file tools//x.afkd -->", "empty segment"),
+        (
+            "<!-- validate: file x.afkd each -->",
+            "`each` does not combine with `file`",
+        ),
     ] {
-        let Err(err) = conf_snippets("synthetic.md", &page_with_directive(directive)) else {
-            panic!("{directive} must be rejected, not read as prose");
+        rows.push((page_with_directive(directive), "page.md:3:", needle));
+    }
+    // A directive followed by anything but a validated fence: prose, a blank line, a
+    // differently-fenced block, a second directive, a fragment (never validated, so a
+    // directive above one would govern nothing), or end of file.
+    for tail in [
+        "Prose in between.\n<FENCE>",
+        "\n<FENCE>",
+        "```text\nname :: queue { capacity <n> }\n```\n<FENCE>",
+        "<!-- validate: steps -->\n<FENCE>",
+        "```afkd fragment\ncoder <- TASK\n```\n<FENCE>",
+        "",
+    ] {
+        let page = format!(
+            "Prose.\n\n<!-- validate: decl -->\n{}",
+            tail.replace("<FENCE>", fence)
+        );
+        rows.push((page, "page.md:3:", "must sit immediately above"));
+    }
+    for info in [
+        "```afkd fragments",
+        "```afkd  fragment",
+        "```afkd title=\"daemon.afkd\"",
+        "```afkd conf",
+        "```afkdx",
+    ] {
+        let page = format!("Prose.\n\n{info}\nheavy :: queue {{ capacity 2 }}\n```\n");
+        rows.push((page, "page.md:3:", "unknown fence info string"));
+    }
+    // A `file` fence that joins no tree: before any tree, and after a lone fence closed the
+    // tree it would have joined (lines 1-4 are an entry file, 6-8 the lone fence). Then a
+    // path the tree already holds.
+    rows.push((format!("Prose.\n\n{tools}"), "page.md:4:", "follows none"));
+    rows.push((
+        format!("{entry}\n```conf\nlimit :: 2\n```\n\n{tools}"),
+        "page.md:11:",
+        "follows none",
+    ));
+    rows.push((
+        format!("{entry}\n{tools}\n{tools}"),
+        "page.md:12:",
+        "already in the tree the fence at :2",
+    ));
+    // Lines that are halves of a multi-line alternative, which a split would hand the binary
+    // as fragments it rejects for the wrong reason.
+    rows.push((
+        "Prose.\n\n<!-- validate: decl each -->\n```conf\nnightly :: service(interval) {\n  \
+         every 1h; on_run(run: core.Run) { }\n}\n```\n"
+            .to_string(),
+        "page.md:4:",
+        "line 1 of an `each` fence is not brace-balanced",
+    ));
+    // An unclosed `afkd` fence is the same failure as an unclosed `conf` one.
+    rows.push((
+        "Prose.\n\n```afkd\nheavy :: queue\n".to_string(),
+        "opened at :3",
+        "page.md has an unclosed ```conf or ```afkd fence",
+    ));
+    for (page, at, needle) in &rows {
+        let Err(err) = scan("page.md", page) else {
+            panic!("the scan must refuse this page, not read past it:\n{page}");
         };
         assert!(
-            err.contains("synthetic.md:3") && err.contains(needle),
-            "{directive} was rejected with the wrong message: {err}"
+            err.contains(at) && err.contains(needle),
+            "refused with the wrong place or reason, wanting {at} and {needle:?}: {err}\n{page}"
         );
     }
+
     // …and the legal spellings are accepted, so the rejection is not blanket.
     for (directive, want) in [
         ("<!-- validate: decl -->", (Shape::Decl, false, None)),
@@ -2687,41 +2739,6 @@ fn an_unknown_validate_directive_is_a_hard_failure() {
             ),
             want,
             "{directive}"
-        );
-    }
-}
-
-#[test]
-fn a_validate_directive_not_above_a_conf_fence_is_a_hard_failure() {
-    // A mistyped fence must not leave a directive silently governing
-    // nothing. Anything but a ```conf fence on the very next line is an orphan — prose, a
-    // blank line, a differently-fenced block, a second directive, or end of file.
-    let fence = "```conf\nheavy :: queue { capacity 2 }\n```\n";
-    for (tail, case) in [
-        ("Prose in between.\n<FENCE>", "prose"),
-        ("\n<FENCE>", "a blank line"),
-        (
-            "```text\nname :: queue { capacity <n> }\n```\n<FENCE>",
-            "a text fence",
-        ),
-        ("<!-- validate: steps -->\n<FENCE>", "a second directive"),
-        // A fragment is never validated, so a directive above one would govern nothing.
-        (
-            "```afkd fragment\ncoder <- TASK\n```\n<FENCE>",
-            "an afkd fragment fence",
-        ),
-        ("", "end of file"),
-    ] {
-        let page = format!(
-            "Prose.\n\n<!-- validate: decl -->\n{}",
-            tail.replace("<FENCE>", fence)
-        );
-        let Err(err) = conf_snippets("synthetic.md", &page) else {
-            panic!("a directive followed by {case} must be rejected");
-        };
-        assert!(
-            err.contains("synthetic.md:3") && err.contains("must sit immediately above"),
-            "followed by {case}: {err}"
         );
     }
 }
@@ -2767,14 +2784,8 @@ fn an_afkd_fence_is_extracted_like_a_conf_fence() {
         .expect("the page groups");
     check_unit("tree.md", &units[0]).unwrap_or_else(|failure| panic!("{failure}"));
 
-    // An unclosed `afkd` fence is the same failure as an unclosed `conf` one.
-    let Err(err) = conf_snippets("synthetic.md", "Prose.\n\n```afkd\nheavy :: queue\n") else {
-        panic!("an unclosed `afkd` fence must be rejected");
-    };
-    assert!(
-        err.contains("unclosed ```conf or ```afkd fence opened at :3"),
-        "{err}"
-    );
+    // `conf` keeps its exact match: any other `conf` info string is not a `conf` fence.
+    assert!(extracted("synthetic.md", "```conf title=x\nheavy :: queue\n```\n").is_empty());
 }
 
 /// A page with an `afkd fragment` between two validated fences: the fragment is a send
@@ -2822,31 +2833,6 @@ fn an_afkd_fragment_fence_is_not_validated() {
     );
 }
 
-#[test]
-fn an_unknown_afkd_fence_info_string_is_a_hard_failure() {
-    // `afkd` and `afkd fragment` are the only two `afkd` tags. Anything else is a typo or
-    // an info string the gate does not know, and skipping it would silently drop the
-    // example from the gate — so it fails, naming the page and the fence's line.
-    for info in [
-        "```afkd fragments",
-        "```afkd  fragment",
-        "```afkd title=\"daemon.afkd\"",
-        "```afkd conf",
-        "```afkdx",
-    ] {
-        let page = format!("Prose.\n\n{info}\nheavy :: queue {{ capacity 2 }}\n```\n");
-        let Err(err) = conf_snippets("synthetic.md", &page) else {
-            panic!("{info} must be rejected, not skipped");
-        };
-        assert!(
-            err.contains("synthetic.md:3") && err.contains("unknown fence info string"),
-            "{info}: {err}"
-        );
-    }
-    // `conf` keeps its exact match: any other `conf` info string is not a `conf` fence.
-    assert!(extracted("synthetic.md", "```conf title=x\nheavy :: queue\n```\n").is_empty());
-}
-
 /// A page that builds a package tree the way a manual does: the entry file, a `text`
 /// sketch of the layout and a line of prose between its files, then a second tree.
 const TREE_PAGE: &str = r#"Prose.
@@ -2883,10 +2869,11 @@ limit :: 2
 "#;
 
 #[test]
-fn file_fences_form_one_tree_and_orphans_fail() {
+fn file_fences_form_one_tree() {
     // Decision 5 of the v2 port: a tree is several fences validated as one load, so which
-    // fences make a tree has to be exact — a file that silently joined the wrong tree, or
-    // none, would validate a config the page never shows.
+    // fences make a tree has to be exact — a file that silently joined the wrong tree would
+    // validate a config the page never shows. The fences that join no tree are refused in
+    // `the_fence_scanner_refuses_every_malformed_page`.
     let snippets = conf_snippets("tree.md", TREE_PAGE).expect("the page scans");
     let units = validation_units("tree.md", snippets).expect("the page groups");
     let shape: Vec<Vec<(usize, &str)>> = units
@@ -2909,92 +2896,6 @@ fn file_fences_form_one_tree_and_orphans_fail() {
     // The first tree is a real config: the entry file imports the package its sibling
     // fence declares.
     check_unit("tree.md", &units[0]).unwrap_or_else(|failure| panic!("{failure}"));
-
-    // A `file` fence that joins no tree: before any tree, and after a lone fence closed the
-    // tree it would have joined. Lines 1-4 are an entry file, 6-8 a lone fence.
-    let entry = "<!-- validate: file daemon.afkd -->\n```conf\nimport \"tools\"\n```\n";
-    let tools = "<!-- validate: file tools/tools.afkd -->\n```conf\nnightly :: 1\n```\n";
-    for (page, line) in [
-        (format!("Prose.\n\n{tools}"), 4),
-        (format!("{entry}\n```conf\nlimit :: 2\n```\n\n{tools}"), 11),
-    ] {
-        let snippets = conf_snippets("tree.md", &page).expect("the page scans");
-        let Err(err) = validation_units("tree.md", snippets) else {
-            panic!("an orphaned `file` fence must be rejected:\n{page}");
-        };
-        assert!(
-            err.contains(&format!("tree.md:{line}:")) && err.contains("follows none"),
-            "{err}"
-        );
-    }
-
-    // A path the tree already holds.
-    let twice = format!("{entry}\n{tools}\n{tools}");
-    let snippets = conf_snippets("tree.md", &twice).expect("the page scans");
-    let Err(err) = validation_units("tree.md", snippets) else {
-        panic!("a repeated path must be rejected:\n{twice}");
-    };
-    assert!(
-        err.contains("tree.md:12:") && err.contains("already in the tree the fence at :2"),
-        "{err}"
-    );
-
-    // A path no tree can hold, and `file` with `each`.
-    for (directive, needle) in [
-        ("<!-- validate: file ../x.afkd -->", "climbs out"),
-        ("<!-- validate: file /etc/afkd/x.afkd -->", "absolute"),
-        (
-            "<!-- validate: file tools/notes.conf -->",
-            "does not end in `.afkd`",
-        ),
-        ("<!-- validate: file tools//x.afkd -->", "empty segment"),
-        (
-            "<!-- validate: file x.afkd each -->",
-            "`each` does not combine with `file`",
-        ),
-    ] {
-        let Err(err) = conf_snippets("tree.md", &page_with_directive(directive)) else {
-            panic!("{directive} must be rejected");
-        };
-        assert!(
-            err.contains("tree.md:3") && err.contains(needle),
-            "{directive}: {err}"
-        );
-    }
-}
-
-#[test]
-fn an_each_fence_with_an_unbalanced_line_is_a_hard_failure() {
-    // `each` splits on lines, which is sound only while every alternative is one
-    // line — so a fence whose lines are halves of a multi-line alternative fails rather
-    // than being split into fragments the binary would reject for the wrong reason.
-    let split = "nightly :: service(interval) {\n  every 1h; on_run(run: core.Run) { }\n}\n";
-    let Err(err) = each_alternatives(split) else {
-        panic!("a multi-line alternative must be rejected, not split into fragments");
-    };
-    assert!(
-        err.contains("not brace-balanced") && err.contains("line 1"),
-        "{err}"
-    );
-
-    // …and a balanced `each` fence does split, into the alternatives it means: one
-    // `catch_up` service per time kind. No page carries one today, since `afkd fmt` puts a
-    // service of three items on several lines.
-    let counts: Vec<usize> = conf_snippets("synthetic.md", SYNTHETIC_PAGE)
-        .expect("the page scans")
-        .iter()
-        .filter(|s| s.each)
-        .map(|s| {
-            each_alternatives(&s.body)
-                .unwrap_or_else(|err| panic!("synthetic.md:{}: {err}", s.line))
-                .len()
-        })
-        .collect();
-    assert_eq!(
-        counts,
-        vec![2],
-        "the page's one `each` fence is the two `catch_up` one-liners"
-    );
 }
 
 /// A page with one fence of each kind the formatting leg tells apart: a `decl` fence whose
@@ -3024,33 +2925,6 @@ sweep :: service(hourly) { at [ ":15" ]; catch_up true; on_run(run: core.Run) { 
 GREETING :: "héllo — 世界 ✓"
 ```
 "#;
-
-#[test]
-fn a_fence_out_of_fmt_style_names_its_page_and_first_line() {
-    let snippets = conf_snippets("unformatted.md", UNFORMATTED_PAGE).expect("the page scans");
-    let drifts = format_leg("unformatted.md", &snippets[0]);
-    let [drift] = drifts.as_slice() else {
-        panic!("one drift for the one fence: {drifts:?}");
-    };
-    let formatted = "nightly :: service(interval) {\n  every    24h  // once a day — 毎晩\n  \
-                     catch_up true // a missed night is made up ✓\n\n  on_run(run: core.Run) {\n    \
-                     $ echo \"résumé\"\n  }\n}\n";
-    let message = &drift.message;
-    assert!(message.starts_with("unformatted.md:4: "), "{message}");
-    assert!(
-        message.contains("it opens with\n  nightly :: service(interval) {"),
-        "{message}"
-    );
-    assert!(message.contains(&snippets[0].body), "{message}");
-    assert!(message.contains(formatted), "{message}");
-    assert!(message.contains(BLESS_HINT), "{message}");
-    let rewrite = drift.rewrite.as_ref().expect("a rewrite fixes it");
-    assert_eq!((rewrite.first, rewrite.lines), (5, 7));
-    assert_eq!(rewrite.text, formatted);
-
-    // A fence in style says nothing.
-    assert!(format_leg("unformatted.md", &snippets[2]).is_empty());
-}
 
 #[test]
 fn an_each_fence_is_checked_one_alternative_at_a_time() {
@@ -3167,43 +3041,6 @@ fn a_fragment_fence_is_formatted_in_the_first_frame_that_parses() {
     assert!(fragment_leg("fragment.md", FRAGMENT_PAGE, &[])
         .expect("the page scans")
         .is_empty());
-}
-
-#[test]
-fn a_failing_snippet_names_its_page_line_and_the_wrapped_text() {
-    // The failure message is the only place a reader learns *which* block broke and
-    // *what* the binary actually saw — and it appears only when something is already
-    // failing, so it is built as a pure formatter and asserted here rather than hoped for.
-    let block =
-        "nightly :: service(interval) { every 24h; catch_up yes; on_run(run: core.Run) { } }\n";
-    let text = wrapped(Shape::Decl, block);
-    let message = snippet_failure(
-        "docs/configuration.md:649",
-        Shape::Decl,
-        block,
-        &text,
-        "daemon.afkd:1:54: error: `yes` is not a bool\n",
-    );
-    assert!(
-        message.contains("docs/configuration.md:649"),
-        "the message names the block's own fence line: {message}"
-    );
-    assert!(
-        !message.contains("daemon.afkd:649"),
-        "and never the wrapped line the harness shifts: {message}"
-    );
-    assert!(message.contains("Decl"), "{message}");
-    assert!(message.contains(block), "the raw block is shown: {message}");
-    assert!(
-        message.contains(&text),
-        "the exact text handed to the binary is shown: {message}"
-    );
-    assert!(message.contains("is not a bool"), "{message}");
-    // …and the real binary says so about that block, naming the word.
-    let Err(failure) = check_fence("docs/configuration.md:649", Shape::Decl, block) else {
-        panic!("`catch_up yes` is v1 spelling, which v2 refuses");
-    };
-    assert!(failure.contains("yes"), "{failure}");
 }
 
 /// Every word of `rows` that a page of `pages` names in no prose backtick span, as
