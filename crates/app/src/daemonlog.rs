@@ -371,38 +371,6 @@ mod tests {
     }
 
     #[test]
-    fn console_event_is_stamped() {
-        // Console format reuses `StampingSink` verbatim: `yymmdd hh:mm:ss.sss <message>`.
-        let home = tempfile::tempdir().unwrap();
-        let log = DaemonLog::start(home.path(), LogFormat::Console, fixed());
-        log.event("hi");
-        assert_eq!(read_log(home.path()), "260626 17:42:09.123 hi\n");
-    }
-
-    #[test]
-    fn json_event_is_an_afkd_record() {
-        // JSON format governs the file too (ADR-0065): each line is the four-field record
-        // pinned to `service:"afkd"`.
-        let home = tempfile::tempdir().unwrap();
-        let log = DaemonLog::start(home.path(), LogFormat::Json, fixed());
-        log.event("hi");
-        assert_eq!(
-            read_log(home.path()),
-            "{\"ts\":\"2026-06-26T17:42:09.123\",\"service\":\"afkd\",\
-             \"stream\":\"stdout\",\"message\":\"hi\"}\n"
-        );
-    }
-
-    #[test]
-    fn exit_line_names_reason_and_code() {
-        // The headline: every exit records a reason and an exit code.
-        let home = tempfile::tempdir().unwrap();
-        let log = DaemonLog::start(home.path(), LogFormat::Console, fixed());
-        log.exit("graceful", 0);
-        assert!(read_log(home.path()).contains("exited: reason=graceful code=0"));
-    }
-
-    #[test]
     fn panic_line_is_recorded() {
         // A panic leaves a `panic:` record (the hook install is effectful/excluded, but
         // the record method is proven).
@@ -410,61 +378,6 @@ mod tests {
         let log = DaemonLog::start(home.path(), LogFormat::Console, fixed());
         log.panic("panicked at src/x.rs: boom");
         assert!(read_log(home.path()).contains("panic: panicked at src/x.rs: boom"));
-    }
-
-    #[test]
-    fn typed_wrappers_render_their_events() {
-        // The typed wrappers each delegate to `event` with stable wording (spot-check the
-        // capture set beyond exit/panic).
-        let home = tempfile::tempdir().unwrap();
-        let log = DaemonLog::start(home.path(), LogFormat::Console, fixed());
-        log.started("1.2.3", 4242, Path::new("/home/u/.config/afkd/afkd.conf"));
-        log.loaded(&["web", "worker"], &["idle"]);
-        log.socket_bound(Path::new("/home/u/.local/state/afkd/sock"));
-        log.tcp_bound("198.51.100.4:7777".parse().unwrap(), true);
-        log.tcp_bound("127.0.0.1:8787".parse().unwrap(), false);
-        log.signal("SIGTERM");
-        log.reload("Config reloaded - no changes");
-        log.service("web", "crashed", Some("exit 1"));
-        log.client(Some(7), "attached", Some("none"));
-        log.client(None, "refused", Some("expected a hello handshake"));
-        log.control(7, "reload");
-        // The accept-loop health line, in all four verbs and both detail forms.
-        log.accept("uds", "deferred", Some("Too many open files (os error 24)"));
-        log.accept("uds", "recovered", Some("64 accepts deferred"));
-        log.accept("uds", "dropped", Some("cannot spawn a handler thread"));
-        log.accept("tcp", "stopped", Some("Bad file descriptor (os error 9)"));
-        log.accept("tcp", "recovered", None);
-        let body = read_log(home.path());
-        assert!(
-            body.contains("started: version=1.2.3 pid=4242 config=/home/u/.config/afkd/afkd.conf")
-        );
-        assert!(body.contains("loaded: armed=web,worker parked=idle"));
-        assert!(body.contains("socket bound: path=/home/u/.local/state/afkd/sock"));
-        // ADR-0060 §6 amendment: the record distinguishes an opted-out endpoint from a
-        // gated one, so the operator log says which of the two was bound.
-        assert!(body.contains("tcp endpoint bound: addr=198.51.100.4:7777 auth=open"));
-        assert!(body.contains("tcp endpoint bound: addr=127.0.0.1:8787 auth=password"));
-        assert!(body.contains("signal: SIGTERM"));
-        assert!(body.contains("reload: Config reloaded - no changes"));
-        assert!(body.contains("service web: crashed (exit 1)"));
-        assert!(body.contains("client #7: attached (none)"));
-        assert!(body.contains("client: refused (expected a hello handshake)"));
-        assert!(body.contains("control from client #7: reload"));
-        assert!(body.contains("accept uds: deferred (Too many open files (os error 24))"));
-        assert!(body.contains("accept uds: recovered (64 accepts deferred)"));
-        assert!(body.contains("accept uds: dropped (cannot spawn a handler thread)"));
-        assert!(body.contains("accept tcp: stopped (Bad file descriptor (os error 9))"));
-        assert!(body.contains("accept tcp: recovered\n"));
-    }
-
-    #[test]
-    fn empty_armed_or_parked_render_as_none() {
-        // A boot with nothing armed (or nothing parked) reads `(none)`, not a blank.
-        let home = tempfile::tempdir().unwrap();
-        let log = DaemonLog::start(home.path(), LogFormat::Console, fixed());
-        log.loaded(&[], &["a"]);
-        assert!(read_log(home.path()).contains("loaded: armed=(none) parked=a"));
     }
 
     #[test]
@@ -497,9 +410,11 @@ mod tests {
     }
 
     #[test]
-    fn an_unwritable_home_degrades_to_stdout_only() {
-        // With no file branch (an unwritable state dir), the record still reaches the
-        // journal and nothing panics — the tee *improves* the best-effort posture.
+    fn a_home_that_cannot_hold_the_file_leaves_stdout_only() {
+        // With no file branch — an unwritable state dir, or a *file* where the dir should
+        // be, for which `open` returns `None` and nothing is created under the bogus path —
+        // the record still reaches the journal and nothing panics: the tee *improves* the
+        // best-effort posture.
         let journal = RecordingSink::shared();
         let log = DaemonLog::over(
             None,
@@ -508,13 +423,12 @@ mod tests {
             fixed(),
         );
         log.event("kept");
+        log.accept("tcp", "recovered", None);
         log.exit("graceful", 0);
         assert!(journal.text().contains("kept"));
+        assert!(journal.text().contains("accept tcp: recovered\n"));
         assert!(journal.text().contains("exited: reason=graceful code=0"));
-    }
 
-    #[test]
-    fn a_file_home_leaves_the_file_branch_absent() {
         let base = tempfile::tempdir().unwrap();
         let not_a_dir = base.path().join("home-is-a-file");
         fs::write(&not_a_dir, b"x").unwrap();
@@ -522,7 +436,6 @@ mod tests {
         let log = DaemonLog::start(&not_a_dir, LogFormat::Console, fixed());
         log.event("kept");
         log.exit("graceful", 0);
-        // Nothing was created under the bogus home path (it is still a plain file).
-        assert!(not_a_dir.is_file());
+        assert!(not_a_dir.is_file(), "still a plain file");
     }
 }

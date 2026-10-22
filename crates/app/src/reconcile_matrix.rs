@@ -180,79 +180,144 @@ fn drift_v2(old: &str, new: &str) -> Vec<String> {
     drift_between(&old, &new)
 }
 
-/// Assert `edit` drifts exactly `expected`, from the shared v2 Axis 3/4 fixture.
-fn a3_v2(edit: &str, replacement: &str, expected: &[&str]) {
-    assert!(A3_V2.contains(edit), "fixture no longer contains `{edit}`");
+/// Assert `edit` drifts exactly `expected`, from the v2 program `src`.
+fn drifts(src: &str, edit: &str, replacement: &str, expected: &[&str]) {
+    assert!(src.contains(edit), "fixture no longer contains `{edit}`");
     assert_eq!(
-        drift_v2(A3_V2, &A3_V2.replace(edit, replacement)),
+        drift_v2(src, &src.replace(edit, replacement)),
         names(expected),
         "editing `{edit}` must drift exactly {expected:?}"
     );
 }
 
-#[test]
-fn a_v2_agent_edit_drifts_only_the_services_whose_code_reaches_it() {
-    // The live miss: `aa` is reached only through the proc `wa`, and its timeout doubled.
-    a3_v2(
-        "aa :: agent(claude) { timeout 1h; model \"opus\" }",
-        "aa :: agent(claude) { timeout 2h; model \"opus\" }",
-        &["reacher"],
-    );
-    a3_v2(
-        "aa :: agent(claude) { timeout 1h; model \"opus\" }",
-        "aa :: agent(claude) { timeout 1h; model \"haiku\" }",
-        &["reacher"],
-    );
-    // The other side: `ab` is sent to by `bystander`'s own slot.
-    a3_v2(
-        "ab :: agent(claude) { model \"sonnet\" }",
-        "ab :: agent(claude) { model \"haiku\" }",
-        &["bystander"],
-    );
+/// A proc held in a constant, called through a loop variable — a reach edge of its own.
+const PROC_VALUE: &str = r#"import "core"; import "core:manual"; import "vendor:claude"
+
+g :: agent(claude) { model "opus" }
+o :: agent(claude) { model "opus" }
+
+groom :: proc() {
+  _ = g <- "groom"
 }
 
-#[test]
-fn a_v2_agent_held_in_a_local_or_passed_as_an_argument_drifts_its_service() {
-    a3_v2(
-        "al :: agent(claude) { model \"sonnet\" }",
-        "al :: agent(claude) { model \"haiku\" }",
-        &["reacher"],
-    );
-    a3_v2(
-        "ap :: agent(claude) { model \"sonnet\" }",
-        "ap :: agent(claude) { model \"haiku\" }",
-        &["reacher"],
-    );
+HOOKS :: [ groom ]
+
+nightly :: service(manual) {
+  on_run(run: core.Run) {
+    for hook in HOOKS {
+      hook()
+    }
+  }
 }
 
-#[test]
-fn a_v2_sandbox_edit_drifts_the_services_that_enter_it() {
-    // `sa` is entered by a `with sandbox` inside a called proc.
-    a3_v2(
-        "sa :: sandbox { network none }",
-        "sa :: sandbox { network loopback }",
-        &["reacher"],
-    );
-    a3_v2(
-        "sb :: sandbox { network host }",
-        "sb :: sandbox { network none }",
-        &["bystander"],
-    );
+other :: service(manual) {
+  on_run(run: core.Run) {
+    _ = o <- "x"
+  }
+}
+"#;
+
+/// A schema instance's slot, called through the instance.
+const INSTANCE_SLOT: &str = r#"import "core"; import "core:manual"; import "vendor:claude"
+
+s :: agent(claude) { model "opus" }
+o :: agent(claude) { model "opus" }
+
+Target :: schema {
+  host:    string,
+  on_done: proc(),
 }
 
+staging :: Target {
+  host "staging.example.com"
+  on_done() {
+    _ = s <- "groom the deploy of #{staging.host} — 日本"
+  }
+}
+
+deployer :: service(manual) {
+  on_run(run: core.Run) {
+    staging.on_done()
+  }
+}
+
+other :: service(manual) {
+  on_run(run: core.Run) {
+    _ = o <- "x"
+  }
+}
+"#;
+
 #[test]
-fn a_v2_proc_edit_drifts_the_services_that_call_it() {
-    a3_v2(
-        "    _ = aa <- \"review the diff — 日本語のコメントも\"\n",
-        "    _ = aa <- \"review the diff — 日本語のコメントも\"\n    $ echo more\n",
-        &["reacher"],
-    );
-    a3_v2("  $ echo b\n", "  $ echo changed\n", &["bystander"]);
-    a3_v2(
-        "  _ = a <- \"plan the next step\"\n",
-        "  _ = a <- \"plan the next two steps\"\n",
-        &["reacher"],
-    );
+fn a_v2_edit_drifts_exactly_the_services_whose_code_reaches_it() {
+    // One row per reach edge. In [`A3_V2`]: an agent reached only through a called proc
+    // (the live miss: `aa`'s timeout doubled), one sent to by a service's own slot, one
+    // held in a local and one passed as an argument; a sandbox entered by a `with` inside a
+    // called proc and one named by the `sandbox` key; a proc a service calls, directly or
+    // as `ask`. Then a proc value called through a loop variable, and a schema instance's
+    // slot called through the instance. An agent nothing reaches drifts nothing.
+    let model = |agent: &str, from: &str, to: &str| {
+        (
+            format!("{agent} :: agent(claude) {{ model \"{from}\" }}"),
+            format!("{agent} :: agent(claude) {{ model \"{to}\" }}"),
+        )
+    };
+    let rows: Vec<(&str, (String, String), &[&str])> = vec![
+        (
+            A3_V2,
+            (
+                "aa :: agent(claude) { timeout 1h; model \"opus\" }".into(),
+                "aa :: agent(claude) { timeout 2h; model \"opus\" }".into(),
+            ),
+            &["reacher"],
+        ),
+        (A3_V2, model("ab", "sonnet", "haiku"), &["bystander"]),
+        (A3_V2, model("al", "sonnet", "haiku"), &["reacher"]),
+        (A3_V2, model("ap", "sonnet", "haiku"), &["reacher"]),
+        (A3_V2, model("au", "sonnet", "haiku"), &[]),
+        (
+            A3_V2,
+            (
+                "sa :: sandbox { network none }".into(),
+                "sa :: sandbox { network loopback }".into(),
+            ),
+            &["reacher"],
+        ),
+        (
+            A3_V2,
+            (
+                "sb :: sandbox { network host }".into(),
+                "sb :: sandbox { network none }".into(),
+            ),
+            &["bystander"],
+        ),
+        (
+            A3_V2,
+            (
+                "    _ = aa <- \"review the diff — 日本語のコメントも\"\n".into(),
+                "    _ = aa <- \"review the diff — 日本語のコメントも\"\n    $ echo more\n".into(),
+            ),
+            &["reacher"],
+        ),
+        (
+            A3_V2,
+            ("  $ echo b\n".into(), "  $ echo changed\n".into()),
+            &["bystander"],
+        ),
+        (
+            A3_V2,
+            (
+                "  _ = a <- \"plan the next step\"\n".into(),
+                "  _ = a <- \"plan the next two steps\"\n".into(),
+            ),
+            &["reacher"],
+        ),
+        (PROC_VALUE, model("g", "opus", "haiku"), &["nightly"]),
+        (INSTANCE_SLOT, model("s", "opus", "haiku"), &["deployer"]),
+    ];
+    for (src, (edit, replacement), expected) in rows {
+        drifts(src, &edit, &replacement, expected);
+    }
 }
 
 #[test]
@@ -309,102 +374,6 @@ reacher :: service(manual) {
 }
 
 #[test]
-fn a_v2_proc_value_or_instance_slot_drifts_its_service() {
-    // A proc held in a constant, called through a loop variable.
-    let src = r#"import "core"; import "core:manual"; import "vendor:claude"
-
-g :: agent(claude) { model "opus" }
-o :: agent(claude) { model "opus" }
-
-groom :: proc() {
-  _ = g <- "groom"
-}
-
-HOOKS :: [ groom ]
-
-nightly :: service(manual) {
-  on_run(run: core.Run) {
-    for hook in HOOKS {
-      hook()
-    }
-  }
-}
-
-other :: service(manual) {
-  on_run(run: core.Run) {
-    _ = o <- "x"
-  }
-}
-"#;
-    assert_eq!(
-        drift_v2(
-            src,
-            &src.replace(
-                "g :: agent(claude) { model \"opus\" }",
-                "g :: agent(claude) { model \"haiku\" }"
-            )
-        ),
-        names(&["nightly"])
-    );
-
-    // A schema instance's slot, called through the instance.
-    let src = r#"import "core"; import "core:manual"; import "vendor:claude"
-
-s :: agent(claude) { model "opus" }
-o :: agent(claude) { model "opus" }
-
-Target :: schema {
-  host:    string,
-  on_done: proc(),
-}
-
-staging :: Target {
-  host "staging.example.com"
-  on_done() {
-    _ = s <- "groom the deploy of #{staging.host} — 日本"
-  }
-}
-
-deployer :: service(manual) {
-  on_run(run: core.Run) {
-    staging.on_done()
-  }
-}
-
-other :: service(manual) {
-  on_run(run: core.Run) {
-    _ = o <- "x"
-  }
-}
-"#;
-    assert_eq!(
-        drift_v2(
-            src,
-            &src.replace(
-                "s :: agent(claude) { model \"opus\" }",
-                "s :: agent(claude) { model \"haiku\" }"
-            )
-        ),
-        names(&["deployer"])
-    );
-}
-
-#[test]
-fn an_edit_to_an_agent_no_v2_service_reaches_drifts_nothing() {
-    a3_v2(
-        "au :: agent(claude) { model \"sonnet\" }",
-        "au :: agent(claude) { model \"haiku\" }",
-        &[],
-    );
-    // The control: the same edit to a reached agent drifts its service.
-    a3_v2(
-        "ab :: agent(claude) { model \"sonnet\" }",
-        "ab :: agent(claude) { model \"haiku\" }",
-        &["bystander"],
-    );
-}
-
-#[test]
 fn a_comment_or_layout_edit_to_a_reached_v2_definition_drifts_nothing() {
     let edited = A3_V2
         .replace(
@@ -427,7 +396,8 @@ fn a_comment_or_layout_edit_to_a_reached_v2_definition_drifts_nothing() {
         "a comment or layout edit marked a service stale"
     );
     // The control: a real edit to the same agent drifts its service.
-    a3_v2(
+    drifts(
+        A3_V2,
         "aa :: agent(claude) { timeout 1h; model \"opus\" }",
         "aa :: agent(claude) { timeout 2h; model \"opus\" }",
         &["reacher"],

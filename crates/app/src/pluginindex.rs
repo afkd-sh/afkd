@@ -329,7 +329,9 @@ mod tests {
     }
 
     #[test]
-    fn a_listed_name_resolves_to_the_source_its_entry_names() {
+    fn a_name_resolves_to_its_listed_source_or_names_the_nearest() {
+        // A listed name — bare, non-ASCII or scoped — resolves to the source its entry names,
+        // whatever the source's shape.
         let index = parse(INDEX_URL, REALISTIC).expect("a realistic index parses");
         for (name, want) in [
             ("linear", "https://github.com/example/afkd-linear"),
@@ -343,38 +345,25 @@ mod tests {
                 "`{name}` resolved to the wrong source"
             );
         }
-    }
-
-    #[test]
-    fn an_absent_name_names_the_nearest_listed_spelling() {
-        let index = parse(INDEX_URL, REALISTIC).expect("parses");
-        let fault = lookup(INDEX_URL, &index, "linera").expect_err("not listed");
-        let sentence = fault.to_string();
-        assert!(
-            sentence.contains("no plugin named `linera` is listed"),
-            "{sentence}"
-        );
-        assert!(
-            sentence.contains("did you mean `linear`?"),
-            "a near miss earns the nearest listed spelling: {sentence}"
-        );
-        assert!(sentence.contains(INDEX_URL), "…and names the index it read");
-
-        // A wild miss earns no guess, rather than a confident wrong one.
-        let wild = lookup(INDEX_URL, &index, "zzzzzzzz")
-            .expect_err("not listed")
-            .to_string();
-        assert!(wild.contains("no plugin named `zzzzzzzz`"), "{wild}");
-        assert!(!wild.contains("did you mean"), "{wild}");
-
-        // An empty index — the literal below, not the shipped file, which lists a
-        // plugin — earns no hint and no panic.
         let empty = parse(INDEX_URL, r#"{"index": 1, "plugins": {}}"#).expect("parses");
-        let none = lookup(INDEX_URL, &empty, "linear")
-            .expect_err("nothing is listed")
-            .to_string();
-        assert!(none.contains("no plugin named `linear`"), "{none}");
-        assert!(!none.contains("did you mean"), "{none}");
+        for (index, name, hint) in [
+            (&index, "linera", Some("did you mean `linear`?")),
+            (&index, "zzzzzzzz", None),
+            (&empty, "linear", None),
+        ] {
+            let sentence = lookup(INDEX_URL, index, name)
+                .expect_err("not listed")
+                .to_string();
+            assert!(
+                sentence.contains(&format!("no plugin named `{name}` is listed")),
+                "{sentence}"
+            );
+            assert!(sentence.contains(INDEX_URL), "{sentence}");
+            match hint {
+                Some(hint) => assert!(sentence.contains(hint), "{sentence}"),
+                None => assert!(!sentence.contains("did you mean"), "{sentence}"),
+            }
+        }
     }
 
     #[test]

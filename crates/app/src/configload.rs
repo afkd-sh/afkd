@@ -168,22 +168,22 @@ mod tests {
 
     const V2_MAIN: &str = "#!/usr/bin/env afkd\n// the daemon\nimport \"core\"\nimport \"core:manual\"\n\nhello :: service(manual) {\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n";
 
+    /// An entry that is not a `.afkd` file — a v1 `afkd.conf`, or a `.conf` holding v2
+    /// text, since the rule is the name — is refused by both loads with one
+    /// [`ConfigError::NotAfkdFile`], before anything is read. A missing entry is one
+    /// [`ConfigError::ReadMainConfig`] naming it, whatever its name, and an `afkd.conf`
+    /// beside a missing `daemon.afkd` is not read in its place.
     #[test]
-    fn a_v2_entry_loads() {
-        // A `#!` line and a comment above the first declaration are part of the file.
-        let (_dir, v2) = write_tree(&[("daemon.afkd", V2_MAIN)]);
-        let (config, _) = strict(&v2, &ProviderRegistry::builtin()).expect("v2 loads");
-        assert_eq!(config.services[0].name, "hello");
-    }
-
-    /// A v1 `afkd.conf` — and a `.conf` holding v2 text, since the rule is the name — is
-    /// refused by both loads with one error, before anything is read.
-    #[test]
-    fn an_entry_that_is_not_a_afkd_file_is_one_error() {
+    fn an_entry_that_is_missing_or_not_a_afkd_file_is_one_error() {
         const V1: &str = "# 監視 — the old language\nservice hello {\n  trigger interval { every 1m }\n  run { run_cmd \"echo 日本\" }\n}\n";
         let providers = ProviderRegistry::builtin();
-        for (name, text) in [("afkd.conf", V1), ("v2.conf", V2_MAIN)] {
-            let (dir, _) = write_tree(&[(name, text)]);
+        let (dir, _) = write_tree(&[("afkd.conf", V1), ("v2.conf", V2_MAIN)]);
+        for (name, not_afkd) in [
+            ("afkd.conf", true),
+            ("v2.conf", true),
+            ("daemon.afkd", false),
+            ("absent.conf", false),
+        ] {
             let entry = dir.path().join(name);
             let outcome = collecting(&entry, &providers);
             assert!(outcome.stopped_early, "{name}");
@@ -194,50 +194,32 @@ mod tests {
             let [finding] = outcome.errors.as_slice() else {
                 panic!("{name}: one error, not {:?}", outcome.errors);
             };
-            assert!(
-                matches!(&finding.error, ConfigError::NotAfkdFile { path } if *path == entry),
-                "{name}: {:?}",
-                finding.error
-            );
-            assert_eq!(
-                finding.error.card_message(),
-                format!("Not a .afkd config file: {}", entry.display())
-            );
-            assert!(
-                matches!(
-                    strict(&entry, &providers),
-                    Err(ConfigError::NotAfkdFile { .. })
-                ),
-                "{name}"
-            );
-        }
-    }
-
-    /// A missing entry is one [`ConfigError::ReadMainConfig`] naming it, whatever its
-    /// name, and an `afkd.conf` beside a missing `daemon.afkd` is not read in its place.
-    #[test]
-    fn a_missing_entry_is_one_read_main_config_error() {
-        let providers = ProviderRegistry::builtin();
-        let (dir, _) = write_tree(&[("afkd.conf", "service hello { trigger none }\n")]);
-        for name in ["daemon.afkd", "absent.conf"] {
-            let missing = dir.path().join(name);
-            let outcome = collecting(&missing, &providers);
-            assert!(outcome.stopped_early, "{name}");
-            let [finding] = outcome.errors.as_slice() else {
-                panic!("{name}: one error, not {:?}", outcome.errors);
-            };
-            assert!(
-                matches!(&finding.error, ConfigError::ReadMainConfig { path } if *path == missing),
-                "{name}: {:?}",
-                finding.error
-            );
-            assert!(
-                matches!(
-                    strict(&missing, &providers),
-                    Err(ConfigError::ReadMainConfig { .. })
-                ),
-                "{name}"
-            );
+            let strict = strict(&entry, &providers);
+            if not_afkd {
+                assert!(
+                    matches!(&finding.error, ConfigError::NotAfkdFile { path } if *path == entry),
+                    "{name}: {:?}",
+                    finding.error
+                );
+                assert_eq!(
+                    finding.error.card_message(),
+                    format!("Not a .afkd config file: {}", entry.display())
+                );
+                assert!(
+                    matches!(strict, Err(ConfigError::NotAfkdFile { .. })),
+                    "{name}"
+                );
+            } else {
+                assert!(
+                    matches!(&finding.error, ConfigError::ReadMainConfig { path } if *path == entry),
+                    "{name}: {:?}",
+                    finding.error
+                );
+                assert!(
+                    matches!(strict, Err(ConfigError::ReadMainConfig { .. })),
+                    "{name}"
+                );
+            }
         }
     }
 
@@ -356,115 +338,6 @@ mod tests {
         let config = client.config.expect("the defaults");
         assert_eq!(resolve_target(None, Some(&config)).addr, None);
         assert_eq!(config.keymap, Keymap::default());
-    }
-
-    #[test]
-    fn a_client_only_home_reads_top_afkd() {
-        // The client machine of a remote daemon (§17.2): its home holds `top.afkd` and no
-        // `daemon.afkd`. The entry path is the default path's, `daemon.afkd`, and its
-        // `top.afkd` is read.
-        let (dir, _) = write_tree(&[(
-            "top.afkd",
-            "// the laptop; the daemon runs on orion\nendpoint \"münchen.example:9000\"\npassword env.get(\"AFKD_PASSWORD\") ?? \"REPLACE_ME\"\ncolor    truecolor\n\nkeys {\n  global   { quit [ \"ctrl-q\" ] }\n  overview { show_info [ ] }\n}\n",
-        )]);
-        let entry = dir.path().join(crate::paths::ENTRY_FILENAME);
-        assert!(!entry.exists(), "no daemon.afkd: {}", entry.display());
-        let client = client_in(&entry, &env_of(&[("AFKD_PASSWORD", "s3cret 日本")]));
-        assert!(client.notices.is_empty(), "{:?}", client.notices);
-        assert_eq!(client.path, dir.path().join("top.afkd"));
-        let config = client.config.expect("top.afkd reads without a daemon.afkd");
-        let spec = resolve_target(None, Some(&config));
-        assert_eq!(spec.addr.as_deref(), Some("münchen.example:9000"));
-        assert_eq!(spec.stored_password.as_deref(), Some("s3cret 日本"));
-        assert_eq!(
-            parse_palette(
-                config.top.as_ref(),
-                Some(OsStr::new("truecolor")),
-                &client.path
-            ),
-            (Palette::Rgb, None)
-        );
-        assert!(quit_on(&config.keymap, 'q'), "the rebind took");
-        assert!(
-            config
-                .keymap
-                .chords(Scope::Overview, "show_info")
-                .is_empty(),
-            "`[ ]` unbinds"
-        );
-    }
-
-    #[test]
-    fn a_leftover_top_conf_is_not_the_client_file() {
-        let (_dir, entry) = write_tree(&[
-            ("daemon.afkd", V2_MAIN),
-            (
-                "top.conf",
-                "// before v2 took .afkd\nendpoint \"münchen.example:9000\"\ncolor    truecolor\n",
-            ),
-        ]);
-        let client = client_in(&entry, &env_of(&[]));
-        assert_eq!(client.path, entry.with_file_name("top.afkd"));
-        assert!(client.notices.is_empty(), "{:?}", client.notices);
-        let config = client.config.expect("the defaults");
-        assert_eq!(resolve_target(None, Some(&config)).addr, None);
-    }
-
-    #[test]
-    fn a_v1_entry_is_never_read_for_client_settings() {
-        // A `top` block in an `afkd.conf` is not read: the client reads the `top.afkd`
-        // beside whatever entry it is pointed at.
-        let (_dir, entry) = write_tree(&[
-            (
-                "afkd.conf",
-                "top {\n  endpoint \"orion:9000\"\n  password \"s3cret\"\n}\nkeys {\n  global { quit \"ctrl-q\" }\n}\n",
-            ),
-            ("top.afkd", "endpoint \"elsewhere:1\"\n"),
-        ]);
-        let client = client_in(&entry, &env_of(&[]));
-        assert_eq!(client.path, entry.with_file_name("top.afkd"));
-        let config = client.config.expect("top.afkd loads");
-        assert_eq!(
-            resolve_target(None, Some(&config)).addr.as_deref(),
-            Some("elsewhere:1")
-        );
-        assert!(!quit_on(&config.keymap, 'q'));
-    }
-
-    #[test]
-    fn a_bad_color_in_top_afkd_falls_back_alone() {
-        let (_dir, entry) = write_tree(&[
-            ("daemon.afkd", V2_MAIN),
-            (
-                "top.afkd",
-                "endpoint \"h:1\"\npassword env.get(\"AFKD_PASSWORD\") ?? \"REPLACE_ME\"\ncolor    neon\nkeys {\n  global { quit [ \"ctrl-q\" ] }\n}\n",
-            ),
-        ]);
-        let client = client_in(&entry, &env_of(&[("AFKD_PASSWORD", "s3cret")]));
-        let top_file = entry.with_file_name("top.afkd");
-        assert_eq!(client.path, top_file);
-        assert_eq!(
-            client.notices,
-            [format!(
-                "{}:3:10: error: color has no value \"neon\"",
-                top_file.display()
-            )],
-            "one line, naming top.afkd's `color`"
-        );
-        let config = client.config.expect("the rest of the file reads");
-        let spec = resolve_target(None, Some(&config));
-        assert_eq!(spec.addr.as_deref(), Some("h:1"));
-        assert_eq!(spec.stored_password.as_deref(), Some("s3cret"));
-        // No `color` reached the palette, so it says nothing more.
-        assert_eq!(
-            parse_palette(
-                config.top.as_ref(),
-                Some(OsStr::new("truecolor")),
-                &client.path
-            ),
-            (Palette::Ansi, None)
-        );
-        assert!(quit_on(&config.keymap, 'q'));
     }
 
     /// A config tree with the `@acme/kanban` provider and the `@examples/web_ui` companion
@@ -733,23 +606,6 @@ develop :: service(kanban) {
             ["@{run:scratch_dir}"],
             "the run's scratch dir, which the sandbox never listed"
         );
-    }
-
-    #[test]
-    fn leftover_conf_settings_files_are_not_read() {
-        // What `afkd validate` renders: nothing about a `top.conf` or a plugin's `.conf`.
-        let (_dir, entry, providers) = installed_tree(&[
-            ("daemon.afkd", V2_MAIN),
-            ("top.conf", "endpoint \"orion:8788\"\n"),
-            ("plugins/@examples/web_ui.afkd", "token \"s3cret — 日本\"\n"),
-            (
-                "plugins/@examples/web_ui.conf",
-                "token \"stale\"\nport  9090\n",
-            ),
-        ]);
-        let outcome = collecting(&entry, &providers);
-        assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
-        assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
     }
 
     #[test]

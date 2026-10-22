@@ -149,12 +149,15 @@ mod tests {
     }
 
     #[test]
-    fn the_drive_loop_ignores_everything_but_the_validate_answer() {
+    fn the_drive_loop_settles_only_on_its_answer_or_a_refusal() {
         // The exact wire order a TCP attach produces: the snapshot, the served backfill burst
         // (tree then log), live events — and then the *other two* served queries' answers,
-        // which share this mux and are not this one.
+        // which share this mux and are not this one (a dashboard on the same connection
+        // produces them continuously) — and only then the tail. The answer's document crosses
+        // verbatim; the daemon's two refusals reach the operator as their own text and
+        // resolve at once rather than burning the wait.
         let document = to_document(&validation_fixture());
-        let (_tx, rx) = channel(vec![
+        let noise = vec![
             Frame::Meta(Meta::Snapshot {
                 services: vec![ServiceState {
                     name: "lunchbox.develop".into(),
@@ -185,42 +188,50 @@ mod tests {
             Frame::Meta(Meta::Doctor {
                 json: r#"{"findings":[]}"#.into(),
             }),
-            Frame::Meta(Meta::Validate {
-                json: document.clone(),
-            }),
-        ]);
-        assert_eq!(
-            drive(&rx, FAST_WAIT, ENDPOINT),
-            Ok(document),
-            "the document crosses verbatim"
-        );
-    }
-
-    #[test]
-    fn a_daemon_that_never_answers_times_out_honestly() {
-        // A daemon that says plenty and answers nothing — which is exactly what an **older**
-        // daemon does, decoding the query to `Command::Unknown` and ignoring it. The report is
-        // that it did not answer, naming the endpoint; it is never a verdict about the config,
-        // which is what keeps "could not ask" out of exit 0 *and* out of a printed `invalid`.
-        let (_tx, rx) = channel(vec![Frame::Event(Event::ServiceArmed {
-            service: "lunchbox.develop".into(),
-        })]);
-        let started = std::time::Instant::now();
-        assert_eq!(
-            drive(&rx, FAST_WAIT, ENDPOINT),
-            Err(format!("the daemon at {ENDPOINT} did not answer"))
-        );
-        assert!(
-            started.elapsed() >= FAST_WAIT,
-            "the wait was actually waited"
-        );
-        // A daemon that closes the connection mid-query is the same verdict: no answer.
-        let (tx, rx) = channel(Vec::new());
-        drop(tx);
-        assert_eq!(
-            drive(&rx, FAST_WAIT, ENDPOINT),
-            Err(format!("the daemon at {ENDPOINT} did not answer"))
-        );
+        ];
+        let refusal = |message: &str| {
+            Frame::Meta(Meta::Error {
+                message: message.to_string(),
+            })
+        };
+        let capped = "the findings card is 70000 bytes, over the wire's 65536-byte frame limit";
+        let unanswered = Err(format!("the daemon at {ENDPOINT} did not answer"));
+        for (label, tail, close, want) in [
+            (
+                "the answer",
+                Some(Frame::Meta(Meta::Validate {
+                    json: document.clone(),
+                })),
+                false,
+                Ok(document.clone()),
+            ),
+            (
+                "no config",
+                Some(refusal("this daemon has no config to check")),
+                false,
+                Err("this daemon has no config to check".to_string()),
+            ),
+            (
+                "an over-cap card",
+                Some(refusal(capped)),
+                false,
+                Err(capped.to_string()),
+            ),
+            ("silence", None, false, unanswered.clone()),
+            ("a closed connection", None, true, unanswered.clone()),
+        ] {
+            let waits = tail.is_none() && !close;
+            let mut frames = noise.clone();
+            frames.extend(tail);
+            let (tx, rx) = channel(frames);
+            if close {
+                drop(tx);
+            }
+            let wait = if waits { FAST_WAIT } else { ANSWER_WAIT };
+            let started = std::time::Instant::now();
+            assert_eq!(drive(&rx, wait, ENDPOINT), want, "{label}");
+            assert_eq!(started.elapsed() >= wait, waits, "{label}");
+        }
     }
 
     #[test]
@@ -255,21 +266,6 @@ mod tests {
             answer(Err("this daemon has no config to check".into()), ENDPOINT),
             ValidateAnswer::Unanswered("this daemon has no config to check".into()),
         );
-    }
-
-    #[test]
-    fn a_meta_error_is_reported_verbatim() {
-        // The daemon's two refusals reach the operator as their own text rather than as a
-        // generic timeout, and they resolve at once rather than burning the wait.
-        for message in [
-            "this daemon has no config to check",
-            "the findings card is 70000 bytes, over the wire's 65536-byte frame limit",
-        ] {
-            let (_tx, rx) = channel(vec![Frame::Meta(Meta::Error {
-                message: message.to_string(),
-            })]);
-            assert_eq!(drive(&rx, ANSWER_WAIT, ENDPOINT), Err(message.to_string()));
-        }
     }
 
     /// A blank wire snapshot entry, for the one frame above that needs a whole

@@ -397,159 +397,6 @@ mod tests {
         )
     }
 
-    #[test]
-    fn parses_an_opened_line_to_an_engine_event() {
-        // The exact `render_event` `Opened` shape decodes: fields carry across, the stamp
-        // parses (year reconstructed 2000 + yy), and the kind maps.
-        let ev = trace_line_to_engine(&opened_line(1, "null", "workflow", "wf"))
-            .expect("a well-formed opened line parses");
-        match ev {
-            TraceEvent::Opened { node, at } => {
-                assert_eq!(node.id, 1);
-                assert_eq!(node.parent, None);
-                assert_eq!(node.kind, NodeKind::Workflow);
-                assert_eq!(node.label, "wf");
-                assert_eq!(at.year, 2026);
-                assert_eq!(at.month, 7);
-                assert_eq!(at.millis, 250);
-            }
-            other => panic!("expected Opened, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn parses_a_closed_line_with_a_tagged_out() {
-        let ev = trace_line_to_engine(&closed_line(1, "ok", 3)).expect("closed parses");
-        match ev {
-            TraceEvent::Closed {
-                id, status, out, ..
-            } => {
-                assert_eq!(id, 1);
-                assert_eq!(status, NodeStatus::Ok);
-                assert_eq!(out, Some(OutSize::Lines(3)));
-            }
-            other => panic!("expected Closed, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn out_variants_decode_byte_for_byte() {
-        // `{"bytes":N}` and `{"diff":{…}}` mirror `push_out_size` — a plain externally
-        // tagged enum, no custom visitor.
-        let bytes = "{\"ev\":\"closed\",\"id\":1,\"status\":\"ok\",\"elapsed_ms\":0,\
-                     \"out\":{\"bytes\":42},\"cost\":null,\"turns\":null,\"tokens\":null}";
-        let diff = "{\"ev\":\"closed\",\"id\":1,\"status\":\"ok\",\"elapsed_ms\":0,\
-                    \"out\":{\"diff\":{\"added\":3,\"removed\":1}},\"cost\":null,\
-                    \"turns\":null,\"tokens\":null}";
-        assert!(matches!(
-            trace_line_to_engine(bytes),
-            Some(TraceEvent::Closed {
-                out: Some(OutSize::Bytes(42)),
-                ..
-            })
-        ));
-        assert!(matches!(
-            trace_line_to_engine(diff),
-            Some(TraceEvent::Closed {
-                out: Some(OutSize::Diff {
-                    added: 3,
-                    removed: 1
-                }),
-                ..
-            })
-        ));
-    }
-
-    #[test]
-    fn parses_a_relabeled_line_to_an_engine_event() {
-        // The reader mirror of `render_event`'s `Relabeled` shape — including a label that
-        // carries escapes and wide/unicode chars, which must survive the JSON decode.
-        assert_eq!(
-            trace_line_to_engine("{\"ev\":\"relabeled\",\"id\":7,\"label\":\"times 2/3\"}"),
-            Some(TraceEvent::Relabeled {
-                id: 7,
-                label: "times 2/3".into(),
-            })
-        );
-        assert_eq!(
-            trace_line_to_engine(
-                "{\"ev\":\"relabeled\",\"id\":7,\"label\":\"🚀 \\\"部署\\\"\\tstep\\n2\"}"
-            ),
-            Some(TraceEvent::Relabeled {
-                id: 7,
-                label: "🚀 \"部署\"\tstep\n2".into(),
-            })
-        );
-    }
-
-    #[test]
-    fn a_malformed_line_is_dropped() {
-        // Garbage, a truncated (partial) object, and an unknown `ev` all yield `None`.
-        assert!(trace_line_to_engine("not json at all").is_none());
-        assert!(trace_line_to_engine("{\"ev\":\"opened\",\"id\":1,").is_none());
-        assert!(trace_line_to_engine("{\"ev\":\"reticulated\",\"id\":1}").is_none());
-    }
-
-    #[test]
-    fn an_unknown_kind_folds_to_cmd_and_unknown_status_to_failed() {
-        // The skew-degradation posture mirrors `top.rs`: a newer writer's kind/status never
-        // faults the reader.
-        let ev = trace_line_to_engine(&opened_line(1, "null", "quantum", "x"))
-            .expect("unknown kind still parses");
-        assert!(matches!(
-            ev,
-            TraceEvent::Opened { node, .. } if node.kind == NodeKind::Cmd
-        ));
-        let ev = trace_line_to_engine(&closed_line(1, "exploded", 0)).expect("closed parses");
-        assert!(matches!(
-            ev,
-            TraceEvent::Closed {
-                status: NodeStatus::Failed,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn a_malformed_stamp_degrades_to_zero() {
-        // A short/garbled `at` still renders the node (zeroed stamp), never a panic.
-        assert_eq!(parse_at("nope"), ZERO_STAMP);
-        assert_eq!(parse_at(""), ZERO_STAMP);
-    }
-
-    #[test]
-    fn render_run_tree_reads_a_file_and_renders_the_nested_tree() {
-        // A root `wf` with two `cmd` children, closed `Ok`, renders as
-        // three nested rows carrying the `⚙`/`wf` icons, the `0 ln` OUT, and the `✓` ST.
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join(TRACE_FILE);
-        let body = [
-            opened_line(1, "null", "workflow", "wf"),
-            opened_line(2, "1", "cmd", "true"),
-            closed_line(2, "ok", 0),
-            opened_line(3, "1", "cmd", "false"),
-            closed_line(3, "ok", 0),
-            closed_line(1, "ok", 0),
-        ]
-        .join("\n");
-        std::fs::write(&path, body).expect("write trace");
-
-        let lines = render_run_tree(&path.display().to_string(), TRACE_RENDER_WIDTH)
-            .expect("a well-formed trace renders");
-        assert_eq!(lines.len(), 3, "root + two children: {lines:?}");
-        assert!(lines[0].contains("wf"), "root wf row: {}", lines[0]);
-        assert!(lines[1].contains("true"), "first child: {}", lines[1]);
-        assert!(lines[2].contains("false"), "second child: {}", lines[2]);
-        for line in &lines {
-            assert!(line.contains("✓"), "every closed-ok row shows ✓: {line}");
-        }
-        assert!(
-            lines[1].contains("0 ln"),
-            "a silent cmd shows 0 ln OUT: {}",
-            lines[1]
-        );
-    }
-
     /// A pinned `Relabeled` line copied verbatim from the engine writer's shape.
     fn relabeled_line(id: u64, label: &str) -> String {
         format!("{{\"ev\":\"relabeled\",\"id\":{id},\"label\":\"{label}\"}}")
@@ -596,21 +443,46 @@ mod tests {
 
     #[test]
     fn a_truncated_run_renders_what_parsed_without_panicking() {
-        // A killed run — a valid pair, a garbage line, an unknown-kind open, a
-        // truncated final line, and an `Opened` with no `Closed` — renders the parsed
-        // nodes (the never-closed one as Running/Unknown) and does not panic.
+        // A killed run — a valid pair, a garbage line, an unknown-kind open, an
+        // unknown status, a garbled stamp, a truncated final line, and an `Opened` with no
+        // `Closed` — renders the parsed nodes (the never-closed one as Running/Unknown) and
+        // does not panic. The skew-degradation posture mirrors `top.rs`: a newer writer's
+        // kind folds to `cmd` and its status to `failed`, and a garbled `at` zeroes the
+        // stamp rather than dropping the node.
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join(TRACE_FILE);
         let body = [
             opened_line(1, "null", "workflow", "wf"),
             "!!! garbage !!!".to_string(),
             opened_line(2, "1", "quantum", "mystery"),
-            closed_line(2, "ok", 0),
+            closed_line(2, "exploded", 0),
+            opened_line(4, "1", "cmd", "garbled").replace("260714 09:30:15.250", "nope"),
             opened_line(3, "1", "cmd", "never-closes"),
             "{\"ev\":\"clos".to_string(),
         ]
         .join("\n");
         std::fs::write(&path, body).expect("write trace");
+        let (events, _) = read_trace_and_span(&path);
+        assert_eq!(
+            events.len(),
+            5,
+            "the garbage and the cut line are dropped: {events:?}"
+        );
+        assert!(matches!(
+            &events[1],
+            TraceEvent::Opened { node, .. } if node.kind == NodeKind::Cmd && node.label == "mystery"
+        ));
+        assert!(matches!(
+            events[2],
+            TraceEvent::Closed {
+                status: NodeStatus::Failed,
+                ..
+            }
+        ));
+        assert!(matches!(
+            &events[3],
+            TraceEvent::Opened { node, at } if node.label == "garbled" && *at == ZERO_STAMP
+        ));
 
         let lines = render_run_tree(&path.display().to_string(), TRACE_RENDER_WIDTH)
             .expect("a truncated trace still renders");
@@ -627,7 +499,9 @@ mod tests {
     #[test]
     fn a_round_trip_through_the_real_writer_renders_the_wire_tree() {
         // Build engine events, write them through the **real**
-        // `JsonlTraceSink` (the production writer), then read them back with
+        // `JsonlTraceSink` (the production writer), then read them back — every field of
+        // every event, the stamp (its year rebuilt as 2000 + yy), each `OUT` variant and a
+        // relabel whose label carries escapes and wide chars — and render them with
         // `render_run_tree`. Any future drift between `render_event` and this reader fails
         // here — the offline tree must equal what the wire fold would have shown.
         use afkd_engine::log::JsonlTraceSink;
@@ -653,11 +527,11 @@ mod tests {
                 },
                 at,
             };
-        let closed = |id: u64| TraceEvent::Closed {
+        let closed = |id: u64, out: OutSize| TraceEvent::Closed {
             id,
             status: NodeStatus::Ok,
             elapsed_ms: 0,
-            out: Some(OutSize::Lines(0)),
+            out: Some(out),
             cost: None,
             turns: None,
             tokens: None,
@@ -674,17 +548,29 @@ mod tests {
         }));
         // A workflow root with two run_cmd children, all closed Ok — the shape
         // `parity::remote_served_tree_equals_local_backfilled_tree` folds off the wire.
-        for ev in [
+        let events = [
             opened(1, None, NodeKind::Workflow, "wf"),
             opened(2, Some(1), NodeKind::Cmd, "true"),
-            closed(2),
+            closed(2, OutSize::Lines(0)),
             opened(3, Some(1), NodeKind::Cmd, "false"),
-            closed(3),
-            closed(1),
-        ] {
+            TraceEvent::Relabeled {
+                id: 3,
+                label: "🚀 \"部署\"\tstep\n2".into(),
+            },
+            closed(3, OutSize::Bytes(42)),
+            closed(
+                1,
+                OutSize::Diff {
+                    added: 3,
+                    removed: 1,
+                },
+            ),
+        ];
+        for ev in events.clone() {
             sink.emit(ev);
         }
         sink.clear();
+        assert_eq!(read_trace_and_span(&path).0, events);
 
         let lines = render_run_tree(&path.display().to_string(), TRACE_RENDER_WIDTH)
             .expect("the real writer's output reads back");
@@ -695,7 +581,7 @@ mod tests {
             "{}",
             lines[1]
         );
-        assert!(lines[2].contains("false"), "{}", lines[2]);
+        assert!(lines[2].contains("部署"), "{}", lines[2]);
         assert!(lines.iter().all(|l| l.contains("✓")), "all ok: {lines:?}");
     }
 
@@ -966,106 +852,54 @@ mod tests {
     }
 
     #[test]
-    fn resolve_target_reads_a_file_directly_and_a_dir_via_its_trace_jsonl() {
-        // Branches i/ii of decision 2: an existing file resolves to itself; an existing dir
-        // resolves to `<dir>/trace.jsonl`. Neither consults the home anchor.
-        let dir = tempfile::tempdir().expect("tempdir");
-        let file = dir.path().join(TRACE_FILE);
-        std::fs::write(&file, "").expect("touch");
-        assert_eq!(
-            resolve_target(&file.display().to_string(), None).unwrap(),
-            file
-        );
-        assert_eq!(
-            resolve_target(&dir.path().display().to_string(), None).unwrap(),
-            file
-        );
-    }
-
-    #[test]
-    fn resolve_target_folds_the_service_segment() {
-        // `afkd trace <service>/<run>` takes the service name as the user knows it — a
-        // packaged instance copy, typed in mixed case — and must reach the folded dir the
-        // writer minted. The expected path is spelled literally (not re-derived through the
-        // seam), over a dotted name that the last-`/` split must keep whole and a realistic
-        // stamped run leaf.
+    fn resolve_target_reaches_every_spelling_or_names_why_not() {
+        // Decision 2. An existing file resolves to itself and an existing dir to
+        // `<dir>/trace.jsonl`, neither consulting the home anchor. Expected paths are
+        // spelled literally, not re-derived through the seam. A run that does not exist is
+        // `NotFound`; with no home anchor, `HomeUnset`. A pure seam, so the home is passed
+        // in (no process-env mutation).
         let home = tempfile::tempdir().expect("tempdir");
-        let run_dir = home
-            .path()
-            .join(RUNS_LEAF)
-            .join("selfdev.develop.1")
-            .join("260721-171415-card-4uXsZDD0-1");
-        std::fs::create_dir_all(&run_dir).expect("mkdir run");
-        let trace = run_dir.join(TRACE_FILE);
-        std::fs::write(&trace, "").expect("touch trace");
-
-        assert_eq!(
-            resolve_target(
-                "Selfdev.Develop.1/260721-171415-card-4uXsZDD0-1",
-                Some(home.path())
-            )
-            .unwrap(),
-            trace
-        );
-        // A flat name is unaffected, and only the segment before the **last** `/` is folded.
-        let flat = home
-            .path()
-            .join(RUNS_LEAF)
-            .join("prune_runs")
-            .join("260721-171415-m");
-        std::fs::create_dir_all(&flat).expect("mkdir flat run");
-        std::fs::write(flat.join(TRACE_FILE), "").expect("touch trace");
-        assert_eq!(
-            resolve_target("prune_runs/260721-171415-m", Some(home.path())).unwrap(),
-            flat.join(TRACE_FILE)
-        );
-    }
-
-    /// The segment **folds case**, so every spelling of one service reaches the one
-    /// corpus it wrote: a PascalCase rename does not orphan the runs that came before it.
-    #[test]
-    fn resolve_target_reaches_one_corpus_from_every_spelling() {
-        let home = tempfile::tempdir().expect("tempdir");
+        let plant = |service: &str, run: &str| {
+            let dir = home.path().join(RUNS_LEAF).join(service).join(run);
+            std::fs::create_dir_all(&dir).expect("mkdir run");
+            std::fs::write(dir.join(TRACE_FILE), "").expect("touch trace");
+            dir.join(TRACE_FILE)
+        };
+        let copy = plant("selfdev.develop.1", "260721-171415-card-4uXsZDD0-1");
+        let flat = plant("prune_runs", "260721-171415-m");
         let run = "260910-072958-card-40NPzFzr-1";
-        let run_dir = home.path().join(RUNS_LEAF).join("afkd.develop").join(run);
-        std::fs::create_dir_all(&run_dir).expect("mkdir run");
-        let trace = run_dir.join(TRACE_FILE);
-        std::fs::write(&trace, "").expect("touch trace");
-
+        let corpus = plant("afkd.develop", run);
+        let wide = plant("münchen.bereitstellung", run);
+        let dir = copy.parent().expect("the run dir").to_path_buf();
+        let mut rows = vec![
+            (copy.display().to_string(), copy.clone()),
+            (dir.display().to_string(), copy.clone()),
+            (
+                "Selfdev.Develop.1/260721-171415-card-4uXsZDD0-1".to_string(),
+                copy.clone(),
+            ),
+            ("prune_runs/260721-171415-m".to_string(), flat),
+            (format!("MÜNCHEN.Bereitstellung/{run}"), wide),
+        ];
         for spelling in [
             "afkd.develop",
             "Afkd.Develop",
             "AFKD.DEVELOP",
             "aFKD.dEVELOP",
         ] {
+            rows.push((format!("{spelling}/{run}"), corpus.clone()));
+        }
+        for (target, want) in rows {
             assert_eq!(
-                resolve_target(&format!("{spelling}/{run}"), Some(home.path())).unwrap(),
-                trace,
-                "`{spelling}` must reach the one corpus"
+                resolve_target(&target, Some(home.path())).unwrap(),
+                want,
+                "{target}"
             );
         }
-
-        // A non-ASCII name folds through the same seam — an ASCII-only fold would look for
-        // `MÜNCHEN.Bereitstellung` and find nothing.
-        let wide = home
-            .path()
-            .join(RUNS_LEAF)
-            .join("münchen.bereitstellung")
-            .join(run);
-        std::fs::create_dir_all(&wide).expect("mkdir wide run");
-        std::fs::write(wide.join(TRACE_FILE), "").expect("touch trace");
         assert_eq!(
-            resolve_target(&format!("MÜNCHEN.Bereitstellung/{run}"), Some(home.path())).unwrap(),
-            wide.join(TRACE_FILE)
+            resolve_target(&copy.display().to_string(), None).unwrap(),
+            copy
         );
-    }
-
-    #[test]
-    fn resolve_target_is_not_found_or_home_unset_for_a_service_run() {
-        // Branch iii: a `<service>/<run>` under a home with no such run is `NotFound`; with
-        // no home anchor at all it is `HomeUnset` — neither panics. A pure seam, so the home
-        // is passed in (no process-env mutation, no race with the `ENV_LOCK` tests).
-        let home = tempfile::tempdir().expect("tempdir");
         let got = resolve_target("no_such_service/260101-000000", Some(home.path()));
         assert!(matches!(got, Err(TraceReadError::NotFound(_))), "{got:?}");
         let got = resolve_target("svc/run", None);

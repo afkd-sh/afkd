@@ -394,54 +394,75 @@ mod tests {
     }
 
     #[test]
-    fn what_binds_to_no_parameter_or_the_wrong_type_is_a_fault() {
-        let fault = |args: Vec<(Option<String>, Value)>| {
-            bind("@acme/kanban", "move_to", &move_to(), args).expect_err("a fault")
-        };
-        assert_eq!(
-            fault(vec![
-                (None, card_42()),
-                (None, text("a")),
-                (None, text("b"))
-            ]),
-            "@acme/kanban.move_to: takes 2 positional arguments, and was given more"
-        );
-        assert_eq!(
-            fault(vec![
-                (None, card_42()),
-                (None, text("a")),
-                (Some("colour".into()), text("red"))
-            ]),
-            "@acme/kanban.move_to: has no parameter colour"
-        );
-        assert_eq!(
-            fault(vec![
-                (None, card_42()),
-                (None, text("a")),
-                (Some("list".into()), text("b"))
-            ]),
-            "@acme/kanban.move_to: parameter list is passed twice"
-        );
-        assert_eq!(
-            fault(vec![(None, card_42()), (Some("at".into()), text("top"))]),
-            "@acme/kanban.move_to: parameter list is required"
-        );
-        assert_eq!(
-            fault(vec![(Some("list".into()), text("Done"))]),
-            "@acme/kanban.move_to: parameter card is required"
-        );
-        assert_eq!(
-            fault(vec![
-                (None, card_42()),
-                (None, text("a")),
-                (Some("at".into()), text("middle"))
-            ]),
-            "@acme/kanban.move_to: parameter at takes one of top, bottom, and was given \"middle\""
-        );
-        assert_eq!(
-            fault(vec![(None, card_42()), (None, Value::Int(3))]),
-            "@acme/kanban.move_to: parameter list takes string, and was given 3"
-        );
+    fn what_binds_to_no_parameter_the_wrong_type_or_no_handle_is_a_fault() {
+        // Every way an argument list fails to bind is a fault naming the action and the
+        // parameter: too many positionals, an unknown or doubled name, a missing required
+        // one, a value outside an enum or of the wrong type — and, for a handle parameter, a
+        // plain string or a map that is not the handle's shape (no `key`, a non-string `id`).
+        let given = "@acme/kanban.move_to: parameter card takes kanban.Card, and was given";
+        for (args, want) in [
+            (
+                vec![(None, card_42()), (None, text("a")), (None, text("b"))],
+                "@acme/kanban.move_to: takes 2 positional arguments, and was given more".into(),
+            ),
+            (
+                vec![
+                    (None, card_42()),
+                    (None, text("a")),
+                    (Some("colour".into()), text("red")),
+                ],
+                "@acme/kanban.move_to: has no parameter colour".into(),
+            ),
+            (
+                vec![
+                    (None, card_42()),
+                    (None, text("a")),
+                    (Some("list".into()), text("b")),
+                ],
+                "@acme/kanban.move_to: parameter list is passed twice".into(),
+            ),
+            (
+                vec![(None, card_42()), (Some("at".into()), text("top"))],
+                "@acme/kanban.move_to: parameter list is required".into(),
+            ),
+            (
+                vec![(Some("list".into()), text("Done"))],
+                "@acme/kanban.move_to: parameter card is required".into(),
+            ),
+            (
+                vec![
+                    (None, card_42()),
+                    (None, text("a")),
+                    (Some("at".into()), text("middle")),
+                ],
+                "@acme/kanban.move_to: parameter at takes one of top, bottom, and was given \"middle\""
+                    .into(),
+            ),
+            (
+                vec![(None, card_42()), (None, Value::Int(3))],
+                "@acme/kanban.move_to: parameter list takes string, and was given 3".into(),
+            ),
+            (
+                vec![(None, text("kanban:42")), (None, text("Review"))],
+                format!("{given} \"kanban:42\""),
+            ),
+            (
+                vec![(None, card(&[("id", text("42"))])), (None, text("Review"))],
+                format!("{given} {{ id: \"42\" }}"),
+            ),
+            (
+                vec![
+                    (None, card(&[("id", Value::Int(42)), ("key", text("kanban:42"))])),
+                    (None, text("Review")),
+                ],
+                format!("{given} {{ id: 42, key: \"kanban:42\" }}"),
+            ),
+        ] {
+            assert_eq!(
+                bind("@acme/kanban", "move_to", &move_to(), args).expect_err("a fault"),
+                want
+            );
+        }
     }
 
     #[test]
@@ -470,37 +491,6 @@ mod tests {
         assert_eq!(
             handle_json(&bare),
             Some(json!({"id": "", "key": "kanban:"}))
-        );
-    }
-
-    #[test]
-    fn a_value_that_is_no_handle_is_a_fault() {
-        let fault = |value: Value| {
-            bind(
-                "@acme/kanban",
-                "move_to",
-                &move_to(),
-                vec![(None, value), (None, text("Review"))],
-            )
-            .expect_err("a fault")
-        };
-        assert_eq!(
-            fault(text("kanban:42")),
-            "@acme/kanban.move_to: parameter card takes kanban.Card, and was given \"kanban:42\""
-        );
-        let no_key = fault(card(&[("id", text("42"))]));
-        assert!(
-            no_key.starts_with(
-                "@acme/kanban.move_to: parameter card takes kanban.Card, and was given "
-            ),
-            "{no_key}"
-        );
-        let int_id = fault(card(&[("id", Value::Int(42)), ("key", text("kanban:42"))]));
-        assert!(
-            int_id.starts_with(
-                "@acme/kanban.move_to: parameter card takes kanban.Card, and was given "
-            ),
-            "{int_id}"
         );
     }
 

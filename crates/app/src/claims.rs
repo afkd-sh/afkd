@@ -181,7 +181,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn in_flight_returns_the_frozen_startup_victims_not_this_run_claims() {
+    fn in_flight_is_the_frozen_startup_snapshot_plus_abandoned_keys() {
         let dir = tempfile::TempDir::new().expect("tempdir");
         let path = dir.path().join("claims.json");
         // Seed a previous run's leftover: `svc` was mid-run on `r#1` when it crashed.
@@ -203,15 +203,11 @@ mod tests {
         // The live set persisted still holds the this-run claim.
         let reloaded = FileClaimJournal::load(path);
         assert_eq!(reloaded.in_flight("svc"), vec!["acme/r#2".to_string()]);
-    }
 
-    #[test]
-    fn an_abandoned_key_is_both_live_and_a_victim() {
         // The one deliberate exception to the frozen snapshot: a unit whose terminal
         // lifecycle never reached the remote is grown into `victims`, so this process's
         // own reaper retries it — while a plain claim beside it stays invisible.
-        let dir = tempfile::TempDir::new().expect("tempdir");
-        let path = dir.path().join("claims.json");
+        let path = dir.path().join("abandoned.json");
         let journal = FileClaimJournal::load(path.clone());
 
         journal.claim("svc", "acme/r#1");
@@ -282,19 +278,14 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_journal_is_empty_not_a_fault() {
-        let dir = tempfile::TempDir::new().expect("tempdir");
-        let journal = FileClaimJournal::load(dir.path().join("nope.json"));
-        assert!(journal.in_flight("svc").is_empty());
-    }
-
-    #[test]
     fn the_written_journal_is_pretty_and_round_trips() {
         // A realistic journal: >1 owner, an owner holding >1 key, and the `#`/`/`
-        // chars the journal really stores inside key strings.
+        // chars the journal really stores inside key strings — written over a file that
+        // did not exist, which loads as empty rather than a fault.
         let dir = tempfile::TempDir::new().expect("tempdir");
         let path = dir.path().join("claims.json");
         let journal = FileClaimJournal::load(path.clone());
+        assert!(journal.in_flight("svc").is_empty());
         let mut map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         map.insert(
             "svc".to_string(),

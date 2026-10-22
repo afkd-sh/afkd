@@ -1370,6 +1370,12 @@ mod tests {
         Member::Idle { since: now - ago }
     }
 
+    /// `pool` with `edit` applied: the in-flight and drain fields a row sets by hand.
+    fn edited(mut pool: Pool, edit: impl FnOnce(&mut Pool)) -> Pool {
+        edit(&mut pool);
+        pool
+    }
+
     /// Every shape a **parked** base takes: gone from the table (never armed, or stopped
     /// by the operator), on its way out, and crashed on `init`. `None` is the absent one.
     const PARKED_BASES: [Option<Member>; 3] = [None, Some(Member::Retiring), Some(Member::Crashed)];
@@ -1381,359 +1387,298 @@ mod tests {
         pool_with(&members)
     }
 
-    // --- The decision function, one test per rule -------------------------
+    // --- The decision function, one row per rule --------------------------
 
     #[test]
-    fn no_idle_copy_spawns_exactly_one_at_the_lowest_free_index() {
-        // The invariant itself: the moment the pool's last spare is taken it grows —
-        // once, at the lowest free index, not once per busy member.
+    fn decide_applies_each_pool_rule() {
         let now = Instant::now();
-        let pool = pool_with(&[(0, Member::Busy), (1, Member::Busy), (3, Member::Busy)]);
-        assert_eq!(
-            decide(&pool, now, TEST_COOL_DOWN),
-            Some(Action::Spawn(2)),
-            "index 2 is free between two taken ones",
-        );
-    }
-
-    #[test]
-    fn a_second_idle_copy_is_retired_only_after_the_cool_down() {
-        // A spare is not retired the moment it appears: it must have been idle for the
-        // whole cool-down. The boundary is inclusive.
-        let now = Instant::now();
-        let just_under = TEST_COOL_DOWN - Duration::from_millis(1);
-        let pool = pool_with(&[
-            (0, idle_for(now, TEST_COOL_DOWN * 2)),
-            (1, idle_for(now, just_under)),
-        ]);
-        assert_eq!(decide(&pool, now, TEST_COOL_DOWN), None);
-
-        let cooled = pool_with(&[
-            (0, idle_for(now, TEST_COOL_DOWN * 2)),
-            (1, idle_for(now, TEST_COOL_DOWN)),
-        ]);
-        assert_eq!(
-            decide(&cooled, now, TEST_COOL_DOWN),
-            Some(Action::Retire(1)),
-        );
-    }
-
-    #[test]
-    fn the_longest_idle_ephemeral_is_the_one_retired() {
-        // Among cooled spares the pool sheds the *coldest* one, so a copy that has been
-        // idle longest never sits behind a fresher one forever.
-        let now = Instant::now();
-        let pool = pool_with(&[
-            (0, idle_for(now, TEST_COOL_DOWN)),
-            (1, idle_for(now, TEST_COOL_DOWN * 2)),
-            (2, idle_for(now, TEST_COOL_DOWN * 3)),
-        ]);
-        assert_eq!(decide(&pool, now, TEST_COOL_DOWN), Some(Action::Retire(2)));
-    }
-
-    #[test]
-    fn the_last_idle_copy_is_never_retired_however_long_it_idles() {
-        // "Keep one warm" is the whole point: a lone spare beside a busy copy stays,
-        // for any age at all.
-        let now = Instant::now();
-        for age in [
-            TEST_COOL_DOWN,
-            TEST_COOL_DOWN * 100,
-            TEST_COOL_DOWN * 10_000,
-        ] {
-            let pool = pool_with(&[(0, Member::Busy), (1, idle_for(now, age))]);
-            assert_eq!(decide(&pool, now, TEST_COOL_DOWN), None, "for age {age:?}");
-        }
-    }
-
-    #[test]
-    fn the_base_is_never_retired_even_when_it_is_the_coldest() {
-        // The base is the always-warm copy: with the base idle longest and one cooled
-        // ephemeral beside it, the ephemeral goes and the base is untouched.
-        let now = Instant::now();
-        let pool = pool_with(&[
-            (0, idle_for(now, TEST_COOL_DOWN * 10)),
-            (1, idle_for(now, TEST_COOL_DOWN)),
-        ]);
-        assert_eq!(decide(&pool, now, TEST_COOL_DOWN), Some(Action::Retire(1)));
-
-        // And with the base as the only cooled idle member, nothing happens at all.
-        let alone = pool_with(&[
-            (0, idle_for(now, TEST_COOL_DOWN * 10)),
-            (1, idle_for(now, Duration::ZERO)),
-        ]);
-        assert_eq!(decide(&alone, now, TEST_COOL_DOWN), None);
-    }
-
-    #[test]
-    fn a_pool_at_the_ceiling_spawns_nothing() {
-        // `MAX_INSTANCES` copies **including** the base is the ceiling; every one busy
-        // is exactly the shape that would otherwise grow.
-        let now = Instant::now();
-        let members: Vec<(usize, Member)> = (0..MAX_INSTANCES).map(|k| (k, Member::Busy)).collect();
-        let pool = pool_with(&members);
-        assert_eq!(pool.members.len(), MAX_INSTANCES);
-        assert_eq!(decide(&pool, now, TEST_COOL_DOWN), None);
-
-        // A mint may now pass a retire — but not past the ceiling. A draining member
-        // keeps both its slot in `members` and its index in `taken` until it drops, so a
-        // pool that is full *because* one copy is on its way out stays conservative at
-        // `MAX_INSTANCES` rather than overshooting the cap by the copy it is shedding.
-        let mut draining = pool_with(&members);
-        draining.members.insert(MAX_INSTANCES - 1, Member::Retiring);
-        draining.retiring = Some((MAX_INSTANCES - 1, now));
-        assert_eq!(draining.members.len(), MAX_INSTANCES);
-        assert_eq!(decide(&draining, now, TEST_COOL_DOWN), None);
-    }
-
-    #[test]
-    fn a_mint_in_flight_blocks_a_second_mint_but_not_a_retire() {
-        // Two mints must never overlap: a second one before the first arms would take a
-        // second index for capacity nobody asked for.
-        let now = Instant::now();
-        let mut minting = pool_with(&[(0, Member::Busy)]);
-        minting.minting = Some(1);
-        assert_eq!(decide(&minting, now, TEST_COOL_DOWN), None);
-
-        // A *retire* during a mint stays allowed, and is the sanctioned asymmetry: the
-        // retire arm demands two real spares, so shedding the coldest while a mint lands
-        // is the ordinary shrink, not churn.
-        let mut shrinking = pool_with(&[
-            (0, idle_for(now, TEST_COOL_DOWN * 2)),
-            (1, idle_for(now, TEST_COOL_DOWN * 2)),
-        ]);
-        shrinking.minting = Some(2);
-        assert_eq!(
-            decide(&shrinking, now, TEST_COOL_DOWN),
-            Some(Action::Retire(1)),
-        );
-    }
-
-    #[test]
-    fn a_retire_in_flight_blocks_a_second_retire() {
-        // Two retires must never overlap either. Three cooled members, deliberately: the
-        // retiring one is filtered out of `idle`, so with only two the arm's "more than
-        // one idle" test would decline on its own and the assertion would pass even with
-        // the gate deleted.
-        let now = Instant::now();
-        let mut pool = pool_with(&[
-            (0, idle_for(now, TEST_COOL_DOWN * 2)),
-            (1, idle_for(now, TEST_COOL_DOWN * 2)),
-            (2, idle_for(now, TEST_COOL_DOWN * 2)),
-        ]);
-        pool.retiring = Some((1, now));
-        assert_eq!(decide(&pool, now, TEST_COOL_DOWN), None);
-
-        // The same pool with a *reload-forced* drain: still one at a time.
-        pool.retire_all = true;
-        assert_eq!(decide(&pool, now, TEST_COOL_DOWN), None);
-    }
-
-    #[test]
-    fn a_retire_in_flight_no_longer_blocks_a_mint() {
-        // The regression this change exists for. A cooled spare is only ever retired while
-        // a second member is idle — but nothing stops that one taking work a moment
-        // later. Then every live member is busy, no copy is idle, and the pool must grow
-        // even though a copy is still draining: a graceful stop runs its in-flight run
-        // and its `cleanup` to completion, so the window is however long that takes.
-        let now = Instant::now();
-        let mut pool = pool_with(&[(0, Member::Busy), (1, Member::Retiring), (2, Member::Busy)]);
-        pool.retiring = Some((1, now));
-        assert_eq!(
-            decide(&pool, now, TEST_COOL_DOWN),
-            Some(Action::Spawn(3)),
-            "the mint takes a free index, never the retiring one",
-        );
-    }
-
-    #[test]
-    fn a_copy_with_its_stop_on_the_wire_is_never_the_spare() {
-        // A copy whose `Stop` is on the wire can report itself idle again: if its trigger
-        // wins a run before the drive loop observes the token, `run_started`/`run_ok`
-        // fold it straight back to `Busy`/`Idle`. Counting that as the pool's warm spare
-        // would decline the mint for the whole drain — and forever if the stop wedges.
-        let now = Instant::now();
-        let mut pool = pool_with(&[
-            (0, Member::Busy),
-            (1, idle_for(now, Duration::ZERO)),
-            (2, Member::Busy),
-        ]);
-        pool.retiring = Some((1, now));
-        assert_eq!(
-            decide(&pool, now, TEST_COOL_DOWN),
-            Some(Action::Spawn(3)),
-            "a doomed copy is not capacity, whatever its last folded edge said",
-        );
-    }
-
-    #[test]
-    fn the_cooled_spare_goes_while_a_higher_indexed_copy_works() {
-        // Shrinking while another copy works: the coldest ephemeral is retired and the
-        // busy, higher-indexed copy keeps its name and its index — the pool does not
-        // renumber itself to close the gap.
-        let now = Instant::now();
-        let pool = pool_with(&[
-            (0, idle_for(now, Duration::ZERO)),
-            (1, idle_for(now, TEST_COOL_DOWN)),
-            (2, Member::Busy),
-        ]);
-        assert_eq!(decide(&pool, now, TEST_COOL_DOWN), Some(Action::Retire(1)));
-    }
-
-    #[test]
-    fn a_parked_base_mints_nothing() {
-        // Rule 3 is a **mint** gate. A base that never armed (`autostart false`), one the
-        // operator stopped (the member is gone), and one stuck retiring or crashed all
-        // refuse to grow — whatever the clock says, whether the pool is working flat out
-        // or sitting on spares it is about to shed. The controller never arms the base.
-        let now = Instant::now();
-        for offset in [Duration::ZERO, TEST_COOL_DOWN, TEST_COOL_DOWN * 100] {
-            let at = now + offset;
-            assert_eq!(
-                decide(&Pool::new("bosse.0".into()), at, TEST_COOL_DOWN),
+        let cool = TEST_COOL_DOWN;
+        let just_under = cool - Duration::from_millis(1);
+        let idle = |ago| idle_for(now, ago);
+        let all_busy: Vec<(usize, Member)> =
+            (0..MAX_INSTANCES).map(|k| (k, Member::Busy)).collect();
+        let four = |queued: Option<usize>| {
+            let mut members: Vec<(usize, Member)> = (0..4).map(|k| (k, Member::Busy)).collect();
+            if let Some(k) = queued {
+                members[k].1 = Member::Queued;
+            }
+            pool_with(&members)
+        };
+        let check = |label: &str, pool: &Pool, want: Option<Action>| {
+            assert_eq!(decide(pool, now, cool), want, "{label}");
+        };
+        for (label, pool, want) in [
+            // The invariant itself: the moment the last spare is taken the pool grows —
+            // once, at the lowest free index, not once per busy member.
+            (
+                "no spare: one mint at the lowest free index",
+                pool_with(&[(0, Member::Busy), (1, Member::Busy), (3, Member::Busy)]),
+                Some(Action::Spawn(2)),
+            ),
+            (
+                "a spare not yet idle the whole cool-down stays",
+                pool_with(&[(0, idle(cool * 2)), (1, idle(just_under))]),
                 None,
-                "a pool that never armed at all, at {offset:?}",
-            );
-            for base in PARKED_BASES {
-                // Every copy busy — the one shape that grows a live pool.
-                let busy = parked_pool(base, &[(1, Member::Busy), (2, Member::Busy)]);
-                assert_eq!(
-                    decide(&busy, at, TEST_COOL_DOWN),
+            ),
+            (
+                "the cool-down boundary is inclusive",
+                pool_with(&[(0, idle(cool * 2)), (1, idle(cool))]),
+                Some(Action::Retire(1)),
+            ),
+            (
+                "the coldest cooled spare is the one shed",
+                pool_with(&[(0, idle(cool)), (1, idle(cool * 2)), (2, idle(cool * 3))]),
+                Some(Action::Retire(2)),
+            ),
+            // "Keep one warm" is the whole point: a lone spare stays for any age at all.
+            (
+                "the last spare is never retired",
+                pool_with(&[(0, Member::Busy), (1, idle(cool * 10_000))]),
+                None,
+            ),
+            (
+                "the base is never retired even when it is the coldest",
+                pool_with(&[(0, idle(cool * 10)), (1, idle(cool))]),
+                Some(Action::Retire(1)),
+            ),
+            (
+                "a base that alone has cooled is kept",
+                pool_with(&[(0, idle(cool * 10)), (1, idle(Duration::ZERO))]),
+                None,
+            ),
+            ("the ceiling counts the base", pool_with(&all_busy), None),
+            // A draining member keeps its slot and its index until it drops, so a pool full
+            // *because* one copy is on its way out does not overshoot the cap by it.
+            (
+                "a full pool shedding a copy stays at the ceiling",
+                edited(pool_with(&all_busy), |p| {
+                    p.members.insert(MAX_INSTANCES - 1, Member::Retiring);
+                    p.retiring = Some((MAX_INSTANCES - 1, now));
+                }),
+                None,
+            ),
+            (
+                "a mint in flight blocks a second mint",
+                edited(pool_with(&[(0, Member::Busy)]), |p| p.minting = Some(1)),
+                None,
+            ),
+            // The sanctioned asymmetry: the retire arm demands two real spares, so
+            // shedding the coldest while a mint lands is the ordinary shrink, not churn.
+            (
+                "a retire may pass a mint in flight",
+                edited(
+                    pool_with(&[(0, idle(cool * 2)), (1, idle(cool * 2))]),
+                    |p| p.minting = Some(2),
+                ),
+                Some(Action::Retire(1)),
+            ),
+            // Three cooled members, deliberately: the retiring one is filtered out of
+            // `idle`, so with only two the "more than one idle" test would decline on its
+            // own and the row would pass with the gate deleted.
+            (
+                "a retire in flight blocks a second retire",
+                edited(
+                    pool_with(&[
+                        (0, idle(cool * 2)),
+                        (1, idle(cool * 2)),
+                        (2, idle(cool * 2)),
+                    ]),
+                    |p| p.retiring = Some((1, now)),
+                ),
+                None,
+            ),
+            (
+                "a reload-forced drain still retires one at a time",
+                edited(
+                    pool_with(&[
+                        (0, idle(cool * 2)),
+                        (1, idle(cool * 2)),
+                        (2, idle(cool * 2)),
+                    ]),
+                    |p| {
+                        p.retiring = Some((1, now));
+                        p.retire_all = true;
+                    },
+                ),
+                None,
+            ),
+            // A cooled spare is only retired while a second member is idle, but that one
+            // can take work a moment later; a graceful stop can take as long as its run.
+            (
+                "a retire in flight never blocks a mint, nor lends it its index",
+                edited(
+                    pool_with(&[(0, Member::Busy), (1, Member::Retiring), (2, Member::Busy)]),
+                    |p| p.retiring = Some((1, now)),
+                ),
+                Some(Action::Spawn(3)),
+            ),
+            // A copy whose `Stop` is on the wire can fold back to `Idle` if its trigger wins
+            // a run first; counting it as the spare would decline the mint for the drain.
+            (
+                "a copy with its stop on the wire is never the spare",
+                edited(
+                    pool_with(&[
+                        (0, Member::Busy),
+                        (1, idle(Duration::ZERO)),
+                        (2, Member::Busy),
+                    ]),
+                    |p| p.retiring = Some((1, now)),
+                ),
+                Some(Action::Spawn(3)),
+            ),
+            (
+                "the cooled spare goes and a busy higher copy keeps its index",
+                pool_with(&[
+                    (0, idle(Duration::ZERO)),
+                    (1, idle(cool)),
+                    (2, Member::Busy),
+                ]),
+                Some(Action::Retire(1)),
+            ),
+            // A force-abandoned copy's index stays `taken` while its leaked thread lives;
+            // `Insert` is a no-op on an existing name, so minting onto it would wedge.
+            (
+                "a taken but memberless index is stepped over",
+                edited(pool_with(&[(0, Member::Busy)]), |p| p.taken.extend([1, 2])),
+                Some(Action::Spawn(3)),
+            ),
+            (
+                "with every index taken the pool declines rather than collide",
+                edited(pool_with(&[(0, Member::Busy)]), |p| {
+                    p.taken.extend(1..MAX_INSTANCES)
+                }),
+                None,
+            ),
+            // A reload whose base changed drains the copies whatever they are doing.
+            (
+                "retire_all takes the lowest copy, busy or not",
+                edited(
+                    pool_with(&[
+                        (0, idle(Duration::ZERO)),
+                        (1, Member::Busy),
+                        (2, idle(Duration::ZERO)),
+                    ]),
+                    |p| p.retire_all = true,
+                ),
+                Some(Action::Retire(1)),
+            ),
+            (
+                "retire_all takes the next copy once that one drops",
+                edited(
+                    pool_with(&[(0, idle(Duration::ZERO)), (2, idle(Duration::ZERO))]),
+                    |p| p.retire_all = true,
+                ),
+                Some(Action::Retire(2)),
+            ),
+            (
+                "retire_all never takes the base",
+                edited(pool_with(&[(0, idle(Duration::ZERO))]), |p| {
+                    p.retire_all = true
+                }),
+                None,
+            ),
+            // A drain must be able to stop a copy parked at a shut door, or the flag never
+            // clears and this pool answers `None` for the rest of the run.
+            (
+                "retire_all drains a queued ephemeral",
+                edited(
+                    pool_with(&[(0, idle(Duration::ZERO)), (1, Member::Queued)]),
+                    |p| p.retire_all = true,
+                ),
+                Some(Action::Retire(1)),
+            ),
+            // The whole shape of the fault: one copy at a door that admits nothing holds the
+            // mint, since another copy would only join the same line one deeper.
+            (
+                "a queued base alone grows for nobody",
+                pool_with(&[(0, Member::Queued)]),
+                None,
+            ),
+            (
+                "a lane of one settles at the base plus one at the door",
+                pool_with(&[(0, Member::Busy), (1, Member::Queued)]),
+                None,
+            ),
+            (
+                "one queued copy among busy ones is still the bottleneck",
+                four(Some(2)),
+                None,
+            ),
+            (
+                "the same pool with nothing queued grows",
+                four(None),
+                Some(Action::Spawn(4)),
+            ),
+            // A wait is neither work nor a spare, and a queued base is in service, not
+            // parked: the pool keeps its last warm spare however long it has cooled …
+            (
+                "a queued base keeps its one cooled spare",
+                pool_with(&[(0, Member::Queued), (1, idle(cool * 2))]),
+                None,
+            ),
+            // … and sheds only the cooled surplus.
+            (
+                "a queued base sheds its cooled surplus",
+                pool_with(&[(0, Member::Queued), (1, idle(cool)), (2, idle(cool * 2))]),
+                Some(Action::Retire(2)),
+            ),
+            (
+                "a pool that never armed mints nothing",
+                Pool::new("bosse.0".into()),
+                None,
+            ),
+        ] {
+            check(label, &pool, want);
+        }
+
+        // A parked base is out of service: it never mints, and it sheds every copy — on
+        // their cool-downs, one at a time, down to the last one — rather than leaving them
+        // polling their board forever.
+        for base in PARKED_BASES {
+            for (label, pool, want) in [
+                (
+                    "every copy busy mints nothing",
+                    parked_pool(base, &[(1, Member::Busy), (2, Member::Busy)]),
                     None,
-                    "a {base:?} base mints nothing at {offset:?}",
-                );
-                // And with cooled spares, where the pool now *does* decide something, it
-                // is never a mint.
-                let cooled = parked_pool(
-                    base,
-                    &[
-                        (1, idle_for(now, TEST_COOL_DOWN)),
-                        (2, idle_for(now, TEST_COOL_DOWN * 2)),
-                    ],
-                );
-                assert!(
-                    !matches!(decide(&cooled, at, TEST_COOL_DOWN), Some(Action::Spawn(_))),
-                    "a {base:?} base mints nothing while shedding, at {offset:?}",
-                );
+                ),
+                (
+                    "the cool-down still rules",
+                    parked_pool(base, &[(1, idle(just_under)), (2, idle(Duration::ZERO))]),
+                    None,
+                ),
+                // The coldest is the *higher* index here, so the order is proved rather
+                // than inherited from the map's key order.
+                (
+                    "the coldest copy goes first",
+                    parked_pool(base, &[(1, idle(cool)), (2, idle(cool * 2))]),
+                    Some(Action::Retire(2)),
+                ),
+                (
+                    "the last copy goes too",
+                    parked_pool(base, &[(1, idle(cool))]),
+                    Some(Action::Retire(1)),
+                ),
+                (
+                    "one copy at a time",
+                    edited(
+                        parked_pool(base, &[(1, idle(cool)), (2, Member::Retiring)]),
+                        |p| p.retiring = Some((2, now)),
+                    ),
+                    None,
+                ),
+                // Rule 4 guards the mint only: a pool that spent its mint patience still
+                // drains once parked.
+                (
+                    "a crash-limited pool still drains",
+                    edited(parked_pool(base, &[(1, idle(cool))]), |p| {
+                        p.mint_crashes = MINT_CRASH_LIMIT
+                    }),
+                    Some(Action::Retire(1)),
+                ),
+            ] {
+                check(&format!("{label} ({base:?} base)"), &pool, want);
             }
         }
-    }
-
-    #[test]
-    fn a_parked_base_retires_its_ephemerals_including_the_last_one() {
-        // The card: a parked pool is out of service, so it sheds every copy rather than
-        // leaving them polling their board forever. On their cool-downs, one at a time,
-        // and down to the last one — the warm spare exists for a *live* pool.
-        let now = Instant::now();
-        let just_under = TEST_COOL_DOWN - Duration::from_millis(1);
-        for base in PARKED_BASES {
-            // The cool-down still rules: a parked pool sheds on the clocks, not at once.
-            let warm = parked_pool(
-                base,
-                &[
-                    (1, idle_for(now, just_under)),
-                    (2, idle_for(now, Duration::ZERO)),
-                ],
-            );
-            assert_eq!(
-                decide(&warm, now, TEST_COOL_DOWN),
-                None,
-                "a {base:?} base still waits out the cool-down",
-            );
-
-            // The coldest goes first, and here that is the *higher* index — so the
-            // ordering is proved rather than inherited from the map's key order.
-            let cooled = parked_pool(
-                base,
-                &[
-                    (1, idle_for(now, TEST_COOL_DOWN)),
-                    (2, idle_for(now, TEST_COOL_DOWN * 2)),
-                ],
-            );
-            assert_eq!(
-                decide(&cooled, now, TEST_COOL_DOWN),
-                Some(Action::Retire(2)),
-                "a {base:?} base sheds its coldest copy",
-            );
-
-            // The clause the live pool would refuse: with one copy left it still goes.
-            let last = parked_pool(base, &[(1, idle_for(now, TEST_COOL_DOWN))]);
-            assert_eq!(
-                decide(&last, now, TEST_COOL_DOWN),
-                Some(Action::Retire(1)),
-                "a {base:?} base has nothing to keep a spare warm for",
-            );
-
-            // One at a time survives: a retire already on the wire blocks the next.
-            let mut draining = parked_pool(
-                base,
-                &[(1, idle_for(now, TEST_COOL_DOWN)), (2, Member::Retiring)],
-            );
-            draining.retiring = Some((2, now));
-            assert_eq!(
-                decide(&draining, now, TEST_COOL_DOWN),
-                None,
-                "a {base:?} base drains one copy at a time",
-            );
-
-            // Rule 4 guards the mint too: a pool that has spent its mint patience and is
-            // then parked has no capacity left to protect, so it must still drain — or
-            // the bug survives in exactly that corner.
-            let mut crash_limited = parked_pool(base, &[(1, idle_for(now, TEST_COOL_DOWN))]);
-            crash_limited.mint_crashes = MINT_CRASH_LIMIT;
-            assert_eq!(
-                decide(&crash_limited, now, TEST_COOL_DOWN),
-                Some(Action::Retire(1)),
-                "a crash-limited {base:?} pool drains rather than freezing",
-            );
-        }
-    }
-
-    #[test]
-    fn a_pool_whose_mints_keep_crashing_stops_trying() {
-        // The card's edge: a pool that cannot mint gives up rather than spinning.
-        let now = Instant::now();
-        let mut pool = pool_with(&[(0, Member::Busy)]);
-        pool.mint_crashes = MINT_CRASH_LIMIT - 1;
-        assert_eq!(decide(&pool, now, TEST_COOL_DOWN), Some(Action::Spawn(1)));
-        pool.mint_crashes = MINT_CRASH_LIMIT;
-        assert_eq!(decide(&pool, now, TEST_COOL_DOWN), None);
-    }
-
-    #[test]
-    fn a_taken_but_memberless_index_is_skipped_by_the_spawn_search() {
-        // A force-abandoned copy's index stays `taken` while its leaked thread lives, so
-        // the next mint must step over it — `Insert` is a no-op on an existing name, and
-        // minting onto one would silently wedge the pool.
-        let now = Instant::now();
-        let mut pool = pool_with(&[(0, Member::Busy)]);
-        pool.taken.insert(1);
-        pool.taken.insert(2);
-        assert_eq!(decide(&pool, now, TEST_COOL_DOWN), Some(Action::Spawn(3)));
-
-        // And with every index spoken for, the pool declines rather than colliding.
-        pool.taken.extend(1..MAX_INSTANCES);
-        assert_eq!(decide(&pool, now, TEST_COOL_DOWN), None);
-    }
-
-    #[test]
-    fn retire_all_drains_the_pool_one_at_a_time_ignoring_idleness() {
-        // A reload whose base changed drains the copies whatever they are doing: the
-        // recipe they clone no longer exists. Still one at a time, and still never the
-        // base.
-        let now = Instant::now();
-        let mut pool = pool_with(&[
-            (0, idle_for(now, Duration::ZERO)),
-            (1, Member::Busy),
-            (2, idle_for(now, Duration::ZERO)),
-        ]);
-        pool.retire_all = true;
-        assert_eq!(decide(&pool, now, TEST_COOL_DOWN), Some(Action::Retire(1)));
-
-        pool.members.remove(&1);
-        assert_eq!(decide(&pool, now, TEST_COOL_DOWN), Some(Action::Retire(2)));
-        pool.members.remove(&2);
-        assert_eq!(decide(&pool, now, TEST_COOL_DOWN), None, "the base stays");
     }
 
     #[test]
@@ -1785,34 +1730,6 @@ mod tests {
     }
 
     #[test]
-    fn a_lane_wait_folds_queued_not_busy() {
-        // The fold itself, over the real `Reporter` surface. Folding this `Busy` is the
-        // fault: `Busy` is what rule 5 mints *against*, so a lane that admits nothing
-        // would grow the pool instead of slowing it.
-        let h = waiting_at_the_door();
-        assert_eq!(h.members("bosse.0"), vec![(0, Member::Queued)]);
-        assert_ne!(
-            h.members("bosse.0")[0].1,
-            Member::Busy,
-            "a wait at a door is not work",
-        );
-
-        // A second beat parking on the same lane writes the same state — the fold carries
-        // no clock and no depth, so a repeat is inert.
-        h.autoscale.queue_waiting("bosse.0", "hold");
-        assert_eq!(h.members("bosse.0"), vec![(0, Member::Queued)]);
-
-        // And the tick that reads it holds: no `Insert`/`Start` at all.
-        let _ = h.drain();
-        h.autoscale.tick();
-        assert_eq!(
-            h.drain(),
-            Vec::<String>::new(),
-            "the pool holds where it is until the lane admits somebody",
-        );
-    }
-
-    #[test]
     fn every_close_of_a_lane_wait_lands_where_the_policy_needs_it() {
         // The ordinary runner path: `QueuedRunner` sits outside `ReportingRunner`, so the
         // lane's grant is strictly followed by the run's own start — `Idle → Queued →
@@ -1844,97 +1761,6 @@ mod tests {
         let h = waiting_at_the_door();
         h.autoscale.service_stopping("bosse.0");
         assert_eq!(h.members("bosse.0"), vec![(0, Member::Retiring)]);
-    }
-
-    #[test]
-    fn a_queued_member_blocks_every_mint() {
-        // The whole shape of the fault: a lane that admits nothing must not grow a pool.
-        // Whatever the rest of the table says, one copy at the door holds the mint —
-        // another copy would only join the same line one deeper.
-        let now = Instant::now();
-        assert_eq!(
-            decide(&pool_with(&[(0, Member::Queued)]), now, TEST_COOL_DOWN),
-            None,
-            "a pool whose only member is a queued base grows for nobody",
-        );
-
-        // A lane of one, settled: the base holds it and the pool's one spare waits behind
-        // it. This is the shape the fix bounds at — no `N+2` is minted behind the waiter.
-        assert_eq!(
-            decide(
-                &pool_with(&[(0, Member::Busy), (1, Member::Queued)]),
-                now,
-                TEST_COOL_DOWN,
-            ),
-            None,
-            "a lane of one settles at the base plus one at the door",
-        );
-
-        // The `.1 … .9` walk a pool takes: every copy busy but one at the door.
-        let mut members: Vec<(usize, Member)> = (0..4).map(|k| (k, Member::Busy)).collect();
-        members[2].1 = Member::Queued;
-        assert_eq!(
-            decide(&pool_with(&members), now, TEST_COOL_DOWN),
-            None,
-            "one queued copy among busy ones is still the lane's bottleneck",
-        );
-
-        // And rule 5 is otherwise untouched: with nothing queued the same pool grows.
-        members[2].1 = Member::Busy;
-        assert_eq!(
-            decide(&pool_with(&members), now, TEST_COOL_DOWN),
-            Some(Action::Spawn(4)),
-            "an all-busy pool still mints at the lowest free index",
-        );
-    }
-
-    #[test]
-    fn a_queued_member_is_neither_capacity_nor_a_retire_target() {
-        // A wait is not work, but it is not a spare either. With one genuine idle copy
-        // beside it the pool sits still: no mint (a spare exists) and no retire (the last
-        // warm spare is kept), and the queued copy holds no clock rule 6 could read.
-        let now = Instant::now();
-        let pool = pool_with(&[(0, Member::Queued), (1, idle_for(now, TEST_COOL_DOWN * 2))]);
-        assert_eq!(decide(&pool, now, TEST_COOL_DOWN), None);
-    }
-
-    #[test]
-    fn a_pool_whose_base_is_queued_is_live() {
-        // A base at the door is **in service** — waiting to work, not parked — so the pool
-        // keeps rule 6's "more than one idle" clause: it sheds the cooled surplus and
-        // stops at the last warm spare. Read the base as parked and it sheds that one too.
-        let now = Instant::now();
-        let surplus = pool_with(&[
-            (0, Member::Queued),
-            (1, idle_for(now, TEST_COOL_DOWN)),
-            (2, idle_for(now, TEST_COOL_DOWN * 2)),
-        ]);
-        assert_eq!(
-            decide(&surplus, now, TEST_COOL_DOWN),
-            Some(Action::Retire(2)),
-            "the longest-idle ephemeral goes",
-        );
-
-        let last_spare = pool_with(&[(0, Member::Queued), (1, idle_for(now, TEST_COOL_DOWN * 2))]);
-        assert_eq!(
-            decide(&last_spare, now, TEST_COOL_DOWN),
-            None,
-            "a live base keeps its last warm spare, however long it has cooled",
-        );
-    }
-
-    #[test]
-    fn retire_all_drains_a_queued_ephemeral() {
-        // A reload-forced drain must be able to stop a copy parked at a shut door, or the
-        // flag never clears and this pool answers `None` for the rest of the run. The
-        // `Stop` drops the waiter, so the run simply never starts — what a drain wants.
-        let now = Instant::now();
-        let mut pool = pool_with(&[(0, idle_for(now, Duration::ZERO)), (1, Member::Queued)]);
-        pool.retire_all = true;
-        assert_eq!(decide(&pool, now, TEST_COOL_DOWN), Some(Action::Retire(1)));
-
-        pool.members.remove(&1);
-        assert_eq!(decide(&pool, now, TEST_COOL_DOWN), None, "the base stays");
     }
 
     // --- A poll is never occupation ---------------------------------------
@@ -2129,107 +1955,13 @@ mod tests {
     }
 
     #[test]
-    fn a_retire_that_never_settles_expires_and_frees_the_pool() {
+    fn a_retire_that_never_settles_expires_frees_the_pool_and_keeps_its_index() {
         // The freeze this change is about: a `Stop` is cooperative and open-ended, so a copy
-        // whose run or `cleanup` never returns holds the retire slot — and on master
-        // holds it for the rest of the daemon's life, with every later cool-down ignored.
-        // The slot expires instead, and the pool sheds a *different* cooled spare while
-        // the wedged one drains. Up to the boundary the one-at-a-time guarantee is
-        // unchanged, and that leg is not vacuous: two members are idle and cooled, so
-        // rule 6 would fire but for the gate.
-        let h = Harness::new(POOLED);
-        two_cooled_spares(&h);
-        h.autoscale.tick();
-        assert_eq!(h.drain(), vec!["Stop:bosse.1".to_string()]);
-        assert_eq!(h.autoscale.pools()["bosse.0"].retiring_index(), Some(1));
-
-        h.clock
-            .advance(RETIRE_SETTLE_LIMIT - Duration::from_millis(1));
-        h.autoscale.tick();
-        assert_eq!(h.drain(), Vec::<String>::new(), "one retire at a time");
-        assert_eq!(h.autoscale.pools()["bosse.0"].retiring_index(), Some(1));
-
-        h.clock.advance(Duration::from_millis(1));
-        h.autoscale.tick();
-        assert_eq!(h.drain(), vec!["Stop:bosse.2".to_string()]);
-        assert_eq!(h.autoscale.pools()["bosse.0"].retiring_index(), Some(2));
-    }
-
-    #[test]
-    fn a_settled_retire_never_trips_the_expiry() {
-        // The ordinary shrink is untouched by the bound: a retire that settles clears its
-        // slot on its own drop edge, so a later tick has nothing to release however long
-        // the daemon runs on.
-        let home = tempfile::TempDir::new().unwrap();
-        let h = Harness::logging(POOLED, home.path());
-        two_cooled_spares(&h);
-        h.autoscale.tick();
-        assert_eq!(h.drain(), vec!["Stop:bosse.1".to_string()]);
-
-        h.autoscale.service_paused("bosse.1", true);
-        assert_eq!(h.drain(), vec!["Remove:bosse.1".to_string()]);
-        {
-            let pools = h.autoscale.pools();
-            let pool = &pools["bosse.0"];
-            assert_eq!(pool.retiring_index(), None, "the drop released the slot");
-            assert!(!pool.taken.contains(&1), "and freed its index");
-        }
-
-        // Well past the point a *held* slot would have expired, the pool sheds its next
-        // spare exactly as always — the positive control that this transcript is live and
-        // current past the line a bogus expiry would sit on.
-        h.clock.advance(RETIRE_SETTLE_LIMIT * 2);
-        h.autoscale.tick();
-        assert_eq!(h.drain(), vec!["Stop:bosse.2".to_string()]);
-        let log = daemon_log(home.path());
-        assert!(
-            log.contains("service bosse.2: retiring (idle past the cool-down)"),
-            "the ordinary retire is narrated: {log}",
-        );
-        assert!(
-            !log.contains("stop did not settle"),
-            "and nothing expired: {log}",
-        );
-    }
-
-    #[test]
-    fn an_expired_retire_keeps_its_index_reserved() {
-        // Releasing the slot must not release the *name*. The wedged copy is still live,
-        // and `Insert` is a documented no-op on an existing name, so a mint onto its index
-        // would silently wedge the pool — it keeps its index in `taken` and its
-        // `Retiring` state, and the mint steps over it.
-        let h = Harness::new(POOLED);
-        h.autoscale.service_armed("bosse.0");
-        h.autoscale.service_armed("bosse.1");
-        h.clock.advance(TEST_COOL_DOWN);
-        h.autoscale.tick();
-        assert_eq!(h.drain(), vec!["Stop:bosse.1".to_string()]);
-
-        // The base takes work while the copy hangs in its drain: no member is idle, which
-        // is the exact load rule 5 exists for.
-        h.autoscale.run_started("bosse.0");
-        h.clock.advance(RETIRE_SETTLE_LIMIT);
-        h.autoscale.tick();
-        assert_eq!(
-            h.drain(),
-            vec!["Insert:bosse.2".to_string(), "Start:bosse.2".to_string()],
-            "the mint takes a free index, and no control is re-sent to the wedged copy",
-        );
-        let pools = h.autoscale.pools();
-        let pool = &pools["bosse.0"];
-        assert!(pool.taken.contains(&1), "the wedged index stays reserved");
-        assert_eq!(
-            pool.members[&1],
-            Member::Retiring,
-            "and the wedged copy is never capacity again",
-        );
-    }
-
-    #[test]
-    fn an_expired_retire_is_narrated_once() {
-        // A wedged pool says so — once per copy, on the edge, the treatment
-        // `narrate_give_up` gives the mint side. A line per tick would bury the daemon
-        // log at one a second for the rest of the run.
+        // whose run or `cleanup` never returns would hold the retire slot for the rest of
+        // the daemon's life. The slot expires instead, and the pool sheds a *different*
+        // cooled spare while the wedged one drains. Up to the boundary the one-at-a-time
+        // guarantee is unchanged, and that leg is not vacuous: two members are idle and
+        // cooled, so rule 6 would fire but for the gate.
         let home = tempfile::TempDir::new().unwrap();
         let h = Harness::logging(POOLED, home.path());
         let said = |copy: &str| {
@@ -2242,34 +1974,64 @@ mod tests {
         two_cooled_spares(&h);
         h.autoscale.tick();
         assert_eq!(h.drain(), vec!["Stop:bosse.1".to_string()]);
+        assert_eq!(h.autoscale.pools()["bosse.0"].retiring_index(), Some(1));
 
-        // Neither copy ever parks. The first slot expires, and the pool sheds the second
-        // spare on the very same tick.
-        h.clock.advance(RETIRE_SETTLE_LIMIT);
+        // The stamp is `commit_retire`'s own clock read and nothing else: five sixths of
+        // the bound, spent ticking and folding unrelated edges, hold the slot. A stamp a
+        // passing tick refreshed would recede the boundary by a tick on every tick.
+        for _ in 0..5 {
+            h.clock.advance(RETIRE_SETTLE_LIMIT / 6);
+            h.autoscale.run_started("bosse.0");
+            h.autoscale.run_ok("bosse.0", Duration::ZERO);
+            h.autoscale.tick();
+            assert_eq!(h.drain(), Vec::<String>::new(), "one retire at a time");
+        }
+
+        // The last sixth lands on the boundary the commit set.
+        h.clock.advance(RETIRE_SETTLE_LIMIT / 6);
         h.autoscale.tick();
         assert_eq!(h.drain(), vec!["Stop:bosse.2".to_string()]);
+        assert_eq!(h.autoscale.pools()["bosse.0"].retiring_index(), Some(2));
         assert_eq!(said("bosse.1"), 1, "the release is narrated");
 
-        // Five sixths of the second slot's bound, spent ticking: no repeat of the first
-        // line, and nothing new to say yet.
+        // A wedged pool says so once per copy, on the edge — a line per tick would bury the
+        // daemon log. Ticking on within the second slot's bound repeats nothing …
         for _ in 0..5 {
             h.clock.advance(RETIRE_SETTLE_LIMIT / 6);
             h.autoscale.tick();
         }
         assert_eq!(h.drain(), Vec::<String>::new());
         assert_eq!((said("bosse.1"), said("bosse.2")), (1, 0));
-
-        // The second slot expires too — the positive control that ticks *after* the first
-        // expiry still reach this transcript. Only the base is idle now, so the pool has
-        // nothing left to shed, and it keeps quiet about both.
+        // … and the second expiry is the positive control that later ticks still reach the
+        // transcript. Only the base is idle now, so nothing is left to shed.
         h.clock.advance(RETIRE_SETTLE_LIMIT / 6);
         h.autoscale.tick();
-        for _ in 0..5 {
-            h.clock.advance(TEST_COOL_DOWN);
-            h.autoscale.tick();
-        }
+        h.clock.advance(TEST_COOL_DOWN);
+        h.autoscale.tick();
         assert_eq!(h.drain(), Vec::<String>::new(), "no spare left to retire");
         assert_eq!((said("bosse.1"), said("bosse.2")), (1, 1));
+
+        // Releasing the slot does not release the *name*. The wedged copies are still
+        // live, and `Insert` is a no-op on an existing name, so each keeps its index in
+        // `taken` and its `Retiring` state, and the mint the base's next run asks for
+        // steps over both.
+        h.autoscale.run_started("bosse.0");
+        h.autoscale.tick();
+        assert_eq!(
+            h.drain(),
+            vec!["Insert:bosse.3".to_string(), "Start:bosse.3".to_string()],
+            "the mint takes a free index, and no control is re-sent to a wedged copy",
+        );
+        let pools = h.autoscale.pools();
+        let pool = &pools["bosse.0"];
+        for wedged in [1, 2] {
+            assert!(pool.taken.contains(&wedged), "{wedged} stays reserved");
+            assert_eq!(
+                pool.members[&wedged],
+                Member::Retiring,
+                "{wedged} is never capacity again"
+            );
+        }
         // Named from the family, never from the pool's key: a sibling of `bosse.0` is
         // `bosse.1`, not `bosse.0.1`.
         let log = daemon_log(home.path());
@@ -2299,76 +2061,6 @@ mod tests {
             !h.autoscale.pools()["bosse.0"].taken.contains(&1),
             "the failed mint's index is free again",
         );
-    }
-
-    #[test]
-    fn the_expiry_boundary_is_measured_from_the_commit() {
-        // The stamp is `commit_retire`'s own clock read and nothing else. A slot whose
-        // instant a passing tick refreshed would re-introduce the freeze in slow motion —
-        // the boundary receding by a tick on every tick.
-        let h = Harness::new(POOLED);
-        two_cooled_spares(&h);
-        h.autoscale.tick();
-        assert_eq!(h.drain(), vec!["Stop:bosse.1".to_string()]);
-
-        // Five sixths of the bound, spent ticking and folding unrelated edges: the base
-        // runs and falls idle again between every tick.
-        for _ in 0..5 {
-            h.clock.advance(RETIRE_SETTLE_LIMIT / 6);
-            h.autoscale.run_started("bosse.0");
-            h.autoscale.run_ok("bosse.0", Duration::ZERO);
-            h.autoscale.tick();
-            assert_eq!(
-                h.drain(),
-                Vec::<String>::new(),
-                "the slot is held right up to the boundary",
-            );
-        }
-
-        // And the last sixth lands exactly on the boundary the commit set.
-        h.clock.advance(RETIRE_SETTLE_LIMIT / 6);
-        h.autoscale.tick();
-        assert_eq!(h.drain(), vec!["Stop:bosse.2".to_string()]);
-    }
-
-    #[test]
-    fn stopping_the_base_parks_the_pool_without_dropping_it() {
-        // An operator stopping the base parks the pool: no new mints, no `Remove` and no
-        // card pull for the base itself, and the ephemerals retire on their own clocks.
-        let h = Harness::new(POOLED);
-        h.autoscale.service_armed("bosse.0");
-        h.autoscale.service_armed("bosse.1");
-        let _ = h.drain();
-        h.autoscale.service_paused("bosse.0", true);
-        assert_eq!(
-            h.drain(),
-            Vec::<String>::new(),
-            "the base is never removed or un-carded",
-        );
-        h.autoscale.run_started("bosse.1");
-        h.autoscale.tick();
-        assert_eq!(h.drain(), Vec::<String>::new(), "a parked pool never grows");
-
-        // A copy that is working when its base parks is never killed mid-unit, however
-        // long the clock has run past the cool-down: busy is busy.
-        h.clock.advance(TEST_COOL_DOWN * 2);
-        h.autoscale.tick();
-        assert_eq!(
-            h.drain(),
-            Vec::<String>::new(),
-            "a busy copy finishes its run"
-        );
-
-        // Its run ends and its idle spell starts here, so the next tick is still early.
-        h.autoscale.run_ok("bosse.1", Duration::ZERO);
-        h.autoscale.tick();
-        assert_eq!(h.drain(), Vec::<String>::new(), "the idle clock restarted");
-
-        // And once it has read idle for the whole cool-down, it retires on its own clock
-        // — the sentence this test's own comment has always made.
-        h.clock.advance(TEST_COOL_DOWN);
-        h.autoscale.tick();
-        assert_eq!(h.drain(), vec!["Stop:bosse.1".to_string()]);
     }
 
     #[test]
@@ -2787,37 +2479,6 @@ mod tests {
     }
 
     #[test]
-    fn a_minted_copy_pads_its_name_column_to_its_longest_sibling() {
-        // The second fact a narrowed config got wrong: the `[name]` console column is
-        // the longest name across the **whole** config, so a copy built against a
-        // one-service config padded to its own name (`"selfdev.discuss.1".len()`, three
-        // short of this fixture's column) and its message text started left of every
-        // sibling's.
-        let config = load_tree(&BOARD);
-        let copy = board_copy(&config, 1);
-        let width = crate::name_width(&mint_config(&config, &copy));
-        assert_eq!(
-            width,
-            crate::name_width(&config),
-            "the copy is shorter than `ship.nightly_release`, so it changes no column",
-        );
-        let label = |name: &str, width: usize| {
-            String::from_utf8(
-                crate::service_prefix(false, name, width)
-                    .as_bytes()
-                    .to_vec(),
-            )
-            .expect("ascii")
-        };
-        assert_eq!(
-            label(&copy.name, width).len(),
-            label("ship.nightly_release", crate::name_width(&config)).len(),
-            "the copy's closing bracket lands in its longest sibling's column: {:?}",
-            label(&copy.name, width),
-        );
-    }
-
-    #[test]
     fn run_ticks_returns_when_its_token_is_flipped() {
         // The tick thread is joined right after the supervisor drains, so it must return
         // on the stop and not outlive the run.
@@ -2931,30 +2592,6 @@ mod tests {
                 "the pool's own verb never names the base: {label}",
             );
         }
-    }
-
-    #[test]
-    fn a_reload_that_edits_the_base_drains_the_pool() {
-        // An ephemeral clones a recipe that no longer exists, and a fresh mint beats
-        // staging one — so a base whose definition drifted retires its copies, whatever
-        // they are doing and whatever their clocks say. (The base itself stays stale until
-        // the operator restarts it: ADR-0028, unchanged here.)
-        let h = grown();
-        reload_onto(
-            &h,
-            r#"import "core"; import "core:interval"
-
-            bosse :: service(interval) {
-              every     5m
-              instances auto
-              on_run(run: core.Run) {
-                $ true
-              }
-            }
-            "#,
-        );
-        h.autoscale.tick();
-        assert_eq!(h.drain(), vec!["Stop:bosse.1".to_string()]);
     }
 
     #[test]

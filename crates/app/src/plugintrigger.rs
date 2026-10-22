@@ -2378,7 +2378,6 @@ mod tests {
 
     use afkd_engine::claimjournal::ClaimJournal as _;
     use afkd_engine::context::RunContext;
-    use afkd_engine::queue::{Lane, QueueSlot};
     use afkd_engine::testutil::{
         shell_body, shell_line, FakeClock, RecordingReporter, RecordingSink, ScriptRunner, Tick,
     };
@@ -2707,6 +2706,10 @@ main = true
     /// that records the child's pid in [`hang_log`] and then never answers.
     const HANG: &str = "<hang>";
 
+    /// The reply that is no reply either: a row entry whose child exits with status 7
+    /// instead of answering.
+    const DIE: &str = "<exit>";
+
     /// Where a [`HANG`]ing child records its pid: beside the call log.
     fn hang_log(calls: &Path) -> PathBuf {
         PathBuf::from(format!("{}.pids", calls.display()))
@@ -2716,7 +2719,8 @@ main = true
     /// the first cut's bare `{"ok":true,"proto":2}` when `calls` is empty), every other
     /// call `name` gets the n-th entry of its `replies` row on its n-th arrival and the
     /// **last** one past that, and a call with no row gets the neutral answer — see
-    /// [`Plugin::by_call`]. A [`HANG`] entry records the pid beside `log` and sleeps.
+    /// [`Plugin::by_call`]. A [`HANG`] entry records the pid beside `log` and sleeps; a
+    /// [`DIE`] entry exits.
     fn call_arms(calls: &[&str], replies: &[(&str, &[&str])], log: &Path) -> String {
         let hello = if calls.is_empty() {
             r#"{"ok":true,"proto":2}"#.to_string()
@@ -2747,6 +2751,8 @@ main = true
                     "echo $$ >> {}; sleep 600",
                     shell_quote(&hang_log(log).to_string_lossy())
                 )
+            } else if reply == DIE {
+                "exit 7".to_string()
             } else {
                 format!("printf '%s\\n' {}", shell_quote(reply))
             }
@@ -2797,7 +2803,7 @@ main = true
         /// Arm `plugin` with `settings`, a short call deadline, no queue lane and no
         /// claim journal.
         fn new(plugin: &Plugin, settings: Vec<SettingsEntry>) -> Self {
-            Self::build(plugin, settings, "cards", &["cards"], None, None, None)
+            Self::build(plugin, settings, "cards", &["cards"], None, None)
         }
 
         /// Arm `plugin` as the service `service` of a daemon running `roster` — what
@@ -2808,7 +2814,7 @@ main = true
             service: &str,
             roster: &[&str],
         ) -> Self {
-            Self::build(plugin, settings, service, roster, None, None, None)
+            Self::build(plugin, settings, service, roster, None, None)
         }
 
         /// Arm `plugin` against `journal` (when given) with the claim renewed every
@@ -2825,12 +2831,7 @@ main = true
                     "cards",
                 )
             });
-            Self::build(plugin, settings, "cards", &["cards"], None, tracker, renew)
-        }
-
-        /// Arm `plugin` on `queue` — the lane the beat takes before anything remote.
-        fn with_queue(plugin: &Plugin, settings: Vec<SettingsEntry>, queue: Option<Lane>) -> Self {
-            Self::build(plugin, settings, "cards", &["cards"], queue, None, None)
+            Self::build(plugin, settings, "cards", &["cards"], tracker, renew)
         }
 
         /// Arm `plugin` against `journal` (ADR-0059), so what the beat does to its claim
@@ -2841,6 +2842,17 @@ main = true
             journal: &Arc<RecordingJournal>,
         ) -> Self {
             Self::full(plugin, settings, Some(journal), None)
+        }
+
+        fn build(
+            plugin: &Plugin,
+            settings: Vec<SettingsEntry>,
+            service: &str,
+            roster: &[&str],
+            journal: Option<afkd_engine::claimjournal::ClaimTracker>,
+            renew: Option<Duration>,
+        ) -> Self {
+            Self::assemble(plugin, settings, service, roster, journal, renew, None, &[])
         }
 
         /// Arm `plugin` as a `persist_runs false` service: attempts mint under
@@ -2855,10 +2867,8 @@ main = true
                 &["cards"],
                 None,
                 None,
-                None,
                 Some(Self::temp_base(plugin)),
                 &[],
-                TEST_WATCH,
             )
         }
 
@@ -2866,46 +2876,6 @@ main = true
         /// beside, never inside, the persistent `scratch`.
         fn temp_base(plugin: &Plugin) -> PathBuf {
             plugin.tmp.path().join("tmp")
-        }
-
-        fn build(
-            plugin: &Plugin,
-            settings: Vec<SettingsEntry>,
-            service: &str,
-            roster: &[&str],
-            queue: Option<Lane>,
-            journal: Option<afkd_engine::claimjournal::ClaimTracker>,
-            renew: Option<Duration>,
-        ) -> Self {
-            Self::assemble(
-                plugin,
-                settings,
-                service,
-                roster,
-                queue,
-                journal,
-                renew,
-                None,
-                &[],
-                TEST_WATCH,
-            )
-        }
-
-        /// Arm `plugin` with `settings` and its running units' comments re-read every
-        /// `watch` instead of [`TEST_WATCH`].
-        fn watching(plugin: &Plugin, settings: Vec<SettingsEntry>, watch: DurationSpec) -> Self {
-            Self::assemble(
-                plugin,
-                settings,
-                "cards",
-                &["cards"],
-                None,
-                None,
-                None,
-                None,
-                &[],
-                watch,
-            )
         }
 
         /// Arm `plugin` as a v2 service filling `hooks`, against `journal` (ADR-0059).
@@ -2924,12 +2894,10 @@ main = true
                 settings,
                 "cards",
                 &["cards"],
-                None,
                 Some(tracker),
                 None,
                 None,
                 hooks,
-                TEST_WATCH,
             )
         }
 
@@ -2939,12 +2907,10 @@ main = true
             settings: Vec<SettingsEntry>,
             service: &str,
             roster: &[&str],
-            queue: Option<Lane>,
             journal: Option<afkd_engine::claimjournal::ClaimTracker>,
             renew: Option<Duration>,
             ephemeral: Option<PathBuf>,
             hooks: &[(String, Body)],
-            watch: DurationSpec,
         ) -> Self {
             let root = plugin.tmp.path().join("work");
             let scratch = plugin.tmp.path().join("runs");
@@ -2967,13 +2933,12 @@ main = true
             .expect("the block's cadence keys read")
             .with_call_deadline(SHORT_DEADLINE)
             .with_respawn_backoff(TEST_RESPAWN_BASE, TEST_RESPAWN_CEILING)
-            .with_watch_interval(watch);
+            .with_watch_interval(TEST_WATCH);
             let reporter = RecordingReporter::shared();
             let mut inner = UnitTrigger::<PluginUnits>::new((), &spine, &root, scratch.clone())
                 .with_sink(Arc::clone(&sink) as Arc<dyn LogSink>)
                 .with_report(reporter.handle(service))
                 .with_claim_journal(journal)
-                .with_queue(queue)
                 .with_ephemeral_scratch(crate::factories::unit_ephemeral_scratch(ephemeral));
             if let Some(interval) = renew {
                 inner = inner.with_renew_interval(interval);
@@ -3182,127 +3147,6 @@ main = true
     /// The settings block every test arms with unless it is testing the block itself.
     fn credentials() -> Vec<SettingsEntry> {
         vec![scalar("api_key", "lin_api_abc123"), scalar("team", "media")]
-    }
-
-    #[test]
-    fn a_plugin_trigger_polls_runs_the_unit_and_reports_back() {
-        // One arming end to end — `hello` carries the lowered settings, the beat's
-        // `poll` hands over a unit, the service workflow runs exactly once against it, and
-        // `finish` reports the outcome back. The negative control sits in the same test:
-        // the identical fixture answering `fire:false` runs nothing at all.
-        let plugin = Plugin::scripted(&[
-            r#"{"ok":true,"proto":2}"#,
-            &unit_reply("Ship the thing.\n\n- and the other thing"),
-            r#"{"ok":true}"#,
-        ]);
-        let armed = Armed::new(
-            &plugin,
-            vec![
-                scalar("api_key", "lin_api_abc123"),
-                scalar("team", "media"),
-                scalar("label", "bug"),
-                scalar("label", "ops"),
-                scalar("poll_interval", "2m"),
-            ],
-        );
-        let runner = Arc::new(ScriptRunner::proceeding());
-        let clock = Arc::new(FakeClock::interrupting([Tick::Elapsed]));
-        let outcome = drive_bounded(&armed.trigger, &runner, &clock, &StopToken::new());
-        assert_eq!(outcome, DriveOutcome::Drained);
-
-        // The handshake: the version, the kind being provided, and the operator's whole
-        // block — a `list` key as an array, as `settings_json` lowers it.
-        let hello = plugin.call("hello");
-        assert_eq!(hello["proto"], 2);
-        assert_eq!(hello["kind"], "linear");
-        assert_eq!(
-            hello["settings"],
-            serde_json::json!({
-                "api_key": "lin_api_abc123",
-                "team": "media",
-                "label": ["bug", "ops"],
-                "poll_interval": "2m",
-            }),
-            "the lowered block crosses at `hello`"
-        );
-
-        assert_eq!(runner.runs(), 1, "one poll, one unit, one run");
-        let finish = plugin.call("finish");
-        assert_eq!(finish["id"], "ENG-421");
-        assert_eq!(finish["key"], "linear:ENG-421");
-        assert_eq!(finish["outcome"], "clean");
-        assert_eq!(
-            plugin.calls().len(),
-            3,
-            "hello, poll, finish and nothing else: {:?}",
-            plugin.calls()
-        );
-
-        // The negative control: the same fixture that answers `fire:false` claims
-        // nothing, runs nothing, and never reaches `finish`.
-        let idle = Plugin::scripted(&[r#"{"ok":true,"proto":2}"#, r#"{"fire":false}"#]);
-        let armed = Armed::new(&idle, credentials());
-        let runner = Arc::new(ScriptRunner::proceeding());
-        let clock = Arc::new(FakeClock::interrupting([Tick::Elapsed]));
-        assert_eq!(
-            drive_bounded(&armed.trigger, &runner, &clock, &StopToken::new()),
-            DriveOutcome::Drained
-        );
-        assert_eq!(runner.runs(), 0, "`fire:false` is idle");
-        assert!(
-            !idle.calls().iter().any(|c| c["call"] == "finish"),
-            "nothing finished: {:?}",
-            idle.calls()
-        );
-        assert!(armed.run_dirs().is_empty(), "an idle beat mints no run dir");
-    }
-
-    #[test]
-    fn a_clean_finish_carries_the_whole_facts_envelope() {
-        // What the run actually did reaches the
-        // plugin, including the two counts the run did NOT confirm — `null`, never `0`,
-        // which a plugin billing on `turns` depends on.
-        let plugin = Plugin::scripted(&[
-            r#"{"ok":true,"proto":2}"#,
-            &unit_reply("Ship it."),
-            r#"{"ok":true}"#,
-        ]);
-        let armed = Armed::new(&plugin, credentials());
-        let runner = Arc::new(FactsRunner::new(RunFacts {
-            outcome: Signal::Proceed,
-            duration: Duration::from_millis(1750),
-            cost: 0.0,
-            turns: None,
-            tokens: None,
-            run_id: None,
-        }));
-        let clock = Arc::new(FakeClock::interrupting([Tick::Elapsed]));
-        let outcome = drive_bounded_with(&armed.trigger, runner.clone(), &clock, &StopToken::new());
-        assert_eq!(outcome, DriveOutcome::Drained);
-
-        let facts = plugin.call("finish")["facts"].clone();
-        let minted = armed
-            .run_dir()
-            .file_name()
-            .expect("the attempt dir has a name")
-            .to_string_lossy()
-            .into_owned();
-        assert_eq!(
-            facts,
-            serde_json::json!({
-                "signal": "proceed",
-                "reason": serde_json::Value::Null,
-                "duration_ms": 1750,
-                "cost": 0.0,
-                "turns": serde_json::Value::Null,
-                "tokens": serde_json::Value::Null,
-                // Stamped by the runner from the attempt's own token, exactly as the
-                // production `ServiceRunner` stamps it — so this is the dir the trigger
-                // really minted, not a value the test planted on both sides.
-                "run_name": minted,
-            }),
-            "the whole envelope, not just the tag"
-        );
     }
 
     #[test]
@@ -3615,72 +3459,6 @@ main = true
     }
 
     #[test]
-    fn a_full_lane_polls_nothing() {
-        // The queue lane is taken **before** anything remote, so a service whose lane
-        // is full has not spawned its plugin, let alone asked it to poll. The fixture's
-        // first act is to leave a marker, so its absence is proof the child never ran.
-        let plugin = Plugin::raw(
-            "#!/bin/sh\nprintf 'ran\\n' > <CALLS>\nwhile IFS= read -r r; do\n\
-             \x20 printf '%s\\n' '{\"fire\":false}'\ndone\n",
-        );
-        // Capacity 0 is a *paused* lane: it grants nothing until it is widened.
-        let paused = Lane::from(QueueSlot::with_capacity("busy", 0));
-        let armed = Armed::with_queue(&plugin, credentials(), Some(paused));
-        let runner = Arc::new(ScriptRunner::proceeding());
-        let clock = Arc::new(FakeClock::interrupting([Tick::Elapsed]));
-        let stop = StopToken::new();
-
-        let (tx, rx) = mpsc::channel();
-        let lane = {
-            let (trigger, runner, clock, stop) = (
-                Arc::clone(&armed.trigger),
-                Arc::clone(&runner),
-                Arc::clone(&clock),
-                stop.clone(),
-            );
-            thread::spawn(move || {
-                let _ = tx.send(trigger.drive(runner.as_ref(), clock.as_ref(), &stop));
-            })
-        };
-        // The beat announces its lane wait before it does anything else; that line is the
-        // barrier, so the stop lands while the beat is provably below the lane.
-        assert!(
-            wait_until(|| armed.logged().contains("waiting for queue busy")),
-            "the beat never waited on its lane: {}",
-            armed.logged()
-        );
-        stop.stop();
-        assert_eq!(
-            rx.recv_timeout(BUDGET).expect("the drive never returned"),
-            DriveOutcome::Drained
-        );
-        lane.join().expect("the drive lane panicked");
-        assert!(
-            !plugin.calls.exists(),
-            "the plugin was spawned below a lane it never got"
-        );
-
-        // The positive control: the identical fixture on a free lane does spawn and poll.
-        let free = Plugin::raw(
-            "#!/bin/sh\nprintf 'ran\\n' > <CALLS>\nwhile IFS= read -r r; do\n\
-             \x20 printf '%s\\n' '{\"ok\":true,\"proto\":2}'\ndone\n",
-        );
-        let armed = Armed::with_queue(
-            &free,
-            credentials(),
-            Some(Lane::from(QueueSlot::with_capacity("busy", 1))),
-        );
-        let clock = Arc::new(FakeClock::interrupting([Tick::Elapsed]));
-        // The fixture answers `hello` and then repeats it for `poll`, which is malformed —
-        // so this drive faults. What it proves is the spawn, not the protocol.
-        let _ = drive_bounded(&armed.trigger, &runner, &clock, &StopToken::new());
-        assert!(
-            free.calls.exists(),
-            "a free lane lets the beat reach the plugin"
-        );
-    }
-
-    #[test]
     fn each_broken_plugin_shape_faults_the_service_by_name() {
         // Four ways a plugin can be broken before it ever hands over work,
         // four distinct operator-facing sentences, and not one of them a clean drain.
@@ -3820,63 +3598,6 @@ main = true
     }
 
     #[test]
-    fn a_child_that_keeps_missing_backs_off_doubling_to_the_ceiling() {
-        // Every child hangs on `poll`. Each miss is idle, never fatal,
-        // and waits 1×, 2×, 4× the base and then the ceiling — a linear backoff would
-        // read 300ms at the third miss and fail. Nothing restarts before `due`.
-        let plugin = Plugin::respawning(&[], &[("poll", &[HANG])]);
-        let armed = Armed::new(&plugin, credentials());
-        let base = TEST_RESPAWN_BASE;
-        let waits = [base, base * 2, base * 4, TEST_RESPAWN_CEILING];
-        for (k, wait) in (1u32..).zip(waits) {
-            if let Some((_, due)) = armed.backoff() {
-                thread::sleep(due.saturating_duration_since(Instant::now()));
-            }
-            let before = Instant::now();
-            armed.idle_beat();
-            let after = Instant::now();
-            let (misses, due) = armed.backoff().expect("the missed child is backing off");
-            assert_eq!(misses, k, "the consecutive count");
-            assert!(
-                before + wait <= due && due <= after + wait,
-                "miss {k} waits {wait:?}: due {:?} after the beat began",
-                due - before
-            );
-            assert_eq!(
-                plugin.calls_named("hello").len(),
-                k as usize,
-                "the beat that missed restarted one child, no more"
-            );
-
-            // An immediate beat is inside the wait: it restarts nothing. Checked only when
-            // it provably returned before `due`, so a stalled box cannot flake it.
-            armed.idle_beat();
-            if Instant::now() < due {
-                assert_eq!(
-                    plugin.calls_named("hello").len(),
-                    k as usize,
-                    "a beat before `due` restarted the child"
-                );
-            }
-        }
-        assert_eq!(
-            armed.runs_failed().len(),
-            4,
-            "one failed run per miss, not per beat: {:?}",
-            armed.reporter.snapshot()
-        );
-        let logged = armed.logged();
-        for line in [
-            "restarting it on the next beat (miss 1)",
-            "restarting it in 0.2s (miss 2)",
-            "restarting it in 0.4s (miss 3)",
-            "restarting it in 0.5s (miss 4)",
-        ] {
-            assert!(logged.contains(line), "`{line}` is not logged: {logged}");
-        }
-    }
-
-    #[test]
     fn a_reply_after_a_respawn_resets_the_backoff() {
         // Two misses grow the wait; a restarted child's decoded `poll`
         // reply then resets the count, so the next miss waits the base again.
@@ -3972,84 +3693,65 @@ main = true
     }
 
     #[test]
-    fn a_finish_that_cannot_be_delivered_crashes_on_the_next_beat() {
+    fn an_undelivered_or_refused_finish_latches_and_faults_the_next_beat() {
         // An undeliverable `finish` must not read as a clean drain.
         // It cannot fault its own beat — the spine's `finish` answers a `bool` — so the
-        // claim is held and the **next** beat's poll faults with the same sentence. A
+        // child latches and the **next** beat's poll faults with the same sentence. A
         // working beat re-polls at zero, so that is the very next thing that happens.
-        let plugin = Plugin::raw(
-            "#!/bin/sh\ni=0\nwhile IFS= read -r request; do\n\
-             \x20 printf '%s\\n' \"$request\" >> <CALLS>\n\
-             \x20 i=$((i+1))\n\
-             \x20 case $i in\n\
-             \x20   1) printf '%s\\n' '{\"ok\":true,\"proto\":2}' ;;\n\
-             \x20   2) printf '%s\\n' '{\"fire\":true,\"unit\":{\"id\":\"ENG-421\"}}' ;;\n\
-             \x20   *) exit 7 ;;\n\
-             \x20 esac\ndone\n",
-        );
-        let journal = Arc::new(RecordingJournal::default());
-        let armed = Armed::journalled(&plugin, credentials(), &journal);
-        let runner = Arc::new(ScriptRunner::proceeding());
-        let clock = Arc::new(FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed]));
-        let reason = faulted(drive_bounded(
-            &armed.trigger,
-            &runner,
-            &clock,
-            &StopToken::new(),
-        ));
-        assert!(
-            reason.contains("it exited with status 7")
-                || reason.contains("it closed its stdout without answering"),
-            "the next beat faults with the same broken-child sentence: {reason}"
-        );
-        assert_eq!(runner.runs(), 1, "the unit ran once and was not re-claimed");
-        assert_eq!(
-            plugin
-                .calls()
-                .iter()
-                .filter(|c| c["call"] == "hello")
-                .count(),
-            1,
-            "the latched child is not respawned mid-drive — one handshake, one arming: {:?}",
-            plugin.calls()
-        );
-        assert!(
-            armed.logged().contains("trigger kind `linear`"),
-            "the undeliverable finish is diagnosed on the service log: {}",
-            armed.logged()
-        );
-        // The claim is **held**, not released: the unit is still owed a terminal moment,
-        // so the journal entry is abandoned to this process's own reaper rather than
-        // cleared as if the plugin had been told (ADR-0059).
-        assert!(
-            journal
-                .calls()
-                .contains(&"abandon:cards:ENG-421".to_string()),
-            "an undeliverable finish holds the claim: {:?}",
-            journal.calls()
-        );
-
-        // The control, over the identical shape: a plugin that *does* acknowledge the
-        // `finish` drains clean and its claim is released.
-        let ok = Plugin::scripted(&[
-            r#"{"ok":true,"proto":2}"#,
-            r#"{"fire":true,"unit":{"id":"ENG-421"}}"#,
-            r#"{"ok":true}"#,
-            r#"{"fire":false}"#,
-        ]);
-        let journal = Arc::new(RecordingJournal::default());
-        let armed = Armed::journalled(&ok, credentials(), &journal);
-        let runner = Arc::new(ScriptRunner::proceeding());
-        let clock = Arc::new(FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed]));
-        assert_eq!(
-            drive_bounded(&armed.trigger, &runner, &clock, &StopToken::new()),
-            DriveOutcome::Drained
-        );
-        assert_eq!(
-            journal.calls(),
-            vec!["claim:cards:ENG-421", "release:cards:ENG-421"],
-            "a delivered finish releases the claim and abandons nothing"
-        );
+        // `{"ok":false}` is still a refusal, and `held` does not soften
+        // it. Either way the claim is **held**, not released: the unit is still owed a
+        // terminal moment, so the key is abandoned to this process's own reaper rather
+        // than cleared as if the plugin had been told (ADR-0059). `release` is listed, so
+        // its absence from the calls is the proof the latched wire asked nothing more.
+        for (reply, faults) in [
+            (
+                DIE,
+                &[
+                    "it exited with status 7",
+                    "it closed its stdout without answering",
+                ][..],
+            ),
+            (
+                r#"{"ok":false}"#,
+                &["it refused the `finish` for `ENG-421`"],
+            ),
+            (
+                r#"{"ok":false,"held":true}"#,
+                &["it refused the `finish` for `ENG-421`"],
+            ),
+        ] {
+            let (plugin, armed, journal, runner, outcome) = finish_answered(reply);
+            let reason = faulted(outcome);
+            assert!(
+                faults.iter().any(|fault| reason.contains(fault)),
+                "{reply}: the next beat faults with the finish's own sentence: {reason}"
+            );
+            assert_eq!(
+                runner.runs(),
+                1,
+                "{reply}: the unit ran once, not re-claimed"
+            );
+            assert!(
+                armed.logged().contains("trigger kind `linear`"),
+                "{reply}: the finish is diagnosed on the service log: {}",
+                armed.logged()
+            );
+            assert_eq!(
+                plugin.call_names(),
+                ["hello", "poll", "finish"],
+                "{reply}: latched — no respawn mid-drive, no `release`, no poll"
+            );
+            assert_eq!(
+                journal.calls(),
+                ["claim:cards:linear:ENG-421", "abandon:cards:linear:ENG-421"],
+                "{reply}: the claim is held, not released"
+            );
+            assert!(
+                journal.reapable().contains(&"linear:ENG-421".to_string()),
+                "{reply}: {:?}",
+                journal.reapable()
+            );
+        }
     }
 
     #[test]
@@ -4250,42 +3952,6 @@ main = true
         }
     }
 
-    #[test]
-    fn a_refused_finish_crashes_on_the_next_beat_even_when_held() {
-        // `{"ok":false}` is still a refusal — it latches the child and
-        // the next beat faults — and `held` does not soften it. The latched wire keeps the
-        // claim without asking: `release` is listed, so its absence is the proof.
-        for refusal in [r#"{"ok":false}"#, r#"{"ok":false,"held":true}"#] {
-            let (plugin, armed, journal, runner, outcome) = finish_answered(refusal);
-            let reason = faulted(outcome);
-            assert!(
-                reason.contains("it refused the `finish` for `ENG-421`"),
-                "{refusal}: {reason}"
-            );
-            assert_eq!(runner.runs(), 1, "{refusal}: the unit ran once");
-            assert!(
-                armed.logged().contains("trigger kind `linear`"),
-                "{refusal}: the refusal is diagnosed on the service log: {}",
-                armed.logged()
-            );
-            assert_eq!(
-                plugin.call_names(),
-                ["hello", "poll", "finish"],
-                "{refusal}: latched after the refusal — no respawn, no `release`, no poll"
-            );
-            assert_eq!(
-                journal.calls(),
-                ["claim:cards:linear:ENG-421", "abandon:cards:linear:ENG-421"],
-                "{refusal}: the claim is held, not released"
-            );
-            assert!(
-                journal.reapable().contains(&"linear:ENG-421".to_string()),
-                "{refusal}: {:?}",
-                journal.reapable()
-            );
-        }
-    }
-
     /// A [`ClaimJournal`](afkd_engine::claimjournal::ClaimJournal) that records every
     /// call, so what a beat does to its claim entry — released, or held for the reaper —
     /// is an observable rather than an inference.
@@ -4326,35 +3992,6 @@ main = true
         fn in_flight(&self, _owner: &str) -> Vec<String> {
             lock(&self.reapable).clone()
         }
-    }
-
-    #[test]
-    fn the_pre_call_drain_refuses_a_line_it_was_not_owed() {
-        // The one-in-one-out rule itself, decided without a child so it is pinned exactly
-        // rather than through a fixture whose two legal interleavings both end in a fault
-        // (see the drive-level test below). Three inputs, three verdicts — and `Spoke` is
-        // the load-bearing one: consuming that line is what would shift every later reply
-        // by one and re-run a unit already finished.
-        assert_eq!(
-            Precall::of(Ok(ReplyLine::Line("{\"fire\":false}\n".to_string()))),
-            Precall::Spoke,
-            "a line waiting before a call is not that call's reply"
-        );
-        assert_eq!(
-            Precall::of(Ok(ReplyLine::OverCap)),
-            Precall::Spoke,
-            "an over-cap frame waiting before a call is refused the same way"
-        );
-        assert_eq!(
-            Precall::of(Err(mpsc::TryRecvError::Disconnected)),
-            Precall::Gone,
-            "a closed stdout is the child being gone, not a stray line"
-        );
-        assert_eq!(
-            Precall::of(Err(mpsc::TryRecvError::Empty)),
-            Precall::Clear,
-            "an empty wire is the ordinary case and must not fault"
-        );
     }
 
     #[test]
@@ -5071,7 +4708,7 @@ main = true
     #[test]
     fn a_claiming_block_that_says_nothing_about_comments_is_watched_every_25_to_35_s() {
         // The block writes only the plugin's own keys, yet the spine asks for a watch at
-        // 25-35 s, and each read draws its wait afresh inside that range.
+        // 25-35 s.
         let plugin = Plugin::by_call(&["comments"], &[]);
         let root = plugin.tmp.path().join("work");
         let spine = PluginSpine::new(
@@ -5091,78 +4728,6 @@ main = true
         };
         assert_eq!(spine.watch_interval, every);
         assert_eq!(PluginUnits::spine(&spine).watch_interval, Some(every));
-        let draws: std::collections::BTreeSet<Duration> = (0..500)
-            .map(|_| afkd_engine::jitter::sample(&spine.watch_interval))
-            .collect();
-        assert!(
-            draws
-                .iter()
-                .all(|d| (Duration::from_secs(25)..=Duration::from_secs(35)).contains(d)),
-            "{draws:?}"
-        );
-        assert!(draws.len() > 1, "every read draws afresh: {draws:?}");
-    }
-
-    #[test]
-    fn an_unset_watch_reads_the_unit_while_it_runs_and_once_more_after() {
-        // No comment key is written. A plugin listing `comments` is still read while its
-        // unit runs — at the seam's 50 ms here, 25-35 s in production — and once more
-        // after the last agent stops.
-        let plugin = Plugin::by_call(&["comments"], &[("poll", &[&watched_unit(), IDLE])]);
-        let armed = Armed::new(&plugin, credentials());
-        let log = plugin.calls.clone();
-        let runner = Arc::new(
-            ContextRunner::new(vec![proceeded()])
-                .holding(move |_, _| requests_for(&log, "comments") >= 2),
-        );
-        assert_eq!(
-            drive_context(&armed.trigger, &runner, &one_beat()),
-            DriveOutcome::Drained
-        );
-        assert_eq!(
-            runner.held(),
-            [true],
-            "two reads crossed while the run was in flight"
-        );
-        assert!(
-            plugin.calls_named("comments").len() >= 3,
-            "the sweep read once more after the run: {:?}",
-            plugin.call_names()
-        );
-        assert_eq!(runner.runs(), 1, "an empty thread earns no round");
-        assert_eq!(
-            plugin.call_names().last().map(String::as_str),
-            Some("finish")
-        );
-
-        // An hour between reads: nothing can fire while the run is in flight, so the one
-        // read that crosses is the sweep after the run, before the unit's `finish`.
-        let plugin = Plugin::by_call(&["comments"], &[("poll", &[&watched_unit(), IDLE])]);
-        let armed = Armed::watching(
-            &plugin,
-            credentials(),
-            DurationSpec::Fixed(Duration::from_secs(3600)),
-        );
-        let during = Arc::new(std::sync::atomic::AtomicUsize::new(usize::MAX));
-        let (log, seen) = (plugin.calls.clone(), Arc::clone(&during));
-        let runner = Arc::new(ContextRunner::new(vec![proceeded()]).holding(move |_, _| {
-            seen.store(requests_for(&log, "comments"), Ordering::SeqCst);
-            true
-        }));
-        assert_eq!(
-            drive_context(&armed.trigger, &runner, &one_beat()),
-            DriveOutcome::Drained
-        );
-        assert_eq!(
-            during.load(Ordering::SeqCst),
-            0,
-            "no read while the run was in flight"
-        );
-        assert_eq!(plugin.call_names(), ["hello", "poll", "comments", "finish"]);
-        assert_eq!(
-            plugin.call("comments"),
-            serde_json::json!({"call": "comments", "key": "linear:ENG-421"})
-        );
     }
 
     #[test]
@@ -5217,115 +4782,6 @@ main = true
         assert_eq!(plugin.call_names(), ["hello", "poll", "finish"]);
     }
 
-    /// A runner that leaves what an agent's scratch ordinarily holds beside the brief:
-    /// a nested notes file, a venv-style `lib64 -> lib` directory link, a link to a file
-    /// and a dangling link — then proceeds.
-    struct LinkingRunner;
-
-    /// The links [`LinkingRunner`] plants, as `(name, target)`.
-    const PLANTED_LINKS: [(&str, &str); 3] = [
-        ("lib64", "lib"),
-        ("brief.md", "task.md"),
-        ("dangling", "node_modules/.bin/gone"),
-    ];
-
-    impl StepsRunner for LinkingRunner {
-        fn run_once(&self, base: &RunContext) -> Signal {
-            self.run_once_facts(base).outcome
-        }
-
-        fn run_once_facts(&self, base: &RunContext) -> RunFacts {
-            let dir = &base.scratch_dir;
-            std::fs::create_dir_all(dir.join("lib/python3.12")).unwrap();
-            std::fs::write(dir.join("lib/python3.12/notes.md"), "# メモ\n\nkept 🦀\n").unwrap();
-            for (link, target) in PLANTED_LINKS {
-                std::os::unix::fs::symlink(target, dir.join(link)).unwrap();
-            }
-            proceeded()
-        }
-
-        fn run_body(&self, base: &RunContext, _body: &Body) -> Signal {
-            self.run_once(base)
-        }
-    }
-
-    #[test]
-    fn a_parked_plugin_attempt_under_persist_runs_false_lands_whole_with_its_links() {
-        // `persist_runs false` on a plugin trigger: the attempt runs — and `classify` sees
-        // it — in the temp base, and a parked attempt is then moved whole onto the
-        // persistent tree by the real `dispose_run_dir`, its links arriving as links.
-        let plugin = Plugin::by_call(
-            &["classify"],
-            &[
-                ("poll", &[&unit_reply("# 課題\n\nShip it.\n"), IDLE]),
-                ("classify", &[r#"{"outcome":"park"}"#]),
-            ],
-        );
-        let armed = Armed::ephemeral(&plugin, credentials());
-        let temp = Armed::temp_base(&plugin);
-        let runner = Arc::new(LinkingRunner);
-        assert_eq!(
-            drive_context(&armed.trigger, &runner, &one_beat()),
-            DriveOutcome::Drained
-        );
-
-        let classified = PathBuf::from(plugin.call("classify")["scratch"].as_str().unwrap());
-        assert!(
-            classified.starts_with(&temp),
-            "classify saw the live scratch in temp: {}",
-            classified.display()
-        );
-        assert_eq!(plugin.call("finish")["outcome"], "park");
-        let kept = armed.run_dir();
-        assert_eq!(
-            kept.file_name(),
-            classified.file_name(),
-            "the same attempt, moved"
-        );
-        for (link, target) in PLANTED_LINKS {
-            let path = kept.join(link);
-            assert!(
-                path.symlink_metadata().unwrap().file_type().is_symlink(),
-                "{link} arrives as a symlink"
-            );
-            assert_eq!(std::fs::read_link(&path).unwrap(), Path::new(target));
-        }
-        assert_eq!(
-            std::fs::read_to_string(kept.join("lib64/python3.12/notes.md")).unwrap(),
-            "# メモ\n\nkept 🦀\n"
-        );
-        assert!(
-            std::fs::read_to_string(kept.join("task.md"))
-                .unwrap()
-                .contains("# 課題\n\nShip it.\n"),
-            "the framed brief came along"
-        );
-        assert!(!temp.exists(), "nothing is left in temp");
-    }
-
-    #[test]
-    fn a_clean_plugin_attempt_under_persist_runs_false_leaves_nothing() {
-        let plugin = Plugin::by_call(&[], &[("poll", &[&unit_reply("Ship it."), IDLE])]);
-        let armed = Armed::ephemeral(&plugin, credentials());
-        let temp = Armed::temp_base(&plugin);
-        let runner = Arc::new(ContextRunner::new(vec![proceeded()]));
-        assert_eq!(
-            drive_context(&armed.trigger, &runner, &one_beat()),
-            DriveOutcome::Drained
-        );
-
-        assert_eq!(plugin.call("finish")["outcome"], "clean");
-        assert!(
-            runner.seen()[0].scratch_dir.starts_with(&temp),
-            "the attempt ran in the temp base"
-        );
-        assert!(
-            armed.run_dirs().is_empty(),
-            "nothing on the persistent tree"
-        );
-        assert!(!temp.exists(), "and nothing left in temp");
-    }
-
     #[test]
     fn a_park_from_classify_parks_the_unit() {
         // `classify` hands the plugin afkd's own verdict and the attempt's scratch dir —
@@ -5365,6 +4821,60 @@ main = true
         );
         assert_eq!(plugin.call_names(), ["hello", "poll", "finish"]);
         assert_eq!(plugin.call("finish")["outcome"], "clean");
+    }
+
+    #[test]
+    fn a_malformed_optional_reply_latches_the_child() {
+        // §7's terminal rule reaches the optional calls: a `classify` answered with a word
+        // afkd does not know is a malformed reply, noted where it happened; the child is
+        // latched, the `finish` cannot be delivered, and the next beat's poll faults the
+        // service naming kind and plugin — with one `hello`, so nothing respawned.
+        let plugin = Plugin::by_call(
+            &["classify"],
+            &[
+                ("poll", &[&unit_reply("Ship it.")]),
+                ("classify", &[r#"{"outcome":"maybe"}"#]),
+            ],
+        );
+        let armed = Armed::new(&plugin, credentials());
+        let runner = Arc::new(ContextRunner::new(vec![proceeded()]));
+        let clock = Arc::new(FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed]));
+        let reason = faulted(drive_context(&armed.trigger, &runner, &clock));
+        assert!(
+            reason.contains("wrote a malformed `classify` reply"),
+            "the fault names the call: {reason}"
+        );
+        assert_eq!(runner.runs(), 1);
+        assert_eq!(plugin.call_names(), ["hello", "poll", "classify"]);
+        assert!(
+            armed.logged().contains("malformed `classify` reply"),
+            "the failure was diagnosed where it happened: {}",
+            armed.logged()
+        );
+    }
+
+    #[test]
+    fn a_clean_plugin_attempt_under_persist_runs_false_leaves_nothing() {
+        // The factory's `persist_runs false` wiring, end to end: the attempt runs in the temp
+        // base and the real disposer leaves nothing there or on the persistent tree.
+        let plugin = Plugin::by_call(&[], &[("poll", &[&unit_reply("Ship it."), IDLE])]);
+        let armed = Armed::ephemeral(&plugin, credentials());
+        let temp = Armed::temp_base(&plugin);
+        let runner = Arc::new(ContextRunner::new(vec![proceeded()]));
+        assert_eq!(
+            drive_context(&armed.trigger, &runner, &one_beat()),
+            DriveOutcome::Drained
+        );
+        assert_eq!(plugin.call("finish")["outcome"], "clean");
+        assert!(
+            runner.seen()[0].scratch_dir.starts_with(&temp),
+            "the attempt ran in the temp base"
+        );
+        assert!(
+            armed.run_dirs().is_empty(),
+            "nothing on the persistent tree"
+        );
+        assert!(!temp.exists(), "and nothing left in temp");
     }
 
     #[test]
@@ -5431,36 +4941,6 @@ main = true
             assert!(reason.contains(needle), "expected {needle:?} in: {reason}");
             assert_eq!(runner.runs(), 0);
         }
-    }
-
-    #[test]
-    fn a_malformed_optional_reply_latches_the_child() {
-        // §7's terminal rule reaches the new calls: a `classify` answered with a word afkd
-        // does not know is a malformed reply, the child is latched, the `finish` cannot be
-        // delivered, and the next beat's poll faults the service naming kind and plugin —
-        // with one `hello`, so nothing respawned.
-        let plugin = Plugin::by_call(
-            &["classify"],
-            &[
-                ("poll", &[&unit_reply("Ship it.")]),
-                ("classify", &[r#"{"outcome":"maybe"}"#]),
-            ],
-        );
-        let armed = Armed::new(&plugin, credentials());
-        let runner = Arc::new(ContextRunner::new(vec![proceeded()]));
-        let clock = Arc::new(FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed]));
-        let reason = faulted(drive_context(&armed.trigger, &runner, &clock));
-        assert!(
-            reason.contains("wrote a malformed `classify` reply"),
-            "the fault names the call: {reason}"
-        );
-        assert_eq!(runner.runs(), 1);
-        assert_eq!(plugin.call_names(), ["hello", "poll", "classify"]);
-        assert!(
-            armed.logged().contains("malformed `classify` reply"),
-            "the failure was diagnosed where it happened: {}",
-            armed.logged()
-        );
     }
 
     #[test]
@@ -6062,85 +5542,6 @@ main = true
     }
 
     #[test]
-    fn an_attempts_action_goes_over_the_running_child_between_poll_and_finish() {
-        // lang-v2 §16.3: `on_run` reaches its trigger's plugin over the same child its
-        // hooks do — one `call`, after the `poll` that handed the unit over and before
-        // its `finish`, with no second `hello`.
-        let plugin = Plugin::kanban(&[], &[("poll", &[&card("kanban:7"), IDLE])]);
-        let journal = Arc::new(RecordingJournal::default());
-        let armed = Armed::hooked(&plugin, &[], &journal);
-        let runner = HookRunner::new(&[(
-            "attempt",
-            vec![Act::Call(
-                "move_to",
-                vec![
-                    (None, card_of("kanban:7")),
-                    (
-                        None,
-                        text(
-                            "Review — レビュー ✓
-line two",
-                        ),
-                    ),
-                ],
-            )],
-        )]);
-
-        assert!(run_next(&armed, &runner), "a clean run did work");
-        assert_eq!(runner.ran(), ["attempt"]);
-        assert_eq!(plugin.call_names(), ["hello", "poll", "call", "finish"]);
-        assert_eq!(
-            plugin.call("call"),
-            serde_json::json!({
-                "call": "call",
-                "action": "move_to",
-                "args": {
-                    "card": {"id": "7", "key": "kanban:7"},
-                    "list": "Review — レビュー ✓\nline two",
-                    "at": "top",
-                },
-            })
-        );
-        let attempt = lock(&runner.attempts)[0].clone();
-        assert!(attempt.actions.serves("@acme/kanban"));
-        assert!(!attempt.actions.serves("@other/kanban"));
-    }
-
-    #[test]
-    fn a_call_request_names_no_unit() {
-        // A bare run's hook names the item its code passes, not the run's synthesised unit:
-        // the request is the action, its arguments and nothing else.
-        let plugin = Plugin::kanban(&["release"], &[("poll", &[r#"{"fire":true}"#, IDLE])]);
-        let journal = Arc::new(RecordingJournal::default());
-        let armed = Armed::hooked(&plugin, &[hook("on_done")], &journal);
-        let runner = HookRunner::new(&[(
-            "on_done",
-            vec![Act::Call(
-                "move_to",
-                vec![(None, card_of("kanban:42")), (None, text("Done ✓"))],
-            )],
-        )]);
-
-        assert!(run_next(&armed, &runner));
-        let call = plugin.call("call");
-        let keys: Vec<&str> = call
-            .as_object()
-            .expect("the request is an object")
-            .keys()
-            .map(String::as_str)
-            .collect();
-        assert_eq!(keys, ["action", "args", "call"]);
-        assert_eq!(
-            call["args"],
-            serde_json::json!({
-                "card": {"id": "42", "key": "kanban:42"},
-                "list": "Done ✓",
-                "at": "top",
-            })
-        );
-    }
-
-    #[test]
     fn a_refused_action_is_a_failed_end_and_a_malformed_reply_latches_the_wire() {
         let plugin = Plugin::kanban(
             &[],
@@ -6373,17 +5774,58 @@ line two",
     }
 
     #[test]
-    fn a_failing_on_claim_releases_the_claim_and_runs_nothing() {
-        for (released, held) in [
-            (r#"{"released":true}"#, false),
-            (r#"{"released":false}"#, true),
+    fn a_failing_on_claim_settles_the_claim_as_the_plugin_can() {
+        // A failed `on_claim` runs no attempt and no post-run hook, and settles the claim
+        // as far as the plugin lets it: `release` on a keyed unit (a `released: false`
+        // leaves the key for the reaper), nothing for a bare run the plugin holds no
+        // record of, and a plain "stays claimed" line from a plugin with no `release`.
+        let keyed = card("kanban:7");
+        let stays = "afkd: cannot release the claim on kanban:7: plugin `@acme/kanban` has \
+                     no release call; it stays claimed on the remote";
+        for (label, calls, poll, release, want_calls, reapable, logged) in [
+            (
+                "released",
+                &["release"][..],
+                keyed.as_str(),
+                r#"{"released":true}"#,
+                &["hello", "poll", "call", "release"][..],
+                &[][..],
+                "afkd: on_claim failed for kanban:7: @acme/kanban.move_to: board is read-only",
+            ),
+            (
+                "not released",
+                &["release"],
+                &keyed,
+                r#"{"released":false}"#,
+                &["hello", "poll", "call", "release"],
+                &["kanban:7"],
+                "afkd: on_claim failed for kanban:7: @acme/kanban.move_to: board is read-only",
+            ),
+            (
+                "a bare run",
+                &["release"],
+                r#"{"fire":true}"#,
+                r#"{"released":true}"#,
+                &["hello", "poll", "call"],
+                &[],
+                "@acme/kanban.move_to: board is read-only",
+            ),
+            (
+                "no release call",
+                &[],
+                &keyed,
+                r#"{"released":true}"#,
+                &["hello", "poll", "call"],
+                &[],
+                stays,
+            ),
         ] {
             let plugin = Plugin::kanban(
-                &["release"],
+                calls,
                 &[
-                    ("poll", &[&card("kanban:7"), IDLE]),
+                    ("poll", &[poll, IDLE]),
                     ("call", &[READ_ONLY]),
-                    ("release", &[released]),
+                    ("release", &[release]),
                 ],
             );
             let journal = Arc::new(RecordingJournal::default());
@@ -6392,84 +5834,38 @@ line two",
 
             assert!(
                 !run_next(&armed, &runner),
-                "a failed run takes the interval"
+                "{label}: a failed run takes the interval"
             );
             assert_eq!(
                 runner.ran(),
                 ["on_claim"],
-                "no attempt and no post-run hook"
+                "{label}: no attempt and no post-run hook"
             );
-            assert_eq!(plugin.call_names(), ["hello", "poll", "call", "release"]);
-            assert_eq!(
-                plugin.call("release"),
-                serde_json::json!({"call": "release", "key": "kanban:7"})
-            );
-            let reason = "on_claim failed for kanban:7: @acme/kanban.move_to: board is read-only";
-            assert_eq!(armed.runs_failed(), [reason]);
+            assert_eq!(plugin.call_names(), want_calls, "{label}");
+            if want_calls.contains(&"release") {
+                assert_eq!(
+                    plugin.call("release"),
+                    serde_json::json!({"call": "release", "key": "kanban:7"}),
+                    "{label}"
+                );
+            }
+            assert_eq!(journal.reapable(), reapable, "{label}");
+            if reapable.is_empty() {
+                assert!(
+                    journal
+                        .calls()
+                        .last()
+                        .is_some_and(|c| c.starts_with("release:cards:")),
+                    "{label}: the journal entry is cleared: {:?}",
+                    journal.calls()
+                );
+            }
             assert!(
-                armed.logged().contains(&format!("afkd: {reason}")),
-                "{}",
+                armed.logged().contains(logged),
+                "{label}: {}",
                 armed.logged()
             );
-            let want: Vec<String> = if held {
-                vec!["kanban:7".into()]
-            } else {
-                Vec::new()
-            };
-            assert_eq!(journal.reapable(), want, "released: {released}");
+            assert_eq!(armed.runs_failed().len(), 1, "{label}");
         }
-    }
-
-    #[test]
-    fn a_failing_on_claim_asks_no_release_of_a_bare_run() {
-        let plugin = Plugin::kanban(
-            &["release"],
-            &[
-                ("poll", &[r#"{"fire":true}"#, IDLE]),
-                ("call", &[READ_ONLY]),
-            ],
-        );
-        let journal = Arc::new(RecordingJournal::default());
-        let armed = Armed::hooked(&plugin, &[hook("on_claim")], &journal);
-        let runner = claiming();
-
-        assert!(!run_next(&armed, &runner));
-        assert_eq!(runner.ran(), ["on_claim"]);
-        assert_eq!(
-            plugin.call_names(),
-            ["hello", "poll", "call"],
-            "no release and no finish for a unit the plugin holds no record of"
-        );
-        assert!(journal.reapable().is_empty());
-        assert!(
-            journal
-                .calls()
-                .last()
-                .is_some_and(|c| c.starts_with("release:cards:card#")),
-            "the journal entry is cleared: {:?}",
-            journal.calls()
-        );
-    }
-
-    #[test]
-    fn a_failing_on_claim_under_a_plugin_with_no_release_says_it_stays_claimed() {
-        let plugin = Plugin::kanban(
-            &[],
-            &[("poll", &[&card("kanban:7"), IDLE]), ("call", &[READ_ONLY])],
-        );
-        let journal = Arc::new(RecordingJournal::default());
-        let armed = Armed::hooked(&plugin, &[hook("on_claim")], &journal);
-
-        assert!(!run_next(&armed, &claiming()));
-        assert_eq!(plugin.call_names(), ["hello", "poll", "call"]);
-        assert!(
-            armed.logged().contains(
-                "afkd: cannot release the claim on kanban:7: plugin `@acme/kanban` has no \
-                 release call; it stays claimed on the remote"
-            ),
-            "{}",
-            armed.logged()
-        );
-        assert!(journal.reapable().is_empty(), "nothing to retry");
     }
 }

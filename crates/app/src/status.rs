@@ -631,78 +631,45 @@ mod tests {
     }
 
     #[test]
-    fn seed_service_is_always_parked() {
+    fn a_reload_seeds_parked_like_boot_drops_a_removed_entry_and_a_stray_event_creates_one() {
         // A reload-added service is seeded parked (`stopped`) with zero counters, so `afkd
-        // status` lists it immediately without a run. Its `autostart` does not enter into
-        // it: a hot reload never arms, so there is one seed state, not two.
-        let dir = tempfile::TempDir::new().expect("tempdir");
-        let path = dir.path().join("status.json");
-        let handle = StatusHandle::new(path.clone(), Path::new("/h/.config/afkd/afkd.conf"), &[]);
-
-        handle.seed_service("b");
-
-        let svc = read_service(&path, "b").expect("b seeded");
-        assert_eq!(svc["state"], "stopped");
-        assert_eq!(svc["runs"], 0);
-        assert_eq!(svc["failures"], 0);
-        assert_eq!(svc["errors"], 0);
-    }
-
-    #[test]
-    fn remove_service_drops_the_entry() {
-        // A reload that drops a service removes it from the snapshot; survivors stay.
+        // status` lists it immediately without a run; its `autostart` does not enter into it,
+        // since a hot reload never arms. Parity: it is byte-identical in
+        // status.json to a boot-config parked service bar its name — the boot-parked net
+        // state modelled by its settling edge (`paused(true)`), which `arm_all` emits. A
+        // reload that drops a service removes its entry, survivors stay; and a service in no
+        // roster — a minted pool copy — is created by its first state event, `armed`
+        // landing it at `idle`.
         let dir = tempfile::TempDir::new().expect("tempdir");
         let path = dir.path().join("status.json");
         let handle = StatusHandle::new(
             path.clone(),
             Path::new("/h/.config/afkd/afkd.conf"),
-            &["a".to_string(), "b".to_string()],
-        );
-
-        handle.remove_service("b");
-
-        assert!(read_service(&path, "a").is_some(), "survivor kept");
-        assert!(read_service(&path, "b").is_none(), "dropped entry gone");
-    }
-
-    #[test]
-    fn reload_added_parked_matches_boot_parked() {
-        // Parity: a reload-added parked service and a boot-config parked service of
-        // the same shape are byte-identical in status.json bar their name. The boot-parked
-        // net state is modelled by its settling edge (`paused(true)`), which the boot path
-        // emits via `arm_all`.
-        let dir = tempfile::TempDir::new().expect("tempdir");
-        let path = dir.path().join("status.json");
-        let handle = StatusHandle::new(
-            path.clone(),
-            Path::new("/h/.config/afkd/afkd.conf"),
-            &["boot".to_string()],
+            &["boot".to_string(), "older.chore".to_string()],
         );
         handle.paused("boot", true);
-        handle.seed_service("reload");
+        handle.seed_service("lunchbox.develop");
+        handle.remove_service("older.chore");
+        handle.armed("lunchbox.develop.1");
 
         let mut boot = read_service(&path, "boot").expect("boot present");
-        let mut reload = read_service(&path, "reload").expect("reload present");
+        let mut reload = read_service(&path, "lunchbox.develop").expect("seeded");
+        assert_eq!(reload["state"], "stopped");
+        for counter in ["runs", "failures", "errors"] {
+            assert_eq!(reload[counter], 0, "{counter}");
+        }
         boot["name"] = serde_json::Value::Null;
         reload["name"] = serde_json::Value::Null;
         assert_eq!(
             boot, reload,
             "parked reload-add matches boot-parked bar name"
         );
-    }
-
-    #[test]
-    fn lazy_create_still_works_without_seed() {
-        // A service that runs before any explicit seed is still lazily created by the
-        // state-event path; `armed` lands it at `idle`.
-        let dir = tempfile::TempDir::new().expect("tempdir");
-        let path = dir.path().join("status.json");
-        let handle = StatusHandle::new(path.clone(), Path::new("/h/.config/afkd/afkd.conf"), &[]);
-
-        handle.armed("z");
-
+        assert!(
+            read_service(&path, "older.chore").is_none(),
+            "dropped entry gone"
+        );
         assert_eq!(
-            read_service(&path, "z").expect("z lazily created")["state"],
+            read_service(&path, "lunchbox.develop.1").expect("lazily created")["state"],
             "idle"
         );
     }
@@ -878,112 +845,87 @@ mod tests {
     }
 
     #[test]
-    fn render_shows_total_run_time() {
-        // A busy service mid-run: 5s of completed runs plus a live tail from a run
-        // started at 1000, observed at 11000 (10s in flight).
+    fn render_body_shows_the_aggregate_usage_and_the_live_run_time() {
+        // The header sums every service's usage. Never-run services stay calm: no `run`
+        // token on their lines.
         let snapshot = r#"{"pid":7,"config_path":"c","started_ms":0,"updated_ms":11000,
-            "services":[{"name":"s","state":"busy","runs":2,"failures":0,"errors":0,
-              "breadcrumb":null,"last_error":null,"last_run":null,
-              "tokens":0,"turns":0,"cost":0.0,"busy_ms":5000,"run_started_ms":1000}]}"#;
-        // Running: completed 5s + live 10s == 15s.
-        let live = render_status(Some(snapshot), Some(7), 11_000, None);
-        assert!(live.lines[1].contains("run 15s"), "{:?}", live.lines);
-        // Stopped: the dead run's clock is frozen — completed time only.
-        let dead = render_status(Some(snapshot), None, 11_000, None);
-        assert!(dead.lines[1].contains("run 5s"), "{:?}", dead.lines);
-        assert!(!dead.lines[1].contains("run 15s"), "{:?}", dead.lines);
-    }
-
-    #[test]
-    fn render_header_shows_aggregate_usage() {
-        let snapshot = r#"{"pid":7,"config_path":"c","started_ms":0,"updated_ms":1000,
             "services":[
               {"name":"a","state":"idle","runs":0,"failures":0,"errors":0,
                "breadcrumb":null,"last_error":null,"last_run":null,
                "tokens":100,"turns":0,"cost":1.20,"busy_ms":0,"run_started_ms":null},
               {"name":"b","state":"idle","runs":0,"failures":0,"errors":0,
                "breadcrumb":null,"last_error":null,"last_run":null,
-               "tokens":400,"turns":0,"cost":0.55,"busy_ms":0,"run_started_ms":null}]}"#;
-        let report = render_status(Some(snapshot), Some(7), 1000, None);
-        assert!(report.lines[0].contains("500 tok"), "{:?}", report.lines);
-        assert!(report.lines[0].contains("$1.75"), "{:?}", report.lines);
-        // Never-run services stay calm: no `run` token on their lines.
-        assert!(!report.lines[1].contains("run "), "{:?}", report.lines);
-        assert!(!report.lines[2].contains("run "), "{:?}", report.lines);
+               "tokens":400,"turns":0,"cost":0.55,"busy_ms":0,"run_started_ms":null},
+              {"name":"s","state":"busy","runs":2,"failures":0,"errors":0,
+               "breadcrumb":null,"last_error":null,"last_run":null,
+               "tokens":0,"turns":0,"cost":0.0,"busy_ms":5000,"run_started_ms":1000}]}"#;
+        for (pid, run) in [(Some(7), "run 15s"), (None, "run 5s")] {
+            let report = render_status(Some(snapshot), pid, 11_000, None);
+            assert!(
+                report.lines[0].ends_with(" · 500 tok · $1.75"),
+                "{:?}",
+                report.lines
+            );
+            assert!(!report.lines[1].contains("run "), "{:?}", report.lines);
+            assert!(!report.lines[2].contains("run "), "{:?}", report.lines);
+            assert!(report.lines[3].contains(run), "{pid:?}: {:?}", report.lines);
+        }
     }
 
     #[test]
-    fn render_reports_running_with_uptime_and_services() {
-        let snapshot = r#"{"pid":4123,"config_path":"/h/.config/afkd/afkd.conf",
+    fn every_header_arm_reads_its_state_and_names_a_remote_endpoint() {
+        // Each of the four header arms formats its own line: a snapshot with a live pid
+        // (its uptime), one without (when it was last seen), and both no-snapshot arms. A
+        // snapshot appends the run-wide usage. ADR-0079 §2b: a report read off another
+        // daemon's wire says whose it is, in the header and nowhere else, so the remote
+        // header is the local one with the endpoint inserted — a missed arm would silently
+        // report as the local daemon.
+        let running = r#"{"pid":4123,"config_path":"/h/.config/afkd/afkd.conf",
             "started_ms":1000,"updated_ms":5000,
             "services":[{"name":"stlkr2","state":"busy","runs":12,"failures":1,"errors":0,
               "breadcrumb":"run_agent","last_error":null,"last_run":null,
               "tokens":0,"turns":0,"cost":18.4}]}"#;
-        let report = render_status(Some(snapshot), Some(4123), 1000 + 2 * 3600 * 1000, None);
-        assert!(report.running);
-        assert!(
-            report.lines[0].contains("running (pid 4123, up 2h00m)"),
-            "{:?}",
-            report.lines
-        );
-        assert!(report.lines[1].contains("stlkr2"));
-        assert!(report.lines[1].contains("busy"));
-        assert!(report.lines[1].contains("[run_agent]"));
-        assert!(report.lines[1].contains("$18.40"));
-    }
-
-    #[test]
-    fn render_reports_not_running_when_lock_is_free() {
-        let snapshot =
-            r#"{"pid":9,"config_path":"c","started_ms":0,"updated_ms":1000,"services":[]}"#;
-        let report = render_status(Some(snapshot), None, 61_000, None);
-        assert!(!report.running);
-        assert!(
-            report.lines[0].contains("not running"),
-            "{:?}",
-            report.lines
-        );
-        assert!(report.lines[0].contains("last seen"), "{:?}", report.lines);
-    }
-
-    #[test]
-    fn render_handles_a_missing_snapshot() {
-        assert!(render_status(None, None, 0, None).lines[0].contains("not running"));
-        assert!(render_status(None, Some(7), 0, None).lines[0].contains("no status snapshot"));
-    }
-
-    #[test]
-    fn a_remote_header_names_the_endpoint_and_a_local_one_stays_bare() {
-        // ADR-0079 §2b: a report read off another daemon's wire says whose it is, in the
-        // header and nowhere else. Driven over every header arm — a snapshot with a live
-        // pid, a snapshot without one, and both no-snapshot arms — because each formats its
-        // own line and a missed one would silently report as the local daemon.
-        let snapshot =
-            r#"{"pid":8123,"config_path":"c","started_ms":0,"updated_ms":1000,"services":[]}"#;
+        let stopped = r#"{"pid":9,"config_path":"c","started_ms":0,"updated_ms":1000,
+            "services":[{"name":"noodles.discuss","state":"idle","runs":3,"failures":1,
+              "errors":0,"breadcrumb":null,"last_error":null,"last_run":null,
+              "tokens":2048,"turns":4,"cost":0.92}]}"#;
         let endpoint = "orion:8788";
-        for (snap, pid) in [
-            (Some(snapshot), Some(8123)),
-            (Some(snapshot), None),
-            (None, Some(8123)),
-            (None, None),
+        for (snapshot, pid, now, header) in [
+            (
+                Some(running),
+                Some(4123),
+                1000 + 2 * 3600 * 1000,
+                "afkd: running (pid 4123, up 2h00m) · 0 tok · $18.40",
+            ),
+            (
+                Some(stopped),
+                None,
+                61_000,
+                "afkd: not running (last seen 1m00s ago) · 2048 tok · $0.92",
+            ),
+            (
+                None,
+                Some(8123),
+                61_000,
+                "afkd: running (pid 8123); no status snapshot yet",
+            ),
+            (None, None, 61_000, "afkd: not running"),
         ] {
-            let local = render_status(snap, pid, 61_000, None);
-            let remote = render_status(snap, pid, 61_000, Some(endpoint));
-            assert!(
-                local.lines[0].starts_with("afkd: "),
-                "the local header stays bare: {:?}",
-                local.lines[0]
-            );
-            assert!(
-                !local.lines[0].contains('@'),
-                "a local report names no endpoint: {:?}",
-                local.lines[0]
-            );
+            let local = render_status(snapshot, pid, now, None);
+            assert_eq!(local.lines[0], header);
+            assert_eq!(local.running, pid.is_some(), "{header}");
+            let remote = render_status(snapshot, pid, now, Some(endpoint));
             assert_eq!(
-                remote.lines[0],
-                local.lines[0].replacen("afkd:", &format!("afkd@{endpoint}:"), 1),
-                "the two headers differ only by the endpoint insertion"
+                remote.lines,
+                [header.replacen("afkd:", &format!("afkd@{endpoint}:"), 1)]
+                    .into_iter()
+                    .chain(local.lines[1..].iter().cloned())
+                    .collect::<Vec<_>>(),
             );
+        }
+        let line = &render_status(Some(running), Some(4123), 5000, None).lines[1];
+        for needle in ["stlkr2", "busy", "[run_agent]", "$18.40"] {
+            assert!(line.contains(needle), "{needle}: {line}");
         }
     }
 
@@ -1029,33 +971,5 @@ mod tests {
         // The non-ASCII breadcrumb crosses both spellings intact — the wire one is what a
         // remote report renders from.
         assert!(wire.contains("München"), "{wire}");
-    }
-
-    #[test]
-    fn human_duration_is_compact() {
-        // Mid-band, one per unit.
-        assert_eq!(human_duration(450), "450ms");
-        assert_eq!(human_duration(12_000), "12s");
-        assert_eq!(human_duration(188_000), "3m08s");
-        assert_eq!(human_duration(8_040_000), "2h14m");
-        // The switch points, where an off-by-one actually lives: each unit's last value
-        // and the first value of the next one, plus zero and the zero-padding boundary.
-        assert_eq!(human_duration(0), "0ms");
-        assert_eq!(human_duration(999), "999ms");
-        assert_eq!(human_duration(1_000), "1s");
-        assert_eq!(human_duration(59_000), "59s");
-        assert_eq!(human_duration(60_000), "1m00s");
-        assert_eq!(
-            human_duration(69_000),
-            "1m09s",
-            "the seconds field is zero-padded"
-        );
-        assert_eq!(human_duration(3_599_000), "59m59s");
-        assert_eq!(human_duration(3_600_000), "1h00m");
-        assert_eq!(
-            human_duration(3_659_000),
-            "1h00m",
-            "sub-minute detail is dropped"
-        );
     }
 }

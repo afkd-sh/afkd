@@ -775,8 +775,7 @@ pub(crate) fn reconcile(
 // and `effective_def`. A file of its own rather than a `mod tests` section below — it is
 // long, and it is the specification of a correctness property, not of any one item here.
 // A `#[path]` sibling rather than a `reconcile/` subdirectory: this crate's sources are a
-// flat `src/*.rs`, and proptest derives its regression-seed path from the source path, so
-// the tracked `proptest-regressions/reconcile_matrix.txt` keeps resolving.
+// flat `src/*.rs`.
 #[cfg(test)]
 #[path = "reconcile_matrix.rs"]
 mod reconcile_matrix;
@@ -832,14 +831,187 @@ mod tests {
     }
 
     #[test]
-    fn reconcile_new_id_is_added() {
-        // A brand-new id (not in old, not running) is `added` (inserted as Stopped).
-        let old = cor(&services(&[("a", "x")]));
-        let new = load_src(&services(&[("a", "x"), ("b", "y")]));
-        let r = reconcile(&old, &new, &running(&["a"]));
-        assert_eq!(r.added, vec!["b"]);
-        assert_eq!(r.replaced, vec!["a"]);
-        assert!(r.orphaned.is_empty() && r.adopted.is_empty());
+    fn reconcile_puts_each_id_in_its_bucket() {
+        // ADR-0028's four cases by membership — in old, in new, running — plus the drift
+        // verdicts. A brand-new id is `added` (inserted as Stopped); one present in both is
+        // `replaced`. A removed id splits on whether it runs: running (a Starting/Stopping
+        // badge included, by membership) is `orphaned` and kept running, not running is
+        // `dropped` — the two are the mutually-exclusive split of "removed". A returning id
+        // still running as an orphan is `adopted`, never `added`, so no duplicate is
+        // inserted. An edit to a service's body is `changed` whatever its run state, and
+        // `stale` only while it runs. ADR-0047: a changed `instances` count is plain
+        // add/remove of the suffixed copies — no reconcile code knows `instances` — and the
+        // copies it keeps are `changed`, since each one's instance count is part of its
+        // definition; `1→2` is the one count change that renames (lang-v2 §12.5). ADR-0043:
+        // `autostart` is initial-state-only, so flipping it on a running service is a
+        // `changed` replace that is not stale and issues no stop.
+        let count = |n: usize| program(&[service("bosse", &format!("  instances {n}\n"), "x")]);
+        let autostart = |on: bool| program(&[service("web", &format!("  autostart {on}\n"), "x")]);
+        let copies = |range: std::ops::Range<usize>| -> Vec<String> {
+            range.map(|k| format!("bosse.{k}")).collect()
+        };
+        let names =
+            |names: &[&str]| -> Vec<String> { names.iter().map(|n| n.to_string()).collect() };
+        // Every bucket, sorted, so a row states the whole verdict and an id that strays into
+        // a second bucket reds.
+        let buckets = |r: Reconcile| {
+            let mut all = [
+                ("added", r.added),
+                ("replaced", r.replaced),
+                ("orphaned", r.orphaned),
+                ("dropped", r.dropped),
+                ("adopted", r.adopted),
+                ("changed", r.changed),
+                ("stale", r.stale),
+            ];
+            for (_, names) in &mut all {
+                names.sort();
+            }
+            all
+        };
+        let want = |set: Vec<(&'static str, Vec<String>)>| {
+            let mut all: [(&str, Vec<String>); 7] = [
+                ("added", vec![]),
+                ("replaced", vec![]),
+                ("orphaned", vec![]),
+                ("dropped", vec![]),
+                ("adopted", vec![]),
+                ("changed", vec![]),
+                ("stale", vec![]),
+            ];
+            for (bucket, names) in set {
+                all.iter_mut()
+                    .find(|(b, _)| *b == bucket)
+                    .expect("a bucket")
+                    .1 = names;
+            }
+            all
+        };
+        let ab = services(&[("a", "x"), ("b", "y")]);
+        let a = services(&[("a", "x")]);
+        for (label, old, new, live, expected) in [
+            (
+                "a new id",
+                a.clone(),
+                ab.clone(),
+                &["a"][..],
+                want(vec![("added", names(&["b"])), ("replaced", names(&["a"]))]),
+            ),
+            (
+                "an unchanged running id",
+                a.clone(),
+                a.clone(),
+                &["a"],
+                want(vec![("replaced", names(&["a"]))]),
+            ),
+            (
+                "an edited running id",
+                a.clone(),
+                services(&[("a", "EDITED")]),
+                &["a"],
+                want(vec![
+                    ("replaced", names(&["a"])),
+                    ("changed", names(&["a"])),
+                    ("stale", names(&["a"])),
+                ]),
+            ),
+            (
+                "an edited stopped id",
+                a.clone(),
+                services(&[("a", "EDITED")]),
+                &[],
+                want(vec![
+                    ("replaced", names(&["a"])),
+                    ("changed", names(&["a"])),
+                ]),
+            ),
+            (
+                "a removed running id",
+                ab.clone(),
+                a.clone(),
+                &["a", "b"],
+                want(vec![
+                    ("replaced", names(&["a"])),
+                    ("orphaned", names(&["b"])),
+                ]),
+            ),
+            (
+                "a removed stopped id",
+                ab.clone(),
+                a.clone(),
+                &["a"],
+                want(vec![
+                    ("replaced", names(&["a"])),
+                    ("dropped", names(&["b"])),
+                ]),
+            ),
+            (
+                "a removed id mid-transition",
+                a.clone(),
+                services(&[("z", "y")]),
+                &["a"],
+                want(vec![("added", names(&["z"])), ("orphaned", names(&["a"]))]),
+            ),
+            // With no stashed baseline the running instance is presumed to predate the
+            // re-added definition, so the adopt is changed and stale too.
+            (
+                "a returning running id",
+                a.clone(),
+                ab.clone(),
+                &["a", "b"],
+                want(vec![
+                    ("replaced", names(&["a"])),
+                    ("adopted", names(&["b"])),
+                    ("changed", names(&["b"])),
+                    ("stale", names(&["b"])),
+                ]),
+            ),
+            (
+                "instances 4 → 6",
+                count(4),
+                count(6),
+                &[],
+                want(vec![
+                    ("added", copies(4..6)),
+                    ("replaced", copies(0..4)),
+                    ("changed", copies(0..4)),
+                ]),
+            ),
+            (
+                "instances 6 → 3",
+                count(6),
+                count(3),
+                &[],
+                want(vec![
+                    ("replaced", copies(0..3)),
+                    ("dropped", copies(3..6)),
+                    ("changed", copies(0..3)),
+                ]),
+            ),
+            (
+                "instances 1 → 2",
+                count(1),
+                count(2),
+                &[],
+                want(vec![
+                    ("added", copies(0..2)),
+                    ("dropped", names(&["bosse"])),
+                ]),
+            ),
+            (
+                "autostart flipped on a running service",
+                autostart(true),
+                autostart(false),
+                &["web"],
+                want(vec![
+                    ("replaced", names(&["web"])),
+                    ("changed", names(&["web"])),
+                ]),
+            ),
+        ] {
+            let r = reconcile(&cor(&old), &load_src(&new), &running(live));
+            assert_eq!(buckets(r), expected, "{label}");
+        }
     }
 
     #[test]
@@ -894,102 +1066,6 @@ mod tests {
             !r.added.contains(&"bosse.1".to_string()),
             "a running copy is never `added`: {:?}",
             r.added,
-        );
-    }
-
-    #[test]
-    fn reconcile_instance_count_change_is_ordinary_add_remove() {
-        // ADR-0047: a changed `instances` count maps onto reconcile as plain
-        // add/remove of the suffixed copies — no reconcile code knows `instances`.
-        // `4→6` adds `bosse.4`, `bosse.5`; `6→3` drops `bosse.3`, `bosse.4`, `bosse.5`.
-        let svc = |n: usize| program(&[service("bosse", &format!("  instances {n}\n"), "x")]);
-        let four = cor(&svc(4));
-        let six = load_src(&svc(6));
-        let mut r = reconcile(&four, &six, &running(&[]));
-        r.added.sort();
-        assert_eq!(r.added, vec!["bosse.4", "bosse.5"]);
-
-        let six = cor(&svc(6));
-        let three = load_src(&svc(3));
-        let mut r = reconcile(&six, &three, &running(&[]));
-        r.dropped.sort();
-        assert_eq!(r.dropped, vec!["bosse.3", "bosse.4", "bosse.5"]);
-
-        // `1→2` is the one count change that renames (lang-v2 §12.5): the bare `bosse`
-        // becomes copy `bosse.0`, so it drops and both copies are added.
-        let one = cor(&svc(1));
-        let two = load_src(&svc(2));
-        let mut r = reconcile(&one, &two, &running(&[]));
-        r.added.sort();
-        assert_eq!(r.added, vec!["bosse.0", "bosse.1"]);
-        assert_eq!(r.dropped, vec!["bosse"]);
-    }
-
-    #[test]
-    fn reconcile_present_in_both_replaces_recipe() {
-        let old = cor(&services(&[("a", "x")]));
-        let new = load_src(&services(&[("a", "x2")]));
-        let r = reconcile(&old, &new, &running(&["a"]));
-        assert_eq!(r.replaced, vec!["a"]);
-        assert!(r.added.is_empty() && r.orphaned.is_empty());
-    }
-
-    #[test]
-    fn reconcile_removed_running_id_is_orphaned() {
-        // An id removed from the config but still running is `orphaned` (kept running).
-        let old = cor(&services(&[("a", "x"), ("b", "y")]));
-        let new = load_src(&services(&[("a", "x")]));
-        let r = reconcile(&old, &new, &running(&["a", "b"]));
-        assert_eq!(r.orphaned, vec!["b"]);
-        assert_eq!(r.replaced, vec!["a"]);
-        assert!(r.dropped.is_empty(), "a running removed id is not dropped");
-        // A removed id that is NOT running is `dropped`, never `orphaned` — the two are the
-        // mutually-exclusive split of "removed".
-        let r2 = reconcile(&old, &new, &running(&["a"]));
-        assert!(r2.orphaned.is_empty());
-        assert_eq!(r2.dropped, vec!["b"]);
-    }
-
-    #[test]
-    fn reconcile_removed_stopped_id_is_dropped() {
-        let old = cor(&services(&[("a", "x"), ("b", "y")]));
-        let new = load_src(&services(&[("a", "x")]));
-        let r = reconcile(&old, &new, &running(&["a"]));
-        assert_eq!(r.dropped, vec!["b"]);
-        assert!(
-            r.orphaned.is_empty(),
-            "a not-running removed id is dropped, not orphaned"
-        );
-        assert!(r.added.is_empty());
-    }
-
-    #[test]
-    fn reconcile_transitional_removed_id_is_orphaned_not_dropped() {
-        // A removed service caught mid-transition (Starting/Stopping) is `is_running_badge`,
-        // so it lands in the running set → `orphaned`, never a second `dropped` variant.
-        let old = cor(&services(&[("a", "x")]));
-        let new = load_src(&services(&[("z", "y")]));
-        // `a` is running (a Starting/Stopping badge is in the running set by membership).
-        let r = reconcile(&old, &new, &running(&["a"]));
-        assert_eq!(r.orphaned, vec!["a"]);
-        assert!(
-            r.dropped.is_empty(),
-            "a transitional removed id is orphaned, not dropped"
-        );
-    }
-
-    #[test]
-    fn reconcile_returning_id_adopts_the_orphan_without_duplicate() {
-        // A returning id (back in the config) that is still running as an orphan is
-        // `adopted` (re-bound), never `added` — so no duplicate is inserted.
-        let old = cor(&services(&[("a", "x")]));
-        // `b` is running (a prior orphan) but absent from old.cor.config; the reload re-adds it.
-        let new = load_src(&services(&[("a", "x"), ("b", "y")]));
-        let r = reconcile(&old, &new, &running(&["a", "b"]));
-        assert_eq!(r.adopted, vec!["b"]);
-        assert!(
-            r.added.is_empty(),
-            "a returning running id is adopted, not added"
         );
     }
 
@@ -1125,73 +1201,6 @@ mod tests {
         assert!(
             back.adopted.is_empty(),
             "there is no live orphan left to adopt"
-        );
-    }
-
-    #[test]
-    fn reconcile_effective_def_drift_via_the_service_block_marks_stale() {
-        // An edit to a running service's own body drifts its effective def → stale.
-        let old = cor(&services(&[("a", "x")]));
-        let new = load_src(&services(&[("a", "EDITED")]));
-        let r = reconcile(&old, &new, &running(&["a"]));
-        assert_eq!(r.stale, vec!["a"]);
-        assert_eq!(
-            r.changed,
-            vec!["a"],
-            "running drift is also counted as changed"
-        );
-        // The same edit on a STOPPED service is never stale (running-only) but IS counted
-        // as changed (drift detection is run-state-agnostic).
-        let r2 = reconcile(&old, &new, &running(&[]));
-        assert!(r2.stale.is_empty(), "stale is running-only");
-        assert_eq!(
-            r2.changed,
-            vec!["a"],
-            "stopped drift still counts as changed"
-        );
-    }
-
-    #[test]
-    fn reload_flipping_autostart_on_a_running_service_does_not_stop_it() {
-        // ADR-0043: `autostart` is initial-state-only. A reload that flips a
-        // RUNNING service's `autostart` to `false` puts it in `replaced` — never
-        // `added`/`orphaned` — so the reload issues no stop and no start (it never stops
-        // a running service). Its one observable reload effect is the summary's changed
-        // count, not the `*` badge: the running instance never reads `autostart`, so it
-        // is not stale and a restart would accomplish nothing (ADR-0028 amendment).
-        let old = cor(&program(&[service("web", "  autostart true\n", "x")]));
-        let new = load_src(&program(&[service("web", "  autostart false\n", "x")]));
-        let r = reconcile(&old, &new, &running(&["web"]));
-        assert_eq!(r.replaced, vec!["web"]);
-        assert!(
-            r.added.is_empty() && r.orphaned.is_empty(),
-            "an autostart edit is neither an add nor an orphan"
-        );
-        assert_eq!(
-            r.changed,
-            vec!["web"],
-            "the definition differs → changed (the summary counts it)"
-        );
-        assert!(
-            r.stale.is_empty(),
-            "a running instance never reads `autostart` → not stale (and not stopped)"
-        );
-    }
-
-    #[test]
-    fn reconcile_unchanged_running_service_is_not_stale() {
-        // An identical reload of a running service is replaced but NOT stale (no drift).
-        let old = cor(&services(&[("a", "x")]));
-        let new = load_src(&services(&[("a", "x")]));
-        let r = reconcile(&old, &new, &running(&["a"]));
-        assert_eq!(r.replaced, vec!["a"]);
-        assert!(
-            r.stale.is_empty(),
-            "an unchanged running service is not stale"
-        );
-        assert!(
-            r.changed.is_empty(),
-            "an unchanged replaced service is not counted as changed"
         );
     }
 }

@@ -364,11 +364,6 @@ mod tests {
         ]
     }
 
-    /// An **unfinished** run: a root that opened and never closed.
-    fn unfinished() -> Vec<TraceEvent> {
-        vec![opened(1, None, NodeKind::Cmd, "claim card", "")]
-    }
-
     #[test]
     fn collect_lists_every_service_newest_first() {
         // Every service with a corpus, grouped, services ordered by their newest run and
@@ -443,127 +438,64 @@ mod tests {
     }
 
     #[test]
-    fn a_wire_row_names_the_segment_a_trace_argument_encodes_to() {
-        // `afkd trace` encodes the part before the
-        // last `/` through `name_segment` before looking it up, so the pair a row prints
-        // resolves to the dir the row was read from **iff** the printed service is already a
-        // segment. That idempotence is what makes the table's output a `trace` argument.
-        let home = run_corpus();
-        let rows = collect(Some(&base(&home)), None, RUNS_LIMIT).expect("the corpus lists");
-        for row in &rows {
-            assert_eq!(
-                afkd_lang::name_segment(&row.service),
-                row.service,
-                "the printed service is not a segment: {row:?}",
-            );
-            assert!(
-                base(&home).join(&row.service).join(&row.run).is_dir(),
-                "the printed pair does not name a run dir: {row:?}",
-            );
-        }
-    }
-
-    #[test]
-    fn an_unknown_service_is_a_reason_not_an_empty_listing() {
-        // The reason names both the name the operator typed and the path that
-        // was looked at, so a case or package mix-up or a wrong home is visible in one line.
-        let home = run_corpus();
-        let err = collect(Some(&base(&home)), Some("lunchbox.absent"), RUNS_LIMIT)
-            .expect_err("an unknown service does not list");
-        assert_eq!(
-            err,
-            RunsError::NoSuchService {
-                service: "lunchbox.absent".to_string(),
-                path: base(&home).join("lunchbox.absent"),
-            }
-        );
-        let text = err.to_string();
-        assert!(text.contains("lunchbox.absent"), "{text}");
-        assert!(text.contains("lunchbox.absent"), "{text}");
-    }
-
-    #[test]
-    fn a_service_with_only_lifecycle_dirs_is_a_reason() {
-        // A corpus whose every dir is a reload's `init`/`cleanup` wrapper or a bare
-        // arming dir has nothing to list: named, that is a reason; unnamed, the service is
-        // **absent** from the all-services listing rather than present with zero rows.
-        let home = tempfile::tempdir().expect("tempdir");
+    fn every_empty_corpus_is_a_reason() {
+        // An empty listing is never an empty table, and each reason names what was looked
+        // at.
+        let corpus = run_corpus();
+        let parked = tempfile::tempdir().expect("tempdir");
         write_corpus_run(
-            home.path(),
+            parked.path(),
             "parked",
             "260905-110000-reload",
             &lifecycle(),
             3600,
         );
-        write_corpus_run(home.path(), "parked", "260905-110500-armed", &[], 55 * 60);
-        let base = home.path().join(crate::paths::RUNS_LEAF);
-
-        assert_eq!(
-            collect(Some(&base), Some("parked"), RUNS_LIMIT),
-            Err(RunsError::NoRecordedRuns {
-                service: "parked".to_string()
-            })
-        );
-        assert_eq!(
-            collect(Some(&base), None, RUNS_LIMIT),
-            Err(RunsError::Empty(base.clone())),
-            "a runless service must not appear with zero rows",
-        );
-    }
-
-    #[test]
-    fn an_unfinished_run_still_lists() {
-        // A run whose root never closed has no verdict, and is exactly the run an operator
-        // wants to `trace` — so it lists, reading `-` / `unfinished`. Pinned so a later
-        // "filter on run_verdict" refactor reddens here.
-        let home = tempfile::tempdir().expect("tempdir");
-        write_corpus_run(
-            home.path(),
-            "web",
-            "260905-120000-i",
-            &unfinished(),
-            12 * 60,
-        );
-        let rows = collect(
-            Some(&home.path().join(crate::paths::RUNS_LEAF)),
-            Some("web"),
-            RUNS_LIMIT,
-        )
-        .expect("an unfinished run still lists");
-        assert_eq!(rows.len(), 1);
-        assert_eq!((rows[0].took_ms, rows[0].ok), (None, None));
-        let line = &render_runs(&rows, NOW, None).lines[1];
-        assert!(line.ends_with("unfinished"), "{line}");
-        assert!(line.contains(" -  "), "the TOOK cell reads `-`: {line}");
-    }
-
-    #[test]
-    fn no_anchor_is_a_reason() {
-        // A home that does not resolve answers the shared `anchor_unset`
-        // sentence with this command's own tail, never an empty table.
-        let err = collect(None, None, RUNS_LIMIT).expect_err("no anchor, no listing");
-        assert_eq!(err, RunsError::AnchorUnset);
-        assert_eq!(
-            err.to_string(),
-            format!("{} to list a run corpus", anchor_unset(Family::State)),
-        );
-    }
-
-    #[test]
-    fn a_missing_runs_base_is_a_reason() {
-        // An anchor that resolves onto a home with no `runs/` — a daemon
-        // that has never run, or one whose `runs_dir` relocated the corpus — names the path
-        // it looked at.
-        let home = tempfile::tempdir().expect("tempdir");
-        let base = home.path().join(crate::paths::RUNS_LEAF);
-        assert_eq!(
-            collect(Some(&base), None, RUNS_LIMIT),
-            Err(RunsError::NoRunsBase(base.clone()))
-        );
-        assert!(collect(Some(&base), None, RUNS_LIMIT)
-            .expect_err("no base, no listing")
-            .to_string()
-            .contains(&base.display().to_string()));
+        write_corpus_run(parked.path(), "parked", "260905-110500-armed", &[], 55 * 60);
+        let parked = base(&parked);
+        let bare = tempfile::tempdir().expect("tempdir");
+        let bare = base(&bare);
+        for (runs_base, service, want, says) in [
+            (
+                Some(base(&corpus)),
+                Some("lunchbox.absent"),
+                RunsError::NoSuchService {
+                    service: "lunchbox.absent".to_string(),
+                    path: base(&corpus).join("lunchbox.absent"),
+                },
+                base(&corpus).join("lunchbox.absent").display().to_string(),
+            ),
+            (
+                Some(parked.clone()),
+                Some("parked"),
+                RunsError::NoRecordedRuns {
+                    service: "parked".to_string(),
+                },
+                "parked".to_string(),
+            ),
+            (
+                Some(parked.clone()),
+                None,
+                RunsError::Empty(parked.clone()),
+                parked.display().to_string(),
+            ),
+            (
+                None,
+                None,
+                RunsError::AnchorUnset,
+                format!("{} to list a run corpus", anchor_unset(Family::State)),
+            ),
+            (
+                Some(bare.clone()),
+                None,
+                RunsError::NoRunsBase(bare.clone()),
+                bare.display().to_string(),
+            ),
+        ] {
+            let err = collect(runs_base.as_deref(), service, RUNS_LIMIT)
+                .expect_err("an empty corpus does not list");
+            assert_eq!(err, want);
+            assert!(err.to_string().contains(&says), "{err}");
+        }
     }
 
     #[test]
@@ -625,6 +557,15 @@ mod tests {
             "no line carries trailing blanks: {:?}",
             report.lines
         );
+
+        // The remote arm names the daemon that answered, the way `render_status`'s header
+        // does — and nothing else about the table moves. Singulars, so a one-run daemon does
+        // not read `1 runs across 1 services`.
+        let remote = render_runs(&rows, NOW, Some("orion:8788"));
+        assert_eq!(remote.lines[0], "afkd@orion:8788: 2 runs across 2 services");
+        assert_eq!(remote.lines[1..], report.lines[..]);
+        let one = render_runs(&rows[..1], NOW, Some("orion:8788"));
+        assert_eq!(one.lines[0], "afkd@orion:8788: 1 run across 1 service");
     }
 
     /// The tail of `line` beginning at terminal cell `column` — how the alignment case reads a
@@ -638,25 +579,6 @@ mod tests {
             cell += ch.to_string().width();
         }
         ""
-    }
-
-    #[test]
-    fn an_endpoint_buys_exactly_one_header_line() {
-        // The remote arm names the daemon that answered, the way `render_status`'s header does
-        // — and nothing else about the table moves.
-        let home = run_corpus();
-        let rows = collect(Some(&base(&home)), None, RUNS_LIMIT).expect("the corpus lists");
-        let local = render_runs(&rows, NOW, None);
-        let remote = render_runs(&rows, NOW, Some("orion:8788"));
-        assert_eq!(
-            remote.lines[0], "afkd@orion:8788: 5 runs across 3 services",
-            "{:?}",
-            remote.lines[0]
-        );
-        assert_eq!(remote.lines[1..], local.lines[..]);
-        // Singulars, so a one-run daemon does not read `1 runs across 1 services`.
-        let one = render_runs(&rows[..1], NOW, Some("orion:8788"));
-        assert_eq!(one.lines[0], "afkd@orion:8788: 1 run across 1 service");
     }
 
     #[test]

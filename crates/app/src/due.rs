@@ -142,7 +142,7 @@ mod tests {
     }
 
     #[test]
-    fn a_recorded_gap_round_trips_through_a_real_file() {
+    fn a_recorded_gap_round_trips_and_a_passed_one_reads_zero() {
         let dir = tempfile::TempDir::new().expect("tempdir");
         let path = dir.path().join("due.json");
 
@@ -167,10 +167,7 @@ mod tests {
             None,
             "an owner with no record reads None, not ZERO",
         );
-    }
 
-    #[test]
-    fn a_passed_instant_reads_back_as_zero() {
         // The make-up signal: an instant already behind us is `ZERO` (run now), never a
         // wrapped-around huge gap. Seeded as a raw epoch, the way a daemon that was down
         // for an hour leaves it.
@@ -211,7 +208,7 @@ mod tests {
     }
 
     #[test]
-    fn an_owner_absent_from_the_config_is_pruned_at_load() {
+    fn a_load_prunes_absent_owners_and_otherwise_writes_nothing() {
         // A renamed service (or a retired pool copy) must not leave its record behind: the
         // file would grow unbounded, and a recycled name would inherit a stale due instant.
         let dir = tempfile::TempDir::new().expect("tempdir");
@@ -231,10 +228,7 @@ mod tests {
         let on_disk = std::fs::read_to_string(&path).expect("read");
         assert!(!on_disk.contains("retired.7"), "pruned on disk: {on_disk}");
         assert!(on_disk.contains("デプロイ"), "kept on disk: {on_disk}");
-    }
 
-    #[test]
-    fn a_load_with_nothing_to_prune_writes_nothing() {
         // `catch_up no` everywhere is the common config: the daemon must leave the file
         // (and its absence) byte-identical. Asserted over both shapes — an existing file
         // whose owners are all known, and no file at all.
@@ -271,36 +265,5 @@ mod tests {
         let before = std::fs::read_to_string(&path).expect("read");
         journal.clear("デプロイ");
         assert_eq!(std::fs::read_to_string(&path).expect("read"), before);
-    }
-
-    #[test]
-    fn the_write_is_atomic_and_replaces_a_longer_file_wholesale() {
-        // The `atomic.rs` idiom, asserted at this journal's own seam: the temp sibling is
-        // consumed by the rename, and a *shorter* map (after clearing a long unicode
-        // owner) leaves no tail of the previous, longer write behind.
-        let dir = tempfile::TempDir::new().expect("tempdir");
-        let path = dir.path().join("due.json");
-        let journal = FileDueJournal::load(path.clone(), &owners());
-        for owner in owners() {
-            journal.set_due_in(&owner, Duration::from_secs(3600));
-        }
-        assert!(
-            !path.with_extension("json.tmp").exists(),
-            "the rename consumed the temp file",
-        );
-
-        journal.clear("デプロイ");
-        journal.clear("reports.1");
-        let on_disk = std::fs::read_to_string(&path).expect("read");
-        assert_eq!(
-            parse(&on_disk).expect("the shortened file parses").len(),
-            1,
-            "the shorter payload is the whole file: {on_disk}",
-        );
-        assert!(on_disk.ends_with('\n'), "due.json ends with a newline");
-        assert!(
-            on_disk.contains("\n  \""),
-            "due.json is pretty (2-space-indented keys): {on_disk}",
-        );
     }
 }

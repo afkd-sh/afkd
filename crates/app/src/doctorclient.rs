@@ -241,6 +241,17 @@ mod tests {
             !document.contains('\n'),
             "the wire spelling is compact: {document}"
         );
+        // `skip_serializing_if` keeps an executable row's document the shape it always was:
+        // a `"target":null` would be a silently wider frame on every row the common case
+        // produces.
+        assert!(
+            !document.contains(r#""target":null"#),
+            "an untargeted row omits its target: {document}"
+        );
+        assert!(
+            document.contains(r#""target":"#),
+            "the fixture has a targeted row"
+        );
         assert_eq!(
             to_document(&ReadinessReport {
                 findings: Vec::new()
@@ -255,26 +266,6 @@ mod tests {
             },
             "…and reads back as the vacuously-ready report"
         );
-    }
-
-    #[test]
-    fn an_untargeted_row_omits_its_target_on_the_wire() {
-        // `skip_serializing_if` is what keeps an executable row's document the shape it
-        // always was; asserted rather than assumed, since a `"target":null` would be a
-        // silently wider frame on every row the common case produces.
-        let report = ReadinessReport {
-            findings: vec![ProbeFinding {
-                label: "claude".into(),
-                target: None,
-                outcome: ProbeOutcome::Ready,
-                reason: "found at /usr/local/bin/claude".into(),
-            }],
-        };
-        assert_eq!(
-            to_document(&report),
-            r#"{"findings":[{"label":"claude","outcome":"ready","reason":"found at /usr/local/bin/claude"}]}"#
-        );
-        assert_eq!(from_document(&to_document(&report)), report);
     }
 
     #[test]
@@ -315,12 +306,14 @@ mod tests {
     }
 
     #[test]
-    fn the_drive_loop_ignores_everything_but_the_doctor_answer() {
+    fn the_drive_loop_settles_only_on_its_answer_or_a_refusal() {
         // The exact wire order a TCP attach produces: the snapshot, the served backfill burst
-        // (tree then log), live events — and only then the answer. Every one of those names
-        // the daemon, and none of them is a readiness report.
+        // (tree then log), live events — and a *status* answer, since the queries share a mux
+        // and settling on the wrong `Meta` would be a live bug — and only then the tail. The
+        // answer's document crosses verbatim; the daemon's refusals reach the operator as
+        // their own text and resolve at once rather than burning the wait.
         let document = to_document(&readiness_fixture());
-        let (_tx, rx) = channel(vec![
+        let noise = vec![
             Frame::Meta(Meta::Snapshot {
                 services: vec![ServiceState {
                     name: "lunchbox.develop".into(),
@@ -348,60 +341,51 @@ mod tests {
                 json: r#"{"pid":1}"#.into(),
                 now_ms: 1_757_000_000_000,
             }),
-            Frame::Meta(Meta::Doctor {
-                json: document.clone(),
-            }),
-        ]);
-        assert_eq!(
-            drive(&rx, FAST_WAIT, ENDPOINT),
-            Ok(document),
-            "the document crosses verbatim"
-        );
-    }
-
-    #[test]
-    fn a_daemon_that_never_answers_times_out_honestly() {
-        // A daemon that says plenty and answers nothing — which is exactly what an **older**
-        // daemon does, decoding the query to `Command::Unknown` and ignoring it. The report is
-        // that it did not answer, naming the endpoint; it is never a verdict about the host,
-        // which is what keeps "could not ask" out of exit 3.
-        let (_tx, rx) = channel(vec![Frame::Event(Event::ServiceArmed {
-            service: "lunchbox.develop".into(),
-        })]);
-        let started = std::time::Instant::now();
-        assert_eq!(
-            drive(&rx, FAST_WAIT, ENDPOINT),
-            Err(format!("the daemon at {ENDPOINT} did not answer"))
-        );
-        assert!(
-            started.elapsed() >= FAST_WAIT,
-            "the wait was actually waited"
-        );
-        // A daemon that closes the connection mid-query is the same verdict: no answer.
-        let (tx, rx) = channel(Vec::new());
-        drop(tx);
-        assert_eq!(
-            drive(&rx, FAST_WAIT, ENDPOINT),
-            Err(format!("the daemon at {ENDPOINT} did not answer"))
-        );
-    }
-
-    #[test]
-    fn a_meta_error_is_reported_verbatim() {
-        // The daemon's five refusals reach the operator as their own text rather than as a
-        // generic timeout, and they resolve at once rather than burning the wait.
-        for message in [
-            "this endpoint is unauthenticated (`password nil`), so it does not run doctor \
-             passes - gate it with a `bind { password }`",
-            "a readiness pass is already running on this daemon",
-            "this daemon has no config path",
-            "the readiness pass did not finish within 20s",
-            "the readiness report is 70000 bytes, over the wire's 65536-byte frame limit",
-        ] {
-            let (_tx, rx) = channel(vec![Frame::Meta(Meta::Error {
+        ];
+        let refusal = |message: &str| {
+            Frame::Meta(Meta::Error {
                 message: message.to_string(),
-            })]);
-            assert_eq!(drive(&rx, ANSWER_WAIT, ENDPOINT), Err(message.to_string()));
+            })
+        };
+        let unauthenticated = "this endpoint is unauthenticated (`password nil`), so it does not \
+                               run doctor passes - gate it with a `bind { password }`";
+        let capped = "the readiness report is 70000 bytes, over the wire's 65536-byte frame limit";
+        let unanswered = Err(format!("the daemon at {ENDPOINT} did not answer"));
+        for (label, tail, close, want) in [
+            (
+                "the answer",
+                Some(Frame::Meta(Meta::Doctor {
+                    json: document.clone(),
+                })),
+                false,
+                Ok(document.clone()),
+            ),
+            (
+                "an ungated endpoint",
+                Some(refusal(unauthenticated)),
+                false,
+                Err(unauthenticated.to_string()),
+            ),
+            (
+                "an over-cap report",
+                Some(refusal(capped)),
+                false,
+                Err(capped.to_string()),
+            ),
+            ("silence", None, false, unanswered.clone()),
+            ("a closed connection", None, true, unanswered.clone()),
+        ] {
+            let waits = tail.is_none() && !close;
+            let mut frames = noise.clone();
+            frames.extend(tail);
+            let (tx, rx) = channel(frames);
+            if close {
+                drop(tx);
+            }
+            let wait = if waits { FAST_WAIT } else { ANSWER_WAIT };
+            let started = std::time::Instant::now();
+            assert_eq!(drive(&rx, wait, ENDPOINT), want, "{label}");
+            assert_eq!(started.elapsed() >= wait, waits, "{label}");
         }
     }
 

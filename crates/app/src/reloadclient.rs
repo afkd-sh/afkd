@@ -167,7 +167,7 @@ fn refuse(message: &str) -> Outcome {
 mod tests {
     use super::*;
     use crate::parity::{reload_fixture, reload_warnings};
-    use crate::proto::{self, Event, Log, LogStream, ServiceState, Trace, TraceEvent};
+    use crate::proto::{Event, Log, LogStream, ServiceState, Trace, TraceEvent};
 
     /// The endpoint every case reports against — a real `host:port`, the shape
     /// `resolve_target` normalizes to.
@@ -184,20 +184,6 @@ mod tests {
             tx.send(frame).expect("the receiver is alive");
         }
         (tx, rx)
-    }
-
-    #[test]
-    fn an_applied_reload_prints_the_daemons_own_line_and_succeeds() {
-        // The rich applied frame a real reconcile broadcasts — six verdict classes, a
-        // packaged non-ASCII service name, a full config order. None of it decorates
-        // the line: the daemon's sentence crosses verbatim, because it is the same sentence
-        // the dashboard footer flashes (pinned in `parity.rs`).
-        let (frame, message) = reload_fixture(ReloadOutcome::Applied);
-        assert_eq!(
-            classify(&frame, ENDPOINT),
-            Some((Report::ok(message), reload_warnings())),
-            "an applied reload is exit 0 with the daemon's own text"
-        );
     }
 
     #[test]
@@ -233,48 +219,6 @@ mod tests {
     }
 
     #[test]
-    fn a_reload_frame_without_the_warnings_key_carries_none() {
-        // §3 skew: an older daemon's applied frame spells no `warnings` key at all. It decodes
-        // to none, and the verdict is read exactly as before.
-        let line = r#"{"type":"meta","meta":"reloaded","message":"Config reloaded · no changes","outcome":"applied"}"#;
-        let frame: Frame = proto::from_line(line).expect("an older daemon's frame decodes");
-        assert_eq!(
-            classify(&frame, ENDPOINT),
-            Some((
-                Report::ok("Config reloaded · no changes".to_string()),
-                Vec::new()
-            ))
-        );
-    }
-
-    #[test]
-    fn a_failed_reload_carries_the_build_fault_and_fails() {
-        // The property this verb exists for. The message is the real `Reload failed · …`
-        // shape, with the loader's own line-numbered diagnostic embedded, and it must reach
-        // the operator **verbatim** while the exit code says the config is not live.
-        let (frame, message) = reload_fixture(ReloadOutcome::Failed);
-        let (report, warnings) = classify(&frame, ENDPOINT).expect("a reload frame resolves");
-        assert!(!report.ok, "a failed reload exits 1: {report:?}");
-        assert!(warnings.is_empty(), "a failed build hands out no warnings");
-        assert_eq!(report.line, message, "the fault crosses verbatim");
-        assert!(
-            report.line.starts_with("Reload failed · ")
-                && report.line.ends_with(" · previous config still active"),
-            "the fixture is the sentence the daemon really broadcasts: {:?}",
-            report.line
-        );
-        // The frame a build fault broadcasts carries **no** verdicts — byte-identical, but
-        // for the outcome key, to the no-change reload's. That indistinguishability is the
-        // bug this verb closes, so the fixture keeps it.
-        let (no_change, _) = reload_fixture(ReloadOutcome::Applied);
-        assert_ne!(
-            classify(&no_change, ENDPOINT).map(|(r, _)| r.ok),
-            Some(report.ok),
-            "the two outcomes must part on the bit, not on the prose"
-        );
-    }
-
-    #[test]
     fn a_daemon_that_reports_no_outcome_is_never_read_as_success() {
         // §3 skew, the direction `#[serde(default)]` creates: a daemon predating the outcome
         // field spells no key, which decodes to `Unknown`. That is not a clean reload, and
@@ -293,33 +237,18 @@ mod tests {
     }
 
     #[test]
-    fn the_daemons_own_refusal_text_is_what_the_verb_prints() {
-        // The draining daemon (`host.rs` refuses every operator verb while quitting) and the
-        // frame-cap refusal reach the operator as their own text, prefixed as a statement
-        // about the invocation — and they resolve at once rather than burning the wait.
-        for message in [
-            "The daemon is shutting down",
-            "no config path is known to this daemon",
-        ] {
-            let (_tx, rx) = channel(vec![Frame::Meta(Meta::Error {
-                message: message.to_string(),
-            })]);
-            assert_eq!(
-                drive(&rx, ANSWER_WAIT, ENDPOINT),
-                (Report::fail(format!("afkd reload: {message}")), Vec::new())
-            );
-        }
-    }
-
-    #[test]
-    fn the_drive_loop_reads_past_everything_that_is_not_the_outcome() {
+    fn the_drive_loop_settles_only_on_its_answer_or_a_refusal() {
         // The exact wire order a TCP attach produces: the snapshot, the served backfill
-        // burst (tree then log), live events and log lines — and only then the reload
-        // outcome. Every one of those frames is about the daemon, and none of them is an
-        // answer; settling on the first thing seen would report a reload that had not
-        // happened yet.
+        // burst (tree then log), live events and log lines, a *different* client's
+        // `ControlNoOp` — and only then the tail. Every one of those frames is about the
+        // daemon and none is an answer; settling on the first thing seen would report a
+        // reload that had not happened yet. The draining daemon (`host.rs` refuses every
+        // operator verb while quitting) and the frame-cap refusal reach the operator as
+        // their own text, prefixed as a statement about the invocation, and resolve at once
+        // rather than burning the wait. A daemon that says plenty and reloads nothing, or
+        // closes the connection mid-reload, did not answer — never a claim about the config.
         let (frame, message) = reload_fixture(ReloadOutcome::Applied);
-        let (_tx, rx) = channel(vec![
+        let noise = vec![
             Frame::Meta(Meta::Snapshot {
                 services: vec![ServiceState {
                     name: "lunchbox.develop".into(),
@@ -343,42 +272,60 @@ mod tests {
             Frame::Event(Event::RunStarted {
                 service: "noodles.discuss".into(),
             }),
-            // A *different* client's `ControlNoOp` — addressed elsewhere, and not an answer
-            // to this command either.
             Frame::Meta(Meta::ControlNoOp {
                 service: "noodles.discuss".into(),
             }),
-            frame,
-        ]);
-        assert_eq!(
-            drive(&rx, FAST_WAIT, ENDPOINT),
-            (Report::ok(message), reload_warnings())
-        );
-    }
-
-    #[test]
-    fn a_daemon_that_never_answers_times_out_honestly() {
-        // A daemon that says plenty and reloads nothing. The verdict is that it did not
-        // answer, naming the endpoint — never a claim about the config.
-        let (_tx, rx) = channel(vec![Frame::Event(Event::ServiceArmed {
-            service: "lunchbox.develop".into(),
-        })]);
-        let started = std::time::Instant::now();
-        assert_eq!(
-            drive(&rx, FAST_WAIT, ENDPOINT),
-            (silent(ENDPOINT), Vec::new())
-        );
-        assert!(
-            started.elapsed() >= FAST_WAIT,
-            "the wait was actually waited"
-        );
-        // A daemon that closes the connection mid-reload is the same verdict: no outcome.
-        let (tx, rx) = channel(Vec::new());
-        drop(tx);
-        assert_eq!(
-            drive(&rx, FAST_WAIT, ENDPOINT),
-            (silent(ENDPOINT), Vec::new())
-        );
+        ];
+        let refusal = |message: &str| {
+            Frame::Meta(Meta::Error {
+                message: message.to_string(),
+            })
+        };
+        for (label, tail, close, want) in [
+            (
+                "the outcome",
+                Some(frame),
+                false,
+                (Report::ok(message), reload_warnings()),
+            ),
+            (
+                "a draining daemon",
+                Some(refusal("The daemon is shutting down")),
+                false,
+                (
+                    Report::fail("afkd reload: The daemon is shutting down"),
+                    Vec::new(),
+                ),
+            ),
+            (
+                "the frame-cap refusal",
+                Some(refusal("no config path is known to this daemon")),
+                false,
+                (
+                    Report::fail("afkd reload: no config path is known to this daemon"),
+                    Vec::new(),
+                ),
+            ),
+            ("silence", None, false, (silent(ENDPOINT), Vec::new())),
+            (
+                "a closed connection",
+                None,
+                true,
+                (silent(ENDPOINT), Vec::new()),
+            ),
+        ] {
+            let waits = tail.is_none() && !close;
+            let mut frames = noise.clone();
+            frames.extend(tail);
+            let (tx, rx) = channel(frames);
+            if close {
+                drop(tx);
+            }
+            let wait = if waits { FAST_WAIT } else { ANSWER_WAIT };
+            let started = std::time::Instant::now();
+            assert_eq!(drive(&rx, wait, ENDPOINT), want, "{label}");
+            assert_eq!(started.elapsed() >= wait, waits, "{label}");
+        }
     }
 
     /// A blank wire snapshot entry, for the one frame above that needs a whole

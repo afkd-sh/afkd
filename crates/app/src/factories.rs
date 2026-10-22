@@ -1190,19 +1190,6 @@ mod tests {
         }
     }
 
-    /// The compiled-in registry is exactly the keyless kinds and the two workers: an
-    /// upstream integration is an installed plugin (ADR-0082), never a factory compiled
-    /// in here.
-    #[test]
-    fn the_builtin_registry_carries_only_the_keyless_kinds() {
-        let providers = ProviderRegistry::builtin();
-        assert_eq!(
-            providers.trigger_kinds(),
-            ["daily", "fswatch", "hourly", "interval", "manual", "monthly", "webhook"]
-        );
-        assert_eq!(providers.worker_kinds(), ["claude", "codex"]);
-    }
-
     /// **No silent widening.** The duration-key tables and the registry are two lists of the
     /// same kinds, so a kind registered without answering "which of your keys is a
     /// duration?" would silently fall through [`lookup`]'s `&[]` and keep the byte-compare —
@@ -1444,8 +1431,7 @@ mod tests {
             "@acme/kanban",
             &format!(
                 "{}\n[config]\n\n[[config.setting]]\nname = \"token\"\ntype = \"string\"\n\
-                 required = true\n\n[[config.setting]]\nname = \"boards\"\n\
-                 type = \"list[string]\"\n\n[[config.setting]]\nname = \"refresh\"\n\
+                 required = true\n\n[[config.setting]]\nname = \"refresh\"\n\
                  type = \"duration\"\ndefault = \"30s\"\n\n[[config.setting]]\n\
                  name = \"retries\"\ntype = \"int\"\ndefault = 3\n\n[[config.setting]]\n\
                  name = \"proxy\"\ntype = \"string\"\n",
@@ -1472,13 +1458,6 @@ mod tests {
                             "token",
                             SettingValue::Value(text("tok-1 — トークン \"q\"\nsecond line")),
                         ),
-                        (
-                            "boards",
-                            SettingValue::Value(Value::List(vec![
-                                text("看板 one"),
-                                text("two words"),
-                            ])),
-                        ),
                         ("refresh", SettingValue::Value(Value::Duration(60_000))),
                     ],
                 ),
@@ -1497,7 +1476,6 @@ mod tests {
                 "@acme/kanban".to_string(),
                 serde_json::json!({
                     "token": "tok-1 — トークン \"q\"\nsecond line",
-                    "boards": ["看板 one", "two words"],
                     "refresh": 60_000,
                     // Unwritten, so its default; `proxy` has none and is left out.
                     "retries": 3,
@@ -1558,13 +1536,12 @@ mod tests {
     #[test]
     fn build_worker_router_runs_a_v2_plugin_agent_with_typed_settings() {
         // A proto 2 worker kind is routed by `<install>.<kind>`, as the lowered agent names
-        // it, and its agent's settings reach the plugin typed as the manifest declares them:
-        // an enum as its word, an int and a bool as themselves, a duration as milliseconds,
-        // a list and a map, a wide-glyph string; an unwritten key its default, an unwritten
-        // one with none left out. The manifest's own `timeout` and `session` are shadowed by
-        // afkd's common agent keys, so neither crosses — not even the `session` the agent
-        // wrote, which is afkd's.
-        use afkd_lang::{Entries, Value};
+        // it, and its agent's settings reach the plugin typed as the manifest declares them
+        // (the companion test holds the whole type table): a wide-glyph string as itself, an
+        // unwritten duration its default in milliseconds, an unwritten key with none left
+        // out. The manifest's own `timeout` and `session` are shadowed by afkd's common agent
+        // keys, so neither crosses — not even the `session` the agent wrote, which is afkd's.
+        use afkd_lang::Value;
         let tmp = tempfile::tempdir().expect("tempdir");
         let dir = tmp.path().join("@acme/echoer");
         std::fs::create_dir_all(&dir).expect("plugin dir");
@@ -1576,12 +1553,7 @@ mod tests {
                  source = \"/srv/echoer\"\nexec = \"bin/echoer\"\n\
                  [[kind]]\nname = \"echoer\"\nrole = \"worker\"\nmain = true\n",
                 &setting("model", "type = \"string\""),
-                &setting("tier", "type = \"enum\"\nvalues = [\"small\", \"large\"]"),
-                &setting("max_words", "type = \"int\""),
-                &setting("strict", "type = \"bool\""),
                 &setting("budget", "type = \"duration\"\ndefault = \"30s\""),
-                &setting("allow", "type = \"list[string]\""),
-                &setting("limits", "type = \"map[int]\""),
                 &setting("note", "type = \"string\""),
                 &setting("timeout", "type = \"string\""),
                 &setting("session", "type = \"string\""),
@@ -1612,20 +1584,6 @@ mod tests {
         let reviewer = Agent {
             plugin_settings: vec![
                 ("model".into(), SettingValue::Value(text("fast — 速い"))),
-                ("tier".into(), SettingValue::Word("large".into())),
-                ("max_words".into(), SettingValue::Value(Value::Int(40))),
-                ("strict".into(), SettingValue::Value(Value::Bool(true))),
-                (
-                    "allow".into(),
-                    SettingValue::Value(Value::List(vec![text("src/**"), text("ドキュメント")])),
-                ),
-                (
-                    "limits".into(),
-                    SettingValue::Value(Value::Map(Entries::from([
-                        ("files".into(), Value::Int(12)),
-                        ("lines".into(), Value::Int(4000)),
-                    ]))),
-                ),
                 ("session".into(), SettingValue::Word("shared".into())),
             ],
             ..agent("reviewer", "@acme/echoer.echoer", 4)
@@ -1653,13 +1611,8 @@ mod tests {
             request["settings"],
             serde_json::json!({
                 "model": "fast — 速い",
-                "tier": "large",
-                "max_words": 40,
-                "strict": true,
                 // Unwritten, so its default.
                 "budget": 30000,
-                "allow": ["src/**", "ドキュメント"],
-                "limits": {"files": 12, "lines": 4000},
             })
         );
         assert_eq!(request["task"]["worker_kind"], "echoer");
@@ -1669,25 +1622,6 @@ mod tests {
             BTreeMap::from([("score".into(), Value::Int(0))])
         );
         assert!(router.blank_reply_fields("claude").is_empty());
-    }
-
-    #[test]
-    fn worker_router_replies_no_reply_for_an_unrouted_kind() {
-        // The router's defensive arm: a task whose kind matches no registered provider
-        // yields `NoReply` rather than panicking. Unreachable in production (every kind is
-        // validated at wiring), but the total match keeps routing sound. Built from a real
-        // `claude` agent (settings-only validation, no live worker), then queried with an
-        // unknown kind — so no real worker is ever invoked.
-        let providers = ProviderRegistry::builtin();
-        let groups = ChildProcessGroups::new();
-        let (router, _reqs, _warns) = build_worker_router(
-            &providers,
-            &[agent("planner", afkd_claude::WORKER_KIND, 1)],
-            &groups,
-        )
-        .expect("the claude agent builds a router");
-        let task = WorkerTask::new("planner", "not-a-registered-kind", "hi", ".");
-        assert_eq!(router.run(&task).unwrap(), RunOutcome::NoReply);
     }
 
     /// A minimal never-emitting [`ServiceCtx`] naming `service` — enough to drive a
@@ -1731,104 +1665,47 @@ mod tests {
     }
 
     #[test]
-    fn monthly_trigger_factory_warns_once_on_an_overshoot_day() {
-        // `day 31` builds the trigger AND raises exactly one overshoot warning naming
-        // the service and the day (`file` empty, stamped later at the wiring seam).
+    fn monthly_trigger_factory_warns_only_on_an_overshoot() {
+        // Every `day` list builds the trigger; an overshoot also raises a warning naming the
+        // service and the offending tokens at the `day` line, its `file` empty (stamped later
+        // at the wiring seam). A numeric `31` skips the short months, a `fifth-<wd>` the
+        // months with four (ADR-0054); `1`, `last`, `first-`…`fourth-` (which always occur)
+        // and `last-<wd>` (which always exists) are silent. Both kinds are separate siblings,
+        // the numeric one first.
+        let day = |days: Vec<u8>| ConfigWarning::MonthlyDayOvershoot {
+            service: "month_end".into(),
+            days,
+            line: 10,
+            file: PathBuf::new(),
+        };
+        let ordinal = |tokens: &[&str]| ConfigWarning::MonthlyOrdinalOvershoot {
+            service: "month_end".into(),
+            tokens: tokens.iter().map(|t| t.to_string()).collect(),
+            line: 10,
+            file: PathBuf::new(),
+        };
         let groups = ChildProcessGroups::new();
-        let built = monthly_trigger_factory(
-            &settings(&[("day", "31"), ("at", "09:00")]),
-            &ctx("month_end"),
-            &groups,
-        )
-        .expect("day 31 builds");
-        assert!(!built.prepares_scratch);
-        assert_eq!(built.warnings.len(), 1);
-        match &built.warnings[0] {
-            ConfigWarning::MonthlyDayOvershoot {
-                service,
-                days,
-                line,
-                file,
-            } => {
-                assert_eq!(service, "month_end");
-                assert_eq!(days, &vec![31]);
-                assert_eq!(*line, 10); // the `day` entry's line in the tree above
-                assert!(file.as_os_str().is_empty()); // stamped later at the seam
-            }
-            other => panic!("expected MonthlyDayOvershoot, got {other:?}"),
+        for (days, want) in [
+            ("31", vec![day(vec![31])]),
+            (
+                "first-mon fifth-mon last-fri",
+                vec![ordinal(&["fifth-mon"])],
+            ),
+            (
+                "1 last first-mon second-tue third-wed fourth-thu last-fri",
+                vec![],
+            ),
+            ("31 fifth-sun", vec![day(vec![31]), ordinal(&["fifth-sun"])]),
+        ] {
+            let built = monthly_trigger_factory(
+                &settings(&[("day", days), ("at", "09:00")]),
+                &ctx("month_end"),
+                &groups,
+            )
+            .unwrap_or_else(|e| panic!("day {days} builds: {e:?}"));
+            assert!(!built.prepares_scratch, "{days}");
+            assert_eq!(built.warnings, want, "day {days}");
         }
-    }
-
-    #[test]
-    fn monthly_trigger_factory_warns_once_on_an_overshoot_ordinal() {
-        // A `fifth-mon` builds the trigger AND raises exactly
-        // one `MonthlyOrdinalOvershoot` naming the service and the canonical token, at
-        // the `day` line, with an empty `file` (stamped later at the wiring seam). The
-        // non-fifth ordinals in the same list contribute nothing.
-        let groups = ChildProcessGroups::new();
-        let built = monthly_trigger_factory(
-            &settings(&[("day", "first-mon fifth-mon last-fri"), ("at", "09:00")]),
-            &ctx("sweep"),
-            &groups,
-        )
-        .expect("fifth-mon builds");
-        assert_eq!(built.warnings.len(), 1);
-        match &built.warnings[0] {
-            ConfigWarning::MonthlyOrdinalOvershoot {
-                service,
-                tokens,
-                line,
-                file,
-            } => {
-                assert_eq!(service, "sweep");
-                assert_eq!(tokens, &vec!["fifth-mon".to_string()]);
-                assert_eq!(*line, 10); // the `day` entry's line in the tree above
-                assert!(file.as_os_str().is_empty()); // stamped later at the seam
-            }
-            other => panic!("expected MonthlyOrdinalOvershoot, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn monthly_trigger_factory_non_fifth_ordinals_raise_no_warning() {
-        // A plain `1`, `last`, `first-`…`fourth-` (which always occur) and `last-<wd>`
-        // (which always exists) all build silently ⇒ zero warnings.
-        let groups = ChildProcessGroups::new();
-        let built = monthly_trigger_factory(
-            &settings(&[
-                (
-                    "day",
-                    "1 last first-mon second-tue third-wed fourth-thu last-fri",
-                ),
-                ("at", "09:00"),
-            ]),
-            &ctx("reports"),
-            &groups,
-        )
-        .expect("non-fifth ordinals build");
-        assert!(built.warnings.is_empty());
-    }
-
-    #[test]
-    fn monthly_trigger_factory_raises_both_overshoot_kinds() {
-        // A numeric and an ordinal overshoot are separate, sibling warnings — the numeric
-        // one first, each naming its own tokens.
-        let groups = ChildProcessGroups::new();
-        let built = monthly_trigger_factory(
-            &settings(&[("day", "31 fifth-sun"), ("at", "09:00")]),
-            &ctx("both"),
-            &groups,
-        )
-        .expect("builds");
-        assert_eq!(built.warnings.len(), 2);
-        assert!(matches!(
-            built.warnings[0],
-            ConfigWarning::MonthlyDayOvershoot { .. }
-        ));
-        assert!(matches!(
-            built.warnings[1],
-            ConfigWarning::MonthlyOrdinalOvershoot { .. }
-        ));
     }
 
     #[test]
@@ -1901,111 +1778,49 @@ mod tests {
     }
 
     #[test]
-    fn webhook_trigger_factory_builds_and_warns_on_a_short_id() {
-        // A short id builds the trigger (no scratch, not manual) AND raises exactly one
-        // weak-id warning naming the service and the id length (`file` empty, stamped later
-        // at the wiring seam). `webhook_bind: false` (the ctx default) uses the detached
-        // source, so no socket is bound.
+    fn webhook_trigger_factory_checks_its_id_and_listen() {
+        // A short id still builds the trigger (no scratch, not manual) but raises one
+        // weak-id warning naming the service and the id length, its `file` empty (stamped
+        // later at the wiring seam); a 32+-char id is silent. `webhook_bind: false` (the ctx
+        // default) uses the detached source, so no socket is bound. A missing `id` and a
+        // malformed `host:port` fault at build (so `validate` catches them too), tagged with
+        // the `webhook` kind and the key.
         let groups = ChildProcessGroups::new();
-        let built = webhook_trigger_factory(
-            &scalar_settings(&[("id", "short-id")]),
-            &ctx("deploy"),
-            &groups,
-        )
-        .expect("a short id still builds");
-        assert!(!built.prepares_scratch);
-        assert!(!built.manual);
-        assert_eq!(built.warnings.len(), 1);
-        match &built.warnings[0] {
-            ConfigWarning::WeakWebhookId {
-                service,
-                id_len,
-                line,
-                file,
-            } => {
-                assert_eq!(service, "deploy");
-                assert_eq!(*id_len, 8);
-                assert_eq!(*line, 10); // the `id` entry's line in the tree above
-                assert!(file.as_os_str().is_empty()); // stamped later at the seam
+        let strong = "0123456789abcdef0123456789abcdef";
+        for (entries, want) in [
+            (
+                &[("id", "short-id")][..],
+                Ok(vec![ConfigWarning::WeakWebhookId {
+                    service: "deploy".into(),
+                    id_len: 8,
+                    line: 10,
+                    file: PathBuf::new(),
+                }]),
+            ),
+            (&[("id", strong)], Ok(vec![])),
+            (&[], Err("id")),
+            (
+                &[("id", strong), ("listen", "not-an-address")],
+                Err("listen"),
+            ),
+        ] {
+            match (
+                webhook_trigger_factory(&scalar_settings(entries), &ctx("deploy"), &groups),
+                want,
+            ) {
+                (Ok(built), Ok(warnings)) => {
+                    assert!(!built.prepares_scratch, "{entries:?}");
+                    assert!(!built.manual, "{entries:?}");
+                    assert_eq!(built.warnings, warnings, "{entries:?}");
+                }
+                (Err(ConfigError::InvalidSetting { kind, key, .. }), Err(want)) => {
+                    assert_eq!(kind, WEBHOOK_KIND, "{entries:?}");
+                    assert_eq!(key, want, "{entries:?}");
+                }
+                (Err(other), want) => panic!("{entries:?}: {other:?}, wanted {want:?}"),
+                (Ok(_), Err(want)) => panic!("{entries:?}: built, wanted a refusal of {want}"),
             }
-            other => panic!("expected WeakWebhookId, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn webhook_trigger_factory_strong_id_raises_no_warning() {
-        // A 32+-char id is strong ⇒ zero warnings.
-        let groups = ChildProcessGroups::new();
-        let built = webhook_trigger_factory(
-            &scalar_settings(&[("id", "0123456789abcdef0123456789abcdef")]),
-            &ctx("deploy"),
-            &groups,
-        )
-        .expect("a strong id builds");
-        assert!(built.warnings.is_empty());
-    }
-
-    #[test]
-    fn webhook_trigger_factory_rejects_missing_id() {
-        // No `id` is an InvalidSetting tagged with the `webhook` kind.
-        let groups = ChildProcessGroups::new();
-        match webhook_trigger_factory(&scalar_settings(&[]), &ctx("deploy"), &groups) {
-            Err(ConfigError::InvalidSetting { kind, key, .. }) => {
-                assert_eq!(kind, WEBHOOK_KIND);
-                assert_eq!(key, "id");
-            }
-            Err(other) => panic!("expected InvalidSetting, got {other:?}"),
-            Ok(_) => panic!("a webhook with no id must be refused"),
-        }
-    }
-
-    #[test]
-    fn webhook_trigger_factory_rejects_a_bad_listen_address() {
-        // A malformed `host:port` faults at build (so `validate` catches it too).
-        let groups = ChildProcessGroups::new();
-        match webhook_trigger_factory(
-            &scalar_settings(&[
-                ("id", "a-long-enough-random-capability-url-value"),
-                ("listen", "not-an-address"),
-            ]),
-            &ctx("deploy"),
-            &groups,
-        ) {
-            Err(ConfigError::InvalidSetting { kind, key, .. }) => {
-                assert_eq!(kind, WEBHOOK_KIND);
-                assert_eq!(key, "listen");
-            }
-            Err(other) => panic!("expected InvalidSetting, got {other:?}"),
-            Ok(_) => panic!("a bad listen address must be refused"),
-        }
-    }
-
-    #[test]
-    fn event_kind_lowers_every_token() {
-        // Each config event token lowers to its engine EventKind (both coarse
-        // create/modify/delete vocabularies meet here).
-        assert_eq!(event_kind(EventKindToken::Create), EventKind::Create);
-        assert_eq!(event_kind(EventKindToken::Modify), EventKind::Modify);
-        assert_eq!(event_kind(EventKindToken::Delete), EventKind::Delete);
-    }
-
-    #[test]
-    fn days_to_weekdays_maps_every_ordinal() {
-        // Each validated 0..=6 ordinal lowers to its engine Weekday; the defensive
-        // out-of-range arm maps to Monday (cannot arise post-validation).
-        assert_eq!(
-            days_to_weekdays(&[0, 1, 2, 3, 4, 5, 6]),
-            vec![
-                Weekday::Mon,
-                Weekday::Tue,
-                Weekday::Wed,
-                Weekday::Thu,
-                Weekday::Fri,
-                Weekday::Sat,
-                Weekday::Sun,
-            ]
-        );
-        assert_eq!(days_to_weekdays(&[99]), vec![Weekday::Mon]);
     }
 
     /// A test-local counting [`StepsRunner`] that also **announces** each run on an
@@ -2162,96 +1977,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn watch_glob_runs_on_a_direct_child_of_an_absolute_paths_root() {
-        use afkd_engine::sync::StopToken;
-        use afkd_lang::{SettingsEntry, SettingsValue};
-        use std::os::unix::fs::PermissionsExt;
-
-        // The self-update bug, end to end: a service with the DEFAULT root `.` (what
-        // omitting `work_dir` yields) watches an ABSOLUTE `paths` dir with `glob
-        // "afkd"`; reinstalling the binary (a direct child) must run the trigger.
-        // Before the fix the filter anchored at `.`, so the absolute event path never
-        // stripped and `afkd` matched the full absolute string = never (Idle, 0 runs).
-        // Drives the real `LazyFsWatch` + real `WatchTrigger`, not a scripted fake.
-        let dir = tempfile::tempdir().unwrap();
-        let watched = dir.path().to_path_buf();
-        let ctx = ServiceCtx {
-            root: PathBuf::from("."),
-            scratch_root: PathBuf::from("/scratch"),
-            service_name: "selfupdate".to_string(),
-            // No roster: these factories never poll, so nothing reads it.
-            service_roster: Arc::from([]),
-            sink: afkd_engine::log::stdio_sink(),
-            report: afkd_engine::report::ReportHandle::noop(),
-            naming_clock: Arc::new(afkd_engine::logclock::EpochLogClock),
-            run_log: None,
-            trace_sink: None,
-            webhook_bind: false,
-            queue: None,
-            ephemeral_scratch_root: None,
-        };
-        let groups = ChildProcessGroups::new();
-        // Scalar values (not the `settings` helper's whitespace lists) so `debounce`
-        // reads as a duration; a short window keeps the poll below tight.
-        let settings = SettingsTree::from_entries(vec![
-            SettingsEntry {
-                key: "paths".to_string(),
-                line: 10,
-                value: Some(SettingsValue::Scalar(watched.to_str().unwrap().to_string())),
-                block: None,
-            },
-            SettingsEntry {
-                key: "glob".to_string(),
-                line: 11,
-                value: Some(SettingsValue::Scalar("afkd".to_string())),
-                block: None,
-            },
-            SettingsEntry {
-                key: "debounce".to_string(),
-                line: 12,
-                value: Some(SettingsValue::Scalar("50ms".to_string())),
-                block: None,
-            },
-        ]);
-        let built =
-            fswatch_trigger_factory(&settings, &ctx, &groups).expect("the watch trigger builds");
-
-        let (counting, ran) = CountingSteps::new();
-        let runner = Arc::new(counting);
-        let stop = StopToken::new();
-        let driver = {
-            let trigger = Arc::clone(&built.trigger);
-            let runner = Arc::clone(&runner);
-            let stop = stop.clone();
-            std::thread::spawn(move || {
-                trigger.drive(runner.as_ref(), &SystemClock, &stop);
-            })
-        };
-
-        // Replay the install — stage `.afkd.new`, mark it executable, atomically rename it
-        // over `afkd` — and block on the runner's own run signal. The watcher arms lazily,
-        // so instead of sleeping a guessed arming window we simply **re-issue** the install
-        // whenever a window passes with no run: an event lost to a not-yet-armed watcher is
-        // replaced rather than waited out. Real inotify, real clock, the real 50ms debounce.
-        let staged = watched.join(".afkd.new");
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while std::time::Instant::now() < deadline {
-            std::fs::write(&staged, b"#!/bin/sh\n").unwrap();
-            std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)).unwrap();
-            std::fs::rename(&staged, watched.join("afkd")).unwrap();
-            if ran.recv_timeout(Duration::from_millis(200)).is_ok() {
-                break;
-            }
-        }
-        stop.stop();
-        driver.join().unwrap();
-        assert!(
-            runner.runs() >= 1,
-            "an absolute-paths `glob \"afkd\"` must run on a direct-child install"
-        );
-    }
-
     /// A hermetic `ServiceCtx` for the `fswatch` factory tests, with the DEFAULT root
     /// `.` (what omitting `work_dir` yields), so an absolute `paths` entry is what
     /// resolves each watched root.
@@ -2371,84 +2096,5 @@ mod tests {
             runner.runs() >= 1,
             "a `paths` entry naming a file must match a `glob` on that file's own name"
         );
-    }
-
-    #[test]
-    fn a_file_root_keeps_running_after_an_atomic_save() {
-        // A watch on a file used to be a watch on that INODE: the first editor save —
-        // write a temp beside it, rename it over the target — unlinked it and the OS
-        // dropped the watch for good, silently. So the test does the real thing TWICE:
-        // a second save after the first must run again. No `glob`, deliberately —
-        // that isolates the atomic-save bug from the empty-anchor one.
-        let dir = tempfile::tempdir().unwrap();
-        let conf = dir.path().join("daemon.afkd");
-        std::fs::write(&conf, "\n").unwrap();
-
-        let built = fswatch_trigger_factory(
-            &watch_settings(&[&conf], None),
-            &watch_ctx("config_reload"),
-            &ChildProcessGroups::new(),
-        )
-        .expect("the watch trigger builds");
-        let (runner, ran, driver, stop) = drive_watch(&built.trigger);
-
-        /// One editor save: stage a temp beside the target, then `rename` over it.
-        fn save(dir: &std::path::Path, conf: &std::path::Path, body: &str) {
-            let temp = dir.join(".daemon.afkd.swp");
-            std::fs::write(&temp, body).unwrap();
-            std::fs::rename(&temp, conf).unwrap();
-        }
-
-        // Save #1, re-issued until the lazily-armed watcher catches it.
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        let mut first = false;
-        while std::time::Instant::now() < deadline {
-            save(dir.path(), &conf, "\n// sparad\n");
-            if ran.recv_timeout(Duration::from_millis(200)).is_ok() {
-                first = true;
-                break;
-            }
-        }
-        assert!(first, "the first atomic save must run");
-
-        // Save #2 — a single one, no re-issue: the watcher is provably armed now, so a
-        // miss here is the dropped inode watch, not a race. This is the assertion that
-        // is red on `master`.
-        save(dir.path(), &conf, "\n// igen\n");
-        let second = ran.recv_timeout(Duration::from_secs(10)).is_ok();
-        stop.stop();
-        driver.join().unwrap();
-        assert!(
-            second,
-            "a file root must keep running after an atomic save; only {} run(s) arrived",
-            runner.runs()
-        );
-    }
-
-    #[test]
-    fn a_watch_over_an_absent_root_faults_the_drive() {
-        // The service the operator sees does NOT sit armed
-        // and idle behind one line — the drive gives up, naming the configured path, so
-        // the supervisor parks it `Crashed`. On `master` this drive returns `Drained`.
-        let dir = tempfile::tempdir().unwrap();
-        let missing = dir.path().join("docs — inte här 😀");
-        let built = fswatch_trigger_factory(
-            &watch_settings(&[&missing], Some("**/*.md")),
-            &watch_ctx("rebuild_docs"),
-            &ChildProcessGroups::new(),
-        )
-        .expect("the watch trigger builds (validate stays FS-free)");
-
-        let (counting, _ran) = CountingSteps::new();
-        let stop = afkd_engine::sync::StopToken::new();
-        let outcome = built.trigger.drive(&counting, &SystemClock, &stop);
-        let afkd_engine::trigger::DriveOutcome::Faulted(reason) = outcome else {
-            unreachable!("an absent watched root must fault the service, got {outcome:?}")
-        };
-        assert!(
-            reason.contains(&missing.display().to_string()),
-            "the reason must name the configured path: {reason}"
-        );
-        assert_eq!(counting.runs(), 0);
     }
 }

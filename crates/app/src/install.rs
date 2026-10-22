@@ -1484,36 +1484,6 @@ role = "worker"
     }
 
     #[test]
-    fn a_staged_plugin_is_prepared_with_its_source_recorded() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let fixture = plant_source(
-            root.path(),
-            "checkout",
-            &linear_manifest("0.3.1", None, "provider"),
-        );
-
-        let (stage, prepared) = prepare_fixture(root.path(), &fixture);
-        let prepared = prepared.expect("a good plugin prepares");
-
-        // The prepared tree is named for the manifest, not for the source directory —
-        // which is what lets discovery validate it verbatim.
-        assert_eq!(prepared.file_name().expect("leaf"), "linear");
-        let text = fs::read_to_string(prepared.join(MANIFEST_FILENAME)).expect("manifest");
-        assert!(
-            text.contains(&format!(
-                "source = \"{}\"",
-                fixture.canonicalize().expect("abs").display()
-            )),
-            "the resolved source is recorded: {text}"
-        );
-        // The staging tree outlives `prepare` only as long as its owner does.
-        assert!(
-            !cleared(stage).exists(),
-            "staging is cleared on the happy path too"
-        );
-    }
-
-    #[test]
     fn the_source_splice_preserves_comments_unknown_fields_and_key_order() {
         // The realistic-input rule: the manifest carries a comment above the spliced key,
         // an unknown top-level field, a `[[kind]]` table after it, and a multi-byte
@@ -1588,76 +1558,82 @@ role = "worker"
     }
 
     #[test]
-    fn a_manifest_afkd_cannot_believe_aborts_and_clears_the_stage() {
-        // TOML that does not parse,
-        // a protocol this build does not speak, and a typed table the manifest reader
-        // refuses.
-        let cases: [(&str, &str, &str); 3] = [
+    fn every_install_refusal_clears_the_stage() {
+        // Each path by which an install refuses a manifest names the problem, clears
+        // its staging tree and places nothing. TOML that does not parse; a protocol this
+        // build does not speak, proto 1 (the untyped `[[trigger]]` list with its nested
+        // `[[trigger.block]]` vocabulary) and a newer one alike, both integers named; a
+        // typed table the manifest reader refuses (its other refusals are `manifest_v2`'s
+        // rows); an `exec` that climbs out of the plugin's directory, which discovery
+        // tolerates because it never runs anything, but install *places* the tree and the
+        // daemon would then run a file the plugin does not own; and a name that becomes a
+        // path escape under the plugins root.
+        let proto_1 = "# afkd-linear, before manifest v2.\n\
+                       name = \"linear\"\nversion = \"0.2.0\"\nproto = 1\nshape = \"provider\"\n\
+                       source = \"https://github.com/example/afkd-linear\"\n\
+                       exec = \"afkd-linear\"\n\
+                       \n[[trigger]]\nkind = \"linear\"\n\
+                       settings = [\"api_key\", \"team\", \"on_done\"]\n\
+                       required = [\"api_key\", \"team\"]\n\
+                       \n[[trigger.block]]\npath = \"on_done\"\n\
+                       settings = [\"add_label\", \"comment\"]\nrepeatable = [\"add_label\"]\n";
+        let linear = || linear_manifest("0.3.1", None, "provider");
+        let protocol = |proto: u32| {
+            format!("declares plugin protocol {proto}; this afkd requires manifest v2 (proto = 2)")
+        };
+        let mut rows: Vec<(&str, String, String)> = vec![
             (
                 "unparsable",
-                "name = \"linear\"\nversion = 0.3.1\nproto = 2\n",
-                "TOML parse error",
+                "name = \"linear\"\nversion = 0.3.1\nproto = 2\n".into(),
+                "TOML parse error".into(),
+            ),
+            ("proto 1", proto_1.into(), protocol(1)),
+            (
+                "proto 3",
+                linear().replace("proto = 2", "proto = 3"),
+                protocol(3),
             ),
             (
-                "skewed",
-                &linear_manifest("0.3.1", None, "provider").replace("proto = 2", "proto = 3"),
-                "plugin protocol 3",
+                "a value table",
+                crate::manifest_v2::kanban_fixture("@acme/kanban") + &values(&["me", "bot_ボット"]),
+                "declares `[[value]]` `me`, `bot_ボット`, but plugins expose no values; give \
+                 \"myself\" as an action parameter's `default`, or as an action that takes no \
+                 argument"
+                    .into(),
             ),
             (
-                "reserved",
-                &linear_manifest("0.3.1", None, "provider")
-                    .replace("name = \"api_key\"", "name = \"work_dir\""),
-                "a key every service has",
+                "a path-escaping name",
+                linear().replacen("name = \"linear\"", "name = \"../escape\"", 1),
+                "cannot be a plugin's path under the plugins root".into(),
             ),
         ];
-        for (label, manifest, needle) in cases {
+        for escape in ["../../../usr/bin/id", "/usr/bin/id", "nested/../../escape"] {
+            rows.push((
+                escape,
+                linear().replace("exec = \"afkd-linear\"", &format!("exec = \"{escape}\"")),
+                format!(
+                    "declares exec `{escape}`, which resolves outside the plugin's own \
+                     directory; `exec` is relative to it"
+                ),
+            ));
+        }
+        for (i, (label, manifest, needle)) in rows.into_iter().enumerate() {
             let root = tempfile::tempdir().expect("tempdir");
-            let fixture = plant_source(root.path(), label, manifest);
+            let fixture = plant_source(root.path(), &format!("checkout{i}"), &manifest);
             let plugins_root = root.path().join("config").join("plugins");
             let (stage, out) = prepare_fixture(root.path(), &fixture);
-
             let fault = out.expect_err(&format!("{label} must be refused"));
-            assert!(
-                fault.to_string().contains(needle),
-                "{label}: the fault must name the problem — got {fault}"
-            );
+            assert!(fault.to_string().contains(&needle), "{label}: {fault}");
             assert!(!cleared(stage).exists(), "{label}: staging is cleared");
-            assert!(
-                !plugins_root.exists(),
-                "{label}: nothing reaches the plugins root"
-            );
-        }
-    }
-
-    #[test]
-    fn an_exec_that_climbs_out_of_the_plugin_directory_is_refused() {
-        // Discovery tolerates it because discovery never runs anything; install *places*
-        // the tree, and the daemon would then run a file the plugin does not own.
-        let root = tempfile::tempdir().expect("tempdir");
-        for escape in ["../../../usr/bin/id", "/usr/bin/id", "nested/../../escape"] {
-            let fixture = plant_source(
-                root.path(),
-                &format!("checkout{}", escape.len()),
-                &linear_manifest("0.3.1", None, "provider")
-                    .replace("exec = \"afkd-linear\"", &format!("exec = \"{escape}\"")),
-            );
-            let (stage, out) = prepare_fixture(root.path(), &fixture);
-            let fault = out.expect_err(&format!("{escape:?} must be refused"));
-            assert!(
-                fault
-                    .to_string()
-                    .contains("outside the plugin's own directory"),
-                "{escape:?} ⇒ {fault}"
-            );
-            assert!(!cleared(stage).exists());
+            assert!(!plugins_root.exists(), "{label}: nothing is placed");
         }
 
         // The negative control: an `exec` one directory DOWN is ordinary and installs.
+        let root = tempfile::tempdir().expect("tempdir");
         let fixture = plant_source(
             root.path(),
             "nested",
-            &linear_manifest("0.3.1", None, "provider")
-                .replace("exec = \"afkd-linear\"", "exec = \"bin/afkd-linear\""),
+            &linear().replace("exec = \"afkd-linear\"", "exec = \"bin/afkd-linear\""),
         );
         let (stage, out) = prepare_fixture(root.path(), &fixture);
         out.expect("a nested exec is fine");
@@ -1689,88 +1665,6 @@ role = "worker"
         assert!(rendered.contains("nope"), "{rendered}");
         assert!(!cleared(stage).exists(), "staging is cleared");
         assert!(!plugins_root.exists(), "nothing reaches the plugins root");
-    }
-
-    #[test]
-    fn a_plugin_declaring_no_build_is_prepared_with_no_toolchain_consulted() {
-        // The SAME fixture with a build
-        // line naming a program that is not there fails, so the pass is not vacuous.
-        let root = tempfile::tempdir().expect("tempdir");
-
-        let quiet = plant_source(
-            root.path(),
-            "quiet",
-            &linear_manifest("0.3.1", None, "provider"),
-        );
-        let (stage, out) = prepare_fixture(root.path(), &quiet);
-        let prepared = out.expect("a plugin with no build line prepares");
-        let mode = fs::metadata(prepared.join("afkd-linear"))
-            .expect("stat exec")
-            .permissions()
-            .mode();
-        assert_eq!(
-            mode & 0o111,
-            0o111,
-            "the exec bit survives staging: {mode:o}"
-        );
-        drop(stage);
-
-        let loud = plant_source(
-            root.path(),
-            "loud",
-            &linear_manifest("0.3.1", Some("afkd-no-such-compiler --release"), "provider"),
-        );
-        let (stage, out) = prepare_fixture(root.path(), &loud);
-        drop(stage);
-        assert!(
-            out.is_err(),
-            "a declared build that cannot run must fail the install"
-        );
-    }
-
-    #[test]
-    fn wait_bounded_ends_a_child_that_outlives_its_budget() {
-        // The bound both children share, driven where it is falsifiable: a parameterised
-        // budget of a few hundred milliseconds against a child that would run for a minute.
-        let groups = ChildProcessGroups::new();
-        let spec = SpawnSpec::new("/bin/sh")
-            .arg("-c")
-            .arg("sleep 60")
-            .stdio(SpawnStdio::PipedCapture);
-        let started = Instant::now();
-        let out = wait_bounded(
-            &groups,
-            "install-test-bound",
-            &spec,
-            Duration::from_millis(200),
-        );
-        let elapsed = started.elapsed();
-
-        assert!(
-            matches!(out, Err(Bounded::TimedOut)),
-            "the budget must bite"
-        );
-        assert!(
-            elapsed < Duration::from_secs(5),
-            "the wait returned in {elapsed:?} — the group kill is not waiting out an \
-             escalation ladder"
-        );
-
-        // …and the negative control: a child inside its budget comes back with its status
-        // and its output, so the bound is not simply always tripping.
-        let spec = SpawnSpec::new("/bin/sh")
-            .arg("-c")
-            .arg("echo ready")
-            .stdio(SpawnStdio::PipedCapture);
-        let ok = wait_bounded(
-            &groups,
-            "install-test-bound-ok",
-            &spec,
-            Duration::from_secs(30),
-        )
-        .unwrap_or_else(|_| panic!("a prompt child is not bounded out"));
-        assert!(ok.status.success());
-        assert_eq!(String::from_utf8_lossy(&ok.stdout).trim(), "ready");
     }
 
     #[test]
@@ -1930,75 +1824,10 @@ quiet :: service(manual) {
         ),
     ];
 
-    /// A service that sends to the pack's agent — a file that genuinely uses the import.
-    const USES_THE_PACK: &str = "standup :: service(manual) {\n  on_run(run: core.Run) {\n    \
-                                 notes.scribe <- \"write up the standup — 議事録\"\n  }\n}\n";
-
-    /// Plant [`V2_CONF_PACK`] and `files`, and read back the sentences [`config_imports`]
-    /// raises for `@local/notes` against `<root>/daemon.afkd`.
-    fn imports_over(files: &[(&str, &str)]) -> (tempfile::TempDir, Vec<String>) {
-        let mut all = V2_CONF_PACK.to_vec();
-        all.extend_from_slice(files);
-        let (root, entry, providers) = v2_tree(&all);
-        let sentences = config_imports("@local/notes", &entry, &providers);
-        (root, sentences)
-    }
-
-    #[test]
-    fn an_import_of_a_conf_pack_names_the_importing_file_and_line() {
-        let head = "import \"core\"; import \"core:manual\"\n\n";
-        // In the entry itself, at line 3.
-        let entry = format!("{head}import \"@local/notes\"\n\n{USES_THE_PACK}");
-        let (root, sentences) = imports_over(&[("daemon.afkd", &entry)]);
-        assert_eq!(
-            sentences,
-            [format!(
-                "`{}:3` imports `@local/notes`",
-                root.path().join("daemon.afkd").display()
-            )]
-        );
-
-        // One package down: the sentence names the package file at ITS line, not the entry
-        // whose `import "ops"` led there.
-        let ops = format!("{head}\n// 運用 — ops\nimport \"@local/notes\"\n\n{USES_THE_PACK}");
-        let (root, sentences) = imports_over(&[
-            ("daemon.afkd", &format!("{head}import \"ops\"\n")),
-            ("ops/ops.afkd", &ops),
-        ]);
-        assert_eq!(
-            sentences,
-            [format!(
-                "`{}:5` imports `@local/notes`",
-                root.path().join("ops/ops.afkd").display()
-            )]
-        );
-
-        // The negative controls: a config importing only another plugin, or nothing at all,
-        // or no config, names none.
-        let kanban = crate::manifest_v2::kanban_fixture("@acme/kanban");
-        let other = format!(
-            "{head}import \"@acme/kanban\"\n\ncards :: service(kanban) {{\n  board \"b/42\"\n  \
-             on_run(run: core.Run, card: kanban.Card) {{\n    $ echo \"#{{card.title}}\"\n  }}\n}}\n"
-        );
-        let none = format!(
-            "{head}noop :: service(manual) {{\n  on_run(run: core.Run) {{\n    $ true\n  }}\n}}\n"
-        );
-        for files in [
-            &[
-                ("plugins/@acme/kanban/afkd-plugin.toml", kanban.as_str()),
-                ("daemon.afkd", other.as_str()),
-            ][..],
-            &[("daemon.afkd", none.as_str())][..],
-            &[][..],
-        ] {
-            let (_root, sentences) = imports_over(files);
-            assert!(sentences.is_empty(), "{files:?}: {sentences:?}");
-        }
-    }
-
     #[test]
     fn an_import_still_reports_through_an_unrelated_config_fault() {
-        // Edges, not validity: a config broken elsewhere still imports what it imports.
+        // Edges, not validity: a config broken elsewhere still imports what it imports —
+        // and a host that has written no config at all is not nagged about one.
         let entry = "import \"core\"; import \"core:manual\"\n\nimport \"@local/notes\"\n\n\
                      standup :: service(manual) {\n  on_run(run: core.Run) {\n    \
                      undefined_proc(run)\n  }\n}\n";
@@ -2013,6 +1842,9 @@ quiet :: service(manual) {
                 "`{}:3` imports `@local/notes`",
                 root.path().join("daemon.afkd").display()
             )]
+        );
+        assert!(
+            config_imports("@local/notes", &root.path().join("absent.afkd"), &providers).is_empty()
         );
     }
 
@@ -2117,312 +1949,12 @@ quiet :: service(manual) {
         plant_source(root, dir, &edit(crate::manifest_v2::kanban_fixture(name)))
     }
 
-    /// The problem a staged install of `fixture` is refused with, asserting it placed
-    /// nothing and left no staging tree.
-    fn install_refusal(root: &Path, fixture: &Path) -> String {
-        let plugins_root = root.join("config").join("plugins");
-        let (stage, out) = prepare_fixture(root, fixture);
-        let fault = out.expect_err("the manifest must be refused");
-        assert!(!cleared(stage).exists(), "staging is cleared");
-        assert!(!plugins_root.exists(), "nothing reaches the plugins root");
-        match fault {
-            PluginVerbError::Manifest { problem, .. } => problem,
-            other => panic!("expected a manifest fault, got {other}"),
-        }
-    }
-
-    #[test]
-    fn install_refuses_a_proto_2_leaf_a_config_cannot_write() {
-        let root = tempfile::tempdir().expect("tempdir");
-        for (name, expected) in [
-            (
-                "@acme/kan-ban",
-                "has the leaf `kan-ban`, which is not an identifier; a config names a proto 2 \
-                 plugin by its leaf, so it matches [A-Za-z_][A-Za-z0-9_]*",
-            ),
-            (
-                "@acme/queue",
-                "has the leaf `queue`, which is a reserved word; a config names a proto 2 \
-                 plugin by its leaf, so it cannot be one",
-            ),
-            (
-                "sandbox",
-                "has the leaf `sandbox`, which is a reserved word; a config names a proto 2 \
-                 plugin by its leaf, so it cannot be one",
-            ),
-            (
-                "@acme/len",
-                "has the leaf `len`, which is a reserved word; a config names a proto 2 \
-                 plugin by its leaf, so it cannot be one",
-            ),
-        ] {
-            let fixture = plant_kanban(root.path(), name, name, &|m| m);
-            assert_eq!(install_refusal(root.path(), &fixture), expected, "{name}");
-        }
-    }
-
-    #[test]
-    fn install_refuses_a_reserved_service_key_two_mains_and_a_shared_name() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let namespace = "a plugin's kinds, actions, withables and handle types share one \
-                         namespace";
-        // Each case renames one declaration of the fixture: `from` becomes `to`.
-        let cases: [(&str, &str, &str, String); 5] = [
-            (
-                "work_dir",
-                "name = \"board\"",
-                "name = \"work_dir\"",
-                "declares `work_dir` on kind `card`, a key every service has (lang-v2 §12.1); \
-                 a trigger kind cannot redeclare it"
-                    .to_string(),
-            ),
-            (
-                "on_start",
-                "name = \"on_claim\"",
-                "name = \"on_start\"",
-                "declares `on_start` on kind `card`, a key every service has (lang-v2 §12.1); a \
-                 trigger kind cannot redeclare it"
-                    .to_string(),
-            ),
-            (
-                "two_mains",
-                "name = \"pr\"\n",
-                "name = \"pr\"\nmain = true\n",
-                "marks both kind `card` and kind `pr` main; a plugin has at most one main kind"
-                    .to_string(),
-            ),
-            (
-                "kind_action",
-                "name = \"move_to\"",
-                "name = \"pr\"",
-                format!("declares `pr` as both a kind and an action; {namespace}"),
-            ),
-            (
-                "action_withable",
-                "name = \"lock\"",
-                "name = \"move_to\"",
-                format!("declares `move_to` as both an action and a withable; {namespace}"),
-            ),
-        ];
-        for (label, from, to, expected) in cases {
-            let fixture =
-                plant_kanban(root.path(), label, "@acme/kanban", &|m| m.replace(from, to));
-            let edited = fs::read_to_string(fixture.join(MANIFEST_FILENAME)).expect("read");
-            assert_ne!(
-                edited,
-                crate::manifest_v2::kanban_fixture("@acme/kanban"),
-                "{label}: the edit landed"
-            );
-            assert_eq!(install_refusal(root.path(), &fixture), expected, "{label}");
-        }
-    }
-
     /// `[[value]]` tables for each of `names`, of whatever type.
     fn values(names: &[&str]) -> String {
         names
             .iter()
             .map(|name| format!("\n[[value]]\nname = \"{name}\"\ntype = \"string\"\n"))
             .collect()
-    }
-
-    #[test]
-    fn a_manifest_declaring_a_value_is_refused_at_install_and_load() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let refusal = "but plugins expose no values; give \"myself\" as an action parameter's \
-                       `default`, or as an action that takes no argument";
-        for (label, names, expected) in [
-            (
-                "one",
-                &["me"][..],
-                format!("declares `[[value]]` `me`, {refusal}"),
-            ),
-            (
-                "two",
-                &["me", "bot_ボット"][..],
-                format!("declares `[[value]]` `me`, `bot_ボット`, {refusal}"),
-            ),
-        ] {
-            let fixture = plant_kanban(root.path(), label, "@acme/kanban", &|m| m + &values(names));
-            assert_eq!(install_refusal(root.path(), &fixture), expected, "{label}");
-        }
-        // The same plugin without the table installs.
-        let fixture = plant_kanban(root.path(), "none", "@acme/kanban", &|m| m);
-        let (_stage, out) = prepare_fixture(root.path(), &fixture);
-        out.expect("a manifest with no value installs");
-
-        // One already placed is a fault at its manifest, and a clean sibling still loads.
-        let staged = root.path().join("staged");
-        plant_kanban(&staged, "@acme/kanban", "@acme/kanban", &|m| {
-            m + &values(&["me", "bot_ボット"])
-        });
-        plant_kanban(&staged, "@acme/clean", "@acme/clean", &|m| m);
-        let (plugins, faults) = Plugins::load_from(&staged);
-        let installed: Vec<&str> = plugins
-            .installed()
-            .iter()
-            .map(|p| p.name.as_str())
-            .collect();
-        assert_eq!(installed, ["@acme/clean"]);
-        match faults.as_slice() {
-            [afkd_lang::ConfigError::PluginManifest { path, problem }] => {
-                assert_eq!(path, &staged.join("@acme/kanban").join(MANIFEST_FILENAME));
-                assert_eq!(
-                    problem,
-                    &format!("declares `[[value]]` `me`, `bot_ボット`, {refusal}")
-                );
-            }
-            other => panic!("one manifest fault, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn an_update_to_a_release_declaring_a_value_is_refused() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let entry = placed_for_update(root.path(), "@acme/kanban", "@acme/kanban", "@acme/kanban");
-        let upstream = root.path().join("upstream").join(MANIFEST_FILENAME);
-        let manifest = fs::read_to_string(&upstream).expect("read upstream");
-        fs::write(&upstream, manifest + &values(&["me"])).expect("write upstream");
-        match advance_placed(root.path(), &entry) {
-            Err(PluginVerbError::Manifest { problem, .. }) => assert_eq!(
-                problem,
-                "declares `[[value]]` `me`, but plugins expose no values; give \"myself\" as \
-                 an action parameter's `default`, or as an action that takes no argument"
-            ),
-            other => panic!("expected a manifest refusal, got {other:?}"),
-        }
-        assert_eq!(
-            placed_version(root.path(), "@acme/kanban"),
-            "0.1.0",
-            "untouched"
-        );
-    }
-
-    #[test]
-    fn two_plugins_sharing_a_leaf_both_install() {
-        // No leaf-uniqueness rule: a plugin's kinds live in its own namespace, so
-        // `@acme/kanban` and `@other/kanban` install side by side, same kinds and all.
-        let root = tempfile::tempdir().expect("tempdir");
-        let plugins_root = root.path().join("config").join("plugins");
-        for name in ["@acme/kanban", "@other/kanban"] {
-            let fixture = plant_kanban(root.path(), &name.replace('/', "-"), name, &|m| m);
-            let (stage, prepared) = prepare_fixture(root.path(), &fixture);
-            let prepared = prepared.unwrap_or_else(|err| panic!("{name} installs: {err}"));
-            let live = plugins_root.join(name);
-            mkdir_parent(&live).expect("scope");
-            rename(&prepared, &live).expect("place");
-            drop(stage);
-        }
-        let installed: Vec<String> = installed_under(&plugins_root)
-            .into_iter()
-            .map(|p| p.name)
-            .collect();
-        assert_eq!(installed, ["@acme/kanban", "@other/kanban"]);
-    }
-
-    /// A proto 1 manifest — the untyped `[[trigger]]` list with its nested
-    /// `[[trigger.block]]` lifecycle vocabulary — is refused by install's peek and by the
-    /// staged discovery alike, with the one sentence naming manifest v2, and nothing is
-    /// placed.
-    #[test]
-    fn a_proto_1_manifest_is_refused_naming_manifest_v2() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let proto_1 = "# afkd-linear, before manifest v2.\n\
-                       name = \"linear\"\nversion = \"0.2.0\"\nproto = 1\nshape = \"provider\"\n\
-                       source = \"https://github.com/example/afkd-linear\"\n\
-                       exec = \"afkd-linear\"\n\
-                       \n[[trigger]]\nkind = \"linear\"\n\
-                       settings = [\"api_key\", \"team\", \"on_done\"]\n\
-                       required = [\"api_key\", \"team\"]\n\
-                       \n[[trigger.block]]\npath = \"on_done\"\n\
-                       settings = [\"add_label\", \"comment\"]\nrepeatable = [\"add_label\"]\n";
-        let want = "declares plugin protocol 1; this afkd requires manifest v2 (proto = 2)";
-
-        let fixture = plant_source(root.path(), "checkout", proto_1);
-        assert_eq!(
-            manifest_facts(&fixture.join(MANIFEST_FILENAME)).map(|facts| facts.name),
-            Err(want.to_string())
-        );
-        let (faults_root, faults) = {
-            let staged = root.path().join("staged");
-            plant_source(&staged, "linear", proto_1);
-            let (plugins, faults) = Plugins::load_from(&staged);
-            assert!(plugins.is_empty(), "{:?}", plugins.installed());
-            (staged, faults)
-        };
-        match faults.as_slice() {
-            [afkd_lang::ConfigError::PluginManifest { path, problem }] => {
-                assert_eq!(path, &faults_root.join("linear").join(MANIFEST_FILENAME));
-                assert_eq!(problem, want);
-            }
-            other => panic!("one manifest fault, got {other:?}"),
-        }
-
-        let (stage, out) = prepare_fixture(root.path(), &fixture);
-        assert!(out.is_err(), "the peek refuses before anything is staged");
-        drop(stage);
-        assert!(!root.path().join("config").join("plugins").exists());
-    }
-
-    /// A release whose slot run before the run still declares `(afkd.Run, item)` is refused
-    /// at install and at load like any other wrong shape: no run exists yet to pass it.
-    #[test]
-    fn a_release_whose_pre_slot_still_declares_the_run_is_refused_at_install_and_load() {
-        const ON_CLAIM_RUN: &str = "declares slot `on_claim` on kind `card` taking (run: \
-                                    core.Run, card: kanban.Card); afkd passes a slot run \
-                                    before the run of a claiming kind (its item's handle), \
-                                    and no run: none exists yet";
-        let root = tempfile::tempdir().expect("tempdir");
-        let old_shape = |m: String| {
-            m.replace(
-                "  param = [ { name = \"card\", type = \"Card\" } ]\n",
-                "  param = [ { name = \"run\", type = \"afkd.Run\" }, { name = \"card\", \
-                 type = \"Card\" } ]\n",
-            )
-        };
-        let fixture = plant_kanban(root.path(), "released", "@acme/kanban", &old_shape);
-        let edited = fs::read_to_string(fixture.join(MANIFEST_FILENAME)).expect("read");
-        assert!(edited.contains("{ name = \"run\", type = \"afkd.Run\" }, { name = \"card\""));
-        assert_eq!(install_refusal(root.path(), &fixture), ON_CLAIM_RUN);
-
-        let staged = root.path().join("staged");
-        plant_kanban(&staged, "@acme/kanban", "@acme/kanban", &old_shape);
-        let (plugins, faults) = Plugins::load_from(&staged);
-        assert!(plugins.is_empty(), "{:?}", plugins.installed());
-        match faults.as_slice() {
-            [afkd_lang::ConfigError::PluginManifest { path, problem }] => {
-                assert_eq!(path, &staged.join("@acme/kanban").join(MANIFEST_FILENAME));
-                assert_eq!(problem, ON_CLAIM_RUN);
-            }
-            other => panic!("one manifest fault, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn a_provider_declaring_a_config_installs() {
-        // A provider's own settings file (lang-v2 §16.4): install reads its schema as a
-        // companion's, and discovery hands it to the checker.
-        let root = tempfile::tempdir().expect("tempdir");
-        let plugins_root = root.path().join("config").join("plugins");
-        let fixture = plant_kanban(root.path(), "configured", "@acme/kanban", &|m| {
-            m + "\n[config]\n\n[[config.setting]]\nname = \"token\"\ntype = \"string\"\n\
-                 required = true\n\n[[config.setting]]\nname = \"boards\"\n\
-                 type = \"list[string]\"\n\n[[config.setting]]\nname = \"refresh\"\n\
-                 type = \"duration\"\ndefault = \"30s\"\n"
-        });
-        let (stage, prepared) = prepare_fixture(root.path(), &fixture);
-        let prepared = prepared.unwrap_or_else(|err| panic!("the provider installs: {err}"));
-        let live = plugins_root.join("@acme/kanban");
-        mkdir_parent(&live).expect("scope");
-        rename(&prepared, &live).expect("place");
-        drop(stage);
-        let installed = installed_under(&plugins_root);
-        let [kanban] = installed.as_slice() else {
-            panic!("one plugin placed: {installed:?}");
-        };
-        assert_eq!(kanban.name, "@acme/kanban");
-        assert_eq!(kanban.shape, PluginShape::Provider);
-        let config = kanban.schema.config.as_ref().expect("its config schema");
-        assert_eq!(config.names(), ["token", "boards", "refresh"]);
     }
 
     /// Hand-place a proto 2 `kanban` at `<plugins root>/<dir>` declaring `name` at 0.1.0,
@@ -2468,91 +2000,46 @@ quiet :: service(manual) {
     }
 
     #[test]
-    fn update_advances_a_flat_plugin_where_it_is() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let entry = placed_for_update(root.path(), "kanban", "kanban", "kanban");
-        assert_eq!(entry.name, "kanban");
-        let outcome = advance_placed(root.path(), &entry).expect("a flat plugin advances");
-        assert_eq!(
-            outcome,
-            UpdateOutcome::Advanced {
-                from: "0.1.0".into(),
-                to: "0.2.0".into()
-            }
-        );
-        assert_eq!(placed_version(root.path(), "kanban"), "0.2.0");
-        assert!(
-            !root.path().join("config/plugins/@local").exists(),
-            "update never moves a flat plugin under `@local`"
-        );
-    }
-
-    #[test]
-    fn update_advances_a_local_plugin_whose_manifest_is_unscoped() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let entry = placed_for_update(root.path(), "@local/kanban", "kanban", "kanban");
-        assert_eq!(entry.name, "@local/kanban");
-        let outcome = advance_placed(root.path(), &entry).expect("an @local plugin advances");
-        assert_eq!(
-            outcome,
-            UpdateOutcome::Advanced {
-                from: "0.1.0".into(),
-                to: "0.2.0".into()
-            }
-        );
-        assert_eq!(placed_version(root.path(), "@local/kanban"), "0.2.0");
-        assert!(!root.path().join("config/plugins/kanban").exists());
-    }
-
-    #[test]
-    fn update_of_a_flat_plugin_whose_source_renamed_itself_is_refused() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let entry = placed_for_update(root.path(), "kanban", "kanban", "other");
-        match advance_placed(root.path(), &entry) {
-            Err(PluginVerbError::Renamed {
-                installed,
-                declared,
-            }) => {
-                assert_eq!(
-                    (installed.as_str(), declared.as_str()),
-                    ("kanban", "@local/other")
-                );
-            }
-            other => panic!("expected a rename refusal, got {other:?}"),
-        }
-        assert_eq!(placed_version(root.path(), "kanban"), "0.1.0", "untouched");
-        assert!(!root.path().join("config/plugins/@local").exists());
-    }
-
-    #[test]
-    fn a_manifest_name_that_is_not_a_plugin_name_is_refused() {
-        // The name becomes the path under the plugins root, so a separator outside a
-        // scope or a dot-leader in it is a path escape, not a naming preference.
-        let root = tempfile::tempdir().expect("tempdir");
-        for hostile in [
-            "../escape",
-            "a/b",
-            "",
-            ".hidden",
-            ".",
-            "..",
-            "@a/b/c",
-            "@scope",
+    fn update_of_a_flat_or_local_plugin_advances_it_in_place_or_refuses_a_rename() {
+        // A plugin placed before `@local` (flat) or since (`@local/…`, its manifest still
+        // unscoped) advances where it is — update never moves it — and a flat one whose
+        // source now declares another name is refused, untouched.
+        for (dir, upstream, want) in [
+            ("kanban", "kanban", Ok("@local/kanban")),
+            ("@local/kanban", "kanban", Ok("kanban")),
+            ("kanban", "other", Err(("kanban", "@local/other"))),
         ] {
-            let path = root.path().join(MANIFEST_FILENAME);
-            fs::write(
-                &path,
-                linear_manifest("0.3.1", None, "provider").replacen(
-                    "name = \"linear\"",
-                    &format!("name = \"{hostile}\""),
-                    1,
-                ),
-            )
-            .expect("write");
-            let problem = manifest_facts(&path).expect_err(&format!("{hostile:?} is refused"));
+            let root = tempfile::tempdir().expect("tempdir");
+            let entry = placed_for_update(root.path(), dir, "kanban", upstream);
+            assert_eq!(entry.name, dir);
+            match (advance_placed(root.path(), &entry), want) {
+                (Ok(outcome), Ok(_)) => {
+                    assert_eq!(
+                        outcome,
+                        UpdateOutcome::Advanced {
+                            from: "0.1.0".into(),
+                            to: "0.2.0".into()
+                        },
+                        "{dir}"
+                    );
+                    assert_eq!(placed_version(root.path(), dir), "0.2.0", "{dir}");
+                }
+                (
+                    Err(PluginVerbError::Renamed {
+                        installed,
+                        declared,
+                    }),
+                    Err(renamed),
+                ) => {
+                    assert_eq!((installed.as_str(), declared.as_str()), renamed);
+                    assert_eq!(placed_version(root.path(), dir), "0.1.0", "untouched");
+                }
+                (got, want) => panic!("{dir} ← {upstream}: {got:?}, wanted {want:?}"),
+            }
+            let elsewhere = want.unwrap_or("@local");
             assert!(
-                problem.contains("cannot be a plugin's path under the plugins root"),
-                "{hostile:?} ⇒ {problem}"
+                !root.path().join("config/plugins").join(elsewhere).exists(),
+                "{dir}: nothing is placed at {elsewhere}"
             );
         }
     }

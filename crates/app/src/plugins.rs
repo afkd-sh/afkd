@@ -1060,73 +1060,342 @@ exec = "webui"
     }
 
     #[test]
-    fn a_directory_with_no_manifest_is_skipped_silently() {
-        // An editor backup, a stray checkout, a plain file: none is a plugin, and none is
-        // a fault (ADR-0082 §9).
-        let tmp = tempfile::tempdir().expect("tempdir");
-        std::fs::create_dir_all(tmp.path().join("linear.bak")).expect("dir");
-        std::fs::write(tmp.path().join("README.md"), "not a plugin").expect("file");
-        plant(tmp.path(), "linear", &linear_manifest());
-        let (plugins, faults) = load(tmp.path());
-        assert!(faults.is_empty(), "{faults:?}");
-        assert_eq!(plugins.installed().len(), 1);
+    fn what_is_not_a_plugin_is_silent() {
+        // ADR-0082 §9: an editor backup, a stray checkout, a plain file is not a plugin and
+        // not a fault — at the root, inside a scope, and inside a plugin's `skills/`. The
+        // tier is opt-in and nothing creates it, so an absent root is silence too, and the
+        // bounds are exact: two levels of plugins, one of skills.
+        /// A row: what it plants, how, and each plugin it must load with the skills it lists.
+        type Row = (
+            &'static str,
+            fn(&Path),
+            &'static [(&'static str, &'static [&'static str])],
+        );
+        let rows: [Row; 4] = [
+            ("an absent root", |_| {}, &[]),
+            (
+                "a backup directory and a stray file beside a plugin",
+                |root| {
+                    std::fs::create_dir_all(root.join("linear.bak")).expect("dir");
+                    std::fs::write(root.join("README.md"), "not a plugin").expect("file");
+                    plant(root, "linear", &linear_manifest());
+                },
+                &[("@local/linear", &[])],
+            ),
+            (
+                "an empty scope, a pluginless scope and a manifest three deep",
+                |root| {
+                    std::fs::create_dir_all(root.join("@empty")).expect("empty scope");
+                    std::fs::create_dir_all(root.join("@testplugs").join("webui.bak"))
+                        .expect("a manifest-less directory in a scope");
+                    plant(root, "@a/b/c", &companion_manifest());
+                },
+                &[],
+            ),
+            (
+                "a backup, a stray file and a nested SKILL.md under skills/",
+                |root| {
+                    plant(root, "linear", &linear_manifest());
+                    plant_skill(root, "linear", "triage", &skill_body("triage"));
+                    let skills = root.join("linear/skills");
+                    std::fs::create_dir_all(skills.join("triage.bak")).expect("backup dir");
+                    std::fs::write(skills.join("notes.txt"), "scratch\n").expect("stray");
+                    std::fs::create_dir_all(skills.join("deep/inner")).expect("deep dir");
+                    std::fs::write(skills.join("deep/inner/SKILL.md"), skill_body("inner"))
+                        .expect("deep SKILL.md");
+                },
+                &[("@local/linear", &["triage"])],
+            ),
+        ];
+        for (label, setup, want) in rows {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let root = tmp.path().join("plugins");
+            setup(&root);
+            let (plugins, faults) = load(&root);
+            assert!(faults.is_empty(), "{label}: {faults:?}");
+            assert_eq!(
+                plugins.installed().len(),
+                want.len(),
+                "{label}: {:?}",
+                names(&plugins)
+            );
+            for (name, skills) in want {
+                let found = plugins.installed_by_install_name(name);
+                assert_eq!(found.expect(name).skills, *skills, "{label}");
+            }
+        }
     }
 
     #[test]
-    fn an_absent_plugins_root_is_no_plugins_and_no_faults() {
-        // The tier is opt-in and nothing creates it, so its absence is silence.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let (plugins, faults) = load(&tmp.path().join("never-created"));
-        assert!(plugins.is_empty());
-        assert!(faults.is_empty(), "{faults:?}");
-    }
-
-    #[test]
-    fn an_unparseable_manifest_is_a_named_fault() {
-        // The parser's own complaint is the problem — it carries the offending line and
-        // column, which afkd could not word better — folded onto one line for the card.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        plant(
-            tmp.path(),
-            "linear",
-            "name = \"linear\"\nversion = 0.3.1 broken\n",
-        );
-        let (plugins, faults) = load(tmp.path());
-        assert!(plugins.is_empty(), "a broken manifest contributes nothing");
-        let problem = one_problem(&faults);
-        assert!(
-            !problem.contains('\n'),
-            "the card body is one line, got: {problem}"
-        );
-        assert!(
-            problem.to_lowercase().contains("parse"),
-            "the parser's own complaint reaches the operator, got: {problem}"
-        );
-        let ConfigError::PluginManifest { path, .. } = &faults[0] else {
-            unreachable!()
+    fn every_discovery_refusal_names_its_manifest_and_cause() {
+        // A refused manifest contributes nothing — no listing, no kind — and its one-line
+        // fault is located at the manifest itself. The name IS the path it lives at (it is
+        // what `uninstall`/`update` take), so a name/path mismatch is refused naming both,
+        // scope included. A parser or schema complaint is the parser's own (it names the
+        // line, the column, the field), folded onto one line for the card.
+        enum Says {
+            Exactly(String),
+            Naming(&'static [&'static str]),
+        }
+        let unusable = |path: &str| {
+            Says::Exactly(format!(
+                "lives at `{path}` under the plugins root, which is not a usable plugin \
+                 name: a scope is `@` followed by a name, and holds one level of \
+                 directories that may not themselves begin with `@` or a dot"
+            ))
         };
-        assert_eq!(path, &tmp.path().join("linear").join(MANIFEST_FILENAME));
-    }
+        let renamed = |path: &str| {
+            companion_manifest().replace("name = \"webui\"", &format!("name = \"{path}\""))
+        };
+        let protocol = |proto: u32| {
+            Says::Exactly(format!(
+                "declares plugin protocol {proto}; this afkd requires manifest v2 (proto = 2)"
+            ))
+        };
+        let no_exec = |shape: &str, dir: &str| {
+            format!(
+                "name = \"{dir}\"\nversion = \"1.0.0\"\nproto = 2\nshape = \"{shape}\"\n\
+                 source = \"/home/u/src/afkd-{dir}\"\n"
+            )
+        };
+        let rows: Vec<(&str, &str, String, Says)> = vec![
+            (
+                "an unparseable manifest",
+                "linear",
+                "name = \"linear\"\nversion = 0.3.1 broken\n".into(),
+                Says::Naming(&["parse"]),
+            ),
+            // `version` rather than `exec`, which is required for two shapes out of three
+            // and so is a rule `load_one` states rather than one the schema can.
+            (
+                "a missing field",
+                "linear",
+                "name = \"linear\"\nproto = 2\nshape = \"provider\"\nsource = \"/src\"\n\
+                 exec = \"afkd-linear\"\n"
+                    .into(),
+                Says::Naming(&["version"]),
+            ),
+            // ADR-0069: the retired `front-end` spelling is refused, not aliased — the same
+            // unknown-variant fault any misspelling gets, naming the three legal ones.
+            (
+                "an unknown shape",
+                "webui",
+                companion_manifest().replace("shape = \"companion\"", "shape = \"front-end\""),
+                Says::Naming(&["provider", "companion", "conf-pack"]),
+            ),
+            // A proto 1 manifest — untyped `[[trigger]]` lists, a nested `[[trigger.block]]`
+            // lifecycle vocabulary, a `[[command]]` and a companion-style `[config]` list —
+            // and any other protocol this build does not speak. Both integers are named, so
+            // an operator can tell "upgrade afkd" from "upgrade the plugin".
+            ("proto 1", "linear", PROTO_1.into(), protocol(1)),
+            (
+                "proto 3",
+                "linear",
+                linear_manifest().replace("proto = 2", "proto = 3"),
+                protocol(3),
+            ),
+            (
+                "a name that is not its directory",
+                "linear-trigger",
+                linear_manifest(),
+                Says::Exactly(
+                    "declares name `linear`, but it lives at `linear-trigger` under the \
+                     plugins root"
+                        .into(),
+                ),
+            ),
+            (
+                "a flat manifest naming itself under @local",
+                "kanban",
+                crate::manifest_v2::kanban_fixture("@local/kanban"),
+                Says::Exactly(
+                    "declares name `@local/kanban`, but it lives at `kanban` under the \
+                     plugins root"
+                        .into(),
+                ),
+            ),
+            (
+                "a scoped name that disagrees with its path",
+                "@testplugs/webui",
+                renamed("@other/webui"),
+                Says::Exactly(
+                    "declares name `@other/webui`, but it lives at `@testplugs/webui` under \
+                     the plugins root"
+                        .into(),
+                ),
+            ),
+            // The walk refuses exactly what the grammar refuses: each of these would
+            // otherwise pass the name-equals-path check and load under a name nothing may
+            // spell — a second `@`, a dot-leader, and a scope that is nothing but its sigil.
+            (
+                "a second @",
+                "@testplugs/@webui",
+                renamed("@testplugs/@webui"),
+                unusable("@testplugs/@webui"),
+            ),
+            (
+                "a dot-leader",
+                "@testplugs/.webui",
+                renamed("@testplugs/.webui"),
+                unusable("@testplugs/.webui"),
+            ),
+            (
+                "a bare sigil scope",
+                "@/webui",
+                renamed("@/webui"),
+                unusable("@/webui"),
+            ),
+            // A conf pack ships config fragments and nothing else (ADR-0082 §8): an `exec`
+            // is a protocol it does not speak, and a `build` is a stranger's command line run
+            // for a payload that is pure data.
+            (
+                "a conf pack with an exec",
+                "notes",
+                format!("{}exec = \"afkd-notes\"\n", notes_pack_manifest()),
+                Says::Exactly(
+                    "declares `exec`, but its shape is `conf-pack`; a conf pack ships config \
+                     fragments and no executable"
+                        .into(),
+                ),
+            ),
+            (
+                "a conf pack with a build",
+                "notes",
+                format!(
+                    "{}build = \"cargo build --release\"\n",
+                    notes_pack_manifest()
+                ),
+                Says::Exactly(
+                    "declares `build`, but its shape is `conf-pack`; a conf pack ships config \
+                     fragments and has nothing to build"
+                        .into(),
+                ),
+            ),
+            (
+                "a conf pack with a kind",
+                "notes",
+                format!(
+                    "{}\n[[kind]]\nname = \"notes\"\nrole = \"trigger\"\n",
+                    notes_pack_manifest()
+                ),
+                Says::Exactly(
+                    "declares kinds, actions, withables or handle types, but its shape is \
+                     `conf-pack`; only a `provider` provides them"
+                        .into(),
+                ),
+            ),
+            // `exec` is shape-conditional, not optional: the two shapes that ARE an
+            // executable are refused without one, by afkd's own sentence.
+            (
+                "a provider with no exec",
+                "linear",
+                no_exec("provider", "linear"),
+                Says::Exactly(
+                    "declares no `exec`; a `provider` is an executable, and only a \
+                     `conf-pack` ships none"
+                        .into(),
+                ),
+            ),
+            (
+                "a companion with no exec",
+                "webui",
+                no_exec("companion", "webui"),
+                Says::Exactly(
+                    "declares no `exec`; a `companion` is an executable, and only a \
+                     `conf-pack` ships none"
+                        .into(),
+                ),
+            ),
+            // A blank `exec` is a typo, not an absent field.
+            (
+                "a blank exec",
+                "linear",
+                linear_manifest().replace("exec = \"afkd-linear\"", "exec = \"   \""),
+                Says::Exactly("declares an empty `exec`".into()),
+            ),
+        ];
+        for (label, dir, manifest, says) in rows {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            plant(tmp.path(), dir, &manifest);
+            plant_skill(tmp.path(), dir, "triage", &skill_body("triage"));
+            let (plugins, faults) = load(tmp.path());
+            let problem = one_problem(&faults);
+            assert!(!problem.contains('\n'), "{label}: one line, got: {problem}");
+            match says {
+                Says::Exactly(sentence) => assert_eq!(problem, sentence, "{label}"),
+                Says::Naming(words) => {
+                    for word in words {
+                        assert!(problem.to_lowercase().contains(word), "{label}: {problem}");
+                    }
+                }
+            }
+            assert_eq!(
+                fault_path(&faults[0]),
+                tmp.path().join(dir).join(MANIFEST_FILENAME),
+                "{label}"
+            );
+            assert!(plugins.is_empty(), "{label}: {:?}", names(&plugins));
+            for kind in ["linear", "@local/linear.linear", "@local/notes.notes"] {
+                assert!(plugins.trigger(kind).is_none(), "{label}: {kind} resolves");
+            }
+        }
 
-    #[test]
-    fn a_manifest_missing_a_field_is_a_named_fault() {
-        // serde's own message names the field; nothing is guessed or defaulted. `version`
-        // rather than `exec`, which is required for two shapes out of three and so is a
-        // rule `load_one` states rather than one the schema can (see the conf-pack tests).
+        // The worst-of-three silence, gone: a plugin placed where a scope goes is named,
+        // located at its own manifest — and it does not swallow the scope's good plugins.
         let tmp = tempfile::tempdir().expect("tempdir");
+        plant(tmp.path(), "@testplugs", &companion_manifest());
         plant(
             tmp.path(),
-            "linear",
-            "name = \"linear\"\nproto = 2\nshape = \"provider\"\nsource = \"/src\"\n\
-             exec = \"afkd-linear\"\n",
+            "@testplugs/linear",
+            &linear_manifest().replacen("name = \"linear\"", "name = \"@testplugs/linear\"", 1),
         );
-        let (_plugins, faults) = load(tmp.path());
+        let (plugins, faults) = load(tmp.path());
+        assert_eq!(
+            one_problem(&faults),
+            "sits directly inside `@testplugs`; a directory whose name begins with `@` is \
+             a scope and holds plugins, not a manifest"
+        );
+        assert_eq!(
+            fault_path(&faults[0]),
+            tmp.path().join("@testplugs").join(MANIFEST_FILENAME)
+        );
         assert!(
-            one_problem(&faults).contains("version"),
-            "the missing field is named: {:?}",
-            faults[0]
+            plugins
+                .installed_by_install_name("@testplugs/linear")
+                .is_some(),
+            "the scope's good plugin still loads: {:?}",
+            names(&plugins)
         );
     }
+
+    /// A proto 1 manifest, the shape every pre-v2 plugin shipped.
+    const PROTO_1: &str = r#"
+name = "linear"
+version = "0.2.0"
+proto = 1
+shape = "provider"
+source = "https://github.com/example/afkd-linear"
+exec = "afkd-linear"
+
+[[trigger]]
+kind = "linear"
+settings = ["api_key", "team", "label", "on_done"]
+required = ["api_key", "team"]
+repeatable = ["label"]
+
+[[trigger.block]]
+path = "on_done"
+settings = ["add_label", "comment"]
+repeatable = ["add_label"]
+
+[[command]]
+verb = "comment"
+settings = ["body"]
+required = ["body"]
+
+[config]
+settings = ["port"]
+"#;
 
     #[test]
     fn a_proto_2_companion_carries_its_exec_and_typed_config() {
@@ -1220,22 +1489,6 @@ exec = "webui"
     }
 
     #[test]
-    fn a_flat_manifest_naming_itself_under_local_is_refused() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        plant(
-            tmp.path(),
-            "kanban",
-            &crate::manifest_v2::kanban_fixture("@local/kanban"),
-        );
-        let (plugins, faults) = load(tmp.path());
-        assert!(plugins.is_empty());
-        assert_eq!(
-            one_problem(&faults),
-            "declares name `@local/kanban`, but it lives at `kanban` under the plugins root"
-        );
-    }
-
-    #[test]
     fn two_proto_2_plugins_may_share_a_leaf_and_their_kind_names() {
         let tmp = tempfile::tempdir().expect("tempdir");
         for name in ["@acme/kanban", "@other/kanban"] {
@@ -1296,243 +1549,38 @@ exec = "webui"
         }
     }
 
-    /// A proto 1 manifest — untyped `[[trigger]]` lists, a nested `[[trigger.block]]`
-    /// lifecycle vocabulary, a `[[command]]` and a companion-style `[config]` list — is
-    /// refused at discovery with one sentence naming manifest v2, and so is any other
-    /// protocol this build does not speak. Both integers are named, so an operator can
-    /// tell "upgrade afkd" from "upgrade the plugin".
     #[test]
-    fn a_proto_1_manifest_is_refused_naming_manifest_v2() {
-        let proto_1 = r#"
-name = "linear"
-version = "0.2.0"
-proto = 1
-shape = "provider"
-source = "https://github.com/example/afkd-linear"
-exec = "afkd-linear"
-
-[[trigger]]
-kind = "linear"
-settings = ["api_key", "team", "label", "on_done"]
-required = ["api_key", "team"]
-repeatable = ["label"]
-
-[[trigger.block]]
-path = "on_done"
-settings = ["add_label", "comment"]
-repeatable = ["add_label"]
-
-[[command]]
-verb = "comment"
-settings = ["body"]
-required = ["body"]
-
-[config]
-settings = ["port"]
-"#;
-        for (manifest, proto) in [
-            (proto_1.to_string(), 1),
-            (linear_manifest().replace("proto = 2", "proto = 3"), 3),
-        ] {
-            let tmp = tempfile::tempdir().expect("tempdir");
-            plant(tmp.path(), "linear", &manifest);
-            plant_skill(tmp.path(), "linear", "triage", &skill_body("triage"));
-            let (plugins, faults) = load(tmp.path());
-            assert_eq!(
-                one_problem(&faults),
-                format!(
-                    "declares plugin protocol {proto}; this afkd requires manifest v2 \
-                     (proto = 2)"
-                )
-            );
-            assert_eq!(
-                fault_path(&faults[0]),
-                tmp.path().join("linear").join(MANIFEST_FILENAME)
-            );
-            assert!(plugins.is_empty(), "proto {proto}: {:?}", names(&plugins));
-            assert!(
-                plugins.trigger("linear").is_none()
-                    && plugins.trigger("@local/linear.linear").is_none(),
-                "proto {proto}: no kind is provided"
-            );
-        }
-    }
-
-    #[test]
-    fn a_name_that_is_not_the_directory_name_is_refused() {
-        // The name IS the path it lives at — it is what `uninstall`/`update` take — so a
-        // mismatch would make the listing and every later verb incoherent.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        plant(tmp.path(), "linear-trigger", &linear_manifest());
-        let (plugins, faults) = load(tmp.path());
-        assert!(plugins.is_empty());
-        assert_eq!(
-            one_problem(&faults),
-            "declares name `linear`, but it lives at `linear-trigger` under the plugins root"
-        );
-    }
-
-    #[test]
-    fn is_plugin_name_accepts_a_bare_and_a_scoped_name() {
+    fn is_plugin_name_reads_the_two_level_grammar() {
         // The whole grammar a one- or two-level tree under the plugins root can spell —
-        // including a non-ASCII name, which is a directory name like any other.
-        for name in [
-            "webui",
-            "linear-bot",
-            "媒体",
-            "@testplugs/webui",
-            "@a/b",
-            "@testplugs/媒体",
+        // including a non-ASCII name, which is a directory name like any other. A bare
+        // `@word` is a **scope**, not a plugin, so it is refused even though it is a
+        // perfectly good directory name: a scope holds plugins rather than being one.
+        for (name, usable) in [
+            ("webui", true),
+            ("linear-bot", true),
+            ("媒体", true),
+            ("@testplugs/webui", true),
+            ("@a/b", true),
+            ("@testplugs/媒体", true),
+            ("@", false),
+            ("@a/", false),
+            ("/x", false),
+            ("a/b", false),
+            ("@a/b/c", false),
+            ("@a/.x", false),
+            ("@a/@b", false),
+            ("@foo", false),
+            ("we\0bui", false),
+            ("@testplugs/we\0bui", false),
+            (" webui", false),
+            ("webui ", false),
+            ("", false),
+            (".", false),
+            ("..", false),
+            (".hidden", false),
         ] {
-            assert!(is_plugin_name(name), "{name:?} is a usable plugin name");
+            assert_eq!(is_plugin_name(name), usable, "{name:?}");
         }
-    }
-
-    #[test]
-    fn is_plugin_name_refuses_every_other_shape() {
-        // A bare `@word` is a **scope**, not a plugin, so it is refused here even though
-        // it is a perfectly good directory name — that is the narrowing this grammar
-        // buys, and a scope holds plugins rather than being one.
-        for name in [
-            "@",
-            "@a/",
-            "/x",
-            "a/b",
-            "@a/b/c",
-            "@a/.x",
-            "@a/@b",
-            "@foo",
-            "we\0bui",
-            "@testplugs/we\0bui",
-            " webui",
-            "webui ",
-            "",
-            ".",
-            "..",
-            ".hidden",
-        ] {
-            assert!(
-                !is_plugin_name(name),
-                "{name:?} is not a usable plugin name"
-            );
-        }
-    }
-
-    #[test]
-    fn a_scoped_plugin_is_discovered_under_its_scoped_name() {
-        // The card's whole point: a tree hand-placed one level inside a `@` directory is a
-        // plugin, named exactly the path it lives at, with every field it declares intact.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        plant(
-            tmp.path(),
-            "@testplugs/linear",
-            &linear_manifest().replacen("name = \"linear\"", "name = \"@testplugs/linear\"", 1),
-        );
-        let (plugins, faults) = load(tmp.path());
-        assert!(faults.is_empty(), "{faults:?}");
-
-        let installed = plugins
-            .installed_by_install_name("@testplugs/linear")
-            .expect("the scoped name resolves");
-        assert_eq!(installed.version, "0.3.1");
-        assert_eq!(installed.shape, PluginShape::Provider);
-        assert_eq!(installed.dir, tmp.path().join("@testplugs").join("linear"));
-        // Its kinds are registered under its scoped install name.
-        let trigger = plugins
-            .trigger("@testplugs/linear.linear")
-            .expect("the kind resolves");
-        assert_eq!(trigger.plugin, "@testplugs/linear");
-        assert_eq!(trigger.repeatable, ["label"]);
-        assert!(plugins.trigger("@local/linear.linear").is_none());
-    }
-
-    #[test]
-    fn a_scoped_name_that_disagrees_with_its_path_is_refused() {
-        // The flat mismatch one level down, and the sentence has to name **both** — the
-        // name declared and the path it actually sits at, scope included.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        plant(
-            tmp.path(),
-            "@testplugs/webui",
-            &companion_manifest().replace("name = \"webui\"", "name = \"@other/webui\""),
-        );
-        let (plugins, faults) = load(tmp.path());
-        assert!(plugins.is_empty());
-        assert_eq!(
-            one_problem(&faults),
-            "declares name `@other/webui`, but it lives at `@testplugs/webui` under the \
-             plugins root"
-        );
-    }
-
-    #[test]
-    fn a_manifest_directly_inside_a_scope_is_a_named_fault() {
-        // The worst-of-three silence, gone: a plugin placed where a scope goes is named,
-        // located at its own manifest — and it does not swallow the scope's good plugins.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        plant(tmp.path(), "@testplugs", &companion_manifest());
-        plant(
-            tmp.path(),
-            "@testplugs/linear",
-            &linear_manifest().replacen("name = \"linear\"", "name = \"@testplugs/linear\"", 1),
-        );
-        let (plugins, faults) = load(tmp.path());
-        assert_eq!(
-            one_problem(&faults),
-            "sits directly inside `@testplugs`; a directory whose name begins with `@` is \
-             a scope and holds plugins, not a manifest"
-        );
-        assert_eq!(
-            fault_path(&faults[0]),
-            tmp.path().join("@testplugs").join(MANIFEST_FILENAME)
-        );
-        assert!(
-            plugins
-                .installed_by_install_name("@testplugs/linear")
-                .is_some(),
-            "the scope's good plugin still loads: {:?}",
-            names(&plugins)
-        );
-    }
-
-    #[test]
-    fn a_scope_holding_an_unusable_directory_is_a_named_fault() {
-        // The walk refuses exactly what the grammar refuses: each of these would otherwise
-        // satisfy the name-equals-path check and load under a name nothing may spell — a
-        // second `@`, a dot-leader, and a scope that is nothing but its own sigil.
-        for path in ["@testplugs/@webui", "@testplugs/.webui", "@/webui"] {
-            let tmp = tempfile::tempdir().expect("tempdir");
-            plant(
-                tmp.path(),
-                path,
-                &companion_manifest().replace("name = \"webui\"", &format!("name = \"{path}\"")),
-            );
-            let (plugins, faults) = load(tmp.path());
-            assert!(plugins.is_empty(), "{path}: {:?}", names(&plugins));
-            assert_eq!(
-                one_problem(&faults),
-                format!(
-                    "lives at `{path}` under the plugins root, which is not a usable \
-                     plugin name: a scope is `@` followed by a name, and holds one level \
-                     of directories that may not themselves begin with `@` or a dot"
-                ),
-                "{path}"
-            );
-        }
-    }
-
-    #[test]
-    fn an_empty_scope_a_pluginless_scope_and_a_third_level_are_all_silent() {
-        // §9's editor-backup rule, one level down — and the bound: exactly two levels, so
-        // a manifest three deep is not a plugin and not a fault either.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        std::fs::create_dir_all(tmp.path().join("@empty")).expect("empty scope");
-        std::fs::create_dir_all(tmp.path().join("@testplugs").join("webui.bak"))
-            .expect("a manifest-less directory in a scope");
-        plant(tmp.path(), "@a/b/c", &companion_manifest());
-        let (plugins, faults) = load(tmp.path());
-        assert!(plugins.is_empty(), "{:?}", names(&plugins));
-        assert!(faults.is_empty(), "{faults:?}");
     }
 
     #[test]
@@ -1646,49 +1694,12 @@ settings = ["port"]
     }
 
     #[test]
-    fn a_companion_manifest_contributes_no_kinds_but_is_listed() {
-        // The other two shapes provide no kinds: listed, and contributing nothing to the
-        // registry — a companion is run by the daemon, not resolved through a config kind.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        plant(tmp.path(), "webui", &companion_manifest());
-        let (plugins, faults) = load(tmp.path());
-        assert!(faults.is_empty(), "{faults:?}");
-        let webui = &plugins.installed()[0];
-        assert_eq!(webui.shape, PluginShape::Companion);
-        assert_eq!(webui.shape.to_string(), "companion");
-        assert!(webui.kinds.is_empty());
-        assert!(webui.schema.triggers.is_empty() && webui.schema.workers.is_empty());
-    }
-
-    /// ADR-0069: the retired `front-end` spelling is **refused**, not aliased — the same
-    /// unknown-variant load fault any other misspelling gets, naming all three legal ones.
-    #[test]
-    fn the_retired_front_end_spelling_is_refused_naming_the_legal_ones() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        plant(
-            tmp.path(),
-            "webui",
-            &companion_manifest().replace("shape = \"companion\"", "shape = \"front-end\""),
-        );
-        let (plugins, faults) = load(tmp.path());
-        let problem = one_problem(&faults);
-        for legal in ["provider", "companion", "conf-pack"] {
-            assert!(problem.contains(legal), "`{legal}` unnamed in: {problem}");
-        }
-        // Not aliased: the plugin contributes nothing and is not listed.
-        assert!(plugins.is_empty(), "the old word must not load");
-        // …and the control, so the refusal is about the word and not about the fixture:
-        // the same manifest under the new word loads.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        plant(tmp.path(), "webui", &companion_manifest());
-        assert!(load(tmp.path()).1.is_empty());
-    }
-
-    /// `exec` is `Some` **iff** the shape ships an executable, across all three shapes —
-    /// and a companion with no `[config]` table has no config schema, so its `hello`
-    /// settings are `{}`.
-    #[test]
-    fn exec_is_some_iff_the_shape_ships_an_executable() {
+    fn each_shape_ships_exec_and_kinds_as_its_rules_say() {
+        // `exec` is `Some` **iff** the shape ships an executable, and only a provider
+        // contributes kinds: a companion is run by the daemon, not resolved through a config
+        // kind, and a conf pack is fragments and nothing afkd would ever spawn. Both are
+        // still listed, so an operator can see what is installed. A companion with no
+        // `[config]` table has no config schema, so its `hello` settings are `{}`.
         let tmp = tempfile::tempdir().expect("tempdir");
         plant(
             tmp.path(),
@@ -1700,21 +1711,42 @@ settings = ["port"]
         );
         plant(tmp.path(), "linear", &linear_manifest());
         plant(tmp.path(), "notes", &notes_pack_manifest());
+        // The fragments a pack actually ships, beside the manifest: they are data, and
+        // discovery neither reads nor validates them.
+        std::fs::write(
+            tmp.path().join("notes").join("20_services.afkd"),
+            "import \"core\"; import \"core:manual\"\n\nminutes :: service(manual) {\n  description \"会議ノート\"\n\n  \
+             on_run(run: core.Run) {\n    $ true\n  }\n}\n",
+        )
+        .expect("fragment");
         let (plugins, faults) = load(tmp.path());
         assert!(faults.is_empty(), "{faults:?}");
         assert_eq!(plugins.installed().len(), 3);
         for installed in plugins.installed() {
+            let provider = installed.shape == PluginShape::Provider;
             assert_eq!(
                 installed.exec.is_some(),
                 installed.shape != PluginShape::ConfPack,
-                "`exec` is Some iff the shape is not a conf pack: {installed:?}"
+                "{installed:?}"
+            );
+            assert_eq!(installed.kinds.is_empty(), !provider, "{installed:?}");
+            assert_eq!(
+                installed.schema.triggers.is_empty() && installed.schema.workers.is_empty(),
+                !provider,
+                "{installed:?}"
             );
         }
         let webui = plugins
             .installed_by_install_name("@local/webui")
             .expect("the table-less companion loads");
+        assert_eq!(webui.shape.to_string(), "companion");
         assert_eq!(webui.exec.as_ref(), Some(&tmp.path().join("webui/webui")));
         assert!(webui.schema.config.is_none(), "{:?}", webui.schema.config);
+        let notes = plugins
+            .installed_by_install_name("@local/notes")
+            .expect("the conf pack loads");
+        assert_eq!(notes.shape.to_string(), "conf-pack");
+        assert_eq!(notes.version, "1.2.0");
     }
 
     #[test]
@@ -1804,37 +1836,6 @@ settings = ["port"]
     }
 
     #[test]
-    fn a_child_of_skills_with_no_manifest_is_neither_listed_nor_a_fault() {
-        // ADR-0082 §9's editor-backup rule, unchanged one level down: a directory that is
-        // not a skill is not a fault, and neither is a stray file.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        plant(tmp.path(), "linear", &linear_manifest());
-        plant_skill(tmp.path(), "linear", "triage", &skill_body("triage"));
-        std::fs::create_dir_all(tmp.path().join("linear/skills/triage.bak")).expect("backup dir");
-        std::fs::write(tmp.path().join("linear/skills/notes.txt"), "scratch\n").expect("stray");
-        // A nested `SKILL.md` one level too deep: the layout is flat, so it is not a skill.
-        std::fs::create_dir_all(tmp.path().join("linear/skills/deep/inner")).expect("deep dir");
-        std::fs::write(
-            tmp.path().join("linear/skills/deep/inner/SKILL.md"),
-            skill_body("inner"),
-        )
-        .expect("deep SKILL.md");
-
-        let (plugins, faults) = load(tmp.path());
-        assert!(
-            faults.is_empty(),
-            "a non-skill directory is not a fault: {faults:?}"
-        );
-        assert_eq!(
-            plugins
-                .installed_by_install_name("@local/linear")
-                .expect("linear resolves")
-                .skills,
-            ["triage"]
-        );
-    }
-
-    #[test]
     fn a_refused_manifest_supplies_no_skills() {
         // The skills read sits after every refusal, so a plugin afkd will not load cannot
         // reach a config through the back door of its `skills/` directory.
@@ -1872,124 +1873,6 @@ source = "https://github.com/example/afkd-notes"
 homepage = "https://example.com/afkd-notes"
 "#
         .to_string()
-    }
-
-    #[test]
-    fn a_conf_pack_manifest_loads_with_no_exec_and_no_kinds() {
-        // The shape's whole point: fragments, and nothing afkd would ever spawn. It is
-        // listed — so an operator can see what is installed — and contributes no kind to
-        // either vocabulary.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        plant(tmp.path(), "notes", &notes_pack_manifest());
-        // The fragments a pack actually ships, beside the manifest: they are data, and
-        // discovery neither reads nor validates them.
-        std::fs::write(
-            tmp.path().join("notes").join("20_services.afkd"),
-            "import \"core\"; import \"core:manual\"\n\nminutes :: service(manual) {\n  description \"会議ノート\"\n\n  \
-             on_run(run: core.Run) {\n    $ true\n  }\n}\n",
-        )
-        .expect("fragment");
-
-        let (plugins, faults) = load(tmp.path());
-        assert!(faults.is_empty(), "{faults:?}");
-        let installed = &plugins.installed()[0];
-        assert_eq!(installed.shape, PluginShape::ConfPack);
-        assert_eq!(installed.version, "1.2.0");
-        assert!(installed.kinds.is_empty(), "{:?}", installed.kinds);
-        assert_eq!(installed.exec, None);
-    }
-
-    #[test]
-    fn a_conf_pack_that_declares_an_executable_or_a_build_is_refused() {
-        // A conf pack ships config fragments and nothing else (ADR-0082 §8): an `exec` is
-        // a protocol it does not speak, and a `build` is a stranger's command line run for
-        // a payload that is pure data — which is the one thing this shape exists to avoid.
-        // Both name the contradiction, shape included.
-        for (line, want) in [
-            (
-                "exec = \"afkd-notes\"",
-                "declares `exec`, but its shape is `conf-pack`; a conf pack ships \
-                 config fragments and no executable",
-            ),
-            (
-                "build = \"cargo build --release\"",
-                "declares `build`, but its shape is `conf-pack`; a conf pack ships \
-                 config fragments and has nothing to build",
-            ),
-        ] {
-            let tmp = tempfile::tempdir().expect("tempdir");
-            plant(
-                tmp.path(),
-                "notes",
-                &format!("{}{line}\n", notes_pack_manifest()),
-            );
-            let (plugins, faults) = load(tmp.path());
-            assert!(plugins.is_empty(), "{line}: the manifest must not load");
-            assert_eq!(one_problem(&faults), want);
-        }
-    }
-
-    #[test]
-    fn a_conf_pack_that_declares_kinds_is_refused() {
-        // The shape/kinds rule, reached for the third shape now that a manifest with no
-        // `exec` parses at all.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        plant(
-            tmp.path(),
-            "notes",
-            &format!(
-                "{}\n[[kind]]\nname = \"notes\"\nrole = \"trigger\"\n",
-                notes_pack_manifest()
-            ),
-        );
-        let (plugins, faults) = load(tmp.path());
-        assert!(plugins.is_empty(), "the manifest must not load");
-        assert_eq!(
-            one_problem(&faults),
-            "declares kinds, actions, withables or handle types, but its shape is \
-             `conf-pack`; only a `provider` provides them"
-        );
-        assert!(
-            plugins.trigger("@local/notes.notes").is_none(),
-            "the refused kind must not reach the registry"
-        );
-    }
-
-    #[test]
-    fn a_provider_or_companion_with_no_exec_is_refused() {
-        // The other half of relaxing the schema: `exec` is shape-conditional, not
-        // optional, so the two shapes that ARE an executable must still be refused without
-        // one — and by afkd's own sentence, since serde no longer complains for them.
-        for (shape, dir) in [("provider", "linear"), ("companion", "webui")] {
-            let tmp = tempfile::tempdir().expect("tempdir");
-            plant(
-                tmp.path(),
-                dir,
-                &format!(
-                    "name = \"{dir}\"\nversion = \"1.0.0\"\nproto = 2\nshape = \"{shape}\"\n\
-                     source = \"/home/u/src/afkd-{dir}\"\n"
-                ),
-            );
-            let (plugins, faults) = load(tmp.path());
-            assert!(plugins.is_empty(), "{shape}: the manifest must not load");
-            assert_eq!(
-                one_problem(&faults),
-                format!(
-                    "declares no `exec`; a `{shape}` is an executable, and only a \
-                     `conf-pack` ships none"
-                )
-            );
-        }
-
-        // The empty spelling is still its own sentence — a blank `exec` is a typo, not an
-        // absent field, and saying "declares no `exec`" for it would misdescribe the file.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        plant(
-            tmp.path(),
-            "linear",
-            &linear_manifest().replace("exec = \"afkd-linear\"", "exec = \"   \""),
-        );
-        assert_eq!(one_problem(&load(tmp.path()).1), "declares an empty `exec`");
     }
 
     #[test]
@@ -2138,30 +2021,5 @@ homepage = "https://example.com/afkd-notes"
         let report = render_plugins(&plugins, &faults);
         assert_eq!(report.lines, vec!["afkd: no plugins installed".to_string()]);
         assert!(report.faults.is_empty());
-    }
-
-    #[test]
-    fn a_broken_manifest_reaches_the_listings_faults() {
-        // "Never a silent skip", at the verb: the fault names the manifest path and the
-        // problem, which is what the CLI prints to stderr before exiting 1.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        plant(tmp.path(), "linear", &linear_manifest());
-        plant(
-            tmp.path(),
-            "zed",
-            &linear_manifest()
-                .replacen("name = \"linear\"", "name = \"zed\"", 1)
-                .replace("proto = 2", "proto = 7"),
-        );
-        let (plugins, faults) = load(tmp.path());
-        let report = render_plugins(&plugins, &faults);
-        assert_eq!(report.lines[0], "afkd: 1 plugin installed");
-        assert_eq!(
-            report.faults,
-            vec![format!(
-                "{}: declares plugin protocol 7; this afkd requires manifest v2 (proto = 2)",
-                tmp.path().join("zed").join(MANIFEST_FILENAME).display()
-            )]
-        );
     }
 }

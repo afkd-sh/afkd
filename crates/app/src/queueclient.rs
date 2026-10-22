@@ -524,44 +524,20 @@ mod tests {
     }
 
     #[test]
-    fn the_answer_is_matched_on_the_lane_and_a_refusal_crosses_prefixed() {
-        // `Meta::QueueCapacity` is **broadcast**, not addressed, so another operator
-        // moving a different lane must not be read as this command's answer — the frame is
-        // matched on its lane name, and only then does it resolve. The success line is
-        // composed from the frame's own fields, which is what makes it the daemon's spelling
-        // rather than the operator's.
-        let (_, frame, lane, capacity) = queue_lane_fixture();
-        assert_eq!(
-            classify(&frame, &lane),
-            Some(Report::ok(format!("{lane}: capacity {capacity}")))
-        );
-        assert_eq!(
-            classify(&frame, "build"),
-            None,
-            "another lane's broadcast is not this command's answer"
-        );
-        // The two refusals the daemon really sends, each reaching the operator in its own
-        // words and resolving at once rather than burning the wait.
-        for message in ["Queue hevy does not exist", "The daemon is shutting down"] {
-            let (_tx, rx) = channel(vec![Frame::Meta(Meta::Error {
-                message: message.to_string(),
-            })]);
-            assert_eq!(
-                drive(&rx, ANSWER_WAIT, &lane, ENDPOINT),
-                Report::fail(format!("afkd queue: {message}"))
-            );
-        }
-    }
-
-    #[test]
-    fn the_drive_loop_reads_past_everything_that_is_not_this_lanes_answer() {
+    fn the_drive_loop_settles_only_on_its_answer_or_a_refusal() {
         // The exact wire order a TCP attach produces: the snapshot, the served backfill burst
         // (tree then log), live events and log lines, another client's `ControlNoOp` — and a
-        // **different lane's** capacity, the frame most likely to be mistaken for an answer.
-        // Only then this lane's. Settling on the first thing seen would report a capacity the
-        // lane never took.
+        // **different lane's** capacity, the frame most likely to be mistaken for an answer:
+        // `Meta::QueueCapacity` is broadcast, not addressed, so it is matched on its lane.
+        // Only then the tail. This lane's answer is composed from the frame's own fields,
+        // which makes it the daemon's spelling rather than the operator's; the two refusals
+        // the daemon really sends reach the operator in its own words and resolve at once
+        // rather than burning the wait. A daemon that says plenty and moves no lane —
+        // including one too old to know the command, which ignores it — or closes the
+        // connection is silent: the verdict names the endpoint and claims nothing about the
+        // lane.
         let (services, frame, lane, capacity) = queue_lane_fixture();
-        let (_tx, rx) = channel(vec![
+        let noise = vec![
             Frame::Meta(Meta::Snapshot {
                 services,
                 quitting_ms: None,
@@ -588,38 +564,46 @@ mod tests {
                 queue: "build".into(),
                 capacity: 7,
             }),
-            frame,
-        ]);
-        assert_eq!(
-            drive(&rx, FAST_WAIT, &lane, ENDPOINT),
-            Report::ok(format!("{lane}: capacity {capacity}"))
-        );
-    }
-
-    #[test]
-    fn a_daemon_that_never_answers_times_out_honestly() {
-        // A daemon that says plenty and moves no lane — including one too old to know the
-        // command at all, which decodes it to `Command::Unknown` and ignores it. The verdict
-        // names the endpoint and claims nothing about the lane, because nothing is known.
-        let (_tx, rx) = channel(vec![Frame::Event(Event::ServiceArmed {
-            service: "lunchbox.develop".into(),
-        })]);
-        let started = std::time::Instant::now();
-        assert_eq!(
-            drive(&rx, FAST_WAIT, "ops.媒体", ENDPOINT),
-            silent(ENDPOINT)
-        );
-        assert!(
-            started.elapsed() >= FAST_WAIT,
-            "the wait was actually waited"
-        );
-        // A daemon that closes the connection is the same verdict: no capacity came back.
-        let (tx, rx) = channel(Vec::new());
-        drop(tx);
-        assert_eq!(
-            drive(&rx, FAST_WAIT, "ops.媒体", ENDPOINT),
-            silent(ENDPOINT)
-        );
+        ];
+        let refusal = |message: &str| {
+            Frame::Meta(Meta::Error {
+                message: message.to_string(),
+            })
+        };
+        for (label, tail, close, want) in [
+            (
+                "the answer",
+                Some(frame),
+                false,
+                Report::ok(format!("{lane}: capacity {capacity}")),
+            ),
+            (
+                "an unknown lane",
+                Some(refusal("Queue hevy does not exist")),
+                false,
+                Report::fail("afkd queue: Queue hevy does not exist"),
+            ),
+            (
+                "a draining daemon",
+                Some(refusal("The daemon is shutting down")),
+                false,
+                Report::fail("afkd queue: The daemon is shutting down"),
+            ),
+            ("silence", None, false, silent(ENDPOINT)),
+            ("a closed connection", None, true, silent(ENDPOINT)),
+        ] {
+            let waits = tail.is_none() && !close;
+            let mut frames = noise.clone();
+            frames.extend(tail);
+            let (tx, rx) = channel(frames);
+            if close {
+                drop(tx);
+            }
+            let wait = if waits { FAST_WAIT } else { ANSWER_WAIT };
+            let started = std::time::Instant::now();
+            assert_eq!(drive(&rx, wait, &lane, ENDPOINT), want, "{label}");
+            assert_eq!(started.elapsed() >= wait, waits, "{label}");
+        }
     }
 
     /// A blank wire snapshot entry, for the fields a case does not name — the ones the daemon

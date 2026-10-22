@@ -215,56 +215,19 @@ mod tests {
     use crate::testconfig::load_src;
 
     #[test]
-    fn no_sandbox_anywhere_selects_unconfined() {
-        let cfg = load_src(
+    fn a_with_sandbox_scope_alone_selects_a_backend_or_fails_closed() {
+        // No `sandbox` setting, only a `with sandbox(…)` scope after an unconfined command.
+        // It must select a backend or fail closed, and never read as unsandboxed. On this
+        // host `bwrap_available()` decides which arm is correct, so there is no host-gated
+        // dead arm: the expected selection is computed from the same probe. The control, a
+        // config that enters no sandbox, is unconfined.
+        let unconfined = load_src(
             "import \"core\"; import \"core:interval\"\n\ns :: service(interval) {\n  every 1h\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n",
         );
         assert!(matches!(
-            select_confiner(&cfg),
+            select_confiner(&unconfined),
             ConfinerSelection::Unconfined
         ));
-    }
-
-    #[test]
-    fn sandboxed_service_selects_a_backend_or_fails_closed() {
-        // Gated on the probe so the test is correct on a host without bwrap too.
-        let cfg = load_src(
-            r#"import "core"; import "core:interval"
-
-repo_only :: sandbox { network none; read_write [ "/repo" ] }
-
-s :: service(interval) {
-  every 1h
-  work_dir "/repo"
-  sandbox  repo_only
-  on_run(run: core.Run) {
-    $ true
-  }
-}
-"#,
-        );
-        // The wrapper threads the host probe into the pure core: on this host
-        // `bwrap_available()` decides which arm is correct. (The pure core covers
-        // *both* arms directly in the `pure_decision_*` tests; here we only assert
-        // the wrapper agrees with the live probe, so there is no host-gated dead
-        // arm — the expected selection is computed from the same probe.)
-        let selection = select_confiner(&cfg);
-        if bwrap_available() {
-            assert!(matches!(selection, ConfinerSelection::Confiner(_)));
-        } else {
-            // No bwrap: a declared sandbox must fail closed, never run unconfined.
-            let ConfinerSelection::Refused(r) = selection else {
-                unreachable!("no bwrap + sandbox ⇒ Refused (fail closed)")
-            };
-            assert_eq!(r.service, "s");
-        }
-    }
-
-    #[test]
-    fn a_with_sandbox_scope_alone_selects_a_backend_or_fails_closed() {
-        // The v2 twin of the test above: no `sandbox` setting, only a `with sandbox(…)`
-        // scope after an unconfined command. It must select a backend or fail closed,
-        // and never read as unsandboxed.
         let cfg = load_src(
             r#"import "core"; import "core:interval"
 
@@ -294,52 +257,53 @@ s :: service(interval) {
     }
 
     #[test]
-    fn refusal_message_names_the_service_and_is_fail_closed() {
-        let refusal = ConfinementUnavailable {
-            service: "build".to_string(),
-            reason: "the `bwrap` sandbox tool is not installed".to_string(),
-        };
-        let msg = refusal.message();
-        assert!(msg.contains("required but unavailable"), "{msg}");
-        assert!(msg.contains("service `build`"), "{msg}");
-        assert!(msg.contains("Refusing to run"), "{msg}");
-        // The prose uses a plain hyphen, not an em dash (UI-string sweep).
-        assert!(!msg.contains('—'), "no em dash in the message: {msg}");
-        // `Display` renders the same fail-closed message (the binary prints it via
-        // the `Error`/`Display` surface, not only `message()`).
-        assert_eq!(refusal.to_string(), msg);
+    fn the_refusal_names_the_service_on_either_platform() {
+        // The fail-closed message names the service and the backend, in plain-hyphen prose
+        // (the UI-string sweep), and `Display` renders the same message — the binary prints
+        // it through `Error`/`Display`, not only `message()`. Both platform wordings are
+        // exercised on one host through the pure helper, since the non-Linux arm is
+        // otherwise unreachable from a Linux box.
+        for (linux, says) in [(true, "not installed"), (false, "Linux-only")] {
+            let refusal = ConfinementUnavailable {
+                service: "build".to_string(),
+                reason: unavailable_reason_for(linux),
+            };
+            let msg = refusal.message();
+            for needle in [
+                "required but unavailable",
+                "service `build`",
+                "Refusing to run",
+                BWRAP,
+                says,
+            ] {
+                assert!(msg.contains(needle), "{needle}: {msg}");
+            }
+            assert!(!msg.contains('—'), "no em dash in the message: {msg}");
+            assert_eq!(refusal.to_string(), msg);
+        }
     }
 
     #[test]
-    fn pure_decision_no_sandbox_is_unconfined() {
-        // No service applies a sandbox ⇒ Unconfined regardless of backend.
-        assert!(matches!(
-            decide_confiner(None, true),
-            ConfinerSelection::Unconfined
-        ));
-        assert!(matches!(
-            decide_confiner(None, false),
-            ConfinerSelection::Unconfined
-        ));
-    }
-
-    #[test]
-    fn pure_decision_backend_present_selects_confiner() {
-        // A sandboxed service + an available backend ⇒ a Confiner is installed.
+    fn the_pure_decision_is_unconfined_confined_or_refused() {
+        // No service applies a sandbox ⇒ Unconfined, whatever the backend. A sandboxed
+        // service and an available backend ⇒ a Confiner. A sandboxed service and NO backend
+        // ⇒ Refused, naming the first such service: the fail-closed arm, unreachable on a
+        // bwrap-present host through `select_confiner` but exercised directly here. There is
+        // no unconfined fallback (ADR-0011 §5). Compared by value against the exact expected
+        // refusal, so the assertion has no dead "wrong variant" arm.
+        for backend in [true, false] {
+            assert!(
+                matches!(
+                    decide_confiner(None, backend),
+                    ConfinerSelection::Unconfined
+                ),
+                "backend {backend}"
+            );
+        }
         assert!(matches!(
             decide_confiner(Some("s".to_string()), true),
             ConfinerSelection::Confiner(_)
         ));
-    }
-
-    #[test]
-    fn pure_decision_backend_absent_refuses_fail_closed() {
-        // A sandboxed service + NO backend ⇒ Refused, naming the first such
-        // service: the fail-closed arm, unreachable on this bwrap-present host
-        // through `select_confiner` but exercised directly here. There is no
-        // unconfined fallback (ADR-0011 §5). Compared by value against the exact
-        // expected refusal (`ConfinementUnavailable: PartialEq`) so the assertion
-        // has no dead "wrong variant" arm.
         let expected = ConfinementUnavailable {
             service: "build".to_string(),
             reason: unavailable_reason_for(cfg!(target_os = "linux")),
@@ -348,19 +312,5 @@ s :: service(interval) {
             decide_confiner(Some("build".to_string()), false),
             ConfinerSelection::Refused(r) if r == expected
         ));
-        // And the carried reason names the backend (independent of host wording).
-        assert!(expected.reason.contains(BWRAP), "{}", expected.reason);
-    }
-
-    #[test]
-    fn pure_reason_wording_covers_both_platforms() {
-        // Both platform wordings are exercised on one host via the pure helper:
-        // the non-Linux arm is otherwise unreachable from a Linux box.
-        let linux = unavailable_reason_for(true);
-        assert!(linux.contains(BWRAP), "{linux}");
-        assert!(linux.contains("not installed"), "{linux}");
-        let other = unavailable_reason_for(false);
-        assert!(other.contains(BWRAP), "{other}");
-        assert!(other.contains("Linux-only"), "{other}");
     }
 }

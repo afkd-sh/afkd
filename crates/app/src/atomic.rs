@@ -32,7 +32,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn writes_target_and_consumes_the_temp() {
+    fn a_write_replaces_the_target_wholesale_or_is_a_silent_no_op() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.json");
 
@@ -43,19 +43,13 @@ mod tests {
             !path.with_extension("json.tmp").exists(),
             "the rename should have consumed the temp file"
         );
-    }
 
-    #[test]
-    fn overwriting_an_existing_target_replaces_it_wholesale() {
         // The point of write-temp-then-rename over an in-place write: a *shorter* snapshot
         // replaces a longer one with no tail of the old file left behind. Both payloads are
         // multi-byte-realistic (a service name with wide characters, so the shrink is more
         // than one byte) and the shorter one is a strict prefix-shape of the longer, which
         // is exactly the case a truncate-less in-place write would corrupt into valid-looking
         // JSON followed by garbage.
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("state.json");
-
         let long =
             r#"{"services":[{"name":"デプロイ","state":"busy","breadcrumb":"in_worktree"}]}"#;
         write_atomic_json(&path, long.as_bytes());
@@ -69,11 +63,7 @@ mod tests {
             "the shorter payload must be the whole file — no tail of the previous write",
         );
         assert!(!path.with_extension("json.tmp").exists());
-    }
 
-    #[test]
-    fn missing_parent_dir_is_a_silent_no_op() {
-        let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("gone").join("state.json");
 
         // Parent doesn't exist: the write fails, and best-effort means no panic

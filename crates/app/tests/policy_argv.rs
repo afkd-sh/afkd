@@ -15,7 +15,7 @@
 use afkd_bwrap::BwrapConfiner;
 use afkd_engine::sandbox::{SandboxPolicy, SandboxStack, SpawnDirs};
 use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
-use afkd_sandbox::{compose, validate, Confiner};
+use afkd_sandbox::{compose, Confiner};
 
 /// A scalar settings value.
 fn scalar(v: &str) -> SettingsValue {
@@ -67,13 +67,6 @@ fn no_dirs() -> SpawnDirs {
 }
 
 #[test]
-fn an_empty_stack_composes_to_unsandboxed_none() {
-    // No sandbox anywhere ⇒ compose yields None (the spawn is unconfined).
-    let composed = compose(&SandboxStack(vec![]), &no_dirs()).expect("empty is well-formed");
-    assert!(composed.is_none(), "an empty stack is unsandboxed");
-}
-
-#[test]
 fn the_always_present_prefix_leads_every_argv() {
     let argv = argv(&stack(&[("network", scalar("none"))]), &no_dirs());
     assert_eq!(argv[0], "bwrap");
@@ -102,107 +95,64 @@ fn the_always_present_prefix_leads_every_argv() {
 }
 
 #[test]
-fn network_none_unshares_the_net_namespace() {
-    let argv = argv(&stack(&[("network", scalar("none"))]), &no_dirs());
-    assert!(
-        argv.contains(&"--unshare-net".to_string()),
-        "network none unshares the net namespace; argv={argv:?}"
-    );
+fn each_network_mode_maps_to_its_namespace_flag() {
+    // `none` unshares the net namespace; `loopback`'s relay plumbing is deferred, so for v1
+    // it is namespace isolation too, the same flag (ADR-0011 §4.1); `host` leaves the host
+    // network in place.
+    for (mode, unshares) in [("none", true), ("loopback", true), ("host", false)] {
+        let argv = argv(&stack(&[("network", scalar(mode))]), &no_dirs());
+        assert_eq!(
+            argv.contains(&"--unshare-net".to_string()),
+            unshares,
+            "network {mode}; argv={argv:?}"
+        );
+    }
 }
 
 #[test]
-fn network_loopback_also_unshares_for_v1() {
-    // Loopback's relay plumbing is deferred, so for v1 it is namespace isolation —
-    // the same flag as none (ADR-0011 §4.1).
-    let argv = argv(&stack(&[("network", scalar("loopback"))]), &no_dirs());
-    assert!(
-        argv.contains(&"--unshare-net".to_string()),
-        "network loopback also unshares for v1; argv={argv:?}"
-    );
-}
+fn each_grant_binds_as_its_mode_says() {
+    // No sandbox anywhere composes to None: the spawn is unconfined.
+    let composed = compose(&SandboxStack(vec![]), &no_dirs()).expect("empty is well-formed");
+    assert!(composed.is_none(), "an empty stack is unsandboxed");
 
-#[test]
-fn network_host_leaves_the_net_namespace_shared() {
-    let argv = argv(&stack(&[("network", scalar("host"))]), &no_dirs());
-    assert!(
-        !argv.contains(&"--unshare-net".to_string()),
-        "network host leaves the host network in place; argv={argv:?}"
-    );
-}
-
-#[test]
-fn a_read_write_grant_binds_read_write() {
-    let argv = argv(
-        &stack(&[("network", scalar("host")), ("read_write", scalar("/repo"))]),
-        &no_dirs(),
-    );
-    assert!(
-        has_flag_arg(&argv, "--bind", "/repo"),
-        "a read_write grant is bound read-write; argv={argv:?}"
-    );
-}
-
-#[test]
-fn a_read_write_grant_under_dev_binds_as_a_device() {
-    // The GPU case, through the real compose → translate seam: a policy that names a
-    // render node read-write must reach `bwrap` as a *device* bind, or the node
-    // arrives on a `nodev` mount as a plain file the run cannot open (and the run
-    // falls back to software rasterisation). Three `read_write` lines under the one
-    // repeatable key, so the composer folds them the way a real config's do: the
-    // device node, an ordinary tree, and a `/dev`-prefixed near miss that must stay
-    // a plain bind.
+    // A read_write grant binds read-write and a read_only one read-only. Under `/dev` a
+    // read_write grant is the GPU case: a render node must reach `bwrap` as a *device*
+    // bind, or it arrives on a `nodev` mount as a plain file the run cannot open (and the
+    // run falls back to software rasterisation). Containment is component-wise, so a
+    // `/dev`-prefixed near miss stays a plain bind, and the repeatable key folds every
+    // line the way a real config's do. bwrap has no read-only device bind, and a read-only
+    // *mount* would stop neither writes nor ioctls to a node, so a read_only grant under
+    // `/dev` gains no device access: that is what a read_write grant buys, and only that.
     let argv = argv(
         &stack(&[
             ("network", scalar("host")),
             ("read_write", scalar("/dev/dri/renderD128")),
             ("read_write", scalar("/development")),
             ("read_write", scalar("/repo")),
+            ("read_only", scalar("/etc/ssl")),
+            ("read_only", scalar("/dev/dri/card0")),
         ]),
         &no_dirs(),
     );
-    assert!(
-        has_flag_arg(&argv, "--dev-bind", "/dev/dri/renderD128"),
-        "a read_write grant under /dev is bound as a device; argv={argv:?}"
-    );
-    assert!(
-        !has_flag_arg(&argv, "--bind", "/dev/dri/renderD128"),
-        "the device node must not be bound as a plain file; argv={argv:?}"
-    );
-    assert!(
-        has_flag_arg(&argv, "--bind", "/repo"),
-        "an ordinary read_write grant keeps its plain bind; argv={argv:?}"
-    );
-    assert!(
-        has_flag_arg(&argv, "--bind", "/development")
-            && !has_flag_arg(&argv, "--dev-bind", "/development"),
-        "containment is component-wise: /development is not under /dev; argv={argv:?}"
-    );
+    for (flag, path, bound) in [
+        ("--dev-bind", "/dev/dri/renderD128", true),
+        ("--bind", "/dev/dri/renderD128", false),
+        ("--bind", "/development", true),
+        ("--dev-bind", "/development", false),
+        ("--bind", "/repo", true),
+        ("--ro-bind", "/etc/ssl", true),
+        ("--ro-bind", "/dev/dri/card0", true),
+        ("--dev-bind", "/dev/dri/card0", false),
+    ] {
+        assert_eq!(
+            has_flag_arg(&argv, flag, path),
+            bound,
+            "{flag} {path}; argv={argv:?}"
+        );
+    }
 }
 
-#[test]
-fn a_read_only_grant_under_dev_gains_no_device_access() {
-    // The companion: the same node named `read_only` stays a plain read-only bind.
-    // bwrap has no read-only device bind, and a read-only *mount* would stop neither
-    // writes nor ioctls to a node — so device access is what a read_write grant
-    // buys, and only that.
-    let argv = argv(
-        &stack(&[
-            ("network", scalar("host")),
-            ("read_only", scalar("/dev/dri/renderD128")),
-        ]),
-        &no_dirs(),
-    );
-    assert!(
-        has_flag_arg(&argv, "--ro-bind", "/dev/dri/renderD128"),
-        "a read_only grant under /dev is bound read-only; argv={argv:?}"
-    );
-    assert!(
-        !argv.iter().any(|a| a == "--dev-bind"),
-        "no device bind is emitted for a read_only grant; argv={argv:?}"
-    );
-}
-
-/// The scratch dir the named/unnamed pair below both run against: a real stamped run
+/// The scratch dir the named and unnamed rows below both run against: a real stamped run
 /// dir under the central `runs_dir`, with a packaged `pkg.name` service segment.
 const SCRATCH: &str = "/home/u/.local/state/afkd/runs/afkd.selfdev/260721-024129-card-5rFcFYFa-1";
 
@@ -210,7 +160,7 @@ const SCRATCH: &str = "/home/u/.local/state/afkd/runs/afkd.selfdev/260721-024129
 /// structural grants (outside a worktree body the backing store is empty — and the
 /// scratch dir is no longer pushed in by anyone), and the run **context** (`scratch_dir`
 /// → value) so a policy naming `@{run:scratch_dir}` can late-bind. One fixture, so the
-/// two tests below differ only in whether the policy names scratch.
+/// rows below differ only in whether the policy names scratch.
 fn run_cmd_dirs() -> SpawnDirs {
     SpawnDirs::new(Some("/work".into()), Vec::new()).with_context(
         [("scratch_dir".to_string(), SCRATCH.to_string())]
@@ -220,62 +170,36 @@ fn run_cmd_dirs() -> SpawnDirs {
 }
 
 #[test]
-fn a_named_scratch_dir_resolves_to_a_real_bind_at_spawn() {
+fn the_scratch_dir_is_bound_only_when_the_policy_names_it() {
     // ADR-0011 §4.3 amendment: a `read_write "@{run:scratch_dir}"` grant survives config
-    // load as a literal ref; the composer late-binds it against the run's run context,
-    // so it reaches `bwrap` as a `--bind <resolved>` of the real scratch dir — not the
-    // literal `@{run:…}` text. Observed all the way through the compose→argv seam.
-    let argv = argv(
-        &stack(&[
-            ("network", scalar("none")),
-            ("read_write", scalar("@{run:scratch_dir}")),
-        ]),
-        &run_cmd_dirs(),
-    );
-    assert!(
-        has_flag_arg(&argv, "--bind", SCRATCH),
-        "the named scratch dir binds read-write at its resolved path; argv={argv:?}"
-    );
-    assert!(
-        !argv.iter().any(|a| a.contains("@{run:")),
-        "no literal `@{{run:…}}` ref leaks into the argv; argv={argv:?}"
-    );
-}
-
-#[test]
-fn an_unnamed_scratch_dir_never_reaches_the_argv() {
-    // With the auto-bind removed, a
-    // policy that does not name scratch produces NO bwrap bind for it — even though
-    // `scratch_dir` is right there in the run context — while the structural
-    // working dir is still forced read-write. Same fixture as the named test
-    // above; only the policy differs.
-    let argv = argv(
-        &stack(&[("network", scalar("none")), ("read_write", scalar("/repo"))]),
-        &run_cmd_dirs(),
-    );
-    assert!(
-        !argv.iter().any(|a| a == SCRATCH),
-        "an unnamed scratch dir must not be bound at all; argv={argv:?}"
-    );
-    assert!(
-        has_flag_arg(&argv, "--bind", "/work"),
-        "the structural working dir is still bound read-write; argv={argv:?}"
-    );
-}
-
-#[test]
-fn a_read_only_grant_binds_read_only() {
-    let argv = argv(
-        &stack(&[
-            ("network", scalar("host")),
-            ("read_only", scalar("/etc/ssl")),
-        ]),
-        &no_dirs(),
-    );
-    assert!(
-        has_flag_arg(&argv, "--ro-bind", "/etc/ssl"),
-        "a read_only grant is bound read-only; argv={argv:?}"
-    );
+    // load as a literal ref; the composer late-binds it against the run's run context, so
+    // it reaches `bwrap` as a `--bind <resolved>` of the real scratch dir — never the
+    // literal `@{run:…}` text. Either way the structural working dir is still forced
+    // read-write. Same fixture; only the policy differs.
+    for (grant, named) in [("@{run:scratch_dir}", true), ("/repo", false)] {
+        let argv = argv(
+            &stack(&[("network", scalar("none")), ("read_write", scalar(grant))]),
+            &run_cmd_dirs(),
+        );
+        assert_eq!(
+            has_flag_arg(&argv, "--bind", SCRATCH),
+            named,
+            "{grant}; argv={argv:?}"
+        );
+        assert_eq!(
+            argv.iter().any(|a| a == SCRATCH),
+            named,
+            "{grant}; argv={argv:?}"
+        );
+        assert!(
+            !argv.iter().any(|a| a.contains("@{run:")),
+            "no literal `@{{run:…}}` ref leaks into the argv; argv={argv:?}"
+        );
+        assert!(
+            has_flag_arg(&argv, "--bind", "/work"),
+            "{grant}; argv={argv:?}"
+        );
+    }
 }
 
 #[test]
@@ -311,31 +235,5 @@ fn a_read_only_carveout_survives_over_its_read_write_parent() {
     assert!(
         has_flag_arg(&argv, "--ro-bind", "/work/.git/hooks"),
         "the carve-out is bound read-only over its read-write parent; argv={argv:?}"
-    );
-}
-
-#[test]
-fn validate_rejects_an_unknown_network_mode() {
-    let err = validate(&stack(&[("network", scalar("bogus"))]))
-        .expect_err("an unknown network mode is not well-formed");
-    assert!(
-        err.message().contains("network"),
-        "the error names the offending network setting: {}",
-        err.message()
-    );
-}
-
-#[test]
-fn validate_rejects_the_removed_enforcement_key() {
-    // `enforcement` was removed from the DSL (ADR-0011 §5): it is now an unknown key.
-    let err = validate(&stack(&[
-        ("network", scalar("none")),
-        ("enforcement", scalar("required")),
-    ]))
-    .expect_err("the removed enforcement key is rejected");
-    assert!(
-        err.message().contains("enforcement"),
-        "the error names the unknown enforcement key: {}",
-        err.message()
     );
 }

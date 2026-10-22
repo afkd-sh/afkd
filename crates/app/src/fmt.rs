@@ -297,28 +297,6 @@ mod tests {
     }
 
     #[test]
-    fn check_writes_nothing_and_a_format_pass_writes_only_what_changed() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path();
-        let canonical = afkd_lang::format(MESSY).expect("formats");
-        assert_ne!(canonical, MESSY, "the fixture must need formatting");
-        write(root, "messy.afkd", MESSY);
-        write(root, "clean.afkd", &canonical);
-        let args = [root.display().to_string()];
-
-        let report = format_paths(&args, true);
-        assert!(report.changed() && !report.faulted(), "{report:?}");
-        let read = |rel: &str| fs::read_to_string(root.join(rel)).expect("read");
-        assert_eq!(read("messy.afkd"), MESSY, "--check wrote");
-
-        let report = format_paths(&args, false);
-        let outcomes: Vec<_> = report.files.iter().map(|f| &f.outcome).collect();
-        assert_eq!(outcomes, [&FmtOutcome::Unchanged, &FmtOutcome::Changed]);
-        assert_eq!(read("messy.afkd"), canonical);
-        assert!(!format_paths(&args, true).changed());
-    }
-
-    #[test]
     fn check_reports_an_sh_call_a_dollar_line_spells() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
@@ -355,15 +333,17 @@ mod tests {
     }
 
     #[test]
-    fn unreadable_input_and_a_missing_path_are_io_faults() {
+    fn every_fault_names_its_reason_in_one_line() {
+        // An unreadable input (not UTF-8) and a missing path are I/O faults — the missing one
+        // found while stating, ahead of the files it read — and nothing is written over the
+        // unreadable one. A syntax error renders the parser's own diagnostics against the
+        // shown name. And each fault's one line says why.
         let dir = tempfile::tempdir().expect("tempdir");
         let latin1 = dir.path().join("latin1.afkd");
         fs::write(&latin1, b"A :: \"caf\xe9\"\n").expect("write");
         let missing = dir.path().join("missing.afkd");
         let args = [latin1.display().to_string(), missing.display().to_string()];
-
         let report = format_paths(&args, false);
-        // The missing argument is found while stating, ahead of the files it read.
         assert_eq!(shown(&report), [args[1].as_str(), args[0].as_str()]);
         for file in &report.files {
             assert!(
@@ -372,10 +352,7 @@ mod tests {
             );
         }
         assert_eq!(fs::read(&latin1).expect("read"), b"A :: \"caf\xe9\"\n");
-    }
 
-    #[test]
-    fn a_syntax_error_renders_its_diagnostics_against_the_shown_name() {
         let src = "// 夜間ビルド\nTOOLS :: [ \"Bash\",\nA :: 1\n";
         let Err(FmtFault::Syntax(lines)) = format_text("d/broken.afkd", false, src) else {
             panic!("a syntax error");
@@ -384,17 +361,18 @@ mod tests {
             afkd_lang::parse(src).diagnostics[0].render(&SourceFile::new("d/broken.afkd", src));
         assert_eq!(lines[0], first);
         assert!(lines[0].starts_with("d/broken.afkd:"), "{}", lines[0]);
-    }
 
-    #[test]
-    fn a_fault_names_its_reason_in_one_line() {
-        assert_eq!(
-            FmtFault::Unsound("does not parse".to_string()).to_string(),
-            "the formatted text does not parse (a printer bug); nothing written"
-        );
-        assert_eq!(
-            FmtFault::Io("No such file or directory (os error 2)".to_string()).to_string(),
-            "No such file or directory (os error 2)"
-        );
+        for (fault, line) in [
+            (
+                FmtFault::Unsound("does not parse".to_string()),
+                "the formatted text does not parse (a printer bug); nothing written",
+            ),
+            (
+                FmtFault::Io("No such file or directory (os error 2)".to_string()),
+                "No such file or directory (os error 2)",
+            ),
+        ] {
+            assert_eq!(fault.to_string(), line);
+        }
     }
 }

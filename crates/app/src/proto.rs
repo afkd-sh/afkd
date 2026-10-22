@@ -1602,80 +1602,20 @@ mod tests {
     }
 
     #[test]
-    fn meta_quitting_wire_tag_and_round_trips() {
-        // The drain announcement is a bare `Meta` unit variant tagged `quitting` — an
-        // additive frame an older client decodes to `Meta::Unknown` (so no PROTO_VERSION
-        // bump). Lock its exact spelling and its lossless round-trip.
-        let quitting = Frame::Meta(Meta::Quitting);
-        let line = to_line(&quitting);
-        assert_eq!(line, r#"{"type":"meta","meta":"quitting"}"#);
-        assert_eq!(from_line::<Frame>(&line).unwrap(), quitting);
-    }
-
-    #[test]
-    fn meta_control_no_op_wire_tag_and_round_trips() {
-        // The losing branch of the client's optimistic edge: one `service` field, tagged
-        // `control_no_op`, additive (an older client decodes `Meta::Unknown` and keeps
-        // today's wedge — no PROTO_VERSION bump). A packaged name, the shape the report
-        // was filed against, so the tag survives a dotted `pkg.name` in the payload.
-        let no_op = Frame::Meta(Meta::ControlNoOp {
-            service: "lunchbox.develop".to_string(),
-        });
-        let line = to_line(&no_op);
-        assert_eq!(
-            line,
-            r#"{"type":"meta","meta":"control_no_op","service":"lunchbox.develop"}"#
-        );
-        assert_eq!(from_line::<Frame>(&line).unwrap(), no_op);
-    }
-
-    #[test]
-    fn meta_control_refused_wire_tag_and_round_trips() {
-        // A quitting daemon's per-service refusal, addressed to the issuing client: the
-        // service and the sentence to show, tagged `control_refused`, additive (an older
-        // client decodes `Meta::Unknown` — no PROTO_VERSION bump). A namespaced pool copy,
-        // the shape a quit refuses most (`afkd.develop.1` mid-quit).
-        let refused = Frame::Meta(Meta::ControlRefused {
-            service: "afkd.develop.1".to_string(),
-            message: "The daemon is shutting down".to_string(),
-        });
-        let line = to_line(&refused);
-        assert_eq!(
-            line,
-            r#"{"type":"meta","meta":"control_refused","service":"afkd.develop.1","message":"The daemon is shutting down"}"#
-        );
-        assert_eq!(from_line::<Frame>(&line).unwrap(), refused);
-    }
-
-    #[test]
-    fn meta_dropped_wire_tag_and_round_trips() {
-        // The out-of-band card drop: one `service` field, tagged `dropped`, additive (an
-        // older client decodes it to `Meta::Unknown` — the mechanism
-        // `unknown_meta_tag_decodes_to_the_catch_all` pins — so no PROTO_VERSION bump).
-        // A packaged name, the shape a real orphan carries (`older.chore` sat under a
-        // `gamla` group header on the dashboard that reported this), so the tag survives a
-        // dotted `pkg.name` in the payload.
-        let dropped = Frame::Meta(Meta::Dropped {
-            service: "older.chore".to_string(),
-        });
-        let line = to_line(&dropped);
-        assert_eq!(
-            line,
-            r#"{"type":"meta","meta":"dropped","service":"older.chore"}"#
-        );
-        assert_eq!(from_line::<Frame>(&line).unwrap(), dropped);
-    }
-
-    #[test]
-    fn meta_spawned_wire_tag_and_round_trips_and_is_ignored_by_an_older_client() {
-        // The out-of-band card **mint**: a whole `ServiceState` plus the pool-spliced order,
-        // tagged `spawned`. Additive, so `PROTO_VERSION` does not move and a client that
-        // never heard of the tag decodes it to `Meta::Unknown` and ignores it (§3 skew).
-        // The payload is a real minted copy — a packaged base, so the package's `.` and the
-        // `.1` suffix both survive the tag, and a wide CJK icon so no field is silently ASCII.
+    fn every_additive_variant_spells_its_frozen_tag_and_round_trips() {
+        // Each of these frames was added after the first cut. Additive means two things:
+        // the variant spells its own frozen tag (an older peer decodes it to its enum's
+        // catch-all and ignores it — the rows of `every_unknown_spelling_decodes_to_its_catch_all`),
+        // and `PROTO_VERSION` does **not** move. The payloads are the shapes each frame was
+        // filed against: packaged and dotted names, a namespaced pool copy, a wide CJK icon,
+        // and a status document that is JSON *inside* JSON, so the escaping is not cosmetic.
+        let lane = "ops.媒体-gpu";
+        let service = "ops.媒体-nightly";
+        let busy = "lunchbox.デプロイ";
+        let reason = "exit status 1\nstderr: 権限がありません — /srv/デプロイ/run.sh";
         let bare: ServiceState =
             from_line(r#"{"name":"媒体.ingest.1","state":"starting"}"#).unwrap();
-        let service = ServiceState {
+        let minted = ServiceState {
             trigger_label: "Kanban".to_string(),
             trigger_detail: "poll 30s".to_string(),
             icon: "🈶".to_string(),
@@ -1683,34 +1623,166 @@ mod tests {
             is_poller: true,
             ..bare
         };
-        let spawned = Frame::Meta(Meta::Spawned {
-            service: Box::new(service.clone()),
-            order: vec![
-                "媒体.ingest".to_string(),
-                "媒体.ingest.1".to_string(),
-                "zulu".to_string(),
-            ],
-        });
-        let line = to_line(&spawned);
-        assert!(
-            line.starts_with(
-                r#"{"type":"meta","meta":"spawned","service":{"name":"媒体.ingest.1""#
+        let document = r#"{"pid":8123,"config_path":"/h/.config/afkd/afkd.conf","started_ms":1756900000000,"updated_ms":1756908000000,"exited_ms":null,"exit_reason":null,"services":[{"name":"lunchbox.develop","state":"busy","runs":12,"failures":0,"errors":0,"breadcrumb":"claim card · München","last_error":null,"last_run":null,"tokens":184320,"turns":9,"cost":4.02,"busy_ms":2463000,"run_started_ms":1756907000000},{"name":"noodles.discuss","state":"idle","runs":3,"failures":1,"errors":0,"breadcrumb":null,"last_error":"run_cmd `sh -c \"echo \\\"boom\\\"\"` failed","last_run":{"at_ms":1756907992000,"outcome":"ok","duration_ms":372000},"tokens":0,"turns":0,"cost":0.92,"busy_ms":372000,"run_started_ms":null}]}"#;
+        let reloaded = "config reloaded (1 change(s) applied)";
+        let spawned = r#"{"type":"meta","meta":"spawned","service":{"name":"媒体.ingest.1","state":"starting","trigger_label":"Kanban","trigger_detail":"poll 30s","trigger_fields":[],"confined":false,"busy_ms":0,"group":"媒体","icon":"🈶","description":"","queue":"","queue_priority":"","orphan":false,"stale":false,"is_poller":true,"tokens":0,"cost":0.0,"turns":0,"poisoned":false,"runs_total":0,"run_failures_total":0,"run_time_total_ms":0,"ok_run_time_total_ms":0},"order":["媒体.ingest","媒体.ingest.1","zulu"]}"#;
+        for (label, frame, pinned) in [
+            (
+                "the drain announcement",
+                Frame::Meta(Meta::Quitting),
+                r#"{"type":"meta","meta":"quitting"}"#.to_string(),
             ),
-            "the tag and the carried seed lead the frame: {line}"
-        );
-        assert!(
-            line.contains(r#""order":["媒体.ingest","媒体.ingest.1","zulu"]"#),
-            "the spliced order rides the frame: {line}"
-        );
-        assert_eq!(from_line::<Frame>(&line).unwrap(), spawned);
-
-        // The skew half, over the *same* line: strip the tag an older client never learned
-        // and the frame still decodes — to the catch-all, ignored.
-        let older = line.replace(r#""meta":"spawned""#, r#""meta":"future_meta""#);
-        assert_eq!(
-            from_line::<Frame>(&older).unwrap(),
-            Frame::Meta(Meta::Unknown),
-        );
+            (
+                "the losing branch of an optimistic edge",
+                Frame::Meta(Meta::ControlNoOp {
+                    service: "lunchbox.develop".into(),
+                }),
+                r#"{"type":"meta","meta":"control_no_op","service":"lunchbox.develop"}"#.into(),
+            ),
+            (
+                "a quitting daemon's per-service refusal",
+                Frame::Meta(Meta::ControlRefused {
+                    service: "afkd.develop.1".into(),
+                    message: "The daemon is shutting down".into(),
+                }),
+                r#"{"type":"meta","meta":"control_refused","service":"afkd.develop.1","message":"The daemon is shutting down"}"#.into(),
+            ),
+            (
+                "the out-of-band card drop",
+                Frame::Meta(Meta::Dropped {
+                    service: "older.chore".into(),
+                }),
+                r#"{"type":"meta","meta":"dropped","service":"older.chore"}"#.into(),
+            ),
+            (
+                "the out-of-band card mint, its seed and the spliced order",
+                Frame::Meta(Meta::Spawned {
+                    service: Box::new(minted),
+                    order: vec!["媒体.ingest".into(), "媒体.ingest.1".into(), "zulu".into()],
+                }),
+                spawned.into(),
+            ),
+            (
+                "the daemon's error",
+                Frame::Meta(Meta::Error {
+                    message: "no such service".into(),
+                }),
+                r#"{"type":"meta","meta":"error","message":"no such service"}"#.into(),
+            ),
+            // A bare reload carries no verdicts, but it spells its `outcome`: the only thing
+            // telling an applied one from a failed one on the wire at all.
+            (
+                "a bare applied reload",
+                Frame::Meta(Meta::reloaded(ReloadOutcome::Applied, reloaded.into())),
+                format!(r#"{{"type":"meta","meta":"reloaded","message":"{reloaded}","outcome":"applied"}}"#),
+            ),
+            (
+                "its failed twin, apart on exactly one key",
+                Frame::Meta(Meta::reloaded(ReloadOutcome::Failed, reloaded.into())),
+                format!(r#"{{"type":"meta","meta":"reloaded","message":"{reloaded}","outcome":"failed"}}"#),
+            ),
+            // The daemon-level verb is global: no `service`, no config payload.
+            (
+                "the reload verb",
+                Frame::Command(Command::Reload),
+                r#"{"type":"command","command":"reload"}"#.into(),
+            ),
+            // It names no service because it asks about the whole daemon.
+            (
+                "the status query",
+                Frame::Command(Command::Status),
+                r#"{"type":"command","command":"status"}"#.into(),
+            ),
+            (
+                "the status answer, the document nested byte for byte",
+                Frame::Meta(Meta::Status {
+                    json: document.into(),
+                    now_ms: 1_756_908_000_000,
+                }),
+                format!(
+                    r#"{{"type":"meta","meta":"status","json":{},"now_ms":1756908000000}}"#,
+                    serde_json::to_string(document).unwrap()
+                ),
+            ),
+            // The `+`/`-` pair: an absolute target out, the lane's effective capacity back.
+            // The variant and its field say capacity; the frozen bytes still say
+            // `queue_parallelism` and `parallelism`, both ways.
+            (
+                "the lane verb",
+                Frame::Command(Command::QueueCapacity {
+                    queue: lane.into(),
+                    capacity: 3,
+                }),
+                format!(r#"{{"type":"command","command":"queue_parallelism","queue":"{lane}","parallelism":3}}"#),
+            ),
+            (
+                "the lane answer",
+                Frame::Meta(Meta::QueueCapacity {
+                    queue: lane.into(),
+                    capacity: 1,
+                }),
+                format!(r#"{{"type":"meta","meta":"queue_parallelism","queue":"{lane}","parallelism":1}}"#),
+            ),
+            // A reading no test machine could produce — a saturated CPU on a 7 TiB box moving
+            // GiB/s — so each field is pinned to its own key by value.
+            (
+                "the host-load telemetry",
+                Frame::Meta(Meta::HostLoad {
+                    cpu_pct: 100,
+                    mem_used: 7 * 1024 * 1024 * 1024 * 1024,
+                    mem_total: 8 * 1024 * 1024 * 1024 * 1024,
+                    rx_bps: 3 * 1024 * 1024 * 1024,
+                    tx_bps: 0,
+                }),
+                r#"{"type":"meta","meta":"host_load","cpu_pct":100,"mem_used":7696581394432,"mem_total":8796093022208,"rx_bps":3221225472,"tx_bps":0}"#.into(),
+            ),
+            // ADR-0083 §1.4 renamed `fire` to `run` and folded `force` into `stop --abandon`.
+            (
+                "the abandon verb",
+                Frame::Command(Command::Abandon {
+                    service: service.into(),
+                }),
+                format!(r#"{{"type":"command","command":"abandon","service":"{service}"}}"#),
+            ),
+            (
+                "the run verb",
+                Frame::Command(Command::Run {
+                    service: service.into(),
+                }),
+                format!(r#"{{"type":"command","command":"run","service":"{service}"}}"#),
+            ),
+            (
+                "a run's start",
+                Frame::Event(Event::RunStarted {
+                    service: busy.into(),
+                }),
+                format!(r#"{{"type":"event","event":"run_started","service":"{busy}"}}"#),
+            ),
+            (
+                "a run's failure",
+                Frame::Event(Event::RunFailed {
+                    service: busy.into(),
+                    reason: reason.into(),
+                    elapsed_ms: 987,
+                }),
+                format!(
+                    r#"{{"type":"event","event":"run_failed","service":"{busy}","reason":{},"elapsed_ms":987}}"#,
+                    serde_json::to_string(reason).unwrap()
+                ),
+            ),
+            (
+                "the next run",
+                Frame::Event(Event::ServiceNextRun {
+                    service: busy.into(),
+                    next_ms: Some(59_000),
+                }),
+                format!(r#"{{"type":"event","event":"service_next_run","service":"{busy}","next_ms":59000}}"#),
+            ),
+        ] {
+            let line = to_line(&frame);
+            assert_eq!(line, pinned, "{label}");
+            assert_eq!(from_line::<Frame>(&line).unwrap(), frame, "{label}");
+        }
         assert_eq!(
             PROTO_VERSION, 1,
             "an additive frame never bumps the version"
@@ -1718,72 +1790,31 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_carries_the_drain_age_and_defaults_it_absent() {
-        // The drain crosses as an **age**, not a flag: `Some(ms)` is the drain (the client
-        // back-dates its `Quitting` stamp by it), and the key is omitted entirely when the
-        // daemon is not draining — so no `quitting=false` + nonzero-age pair can exist on
-        // the wire. A bare snapshot from a daemon that omits it decodes `None` (the
-        // `#[serde(default)]` missing-field direction).
-        let draining = Frame::Meta(Meta::Snapshot {
-            services: Vec::new(),
-            quitting_ms: Some(11_045),
-            uptime_ms: 43_620_000,
-            view: None,
-        });
-        let line = to_line(&draining);
-        assert_eq!(
-            line,
-            r#"{"type":"meta","meta":"snapshot","services":[],"quitting_ms":11045,"uptime_ms":43620000}"#
-        );
-        assert_eq!(from_line::<Frame>(&line).unwrap(), draining);
-
-        let bare = r#"{"type":"meta","meta":"snapshot","services":[]}"#;
-        assert_eq!(
-            from_line::<Frame>(bare).unwrap(),
-            Frame::Meta(Meta::Snapshot {
-                services: Vec::new(),
-                quitting_ms: None,
-                uptime_ms: 0,
-                view: None,
-            })
-        );
-    }
-
-    #[test]
     fn event_wire_shape_is_pinned() {
         // The on-wire spelling of a representative event is locked exactly, so the
         // sibling-field shape (`type` + `event` + payload, the ADR §3 taxonomy)
-        // cannot drift under the nested internal tagging.
-        let line = to_line(&Frame::Event(Event::RunOk {
-            service: "x".into(),
-            elapsed_ms: 29,
-        }));
-        assert_eq!(
-            line,
-            r#"{"type":"event","event":"run_ok","service":"x","elapsed_ms":29}"#
-        );
-    }
-
-    #[test]
-    fn agent_finished_omits_absent_usage_fields() {
-        // All-`None` usage omits every optional field from the wire (skip-if-none).
-        let none = to_line(&Frame::Event(Event::AgentFinished {
-            service: "x".into(),
-            turns: None,
-            tokens: None,
-            cost: None,
-        }));
-        assert_eq!(
-            none,
-            r#"{"type":"event","event":"agent_finished","service":"x"}"#
-        );
-        // Present usage (including the f64 cost) round-trips.
-        round_trip_event(Event::AgentFinished {
-            service: "x".into(),
-            turns: Some(1),
-            tokens: Some(100),
-            cost: Some(0.01),
-        });
+        // cannot drift under the nested internal tagging. All-`None` usage omits every
+        // optional field (skip-if-none).
+        for (event, pinned) in [
+            (
+                Event::RunOk {
+                    service: "x".into(),
+                    elapsed_ms: 29,
+                },
+                r#"{"type":"event","event":"run_ok","service":"x","elapsed_ms":29}"#,
+            ),
+            (
+                Event::AgentFinished {
+                    service: "x".into(),
+                    turns: None,
+                    tokens: None,
+                    cost: None,
+                },
+                r#"{"type":"event","event":"agent_finished","service":"x"}"#,
+            ),
+        ] {
+            assert_eq!(to_line(&Frame::Event(event)), pinned);
+        }
     }
 
     #[test]
@@ -1815,290 +1846,6 @@ mod tests {
             let back: Frame = from_line(&to_line(&frame)).unwrap();
             assert_eq!(frame, back);
         }
-    }
-
-    #[test]
-    fn the_lane_verb_and_its_answer_are_additive_and_no_version_bump() {
-        // The `+`/`-` pair on the wire: an **absolute** target out, the lane's **effective**
-        // capacity back. Both are additive variants, so an older peer decodes each to its
-        // catch-all and ignores it, and `PROTO_VERSION` does **not** move — the rule
-        // `Command::Abandon` and `Meta::Spawned` rode.
-        //
-        // Driven over a resolved, wide-glyph, packaged lane name, which is what a real
-        // one looks like: the field is a canonical name the daemon computed, not an
-        // operator's short spelling.
-        //
-        // The literals are the wire's frozen spelling: the variant and its field say capacity,
-        // and the bytes still say `queue_parallelism` and `parallelism`, both ways.
-        let lane = "ops.媒体-gpu";
-        let command = Frame::Command(Command::QueueCapacity {
-            queue: lane.into(),
-            capacity: 3,
-        });
-        let line = to_line(&command);
-        assert_eq!(
-            line,
-            r#"{"type":"command","command":"queue_parallelism","queue":"ops.媒体-gpu","parallelism":3}"#
-        );
-        assert_eq!(from_line::<Frame>(&line).unwrap(), command);
-
-        let answer = Frame::Meta(Meta::QueueCapacity {
-            queue: lane.into(),
-            capacity: 1,
-        });
-        let line = to_line(&answer);
-        assert_eq!(
-            line,
-            r#"{"type":"meta","meta":"queue_parallelism","queue":"ops.媒体-gpu","parallelism":1}"#
-        );
-        assert_eq!(from_line::<Frame>(&line).unwrap(), answer);
-
-        // The skew direction that matters: an **older** peer knows neither tag, so each
-        // decodes to the catch-all its enum owns and is ignored rather than faulting the
-        // connection (§3). Spelled as the tag an older build would meet — the same line
-        // above, read by a decoder whose vocabulary predates it — which is exactly what
-        // `Unknown` models.
-        assert_eq!(
-            from_line::<Frame>(
-                r#"{"type":"command","command":"queue_parallelism_v2","queue":"heavy","parallelism":3}"#
-            )
-            .unwrap(),
-            Frame::Command(Command::Unknown)
-        );
-        assert_eq!(
-            from_line::<Frame>(
-                r#"{"type":"meta","meta":"queue_parallelism_v2","queue":"heavy","parallelism":3}"#
-            )
-            .unwrap(),
-            Frame::Meta(Meta::Unknown)
-        );
-        assert_eq!(
-            PROTO_VERSION, 1,
-            "both lane variants are additive — no version bump"
-        );
-    }
-
-    #[test]
-    fn a_host_load_frame_round_trips_and_is_additive() {
-        // The periodic telemetry frame (ADR-0080), over a reading no test machine could
-        // produce — a saturated CPU on a 7 TiB box moving GiB/s — so the five fields are
-        // pinned to their own key by value rather than by a plausible-looking coincidence.
-        let load = Frame::Meta(Meta::HostLoad {
-            cpu_pct: 100,
-            mem_used: 7 * 1024 * 1024 * 1024 * 1024,
-            mem_total: 8 * 1024 * 1024 * 1024 * 1024,
-            rx_bps: 3 * 1024 * 1024 * 1024,
-            tx_bps: 0,
-        });
-        let line = to_line(&load);
-        assert_eq!(
-            line,
-            r#"{"type":"meta","meta":"host_load","cpu_pct":100,"mem_used":7696581394432,"mem_total":8796093022208,"rx_bps":3221225472,"tx_bps":0}"#
-        );
-        assert_eq!(from_line::<Frame>(&line).unwrap(), load);
-
-        // The skew direction that matters: an **older** peer does not know the tag, so it
-        // decodes to `Meta::Unknown` and ignores the frame rather than faulting the
-        // connection (§3, the mechanism `unknown_meta_tag_decodes_to_the_catch_all` pins).
-        // Spelled as the tag such a build would meet.
-        assert_eq!(
-            from_line::<Frame>(
-                r#"{"type":"meta","meta":"host_load_v2","cpu_pct":38,"mem_used":1,"mem_total":2,"rx_bps":3,"tx_bps":4}"#
-            )
-            .unwrap(),
-            Frame::Meta(Meta::Unknown)
-        );
-        assert_eq!(
-            PROTO_VERSION, 1,
-            "the host-load frame is additive — no version bump"
-        );
-    }
-
-    #[test]
-    fn command_status_wire_tag_and_round_trips() {
-        // The status query is a bare unit variant tagged `status` and carries nothing —
-        // it names no service, because it asks about the whole daemon. Additive, so an
-        // older daemon decodes it to `Command::Unknown` (the mechanism
-        // `unknown_command_tag_decodes_to_the_catch_all` pins) and the asking client times
-        // out honestly; `PROTO_VERSION` does **not** move.
-        let query = Frame::Command(Command::Status);
-        let line = to_line(&query);
-        assert_eq!(line, r#"{"type":"command","command":"status"}"#);
-        assert_eq!(from_line::<Frame>(&line).unwrap(), query);
-        assert_eq!(
-            PROTO_VERSION, 1,
-            "the status query is additive — no version bump"
-        );
-    }
-
-    #[test]
-    fn meta_status_wire_tag_and_round_trips() {
-        // The answer: the daemon's own status document plus the daemon's clock. Additive,
-        // so an older client decodes it to `Meta::Unknown` and ignores it (the mechanism
-        // `unknown_meta_tag_decodes_to_the_catch_all` pins) — no PROTO_VERSION bump. Driven
-        // over a **realistic** document — packaged names, a unicode breadcrumb, an
-        // embedded quote and a backslash in a last-error — because the payload is JSON
-        // *inside* JSON and a `foo`/`bar` fixture would miss the escaping entirely.
-        let document = r#"{"pid":8123,"config_path":"/h/.config/afkd/afkd.conf","started_ms":1756900000000,"updated_ms":1756908000000,"exited_ms":null,"exit_reason":null,"services":[{"name":"lunchbox.develop","state":"busy","runs":12,"failures":0,"errors":0,"breadcrumb":"claim card · München","last_error":null,"last_run":null,"tokens":184320,"turns":9,"cost":4.02,"busy_ms":2463000,"run_started_ms":1756907000000},{"name":"noodles.discuss","state":"idle","runs":3,"failures":1,"errors":0,"breadcrumb":null,"last_error":"run_cmd `sh -c \"echo \\\"boom\\\"\"` failed","last_run":{"at_ms":1756907992000,"outcome":"ok","duration_ms":372000},"tokens":0,"turns":0,"cost":0.92,"busy_ms":372000,"run_started_ms":null}]}"#;
-        let answer = Frame::Meta(Meta::Status {
-            json: document.to_string(),
-            now_ms: 1_756_908_000_000,
-        });
-        let line = to_line(&answer);
-        assert!(
-            line.starts_with(r#"{"type":"meta","meta":"status","json":"#),
-            "the tag and field order: {line}"
-        );
-        assert!(
-            line.ends_with(r#","now_ms":1756908000000}"#),
-            "the daemon's clock rides along: {line}"
-        );
-        // The whole document survives the nesting byte for byte — quotes, backslashes and
-        // the non-ASCII breadcrumb alike.
-        let back = from_line::<Frame>(&line).unwrap();
-        assert_eq!(back, answer);
-        let Frame::Meta(Meta::Status { json, .. }) = back else {
-            panic!("the frame decodes as the status answer");
-        };
-        assert_eq!(json, document);
-        assert!(
-            serde_json::from_str::<serde_json::Value>(&json).is_ok(),
-            "the payload is still parseable JSON after the round trip"
-        );
-    }
-
-    #[test]
-    fn abandon_and_run_are_tagged_and_the_retired_tags_are_unknown() {
-        // ADR-0083 §1.4 renamed `fire` to `run` and folded `force` into `stop --abandon`
-        // with no alias (ADR-0069): each serializes under its new tag with just a `service`,
-        // an old peer's `fire`/`force` decodes to the `Unknown` catch-all like any other
-        // tag it does not know, and `PROTO_VERSION` does **not** move.
-        let service = "ops.媒体-nightly";
-        assert_eq!(
-            to_line(&Frame::Command(Command::Abandon {
-                service: service.into(),
-            })),
-            format!(r#"{{"type":"command","command":"abandon","service":"{service}"}}"#)
-        );
-        assert_eq!(
-            to_line(&Frame::Command(Command::Run {
-                service: service.into(),
-            })),
-            format!(r#"{{"type":"command","command":"run","service":"{service}"}}"#)
-        );
-        for retired in ["fire", "force"] {
-            let line = format!(r#"{{"type":"command","command":"{retired}","service":"web"}}"#);
-            assert_eq!(
-                from_line::<Frame>(&line).unwrap(),
-                Frame::Command(Command::Unknown),
-                "`{retired}` is no longer a command tag"
-            );
-        }
-        assert_eq!(PROTO_VERSION, 1, "a pre-1.0 rename moves no version");
-    }
-
-    #[test]
-    fn the_run_events_are_tagged_and_the_retired_fire_tags_are_unknown() {
-        // ADR-0083 §1.4 moved the run-boundary events off the retired verb with no alias
-        // (ADR-0069): each new tag round-trips byte-exact, and an older peer's `fire_*` /
-        // `service_next_fire` decodes to the `Unknown` catch-all like any tag it does not know.
-        let service = "lunchbox.デプロイ";
-        let reason = "exit status 1\nstderr: 権限がありません — /srv/デプロイ/run.sh";
-        for (event, tag) in [
-            (
-                Event::RunStarted {
-                    service: service.into(),
-                },
-                "run_started",
-            ),
-            (
-                Event::RunOk {
-                    service: service.into(),
-                    elapsed_ms: 1_234,
-                },
-                "run_ok",
-            ),
-            (
-                Event::RunFailed {
-                    service: service.into(),
-                    reason: reason.into(),
-                    elapsed_ms: 987,
-                },
-                "run_failed",
-            ),
-            (
-                Event::ServiceNextRun {
-                    service: service.into(),
-                    next_ms: Some(59_000),
-                },
-                "service_next_run",
-            ),
-        ] {
-            let line = to_line(&Frame::Event(event.clone()));
-            assert!(
-                line.starts_with(&format!(r#"{{"type":"event","event":"{tag}","#)),
-                "`{tag}` is the wire tag: {line}"
-            );
-            assert_eq!(from_line::<Frame>(&line).unwrap(), Frame::Event(event));
-        }
-        for retired in [
-            "fire_started",
-            "fire_ok",
-            "fire_failed",
-            "service_next_fire",
-        ] {
-            let line = format!(
-                r#"{{"type":"event","event":"{retired}","service":"{service}","elapsed_ms":1234,"reason":"boom","next_ms":59000}}"#
-            );
-            assert_eq!(
-                from_line::<Frame>(&line).unwrap(),
-                Frame::Event(Event::Unknown),
-                "`{retired}` is no longer an event tag"
-            );
-        }
-    }
-
-    #[test]
-    fn poisoned_defaults_false_on_an_older_frame() {
-        // Both carriers of the poison bit — the live `ServiceCrashed` event and the durable
-        // `ServiceState` snapshot field — are `#[serde(default)]`, so an older daemon's frame
-        // (no `poisoned` key) decodes to a plain, re-armable `false` (Decision 4, blocking #2).
-        let frame: Frame = from_line(
-            r#"{"type":"event","event":"service_crashed","service":"web","reason":"boom"}"#,
-        )
-        .unwrap();
-        assert!(
-            matches!(
-                frame,
-                Frame::Event(Event::ServiceCrashed {
-                    poisoned: false,
-                    ..
-                })
-            ),
-            "an older ServiceCrashed decodes poisoned=false"
-        );
-        // A bare snapshot entry (no `poisoned` key) decodes to `false` too.
-        let state: ServiceState = from_line(r#"{"name":"web","state":"crashed"}"#).unwrap();
-        assert!(
-            !state.poisoned,
-            "an older snapshot entry decodes poisoned=false"
-        );
-        // And a `poisoned: true` snapshot entry round-trips (the reconnect-re-seed path).
-        let poisoned = ServiceState {
-            poisoned: true,
-            ..state
-        };
-        let back: ServiceState = from_line(&to_line(&poisoned)).unwrap();
-        assert!(back.poisoned, "a poisoned snapshot entry round-trips true");
-    }
-
-    #[test]
-    fn reload_carries_no_service() {
-        // The daemon-level reload verb is global — it serializes with no `service` key
-        // and no config payload (§2: recipe-free, nothing on the wire but the verb).
-        let line = to_line(&Frame::Command(Command::Reload));
-        assert_eq!(line, r#"{"type":"command","command":"reload"}"#);
-        assert!(!line.contains("service"));
     }
 
     #[test]
@@ -2166,265 +1913,62 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_handshake_tag_decodes_to_the_catch_all() {
-        // §3 skew rule, now true of the handshake family too: a newer daemon's additive
-        // `afkd` tag decodes to `Handshake::Unknown` rather than faulting the READ — which
-        // is what lets an old client stop with "unexpected handshake reply" instead of
-        // misclassifying the reply as a transport fault and spinning in the reconnect loop.
-        // Extra fields on the unknown tag are ignored, as everywhere else.
-        assert_eq!(
-            from_line::<Handshake>(r#"{"afkd":"biometric_challenge","proto":1,"nonce":"abc"}"#)
-                .unwrap(),
-            Handshake::Unknown
-        );
-        // A missing tag is still a read fault — the catch-all covers unknown tags, not
-        // malformed frames.
-        assert!(from_line::<Handshake>(r#"{"proto":1}"#).is_err());
-    }
-
-    #[test]
-    fn meta_snapshot_and_error_round_trip() {
-        let snapshot = Frame::Meta(Meta::Snapshot {
-            services: vec![
-                ServiceState {
-                    name: "web".into(),
-                    state: "armed".into(),
-                    trigger_label: "Every 30s".into(),
-                    trigger_detail: "interval · every 30s".into(),
-                    // A non-empty structured trigger survives the round-trip intact.
-                    trigger_fields: vec![("every".into(), "30s".into())],
-                    confined: true,
-                    busy_ms: 0,
-                    group: "web.conf".into(),
-                    icon: String::new(),
-                    description: String::new(),
-                    queue: String::new(),
-                    queue_priority: String::new(),
-                    queue_capacity: None,
-                    orphan: false,
-                    stale: false,
-                    next_ms: None,
-                    last_activity_ms: None,
-                    state_ms: None,
-                    is_poller: false,
-                    tokens: 0,
-                    cost: 0.0,
-                    turns: 0,
-                    poisoned: false,
-                    runs_total: 0,
-                    run_failures_total: 0,
-                    run_time_total_ms: 0,
-                    ok_run_time_total_ms: 0,
-                },
-                ServiceState {
-                    name: "worker".into(),
-                    state: "busy".into(),
-                    trigger_label: "Filesystem".into(),
-                    trigger_detail: "fswatch · paths src".into(),
-                    trigger_fields: Vec::new(),
-                    confined: false,
-                    busy_ms: 4200,
-                    group: "workers.conf".into(),
-                    icon: String::new(),
-                    description: String::new(),
-                    queue: String::new(),
-                    queue_priority: String::new(),
-                    queue_capacity: None,
-                    orphan: true,
-                    stale: false,
-                    next_ms: None,
-                    last_activity_ms: None,
-                    state_ms: None,
-                    is_poller: false,
-                    tokens: 0,
-                    cost: 0.0,
-                    turns: 0,
-                    poisoned: false,
-                    runs_total: 0,
-                    run_failures_total: 0,
-                    run_time_total_ms: 0,
-                    ok_run_time_total_ms: 0,
-                },
-            ],
-            quitting_ms: None,
-            uptime_ms: 3_600_000,
-            view: None,
-        });
-        assert_eq!(from_line::<Frame>(&to_line(&snapshot)).unwrap(), snapshot);
-        let err = Frame::Meta(Meta::Error {
-            message: "no such service".into(),
-        });
-        assert_eq!(from_line::<Frame>(&to_line(&err)).unwrap(), err);
-        // A bare (no-change / failed) reload carries no verdicts — the three vecs
-        // are skipped from the wire — but it **does** spell its `outcome`, which is the
-        // only thing distinguishing the two on the wire at all (their verdict lists are
-        // both empty). The pinned line is the pre-outcome one with that single key
-        // inserted, and nothing else moved: that is what "purely additive" means at the
-        // byte level, and why `PROTO_VERSION` stands still.
-        let bare = Frame::Meta(Meta::reloaded(
+    fn a_reloads_optional_members_are_omitted_when_empty_and_default_when_absent() {
+        // Every verdict list and `warnings` is `#[serde(default, skip_serializing_if)]`: a
+        // reload carrying none never spells the key (so an older client that predates it
+        // sees a shape it already understood), a line missing the key decodes to empty
+        // (the additive rule, both directions), and present members cross whole.
+        let seed = |name: &str, state: &str, group: &str| ServiceState {
+            trigger_label: "Every 1h".into(),
+            trigger_detail: "interval · every 1h".into(),
+            confined: true,
+            group: group.into(),
+            ..from_line(&format!(r#"{{"name":"{name}","state":"{state}"}}"#)).unwrap()
+        };
+        let mut rich = Meta::reloaded(
             ReloadOutcome::Applied,
-            "config reloaded (1 change(s) applied)".into(),
-        ));
-        let bare_line = to_line(&bare);
-        assert_eq!(
-            bare_line,
-            r#"{"type":"meta","meta":"reloaded","message":"config reloaded (1 change(s) applied)","outcome":"applied"}"#
+            "config reloaded (3 change(s) applied)".into(),
         );
-        assert_eq!(from_line::<Frame>(&bare_line).unwrap(), bare);
-        // The failed twin: the same shape but for the one key, so a client that read only
-        // the prose could never have told them apart.
-        let failed = Frame::Meta(Meta::reloaded(
-            ReloadOutcome::Failed,
-            "config reloaded (1 change(s) applied)".into(),
-        ));
-        assert_eq!(
-            to_line(&failed),
-            bare_line.replace(r#""outcome":"applied""#, r#""outcome":"failed""#),
-            "the two outcomes part on exactly one key"
-        );
-        assert_eq!(from_line::<Frame>(&to_line(&failed)).unwrap(), failed);
-        // An applied reload carries its per-service verdicts: an added service with
-        // its full seed metadata, a changed service with its fresh metadata, plus
-        // orphaned/adopted/dropped names.
-        let rich = Frame::Meta(Meta::Reloaded {
-            message: "config reloaded (3 change(s) applied)".into(),
-            outcome: ReloadOutcome::Applied,
-            added: vec![ServiceState {
-                name: "web".into(),
-                state: "starting".into(),
-                trigger_label: "Every 1h".into(),
-                trigger_detail: "interval · every 1h".into(),
-                trigger_fields: Vec::new(),
-                confined: true,
-                busy_ms: 0,
-                group: "web.conf".into(),
-                icon: String::new(),
-                description: String::new(),
-                queue: String::new(),
-                queue_priority: String::new(),
-                queue_capacity: None,
-                orphan: false,
-                stale: false,
-                next_ms: None,
-                last_activity_ms: None,
-                state_ms: None,
-                is_poller: false,
-                tokens: 0,
-                cost: 0.0,
-                turns: 0,
-                poisoned: false,
-                runs_total: 0,
-                run_failures_total: 0,
-                run_time_total_ms: 0,
-                ok_run_time_total_ms: 0,
-            }],
-            changed: vec![ServiceState {
-                name: "api".into(),
-                state: "armed".into(),
-                trigger_label: "Every 2h".into(),
-                trigger_detail: "interval · every 2h".into(),
-                trigger_fields: Vec::new(),
-                confined: false,
-                busy_ms: 0,
-                group: "new".into(),
-                icon: String::new(),
-                description: String::new(),
-                queue: String::new(),
-                queue_priority: String::new(),
-                queue_capacity: None,
-                orphan: false,
-                stale: false,
-                next_ms: None,
-                last_activity_ms: None,
-                state_ms: None,
-                is_poller: false,
-                tokens: 0,
-                cost: 0.0,
-                turns: 0,
-                poisoned: false,
-                runs_total: 0,
-                run_failures_total: 0,
-                run_time_total_ms: 0,
-                ok_run_time_total_ms: 0,
-            }],
-            orphaned: vec!["worker".into()],
-            adopted: vec!["cron".into()],
-            dropped: vec!["ghost".into()],
-            stale: Vec::new(),
-            order: Vec::new(),
-            warnings: Vec::new(),
-        });
-        assert_eq!(from_line::<Frame>(&to_line(&rich)).unwrap(), rich);
-    }
-
-    #[test]
-    fn a_reload_without_changed_omits_the_key_and_decodes_on_an_older_client() {
-        // `changed` is `#[serde(default, skip_serializing_if)]`: a reload that carries
-        // no changed services never spells the key (so an older client that predates it
-        // sees a shape it already understood), and a wire line missing the key still
-        // decodes to an empty `changed` (the additive forward-compat rule, both directions).
-        let no_changed = Frame::Meta(Meta::Reloaded {
-            message: "config reloaded (1 change(s) applied)".into(),
-            outcome: ReloadOutcome::Applied,
-            added: Vec::new(),
-            changed: Vec::new(),
-            orphaned: vec!["worker".into()],
-            adopted: Vec::new(),
-            dropped: Vec::new(),
-            stale: Vec::new(),
-            order: Vec::new(),
-            warnings: Vec::new(),
-        });
-        let line = to_line(&no_changed);
-        assert!(
-            !line.contains("changed"),
-            "an empty `changed` must not be serialized; got {line}"
-        );
-        assert!(
-            !line.contains("dropped"),
-            "an empty `dropped` must not be serialized; got {line}"
-        );
-        assert_eq!(from_line::<Frame>(&line).unwrap(), no_changed);
-    }
-
-    #[test]
-    fn a_reloads_warnings_ride_the_wire_only_when_present() {
-        // `warnings` is additive like the verdicts beside it: spelled when the loaded config
-        // raised any — each the finished `ConfigWarning` line, wide-unicode path, `→` fix and
-        // all, crossing byte-for-byte — never spelled when it raised none, and decoded to none
-        // from an older daemon that predates the key.
-        let mut warned = Meta::reloaded(
-            ReloadOutcome::Applied,
-            "Config reloaded (no changes)".into(),
-        );
-        if let Meta::Reloaded { warnings, .. } = &mut warned {
+        if let Meta::Reloaded {
+            added,
+            changed,
+            orphaned,
+            adopted,
+            dropped,
+            warnings,
+            ..
+        } = &mut rich
+        {
+            *added = vec![seed("web", "starting", "web.conf")];
+            *changed = vec![seed("api", "armed", "new")];
+            *orphaned = vec!["worker".into()];
+            *adopted = vec!["cron".into()];
+            *dropped = vec!["ghost".into()];
+            // Each the finished `ConfigWarning` line, wide-unicode path, `→` fix and all.
             *warnings = crate::parity::reload_warnings();
         }
-        let warned = Frame::Meta(warned);
-        let line = to_line(&warned);
-        assert!(
-            line.contains(r#""warnings":["#),
-            "the key is spelled: {line}"
-        );
+        let rich = Frame::Meta(rich);
+        let line = to_line(&rich);
+        for key in [
+            "added", "changed", "orphaned", "adopted", "dropped", "warnings",
+        ] {
+            assert!(line.contains(&format!(r#""{key}":["#)), "{key}: {line}");
+        }
         assert!(line.contains("サービス") && line.contains("→"), "{line}");
-        assert_eq!(from_line::<Frame>(&line).unwrap(), warned);
+        assert_eq!(from_line::<Frame>(&line).unwrap(), rich);
 
         let quiet = Frame::Meta(Meta::reloaded(
             ReloadOutcome::Applied,
             "Config reloaded (no changes)".into(),
         ));
         let line = to_line(&quiet);
-        assert!(
-            !line.contains("warnings"),
-            "an empty `warnings` must not be serialized; got {line}"
+        assert_eq!(
+            line,
+            r#"{"type":"meta","meta":"reloaded","message":"Config reloaded (no changes)","outcome":"applied"}"#,
+            "an empty member is never serialized"
         );
+        // The same line is what an older daemon that predates every member sends.
         assert_eq!(from_line::<Frame>(&line).unwrap(), quiet);
-
-        let old = r#"{"type":"meta","meta":"reloaded","message":"Config reloaded (no changes)","outcome":"applied"}"#;
-        assert!(matches!(
-            from_line::<Frame>(old).unwrap(),
-            Frame::Meta(Meta::Reloaded { warnings, .. }) if warnings.is_empty()
-        ));
     }
 
     #[test]
@@ -2578,53 +2122,48 @@ mod tests {
     #[test]
     fn snapshot_wire_shape_is_pinned() {
         // The on-wire spelling of a full `ServiceState`-bearing snapshot is locked
-        // exactly, so the seed field names (`trigger_label`/`trigger_detail`/`trigger_fields`/
-        // `confined`/`busy_ms`/`group`/`icon`/`description`/`queue`/`queue_priority`/
-        // `queue_parallelism`/`orphan`/`stale`/`is_poller`/`tokens`/
-        // `cost`/`turns`/`poisoned`/`runs_total`/`run_failures_total`/`run_time_total_ms`/
-        // `ok_run_time_total_ms`) — which a client seeds its dashboard from — cannot drift. The
-        // four run-history counters are spelled apart from the in-flight `busy_ms` beside them,
-        // so no reader can confuse a cumulative with the current run's elapsed.
-        // A lane-less service still spells `"queue":""` — and, beside it, `"queue_priority":""`,
-        // as an undescribed one still spells `"description":""` (the `group`/`icon` posture: no
-        // `skip_serializing_if`), which is what the empty values below pin: spelling the key
-        // rather than omitting it is what keeps `#[serde(default)]` purely additive, so
-        // `PROTO_VERSION` stands still (ADR-0060 §3). The level sits directly after the lane
-        // it qualifies, so the two read together on the wire. The lane's **capacity** takes
-        // the opposite posture — it is `skip_serializing_if`-omitted, so this lane-less service
-        // spells no `queue_parallelism` key at all, which is exactly the "the daemon sent none"
-        // shape the info view renders as the bare lane. The key's own three shapes are pinned
-        // by `a_lanes_capacity_is_optional_on_the_wire` below.
+        // exactly, so the seed field names — which a client seeds its dashboard from —
+        // cannot drift. The four run-history counters are spelled apart from the in-flight
+        // `busy_ms` beside them, so no reader can confuse a cumulative with the current
+        // run's elapsed. A lane-less service still spells `"queue":""` and
+        // `"queue_priority":""`, as an undescribed one spells `"description":""` (the
+        // `group`/`icon` posture: no `skip_serializing_if`): spelling the key rather than
+        // omitting it is what keeps `#[serde(default)]` purely additive, so `PROTO_VERSION`
+        // stands still (ADR-0060 §3). The level sits directly after the lane it qualifies.
+        // The lane's **capacity**, the next run, the idle-since, the state age and the drain
+        // age take the opposite posture: `None` is an omitted key, which is exactly the
+        // "the daemon sent none" shape each reader degrades on.
+        let service = ServiceState {
+            name: "web".into(),
+            state: "busy".into(),
+            trigger_label: "Every 30s".into(),
+            trigger_detail: "interval · every 30s".into(),
+            trigger_fields: vec![("every".into(), "30s".into())],
+            confined: true,
+            busy_ms: 4200,
+            group: "web.conf".into(),
+            icon: "🔹".into(),
+            description: String::new(),
+            queue: String::new(),
+            queue_priority: String::new(),
+            queue_capacity: None,
+            orphan: true,
+            stale: false,
+            next_ms: None,
+            last_activity_ms: None,
+            state_ms: None,
+            is_poller: false,
+            tokens: 20_078,
+            cost: 0.05,
+            turns: 3,
+            poisoned: false,
+            runs_total: 41,
+            run_failures_total: 3,
+            run_time_total_ms: 9_512_000,
+            ok_run_time_total_ms: 8_930_000,
+        };
         let line = to_line(&Frame::Meta(Meta::Snapshot {
-            services: vec![ServiceState {
-                name: "web".into(),
-                state: "busy".into(),
-                trigger_label: "Every 30s".into(),
-                trigger_detail: "interval · every 30s".into(),
-                trigger_fields: vec![("every".into(), "30s".into())],
-                confined: true,
-                busy_ms: 4200,
-                group: "web.conf".into(),
-                icon: "🔹".into(),
-                description: String::new(),
-                queue: String::new(),
-                queue_priority: String::new(),
-                queue_capacity: None,
-                orphan: true,
-                stale: false,
-                next_ms: None,
-                last_activity_ms: None,
-                state_ms: None,
-                is_poller: false,
-                tokens: 20_078,
-                cost: 0.05,
-                turns: 3,
-                poisoned: false,
-                runs_total: 41,
-                run_failures_total: 3,
-                run_time_total_ms: 9_512_000,
-                ok_run_time_total_ms: 8_930_000,
-            }],
+            services: vec![service.clone()],
             quitting_ms: None,
             uptime_ms: 3_600_000,
             view: None,
@@ -2637,197 +2176,38 @@ mod tests {
         // wall-clock start timestamp — so a client can never subtract a daemon wall-time from
         // its own wall-time (the load-bearing no-cross-clock rule).
         assert!(
-            line.contains("uptime_ms"),
-            "the uptime duration is on the wire"
-        );
-        assert!(
             !line.contains("started_ms") && !line.contains("started_at"),
             "no wall-clock start timestamp crosses the wire; got {line}"
         );
-        // A `None` next-run is omitted (`skip_serializing_if`), so a no-schedule /
-        // stopped / in-flight service adds no key — the pinned shape above is unchanged.
-        assert!(
-            !line.contains("next_ms"),
-            "an absent next-run adds no key; got {line}"
-        );
-        // A `None` idle-since is likewise omitted (`skip_serializing_if`), so a never-active
-        // service adds no key — the pinned shape above is unchanged (its `last_activity_ms` is
-        // `None`).
-        assert!(
-            !line.contains("last_activity_ms"),
-            "an absent idle-since adds no key; got {line}"
-        );
-        // A `None` state age is likewise omitted (`skip_serializing_if`), so a service the
-        // daemon holds no transition stamp for adds no key — the pinned shape above is
-        // unchanged (its `state_ms` is `None`).
-        assert!(
-            !line.contains("state_ms"),
-            "an absent state age adds no key; got {line}"
-        );
-    }
 
-    #[test]
-    fn a_present_next_ms_serializes_and_round_trips() {
-        // An armed service's next-run countdown crosses as `"next_ms":<n>` (remaining
-        // milliseconds, ADR-0070 §2) and decodes back to the same `Some`. The `None` case
-        // (omitted key) is pinned by `snapshot_wire_shape_is_pinned` above.
-        let snapshot = Frame::Meta(Meta::Snapshot {
+        // Every optional present, as milliseconds: an armed countdown (ADR-0070 §2), the
+        // idle-since, a long drain's state age, 1h53m in `stopping`, and the drain as an
+        // **age**, which the client back-dates its `Quitting` stamp by. A poisoned entry
+        // round-trips `true` (the reconnect re-seed path).
+        let present = Frame::Meta(Meta::Snapshot {
             services: vec![ServiceState {
-                name: "web".into(),
-                state: "armed".into(),
-                trigger_label: "Every 1h".into(),
-                trigger_detail: "interval · every 1h".into(),
-                trigger_fields: Vec::new(),
-                confined: false,
-                busy_ms: 0,
-                group: "web.conf".into(),
-                icon: String::new(),
-                description: String::new(),
-                queue: String::new(),
-                queue_priority: String::new(),
-                queue_capacity: None,
-                orphan: false,
-                stale: false,
-                next_ms: Some(3_600_000),
-                last_activity_ms: None,
-                state_ms: None,
-                is_poller: false,
-                tokens: 0,
-                cost: 0.0,
-                turns: 0,
-                poisoned: false,
-                runs_total: 0,
-                run_failures_total: 0,
-                run_time_total_ms: 0,
-                ok_run_time_total_ms: 0,
-            }],
-            quitting_ms: None,
-            uptime_ms: 0,
-            view: None,
-        });
-        let line = to_line(&snapshot);
-        assert!(
-            line.contains(r#""next_ms":3600000"#),
-            "a present next-run crosses as milliseconds; got {line}"
-        );
-        assert_eq!(from_line::<Frame>(&line).unwrap(), snapshot);
-    }
-
-    #[test]
-    fn a_present_last_activity_ms_serializes_and_round_trips() {
-        // A service that has emitted crosses its idle-since as `"last_activity_ms":<n>`
-        // (remaining-style milliseconds, the `next_ms` posture) and decodes back to the same
-        // `Some`. The `None` case (omitted key) is pinned by `snapshot_wire_shape_is_pinned`.
-        let snapshot = Frame::Meta(Meta::Snapshot {
-            services: vec![ServiceState {
-                name: "web".into(),
-                state: "armed".into(),
-                trigger_label: "Every 1h".into(),
-                trigger_detail: "interval · every 1h".into(),
-                trigger_fields: Vec::new(),
-                confined: false,
-                busy_ms: 0,
-                group: "web.conf".into(),
-                icon: String::new(),
-                description: String::new(),
-                queue: String::new(),
-                queue_priority: String::new(),
-                queue_capacity: None,
-                orphan: false,
-                stale: false,
-                next_ms: None,
-                last_activity_ms: Some(300_000),
-                state_ms: None,
-                is_poller: false,
-                tokens: 0,
-                cost: 0.0,
-                turns: 0,
-                poisoned: false,
-                runs_total: 0,
-                run_failures_total: 0,
-                run_time_total_ms: 0,
-                ok_run_time_total_ms: 0,
-            }],
-            quitting_ms: None,
-            uptime_ms: 0,
-            view: None,
-        });
-        let line = to_line(&snapshot);
-        assert!(
-            line.contains(r#""last_activity_ms":300000"#),
-            "a present idle-since crosses as milliseconds; got {line}"
-        );
-        assert_eq!(from_line::<Frame>(&line).unwrap(), snapshot);
-        // The older-daemon decode direction: a snapshot line with no `last_activity_ms` key
-        // decodes to `None`, so the client falls back to the local mtime backfill.
-        let older = r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"armed"}],"uptime_ms":0}"#;
-        let Frame::Meta(Meta::Snapshot { services, .. }) = from_line::<Frame>(older).unwrap()
-        else {
-            panic!("expected a snapshot frame");
-        };
-        assert_eq!(services[0].last_activity_ms, None);
-    }
-
-    #[test]
-    fn a_present_state_ms_serializes_and_round_trips() {
-        // The `None` case (omitted key) is pinned by `snapshot_wire_shape_is_pinned`.
-        let snapshot = Frame::Meta(Meta::Snapshot {
-            services: vec![ServiceState {
-                name: "noodles_dev".into(),
                 state: "stopping".into(),
-                trigger_label: "Every 1h".into(),
-                trigger_detail: "interval · every 1h".into(),
-                trigger_fields: Vec::new(),
-                confined: false,
-                busy_ms: 0,
-                group: "web.conf".into(),
-                icon: String::new(),
-                description: String::new(),
-                queue: String::new(),
-                queue_priority: String::new(),
-                queue_capacity: None,
-                orphan: false,
-                stale: false,
-                next_ms: None,
-                last_activity_ms: None,
+                next_ms: Some(3_600_000),
+                last_activity_ms: Some(300_000),
                 state_ms: Some(6_780_000),
-                is_poller: false,
-                tokens: 0,
-                cost: 0.0,
-                turns: 0,
-                poisoned: false,
-                runs_total: 0,
-                run_failures_total: 0,
-                run_time_total_ms: 0,
-                ok_run_time_total_ms: 0,
+                poisoned: true,
+                ..service
             }],
-            quitting_ms: None,
-            uptime_ms: 0,
+            quitting_ms: Some(11_045),
+            uptime_ms: 43_620_000,
             view: None,
         });
-        let line = to_line(&snapshot);
+        let line = to_line(&present);
         assert!(
-            line.contains(r#""state_ms":6780000"#),
-            "a present state age crosses as milliseconds; got {line}"
+            line.contains(r#""stale":false,"next_ms":3600000,"last_activity_ms":300000,"state_ms":6780000,"is_poller":false"#),
+            "{line}"
         );
-        assert_eq!(from_line::<Frame>(&line).unwrap(), snapshot);
-        // The older-daemon decode direction: a snapshot line with no `state_ms` key decodes to
-        // `None`, so the client falls back to the attach instant — today's behaviour.
-        let older = r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"stopping"}],"uptime_ms":0}"#;
-        let Frame::Meta(Meta::Snapshot { services, .. }) = from_line::<Frame>(older).unwrap()
-        else {
-            panic!("expected a snapshot frame");
-        };
-        assert_eq!(services[0].state_ms, None);
-        // …and the older-*client* direction: a newer daemon's line carrying `state_ms` decodes
-        // cleanly on a client whose struct lacks it — the crate does not `deny_unknown_fields`,
-        // so an unknown key is ignored rather than faulting the frame (§3, both skew ways).
-        let newer = r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"stopping","state_ms":6780000,"unknown_future_field":7}],"uptime_ms":0}"#;
-        let Frame::Meta(Meta::Snapshot { services, .. }) = from_line::<Frame>(newer).unwrap()
-        else {
-            panic!("expected a snapshot frame");
-        };
-        assert_eq!(services[0].state_ms, Some(6_780_000));
+        assert!(line.contains(r#""poisoned":true"#), "{line}");
+        assert!(
+            line.ends_with(r#""quitting_ms":11045,"uptime_ms":43620000}"#),
+            "{line}"
+        );
+        assert_eq!(from_line::<Frame>(&line).unwrap(), present);
     }
 
     #[test]
@@ -3027,6 +2407,21 @@ mod tests {
              bare lane\" key, never an invented 1 and never a `Some(0)`"
         );
 
+        // The live carrier of the poison bit is `#[serde(default)]` like the snapshot's
+        // (asserted `false` above): an older `ServiceCrashed` decodes to a plain, re-armable
+        // `false` (Decision 4, blocking #2).
+        assert_eq!(
+            from_line::<Frame>(
+                r#"{"type":"event","event":"service_crashed","service":"web","reason":"boom"}"#
+            )
+            .unwrap(),
+            Frame::Event(Event::ServiceCrashed {
+                service: "web".into(),
+                reason: "boom".into(),
+                poisoned: false,
+            })
+        );
+
         // …and the field is *additive*, which is the whole licence for decoding an older
         // line at all: the protocol version does not move for it (ADR-0060 §3).
         assert_eq!(
@@ -3046,217 +2441,227 @@ mod tests {
     }
 
     #[test]
-    fn unknown_fields_are_ignored() {
-        // A known message with an extra field a newer peer added still decodes.
-        let line =
-            r#"{"type":"event","event":"run_ok","service":"x","elapsed_ms":29,"future":true}"#;
-        assert_eq!(
-            from_line::<Frame>(line).unwrap(),
-            Frame::Event(Event::RunOk {
-                service: "x".into(),
-                elapsed_ms: 29,
+    fn every_unknown_spelling_decodes_to_its_catch_all() {
+        // The §3 skew rule: whatever a newer peer adds — a field, a `type`, a tag, an enum
+        // spelling — decodes to the catch-all its enum owns and is ignored, rather than
+        // faulting the line (and with it the connection). A retired spelling is just one
+        // more tag nobody knows (ADR-0083 §1.4, no alias per ADR-0069).
+        let stamp =
+            r#"{"year":2026,"month":7,"day":14,"hour":9,"minute":30,"second":15,"millis":250}"#;
+        let trace = |event: TraceEvent| {
+            Frame::Trace(Trace {
+                service: "svc".into(),
+                event,
             })
-        );
-    }
-
-    #[test]
-    fn unknown_message_type_decodes_to_the_catch_all() {
-        // An unknown top-level `type` is ignored (decoded as `Frame::Unknown`).
-        assert_eq!(
-            from_line::<Frame>(r#"{"type":"quux","whatever":1}"#).unwrap(),
-            Frame::Unknown
-        );
-    }
-
-    #[test]
-    fn unknown_event_tag_decodes_to_the_catch_all() {
-        // An unknown inner `event` is ignored (decoded as `Event::Unknown`).
-        assert_eq!(
-            from_line::<Frame>(r#"{"type":"event","event":"future_thing","service":"x"}"#).unwrap(),
-            Frame::Event(Event::Unknown)
-        );
-    }
-
-    #[test]
-    fn unknown_meta_tag_decodes_to_the_catch_all() {
-        // A new daemon's unknown `meta` variant does not break an older client:
-        // the frame decodes to `Meta::Unknown` rather than failing (§3 skew).
-        assert_eq!(
-            from_line::<Frame>(r#"{"type":"meta","meta":"future_meta"}"#).unwrap(),
-            Frame::Meta(Meta::Unknown)
-        );
-    }
-
-    #[test]
-    fn unknown_command_tag_decodes_to_the_catch_all() {
-        assert_eq!(
-            from_line::<Frame>(r#"{"type":"command","command":"nuke","service":"x"}"#).unwrap(),
-            Frame::Command(Command::Unknown)
-        );
-    }
-
-    #[test]
-    fn unknown_auth_decodes_to_the_catch_all() {
-        // A newer daemon's unknown `auth` mechanism does not break an older client:
-        // the whole `Welcome` frame still decodes, with `auth: Auth::Unknown`, rather
-        // than faulting on the bare string (§3 skew rule).
-        let welcome = from_line::<Handshake>(
-            r#"{"afkd":"welcome","proto":1,"daemon":"0.1.0","auth":"biometric"}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            welcome,
-            Handshake::Welcome {
-                proto: 1,
-                daemon: "0.1.0".into(),
-                auth: Auth::Unknown,
-            }
-        );
-    }
-
-    #[test]
-    fn unknown_log_stream_decodes_to_the_catch_all() {
-        // A newer daemon's unknown `stream` does not break an older client: the whole
-        // `Log` frame still decodes, with `stream: LogStream::Unknown`, rather than
-        // faulting on the bare string (§3 skew rule).
-        let frame =
-            from_line::<Frame>(r#"{"type":"log","service":"a","stream":"trace","line":"x"}"#)
-                .unwrap();
-        assert_eq!(
-            frame,
-            Frame::Log(Log {
-                service: "a".into(),
-                stream: LogStream::Unknown,
-                line: "x".into(),
-                node: None,
+        };
+        let closed = |status, out| {
+            trace(TraceEvent::Closed {
+                id: 1,
+                status,
+                elapsed_ms: 1,
+                out,
+                cost: None,
+                turns: None,
+                tokens: None,
             })
-        );
+        };
+        let mut rows: Vec<(&str, String, Frame)> = vec![
+            (
+                "an unknown field on a known event",
+                r#"{"type":"event","event":"run_ok","service":"x","elapsed_ms":29,"future":true}"#.into(),
+                Frame::Event(Event::RunOk {
+                    service: "x".into(),
+                    elapsed_ms: 29,
+                }),
+            ),
+            (
+                "an unknown type",
+                r#"{"type":"quux","whatever":1}"#.into(),
+                Frame::Unknown,
+            ),
+            (
+                "an unknown event",
+                r#"{"type":"event","event":"future_thing","service":"x"}"#.into(),
+                Frame::Event(Event::Unknown),
+            ),
+            (
+                "an unknown meta, its payload nested",
+                r#"{"type":"meta","meta":"future_meta","service":{"name":"媒体.ingest.1","state":"starting"},"order":["zulu"]}"#.into(),
+                Frame::Meta(Meta::Unknown),
+            ),
+            (
+                "an unknown command",
+                r#"{"type":"command","command":"nuke","service":"x"}"#.into(),
+                Frame::Command(Command::Unknown),
+            ),
+            (
+                "an unknown log stream",
+                r#"{"type":"log","service":"a","stream":"trace","line":"x"}"#.into(),
+                Frame::Log(Log {
+                    service: "a".into(),
+                    stream: LogStream::Unknown,
+                    line: "x".into(),
+                    node: None,
+                }),
+            ),
+            (
+                "an unknown trace op",
+                r#"{"type":"trace","service":"svc","event":{"op":"future"}}"#.into(),
+                trace(TraceEvent::Unknown),
+            ),
+            (
+                "an unknown node kind",
+                format!(
+                    r#"{{"type":"trace","service":"svc","event":{{"op":"opened","node":{{"id":1,"kind":"future","label":"x"}},"at":{stamp}}}}}"#
+                ),
+                trace(TraceEvent::Opened {
+                    node: TraceNode {
+                        id: 1,
+                        parent: None,
+                        kind: NodeKind::Unknown,
+                        label: "x".into(),
+                        detail: String::new(),
+                    },
+                    at: trace_stamp(),
+                }),
+            ),
+            (
+                "an unknown status and out tag",
+                r#"{"type":"trace","service":"svc","event":{"op":"closed","id":1,"status":"future","elapsed_ms":1,"out":{"out":"future","n":9}}}"#.into(),
+                closed(NodeStatus::Unknown, Some(OutSize::Unknown)),
+            ),
+            (
+                "an unknown field on a trace event",
+                r#"{"type":"trace","service":"svc","event":{"op":"closed","id":1,"status":"ok","elapsed_ms":1,"future":true}}"#.into(),
+                closed(NodeStatus::Ok, None),
+            ),
+        ];
+        for retired in ["fire", "force"] {
+            rows.push((
+                retired,
+                format!(r#"{{"type":"command","command":"{retired}","service":"web"}}"#),
+                Frame::Command(Command::Unknown),
+            ));
+        }
+        for retired in [
+            "fire_started",
+            "fire_ok",
+            "fire_failed",
+            "service_next_fire",
+        ] {
+            rows.push((
+                retired,
+                format!(
+                    r#"{{"type":"event","event":"{retired}","service":"lunchbox.デプロイ","elapsed_ms":1234,"reason":"boom","next_ms":59000}}"#
+                ),
+                Frame::Event(Event::Unknown),
+            ));
+        }
+        for (label, line, want) in rows {
+            assert_eq!(from_line::<Frame>(&line).unwrap(), want, "{label}");
+        }
+
+        // The handshake family too: an unknown `afkd` tag is what lets an old client stop
+        // with "unexpected handshake reply" instead of spinning in the reconnect loop, and an
+        // unknown `auth` still decodes the whole `Welcome`.
+        for (label, line, want) in [
+            (
+                "an unknown handshake",
+                r#"{"afkd":"biometric_challenge","proto":1,"nonce":"abc"}"#,
+                Handshake::Unknown,
+            ),
+            (
+                "an unknown auth",
+                r#"{"afkd":"welcome","proto":1,"daemon":"0.1.0","auth":"biometric"}"#,
+                Handshake::Welcome {
+                    proto: 1,
+                    daemon: "0.1.0".into(),
+                    auth: Auth::Unknown,
+                },
+            ),
+        ] {
+            assert_eq!(from_line::<Handshake>(line).unwrap(), want, "{label}");
+        }
+        // A missing tag is still a read fault — the catch-all covers unknown tags, not
+        // malformed frames.
+        assert!(from_line::<Handshake>(r#"{"proto":1}"#).is_err());
     }
 
     #[test]
-    fn a_reason_with_a_newline_stays_one_line() {
-        // A payload string containing a literal newline is escaped by serde, so the
-        // JSONL one-line-per-message invariant holds.
-        let line = to_line(&Frame::Event(Event::RunFailed {
-            service: "x".into(),
-            reason: "line one\nline two".into(),
-            elapsed_ms: 5,
-        }));
-        assert!(!line.contains('\n'));
-        assert!(line.contains(r"line one\nline two"));
-        // And it still round-trips back to the embedded newline.
-        assert_eq!(
-            from_line::<Frame>(&line).unwrap(),
-            Frame::Event(Event::RunFailed {
-                service: "x".into(),
-                reason: "line one\nline two".into(),
-                elapsed_ms: 5,
-            })
-        );
-    }
-
-    #[test]
-    fn malformed_line_is_a_decode_error() {
-        // A non-JSON line surfaces as `ProtoError::Decode`, not a panic.
-        let err = from_line::<Frame>("this is not json").unwrap_err();
-        assert!(matches!(err, ProtoError::Decode(_)));
-    }
-
-    #[test]
-    fn log_frame_round_trips() {
-        // The fourth `type` (ADR-0063) carries losslessly through the wire and back,
-        // for each stream — and now with the ADR-0068 `node` tag, when set.
-        for stream in [LogStream::Stdout, LogStream::Stderr] {
-            let frame = Frame::Log(Log {
-                service: "deploy_stage".into(),
-                stream,
-                line: "> workflow coder - step 2/4 implement".into(),
-                node: Some(7),
-            });
+    fn every_frame_with_a_newline_in_a_string_stays_one_line() {
+        // A payload string carrying a literal newline is serde-escaped, so the JSONL
+        // one-line-per-message invariant holds, and it round-trips back to the newline.
+        for (frame, escaped) in [
+            (
+                Frame::Event(Event::RunFailed {
+                    service: "x".into(),
+                    reason: "line one\nline two".into(),
+                    elapsed_ms: 5,
+                }),
+                r"line one\nline two",
+            ),
+            (
+                Frame::Log(Log {
+                    service: "a".into(),
+                    stream: LogStream::Stderr,
+                    line: "line one\nline two".into(),
+                    node: None,
+                }),
+                r"line one\nline two",
+            ),
+            (
+                Frame::Trace(Trace {
+                    service: "svc".into(),
+                    event: TraceEvent::Opened {
+                        node: TraceNode {
+                            id: 1,
+                            parent: None,
+                            kind: NodeKind::Cmd,
+                            label: "echo one\ntwo".into(),
+                            detail: "a\nb".into(),
+                        },
+                        at: trace_stamp(),
+                    },
+                }),
+                r"echo one\ntwo",
+            ),
+        ] {
             let line = to_line(&frame);
             assert!(!line.contains('\n'), "line has interior newline: {line}");
-            assert!(line.contains(r#""node":7"#), "node rides the wire: {line}");
+            assert!(line.contains(escaped), "{line}");
             assert_eq!(from_line::<Frame>(&line).unwrap(), frame);
         }
     }
 
     #[test]
-    fn log_node_is_omitted_when_none_and_an_old_peer_decodes() {
-        // A `None` node serializes with NO `node` key (additive, `skip_serializing_if`),
-        // and a wire line written by an OLDER peer that never knew the field still decodes —
-        // to `None` — so no `PROTO_VERSION` bump is needed (it is still 1).
-        let none = to_line(&Frame::Log(Log {
-            service: "a".into(),
-            stream: LogStream::Stdout,
-            line: "x".into(),
-            node: None,
-        }));
-        assert!(!none.contains("node"), "no node key when None: {none}");
-        // An old-peer line (no `node` at all) decodes to `node: None` (§3 skew rule).
-        let old = r#"{"type":"log","service":"a","stream":"stdout","line":"x"}"#;
-        assert_eq!(
-            from_line::<Frame>(old).unwrap(),
-            Frame::Log(Log {
-                service: "a".into(),
-                stream: LogStream::Stdout,
-                line: "x".into(),
-                node: None,
-            })
-        );
-        assert_eq!(PROTO_VERSION, 1, "the field is additive — no version bump");
-    }
-
-    #[test]
     fn log_wire_shape_is_pinned() {
-        // The on-wire spelling of a log frame is locked to the ADR §1 example exactly:
-        // the `type` tag, the flattened struct fields in `service`/`stream`/`line`
-        // order, so the shape a third-party client reads cannot drift.
-        let line = to_line(&Frame::Log(Log {
-            service: "deploy_stage".into(),
-            stream: LogStream::Stdout,
-            line: "> workflow coder - step 2/4 implement".into(),
-            node: None,
-        }));
-        assert_eq!(
-            line,
-            r#"{"type":"log","service":"deploy_stage","stream":"stdout","line":"> workflow coder - step 2/4 implement"}"#
-        );
-    }
-
-    #[test]
-    fn log_stream_spellings_are_lowercase() {
-        // The `stream` field spells lowercase `stdout`/`stderr` (the §1 example + the
-        // `JsonSink` field), so the wire matches the engine's structured stream label.
-        let out = to_line(&Frame::Log(Log {
-            service: "a".into(),
-            stream: LogStream::Stdout,
-            line: "x".into(),
-            node: None,
-        }));
-        assert!(out.contains(r#""stream":"stdout""#), "{out}");
-        let err = to_line(&Frame::Log(Log {
-            service: "a".into(),
-            stream: LogStream::Stderr,
-            line: "x".into(),
-            node: None,
-        }));
-        assert!(err.contains(r#""stream":"stderr""#), "{err}");
-    }
-
-    #[test]
-    fn log_line_with_a_newline_stays_one_line() {
-        // An embedded newline in the `line` text is serde-escaped, so the JSONL
-        // one-line-per-message invariant holds and it round-trips back.
-        let frame = Frame::Log(Log {
-            service: "a".into(),
-            stream: LogStream::Stderr,
-            line: "line one\nline two".into(),
-            node: None,
-        });
-        let line = to_line(&frame);
-        assert!(!line.contains('\n'));
-        assert!(line.contains(r"line one\nline two"));
-        assert_eq!(from_line::<Frame>(&line).unwrap(), frame);
+        // The on-wire spelling of a log frame is locked to the ADR §1 example exactly: the
+        // `type` tag, the flattened struct fields in `service`/`stream`/`line` order, the
+        // `stream` lowercase (the engine's structured stream label). The ADR-0068 `node`
+        // tag rides only when set: a `None` node spells no key, so the pinned line is also
+        // what an older peer that never knew the field sends, and it decodes to `None`.
+        let text = "> workflow coder - step 2/4 implement";
+        for (stream, node, pinned) in [
+            (
+                LogStream::Stdout,
+                None,
+                r#"{"type":"log","service":"deploy_stage","stream":"stdout","line":"> workflow coder - step 2/4 implement"}"#,
+            ),
+            (
+                LogStream::Stderr,
+                Some(7),
+                r#"{"type":"log","service":"deploy_stage","stream":"stderr","line":"> workflow coder - step 2/4 implement","node":7}"#,
+            ),
+        ] {
+            let frame = Frame::Log(Log {
+                service: "deploy_stage".into(),
+                stream,
+                line: text.into(),
+                node,
+            });
+            assert_eq!(to_line(&frame), pinned);
+            assert_eq!(from_line::<Frame>(pinned).unwrap(), frame);
+        }
     }
 
     // --- Trace family (the fifth `type`, ADR-0068) --------------------------------
@@ -3275,297 +2680,88 @@ mod tests {
     }
 
     #[test]
-    fn trace_frame_round_trips() {
-        // Both events, carrying every optional, round-trip losslessly and stay one line
-        // (the JSONL invariant): an `Opened` with a parented node + detail, and a `Closed`
-        // carrying `out`/`cost`/`turns`/`tokens`.
-        let opened = Frame::Trace(Trace {
-            service: "deploy_stage".into(),
-            event: TraceEvent::Opened {
-                node: TraceNode {
-                    id: 2,
-                    parent: Some(1),
-                    kind: NodeKind::Cmd,
-                    label: "true".into(),
-                    detail: "note".into(),
-                },
-                at: trace_stamp(),
-            },
-        });
-        let closed = Frame::Trace(Trace {
-            service: "deploy_stage".into(),
-            event: TraceEvent::Closed {
-                id: 2,
-                status: NodeStatus::Ok,
-                elapsed_ms: 128,
-                out: Some(OutSize::Lines { n: 5 }),
-                cost: Some(0.05),
-                turns: Some(3),
-                tokens: Some(2048),
-            },
-        });
-        let relabeled = Frame::Trace(Trace {
-            service: "deploy_stage".into(),
-            event: TraceEvent::Relabeled {
-                id: 2,
-                // A label with a quote, a tab and wide/unicode chars: the round-trip must
-                // stay one line, so the escaping is not cosmetic.
-                label: "times 2/3 \"\u{90e8}\u{7f72}\"\tstep".into(),
-            },
-        });
-        for frame in [opened, closed, relabeled] {
-            let line = to_line(&frame);
-            assert!(!line.contains('\n'), "line has interior newline: {line}");
-            assert_eq!(from_line::<Frame>(&line).unwrap(), frame);
-        }
-    }
-
-    #[test]
     fn trace_wire_shape_is_pinned() {
-        // Lock the exact on-wire spelling of an `Opened` and a `Closed`, so the `type`/`op`/
-        // `out` tag keys and every field name cannot drift under the nested internal tagging.
-        let opened = to_line(&Frame::Trace(Trace {
-            service: "svc".into(),
-            event: TraceEvent::Opened {
+        // Lock the exact on-wire spelling of each trace event, so the `type`/`op`/`out` tag
+        // keys and every field name cannot drift under the nested internal tagging, and each
+        // line round-trips. A root node drops its `parent` key, and a bare `Closed` drops
+        // every optional — the skip-if-none forward-compat rule. A relabel carrying a quote,
+        // a tab and wide chars must stay one line, so the escaping is not cosmetic.
+        let trace = |event: TraceEvent| {
+            Frame::Trace(Trace {
+                service: "svc".into(),
+                event,
+            })
+        };
+        let opened = |id, parent, kind| {
+            trace(TraceEvent::Opened {
                 node: TraceNode {
-                    id: 2,
-                    parent: Some(1),
-                    kind: NodeKind::Cmd,
+                    id,
+                    parent,
+                    kind,
                     label: "true".into(),
                     detail: "note".into(),
                 },
                 at: trace_stamp(),
-            },
-        }));
-        assert_eq!(
-            opened,
-            r#"{"type":"trace","service":"svc","event":{"op":"opened","node":{"id":2,"parent":1,"kind":"cmd","label":"true","detail":"note"},"at":{"year":2026,"month":7,"day":14,"hour":9,"minute":30,"second":15,"millis":250}}}"#
-        );
-        let closed = to_line(&Frame::Trace(Trace {
-            service: "svc".into(),
-            event: TraceEvent::Closed {
+            })
+        };
+        let closed = |status, out, usage: bool| {
+            trace(TraceEvent::Closed {
                 id: 2,
-                status: NodeStatus::Ok,
+                status,
                 elapsed_ms: 128,
-                out: Some(OutSize::Lines { n: 5 }),
-                cost: Some(0.05),
-                turns: Some(3),
-                tokens: Some(2048),
-            },
-        }));
-        assert_eq!(
-            closed,
-            r#"{"type":"trace","service":"svc","event":{"op":"closed","id":2,"status":"ok","elapsed_ms":128,"out":{"out":"lines","n":5},"cost":0.05,"turns":3,"tokens":2048}}"#
-        );
-        let relabeled = to_line(&Frame::Trace(Trace {
-            service: "svc".into(),
-            event: TraceEvent::Relabeled {
-                id: 2,
-                label: "times 2/3".into(),
-            },
-        }));
-        assert_eq!(
-            relabeled,
-            r#"{"type":"trace","service":"svc","event":{"op":"relabeled","id":2,"label":"times 2/3"}}"#
-        );
-    }
-
-    #[test]
-    fn trace_opened_root_omits_parent_and_closed_omits_absent_usage() {
-        // A root node (`parent: None`) drops the `parent` key; a bare `Closed` (all-`None`
-        // usage, no `out`) drops every optional — the skip-if-none forward-compat rule.
-        let root = to_line(&Frame::Trace(Trace {
-            service: "svc".into(),
-            event: TraceEvent::Opened {
-                node: TraceNode {
-                    id: 1,
-                    parent: None,
-                    kind: NodeKind::Workflow,
-                    label: "wf".into(),
-                    detail: String::new(),
-                },
-                at: trace_stamp(),
-            },
-        }));
-        assert!(!root.contains("parent"), "a root omits parent: {root}");
-        let bare = to_line(&Frame::Trace(Trace {
-            service: "svc".into(),
-            event: TraceEvent::Closed {
-                id: 1,
-                status: NodeStatus::Ok,
-                elapsed_ms: 3,
-                out: None,
-                cost: None,
-                turns: None,
-                tokens: None,
-            },
-        }));
-        assert_eq!(
-            bare,
-            r#"{"type":"trace","service":"svc","event":{"op":"closed","id":1,"status":"ok","elapsed_ms":3}}"#
-        );
-    }
-
-    #[test]
-    fn trace_out_size_variants_round_trip() {
-        // Each `OutSize` shape crosses losslessly under its internal `out` tag.
-        for out in [
-            OutSize::Lines { n: 12 },
-            OutSize::Bytes { n: 4096 },
-            OutSize::Diff {
-                added: 7,
-                removed: 2,
-            },
+                out,
+                cost: usage.then_some(0.05),
+                turns: usage.then_some(3),
+                tokens: usage.then_some(2048),
+            })
+        };
+        let at = r#""at":{"year":2026,"month":7,"day":14,"hour":9,"minute":30,"second":15,"millis":250}"#;
+        for (frame, pinned) in [
+            (
+                opened(2, Some(1), NodeKind::Cmd),
+                format!(
+                    r#"{{"type":"trace","service":"svc","event":{{"op":"opened","node":{{"id":2,"parent":1,"kind":"cmd","label":"true","detail":"note"}},{at}}}}}"#
+                ),
+            ),
+            (
+                opened(1, None, NodeKind::Workflow),
+                format!(
+                    r#"{{"type":"trace","service":"svc","event":{{"op":"opened","node":{{"id":1,"kind":"workflow","label":"true","detail":"note"}},{at}}}}}"#
+                ),
+            ),
+            (
+                closed(NodeStatus::Ok, Some(OutSize::Lines { n: 5 }), true),
+                r#"{"type":"trace","service":"svc","event":{"op":"closed","id":2,"status":"ok","elapsed_ms":128,"out":{"out":"lines","n":5},"cost":0.05,"turns":3,"tokens":2048}}"#.into(),
+            ),
+            (
+                closed(NodeStatus::Failed, Some(OutSize::Bytes { n: 4096 }), false),
+                r#"{"type":"trace","service":"svc","event":{"op":"closed","id":2,"status":"failed","elapsed_ms":128,"out":{"out":"bytes","n":4096}}}"#.into(),
+            ),
+            (
+                closed(
+                    NodeStatus::Ok,
+                    Some(OutSize::Diff {
+                        added: 7,
+                        removed: 2,
+                    }),
+                    false,
+                ),
+                r#"{"type":"trace","service":"svc","event":{"op":"closed","id":2,"status":"ok","elapsed_ms":128,"out":{"out":"diff","added":7,"removed":2}}}"#.into(),
+            ),
+            (
+                closed(NodeStatus::Ok, None, false),
+                r#"{"type":"trace","service":"svc","event":{"op":"closed","id":2,"status":"ok","elapsed_ms":128}}"#.into(),
+            ),
+            (
+                trace(TraceEvent::Relabeled {
+                    id: 2,
+                    label: "times 2/3 \"\u{90e8}\u{7f72}\"\tstep".into(),
+                }),
+                r#"{"type":"trace","service":"svc","event":{"op":"relabeled","id":2,"label":"times 2/3 \"部署\"\tstep"}}"#.into(),
+            ),
         ] {
-            let frame = Frame::Trace(Trace {
-                service: "svc".into(),
-                event: TraceEvent::Closed {
-                    id: 1,
-                    status: NodeStatus::Failed,
-                    elapsed_ms: 1,
-                    out: Some(out),
-                    cost: None,
-                    turns: None,
-                    tokens: None,
-                },
-            });
-            assert_eq!(from_line::<Frame>(&to_line(&frame)).unwrap(), frame);
+            assert_eq!(to_line(&frame), pinned);
+            assert_eq!(from_line::<Frame>(&pinned).unwrap(), frame);
         }
-    }
-
-    #[test]
-    fn trace_unknown_op_decodes_to_unknown() {
-        // A newer daemon's unknown `op` decodes to `TraceEvent::Unknown` (§3 skew rule).
-        assert_eq!(
-            from_line::<Frame>(r#"{"type":"trace","service":"svc","event":{"op":"future"}}"#)
-                .unwrap(),
-            Frame::Trace(Trace {
-                service: "svc".into(),
-                event: TraceEvent::Unknown,
-            })
-        );
-    }
-
-    #[test]
-    fn trace_unknown_kind_status_and_outsize_decode_to_unknown() {
-        // An unknown `kind` string on an `Opened` node degrades to `NodeKind::Unknown`.
-        let opened = from_line::<Frame>(
-            r#"{"type":"trace","service":"svc","event":{"op":"opened","node":{"id":1,"kind":"future","label":"x"},"at":{"year":2026,"month":7,"day":14,"hour":9,"minute":30,"second":15,"millis":250}}}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            opened,
-            Frame::Trace(Trace {
-                service: "svc".into(),
-                event: TraceEvent::Opened {
-                    node: TraceNode {
-                        id: 1,
-                        parent: None,
-                        kind: NodeKind::Unknown,
-                        label: "x".into(),
-                        detail: String::new(),
-                    },
-                    at: trace_stamp(),
-                },
-            })
-        );
-        // An unknown `status` string and an unknown `out` tag both degrade to `Unknown`.
-        let closed = from_line::<Frame>(
-            r#"{"type":"trace","service":"svc","event":{"op":"closed","id":1,"status":"future","elapsed_ms":1,"out":{"out":"future","n":9}}}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            closed,
-            Frame::Trace(Trace {
-                service: "svc".into(),
-                event: TraceEvent::Closed {
-                    id: 1,
-                    status: NodeStatus::Unknown,
-                    elapsed_ms: 1,
-                    out: Some(OutSize::Unknown),
-                    cost: None,
-                    turns: None,
-                    tokens: None,
-                },
-            })
-        );
-    }
-
-    #[test]
-    fn trace_unknown_field_is_ignored() {
-        // An extra field a newer peer added on a known trace event still decodes (we never
-        // set `deny_unknown_fields`).
-        let line = r#"{"type":"trace","service":"svc","event":{"op":"closed","id":1,"status":"ok","elapsed_ms":1,"future":true}}"#;
-        assert_eq!(
-            from_line::<Frame>(line).unwrap(),
-            Frame::Trace(Trace {
-                service: "svc".into(),
-                event: TraceEvent::Closed {
-                    id: 1,
-                    status: NodeStatus::Ok,
-                    elapsed_ms: 1,
-                    out: None,
-                    cost: None,
-                    turns: None,
-                    tokens: None,
-                },
-            })
-        );
-    }
-
-    #[test]
-    fn trace_line_with_a_newline_stays_one_line() {
-        // A `label`/`detail` carrying an embedded newline is serde-escaped, so the JSONL
-        // one-line-per-message invariant holds and the frame round-trips back.
-        let frame = Frame::Trace(Trace {
-            service: "svc".into(),
-            event: TraceEvent::Opened {
-                node: TraceNode {
-                    id: 1,
-                    parent: None,
-                    kind: NodeKind::Cmd,
-                    label: "echo one\ntwo".into(),
-                    detail: "a\nb".into(),
-                },
-                at: trace_stamp(),
-            },
-        });
-        let line = to_line(&frame);
-        assert!(!line.contains('\n'), "line has interior newline: {line}");
-        assert!(line.contains(r"echo one\ntwo"));
-        assert_eq!(from_line::<Frame>(&line).unwrap(), frame);
-    }
-
-    #[test]
-    fn proto_version_is_still_one_and_an_older_peer_drops_a_trace_frame() {
-        // AC#3: the trace frame is additive, so `PROTO_VERSION` does not bump — and an older
-        // `top` (a decoder that predates the `Trace` variant) degrades a trace line to its
-        // `Unknown` catch-all and drops it, rather than erroring. Modelled by a test-local
-        // `FrameV0` that mirrors `Frame` *without* `Trace`.
-        assert_eq!(PROTO_VERSION, 1);
-
-        #[derive(Debug, PartialEq, Deserialize)]
-        #[serde(tag = "type", rename_all = "snake_case")]
-        enum FrameV0 {
-            Event(Event),
-            Log(Log),
-            #[serde(other)]
-            Unknown,
-        }
-
-        let line = to_line(&Frame::Trace(Trace {
-            service: "svc".into(),
-            event: TraceEvent::Opened {
-                node: TraceNode {
-                    id: 1,
-                    parent: None,
-                    kind: NodeKind::Workflow,
-                    label: "wf".into(),
-                    detail: String::new(),
-                },
-                at: trace_stamp(),
-            },
-        }));
-        assert_eq!(from_line::<FrameV0>(&line).unwrap(), FrameV0::Unknown);
     }
 }

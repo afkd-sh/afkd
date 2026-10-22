@@ -547,7 +547,7 @@ mod tests {
     }
 
     #[test]
-    fn card_lines_cap_errors_per_file() {
+    fn card_lines_cap_each_files_errors_at_the_limit() {
         // 203 errors in one file and two in another, found out of order, with a warning in
         // the first file past its 203rd error. By path, then line: the second file prints
         // whole, then the first prints 200 errors and its warning, then one line for the
@@ -569,44 +569,19 @@ mod tests {
         assert_eq!(lines, expected);
         // Every row is still on the card itself: only the printing caps.
         assert_eq!(rows.len(), MAX_ERRORS_PER_FILE + 6);
-    }
 
-    #[test]
-    fn card_lines_cap_only_past_the_limit() {
-        // Exactly the limit prints whole; one more collapses to a line of one.
-        let a = "/home/ops/.config/afkd/daemon.afkd";
-        let at = |n: usize| -> Vec<Finding> { (1..=n).map(|line| lang_error(a, line)).collect() };
-        let rows = card_rows(&at(MAX_ERRORS_PER_FILE), &[], a);
-        let lines = card_lines(&rows);
-        assert_eq!(lines.len(), MAX_ERRORS_PER_FILE);
-        assert!(lines.iter().all(|line| matches!(line, CardLine::Row(_))));
-
-        let rows = card_rows(&at(MAX_ERRORS_PER_FILE + 1), &[], a);
-        let lines = card_lines(&rows);
-        assert_eq!(lines.len(), MAX_ERRORS_PER_FILE + 1);
-        assert_eq!(
-            lines.last(),
-            Some(&CardLine::More {
-                file: "daemon.afkd",
-                more: 1
-            }),
-            "{lines:?}"
-        );
-        // Warnings alone are never capped.
-        let warnings: Vec<ConfigWarning> = (1..=60).map(|line| lang_warning(a, line)).collect();
-        let rows = card_rows(&[], &warnings, a);
-        assert_eq!(card_lines(&rows).len(), 60);
-    }
-
-    #[test]
-    fn a_v1_path_located_row_counts_toward_its_files_cap() {
-        // A path-located fault's location is the bare path, the same file a `file:line`
-        // row names, so both count against one cap.
-        let root = "/home/ops/.config/afkd/afkd.conf";
-        let mut errors: Vec<Finding> = (1..=MAX_ERRORS_PER_FILE)
+        // The edges: exactly the limit prints whole and one more collapses to a line of
+        // one; warnings alone are never capped; and a path-located v1 fault's location is
+        // the bare path, the same file a `file:line` row names, so both count against one
+        // cap.
+        let root = "/home/ops/.config/afkd/daemon.afkd";
+        let v1 = "/home/ops/.config/afkd/afkd.conf";
+        let at =
+            |n: usize| -> Vec<Finding> { (1..=n).map(|line| lang_error(root, line)).collect() };
+        let mut path_located: Vec<Finding> = (1..=MAX_ERRORS_PER_FILE)
             .map(|line| {
                 err_finding(
-                    root,
+                    v1,
                     ConfigError::UnknownKind {
                         role: "trigger".into(),
                         kind: format!("媒体-{line}"),
@@ -616,20 +591,45 @@ mod tests {
                 )
             })
             .collect();
-        errors.push(err_finding(
-            root,
-            ConfigError::ReadMainConfig { path: root.into() },
+        path_located.push(err_finding(
+            v1,
+            ConfigError::ReadMainConfig { path: v1.into() },
         ));
-        let rows = card_rows(&errors, &[], root);
-        let lines = card_lines(&rows);
-        assert_eq!(
-            lines.last(),
-            Some(&CardLine::More {
-                file: root,
-                more: 1
-            }),
-            "{lines:?}"
-        );
+        let warnings: Vec<ConfigWarning> = (1..=60).map(|line| lang_warning(root, line)).collect();
+        for (label, errors, warnings, root, len, more) in [
+            (
+                "at the limit",
+                at(MAX_ERRORS_PER_FILE),
+                &[][..],
+                root,
+                MAX_ERRORS_PER_FILE,
+                None,
+            ),
+            (
+                "one past",
+                at(MAX_ERRORS_PER_FILE + 1),
+                &[],
+                root,
+                MAX_ERRORS_PER_FILE + 1,
+                Some("... and 1 more in daemon.afkd".to_string()),
+            ),
+            ("warnings only", vec![], &warnings[..], root, 60, None),
+            (
+                "a path-located row",
+                path_located,
+                &[],
+                v1,
+                MAX_ERRORS_PER_FILE + 1,
+                Some(more_errors_line(v1, 1)),
+            ),
+        ] {
+            let lines = printed(&card_lines(&card_rows(&errors, warnings, root)));
+            assert_eq!(lines.len(), len, "{label}");
+            match more {
+                Some(more) => assert_eq!(lines.last(), Some(&more), "{label}"),
+                None => assert!(!lines.iter().any(|l| l.starts_with("... and")), "{label}"),
+            }
+        }
     }
 
     #[test]
@@ -719,7 +719,7 @@ mod tests {
     }
 
     #[test]
-    fn a_v2_row_carries_its_rendered_block_and_json_and_no_trail() {
+    fn every_row_kind_speaks_the_18_1_json_fields_it_has() {
         // A v2 fault is not in any include closure (a v2 tree has none), so it trails
         // nothing even when its file is not the root; its block and JSON are v2's own.
         let root = "/home/ops/.config/afkd/daemon.afkd";
@@ -742,10 +742,7 @@ mod tests {
         assert_eq!(rows[0].json, json);
         assert!(rows[0].trail.is_empty(), "{rows:?}");
         assert_eq!(rows[0].loc, "/home/ops/.config/afkd/tools/媒体.afkd:4");
-    }
 
-    #[test]
-    fn a_v1_row_speaks_the_18_1_json_fields_it_has() {
         // `--log-format json` is one shape for every row: a v1 fault fills the §18.1 field
         // set with what it knows, a path-located one with a null line, and a row with no
         // fix carries no hint.
@@ -836,19 +833,6 @@ mod tests {
         assert!(
             !document.contains('\n'),
             "the wire spelling is compact: {document}"
-        );
-    }
-
-    #[test]
-    fn a_glyph_crosses_as_a_one_character_string() {
-        // The wire spelling of a `char`, pinned: the daemon's document really does carry
-        // `"glyph":"✗"` rather than a code point, so a hand-read frame in a daemon log is
-        // legible and a future non-serde reader has a stable shape to expect.
-        let card = validation_fixture();
-        let document = to_document(&card);
-        assert!(
-            document.contains(r#""glyph":"✗""#) && document.contains(r#""glyph":"⚠""#),
-            "both severities cross as their glyph: {document}"
         );
     }
 

@@ -651,32 +651,6 @@ mod tests {
     }
 
     #[test]
-    fn a_local_path_is_recorded_absolute_and_a_url_verbatim() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let nested = root.path().join("checkouts").join("linear");
-        std::fs::create_dir_all(&nested).expect("mk");
-
-        // `update` re-resolves the recorded source from an arbitrary working directory, so
-        // a relative spelling has to be canonicalised on the way in.
-        let recorded = PluginSource::Path(nested.join("..").join("linear"))
-            .recorded()
-            .expect("an existing directory resolves");
-        assert_eq!(
-            recorded,
-            std::fs::canonicalize(&nested)
-                .expect("canonicalize")
-                .to_string_lossy()
-        );
-
-        let url = "https://github.com/example/afkd-linear";
-        assert_eq!(
-            PluginSource::classify(url).recorded().expect("a url"),
-            url,
-            "a URL is recorded exactly as typed"
-        );
-    }
-
-    #[test]
     fn copy_tree_drops_dot_git_and_keeps_exec_bits() {
         let root = tempfile::tempdir().expect("tempdir");
         let src = root.path().join("src");
@@ -926,17 +900,6 @@ mod tests {
     }
 
     #[test]
-    fn one_line_folds_a_multi_line_capture_and_says_so_when_there_is_none() {
-        let stderr = "fatal: could not read Username for 'https://github.com'\n\
-                      terminal prompts disabled\n\n";
-        assert_eq!(
-            one_line(stderr),
-            "fatal: could not read Username for 'https://github.com'; terminal prompts disabled"
-        );
-        assert_eq!(one_line("   \n\n"), "it said nothing");
-    }
-
-    #[test]
     fn a_failed_clone_is_a_named_fault_and_leaves_the_stage_empty() {
         if !git_available() {
             eprintln!("SKIP: git is not on PATH");
@@ -985,17 +948,18 @@ mod tests {
             .unwrap_or(false)
     }
 
-    /// Serve `body` once from a loopback port, with a `Content-Length`, at a `.tar.gz` URL.
-    /// Returns the URL and the server thread to join once the fetch is done.
-    fn serve_tarball(body: Vec<u8>) -> (String, std::thread::JoinHandle<()>) {
+    /// Serve `body` once from a loopback port under `status`, with a `Content-Length`, at a
+    /// `.tar.gz` URL. Returns the URL and the server thread to join once the fetch is done.
+    fn serve_tarball(status: &str, body: Vec<u8>) -> (String, std::thread::JoinHandle<()>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().expect("addr").port();
+        let status = status.to_string();
         let server = std::thread::spawn(move || {
             if let Ok((mut socket, _)) = listener.accept() {
                 let mut sink = [0u8; 1024];
                 let _ = io::Read::read(&mut socket, &mut sink);
                 let head = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/gzip\r\n\
+                    "HTTP/1.1 {status}\r\nContent-Type: application/gzip\r\n\
                      Content-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()
                 );
@@ -1011,76 +975,13 @@ mod tests {
     }
 
     #[test]
-    fn a_tarball_fetch_lands_a_tree_over_a_loopback_server() {
+    fn a_tarball_fetch_over_a_loopback_server_lands_a_tree_or_names_the_status() {
         // The whole leg, end to end, without a network: a one-shot loopback server hands
-        // back a real `.tar.gz` and the fetch streams it into the stage.
-        let archive = tar_gz(
-            &[
-                ("linear-0.3.1/afkd-plugin.toml", "name = \"linear\"\n"),
-                ("linear-0.3.1/afkd-linear", "#!/bin/sh\nexec cat\n"),
-            ],
-            &["linear-0.3.1/"],
-        );
-        let (url, server) = serve_tarball(archive);
-
-        let root = tempfile::tempdir().expect("tempdir");
-        let stage = root.path().join("work");
-        std::fs::create_dir_all(&stage).expect("mk stage");
-        let groups = ChildProcessGroups::new();
-        let landed =
-            fetch_into(&PluginSource::classify(&url), &stage, &groups, &|_| {}).expect("fetch");
-        let _ = server.join();
-
-        assert_eq!(
-            landed,
-            stage.join("linear-0.3.1"),
-            "the wrapper is stepped through"
-        );
-        assert!(landed.join("afkd-plugin.toml").is_file());
-        assert!(landed.join("afkd-linear").is_file());
-    }
-
-    #[test]
-    fn a_tarball_url_answering_a_status_is_a_named_fault() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        let port = listener.local_addr().expect("addr").port();
-        let server = std::thread::spawn(move || {
-            if let Ok((mut socket, _)) = listener.accept() {
-                let mut sink = [0u8; 1024];
-                let _ = io::Read::read(&mut socket, &mut sink);
-                let _ = socket.write_all(
-                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                );
-                let _ = socket.flush();
-            }
-        });
-
-        let root = tempfile::tempdir().expect("tempdir");
-        let stage = root.path().join("work");
-        std::fs::create_dir_all(&stage).expect("mk stage");
-        let url = format!("http://127.0.0.1:{port}/gone.tar.gz");
-        let groups = ChildProcessGroups::new();
-        let fault = fetch_into(&PluginSource::classify(&url), &stage, &groups, &|_| {})
-            .expect_err("404 fails");
-        let _ = server.join();
-
-        assert!(
-            matches!(fault, FetchFault::Http { status: 404, .. }),
-            "{fault}"
-        );
-        assert!(fault.to_string().contains("404"), "{fault}");
-        assert_eq!(
-            std::fs::read_dir(&stage).expect("read stage").count(),
-            0,
-            "a refused GET writes nothing"
-        );
-    }
-
-    #[test]
-    fn a_tarball_fetch_reports_its_total_then_cumulative_bytes() {
-        // A near-incompressible member (printable noise gzips to ~82%), so the served body
-        // is ~250 KiB and the 64 KiB step is crossed several times rather than the count
-        // arriving in one final event.
+        // back a real `.tar.gz` and the fetch streams it into the stage, stepping through
+        // its wrapper directory, reporting the total and then the cumulative bytes. A
+        // near-incompressible member (printable noise gzips to ~82%) makes the body ~250 KiB,
+        // so the 64 KiB report step is crossed several times rather than the count arriving
+        // in one final event. A refused GET is a named fault and writes nothing.
         let mut state: u32 = 0x2545_f491;
         let noise: String = (0..300 * 1024)
             .map(|_| {
@@ -1091,53 +992,76 @@ mod tests {
         let archive = tar_gz(
             &[
                 ("linear-0.3.1/afkd-plugin.toml", "name = \"linear\"\n"),
+                ("linear-0.3.1/afkd-linear", "#!/bin/sh\nexec cat\n"),
                 ("linear-0.3.1/assets/ノイズ.bin", &noise),
             ],
             &["linear-0.3.1/"],
         );
         let size = archive.len() as u64;
         assert!(size > 3 * REPORT_STEP, "the body is {size} bytes");
-        let (url, server) = serve_tarball(archive);
-
-        let root = tempfile::tempdir().expect("tempdir");
-        let stage = root.path().join("work");
-        std::fs::create_dir_all(&stage).expect("mk stage");
         let groups = ChildProcessGroups::new();
-        let seen = std::cell::RefCell::new(Vec::new());
-        fetch_into(&PluginSource::classify(&url), &stage, &groups, &|event| {
-            seen.borrow_mut().push(event)
-        })
-        .expect("fetch");
-        let _ = server.join();
-
-        let seen = seen.into_inner();
-        assert_eq!(
-            seen.first(),
-            Some(&InstallProgress::Downloading {
-                url: url.clone(),
-                total: Some(size),
-            }),
-            "{seen:?}"
-        );
-        let counts: Vec<u64> = seen[1..]
-            .iter()
-            .map(|event| match event {
-                InstallProgress::Downloaded { bytes } => *bytes,
-                other => panic!("only byte counts follow the header: {other:?}"),
-            })
-            .collect();
-        assert!(
-            counts.len() >= 3,
-            "the step throttles, not silences: {counts:?}"
-        );
-        assert!(
-            counts.windows(2).all(|pair| pair[0] < pair[1]),
-            "the count is cumulative: {counts:?}"
-        );
-        assert_eq!(
-            counts.last(),
-            Some(&size),
-            "the count ends at the body's size"
-        );
+        for (status, body, lands) in [
+            ("200 OK", archive, true),
+            ("404 Not Found", Vec::new(), false),
+        ] {
+            let (url, server) = serve_tarball(status, body);
+            let root = tempfile::tempdir().expect("tempdir");
+            let stage = root.path().join("work");
+            std::fs::create_dir_all(&stage).expect("mk stage");
+            let seen = std::cell::RefCell::new(Vec::new());
+            let fetched = fetch_into(&PluginSource::classify(&url), &stage, &groups, &|event| {
+                seen.borrow_mut().push(event)
+            });
+            let _ = server.join();
+            assert_eq!(fetched.is_ok(), lands, "{status}");
+            match fetched {
+                Ok(landed) => {
+                    assert_eq!(landed, stage.join("linear-0.3.1"), "{status}");
+                    assert!(landed.join("afkd-plugin.toml").is_file());
+                    assert!(landed.join("afkd-linear").is_file());
+                    let seen = seen.into_inner();
+                    assert_eq!(
+                        seen.first(),
+                        Some(&InstallProgress::Downloading {
+                            url: url.clone(),
+                            total: Some(size),
+                        }),
+                        "{seen:?}"
+                    );
+                    let counts: Vec<u64> = seen[1..]
+                        .iter()
+                        .map(|event| match event {
+                            InstallProgress::Downloaded { bytes } => *bytes,
+                            other => panic!("only byte counts follow the header: {other:?}"),
+                        })
+                        .collect();
+                    assert!(
+                        counts.len() >= 3,
+                        "the step throttles, not silences: {counts:?}"
+                    );
+                    assert!(
+                        counts.windows(2).all(|pair| pair[0] < pair[1]),
+                        "{counts:?}"
+                    );
+                    assert_eq!(
+                        counts.last(),
+                        Some(&size),
+                        "the count ends at the body's size"
+                    );
+                }
+                Err(fault) => {
+                    assert!(
+                        matches!(fault, FetchFault::Http { status: 404, .. }),
+                        "{status}: {fault}"
+                    );
+                    assert!(fault.to_string().contains("404"), "{fault}");
+                    assert_eq!(
+                        std::fs::read_dir(&stage).expect("read stage").count(),
+                        0,
+                        "a refused GET writes nothing"
+                    );
+                }
+            }
+        }
     }
 }

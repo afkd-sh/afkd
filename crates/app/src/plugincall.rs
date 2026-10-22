@@ -686,28 +686,37 @@ mod tests {
     }
 
     #[test]
-    fn a_scope_sends_the_settings_on_enter_and_not_on_exit() {
+    fn a_scope_is_one_child_sent_the_settings_on_enter_only() {
+        // A scope is one child for its block: `enter` carries the protocol and the
+        // provider's settings, and `exit` goes to the child `enter` already told, repeating
+        // its withable and args with no `proto` or `settings`.
         let tmp = tempfile::tempdir().expect("tempdir");
         let seen = tmp.path().join("scope.log");
         let providers = registry(tmp.path(), &scoped(&seen, OK, OK));
         let held = kanban_settings("tok — 錠 ✓");
         let settings =
             ProviderSettings::new(BTreeMap::from([("@acme/kanban".to_string(), held.clone())]));
-        let adapter = PluginCallAdapter::new(&providers, settings, ChildProcessGroups::new())
+        let groups = ChildProcessGroups::new();
+        let adapter = PluginCallAdapter::new(&providers, settings, Arc::clone(&groups))
             .with_call_deadline(Duration::from_secs(5));
         let scope = adapter
             .enter("@acme/kanban", "lock", lock_card(), &ctx(tmp.path()))
             .unwrap_or_else(|err| panic!("the scope is set up: {err}"));
+        assert_eq!(groups.tracked_groups(), 1, "the child lives for the block");
+        assert_eq!(logged(&seen).len(), 1, "only `enter` so far");
         scope.exit().expect("the scope is torn down");
+        assert_eq!(groups.tracked_groups(), 0, "ended after `exit`");
+
         let requests = logged(&seen);
+        assert_eq!(requests.len(), 2, "{requests:?}");
+        assert_eq!(requests[0].0, requests[1].0, "one child for the scope");
         assert_eq!(
             requests[0].1,
             serde_json::json!({"call": "enter", "proto": 2, "withable": "lock", "args": lock_args(), "settings": held})
         );
         assert_eq!(
             requests[1].1,
-            serde_json::json!({"call": "exit", "withable": "lock", "args": lock_args()}),
-            "`exit` goes to the child `enter` already told"
+            serde_json::json!({"call": "exit", "withable": "lock", "args": lock_args()})
         );
     }
 
@@ -742,157 +751,172 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_refusal_carries_the_plugins_error_or_says_it_refused() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        for (tag, reply, want) in [
-            (
-                "said",
-                r#"{"ok":false,"error":"the board is archived — 保管済み"}"#,
-                "the board is archived — 保管済み",
-            ),
-            (
-                "empty",
-                r#"{"ok":false,"error":""}"#,
-                "the plugin refused the action",
-            ),
-            ("absent", r#"{"ok":false}"#, "the plugin refused the action"),
-        ] {
-            let root = tmp.path().join(tag);
-            std::fs::create_dir_all(&root).expect("mk a root per reply");
-            let (end, tracked) = call(
-                &root,
-                &answering(&root.join("calls.jsonl"), reply),
-                "note",
-                vec![(None, text("x"))],
-            );
-            let end = end.expect("a refusal is a result, not a fault");
-            assert_eq!((end.ok, end.error.as_str()), (false, want), "{tag}");
-            assert_eq!(tracked, 0, "{tag}");
-        }
-    }
-
-    /// The ways the wire breaks, each a false result naming the problem — the call's
-    /// `<leaf>.Error`, which the code may read — and each leaving **no** tracked group.
+    /// Every way a call can fail to succeed, each a false result naming why — the call's
+    /// `<leaf>.Error`, which the code may read — and each leaving **no** tracked group: a
+    /// refusal carries the plugin's own error, or says it refused; a broken wire, a missing
+    /// program and a hung plugin name the problem. A hung plugin is cut off at the injected
+    /// deadline, well inside the 600 s it would sleep.
     ///
     /// A child speaking **out of turn** before the call is a race a live fixture pins only
     /// probabilistically; the rule is [`Precall`]'s, pinned below.
     #[test]
-    fn every_broken_wire_is_a_false_result_and_leaves_no_group() {
+    fn every_unsuccessful_call_is_a_false_result_naming_why() {
+        enum Says {
+            Exactly(&'static str),
+            Naming(&'static [&'static str]),
+        }
         let tmp = tempfile::tempdir().expect("tempdir");
         let over_cap = "x".repeat(MAX_LINE + 16);
-        for (tag, body, needle) in [
+        let read_then = |rest: &str| Some(format!("#!/bin/sh\nIFS= read -r request\n{rest}"));
+        let refusing = |reply: &str| Some(answering(&tmp.path().join("calls.jsonl"), reply));
+        let answers = Duration::from_secs(5);
+        let rows = [
             (
-                "crashed",
-                "#!/bin/sh\nIFS= read -r request\nexit 3\n".to_string(),
-                "it exited with status 3",
+                "a refusal saying why",
+                refusing(r#"{"ok":false,"error":"the board is archived — 保管済み"}"#),
+                answers,
+                Says::Exactly("the board is archived — 保管済み"),
             ),
             (
-                "malformed",
-                "#!/bin/sh\nIFS= read -r request\nprintf '%s\\n' 'not json — 壊れた'\n".to_string(),
-                "it wrote a malformed `call` reply",
+                "a refusal with an empty error",
+                refusing(r#"{"ok":false,"error":""}"#),
+                answers,
+                Says::Exactly("the plugin refused the action"),
             ),
             (
-                "over cap",
-                format!("#!/bin/sh\nIFS= read -r request\nprintf '%s\\n' '{over_cap}'\n"),
-                "with a line over",
+                "a refusal with no error",
+                refusing(r#"{"ok":false}"#),
+                answers,
+                Says::Exactly("the plugin refused the action"),
             ),
-        ] {
+            (
+                "a crash",
+                read_then("exit 3\n"),
+                answers,
+                Says::Naming(&["it exited with status 3"]),
+            ),
+            (
+                "a malformed reply",
+                read_then("printf '%s\\n' 'not json — 壊れた'\n"),
+                answers,
+                Says::Naming(&["it wrote a malformed `call` reply"]),
+            ),
+            (
+                "an over-cap reply",
+                read_then(&format!("printf '%s\\n' '{over_cap}'\n")),
+                answers,
+                Says::Naming(&["with a line over"]),
+            ),
+            (
+                "a hung plugin",
+                read_then("sleep 600\n"),
+                Duration::from_millis(200),
+                Says::Naming(&["did not answer `call` within 0.2s"]),
+            ),
+            (
+                "a missing program",
+                None,
+                answers,
+                Says::Naming(&["could not be run", "bot"]),
+            ),
+        ];
+        for (tag, script, deadline, says) in rows {
             let root = tmp.path().join(tag);
-            std::fs::create_dir_all(&root).expect("mk a root per tag");
-            let (end, tracked) = call(&root, &body, "note", vec![(None, text("x"))]);
-            let end = end.expect("a broken wire is a result, not a fault");
+            std::fs::create_dir_all(&root).expect("mk a root per row");
+            let providers = registry(&root, script.as_deref().unwrap_or("#!/bin/sh\n"));
+            if script.is_none() {
+                std::fs::remove_file(root.join("@acme/kanban/bot")).expect("unbuild the plugin");
+            }
+            let groups = ChildProcessGroups::new();
+            let adapter = PluginCallAdapter::new(&providers, no_settings(), Arc::clone(&groups))
+                .with_call_deadline(deadline);
+            let started = Instant::now();
+            let end = adapter
+                .call("@acme/kanban", "note", vec![(None, text("x"))], &ctx(&root))
+                .unwrap_or_else(|fault| panic!("{tag}: a result, not a fault: {fault}"));
             assert!(!end.ok, "{tag}");
-            assert!(end.error.contains(needle), "`{tag}` got {}", end.error);
-            assert_eq!(tracked, 0, "`{tag}` left a group behind");
+            match says {
+                Says::Exactly(error) => assert_eq!(end.error, error, "{tag}"),
+                Says::Naming(needles) => {
+                    for needle in needles {
+                        assert!(end.error.contains(needle), "{tag}: {}", end.error);
+                    }
+                }
+            }
+            assert!(started.elapsed() < Duration::from_secs(30), "{tag}");
+            assert_eq!(groups.tracked_groups(), 0, "{tag} left a group behind");
         }
-
-        // The program is gone: the result names it.
-        let root = tmp.path().join("missing");
-        std::fs::create_dir_all(&root).expect("mk a root");
-        let providers = registry(&root, "#!/bin/sh\n");
-        std::fs::remove_file(root.join("@acme/kanban/bot")).expect("unbuild the plugin");
-        let groups = ChildProcessGroups::new();
-        let end = PluginCallAdapter::new(&providers, no_settings(), Arc::clone(&groups))
-            .call("@acme/kanban", "note", vec![(None, text("x"))], &ctx(&root))
-            .expect("a result");
-        assert!(!end.ok);
-        assert!(
-            end.error.contains("could not be run") && end.error.contains("bot"),
-            "{}",
-            end.error
-        );
-        assert_eq!(groups.tracked_groups(), 0);
     }
 
     #[test]
-    fn a_plugin_that_never_answers_hits_the_injected_deadline() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let providers = registry(tmp.path(), "#!/bin/sh\nIFS= read -r request\nsleep 600\n");
-        let groups = ChildProcessGroups::new();
-        let adapter = PluginCallAdapter::new(&providers, no_settings(), Arc::clone(&groups))
-            .with_call_deadline(Duration::from_millis(200));
-        let started = Instant::now();
-        let end = adapter
-            .call(
-                "@acme/kanban",
-                "note",
-                vec![(None, text("x"))],
-                &ctx(tmp.path()),
-            )
-            .expect("a missed reply is a result");
-        assert!(!end.ok);
-        assert!(
-            end.error.contains("did not answer `call` within 0.2s"),
-            "{}",
-            end.error
-        );
-        assert!(
-            started.elapsed() < Duration::from_secs(30),
-            "the call returned well inside the 600s the plugin would have slept"
-        );
-        assert_eq!(groups.tracked_groups(), 0);
-    }
-
-    #[test]
-    fn a_call_that_does_not_bind_faults_and_spawns_nothing() {
-        // The plugin would leave a marker if it ran, so a pass cannot be a spawn that
-        // happened to fail.
+    fn a_call_or_scope_that_does_not_bind_faults_and_spawns_nothing() {
+        // What does not bind — an undeclared action or withable, a parameter it does not
+        // have, a value of the wrong type, an install that declares none — is a fault, and
+        // no child is spawned. The plugin would leave a marker if it ran, so a pass cannot
+        // be a spawn that happened to fail.
         let tmp = tempfile::tempdir().expect("tempdir");
         let marker = tmp.path().join("ran.marker");
         let body = format!("#!/bin/sh\n: > '{}'\n", marker.display());
-        for (action, args, want) in [
+        let providers = registry(tmp.path(), &body);
+        let (adapter, groups) = adapter(&providers, Duration::from_secs(5));
+        let colour = || (Some("colour".to_string()), text("red"));
+        for (install, action, args, want) in [
             (
+                "@acme/kanban",
                 "frobnicate",
                 vec![],
                 "@acme/kanban.frobnicate: plugin `@acme/kanban` declares no action frobnicate",
             ),
             (
+                "@acme/kanban",
                 "note",
-                vec![(Some("colour".into()), text("red"))],
+                vec![colour()],
                 "@acme/kanban.note: has no parameter colour",
             ),
             (
+                "@acme/kanban",
                 "move_to",
                 vec![(None, text("kanban:42")), (None, text("Done"))],
                 "@acme/kanban.move_to: parameter card takes kanban.Card, and was given \"kanban:42\"",
             ),
-        ] {
-            let (end, tracked) = call(tmp.path(), &body, action, args);
-            assert_eq!(end, Err(want.to_string()));
-            assert_eq!(tracked, 0);
-        }
-        let providers = registry(tmp.path(), &body);
-        let groups = ChildProcessGroups::new();
-        assert_eq!(
-            PluginCallAdapter::new(&providers, no_settings(), Arc::clone(&groups)).call(
+            (
                 "@other/board",
                 "note",
                 vec![],
-                &ctx(tmp.path())
+                "@other/board.note: no installed plugin @other/board declares actions",
             ),
-            Err("@other/board.note: no installed plugin @other/board declares actions".into())
-        );
+        ] {
+            assert_eq!(
+                adapter.call(install, action, args, &ctx(tmp.path())),
+                Err(want.to_string())
+            );
+        }
+        for (install, withable, args, want) in [
+            (
+                "@acme/kanban",
+                "frobnicate",
+                lock_card(),
+                "@acme/kanban.frobnicate: plugin `@acme/kanban` declares no withable frobnicate",
+            ),
+            (
+                "@acme/kanban",
+                "lock",
+                vec![(None, card()), colour()],
+                "@acme/kanban.lock: has no parameter colour",
+            ),
+            (
+                "@other/board",
+                "lock",
+                lock_card(),
+                "@other/board.lock: no installed plugin @other/board declares withables",
+            ),
+        ] {
+            let Err(err) = adapter.enter(install, withable, args, &ctx(tmp.path())) else {
+                panic!("{want}: the scope was set up");
+            };
+            assert_eq!(err, want);
+        }
+        assert_eq!(groups.tracked_groups(), 0);
         assert!(!marker.exists(), "nothing was spawned");
     }
 
@@ -1095,34 +1119,6 @@ mod tests {
     }
 
     #[test]
-    fn a_scope_is_one_child_for_its_block_entered_then_exited() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let seen = tmp.path().join("scope.log");
-        let providers = registry(tmp.path(), &scoped(&seen, OK, OK));
-        let (adapter, groups) = adapter(&providers, Duration::from_secs(5));
-        let scope = adapter
-            .enter("@acme/kanban", "lock", lock_card(), &ctx(tmp.path()))
-            .unwrap_or_else(|err| panic!("the scope is set up: {err}"));
-        assert_eq!(groups.tracked_groups(), 1, "the child lives for the block");
-        assert_eq!(logged(&seen).len(), 1, "only `enter` so far");
-        scope.exit().expect("the scope is torn down");
-        assert_eq!(groups.tracked_groups(), 0, "ended after `exit`");
-
-        let requests = logged(&seen);
-        assert_eq!(requests.len(), 2, "{requests:?}");
-        assert_eq!(requests[0].0, requests[1].0, "one child for the scope");
-        assert_eq!(
-            requests[0].1,
-            serde_json::json!({"call": "enter", "proto": 2, "withable": "lock", "args": lock_args(), "settings": {}})
-        );
-        assert_eq!(
-            requests[1].1,
-            serde_json::json!({"call": "exit", "withable": "lock", "args": lock_args()}),
-            "`exit` repeats `enter`'s withable and args, and no `proto` or `settings`"
-        );
-    }
-
-    #[test]
     fn a_refused_or_broken_setup_fails_naming_the_withable_and_leaves_no_group() {
         let tmp = tempfile::tempdir().expect("tempdir");
         for (tag, reply, want) in [
@@ -1199,45 +1195,6 @@ mod tests {
             assert_eq!(scope.exit(), Err(want.to_string()), "{tag}");
             assert_eq!(groups.tracked_groups(), 0, "`{tag}` left a group behind");
         }
-    }
-
-    #[test]
-    fn a_scope_that_does_not_bind_faults_and_spawns_nothing() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let marker = tmp.path().join("ran.marker");
-        let body = format!("#!/bin/sh\n: > '{}'\n", marker.display());
-        let providers = registry(tmp.path(), &body);
-        let (adapter, groups) = adapter(&providers, Duration::from_secs(5));
-        for (install, withable, args, want) in [
-            (
-                "@acme/kanban",
-                "frobnicate",
-                lock_card(),
-                "@acme/kanban.frobnicate: plugin `@acme/kanban` declares no withable frobnicate",
-            ),
-            (
-                "@acme/kanban",
-                "lock",
-                vec![
-                    (None, card()),
-                    (Some("colour".into()), Value::Str("red".into())),
-                ],
-                "@acme/kanban.lock: has no parameter colour",
-            ),
-            (
-                "@other/board",
-                "lock",
-                lock_card(),
-                "@other/board.lock: no installed plugin @other/board declares withables",
-            ),
-        ] {
-            let Err(err) = adapter.enter(install, withable, args, &ctx(tmp.path())) else {
-                panic!("{want}: the scope was set up");
-            };
-            assert_eq!(err, want);
-        }
-        assert_eq!(groups.tracked_groups(), 0);
-        assert!(!marker.exists(), "nothing was spawned");
     }
 
     #[test]

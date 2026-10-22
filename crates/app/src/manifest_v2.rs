@@ -483,11 +483,9 @@ name = "lock"
                 "withable kanban.lock",
             ]
         );
-    }
 
-    #[test]
-    fn a_main_worker_is_listed_as_the_bare_leaf() {
-        let read = read(
+        // A main *worker* is listed as the bare leaf, as the main trigger is.
+        let read = manifest::read(
             &format!("{HEADER}{}", kind("fast", "worker", "main = true\n")),
             "@local/kanban",
             PluginShape::Provider,
@@ -497,270 +495,576 @@ name = "lock"
         assert_eq!(read.listing, ["agent kanban"]);
     }
 
+    /// A `[config]` is its plugin's own settings file's schema: a companion's, and a
+    /// provider's — what each child afkd starts for one of its calls is sent (lang-v2 §16.4),
+    /// read beside its kinds, actions and withables and listed as none of them. A duration
+    /// default reads as its milliseconds. With no `[config]` there is no config schema.
     #[test]
-    fn a_companion_config_is_typed() {
-        let tables = "[config]\n\
+    fn a_companion_or_provider_config_is_typed() {
+        let companion = "[config]\n\
             [[config.setting]]\nname = \"port\"\ntype = \"int\"\ndefault = 8770\n\
             [[config.setting]]\nname = \"token\"\ntype = \"string\"\nrequired = true\n\
             [[config.setting]]\nname = \"allow\"\ntype = \"list[string]\"\n\
             [[config.setting]]\nname = \"refresh\"\ntype = \"duration\"\ndefault = \"30s\"\n\
             [[config.setting]]\nname = \"env\"\ntype = \"map[string]\"\n";
-        let read = read(
-            &format!("{HEADER}{tables}"),
-            "@examples/web_ui",
-            PluginShape::Companion,
-        )
-        .expect("a companion config reads");
-        let config = read.schema.config.expect("the config schema");
-        assert_eq!(config.names(), ["port", "token", "allow", "refresh", "env"]);
-        assert_eq!(
-            config.key("refresh").and_then(|k| k.default.clone()),
-            Some(Value::Duration(30_000))
-        );
-        assert!(read.listing.is_empty());
-
-        // A companion with no `[config]` has no config schema.
-        let bare =
-            manifest::read(HEADER, "@examples/web_ui", PluginShape::Companion).expect("reads");
-        assert_eq!(bare.schema.config, None);
-    }
-
-    /// A provider's `[config]` is its own settings file's schema, what each child afkd
-    /// starts for one of its calls is sent (lang-v2 §16.4): read beside its kinds, actions
-    /// and withables, and listed as none of them.
-    #[test]
-    fn a_provider_config_is_typed() {
-        let tables = "\n[config]\n\
+        let provider = "\n[config]\n\
             [[config.setting]]\nname = \"token\"\ntype = \"string\"\nrequired = true\n\
             [[config.setting]]\nname = \"boards\"\ntype = \"list[string]\"\n\
             [[config.setting]]\nname = \"refresh\"\ntype = \"duration\"\ndefault = \"30s\"\n";
-        let read = read(
-            &format!("{}{tables}", kanban_fixture("@acme/kanban")),
-            "@acme/kanban",
-            PluginShape::Provider,
-        )
-        .expect("a provider config reads");
-        assert_eq!(read.listing, kanban().listing, "the config lists nothing");
-        let config = read.schema.config.expect("the config schema");
-        assert_eq!(config.names(), ["token", "boards", "refresh"]);
-        assert!(config.key("token").is_some_and(|k| k.required));
-        assert_eq!(
-            config.key("refresh").and_then(|k| k.default.clone()),
-            Some(Value::Duration(30_000))
-        );
-
-        // And the kanban fixture, which declares none, has no config schema.
+        for (text, install, shape, names, listing) in [
+            (
+                format!("{HEADER}{companion}"),
+                "@examples/web_ui",
+                PluginShape::Companion,
+                &["port", "token", "allow", "refresh", "env"][..],
+                Vec::new(),
+            ),
+            (
+                format!("{}{provider}", kanban_fixture("@acme/kanban")),
+                "@acme/kanban",
+                PluginShape::Provider,
+                &["token", "boards", "refresh"],
+                kanban().listing,
+            ),
+        ] {
+            let read = read(&text, install, shape).expect("a config reads");
+            assert_eq!(read.listing, listing, "{install}: the config lists nothing");
+            let config = read.schema.config.expect("the config schema");
+            assert_eq!(config.names(), names, "{install}");
+            assert!(config.key("token").is_some_and(|k| k.required), "{install}");
+            assert_eq!(
+                config.key("refresh").and_then(|k| k.default.clone()),
+                Some(Value::Duration(30_000)),
+                "{install}"
+            );
+        }
+        let bare =
+            manifest::read(HEADER, "@examples/web_ui", PluginShape::Companion).expect("reads");
+        assert_eq!(bare.schema.config, None);
         assert_eq!(kanban().schema.config, None);
     }
 
     #[test]
-    fn what_a_shape_may_declare_is_refused_otherwise() {
-        assert_eq!(
-            problem_as(
-                &kind("card", "trigger", ""),
-                "@acme/kanban",
-                PluginShape::Companion
-            ),
-            "declares kinds, actions, withables or handle types, but its shape is `companion`; \
-             only a `provider` provides them"
-        );
-        assert_eq!(
-            problem_as(
-                &handle("Card", &[("title", "string")]),
-                "@examples/web_ui",
-                PluginShape::Companion
-            ),
-            "declares kinds, actions, withables or handle types, but its shape is `companion`; \
-             only a `provider` provides them"
-        );
-        assert_eq!(
-            problem_as("[config]\n", "@local/notes", PluginShape::ConfPack),
-            "declares a `[config]` table, but its shape is `conf-pack`; only a `companion` or \
-             a `provider` has a config file"
-        );
-    }
-
-    #[test]
-    fn a_value_table_of_any_shape_is_refused() {
-        // A plugin exposes no values, so discovery refuses a `[[value]]` whatever it holds,
-        // at install and at load.
+    fn every_manifest_rule_names_its_cause() {
+        // Every rule `read` holds a manifest to, one row per distinct refusal, each the one
+        // sentence afkd prints; the `Ok` rows are what the same rules allow. Under the
+        // provider header unless a row names another install or shape.
+        use PluginShape::{Companion, ConfPack, Provider};
+        let ok = Ok::<(), String>(());
+        let no = |sentence: &str| Err::<(), String>(sentence.to_string());
+        let kanban = "@acme/kanban";
         let value = |body: &str| format!("[[value]]\n{body}\n");
-        let cases = [
+        let values = |names: &str| {
+            no(&format!(
+                "declares `[[value]]` {names}, but plugins expose no values; give \"myself\" as \
+                 an action parameter's `default`, or as an action that takes no argument"
+            ))
+        };
+        let leaf_ident = |leaf: &str| {
+            no(&format!(
+                "has the leaf `{leaf}`, which is not an identifier; a config names a proto 2 \
+                 plugin by its leaf, so it matches [A-Za-z_][A-Za-z0-9_]*"
+            ))
+        };
+        let leaf_reserved = |leaf: &str| {
+            no(&format!(
+                "has the leaf `{leaf}`, which is a reserved word; a config names a proto 2 \
+                 plugin by its leaf, so it cannot be one"
+            ))
+        };
+        let shared = |name: &str, first: &str, second: &str| {
+            no(&format!(
+                "declares `{name}` as both {first} and {second}; a plugin's kinds, actions, \
+                 withables and handle types share one namespace"
+            ))
+        };
+        let only_provider = no(
+            "declares kinds, actions, withables or handle types, but its shape is `companion`; \
+             only a `provider` provides them",
+        );
+        let not_pre_or_post = |when: &str| {
+            no(&format!(
+                "declares slot `on_claim` on kind `card` with {when}; a slot other than \
+                 `on_run` runs `\"pre\"` or `\"post\"` the run"
+            ))
+        };
+        let afkd_provides = |name: &str, kind: &str, what: &str| {
+            no(&format!(
+                "declares handle type `{name}`, which afkd provides for worker kind `{kind}` as \
+                 its {what} type; name the handle type otherwise"
+            ))
+        };
+        let handle_first = |name: &str, on: &str, how: &str| {
+            no(&format!(
+                "declares handle parameter `{name}` on {on} {how}; a handle parameter is the \
+                 {}'s first, positional and required, with no `default`: the item it acts on",
+                on.split(' ').next().expect("the callable's kind")
+            ))
+        };
+        let run = [("run", "afkd.Run")];
+        let run_post = [("run", "afkd.Run"), ("outcome", "afkd.Outcome")];
+        let withable = |name: &str| format!("[[withable]]\nname = \"{name}\"\n");
+        let main_worker = kind("echoer", "worker", "main = true\n");
+        let deep = kind("deep_think", "worker", "");
+        let handles =
+            handle("Card", &[("title", "string")]) + &handle("Pull_Request", &[("number", "int")]);
+        let claiming = |body: &str| {
+            handles.clone()
+                + &kind(
+                    "card",
+                    "trigger",
+                    &format!(
+                        "claims = true\n{}{body}",
+                        slot("on_run", "", &[("run", "afkd.Run"), ("card", "Card")])
+                    ),
+                )
+        };
+        let card = handle("Card", &[("title", "string")]);
+        let first = param("card", "type = \"Card\"\nrequired = true");
+        let mut rows: Vec<(String, &str, PluginShape, Result<(), String>)> = vec![
+            // What a shape may declare.
+            (kind("card", "trigger", ""), kanban, Companion, only_provider.clone()),
             (
-                format!(
-                    "{}{}",
-                    action("move_to", ""),
-                    value("name = \"me\"\ntype = \"string\"")
-                ),
-                PluginShape::Provider,
-                "`me`",
+                handle("Card", &[("title", "string")]),
+                "@examples/web_ui",
+                Companion,
+                only_provider,
             ),
             (
-                value("name = \"me\"\ntype = \"enum\""),
-                PluginShape::Provider,
-                "`me`",
+                "[config]\n".into(),
+                "@local/notes",
+                ConfPack,
+                no("declares a `[config]` table, but its shape is `conf-pack`; only a \
+                    `companion` or a `provider` has a config file"),
             ),
+            // A plugin exposes no values, so a `[[value]]` is refused whatever it holds and
+            // whatever the shape, a conf pack included.
             (
-                value("name = \"true\"\ntype = \"bool\""),
-                PluginShape::Provider,
-                "`true`",
+                action("move_to", "") + &value("name = \"me\"\ntype = \"string\""),
+                kanban,
+                Provider,
+                values("`me`"),
             ),
             (
                 value("name = \"me\"\ntype = \"string\"") + &value("name = \"自分 ✓\""),
-                PluginShape::Provider,
-                "`me`, `自分 ✓`",
+                kanban,
+                Provider,
+                values("`me`, `自分 ✓`"),
             ),
-            // A conf-pack provides nothing a config reads, and is still refused for it.
+            (value("name = \"me\"\ntype = \"string\""), kanban, ConfPack, values("`me`")),
+            (value("name = \"me\""), kanban, Companion, values("`me`")),
+            // A nameless one is still malformed, so none is refused unnamed.
             (
-                value("name = \"me\"\ntype = \"string\""),
-                PluginShape::ConfPack,
-                "`me`",
+                value("type = \"string\""),
+                kanban,
+                Provider,
+                no("TOML parse error at line 7, column 1 7 | [[value]] missing field `name`"),
             ),
-            (value("name = \"me\""), PluginShape::Companion, "`me`"),
-        ];
-        for (tables, shape, names) in cases {
-            assert_eq!(
-                problem_as(&tables, "@acme/kanban", shape),
-                format!(
-                    "declares `[[value]]` {names}, but plugins expose no values; give \
-                     \"myself\" as an action parameter's `default`, or as an action that \
-                     takes no argument"
-                ),
-                "{tables}"
-            );
-        }
-        // A nameless one is still malformed, so none is refused unnamed.
-        assert_eq!(
-            problem(&value("type = \"string\"")),
-            "TOML parse error at line 7, column 1 7 | [[value]] missing field `name`"
-        );
-    }
-
-    #[test]
-    fn a_leaf_a_config_cannot_write_is_refused() {
-        for (install, expected) in [
+            // The leaf a config names a proto 2 plugin by.
+            ("".into(), "@acme/kan-ban", Provider, leaf_ident("kan-ban")),
+            ("".into(), "@acme/queue", Provider, leaf_reserved("queue")),
+            ("".into(), "@acme/len", Provider, leaf_reserved("len")),
+            ("".into(), "@acme/for", Provider, leaf_reserved("for")),
             (
-                "@acme/kan-ban",
-                "has the leaf `kan-ban`, which is not an identifier; a config names a proto 2 \
-                 plugin by its leaf, so it matches [A-Za-z_][A-Za-z0-9_]*",
-            ),
-            (
-                "@local/9lives",
-                "has the leaf `9lives`, which is not an identifier; a config names a proto 2 \
-                 plugin by its leaf, so it matches [A-Za-z_][A-Za-z0-9_]*",
-            ),
-            (
-                "@acme/queue",
-                "has the leaf `queue`, which is a reserved word; a config names a proto 2 \
-                 plugin by its leaf, so it cannot be one",
-            ),
-            (
-                "@acme/len",
-                "has the leaf `len`, which is a reserved word; a config names a proto 2 \
-                 plugin by its leaf, so it cannot be one",
-            ),
-            (
-                "@acme/for",
-                "has the leaf `for`, which is a reserved word; a config names a proto 2 \
-                 plugin by its leaf, so it cannot be one",
-            ),
-            (
+                "".into(),
                 "@acme/_",
-                "has the leaf `_`, the discard name; a config names a proto 2 plugin by its \
-                 leaf",
+                Provider,
+                no("has the leaf `_`, the discard name; a config names a proto 2 plugin by its leaf"),
             ),
-        ] {
-            assert_eq!(
-                problem_as("", install, PluginShape::Provider),
-                expected,
-                "{install}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_keyword_cannot_name_anything_a_config_would_spell() {
-        let cases = [
+            // A keyword names nothing a config would spell.
             (
                 kind("for", "trigger", ""),
-                "declares kind `for`, which is a keyword; a keyword cannot name a plugin's kind",
+                kanban,
+                Provider,
+                no("declares kind `for`, which is a keyword; a keyword cannot name a plugin's kind"),
             ),
             (
                 action("return", ""),
-                "declares action `return`, which is a keyword; a keyword cannot name a \
-                 plugin's action",
+                kanban,
+                Provider,
+                no("declares action `return`, which is a keyword; a keyword cannot name a \
+                    plugin's action"),
             ),
             (
-                "[[withable]]\nname = \"with\"\n".to_string(),
-                "declares withable `with`, which is a keyword; a keyword cannot name a \
-                 plugin's withable",
+                withable("with"),
+                kanban,
+                Provider,
+                no("declares withable `with`, which is a keyword; a keyword cannot name a \
+                    plugin's withable"),
             ),
             (
                 kind("card", "trigger", &setting("if", "type = \"bool\"")),
-                "declares setting `if` on kind `card`, which is a keyword; a keyword cannot \
-                 name a plugin's setting",
+                kanban,
+                Provider,
+                no("declares setting `if` on kind `card`, which is a keyword; a keyword cannot \
+                    name a plugin's setting"),
             ),
+            (
+                kind("fast", "worker", "[[kind.reply]]\nname = \"in\"\ntype = \"string\"\n"),
+                kanban,
+                Provider,
+                no("declares reply field `in` on kind `fast`, which is a keyword; a keyword \
+                    cannot name a plugin's reply field"),
+            ),
+            (
+                action("move_to", &param("else", "type = \"string\"\nnamed_only = true")),
+                kanban,
+                Provider,
+                no("declares parameter `else` on action `move_to`, which is a keyword; a \
+                    keyword cannot name a plugin's parameter"),
+            ),
+            // A name is an identifier, and not the discard.
+            (
+                kind("card", "trigger", &setting("_", "type = \"string\"")),
+                kanban,
+                Provider,
+                no("declares setting `_` on kind `card`, the discard name; it cannot name a \
+                    plugin's setting"),
+            ),
+            (
+                kind("pick-from", "trigger", ""),
+                kanban,
+                Provider,
+                no("declares kind `pick-from`, which is not an identifier \
+                    ([A-Za-z_][A-Za-z0-9_]*)"),
+            ),
+            (
+                action("move to", ""),
+                kanban,
+                Provider,
+                no("declares action `move to`, which is not an identifier \
+                    ([A-Za-z_][A-Za-z0-9_]*)"),
+            ),
+            // Settings get the keyword rule only: afkd's own schemas use `sandbox`/`env`/
+            // `queue` keys, and a plugin's worker or companion may too.
             (
                 kind(
                     "fast",
                     "worker",
-                    "[[kind.reply]]\nname = \"in\"\ntype = \"string\"\n",
+                    &["sandbox", "env", "queue"]
+                        .map(|name| setting(name, "type = \"string\""))
+                        .concat(),
                 ),
-                "declares reply field `in` on kind `fast`, which is a keyword; a keyword \
-                 cannot name a plugin's reply field",
+                kanban,
+                Provider,
+                ok.clone(),
             ),
             (
-                action(
-                    "move_to",
-                    &param("else", "type = \"string\"\nnamed_only = true"),
+                "[config]\n[[config.setting]]\nname = \"env\"\ntype = \"string\"\n".into(),
+                "@acme/web",
+                Companion,
+                ok.clone(),
+            ),
+            // A trigger kind may not, for §12.1's reason: every service has the key already,
+            // however it is passed.
+            (
+                trigger("card", &setting("work_dir", "type = \"string\"")),
+                kanban,
+                Provider,
+                no("declares `work_dir` on kind `card`, a key every service has (lang-v2 \
+                    §12.1); a trigger kind cannot redeclare it"),
+            ),
+            (
+                trigger("card", &slot("on_start", "pre", &[])),
+                kanban,
+                Provider,
+                no("declares `on_start` on kind `card`, a key every service has (lang-v2 \
+                    §12.1); a trigger kind cannot redeclare it"),
+            ),
+            (
+                kind("card", "trigger", "main = true\n") + &kind("fast", "worker", "main = true\n"),
+                kanban,
+                Provider,
+                no("marks both kind `card` and kind `fast` main; a plugin has at most one main \
+                    kind"),
+            ),
+            // Kinds, actions, withables and handle types share one namespace.
+            (
+                trigger("move_to", "") + &action("move_to", ""),
+                kanban,
+                Provider,
+                shared("move_to", "a kind", "an action"),
+            ),
+            (
+                action("lock", "") + &withable("lock"),
+                kanban,
+                Provider,
+                shared("lock", "an action", "a withable"),
+            ),
+            (
+                handle("Card", &[]) + &trigger("Card", ""),
+                kanban,
+                Provider,
+                shared("Card", "a handle type", "a kind"),
+            ),
+            (
+                handle("Card", &[]) + &action("Card", ""),
+                kanban,
+                Provider,
+                shared("Card", "a handle type", "an action"),
+            ),
+            (
+                handle("Card", &[]) + &handle("Card", &[("title", "string")]),
+                kanban,
+                Provider,
+                no("declares handle type `Card` twice"),
+            ),
+            (
+                trigger("card", "") + &kind("card", "worker", ""),
+                kanban,
+                Provider,
+                no("declares kind `card` twice"),
+            ),
+            // A kind is held to its role.
+            (
+                kind("card", "tracker", ""),
+                kanban,
+                Provider,
+                no("declares kind `card` with role `tracker`; a kind's role is `trigger` or \
+                    `worker`"),
+            ),
+            (
+                kind("fast", "worker", "claims = true\n"),
+                kanban,
+                Provider,
+                no("declares worker kind `fast` with `claims`; only a trigger kind claims work"),
+            ),
+            (
+                kind("fast", "worker", &slot("on_run", "", &run)),
+                kanban,
+                Provider,
+                no("declares a slot on worker kind `fast`; only a trigger kind has slots"),
+            ),
+            (
+                kind("card", "trigger", "[[kind.reply]]\nname = \"tokens\"\ntype = \"int\"\n"),
+                kanban,
+                Provider,
+                no("declares a reply field on trigger kind `card`; only a worker kind replies"),
+            ),
+            (
+                kind("fast", "worker", "[[kind.reply]]\nname = \"text\"\ntype = \"string\"\n"),
+                kanban,
+                Provider,
+                no("declares reply field `text` on kind `fast`, which every reply has; a \
+                    worker kind declares only the fields beyond ok, text, duration, error"),
+            ),
+            // Slots start `on_` and run `"pre"` or `"post"` the run, or are `on_run`.
+            (
+                trigger("card", &slot("claimed", "pre", &run)),
+                kanban,
+                Provider,
+                no("declares slot `claimed` on kind `card`, which does not start `on_`; every \
+                    slot does"),
+            ),
+            (
+                trigger("card", &slot("on_claim", "during", &run)),
+                kanban,
+                Provider,
+                not_pre_or_post("`when = \"during\"`"),
+            ),
+            (
+                trigger("card", &slot("on_claim", "", &run)),
+                kanban,
+                Provider,
+                not_pre_or_post("no `when`"),
+            ),
+            (
+                kind("card", "trigger", &slot("on_run", "pre", &run)),
+                kanban,
+                Provider,
+                no("declares slot `on_run` on kind `card` with a `when`; `on_run` is the run \
+                    itself"),
+            ),
+            (
+                trigger("card", &setting("on_claim", "type = \"string\"")),
+                kanban,
+                Provider,
+                no("declares setting `on_claim` on kind `card`, which starts `on_`; a name \
+                    starting `on_` is a slot, declared as `[[kind.slot]]`"),
+            ),
+            (
+                trigger(
+                    "card",
+                    &(setting("board", "type = \"string\"")
+                        + &slot("on_done", "post", &run_post)
+                        + &slot("on_done", "post", &run_post)),
                 ),
-                "declares parameter `else` on action `move_to`, which is a keyword; a \
-                 keyword cannot name a plugin's parameter",
+                kanban,
+                Provider,
+                no("declares `on_done` on kind `card` twice"),
+            ),
+            (
+                trigger("card", &slot("on_run", "", &run)),
+                kanban,
+                Provider,
+                no("declares `on_run` on kind `card` twice"),
+            ),
+            (
+                trigger(
+                    "card",
+                    &(setting("board", "type = \"string\"") + &setting("board", "type = \"int\"")),
+                ),
+                kanban,
+                Provider,
+                no("declares `board` on kind `card` twice"),
+            ),
+            // A handle type may not take a name afkd gives a worker kind's agent or reply
+            // type — but a worker kind that is not main gives no bare `Reply`, and a plugin
+            // with no worker kind gives none at all.
+            (
+                handle("Reply", &[("body", "string")]) + &main_worker,
+                kanban,
+                Provider,
+                afkd_provides("Reply", "echoer", "reply"),
+            ),
+            (
+                handle("Agent", &[]) + &main_worker,
+                kanban,
+                Provider,
+                afkd_provides("Agent", "echoer", "agent"),
+            ),
+            (
+                handle("Deep_Think_Agent", &[]) + &main_worker + &deep,
+                kanban,
+                Provider,
+                afkd_provides("Deep_Think_Agent", "deep_think", "agent"),
+            ),
+            (handle("Reply", &[]) + &deep, kanban, Provider, ok.clone()),
+            (
+                handle("Reply", &[]) + &handle("Agent", &[]),
+                kanban,
+                Provider,
+                ok.clone(),
+            ),
+            // A slot or a callable's parameter names a handle type the plugin declares.
+            (
+                claiming(&slot("on_claim", "pre", &[("card", "Crad")])),
+                kanban,
+                Provider,
+                no("declares parameter `card` on slot `on_claim` on kind `card` with type \
+                    `Crad`; a slot parameter is afkd.Run, afkd.Outcome or a handle type it \
+                    declares (Card, Pull_Request)"),
+            ),
+            (
+                claiming(&slot("on_claim", "pre", &[("run", "Run"), ("card", "Card")])),
+                kanban,
+                Provider,
+                no("declares parameter `run` on slot `on_claim` on kind `card` with type \
+                    `Run`; a slot parameter is afkd.Run, afkd.Outcome or a handle type it \
+                    declares (Card, Pull_Request)"),
+            ),
+            (
+                handles.clone()
+                    + &action("move_to", &param("card", "type = \"kanban.Card\"\nrequired = true")),
+                kanban,
+                Provider,
+                no("declares parameter `card` on action `move_to` with type `kanban.Card`; a \
+                    type is int, float, bool, string, duration, enum, list[T], map[T] or a \
+                    handle type it declares (Card, Pull_Request)"),
+            ),
+            (
+                handles.clone()
+                    + "[[withable]]\nname = \"lock\"\n[[withable.param]]\nname = \"card\"\n\
+                       type = \"Issue\"\nrequired = true\n",
+                kanban,
+                Provider,
+                no("declares parameter `card` on withable `lock` with type `Issue`; a type is \
+                    int, float, bool, string, duration, enum, list[T], map[T] or a handle type \
+                    it declares (Card, Pull_Request)"),
+            ),
+            // With no handle type declared, the slot names none and a param's types are the
+            // value types.
+            (
+                kind(
+                    "card",
+                    "trigger",
+                    &slot("on_run", "", &[("run", "afkd.Run"), ("card", "Card")]),
+                ),
+                kanban,
+                Provider,
+                no("declares parameter `card` on slot `on_run` on kind `card` with type `Card`; \
+                    a slot parameter is afkd.Run, afkd.Outcome, or a handle type it declares, \
+                    and it declares none"),
+            ),
+            (
+                action("move_to", &param("card", "type = \"Card\"\nrequired = true")),
+                kanban,
+                Provider,
+                no("declares parameter `card` on action `move_to` with type `Card`; a type is \
+                    int, float, bool, string, duration, enum, list[T] or map[T]"),
+            ),
+            // A handle parameter is the required first positional, a withable's as an
+            // action's.
+            (
+                card.clone()
+                    + &action(
+                        "move_to",
+                        &(param("list", "type = \"string\"\nrequired = true") + &first),
+                    ),
+                kanban,
+                Provider,
+                handle_first("card", "action `move_to`", "after parameter `list`"),
+            ),
+            (
+                card.clone()
+                    + &action(
+                        "move_to",
+                        &(first.clone() + &param("other", "type = \"Card\"\nrequired = true")),
+                    ),
+                kanban,
+                Provider,
+                handle_first("other", "action `move_to`", "after parameter `card`"),
+            ),
+            (
+                card.clone()
+                    + &action("move_to", &param("card", "type = \"Card\"\nnamed_only = true")),
+                kanban,
+                Provider,
+                handle_first("card", "action `move_to`", "with `named_only`"),
+            ),
+            (
+                card.clone()
+                    + &action("move_to", &param("card", "type = \"Card\"\ndefault = \"42\"")),
+                kanban,
+                Provider,
+                handle_first("card", "action `move_to`", "with a `default`"),
+            ),
+            (
+                card.clone() + &action("move_to", &param("card", "type = \"Card\"")),
+                kanban,
+                Provider,
+                handle_first("card", "action `move_to`", "without `required`"),
+            ),
+            (
+                card.clone()
+                    + "[[withable]]\nname = \"lock\"\n[[withable.param]]\nname = \"ttl\"\n\
+                       type = \"duration\"\nrequired = true\n[[withable.param]]\nname = \"card\"\n\
+                       type = \"Card\"\nrequired = true\n",
+                kanban,
+                Provider,
+                handle_first("card", "withable `lock`", "after parameter `ttl`"),
             ),
         ];
-        for (tables, expected) in cases {
-            assert_eq!(problem(&tables), expected, "{tables}");
-        }
-    }
-
-    #[test]
-    fn a_name_that_is_not_an_identifier_or_is_the_discard_is_refused() {
-        assert_eq!(
-            problem(&kind("card", "trigger", &setting("_", "type = \"string\""))),
-            "declares setting `_` on kind `card`, the discard name; it cannot name a plugin's \
-             setting"
-        );
-        assert_eq!(
-            problem(&kind("pick-from", "trigger", "")),
-            "declares kind `pick-from`, which is not an identifier ([A-Za-z_][A-Za-z0-9_]*)"
-        );
-        assert_eq!(
-            problem(&action("move to", "")),
-            "declares action `move to`, which is not an identifier ([A-Za-z_][A-Za-z0-9_]*)"
-        );
-    }
-
-    #[test]
-    fn a_parameter_cannot_use_any_reserved_word() {
+        // A parameter may use no reserved word at all — not even one that is no keyword.
         for word in ["len", "sandbox"] {
-            assert_eq!(
-                problem(&action(
+            rows.push((
+                action(
                     "move_to",
-                    &param(word, "type = \"string\"\nrequired = true")
+                    &param(word, "type = \"string\"\nrequired = true"),
+                ),
+                kanban,
+                Provider,
+                no(&format!(
+                    "declares parameter `{word}` on action `move_to`, which is a reserved word; \
+                     a parameter cannot use one"
                 )),
-                format!(
-                    "declares parameter `{word}` on action `move_to`, which is a reserved \
-                     word; a parameter cannot use one"
-                )
-            );
+            ));
         }
-    }
-
-    #[test]
-    fn a_setting_may_share_a_reserved_word_that_is_no_keyword() {
-        // Settings get the keyword rule only: afkd's own schemas use `sandbox`/`env`/`queue`
-        // keys, and a plugin's worker or companion may too. (A trigger kind may not, but for
-        // §12.1's reason, pinned below.)
+        for (tables, install, shape, want) in rows {
+            let got = read(&format!("{HEADER}{tables}"), install, shape).map(|_| ());
+            assert_eq!(got, want, "{install} ({shape:?}):\n{tables}");
+        }
+        // …and the reserved-word settings a worker may declare are its settings, kept.
         let worker = kind(
             "fast",
             "worker",
@@ -768,173 +1072,11 @@ name = "lock"
                 .map(|name| setting(name, "type = \"string\""))
                 .concat(),
         );
-        let read = read(
-            &format!("{HEADER}{worker}"),
-            "@acme/kanban",
-            PluginShape::Provider,
-        )
-        .expect("reserved-word settings on a worker read");
+        let read = read(&format!("{HEADER}{worker}"), kanban, Provider).expect("reads");
         assert_eq!(
             read.schema.workers["fast"].settings.names(),
             ["sandbox", "env", "queue"]
         );
-        let config = "[config]\n[[config.setting]]\nname = \"env\"\ntype = \"string\"\n";
-        assert!(manifest::read(
-            &format!("{HEADER}{config}"),
-            "@acme/web",
-            PluginShape::Companion
-        )
-        .is_ok());
-    }
-
-    #[test]
-    fn a_trigger_kind_cannot_redeclare_a_service_key() {
-        assert_eq!(
-            problem(&trigger("card", &setting("work_dir", "type = \"string\""))),
-            "declares `work_dir` on kind `card`, a key every service has (lang-v2 §12.1); a \
-             trigger kind cannot redeclare it"
-        );
-        // `on_start` is the base service's slot, however it is passed (§12.1).
-        assert_eq!(
-            problem(&trigger("card", &slot("on_start", "pre", &[]))),
-            "declares `on_start` on kind `card`, a key every service has (lang-v2 §12.1); a \
-             trigger kind cannot redeclare it"
-        );
-    }
-
-    #[test]
-    fn at_most_one_kind_is_main() {
-        let two =
-            kind("card", "trigger", "main = true\n") + &kind("fast", "worker", "main = true\n");
-        assert_eq!(
-            problem(&two),
-            "marks both kind `card` and kind `fast` main; a plugin has at most one main kind"
-        );
-    }
-
-    #[test]
-    fn kinds_actions_withables_and_handle_types_share_one_namespace() {
-        let withable = |name: &str| format!("[[withable]]\nname = \"{name}\"\n");
-        let cases = [
-            (
-                trigger("move_to", "") + &action("move_to", ""),
-                "declares `move_to` as both a kind and an action; a plugin's kinds, actions, \
-                 withables and handle types share one namespace",
-            ),
-            (
-                action("lock", "") + &withable("lock"),
-                "declares `lock` as both an action and a withable; a plugin's kinds, actions, \
-                 withables and handle types share one namespace",
-            ),
-            (
-                handle("Card", &[]) + &trigger("Card", ""),
-                "declares `Card` as both a handle type and a kind; a plugin's kinds, actions, \
-                 withables and handle types share one namespace",
-            ),
-            (
-                handle("Card", &[]) + &action("Card", ""),
-                "declares `Card` as both a handle type and an action; a plugin's kinds, \
-                 actions, withables and handle types share one namespace",
-            ),
-            (
-                handle("Card", &[]) + &handle("Card", &[("title", "string")]),
-                "declares handle type `Card` twice",
-            ),
-            (
-                trigger("card", "") + &kind("card", "worker", ""),
-                "declares kind `card` twice",
-            ),
-        ];
-        for (tables, expected) in cases {
-            assert_eq!(problem(&tables), expected, "{tables}");
-        }
-    }
-
-    #[test]
-    fn a_kind_is_held_to_its_role() {
-        let cases = [
-            (
-                kind("card", "tracker", ""),
-                "declares kind `card` with role `tracker`; a kind's role is `trigger` or \
-                 `worker`",
-            ),
-            (
-                kind("fast", "worker", "claims = true\n"),
-                "declares worker kind `fast` with `claims`; only a trigger kind claims work",
-            ),
-            (
-                kind(
-                    "fast",
-                    "worker",
-                    &slot("on_run", "", &[("run", "afkd.Run")]),
-                ),
-                "declares a slot on worker kind `fast`; only a trigger kind has slots",
-            ),
-            (
-                kind(
-                    "card",
-                    "trigger",
-                    "[[kind.reply]]\nname = \"tokens\"\ntype = \"int\"\n",
-                ),
-                "declares a reply field on trigger kind `card`; only a worker kind replies",
-            ),
-            (
-                kind(
-                    "fast",
-                    "worker",
-                    "[[kind.reply]]\nname = \"text\"\ntype = \"string\"\n",
-                ),
-                "declares reply field `text` on kind `fast`, which every reply has; a worker \
-                 kind declares only the fields beyond ok, text, duration, error",
-            ),
-        ];
-        for (tables, expected) in cases {
-            assert_eq!(problem(&tables), expected, "{tables}");
-        }
-    }
-
-    #[test]
-    fn slots_start_on_and_run_pre_or_post_the_run_or_are_on_run() {
-        let run = [("run", "afkd.Run")];
-        assert_eq!(
-            problem(&trigger("card", &slot("claimed", "pre", &run))),
-            "declares slot `claimed` on kind `card`, which does not start `on_`; every slot \
-             does"
-        );
-        assert_eq!(
-            problem(&trigger("card", &slot("on_claim", "during", &run))),
-            "declares slot `on_claim` on kind `card` with `when = \"during\"`; a slot other \
-             than `on_run` runs `\"pre\"` or `\"post\"` the run"
-        );
-        assert_eq!(
-            problem(&trigger("card", &slot("on_claim", "", &run))),
-            "declares slot `on_claim` on kind `card` with no `when`; a slot other than \
-             `on_run` runs `\"pre\"` or `\"post\"` the run"
-        );
-        assert_eq!(
-            problem(&kind("card", "trigger", &slot("on_run", "pre", &run))),
-            "declares slot `on_run` on kind `card` with a `when`; `on_run` is the run itself"
-        );
-        assert_eq!(
-            problem(&trigger("card", &setting("on_claim", "type = \"string\""))),
-            "declares setting `on_claim` on kind `card`, which starts `on_`; a name starting \
-             `on_` is a slot, declared as `[[kind.slot]]`"
-        );
-        let run_post = [("run", "afkd.Run"), ("outcome", "afkd.Outcome")];
-        let twice = trigger(
-            "card",
-            &(setting("board", "type = \"string\"")
-                + &slot("on_done", "post", &run_post)
-                + &slot("on_done", "post", &run_post)),
-        );
-        assert_eq!(problem(&twice), "declares `on_done` on kind `card` twice");
-        let twice = trigger("card", &slot("on_run", "", &run));
-        assert_eq!(problem(&twice), "declares `on_run` on kind `card` twice");
-        let twice = trigger(
-            "card",
-            &(setting("board", "type = \"string\"") + &setting("board", "type = \"int\"")),
-        );
-        assert_eq!(problem(&twice), "declares `board` on kind `card` twice");
     }
 
     #[test]
@@ -1098,119 +1240,6 @@ name = "lock"
     }
 
     #[test]
-    fn a_handle_type_named_as_a_worker_kinds_agent_or_reply_type_is_refused() {
-        let main_worker = kind("echoer", "worker", "main = true\n");
-        let deep = kind("deep_think", "worker", "");
-        let cases = [
-            (
-                handle("Reply", &[("body", "string")]) + &main_worker,
-                "declares handle type `Reply`, which afkd provides for worker kind `echoer` \
-                 as its reply type; name the handle type otherwise",
-            ),
-            (
-                handle("Agent", &[]) + &main_worker,
-                "declares handle type `Agent`, which afkd provides for worker kind `echoer` \
-                 as its agent type; name the handle type otherwise",
-            ),
-            (
-                handle("Deep_Think_Agent", &[]) + &main_worker + &deep,
-                "declares handle type `Deep_Think_Agent`, which afkd provides for worker \
-                 kind `deep_think` as its agent type; name the handle type otherwise",
-            ),
-        ];
-        for (tables, expected) in cases {
-            assert_eq!(problem(&tables), expected, "{tables}");
-        }
-        // A worker kind that is not main gives no bare `Reply`, and a plugin with no worker
-        // kind gives none at all.
-        for tables in [
-            handle("Reply", &[]) + &deep,
-            handle("Reply", &[]) + &handle("Agent", &[]),
-        ] {
-            let read = read(
-                &format!("{HEADER}{tables}"),
-                "@acme/kanban",
-                PluginShape::Provider,
-            );
-            assert!(read.is_ok(), "{tables}: {read:?}");
-        }
-    }
-
-    #[test]
-    fn a_slot_or_action_naming_an_undeclared_handle_type_is_refused() {
-        let card =
-            handle("Card", &[("title", "string")]) + &handle("Pull_Request", &[("number", "int")]);
-        let claiming = |body: &str| {
-            kind(
-                "card",
-                "trigger",
-                &format!(
-                    "claims = true\n{}{body}",
-                    slot("on_run", "", &[("run", "afkd.Run"), ("card", "Card")])
-                ),
-            )
-        };
-        let cases = [
-            (
-                claiming(&slot("on_claim", "pre", &[("card", "Crad")])),
-                "declares parameter `card` on slot `on_claim` on kind `card` with type `Crad`; \
-                 a slot parameter is afkd.Run, afkd.Outcome or a handle type it declares \
-                 (Card, Pull_Request)",
-            ),
-            (
-                claiming(&slot(
-                    "on_claim",
-                    "pre",
-                    &[("run", "Run"), ("card", "Card")],
-                )),
-                "declares parameter `run` on slot `on_claim` on kind `card` with type `Run`; a \
-                 slot parameter is afkd.Run, afkd.Outcome or a handle type it declares (Card, \
-                 Pull_Request)",
-            ),
-            (
-                action(
-                    "move_to",
-                    &param("card", "type = \"kanban.Card\"\nrequired = true"),
-                ),
-                "declares parameter `card` on action `move_to` with type `kanban.Card`; a type \
-                 is int, float, bool, string, duration, enum, list[T], map[T] or a handle type \
-                 it declares (Card, Pull_Request)",
-            ),
-            (
-                "[[withable]]\nname = \"lock\"\n[[withable.param]]\nname = \"card\"\n\
-                 type = \"Issue\"\nrequired = true\n"
-                    .to_string(),
-                "declares parameter `card` on withable `lock` with type `Issue`; a type is \
-                 int, float, bool, string, duration, enum, list[T], map[T] or a handle type \
-                 it declares (Card, Pull_Request)",
-            ),
-        ];
-        for (tables, expected) in cases {
-            assert_eq!(problem(&format!("{card}{tables}")), expected, "{tables}");
-        }
-        // With no handle type declared, the slot names none and a param's types are the
-        // value types.
-        assert_eq!(
-            problem(&kind(
-                "card",
-                "trigger",
-                &slot("on_run", "", &[("run", "afkd.Run"), ("card", "Card")])
-            )),
-            "declares parameter `card` on slot `on_run` on kind `card` with type `Card`; a slot \
-             parameter is afkd.Run, afkd.Outcome, or a handle type it declares, and it \
-             declares none"
-        );
-        assert_eq!(
-            problem(&action(
-                "move_to",
-                &param("card", "type = \"Card\"\nrequired = true")
-            )),
-            "declares parameter `card` on action `move_to` with type `Card`; a type is int, \
-             float, bool, string, duration, enum, list[T] or map[T]"
-        );
-    }
-
-    #[test]
     fn slots_are_passed_the_run_once_it_exists_the_item_and_after_the_run_the_outcome() {
         let handles =
             handle("Card", &[("title", "string")]) + &handle("Pull_Request", &[("number", "int")]);
@@ -1358,62 +1387,6 @@ name = "lock"
             )),
             "declares trigger kind `card` with no `on_run` slot; a trigger kind declares the \
              signature of each run slot, `on_run` included"
-        );
-    }
-
-    #[test]
-    fn a_handle_parameter_is_the_required_first_positional() {
-        let card = handle("Card", &[("title", "string")]);
-        let first = param("card", "type = \"Card\"\nrequired = true");
-        let cases = [
-            (
-                param("list", "type = \"string\"\nrequired = true") + &first,
-                "declares handle parameter `card` on action `move_to` after parameter `list`; \
-                 a handle parameter is the action's first, positional and required, with no \
-                 `default`: the item it acts on",
-            ),
-            (
-                first.clone() + &param("other", "type = \"Card\"\nrequired = true"),
-                "declares handle parameter `other` on action `move_to` after parameter `card`; \
-                 a handle parameter is the action's first, positional and required, with no \
-                 `default`: the item it acts on",
-            ),
-            (
-                param("card", "type = \"Card\"\nnamed_only = true"),
-                "declares handle parameter `card` on action `move_to` with `named_only`; a \
-                 handle parameter is the action's first, positional and required, with no \
-                 `default`: the item it acts on",
-            ),
-            (
-                param("card", "type = \"Card\"\ndefault = \"42\""),
-                "declares handle parameter `card` on action `move_to` with a `default`; a \
-                 handle parameter is the action's first, positional and required, with no \
-                 `default`: the item it acts on",
-            ),
-            (
-                param("card", "type = \"Card\""),
-                "declares handle parameter `card` on action `move_to` without `required`; a \
-                 handle parameter is the action's first, positional and required, with no \
-                 `default`: the item it acts on",
-            ),
-        ];
-        for (params, expected) in cases {
-            assert_eq!(
-                problem(&format!("{card}{}", action("move_to", &params))),
-                expected,
-                "{params}"
-            );
-        }
-        // The same rule holds a withable's.
-        assert_eq!(
-            problem(&format!(
-                "{card}[[withable]]\nname = \"lock\"\n[[withable.param]]\nname = \"ttl\"\n\
-                 type = \"duration\"\nrequired = true\n[[withable.param]]\nname = \"card\"\n\
-                 type = \"Card\"\nrequired = true\n"
-            )),
-            "declares handle parameter `card` on withable `lock` after parameter `ttl`; a \
-             handle parameter is the withable's first, positional and required, with no \
-             `default`: the item it acts on"
         );
     }
 

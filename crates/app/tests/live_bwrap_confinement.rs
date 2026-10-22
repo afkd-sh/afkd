@@ -351,110 +351,62 @@ fn run_scratch_probe(
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-/// The auto-bind is gone, so scratch is now just another path the policy never
-/// mentioned: the write fails inside the namespace and nothing lands on the host —
-/// while `working_dir` stays bound read-write.
 #[test]
-fn confined_run_cannot_write_an_unnamed_scratch_dir() {
+fn a_run_writes_its_scratch_dir_only_when_the_policy_names_it() {
+    // A policy that names only the read-only system paths leaves the scratch dir
+    // unreachable — the auto-bind is gone — and one that names `@{run:scratch_dir}` makes
+    // it writable, the late-bound grant effective rather than merely accepted. Either way
+    // the working dir stays bound read-write and an un-named sibling of the scratch
+    // dir stays unwritable, each checked on the host as well as from inside, so a denied
+    // write is a real namespace denial and not a silently-succeeding bind.
     if !can_run_live() {
         return;
     }
-    let work = tempfile::TempDir::new().expect("workdir");
-    let scratch = tempfile::TempDir::new().expect("scratch dir");
-    let ungranted = tempfile::TempDir::new().expect("ungranted dir");
+    for (named, run) in [
+        (false, "live-scratch-unnamed"),
+        (true, "live-scratch-named"),
+    ] {
+        let work = tempfile::TempDir::new().expect("workdir");
+        let scratch = tempfile::TempDir::new().expect("scratch dir");
+        let ungranted = tempfile::TempDir::new().expect("ungranted dir");
+        let mut policy = vec![
+            ("network", scalar("none")),
+            ("read_only", list(&["/usr", "/etc/ssl"])),
+        ];
+        if named {
+            policy.push(("read_write", scalar("@{run:scratch_dir}")));
+        }
+        let stdout = run_scratch_probe(
+            work.path(),
+            scratch.path(),
+            ungranted.path(),
+            &stack_of(policy),
+            run,
+        );
 
-    // A policy that names only the read-only system paths — no scratch.
-    let stack = stack_of(vec![
-        ("network", scalar("none")),
-        ("read_only", list(&["/usr", "/etc/ssl"])),
-    ]);
-    let stdout = run_scratch_probe(
-        work.path(),
-        scratch.path(),
-        ungranted.path(),
-        &stack,
-        "live-scratch-unnamed",
-    );
-
-    assert!(stdout.contains("EXEC-OK"), "process did not exec: {stdout}");
-    assert!(
-        stdout.contains("WORK-OK"),
-        "the working dir must stay bound read-write: {stdout}"
-    );
-    assert!(
-        stdout.contains("SCRATCH-DENIED"),
-        "an UNNAMED scratch dir must not be reachable — the auto-bind is gone: {stdout}"
-    );
-    assert!(
-        stdout.contains("OUTSIDE-DENIED"),
-        "an un-named sibling of the scratch dir must stay unwritable: {stdout}"
-    );
-
-    // Nothing landed on the host: the denied write was a real namespace denial, not a
-    // silently-succeeding bind.
-    assert!(
-        !scratch.path().join("run.log").exists(),
-        "the unnamed scratch dir must not have been written on the host"
-    );
-    assert!(
-        !ungranted.path().join("leak.txt").exists(),
-        "the un-named dir must not have been written on the host"
-    );
-}
-
-/// Same spawn, same probe; the policy adds `read_write "@{run:scratch_dir}"`, which
-/// the composer late-binds against the run context at spawn — so the run writes its
-/// `run.log` exactly as it did under the old auto-bind, and the file really lands in
-/// the host scratch dir.
-#[test]
-fn confined_run_writes_a_named_scratch_dir() {
-    if !can_run_live() {
-        return;
+        assert!(
+            stdout.contains("EXEC-OK"),
+            "{run}: process did not exec: {stdout}"
+        );
+        assert!(stdout.contains("WORK-OK"), "{run}: {stdout}");
+        assert!(stdout.contains("OUTSIDE-DENIED"), "{run}: {stdout}");
+        let scratch_line = if named {
+            "SCRATCH-OK"
+        } else {
+            "SCRATCH-DENIED"
+        };
+        assert!(stdout.contains(scratch_line), "{run}: {stdout}");
+        let written = std::fs::read_to_string(scratch.path().join("run.log")).ok();
+        assert_eq!(
+            written.as_deref().map(str::trim_end),
+            named.then_some("trace"),
+            "{run}: the host scratch dir holds the write only when it is named"
+        );
+        assert!(
+            !ungranted.path().join("leak.txt").exists(),
+            "{run}: the un-named dir must not have been written on the host"
+        );
     }
-    let work = tempfile::TempDir::new().expect("workdir");
-    let scratch = tempfile::TempDir::new().expect("scratch dir");
-    let ungranted = tempfile::TempDir::new().expect("ungranted dir");
-
-    let stack = stack_of(vec![
-        ("network", scalar("none")),
-        ("read_only", list(&["/usr", "/etc/ssl"])),
-        ("read_write", scalar("@{run:scratch_dir}")),
-    ]);
-    let stdout = run_scratch_probe(
-        work.path(),
-        scratch.path(),
-        ungranted.path(),
-        &stack,
-        "live-scratch-named",
-    );
-
-    assert!(stdout.contains("EXEC-OK"), "process did not exec: {stdout}");
-    assert!(
-        stdout.contains("WORK-OK"),
-        "the working dir must stay bound read-write: {stdout}"
-    );
-    assert!(
-        stdout.contains("SCRATCH-OK"),
-        "a NAMED scratch dir must be writable — the run's `run.log`/scratch lives \
-         there under `runs_dir`: {stdout}"
-    );
-    assert!(
-        stdout.contains("OUTSIDE-DENIED"),
-        "an un-named sibling of the scratch dir must stay unwritable: {stdout}"
-    );
-
-    // The write really landed in the host scratch dir (the late-bound grant was
-    // effective, not merely accepted).
-    assert_eq!(
-        std::fs::read_to_string(scratch.path().join("run.log"))
-            .expect("run.log written on the host")
-            .trim_end(),
-        "trace"
-    );
-    assert!(
-        !ungranted.path().join("leak.txt").exists(),
-        "the un-named dir must not have been written on the host"
-    );
 }
 
 /// Make a tiny git repo with one commit on `main`; return its temp dir.

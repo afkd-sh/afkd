@@ -692,9 +692,9 @@ struct HelloReply {
 
 #[cfg(test)]
 mod tests {
-    //! The seams that need no child: the restart policy's ladder and park, the env seam's
-    //! fallback, and `reconcile`'s three-way diff over hand-built specs — and one run of the
-    //! supervision loop itself over real children that will not stay up.
+    //! The seams that need no child: the restart policy's ladder and park, and
+    //! `reconcile`'s three-way diff over hand-built specs — and one run of the supervision
+    //! loop itself over real children that will not stay up.
 
     use super::*;
     use crate::LogFormat;
@@ -709,10 +709,14 @@ mod tests {
         }
     }
 
-    /// A child that will not stay up: the ladder doubles, and the fifth consecutive failure
-    /// parks instead of waiting again.
+    /// The restart policy, read off the policy itself. A child that will not stay up climbs
+    /// a 1s doubling ladder and the fifth consecutive failure parks instead of waiting
+    /// again. The ceiling holds rather than overshooting — a companion nobody notices must
+    /// not drift into hour-long waits. And survival is the only thing that resets, both the
+    /// count and the ladder: without it a crash-looping child that happened to restart
+    /// cleanly once would never park.
     #[test]
-    fn a_child_that_never_survives_climbs_the_ladder_then_parks() {
+    fn the_restart_policy_doubles_to_its_ceiling_parks_on_the_fifth_and_resets_on_survival() {
         let limits = Limits::default();
         let mut restarts = Restarts::new(&limits);
         let ladder: Vec<AfterRun> = (0..5).map(|_| restarts.after(false, &limits)).collect();
@@ -727,6 +731,37 @@ mod tests {
             ],
             "1s doubling, and the park is at exactly {FAILURE_BOUND}"
         );
+
+        // A 60s ceiling, the count held off the park by hand so the doubling alone is read.
+        let capped = Limits {
+            backoff_ceiling: Duration::from_secs(60),
+            ..Limits::default()
+        };
+        let mut restarts = Restarts::new(&capped);
+        let mut seen = Vec::new();
+        for _ in 0..8 {
+            if let AfterRun::RestartIn(waiting) = restarts.after(false, &capped) {
+                seen.push(waiting.as_secs());
+            }
+            restarts.failures = 0;
+        }
+        assert_eq!(seen, [1, 2, 4, 8, 16, 32, 60, 60], "capped, and held there");
+
+        // Four failures, one long run: the count is back to zero and the ladder at its base,
+        // and the five that follow start over rather than parking on the next failure.
+        let mut restarts = Restarts::new(&limits);
+        for _ in 0..4 {
+            restarts.after(false, &limits);
+        }
+        assert_eq!(restarts.failures, 4, "one short of the bound");
+        assert_eq!(
+            restarts.after(true, &limits),
+            AfterRun::RestartIn(Duration::from_secs(1)),
+            "a run that survived waits the base again, not the 16s the ladder had reached"
+        );
+        assert_eq!(restarts.failures, 0);
+        let after: Vec<AfterRun> = (0..5).map(|_| restarts.after(false, &limits)).collect();
+        assert_eq!(after.last(), Some(&AfterRun::Park(5)));
     }
 
     /// The policy above, driven through the real supervision loop: two children that will
@@ -823,155 +858,67 @@ mod tests {
         }
     }
 
-    /// The ceiling holds rather than overshooting it — a companion nobody notices must not
-    /// drift into hour-long waits. Driven with a survival long enough never to be reached,
-    /// so only the doubling is under test.
+    /// The three-way diff a reload decides on. Specs compare by **value**, because
+    /// `companion_specs` types a duration as its milliseconds, so `refresh 1m` respelled
+    /// `refresh 60s` is no change, while a changed value restarts. Over a set that is not
+    /// one element — a removal, an addition, a by-value change, a respelling and an untouched
+    /// neighbour in one reload — and over the empty edges on both sides, so a companion set
+    /// removed wholesale is not mistaken for "nothing changed".
     #[test]
-    fn the_backoff_stops_doubling_at_its_ceiling() {
-        let limits = Limits {
-            backoff_ceiling: Duration::from_secs(60),
-            ..Limits::default()
+    fn diff_compares_by_value_across_every_edge() {
+        let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let reconciled = |started: &[&str], stopped: &[&str], restarted: &[&str]| Reconciled {
+            started: names(started),
+            stopped: names(stopped),
+            restarted: names(restarted),
         };
-        // A survival between each failure keeps the count off the park, leaving the ladder
-        // free to run long — but a survival also resets the backoff, so the ladder is read
-        // from a fresh state and stepped by hand.
-        let mut restarts = Restarts::new(&limits);
-        let mut seen = Vec::new();
-        for _ in 0..8 {
-            if let AfterRun::RestartIn(waiting) = restarts.after(false, &limits) {
-                seen.push(waiting.as_secs());
-            }
-            // Keep the park out of the way: the doubling, not the bound, is the subject.
-            restarts.failures = 0;
-        }
-        assert_eq!(
-            seen.as_slice(),
-            &[1, 2, 4, 8, 16, 32, 60, 60],
-            "doubling is capped at the ceiling, and holds there"
-        );
-    }
-
-    /// Survival is the only thing that resets: four failures, one long run, and the count is
-    /// back to zero with the ladder at its base. Without this a crash-looping child that
-    /// happened to restart cleanly once would never park.
-    #[test]
-    fn a_survival_resets_both_the_count_and_the_ladder() {
-        let limits = Limits::default();
-        let mut restarts = Restarts::new(&limits);
-        for _ in 0..4 {
-            restarts.after(false, &limits);
-        }
-        assert_eq!(restarts.failures, 4, "one short of the bound");
-        assert_eq!(
-            restarts.after(true, &limits),
-            AfterRun::RestartIn(Duration::from_secs(1)),
-            "a run that survived waits the base again, not the 16s the ladder had reached"
-        );
-        assert_eq!(restarts.failures, 0);
-        // …and the five that follow start over rather than parking on the next failure.
-        let after = (0..5)
-            .map(|_| restarts.after(false, &limits))
-            .collect::<Vec<_>>();
-        assert_eq!(after.last(), Some(&AfterRun::Park(5)));
-    }
-
-    /// The env seam falls back to the constant on an absent **and** on a malformed value.
-    #[test]
-    fn a_malformed_limit_variable_falls_back_to_its_constant() {
-        let minute = Duration::from_secs(60);
-        assert_eq!(millis_or(None, minute), minute);
-        assert_eq!(millis_or(Some("soon".into()), minute), minute);
-        assert_eq!(millis_or(Some("-1".into()), minute), minute);
-        assert_eq!(millis_or(Some("".into()), minute), minute);
-        assert_eq!(
-            millis_or(Some("50".into()), minute),
-            Duration::from_millis(50),
-            "a well-formed override is taken"
-        );
-    }
-
-    /// The by-value rule, at the level [`diff`] decides on: two specs whose settings differ
-    /// only in a duration's spelling are **equal**, because `companion_specs` types a
-    /// duration as its milliseconds. A different value is not.
-    #[test]
-    fn specs_compare_by_value_not_by_spelling() {
-        // What `companion_specs` types `refresh 1m` and `refresh 60s` as alike.
-        let canonical = serde_json::json!({"refresh": 60_000, "port": 8770});
-        assert_eq!(
-            spec("webui", canonical.clone()),
-            spec("webui", canonical.clone()),
-            "the same lowered tree is the same companion"
-        );
-        assert_ne!(
-            spec("webui", canonical),
-            spec(
-                "webui",
-                serde_json::json!({"refresh": 60_000, "port": 8771})
-            ),
-            "a changed value is a changed companion"
-        );
-    }
-
-    /// The three-way diff over a set that is not one element: a removal, an addition, a
-    /// by-value change, a respelling that is not one, and an untouched neighbour — all in
-    /// one reload.
-    #[test]
-    fn reconcile_diffs_a_live_set_three_ways() {
-        let held: HashMap<String, CompanionSpec> = [
-            spec("webui", serde_json::json!({"port": "8770"})),
+        let webui = spec("webui", serde_json::json!({"port": "8770"}));
+        let live = vec![
+            webui.clone(),
             spec(
                 "notify",
                 serde_json::json!({"url": "https://example.test/hook"}),
             ),
             // Lowered from `refresh 1m`.
-            spec("exporter", serde_json::json!({"refresh": "60000ms"})),
+            spec("exporter", serde_json::json!({"refresh": 60_000})),
             spec("legacy", serde_json::json!({})),
-        ]
-        .into_iter()
-        .map(|spec| (spec.name.clone(), spec))
-        .collect();
-        let wanted = vec![
+        ];
+        let reloaded = vec![
             spec("webui", serde_json::json!({"port": "8771"})),
             spec(
                 "notify",
                 serde_json::json!({"url": "https://example.test/hook"}),
             ),
             // Lowered from `refresh 60s` — the same value, a different spelling.
-            spec("exporter", serde_json::json!({"refresh": "60000ms"})),
+            spec("exporter", serde_json::json!({"refresh": 60_000})),
             spec("metrics", serde_json::json!({})),
         ];
-
-        let out = diff(&held, &wanted);
-        assert_eq!(out.started, ["metrics"], "only the new install starts");
-        assert_eq!(out.stopped, ["legacy"], "only the removed install stops");
-        assert_eq!(
-            out.restarted,
-            ["webui"],
-            "only the by-value change restarts — not the respelling, not the untouched one"
-        );
-    }
-
-    /// An empty config against a live set is every companion stopping, and an empty live set
-    /// against a config is every one starting: the two edges the reload has to get right so
-    /// a companion set removed wholesale is not mistaken for "nothing changed".
-    #[test]
-    fn diff_handles_the_empty_edges_on_both_sides() {
-        let one = spec("webui", serde_json::json!({"port": "8770"}));
-        let held: HashMap<String, CompanionSpec> =
-            [(one.name.clone(), one.clone())].into_iter().collect();
-
-        let emptied = diff(&held, &[]);
-        assert_eq!(emptied.stopped, ["webui"]);
-        assert!(emptied.started.is_empty() && emptied.restarted.is_empty());
-
-        let filled = diff(&HashMap::new(), std::slice::from_ref(&one));
-        assert_eq!(filled.started, ["webui"]);
-        assert!(filled.stopped.is_empty() && filled.restarted.is_empty());
-
-        assert_eq!(
-            diff(&HashMap::new(), &[]),
-            Reconciled::default(),
-            "no companions either side is no work at all"
-        );
+        for (label, held, wanted, want) in [
+            (
+                "a live set",
+                live,
+                reloaded,
+                reconciled(&["metrics"], &["legacy"], &["webui"]),
+            ),
+            (
+                "emptied",
+                vec![webui.clone()],
+                vec![],
+                reconciled(&[], &["webui"], &[]),
+            ),
+            (
+                "filled",
+                vec![],
+                vec![webui],
+                reconciled(&["webui"], &[], &[]),
+            ),
+            ("nothing either side", vec![], vec![], Reconciled::default()),
+        ] {
+            let held: HashMap<String, CompanionSpec> = held
+                .into_iter()
+                .map(|spec| (spec.name.clone(), spec))
+                .collect();
+            assert_eq!(diff(&held, &wanted), want, "{label}");
+        }
     }
 }

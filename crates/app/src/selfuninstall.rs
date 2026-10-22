@@ -1959,29 +1959,42 @@ mod tests {
     }
 
     #[test]
-    fn a_unit_runs_afkd_when_its_exec_start_program_is_afkd() {
-        for runs in [
-            "[Service]\nExecStart=/usr/local/bin/afkd --log-format json\n",
-            "[Service]\nExecStart=-%h/.local/bin/afkd\n",
-            "[Service]\nExecStart=/usr/bin/env AFKD_HOME=/x afkd\n",
-            "[Service]\nExecStart=@/usr/bin/afkd afkd\n",
-            "[Service]\nExecStart = /opt/afkd/bin/afkd --managed\n",
+    fn a_user_unit_running_afkd_is_an_item_and_a_system_unit_is_kept() {
+        // A unit runs afkd when its `ExecStart` program is afkd — through an `env`, a `-`
+        // or `@` prefix, a spaced `=` — and not when afkd is only a prefix of the name, a
+        // `Pre` hook, a comment or nothing.
+        for (unit, runs) in [
+            (
+                "[Service]\nExecStart=/usr/local/bin/afkd --log-format json\n",
+                true,
+            ),
+            ("[Service]\nExecStart=-%h/.local/bin/afkd\n", true),
+            (
+                "[Service]\nExecStart=/usr/bin/env AFKD_HOME=/x afkd\n",
+                true,
+            ),
+            ("[Service]\nExecStart=@/usr/bin/afkd afkd\n", true),
+            (
+                "[Service]\nExecStart = /opt/afkd/bin/afkd --managed\n",
+                true,
+            ),
+            ("[Service]\nExecStart=/usr/bin/afkd-helper\n", false),
+            ("[Service]\nExecStart=/opt/afkdx\n", false),
+            (
+                "[Service]\nExecStartPre=/usr/bin/afkd\nExecStart=/usr/bin/true\n",
+                false,
+            ),
+            (
+                "# ExecStart=/usr/bin/afkd\n[Service]\nExecStart=/usr/bin/true\n",
+                false,
+            ),
+            ("[Service]\nExecStart=\n", false),
         ] {
-            assert!(unit_runs_afkd(runs), "{runs:?}");
+            assert_eq!(unit_runs_afkd(unit), runs, "{unit:?}");
         }
-        for not in [
-            "[Service]\nExecStart=/usr/bin/afkd-helper\n",
-            "[Service]\nExecStart=/opt/afkdx\n",
-            "[Service]\nExecStartPre=/usr/bin/afkd\nExecStart=/usr/bin/true\n",
-            "# ExecStart=/usr/bin/afkd\n[Service]\nExecStart=/usr/bin/true\n",
-            "[Service]\nExecStart=\n",
-        ] {
-            assert!(!unit_runs_afkd(not), "{not:?}");
-        }
-    }
 
-    #[test]
-    fn a_user_unit_is_an_item_with_its_links_and_a_system_unit_is_kept() {
+        // The survey: the user unit is one item with its drop-in and its wants link, a unit
+        // running something else is no item, and a system unit is the operator's to remove.
         let root = TempDir::new().expect("tempdir");
         let layout = layout(root.path());
         let units = layout.user_unit_dir.clone().expect("a unit dir");

@@ -129,7 +129,7 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_or_empty_file_yields_nothing() {
+    fn a_short_broken_or_oversized_log_tails_without_panic() {
         // Neither a missing file nor an empty one panics or errors — both backfill
         // nothing.
         let dir = tempfile::tempdir().expect("tempdir");
@@ -137,13 +137,9 @@ mod tests {
         let empty = dir.path().join(RUN_LOG_FILE);
         std::fs::write(&empty, "").expect("touch");
         assert!(tail_run_log(&empty, 10).is_empty());
-    }
 
-    #[test]
-    fn a_partial_final_line_and_bad_stamp_degrade_without_panic() {
         // A killed run's final unterminated line is kept, and a line whose stamp prefix
         // does not parse degrades to the zero stamp with the whole line as text.
-        let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join(RUN_LOG_FILE);
         // A valid line, an unstamped garbage line, then a partial final line (no `\n`).
         let body = format!(
@@ -161,13 +157,9 @@ mod tests {
         assert_eq!(got[1].1, "no stamp here at all");
         // The final partial line (no trailing newline) still comes through.
         assert_eq!(got[2].1, "[svc] cut");
-    }
 
-    #[test]
-    fn a_window_cut_leading_line_is_dropped() {
         // The byte bound: a run.log longer than the window drops the first (byte-cut)
         // fragment so no half line is emitted, and still yields the newest lines.
-        let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join(RUN_LOG_FILE);
         // Pad past the 1 MiB window with filler lines, then two known trailing lines.
         let filler = stamped(&format!("[svc] {}", "x".repeat(200)));
@@ -181,11 +173,19 @@ mod tests {
         body.push_str(&stamped("[svc] final"));
         std::fs::write(&path, body).expect("write log");
 
-        let got = tail_run_log(&path, 2);
-        // Exactly the newest two lines, and no line is a byte-cut fragment (all parse a
-        // stamp — the window-cut leader was dropped).
+        let got = tail_run_log(&path, usize::MAX);
+        // The whole window, ending on the newest two lines, and no line is a byte-cut
+        // fragment (all parse a stamp — the window-cut leader was dropped).
         let texts: Vec<&str> = got.iter().map(|(_, t)| t.as_str()).collect();
-        assert_eq!(texts, vec!["[svc] penultimate", "[svc] final"]);
+        assert_eq!(
+            texts[texts.len() - 2..],
+            ["[svc] penultimate", "[svc] final"]
+        );
+        assert!(
+            got.len() < 6002,
+            "the window cut the oldest lines: {}",
+            got.len()
+        );
         assert!(got.iter().all(|(stamp, _)| *stamp != tracefile::ZERO_STAMP));
     }
 }

@@ -48,11 +48,18 @@ mod tests {
     use std::net::SocketAddr;
 
     #[test]
-    fn a_bare_ip_gains_the_default_port() {
-        // Every result is checked by re-parsing it as a `SocketAddr` rather than
-        // against a hand-written string, so the v6 bracketing is *proven* to be
-        // the spelling `SocketAddr` accepts, not merely asserted to look right.
-        for bare in [
+    fn every_endpoint_spelling_dials_a_socket_address() {
+        // A bare IP, v4 or v6, and a portless hostname (the spelling a human types: `afkd
+        // @orion top` must dial `orion:8788`) gain the default port; an explicit port passes
+        // through byte for byte, borrowed rather than reallocated. A bare IP is checked by
+        // re-parsing the result as a `SocketAddr`, so the v6 bracketing is *proven* to be the
+        // spelling `SocketAddr` accepts, not merely asserted to look right. `::1:9000` *is* a
+        // valid IPv6 address, so it is a bare host, not host:port. Degenerate input takes the
+        // same rule rather than a special case: there is nothing better to dial or bind, and
+        // the bind's error quotes the operator's original `listen`. Pinned so each reading is
+        // deliberate.
+        let defaulted = |host: &str| format!("{host}:{DEFAULT_TOP_PORT}");
+        let mut rows: Vec<(&str, Option<String>)> = [
             "0.0.0.0",
             "127.0.0.1",
             "198.51.100.39",
@@ -60,18 +67,10 @@ mod tests {
             "::",
             "2001:db8::1",
             "fe80::1ff:fe23:4567:890a",
-        ] {
-            let resolved = with_default_port(bare);
-            let addr: SocketAddr = resolved
-                .parse()
-                .unwrap_or_else(|_| panic!("`{bare}` normalized to an unparseable `{resolved}`"));
-            assert_eq!(addr.port(), DEFAULT_TOP_PORT, "for `{bare}`");
-            assert_eq!(addr.ip(), bare.parse::<IpAddr>().unwrap(), "for `{bare}`");
-        }
-    }
-
-    #[test]
-    fn an_explicit_port_is_passed_through_byte_for_byte() {
+        ]
+        .into_iter()
+        .map(|bare| (bare, None))
+        .collect();
         for ported in [
             "0.0.0.0:9000",
             "127.0.0.1:8788",
@@ -81,16 +80,8 @@ mod tests {
             "orion:9000",
             "build-box.lan:8788",
         ] {
-            assert_eq!(with_default_port(ported), ported);
-            assert!(
-                matches!(with_default_port(ported), Cow::Borrowed(_)),
-                "`{ported}` should not be reallocated"
-            );
+            rows.push((ported, Some(ported.to_string())));
         }
-    }
-
-    #[test]
-    fn a_portless_hostname_gains_the_default_port() {
         for host in [
             "orion",
             "build-box.lan",
@@ -98,28 +89,33 @@ mod tests {
             "a-very-long-host-name.internal.example.com",
             "1.2.3",
             "not-an-address",
+            "",
+            " ",
         ] {
-            assert_eq!(
-                with_default_port(host),
-                format!("{host}:{DEFAULT_TOP_PORT}"),
-                "for `{host}`"
-            );
+            rows.push((host, Some(defaulted(host))));
         }
-        // Degenerate input takes the same rule rather than a special case: there is
-        // nothing better to dial or bind either way, and the bind's error quotes the
-        // operator's original `listen`, not this. Pinned so the reading is deliberate.
-        for degenerate in ["", " "] {
+        rows.push(("::1:9000", Some("[::1:9000]:8788".to_string())));
+        for (spelling, want) in rows {
+            let resolved = with_default_port(spelling);
             assert_eq!(
-                with_default_port(degenerate),
-                format!("{degenerate}:{DEFAULT_TOP_PORT}")
+                matches!(resolved, Cow::Borrowed(_)),
+                resolved == spelling,
+                "`{spelling}` is reallocated only when it changes"
             );
+            match want {
+                Some(want) => assert_eq!(resolved, want, "for `{spelling}`"),
+                None => {
+                    let addr: SocketAddr = resolved.parse().unwrap_or_else(|_| {
+                        panic!("`{spelling}` normalized to an unparseable `{resolved}`")
+                    });
+                    assert_eq!(addr.port(), DEFAULT_TOP_PORT, "for `{spelling}`");
+                    assert_eq!(
+                        addr.ip(),
+                        spelling.parse::<IpAddr>().unwrap(),
+                        "for `{spelling}`"
+                    );
+                }
+            }
         }
-    }
-
-    #[test]
-    fn an_unbracketed_v6_with_a_trailing_number_reads_as_an_address() {
-        // `::1:9000` *is* a valid IPv6 address, so it is a bare host, not host:port.
-        // Pinned so the reading is deliberate rather than accidental.
-        assert_eq!(with_default_port("::1:9000"), "[::1:9000]:8788");
     }
 }

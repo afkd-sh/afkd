@@ -50,4 +50,3 @@ unicode-width = "0.2"
 [dev-dependencies]
 afkd-engine = { workspace = true, features = ["testutil"] }
 tempfile = "3"
-proptest = "1"

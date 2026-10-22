@@ -569,93 +569,61 @@ role = "worker"
     }
 
     #[test]
-    fn a_finished_envelope_carries_its_turns_cost_and_tokens() {
-        // The metadata the `[OK]` narration line and the dashboard's usage counter
-        // both read comes off the envelope intact — asserted as the whole value, so a
-        // dropped or fabricated field fails.
+    fn each_envelope_maps_to_its_outcome() {
+        // The metadata the `[OK]` narration line and the dashboard's usage counter both
+        // read comes off the envelope intact. The wire carries all four of `RunOutcome`'s
+        // variants (ADR-0082 §5); accepting `cut_short` does not move the timeout into the
+        // plugin, since the engine's deadline runs independently.
+        let finished = |turns, cost, tokens| RunOutcome::Finished {
+            turns,
+            cost,
+            tokens,
+            text: String::new(),
+            session: None,
+            fields: BTreeMap::new(),
+        };
         let tmp = tempfile::tempdir().expect("tempdir");
-        let decl = plugin_dir(
-            tmp.path(),
-            &answering(r#"{"outcome":"finished","proto":2,"turns":3,"cost":0.125,"tokens":45012}"#),
-        );
-        let outcome = worker(&decl)
-            .run(&adversarial_task(tmp.path()))
-            .expect("the plugin answers");
-        assert_eq!(
-            outcome,
-            RunOutcome::Finished {
-                turns: Some(3),
-                cost: Some(0.125),
-                tokens: Some(45012),
-                text: String::new(),
-                session: None,
-                fields: BTreeMap::new(),
-            }
-        );
-    }
-
-    #[test]
-    fn an_envelope_without_metadata_is_finished_with_no_figures() {
-        // An absent metadata field decodes as "the provider did not report it", not
-        // as a zero — and the partial case separates the three fields one by one, so
-        // "absent" cannot be an all-or-nothing accident.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let bare = plugin_dir(
-            tmp.path(),
-            &answering(r#"{"outcome":"finished","proto":2}"#),
-        );
-        assert_eq!(
-            worker(&bare)
-                .run(&adversarial_task(tmp.path()))
-                .expect("the plugin answers"),
-            RunOutcome::finished(),
-            "no turns, no cost, no tokens — never zeros"
-        );
-
-        let partial = tempfile::tempdir().expect("tempdir");
-        let decl = plugin_dir(
-            partial.path(),
-            &answering(r#"{"outcome":"finished","proto":2,"tokens":45012}"#),
-        );
-        assert_eq!(
-            worker(&decl)
-                .run(&adversarial_task(partial.path()))
-                .expect("the plugin answers"),
-            RunOutcome::Finished {
-                turns: None,
-                cost: None,
-                tokens: Some(45012),
-                text: String::new(),
-                session: None,
-                fields: BTreeMap::new(),
-            },
-            "the one reported field is kept and the two absent ones stay absent"
-        );
-    }
-
-    #[test]
-    fn the_other_three_outcomes_map_to_their_variants() {
-        // The wire carries all four of `RunOutcome`'s variants (ADR-0082 §5). Accepting
-        // `cut_short` does not move the timeout into the plugin: the engine's deadline
-        // runs independently and wins the race — which the deadline test below proves.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        for (tag, want) in [
-            ("unfinished", RunOutcome::Unfinished),
-            ("no_reply", RunOutcome::NoReply),
-            ("cut_short", RunOutcome::CutShort),
+        for (tag, envelope, want) in [
+            (
+                "figures",
+                r#"{"outcome":"finished","proto":2,"turns":3,"cost":0.125,"tokens":45012}"#,
+                finished(Some(3), Some(0.125), Some(45012)),
+            ),
+            (
+                "bare",
+                r#"{"outcome":"finished","proto":2}"#,
+                finished(None, None, None),
+            ),
+            (
+                "partial",
+                r#"{"outcome":"finished","proto":2,"tokens":45012}"#,
+                finished(None, None, Some(45012)),
+            ),
+            (
+                "unfinished",
+                r#"{"outcome":"unfinished","proto":2}"#,
+                RunOutcome::Unfinished,
+            ),
+            (
+                "no_reply",
+                r#"{"outcome":"no_reply","proto":2}"#,
+                RunOutcome::NoReply,
+            ),
+            (
+                "cut_short",
+                r#"{"outcome":"cut_short","proto":2}"#,
+                RunOutcome::CutShort,
+            ),
         ] {
             let root = tmp.path().join(tag);
             std::fs::create_dir_all(&root).expect("mk a root per tag");
-            let decl = plugin_dir(
-                &root,
-                &answering(&format!(r#"{{"outcome":"{tag}","proto":2}}"#)),
-            );
+            let decl = plugin_dir(&root, &answering(envelope));
             assert_eq!(
                 worker(&decl)
                     .run(&adversarial_task(&root))
                     .expect("the plugin answers"),
                 want,
-                "`{tag}` must map to {want:?}"
+                "{tag}"
             );
         }
     }
@@ -664,7 +632,8 @@ role = "worker"
     fn the_plugin_receives_the_whole_task_on_stdin() {
         // All twelve crossing fields
         // arrive intact — including a multi-line wide-glyph prompt that a naive framing
-        // would split — and NONE of the six that do not cross leaks (ADR-0082 §5).
+        // would split — and NONE of the six that do not cross leaks (ADR-0082 §5). The
+        // agent's settings, as the wiring typed them, ride beside the task verbatim.
         let tmp = tempfile::tempdir().expect("tempdir");
         let seen = tmp.path().join("request.json");
         let decl = plugin_dir(
@@ -675,8 +644,14 @@ role = "worker"
             ),
         );
         let task = adversarial_task(tmp.path());
+        let settings = serde_json::json!({"model": "fast — 速い", "label": ["ünï"]});
+        let with_settings = PluginWorker::new(
+            &decl,
+            BTreeMap::from([("bot".to_string(), settings.clone())]),
+            ChildProcessGroups::new(),
+        );
         assert_eq!(
-            worker(&decl).run(&task).expect("the plugin answers"),
+            with_settings.run(&task).expect("the plugin answers"),
             RunOutcome::finished()
         );
 
@@ -688,9 +663,10 @@ role = "worker"
         let request: serde_json::Value = serde_json::from_str(&line).expect("valid JSON");
         assert_eq!(request["call"], "run");
         assert_eq!(request["proto"], 2);
+        assert_eq!(request["settings"], settings);
         let sent = &request["task"];
         assert_eq!(sent["agent_name"], "bot");
-        // The kind as the manifest names it, never afkd's routing key.
+        // The kind as the manifest names it, never afkd's `@local/linear.bot` routing key.
         assert_eq!(sent["worker_kind"], "bot");
         assert_eq!(
             sent["prompt"], "デプロイ done\n  - touched `src/{a,b}.rs`\n  - 2 tests added",
@@ -746,32 +722,20 @@ role = "worker"
                 "`{absent}` does not cross the pipe: {line}"
             );
         }
-    }
 
-    #[test]
-    fn an_absent_optional_field_crosses_as_null() {
-        // The floor of the envelope: a bare task still carries all twelve keys, so a
-        // plugin reading `task["thread"]` gets a value in both cases rather than a
-        // key that is sometimes there.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let seen = tmp.path().join("request.json");
-        let decl = plugin_dir(
-            tmp.path(),
-            &format!(
-                "#!/bin/sh\nhead -n 1 > '{}'\nprintf '%s\\n' '{{\"outcome\":\"finished\",\"proto\":2}}'\n",
-                seen.display()
-            ),
-        );
-        let task = WorkerTask::new("bot", ROUTED, "", tmp.path());
+        // The floor of the envelope: a bare task still carries all twelve keys, so a plugin
+        // reading `task["thread"]` gets a value in both cases rather than a key that is
+        // sometimes there.
+        let bare = WorkerTask::new("bot", ROUTED, "", tmp.path());
         assert_eq!(
-            worker(&decl).run(&task).expect("the plugin answers"),
+            worker(&decl).run(&bare).expect("the plugin answers"),
             RunOutcome::finished()
         );
-
         let request: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&seen).expect("captured"))
                 .expect("valid JSON");
         let sent = &request["task"];
+        assert_eq!(sent.as_object().expect("an object").len(), 12, "{sent}");
         for key in ["scratch_dir", "skill_staging_dir", "thread", "service_name"] {
             assert_eq!(
                 sent[key],
@@ -790,13 +754,18 @@ role = "worker"
 
     #[test]
     fn each_failure_shape_is_its_own_fault_naming_the_plugin() {
-        // Six shapes, six distinct operator-facing sentences, each naming the kind
-        // and the plugin — and not one of them an `Ok`, a panic, or a silent `NoReply`.
+        // Eight shapes, eight distinct operator-facing sentences, each naming the kind
+        // and the plugin — and not one of them an `Ok`, a panic, or a silent `NoReply`. The
+        // two version faults are two faults: an absent `proto` is a missing field on a
+        // malformed envelope, a different one is the skew sentence — collapsing them would
+        // tell an author to bump a version they never wrote. And a reply far past
+        // `MAX_LINE` is cut at the cap and so fails to decode, rather than being buffered
+        // whole (the memory-exhaustion posture `crate::proto` documents, at this wire).
         let tmp = tempfile::tempdir().expect("tempdir");
         /// One row: the name a failure reports it by, how to plant the broken plugin
         /// under a fresh root, and the phrase its sentence must carry.
         type Shape = (&'static str, Box<PlantFn>, &'static str);
-        let shapes: [Shape; 6] = [
+        let shapes: [Shape; 8] = [
             (
                 "missing",
                 // The manifest alone: nothing is ever written at `exec`.
@@ -843,6 +812,24 @@ role = "worker"
                 }),
                 "answered with plugin protocol 99; this afkd speaks 2",
             ),
+            (
+                "no-proto",
+                Box::new(|root| plugin_dir(root, &answering(r#"{"outcome":"finished"}"#))),
+                "wrote a malformed outcome envelope: missing field `proto`",
+            ),
+            (
+                "over-cap",
+                // One JSON object whose `pad` string runs to ~1 MiB, all on one line.
+                Box::new(|root| {
+                    plugin_dir(
+                        root,
+                        "#!/bin/sh\nprintf '{\"outcome\":\"finished\",\"proto\":2,\"pad\":\"'\n\
+                         i=0\nwhile [ $i -lt 16384 ]; do printf 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'; \
+                         i=$((i+1)); done\nprintf '\"}\\n'\n",
+                    )
+                }),
+                "wrote a malformed outcome envelope",
+            ),
         ];
 
         let mut sentences: Vec<String> = Vec::new();
@@ -861,39 +848,22 @@ role = "worker"
                         sentence.contains(needle),
                         "{name} does not say what went wrong: {sentence}"
                     );
+                    assert_eq!(
+                        sentence.contains("this afkd speaks"),
+                        name == "skew",
+                        "only a different version is a skew: {sentence}"
+                    );
                     sentences.push(sentence);
                 }
                 Err(other) => panic!("{name} raised the wrong error: {other:?}"),
                 Ok(outcome) => panic!("{name} must never report success, got {outcome:?}"),
             }
         }
-        // Distinct, not merely present: six shapes that collapsed to one sentence would
-        // leave the operator with nothing to act on.
+        // Distinct, not merely present: shapes that collapsed to one sentence would leave
+        // the operator with nothing to act on.
         let distinct: std::collections::BTreeSet<&str> =
             sentences.iter().map(String::as_str).collect();
-        assert_eq!(distinct.len(), 6, "the six shapes collide: {sentences:#?}");
-    }
-
-    #[test]
-    fn an_envelope_without_a_proto_is_malformed_not_a_skew() {
-        // The two version faults are two faults: an absent `proto` is a missing field on
-        // a malformed envelope, a different one is the skew sentence. Collapsing them
-        // would tell an author to bump a version they never wrote.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let decl = plugin_dir(tmp.path(), &answering(r#"{"outcome":"finished"}"#));
-        match worker(&decl).run(&adversarial_task(tmp.path())) {
-            Err(WorkerError::Unavailable(sentence)) => {
-                assert!(
-                    sentence.contains("malformed outcome envelope") && sentence.contains("proto"),
-                    "the missing field is named: {sentence}"
-                );
-                assert!(
-                    !sentence.contains("this afkd speaks"),
-                    "an absent version is not a skew: {sentence}"
-                );
-            }
-            other => panic!("expected a malformed-envelope fault, got {other:?}"),
-        }
+        assert_eq!(distinct.len(), 8, "the shapes collide: {sentences:#?}");
     }
 
     #[test]
@@ -1084,58 +1054,6 @@ role = "worker"
                 fields: BTreeMap::new(),
             }
         );
-    }
-
-    #[test]
-    fn an_over_cap_line_is_a_malformed_envelope_not_an_unbounded_read() {
-        // The memory-exhaustion posture `crate::proto` documents, at this wire: a reply
-        // far past `MAX_LINE` is cut at the cap and therefore fails to decode, rather
-        // than being buffered whole.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let decl = plugin_dir(
-            tmp.path(),
-            // One JSON object whose `pad` string runs to ~1 MiB, all on one line.
-            "#!/bin/sh\nprintf '{\"outcome\":\"finished\",\"proto\":2,\"pad\":\"'\n\
-             i=0\nwhile [ $i -lt 16384 ]; do printf 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'; \
-             i=$((i+1)); done\nprintf '\"}\\n'\n",
-        );
-        match worker(&decl).run(&adversarial_task(tmp.path())) {
-            Err(WorkerError::Unavailable(sentence)) => assert!(
-                sentence.contains("malformed outcome envelope"),
-                "an over-cap line is malformed: {sentence}"
-            ),
-            other => panic!("expected a malformed-envelope fault, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn an_agents_settings_reach_the_plugin_beside_the_task() {
-        // The agent's settings, as the wiring typed them, ride beside the task verbatim.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let seen = tmp.path().join("request.json");
-        let decl = plugin_dir(
-            tmp.path(),
-            &format!(
-                "#!/bin/sh\nhead -n 1 > '{}'\nprintf '%s\\n' '{{\"outcome\":\"finished\",\"proto\":2}}'\n",
-                seen.display()
-            ),
-        );
-        let settings = serde_json::json!({"model": "fast — 速い", "label": ["ünï"]});
-        let worker = PluginWorker::new(
-            &decl,
-            BTreeMap::from([("bot".to_string(), settings.clone())]),
-            ChildProcessGroups::new(),
-        );
-        assert_eq!(
-            worker
-                .run(&adversarial_task(tmp.path()))
-                .expect("the plugin answers"),
-            RunOutcome::finished()
-        );
-        let request: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&seen).expect("captured"))
-                .expect("valid JSON");
-        assert_eq!(request["settings"], settings);
     }
 
     /// A proto 2 manifest whose main kind `echoer` is a worker replying six fields beyond
@@ -1343,9 +1261,11 @@ main = true
     }
 
     #[test]
-    fn text_and_fields_beside_an_outcome_that_did_not_finish_are_not_read() {
+    fn an_unfinished_send_reads_no_text_and_every_field_at_its_zero() {
         // A reply's text and fields are a finished run's: beside `unfinished` they are not
-        // even read, so a field of the wrong type there is no fault.
+        // even read, so a field of the wrong type there is no fault. What the engine reads
+        // for a send that did not finish is every field the manifest declares, at its
+        // type's zero — and nothing for a kind that declares none.
         let tmp = tempfile::tempdir().expect("tempdir");
         let decl = v2_plugin_dir(
             tmp.path(),
@@ -1359,38 +1279,6 @@ main = true
                 .expect("the plugin answers"),
             RunOutcome::Unfinished
         );
-    }
-
-    #[test]
-    fn a_proto_2_request_names_the_kind_as_its_manifest_does() {
-        // afkd routes a proto 2 kind as `<install>.<kind>`, which is no name of the
-        // plugin's: the request carries the manifest's own `echoer`, as an action's `call`
-        // carries the action's own name.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let seen = tmp.path().join("request.json");
-        let decl = v2_plugin_dir(
-            tmp.path(),
-            &format!(
-                "#!/bin/sh\nhead -n 1 > '{}'\nprintf '%s\\n' '{{\"outcome\":\"finished\",\"proto\":2}}'\n",
-                seen.display()
-            ),
-        );
-        worker(&decl)
-            .run(&v2_task(tmp.path()))
-            .expect("the plugin answers");
-        let request: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&seen).expect("captured"))
-                .expect("valid JSON");
-        assert_eq!(request["proto"], 2);
-        assert_eq!(request["task"]["worker_kind"], "echoer");
-    }
-
-    #[test]
-    fn a_send_that_did_not_finish_reads_every_declared_field_at_its_zero() {
-        // What the engine reads for a failed send's extra fields: every one the manifest
-        // declares, at its type's zero — and nothing for a kind that declares none.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let decl = v2_plugin_dir(tmp.path(), &answering("{}"));
         assert_eq!(
             worker(&decl).blank_reply_fields("@test/echoer.echoer"),
             v2_fields(&[])

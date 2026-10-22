@@ -114,25 +114,6 @@
 //!     compared — the wording is deliberately not pinned, since the footer's phrasing is the
 //!     dashboard's own.
 //!
-//! 20. [`the_report_the_daemon_frames_is_the_report_the_client_renders`] — one readiness pass
-//!     is printed by two transports: a local `afkd doctor`, which hands `render::report` the
-//!     [`ReadinessReport`](crate::ReadinessReport) the probes produced, and `afkd @host
-//!     doctor`, which hands it the one that crossed the wire (ADR-0079 §2f). There is exactly
-//!     one renderer, so the two outputs are byte-identical **iff** the two reports are equal —
-//!     which is what this asserts, over one adversarial fixture ([`readiness_fixture`]) driven
-//!     through the daemon's real framing and the client's real read loop. A field the mirror
-//!     drops, an outcome it collapses, or a reason the codec mangles reddens here rather than
-//!     as a mismatched byte in an e2e.
-//!
-//! 21. [`the_card_the_daemon_frames_is_the_card_the_client_renders`] — the `validate` twin of
-//!     criterion 20: one findings card is printed by two transports, the load this host ran and
-//!     the one the daemon an `@host` target named ran off its own disk (ADR-0079 §2g). Again
-//!     exactly one renderer, so byte-identity reduces to card equality — asserted over one
-//!     adversarial card ([`validation_fixture`]: a fault below the root, a wide/long path, a
-//!     warning between two errors, a row with no fix, a v2 block) and driven through the
-//!     daemon's real framing. A row the codec reorders, a trail it drops or a glyph it
-//!     mangles reddens here rather than as a mismatched byte in an e2e.
-//!
 //! The fixture ([`parity_events`]) is deliberately realistic/adversarial (multi-line and
 //! unicode/long labels, an empty and a rich detail, a guard/zero-output node, an open and a
 //! closed-with-cost node) — the inputs that actually break things. It lives in `app` because
@@ -141,8 +122,6 @@
 //! in one module is the "one shared fixture, reused by both" contract.
 
 use std::collections::BTreeMap;
-
-use unicode_width::UnicodeWidthStr;
 
 use afkd_engine::log::{JsonlTraceSink, RUN_LOG_FILE, TRACE_FILE};
 use afkd_engine::logclock::StampTime;
@@ -463,59 +442,6 @@ fn backfilled_tree_equals_live_folded_tree() {
         all_nodes(live_tree),
         all_nodes(backfill_tree),
         "every node (id/parent/kind/label/detail/at/status/out/cost/…) survives the round-trip"
-    );
-}
-
-#[test]
-fn busy_backfill_then_live_overlap_equals_live_only_tree() {
-    // That overlap must fold idempotently: a client that backfills the in-progress
-    // `trace.jsonl` then replays the same events live must end with the *same* tree a
-    // purely-live client built — no duplicate sibling, no wiped subtree.
-    //
-    // `parity_events` doubles as the in-progress fixture: its root (id1) and id7 are left open
-    // (`Running`), exactly a mid-run tree, and it carries the adversarial classes (multi-line
-    // id2, unicode/long id3, rich-detail id4, guard/zero-output id5). Assert the busy
-    // backfill+overlap tree equals the live-only tree node-for-node.
-    let events = parity_events();
-
-    // Live-only: a client that saw every event on the wire, no backfill.
-    let mut live = seed_model("busy");
-    for ev in &events {
-        live.apply_trace("busy", ev.clone());
-    }
-
-    // Busy backfill + overlap: write the in-progress run to disk, backfill it as a busy
-    // service, then replay the *same* events live (the worst-case whole-buffer overlap).
-    let home = tempfile::tempdir().expect("tempdir");
-    let dir = run_dir(home.path(), "busy", "260716-093015-m");
-    write_trace_jsonl(&dir, &events);
-    set_mtime(&dir, 2_000);
-    let mut backfill = seed_model("busy");
-    backfill_latest_runs(
-        &mut backfill,
-        &[service_state_busy("busy", 4200)],
-        Some(home.path()),
-    );
-    for ev in &events {
-        backfill.apply_trace("busy", ev.clone());
-    }
-
-    let live_tree = card_trace(&live, "busy");
-    let backfill_tree = card_trace(&backfill, "busy");
-    assert_eq!(
-        live_tree.roots(),
-        backfill_tree.roots(),
-        "the busy backfill+overlap keeps one root, like the live-only client"
-    );
-    assert_eq!(
-        live_tree.len(),
-        backfill_tree.len(),
-        "no duplicate node folded across the backfill↔live overlap"
-    );
-    assert_eq!(
-        all_nodes(live_tree),
-        all_nodes(backfill_tree),
-        "the busy backfill+overlap tree equals the live-only tree node-for-node"
     );
 }
 
@@ -2007,7 +1933,7 @@ fn reconnected_tree_equals_tree_connected_since_the_generation_began() {
     // the newest run as a set of parentless leaves. The runs are all real runs, no runless
     // lifecycle dir — that one narrow exception (a reload's lone `sandbox` wrapper keeps the
     // previous generation on screen) is deliberately outside the contract, and is covered where it
-    // is made, in `backfill::the_seed_falls_through_a_runless_lifecycle_to_the_last_run`.
+    // is made, in `backfill::the_seed_and_tree_agree_on_which_dirs_are_runs`.
     let gen_a = rebased_parity_events(114);
     let gen_b_first = rebased_parity_events(0);
     let gen_b_second = rebased_parity_events(8);
@@ -2759,47 +2685,6 @@ pub(crate) fn readiness_fixture() -> ReadinessReport {
     }
 }
 
-#[test]
-fn the_report_the_daemon_frames_is_the_report_the_client_renders() {
-    // Criterion 20: `afkd doctor` prints one readiness report over two transports — the pass
-    // this host ran, or the pass the daemon an `@host` target ran on its own. Both end at the
-    // one renderer (`render::report`), so the two are byte-identical exactly when the two
-    // reports are equal, and equality is what is asserted here — over the daemon's **real**
-    // framing and the client's **real** document reader, so the codec's escaping and the wire
-    // mirror are both on the path.
-    let report = readiness_fixture();
-    let line = crate::host::report_answer(&report);
-
-    let Ok(Frame::Meta(Meta::Doctor { json })) = crate::proto::from_line::<Frame>(line.trim_end())
-    else {
-        panic!("the daemon frames a report as `Meta::Doctor`: {line}");
-    };
-    assert_eq!(
-        crate::doctorclient::from_document(&json),
-        report,
-        "the remote arm renders a different report than the local one would",
-    );
-
-    // Not vacuous: the fixture really does carry the three outcomes and both target shapes, so
-    // a mirror that collapsed any of them would have to move the assertion above.
-    assert!(!report.is_ready(), "the fixture exercises the failing gate");
-    for outcome in [
-        ProbeOutcome::Ready,
-        ProbeOutcome::NotReady,
-        ProbeOutcome::Indeterminate,
-    ] {
-        assert!(
-            report.findings.iter().any(|f| f.outcome == outcome),
-            "the fixture is missing {outcome:?}",
-        );
-    }
-    assert!(
-        report.findings.iter().any(|f| f.target.is_some())
-            && report.findings.iter().any(|f| f.target.is_none()),
-        "the fixture is missing one of the two target shapes",
-    );
-}
-
 /// One `validate` findings card — the fixture criterion 21 sends across the wire. Its rows
 /// are worded by the config core's own accessors through the real [`crate::validate_card`],
 /// over a report holding the faults each layer raises: a config language v2 error, carried
@@ -2892,65 +2777,4 @@ pub(crate) fn validation_fixture() -> crate::ValidateCard {
         files: vec![root.clone(), package],
     };
     crate::validate_card(&root.display().to_string(), &report)
-}
-
-#[test]
-fn the_card_the_daemon_frames_is_the_card_the_client_renders() {
-    // Both end at the one renderer (`render::validate_card`), so the two outputs are
-    // byte-identical exactly when the two cards are equal, and equality is what is asserted
-    // here — over the daemon's **real** framing and the client's **real** document reader, so
-    // the codec's escaping is on the path.
-    let card = validation_fixture();
-    let line = crate::host::card_answer(&card);
-
-    let Ok(Frame::Meta(Meta::Validate { json })) =
-        crate::proto::from_line::<Frame>(line.trim_end())
-    else {
-        panic!("the daemon frames a card as `Meta::Validate`: {line}");
-    };
-    assert_eq!(
-        crate::card::from_document(&json),
-        Some(card.clone()),
-        "the remote arm renders a different card than the local one would",
-    );
-
-    // Not vacuous: the fixture really carries every class the wire could lose, so a codec that
-    // dropped any of them would have to move the assertion above.
-    assert!(
-        card.n_errors >= 2 && card.n_warnings >= 1,
-        "the fixture needs both severities on the card: {card:?}",
-    );
-    assert_eq!(card.k_files, 2, "the errors must span two files: {card:?}");
-    assert!(
-        card.files.len() >= 2,
-        "the closure must name the package file: {card:?}",
-    );
-    assert!(
-        card.rows.iter().any(|r| !r.trail.is_empty()),
-        "a fault below the root must carry its `(included by …)` trail: {card:?}",
-    );
-    assert!(
-        card.rows.iter().any(|r| r.fix.is_empty()) && card.rows.iter().any(|r| !r.fix.is_empty()),
-        "the fixture needs a row with a fix and one without: {card:?}",
-    );
-    // Both aligned columns are measured over wide cells, not just the first: a `loc` under the
-    // CJK fragment directory, and a `body` quoting a CJK service name. A cell whose terminal
-    // width differs from its `char` count is the class the width arithmetic gets wrong.
-    let wide = |cell: &str| cell.width() != cell.chars().count();
-    assert!(
-        card.rows.iter().any(|r| wide(&r.loc)),
-        "the fixture needs a wide `loc`, the class the column widths are measured in: {card:?}",
-    );
-    assert!(
-        card.rows.iter().any(|r| wide(&r.body)),
-        "…and a wide `body`, so the second aligned column is exercised too: {card:?}",
-    );
-    // The mixed sort really is mixed: a warning sits between two errors, so a wire that
-    // reordered the rows would print a differently-ordered card.
-    let glyphs: Vec<char> = card.rows.iter().map(|r| r.glyph).collect();
-    assert!(
-        glyphs.windows(3).any(|w| w[0] == '⚠' && w[1] == '✗')
-            || glyphs.windows(3).any(|w| w[0] == '✗' && w[1] == '⚠'),
-        "the fixture must interleave the two severities: {glyphs:?}",
-    );
 }

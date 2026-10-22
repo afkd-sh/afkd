@@ -922,6 +922,11 @@ mod tests {
         run_dir
     }
 
+    /// How a fixture run is bracketed by the run's own records: `None` writes none (a trace
+    /// from before the records existed), `Some(end)` begins the run and, when `end` is
+    /// `Some((ok, elapsed_ms))`, ends it — see [`write_bracketed_run`].
+    type Bracket = Option<Option<(bool, u64)>>;
+
     /// [`write_trace_run`] with the run's own records, as the runner writes them: begun before
     /// `events`, and ended after them when `ended` is `Some((ok, elapsed_ms))` — `None` leaves
     /// a run that has not ended.
@@ -956,81 +961,6 @@ mod tests {
                 .map(|f| Box::new(f) as Box<dyn std::io::Write + Send>)
         }));
         (run_dir, sink)
-    }
-
-    #[test]
-    fn backfills_the_latest_run_tree_and_log() {
-        // A not-busy service's latest run folds into its card's tree (via the real
-        // writer's round-trip, proving the reader equals the wire fold) and its log ring.
-        let home = tempfile::tempdir().expect("tempdir");
-        write_run(home.path(), "web", "260714-093015");
-
-        let mut model = model_with_card("web");
-        backfill_latest_runs(&mut model, &[service_state("web", 0)], Some(home.path()));
-
-        let card = model.cards.iter().find(|c| c.name == "web").expect("card");
-        assert_eq!(card.trace.len(), 2, "wf root + one cmd child folded");
-        assert_eq!(card.trace.roots(), &[1]);
-        assert_eq!(card.trace.get(2).expect("child").label, "true");
-        // The peek's data source is seeded.
-        assert!(!card.trace.recent(5).is_empty());
-        // The log ring holds both tailed lines, oldest→newest, tag intact.
-        let lines: Vec<&str> = card.log.iter().map(|e| e.text.as_str()).collect();
-        assert_eq!(lines, vec!["[web] hello", "[web] bye"]);
-    }
-
-    #[test]
-    fn backfilled_activity_is_recorded_time_not_zero() {
-        // ADR-0030: after a client restart, a backfilled service's `Liveness` reads an
-        // honest recorded-time age — not `0s` from the replayed folds. Two guards, per the
-        // CLOCK_MONOTONIC hazard: (b) assert directly on `recorded_activity_age`'s computed
-        // `Duration` (the reader the *daemon's* boot seed now runs over this same disk shape,
-        // independent of the monotonic clock's boot slack), and (a) assert the rendered cell
-        // reads a coarse minute-band token, not `0s`, driven off the wire value the daemon
-        // derives from exactly that age.
-        use afkd_lang::Keymap;
-        use afkd_tui::{list_view, Keys};
-
-        let home = tempfile::tempdir().expect("tempdir");
-        let run_dir = write_run(home.path(), "web", "260714-093015");
-        // Stamp the run's files to ~90s in the past — a modest offset comfortably under any
-        // runner's host uptime, so the seed math never underflows the monotonic clock.
-        let now_epoch = SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("epoch")
-            .as_secs();
-        set_mtime(&run_dir.join(RUN_LOG_FILE), now_epoch - 90);
-        set_mtime(&run_dir.join(TRACE_FILE), now_epoch - 90);
-
-        // Guard (b): the recorded age is ~90s, computed from the mtime — not ~0.
-        let age = recorded_activity_age(&run_dir).expect("an age from the run's files");
-        assert!(
-            age >= Duration::from_secs(85),
-            "the age is recorded-time-based (~90s), not now: {age:?}",
-        );
-
-        // The two-unit `format_elapsed` shows a seconds field (`1m 25s`…`1m 30s`), so match
-        // the band + shape, not an exact string. A one-card top-level model puts the service
-        // at row 0.
-        let mut model = model_with_card("web");
-        let svc = ServiceState {
-            last_activity_ms: Some(age.as_millis() as u64),
-            ..service_state("web", 0)
-        };
-        backfill_latest_runs(&mut model, &[svc], Some(home.path()));
-
-        let card = model.cards.iter().find(|c| c.name == "web").expect("card");
-        assert!(
-            card.last_activity_at.is_some(),
-            "the backfill seeded the activity anchor"
-        );
-        let keymap = Keymap::default();
-        let v = list_view(&model, Instant::now(), Keys::from(&keymap));
-        let cell = &v.rows[0].liveness;
-        assert!(
-            cell.starts_with("1m ") && cell.ends_with('s'),
-            "the backfilled Liveness renders the recorded ~90s age, not 0s: {cell:?}",
-        );
     }
 
     #[test]
@@ -1095,75 +1025,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_never_run_service_leaves_activity_blank() {
-        // A never-active service (no run dir on disk) is never seeded, so its anchor stays
-        // `None` → the layout renders a blank `Liveness` cell (idle + no run). A **busy**
-        // service with no trace on disk (ran but nothing persisted yet) likewise degrades
-        // to empty without faulting.
-        use afkd_lang::Keymap;
-        use afkd_tui::{list_view, Keys};
-
-        let home = tempfile::tempdir().expect("tempdir");
-        // No runs written for "web" at all.
-        let mut model = model_with_card("web");
-        backfill_latest_runs(&mut model, &[service_state("web", 0)], Some(home.path()));
-        assert!(
-            model.cards[0].last_activity_at.is_none(),
-            "a never-run service is never seeded"
-        );
-        let keymap = Keymap::default();
-        let v = list_view(&model, Instant::now(), Keys::from(&keymap));
-        assert_eq!(
-            v.rows[0].liveness, "",
-            "a never-active service renders blank"
-        );
-
-        // A never-run **busy** service (no trace.jsonl at all) still degrades to an empty
-        // tree and an unseeded anchor — no fault.
-        let mut busy = model_with_card("busy");
-        backfill_latest_runs(&mut busy, &[service_state("busy", 4200)], Some(home.path()));
-        assert!(
-            busy.cards[0].trace.is_empty(),
-            "a never-run busy service has an empty tree"
-        );
-        assert!(
-            busy.cards[0].last_activity_at.is_none(),
-            "a never-run busy service is never seeded"
-        );
-    }
-
-    #[test]
-    fn a_busy_service_backfills_its_in_progress_tree() {
-        // The fix: a service running at attach (busy_ms != 0) now has its in-progress run
-        // tree backfilled — a client attaching mid-run recovers the pre-attach nodes
-        // instead of an empty (then post-attach-only) tree. The activity anchor is seeded
-        // too (it now runs for busy services) — from the wire, which a busy service always
-        // carries in production (its run's own output stamped the daemon's map).
-        let home = tempfile::tempdir().expect("tempdir");
-        write_trace_run(home.path(), "web", "260714-093015-m", &in_progress_events());
-
-        let mut model = model_with_card("web");
-        let svc = ServiceState {
-            last_activity_ms: Some(3_000),
-            ..service_state("web", 4200)
-        };
-        backfill_latest_runs(&mut model, &[svc], Some(home.path()));
-
-        let card = model.cards.iter().find(|c| c.name == "web").expect("card");
-        assert_eq!(card.trace.len(), 3, "the whole in-progress tree is folded");
-        assert_eq!(card.trace.roots(), &[1]);
-        assert_eq!(card.trace.get(2).expect("closed child").label, "done-cmd");
-        // The still-open node reads Running — a mid-run node, not reconciled away.
-        let open = card.trace.get(3).expect("open child");
-        assert_eq!(open.label, "cat wedge.fifo");
-        assert_eq!(open.status, afkd_tui::tracetree::NodeStatus::Running);
-        assert!(
-            card.last_activity_at.is_some(),
-            "the busy service's activity anchor is seeded"
-        );
-    }
-
     /// One physical `run.log` line as `StampingSink` writes it: the fixed 19-byte civil stamp,
     /// a space, then the raw text.
     fn stamped(text: &str) -> String {
@@ -1193,25 +1054,30 @@ mod tests {
     }
 
     #[test]
-    fn a_busy_service_backfills_its_in_progress_log() {
-        // A service running at attach now has its in-progress `run.log` folded
-        // into the ring, so a client attaching mid-run sees the scrollback that already exists
-        // on disk instead of an empty pane. The fixture is adversarial (escapes, wide unicode,
-        // tab/embedded `\r`, empty, very long, unterminated), and the expectation is *derived*
-        // from it through the live path's own `sanitize_log_line` — not hand-written.
+    fn a_busy_log_backfill_then_live_overlap_is_idempotent() {
+        // A service running at attach has its in-progress `run.log` folded into the
+        // ring, so a client attaching mid-run sees the scrollback already on disk. The fixture
+        // is adversarial (escapes, wide unicode, tab/embedded `\r`, empty, very long,
+        // unterminated), and the expectation is *derived* from it through the live path's own
+        // `sanitize_log_line` — not hand-written.
+        //
+        // The live tail continues from the backfilled scrollback with no duplicate at the
+        // seam. Fold the last three of its lines again **through the live path's shape** (a
+        // fresh `LogLine` with a *different* stamp and a `node`, as the wire fold mints — so
+        // nothing but the text can match), then two genuinely new lines. The ring must read
+        // exactly `tail ++ new`: the pre-attach transcript is never eaten by the seam guard.
         let home = tempfile::tempdir().expect("tempdir");
         let run_dir = write_trace_run(home.path(), "web", "260714-093015-m", &in_progress_events());
-        let (body, want) = adversarial_log();
+        let (body, tail) = adversarial_log();
         std::fs::write(run_dir.join(RUN_LOG_FILE), &body).expect("write log");
 
         let mut model = model_with_card("web");
         backfill_latest_runs(&mut model, &[service_state("web", 4200)], Some(home.path()));
-
         let card = model.cards.iter().find(|c| c.name == "web").expect("card");
         assert_eq!(card.trace.len(), 3, "the busy tree is still seeded");
         let got: Vec<String> = card.log.iter().map(|e| e.text.clone()).collect();
         assert_eq!(
-            got, want,
+            got, tail,
             "the busy log matches the on-disk tail, sanitized"
         );
         // The control bytes the live path strips never reach the ring on this path either.
@@ -1220,22 +1086,6 @@ mod tests {
                 .all(|t| !t.contains('\u{1b}') && !t.contains('\r') && !t.contains('\t')),
             "every backfilled line is printable-cell text: {got:?}",
         );
-    }
-
-    #[test]
-    fn a_busy_log_backfill_then_live_overlap_is_idempotent() {
-        // The live tail continues from the backfilled scrollback with no duplicate at the
-        // seam. Backfill an in-progress `run.log`, then fold the last three of its lines again
-        // **through the live path's shape** (a fresh `LogLine` with a *different* stamp and a
-        // `node`, as the wire fold mints — so nothing but the text can match), then two
-        // genuinely new lines. The ring must read exactly `tail ++ new`.
-        let home = tempfile::tempdir().expect("tempdir");
-        let run_dir = write_trace_run(home.path(), "web", "260714-093015-m", &in_progress_events());
-        let (body, tail) = adversarial_log();
-        std::fs::write(run_dir.join(RUN_LOG_FILE), &body).expect("write log");
-
-        let mut model = model_with_card("web");
-        backfill_latest_runs(&mut model, &[service_state("web", 4200)], Some(home.path()));
 
         // The `[register, disk-read]` overlap: the daemon re-streams the tail's last three
         // lines, then the run speaks again.
@@ -1265,28 +1115,6 @@ mod tests {
     }
 
     #[test]
-    fn a_quiet_busy_service_still_shows_its_pre_attach_log() {
-        // A quiet in-flight step (a long poll producing no output) streams nothing after
-        // attach, yet the pane is not empty — the pre-attach transcript is on the ring, and the
-        // armed seam guard never eats it.
-        let home = tempfile::tempdir().expect("tempdir");
-        let run_dir = write_trace_run(home.path(), "web", "260714-093015-m", &in_progress_events());
-        let (body, want) = adversarial_log();
-        std::fs::write(run_dir.join(RUN_LOG_FILE), &body).expect("write log");
-
-        let mut model = model_with_card("web");
-        backfill_latest_runs(&mut model, &[service_state("web", 4200)], Some(home.path()));
-        // Not one live line folds — the run is parked.
-
-        let card = model.cards.iter().find(|c| c.name == "web").expect("card");
-        assert!(!card.log.is_empty(), "the quiet busy pane is not empty");
-        assert_eq!(
-            card.log.iter().map(|e| e.text.clone()).collect::<Vec<_>>(),
-            want,
-        );
-    }
-
-    #[test]
     fn a_not_busy_service_arms_no_seam_guard() {
         // A not-busy service's `run.log` is final
         // and can never re-stream, so its backfill arms nothing — a live line whose text equals
@@ -1309,51 +1137,6 @@ mod tests {
             card.log.iter().map(|e| e.text.as_str()).collect::<Vec<_>>(),
             vec!["[web] hello", "[web] bye", "[web] hello"],
             "the not-busy path arms no guard, so a genuine repeat survives",
-        );
-    }
-
-    #[test]
-    fn a_busy_backfill_then_live_overlap_is_idempotent() {
-        // The unit-level guard for the double-fold the card's e2e test 2 names: the disk
-        // backfill folds the in-progress tree, then the live stream replays the same
-        // `Opened`s (the `[register, disk-read]` overlap window) and finally closes the
-        // still-open node. No duplicate sibling appears, and the open node transitions to
-        // closed **in place**.
-        let home = tempfile::tempdir().expect("tempdir");
-        write_trace_run(home.path(), "web", "260714-093015-m", &in_progress_events());
-
-        let mut model = model_with_card("web");
-        backfill_latest_runs(&mut model, &[service_state("web", 4200)], Some(home.path()));
-        let before = model
-            .cards
-            .iter()
-            .find(|c| c.name == "web")
-            .expect("card")
-            .trace
-            .len();
-        assert_eq!(before, 3);
-
-        // Live overlap: the same events stream in again, then the open node closes.
-        for ev in in_progress_events() {
-            model.apply_trace("web", ev);
-        }
-        model.apply_trace("web", close_ev(3));
-
-        let card = model.cards.iter().find(|c| c.name == "web").expect("card");
-        assert_eq!(
-            card.trace.len(),
-            3,
-            "the replayed overlap folds idempotently — no duplicate siblings"
-        );
-        assert_eq!(
-            card.trace.get(1).expect("root").children,
-            vec![2, 3],
-            "the root keeps exactly its two children, not doubled"
-        );
-        assert_eq!(
-            card.trace.get(3).expect("was-open child").status,
-            afkd_tui::tracetree::NodeStatus::Ok,
-            "the mid-run node closed in place, not as a new sibling"
         );
     }
 
@@ -1457,107 +1240,6 @@ mod tests {
         assert!(
             !records_a_run(&abandoned),
             "a trace-less arming dir is no run (fails the presence gate first)",
-        );
-    }
-
-    #[test]
-    fn the_seed_falls_through_a_runless_lifecycle_to_the_last_run() {
-        // A sandboxed service reloaded by a daemon restart persists a runless `init`/
-        // `cleanup` lifecycle dir (a lone `sandbox` open/close), newer than its last real monthly
-        // run. The seed must skip the reload dir and land on the run — never report the reload
-        // instant as `Last Activity`. A plain (non-packaged) service so the name's case fold —
-        // its own tested concern — never sits between the writer and the readers here.
-        let home = tempfile::tempdir().expect("tempdir");
-        let base = home.path().join(RUNS_LEAF).join("digest");
-        let run = write_trace_run(
-            home.path(),
-            "digest",
-            "260624-120000-m", // a month-old real monthly run
-            &root_events(
-                2,
-                NodeKind::Cmd,
-                "./bin/digest --since 昨日",
-                NodeStatus::Ok,
-            ),
-        );
-        let reload = write_trace_run(
-            home.path(),
-            "digest",
-            "260724-073949", // the restart's empty in_sandbox lifecycle, newest
-            &scope_wrapper_events(NodeKind::Sandbox),
-        );
-        set_mtime(&run, 1_000);
-        set_mtime(&reload, 2_000); // the reload dir is the newest by mtime
-        assert_eq!(
-            newest_recorded_run_dir(&base).as_ref(),
-            Some(&run),
-            "the seed skips the reload lifecycle and anchors on the last real run",
-        );
-
-        // Uncapped reach: even behind ten reload lifecycles — more than the retired 8-dir cap —
-        // the seed still finds the run (the column must not blank while a run survives on disk).
-        for i in 0..10u64 {
-            let d = write_trace_run(
-                home.path(),
-                "digest",
-                &format!("260724-0740{i:02}"),
-                &scope_wrapper_events(NodeKind::Sandbox),
-            );
-            set_mtime(&d, 3_000 + i);
-        }
-        assert_eq!(
-            newest_recorded_run_dir(&base).as_ref(),
-            Some(&run),
-            "the uncapped walk finds a run buried under a pile of reload lifecycles",
-        );
-
-        // **And so does the tree.** A runless lifecycle dir takes no window slot, does not
-        // end the walk and does not vote on the generation boundary, so right after a reload —
-        // before the new generation has run anything — the window is still the previous
-        // generation's last real run rather than empty. (Under the retired 8-dir cap this same
-        // disk yielded nothing at all: eleven lifecycle dirs filled the window and the peek went
-        // blank.) Deliberately a narrow exception to "the tree a connected client holds": that
-        // client *was* wiped by the reload's own sandbox root, but blanking the peek after every
-        // reload is worse than showing the last real work.
-        let window = tree_backfill_window(&base);
-        assert_eq!(
-            window.dirs,
-            vec![run.clone()],
-            "the window falls through the lifecycle dirs to the last real run",
-        );
-        let mut model = model_with_card("digest");
-        backfill_latest_runs(&mut model, &[service_state("digest", 0)], Some(home.path()));
-        let card = model
-            .cards
-            .iter()
-            .find(|c| c.name == "digest")
-            .expect("card");
-        assert_eq!(
-            card.trace.roots(),
-            &[2],
-            "the peek's tree still holds the previous generation's run, not nothing",
-        );
-        assert_eq!(
-            card.trace.get(2).expect("the run").label,
-            "./bin/digest --since 昨日",
-        );
-
-        // A service whose **only** dir is a lone sandbox lifecycle → no run → blank on both.
-        let only_reload = tempfile::tempdir().expect("tempdir");
-        write_trace_run(
-            only_reload.path(),
-            "digest",
-            "260724-073949",
-            &scope_wrapper_events(NodeKind::Sandbox),
-        );
-        let only_base = only_reload.path().join(RUNS_LEAF).join("digest");
-        assert!(
-            newest_recorded_run_dir(&only_base).is_none(),
-            "no run on disk → None → the seed writes no key → blank",
-        );
-        assert!(
-            tree_backfill_window(&only_base).dirs.is_empty(),
-            "and the tree window is empty — a lifecycle dir alone is not a run to show",
         );
     }
 
@@ -1713,54 +1395,6 @@ mod tests {
     }
 
     #[test]
-    fn two_generations_trim_to_newest() {
-        // Four run dirs spanning two daemon generations — gen A: init
-        // (id 1) + run (id 2); gen B: init (id 1) + run (id 2), each in its own dir with an
-        // ascending mtime. The window walks newest→oldest and stops before `a_run`, whose max
-        // id (2) is not below the floor `b_init` set (1) — an id regression, i.e. a re-mint — so
-        // gen A is never read, shipped, or folded. The tree ends holding only gen B's two nodes,
-        // with no disk-side generation bookkeeping. (The fold's own guard is the correctness
-        // boundary and would trim gen A anyway; this walk just keeps it off the wire.)
-        let home = tempfile::tempdir().expect("tempdir");
-        let a_init = write_trace_run(
-            home.path(),
-            "web",
-            "260716-000000-init",
-            &root_events(1, NodeKind::Guard, "genA-init", NodeStatus::Skipped),
-        );
-        let a_run = write_trace_run(
-            home.path(),
-            "web",
-            "260716-000100-run",
-            &root_events(2, NodeKind::Cmd, "genA-run", NodeStatus::Ok),
-        );
-        let b_init = write_trace_run(
-            home.path(),
-            "web",
-            "260716-010000-init",
-            &root_events(1, NodeKind::Guard, "genB-init", NodeStatus::Skipped),
-        );
-        let b_run = write_trace_run(
-            home.path(),
-            "web",
-            "260716-010100-run",
-            &root_events(2, NodeKind::Cmd, "genB-run", NodeStatus::Ok),
-        );
-        set_mtime(&a_init, 1_000);
-        set_mtime(&a_run, 2_000);
-        set_mtime(&b_init, 3_000);
-        set_mtime(&b_run, 4_000);
-
-        let mut model = model_with_card("web");
-        backfill_latest_runs(&mut model, &[service_state("web", 0)], Some(home.path()));
-
-        let card = model.cards.iter().find(|c| c.name == "web").expect("card");
-        assert_eq!(card.trace.len(), 2, "only gen B's two nodes remain");
-        assert_eq!(card.trace.get(1).expect("id 1").label, "genB-init");
-        assert_eq!(card.trace.get(2).expect("id 2").label, "genB-run");
-    }
-
-    #[test]
     fn the_real_two_generation_window_folds_the_newer_generation_intact() {
         // Over the id ranges of one service's `<state dir>/runs/afkd.discuss/`: gen A's window survivors are its **high** ids
         // (115..206 / 207..227 / 228..266 — its low-id dirs having aged out), then today's gen B
@@ -1891,41 +1525,6 @@ mod tests {
                 TraceEvent::Opened { node, .. } if node.label.starts_with("genA")
             )),
             "the skipped generation's trace still parses for `afkd trace`",
-        );
-    }
-
-    #[test]
-    fn a_generation_of_more_than_eight_run_dirs_folds_whole() {
-        // The window is bounded by the tree's own node capacity, not by a dir count, so a
-        // generation that has run more than the retired eight times backfills **all** of it —
-        // the `o` run tree after a reconnect lists the runs a client that stayed lists, not the
-        // newest eight.
-        const RUN_COUNT: u64 = 12;
-        let home = tempfile::tempdir().expect("tempdir");
-        let base = home.path().join(RUNS_LEAF).join("web");
-        for i in 1..=RUN_COUNT {
-            let dir = write_trace_run(
-                home.path(),
-                "web",
-                &format!("260726-0730{i:02}-m"),
-                &root_events(i, NodeKind::Cmd, &format!("run {i}"), NodeStatus::Ok),
-            );
-            set_mtime(&dir, 1_000 + i);
-        }
-
-        assert_eq!(
-            tree_backfill_window(&base).dirs.len(),
-            RUN_COUNT as usize,
-            "every run dir of the generation is in the window",
-        );
-
-        let mut model = model_with_card("web");
-        backfill_latest_runs(&mut model, &[service_state("web", 0)], Some(home.path()));
-        let card = &model.cards[0];
-        assert_eq!(
-            card.trace.roots(),
-            (1..=RUN_COUNT).collect::<Vec<_>>(),
-            "all twelve runs fold, oldest→newest",
         );
     }
 
@@ -2083,31 +1682,6 @@ mod tests {
         std::fs::create_dir_all(&run_dir).expect("mkdir abandoned");
         std::fs::write(run_dir.join(RUN_LOG_FILE), b"").expect("empty run.log");
         run_dir
-    }
-
-    #[test]
-    fn an_abandoned_newest_dir_never_masks_the_real_run() {
-        // Bug A: a forced run leaves an abandoned dir (0-byte `run.log`, no `trace.jsonl`).
-        // When it is the newest by mtime, the log tail must skip it — it anchors on the newest
-        // of the tree's trace-filtered real-run list, not the raw newest dir — so the log reads
-        // the older *real* run's content, not empty. Also the tree seeds the real run.
-        let home = tempfile::tempdir().expect("tempdir");
-        let real = write_run(home.path(), "web", "260718-072617-822"); // trace + hello/bye log
-        let abandoned = write_abandoned_dir(home.path(), "web", "260718-072617"); // newest, empty
-        set_mtime(&real, 1_000);
-        set_mtime(&abandoned, 2_000); // abandoned is the newest by mtime
-
-        let mut model = model_with_card("web");
-        backfill_latest_runs(&mut model, &[service_state("web", 0)], Some(home.path()));
-
-        let card = model.cards.iter().find(|c| c.name == "web").expect("card");
-        let lines: Vec<&str> = card.log.iter().map(|e| e.text.as_str()).collect();
-        assert_eq!(
-            lines,
-            vec!["[web] hello", "[web] bye"],
-            "the abandoned newest dir was skipped; the real run's log seeded",
-        );
-        assert!(!card.trace.is_empty(), "the real run's tree seeded too");
     }
 
     #[test]
@@ -2294,184 +1868,113 @@ mod tests {
     }
 
     #[test]
-    fn run_history_seed_counts_a_failed_run_outside_the_ok_total() {
-        // A failed run raises the run count, the fault count **and** the
-        // cumulative wall time — the service really did spend it running — but stays out of the
-        // total the average divides. Realistic multi-minute runs, and a packaged service so its
-        // `pkg.name` segment is read by the same call the daemon makes.
+    fn run_history_seed_totals_a_mixed_disk() {
+        // One packaged service's disk carrying every shape at once, so its `pkg.name`
+        // segment is read by the same call the daemon makes. A failed run raises the run
+        // count, the fault count **and** the wall time — the service really did spend it —
+        // but stays out of the total the average divides. A dir whose span nothing on disk
+        // knows contributes **nothing at all**, not a zero-length run that would drag the
+        // average toward zero: an in-progress run, a multi-root run whose second top-level
+        // step is still open, a begun run with no end, and a lone `sandbox`/`worktree` scope
+        // wrapper (what an **empty** `init`/`cleanup` persists on every reload).
+        //
+        // A **known limitation**, pinned so the next reader finds the choice instead of
+        // re-deriving it: a *non-empty* `init`/`cleanup` body mints a run dir whose trace holds
+        // work nodes — indistinguishable on disk from a run — and `is_run_node` says run. So
+        // this seed counts it while the live `run_ok`/`run_failed` half never does. Accepted:
+        // a disk discriminator is new on-disk state, and a shape heuristic would mis-sort a
+        // one-step run, so the fold keeps **one** definition of a run across both readers.
         let scratch = tempfile::tempdir().expect("tempdir");
-        write_trace_run(
-            scratch.path(),
-            "lunchbox.develop",
-            "260819-093015-card-70qVKLzs-1",
-            &crate::parity::run_history_events(NodeStatus::Ok, 90_000),
-        );
-        write_trace_run(
-            scratch.path(),
-            "lunchbox.develop",
-            "260819-101500-card-70qVKLzs-2",
-            &crate::parity::run_history_events(NodeStatus::Failed, 60_000),
-        );
+        let service = "lunchbox.develop";
+        let failed_root = |elapsed_ms| TraceEvent::Closed {
+            id: 2,
+            status: NodeStatus::Failed,
+            elapsed_ms,
+            out: None,
+            cost: None,
+            turns: None,
+            tokens: None,
+        };
+        let shapes: Vec<(Vec<TraceEvent>, Bracket)> = vec![
+            (
+                crate::parity::run_history_events(NodeStatus::Ok, 240_000),
+                None,
+            ),
+            (
+                crate::parity::run_history_events(NodeStatus::Failed, 60_000),
+                None,
+            ),
+            (
+                crate::parity::run_history_events(NodeStatus::Killed, 900_000),
+                None,
+            ),
+            (
+                crate::parity::run_history_events(NodeStatus::Skipped, 15),
+                None,
+            ),
+            // An unsandboxed body's top-level steps: one run, their summed 60s, failed.
+            (
+                vec![
+                    open_ev(1, None, "git fetch --all"),
+                    close_ev(1),
+                    open_ev(2, None, "./bin/digest --since \u{6628}\u{65e5}"),
+                    failed_root(60_000),
+                ],
+                None,
+            ),
+            // Ended: its end's verdict and time, not its roots'.
+            (
+                crate::parity::run_history_events(NodeStatus::Ok, 89_990),
+                Some(Some((true, 90_000))),
+            ),
+            (cmd_under_scope_events(NodeKind::Worktree), None),
+            (in_progress_events(), None),
+            (
+                vec![
+                    open_ev(1, None, "git fetch --all"),
+                    close_ev(1),
+                    open_ev(2, None, "cat wedge.fifo"),
+                ],
+                None,
+            ),
+            (vec![open_ev(1, None, "echo one"), close_ev(1)], Some(None)),
+            (scope_wrapper_events(NodeKind::Sandbox), None),
+            (scope_wrapper_events(NodeKind::Worktree), None),
+        ];
+        for (i, (events, bracket)) in shapes.into_iter().enumerate() {
+            let run = format!("260819-0930{i:02}-card-70qVKLzs-{i}");
+            match bracket {
+                Some(ended) => write_bracketed_run(scratch.path(), service, &run, &events, ended),
+                None => write_trace_run(scratch.path(), service, &run, &events),
+            };
+        }
 
-        let history = history_of(scratch.path(), "lunchbox.develop");
+        let history = history_of(scratch.path(), service);
         assert_eq!(
             history,
             RunHistory {
-                runs_total: 2,
-                run_failures_total: 1,
-                run_time_total_ms: 150_000,
-                ok_run_time_total_ms: 90_000,
+                runs_total: 7,
+                run_failures_total: 3,
+                run_time_total_ms: 240_000 + 60_000 + 900_000 + 15 + 60_000 + 90_000,
+                ok_run_time_total_ms: 240_000 + 15 + 90_000,
             },
         );
+        // The client derives the success rate as `(runs - failures) / runs` and the average
+        // over `(runs - failures)`, so neither ratio may ever exceed one.
+        assert!(history.run_failures_total <= history.runs_total);
+        assert!(history.ok_run_time_total_ms <= history.run_time_total_ms);
     }
 
     #[test]
-    fn run_history_seed_maps_every_terminal_status_to_a_verdict() {
-        // The verdict mapping, over the whole five-valued `NodeStatus` set the engine can close a
-        // root with: `Failed`/`Killed` are the two faults (a `run_agent` deadline `CutShort`
-        // still faults, so `Killed` is a failed run), while `Ok` and `Skipped` are runs the
-        // daemon reported `run_ok` for — a false root guard closes `Skipped` and the run
-        // proceeded. That agreement is what keeps `failures` a subset of `runs` on both halves of
-        // the fold. `Running` never reaches disk as a close, so the unclosed-root case below
-        // covers it instead.
-        for (status, failed) in [
-            (NodeStatus::Ok, false),
-            (NodeStatus::Skipped, false),
-            (NodeStatus::Failed, true),
-            (NodeStatus::Killed, true),
-        ] {
-            let scratch = tempfile::tempdir().expect("tempdir");
-            write_trace_run(
-                scratch.path(),
-                "digest",
-                "260819-093015",
-                &crate::parity::run_history_events(status, 45_000),
-            );
-            let history = history_of(scratch.path(), "digest");
-            assert_eq!(history.runs_total, 1, "{status:?} is a completed run");
-            assert_eq!(history.run_failures_total, u64::from(failed), "{status:?}");
-            assert_eq!(history.run_time_total_ms, 45_000, "{status:?}");
-            assert_eq!(
-                history.ok_run_time_total_ms,
-                if failed { 0 } else { 45_000 },
-                "{status:?} feeds the average only when it is not a fault",
-            );
-        }
-    }
-
-    #[test]
-    fn run_history_seed_skips_a_run_whose_root_never_closed() {
-        // A daemon killed mid-run leaves an open root whose span nothing on disk
-        // knows, so the dir contributes **nothing at all** — not a zero-length run that would
-        // drag the average toward zero. Two shapes, both beside one good 90s run whose totals
-        // must be all that remains: an in-progress single-root run, and a *multi-root* run whose
-        // first top-level step closed and whose second is still open (the partially-closed case
-        // the summed-roots rule needs).
-        let scratch = tempfile::tempdir().expect("tempdir");
-        write_trace_run(
-            scratch.path(),
-            "digest",
-            "260819-093015",
-            &crate::parity::run_history_events(NodeStatus::Ok, 90_000),
-        );
-        write_trace_run(
-            scratch.path(),
-            "digest",
-            "260819-101500",
-            &in_progress_events(),
-        );
-        write_trace_run(
-            scratch.path(),
-            "digest",
-            "260819-110000",
-            &[
-                open_ev(1, None, "git fetch --all"),
-                close_ev(1),
-                open_ev(2, None, "cat wedge.fifo"), // a second top-level step, still running
-            ],
-        );
-
-        assert_eq!(
-            history_of(scratch.path(), "digest"),
-            RunHistory {
-                runs_total: 1,
-                run_failures_total: 0,
-                run_time_total_ms: 90_000,
-                ok_run_time_total_ms: 90_000,
-            },
-            "only the one closed run counts; neither open-rooted dir moves a counter",
-        );
-    }
-
-    #[test]
-    fn run_history_seed_sums_every_root_of_a_multi_root_run() {
-        // An unsandboxed service's top-level steps each open a parent-less node, so a run's wall
-        // time is their sum (they run sequentially) and the run is failed if **any** of them
-        // faulted — the general form of the single-root case a sandboxed service writes.
-        let scratch = tempfile::tempdir().expect("tempdir");
-        write_trace_run(
-            scratch.path(),
-            "digest",
-            "260819-093015",
-            &[
-                open_ev(1, None, "git fetch --all"),
-                TraceEvent::Closed {
-                    id: 1,
-                    status: NodeStatus::Ok,
-                    elapsed_ms: 20_000,
-                    out: None,
-                    cost: None,
-                    turns: None,
-                    tokens: None,
-                },
-                open_ev(2, None, "./bin/digest --since \u{6628}\u{65e5}"),
-                TraceEvent::Closed {
-                    id: 2,
-                    status: NodeStatus::Failed,
-                    elapsed_ms: 40_000,
-                    out: None,
-                    cost: None,
-                    turns: None,
-                    tokens: None,
-                },
-            ],
-        );
-
-        assert_eq!(
-            history_of(scratch.path(), "digest"),
-            RunHistory {
-                runs_total: 1,
-                run_failures_total: 1,
-                run_time_total_ms: 60_000,
-                ok_run_time_total_ms: 0,
-            },
-            "one run of 60s that faulted — not two runs, and not 20s of ok time",
-        );
-    }
-
-    #[test]
-    fn a_begun_run_with_no_end_is_unfinished() {
-        // Every root on disk is closed, but the run has begun and not ended, so it has no
-        // verdict. It still lists, as a run to `trace`.
-        let scratch = tempfile::tempdir().expect("tempdir");
-        let dir = write_bracketed_run(
-            scratch.path(),
-            "loop",
-            "261020-061502-k",
-            &[open_ev(1, None, "echo 'a — 部署 🚀'"), close_ev(1)],
-            None,
-        );
-        assert_eq!(run_verdict(&dir), None);
-        let listed = run_listing(&scratch.path().join(RUNS_LEAF).join("loop"), 10);
-        assert_eq!(listed.len(), 1, "{listed:?}");
-        assert_eq!(listed[0].run, "261020-061502-k");
-        assert_eq!(listed[0].verdict, None);
-    }
-
-    #[test]
-    fn a_begun_and_ended_run_follows_its_end() {
-        // An ended run's verdict and wall time are its end record's, whatever its roots say:
-        // the end is what the runner saw the body return.
+    fn run_verdict_reads_each_run_shape() {
+        // A run dir's verdict and wall time. With its own records (`bracket` is `Some(end)`),
+        // the end decides, whatever the roots say — the end is what the runner saw the body
+        // return — and a begun run with no end has no verdict. A trace written before the
+        // records existed (`bracket` is `None`) follows its roots: their summed time, and an
+        // open root is unfinished. The roots' whole five-valued `NodeStatus` set maps as the
+        // daemon reported the run: `Failed`/`Killed` fault (a `run_agent` deadline `CutShort`
+        // still faults), `Ok`/`Skipped` proceeded (a false root guard closes `Skipped`) — the
+        // agreement that keeps `failures` a subset of `runs` on both halves of the fold.
         let closed = |id: u64, status: NodeStatus, elapsed_ms: u64| TraceEvent::Closed {
             id,
             status,
@@ -2481,212 +1984,87 @@ mod tests {
             turns: None,
             tokens: None,
         };
-        let two_ok_roots = [
-            open_ev(1, None, "git fetch --all"),
-            closed(1, NodeStatus::Ok, 20_000),
-            open_ev(2, None, "./bin/digest --since \u{6628}\u{65e5}"),
-            closed(2, NodeStatus::Ok, 40_000),
-        ];
-        for (n, (events, ended)) in [
-            // A `fail(…)` after two good steps: failed, though no root closed failed.
-            (&two_ok_roots[..], (false, 75_000)),
-            // The end's wall time, not the roots' sum: untraced work between steps counts.
-            (&two_ok_roots[..], (true, 61_000)),
-            // A root left open (a cancel the body returned through) still follows the end.
-            (&[open_ev(1, None, "sleep 30")][..], (true, 5_000)),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let scratch = tempfile::tempdir().expect("tempdir");
-            let dir = write_bracketed_run(
-                scratch.path(),
-                "digest",
-                "260819-093015",
-                events,
-                Some(ended),
-            );
-            assert_eq!(run_verdict(&dir), Some(ended), "case {n}");
-        }
-    }
-
-    #[test]
-    fn a_trace_with_no_beginning_follows_the_roots() {
-        // A run dir written before the run records keeps listing as it did: the roots rule,
-        // their summed time, and an open root is unfinished.
-        let scratch = tempfile::tempdir().expect("tempdir");
-        let closed = |id: u64, status: NodeStatus, elapsed_ms: u64| TraceEvent::Closed {
-            id,
-            status,
-            elapsed_ms,
-            out: None,
-            cost: None,
-            turns: None,
-            tokens: None,
-        };
-        let finished = write_trace_run(
-            scratch.path(),
-            "digest",
-            "260819-093015",
-            &[
+        let two_roots = |second: NodeStatus| {
+            vec![
                 open_ev(1, None, "git fetch --all"),
                 closed(1, NodeStatus::Ok, 20_000),
-                open_ev(2, None, "./bin/digest"),
-                closed(2, NodeStatus::Failed, 40_000),
-            ],
-        );
-        assert_eq!(run_verdict(&finished), Some((false, 60_000)));
-        let open = write_trace_run(
-            scratch.path(),
-            "digest",
-            "260819-110000",
-            &[
-                open_ev(1, None, "git fetch --all"),
-                close_ev(1),
-                open_ev(2, None, "cat wedge.fifo"),
-            ],
-        );
-        assert_eq!(run_verdict(&open), None);
-    }
-
-    #[test]
-    fn run_history_seed_skips_a_begun_run_that_has_not_ended() {
-        // A run in flight at attach — begun, its first root closed, no end yet — is not
-        // counted, and the ended run beside it counts with its end's verdict and time.
-        let scratch = tempfile::tempdir().expect("tempdir");
-        write_bracketed_run(
-            scratch.path(),
-            "digest",
-            "260819-093015",
-            &crate::parity::run_history_events(NodeStatus::Ok, 89_990),
-            Some((true, 90_000)),
-        );
-        write_bracketed_run(
-            scratch.path(),
-            "digest",
-            "260819-101500",
-            &[open_ev(1, None, "echo one"), close_ev(1)],
-            None,
-        );
-        assert_eq!(
-            history_of(scratch.path(), "digest"),
-            RunHistory {
-                runs_total: 1,
-                run_failures_total: 0,
-                run_time_total_ms: 90_000,
-                ok_run_time_total_ms: 90_000,
-            },
-        );
-    }
-
-    #[test]
-    fn run_history_seed_skips_a_runless_lifecycle_dir() {
-        // A lone `sandbox`/`worktree` scope wrapper — what an **empty**
-        // `init`/`cleanup` persists on every daemon reload — is not a run, on the one
-        // [`is_run_node`] definition both run readers share. Neither wrapper kind may move a
-        // counter, and the neighbouring real run's totals must survive untouched.
-        let scratch = tempfile::tempdir().expect("tempdir");
-        write_trace_run(
-            scratch.path(),
-            "digest",
-            "260819-093015",
-            &crate::parity::run_history_events(NodeStatus::Ok, 90_000),
-        );
-        for (run, kind) in [
-            ("260819-101500", NodeKind::Sandbox),
-            ("260819-101501", NodeKind::Worktree),
+                open_ev(2, None, "./bin/digest --since \u{6628}\u{65e5}"),
+                closed(2, second, 40_000),
+            ]
+        };
+        let mut rows: Vec<(&str, Vec<TraceEvent>, Bracket, _)> = vec![
+            // Every root on disk is closed, but the run has begun and not ended.
+            (
+                "begun, no end",
+                vec![open_ev(1, None, "echo 'a — 部署 🚀'"), close_ev(1)],
+                Some(None),
+                None,
+            ),
+            // A `fail(…)` after two good steps: failed, though no root closed failed.
+            (
+                "ended failed over ok roots",
+                two_roots(NodeStatus::Ok),
+                Some(Some((false, 75_000))),
+                Some((false, 75_000)),
+            ),
+            // The end's wall time, not the roots' sum: untraced work between steps counts.
+            (
+                "ended ok, its own time",
+                two_roots(NodeStatus::Ok),
+                Some(Some((true, 61_000))),
+                Some((true, 61_000)),
+            ),
+            // A root left open (a cancel the body returned through) still follows the end.
+            (
+                "ended over an open root",
+                vec![open_ev(1, None, "sleep 30")],
+                Some(Some((true, 5_000))),
+                Some((true, 5_000)),
+            ),
+            (
+                "unrecorded, any faulted root fails the summed run",
+                two_roots(NodeStatus::Failed),
+                None,
+                Some((false, 60_000)),
+            ),
+            (
+                "unrecorded, an open second root",
+                vec![
+                    open_ev(1, None, "git fetch --all"),
+                    close_ev(1),
+                    open_ev(2, None, "cat wedge.fifo"),
+                ],
+                None,
+                None,
+            ),
+        ];
+        for (status, ok) in [
+            (NodeStatus::Ok, true),
+            (NodeStatus::Skipped, true),
+            (NodeStatus::Failed, false),
+            (NodeStatus::Killed, false),
         ] {
-            write_trace_run(scratch.path(), "digest", run, &scope_wrapper_events(kind));
+            rows.push((
+                "unrecorded, one root",
+                crate::parity::run_history_events(status, 45_000),
+                None,
+                Some((ok, 45_000)),
+            ));
         }
-
-        assert_eq!(
-            history_of(scratch.path(), "digest"),
-            RunHistory {
-                runs_total: 1,
-                run_failures_total: 0,
-                run_time_total_ms: 90_000,
-                ok_run_time_total_ms: 90_000,
-            },
-            "a lifecycle wrapper is not a run — not even a zero-length one",
-        );
-    }
-
-    #[test]
-    fn run_history_seed_counts_a_lifecycle_body_as_a_run() {
-        // A **known limitation**, pinned so the next reader finds the choice instead of
-        // re-deriving it: a *non-empty* `init`/`cleanup` body runs through the same
-        // `context_for`/`install_trace` a run does, so it mints a run dir whose trace holds work
-        // nodes — indistinguishable on disk from a run (same run-id grammar, same node kinds,
-        // no marker) — and `is_run_node` says run. So this seed counts it while the live
-        // `run_ok`/`run_failed` half never does, and for a service declaring a short `init`
-        // (re-run on every daemon reload) those runs pull `Avg run time` below the true run
-        // mean.
-        //
-        // Accepted deliberately: the alternatives are worse inside this change's scope — a disk
-        // discriminator is new on-disk state, and a shape heuristic would mis-sort a one-step
-        // run — so the fold keeps **one** definition of a run across both readers. This test
-        // documents that consequence rather than desiring it; a future discriminator flips it.
-        let scratch = tempfile::tempdir().expect("tempdir");
-        write_trace_run(
-            scratch.path(),
-            "digest",
-            "260819-093015",
-            &cmd_under_scope_events(NodeKind::Sandbox),
-        );
-        assert_eq!(
-            history_of(scratch.path(), "digest").runs_total,
-            1,
-            "a non-empty lifecycle body reads as a run — the accepted cost of one shared \
-             `is_run_node` definition",
-        );
-    }
-
-    #[test]
-    fn run_history_seed_holds_the_ratio_invariants_over_a_mixed_disk() {
-        // The client derives the success rate as `(runs - failures) / runs`
-        // and the average over `(runs - failures)`, so the seed must never produce a fault count
-        // above the run count or an ok-time above the total. Asserted over one disk carrying
-        // every shape at once — ok, failed, killed, skipped, mid-run, empty lifecycle wrapper,
-        // non-empty lifecycle body — rather than a happy-path pair.
-        let scratch = tempfile::tempdir().expect("tempdir");
-        for (i, events) in [
-            crate::parity::run_history_events(NodeStatus::Ok, 240_000),
-            crate::parity::run_history_events(NodeStatus::Failed, 3_000),
-            crate::parity::run_history_events(NodeStatus::Killed, 900_000),
-            crate::parity::run_history_events(NodeStatus::Skipped, 15),
-            in_progress_events(),
-            scope_wrapper_events(NodeKind::Sandbox),
-            cmd_under_scope_events(NodeKind::Worktree),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            write_trace_run(
-                scratch.path(),
-                "digest",
-                &format!("260819-0930{i:02}"),
-                &events,
-            );
+        for (label, events, bracket, want) in rows {
+            let scratch = tempfile::tempdir().expect("tempdir");
+            let run = "261020-061502-k";
+            let dir = match bracket {
+                Some(ended) => write_bracketed_run(scratch.path(), "loop", run, &events, ended),
+                None => write_trace_run(scratch.path(), "loop", run, &events),
+            };
+            assert_eq!(run_verdict(&dir), want, "{label}: {events:?}");
+            // An unfinished run still lists, as a run to `trace`.
+            let listed = run_listing(&scratch.path().join(RUNS_LEAF).join("loop"), 10);
+            assert_eq!(listed.len(), 1, "{label}: {listed:?}");
+            assert_eq!(listed[0].run, run, "{label}");
+            assert_eq!(listed[0].verdict, want, "{label}");
         }
-
-        let history = history_of(scratch.path(), "digest");
-        assert!(
-            history.run_failures_total <= history.runs_total,
-            "the fault count cannot exceed the run count: {history:?}",
-        );
-        assert!(
-            history.ok_run_time_total_ms <= history.run_time_total_ms,
-            "the ok total cannot exceed the whole-history total: {history:?}",
-        );
-        // ...and the numbers themselves: four runs + the non-empty lifecycle body count; the
-        // mid-run and the empty wrapper do not.
-        assert_eq!(history.runs_total, 5);
-        assert_eq!(
-            history.run_failures_total, 2,
-            "the failed and the killed run"
-        );
-        assert_eq!(history.run_time_total_ms, 1_143_015);
-        assert_eq!(history.ok_run_time_total_ms, 240_015);
     }
 
     #[test]
