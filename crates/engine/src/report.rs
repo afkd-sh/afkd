@@ -117,7 +117,7 @@ pub trait Reporter: Send + Sync {
     /// `service` is the service whose body ran the step, carried only for the
     /// bound-name idiom; the intent is process-wide, not per-service. Defaulted to
     /// a no-op so every existing `Reporter` (and test-double) keeps compiling
-    /// untouched — only the observing `ChannelReporter` overrides it.
+    /// untouched — only the observing front-end reporters override it.
     fn quit_requested(&self, service: &str) {
         let _ = service;
     }

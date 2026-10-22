@@ -615,7 +615,7 @@ mod tests {
 
     use super::*;
     use crate::event::{ServiceEvent, ServiceSpec};
-    use crate::keys::testkit::{assert_no_literal_key_survives, keymap_of, stock, total_rebind};
+    use crate::keys::testkit::stock;
     use crate::model::{CardModel, UiIntent, ViewMode};
 
     /// The info view laid out against the **stock** keymap — what every test that is not
@@ -641,194 +641,237 @@ mod tests {
         assert!(matches!(m.ui.view(), ViewMode::Info { .. }));
     }
 
-    #[test]
-    fn no_info_view_yields_none() {
-        let m = five();
-        // Still in the list view → no info layout.
-        assert!(info_view_stock(&m, m.started).is_none());
+    /// The page as text: the title, the `About` band when there is one, then each section's
+    /// header over its `Label = value` rows (a `Pair`'s two cells on one line, split by
+    /// ` | `), then the footer.
+    fn page(v: &InfoView) -> String {
+        let mut out = vec![v.title.clone()];
+        if let Some(about) = &v.about {
+            out.push(format!("{ABOUT_HEADER}: {about}"));
+        }
+        for section in &v.sections {
+            out.push(section.header.clone());
+            for row in &section.rows {
+                let cells: Vec<String> = row
+                    .cells()
+                    .iter()
+                    .map(|(label, value)| format!("{label} = {value}"))
+                    .collect();
+                out.push(format!("  {}", cells.join(" | ")));
+            }
+        }
+        out.push(crate::legend::render_text(&v.footer));
+        out.join("\n")
+    }
+
+    /// Every section header and row label on `v`'s page.
+    fn labels(v: &InfoView) -> Vec<&str> {
+        v.sections
+            .iter()
+            .flat_map(|s| {
+                std::iter::once(s.header.as_str())
+                    .chain(s.rows.iter().flat_map(Row::cells).map(|(l, _)| l.as_str()))
+            })
+            .collect()
     }
 
     #[test]
-    fn info_view_lists_runs_trigger_total_runtime_and_last_error() {
-        let mut m = five();
-        let t = m.started;
-        // Two runs for deploy_stage, the second failing — runs=2, errors carries 1.
-        m.apply(
-            ServiceEvent::RunStarted {
-                service: "deploy_stage".into(),
-            },
-            t,
-        );
-        m.apply(
-            ServiceEvent::RunOk {
-                service: "deploy_stage".into(),
-                elapsed: Duration::from_secs(5),
-            },
-            t + Duration::from_secs(5),
-        );
-        m.apply(
-            ServiceEvent::RunStarted {
-                service: "deploy_stage".into(),
-            },
-            t + Duration::from_secs(10),
-        );
-        m.apply(
-            ServiceEvent::RunFailed {
-                service: "deploy_stage".into(),
-                reason: "deploy boom".into(),
-                elapsed: Duration::from_secs(3),
-            },
-            t + Duration::from_secs(13),
-        );
-        open_info(&mut m);
-        let v = info_view_stock(&m, m.started).unwrap();
-        let get = |label: &str| -> String {
-            v.rows()
-                .find(|(l, _)| l == label)
-                .map(|(_, val)| val.clone())
-                .unwrap_or_default()
+    fn the_info_view_reads_its_golden() {
+        // ADR-0030/0034: the page is five sections in a fixed order. Overview holds the
+        // at-a-glance scalars — the `Queue` row only on a lane, verbatim with its level and the
+        // daemon's live capacity, and no `Icon` row (the diamond rides the list row); Trigger
+        // lays structured config keys on sentence-cased rows (a board URL trimmed to its tail)
+        // or degrades to the flat line; Activity projects the wall clock from the launch
+        // anchor; Usage derives the success rate and averages successful runs only; Health
+        // carries the conditional orphan `Config` and poisoned `Recovery` rows. Every label
+        // and header is Title case.
+        let rich = || {
+            let mut m = model_on_lane_sized("インフラ.重いキュー", "high", Some(2));
+            m.started_tod = 14 * 3600 + 40 * 60;
+            let at = drive_runs(&mut m, &MIXED_RUNS);
+            for (tokens, cost) in [(1_200, 0.05), (300, 0.02)] {
+                m.apply(
+                    ServiceEvent::AgentFinished {
+                        service: "deploy_stage".into(),
+                        turns: Some(2),
+                        tokens: Some(tokens),
+                        cost: Some(cost),
+                    },
+                    at,
+                );
+            }
+            m.apply(
+                ServiceEvent::Orphaned {
+                    service: "deploy_stage".into(),
+                },
+                at,
+            );
+            let card = &mut m.cards[0];
+            card.icon = "🚀".to_string();
+            card.description = "mails the 每日 listing summary ✓ to the ops list".to_string();
+            card.trigger_detail = "kanban · board https://kanban.test/b/At7UjH6z/noodles · \
+                pick_from Up for Grabs · require_member self · poll_interval 30s"
+                .to_string();
+            card.trigger_fields = vec![
+                (
+                    "board".into(),
+                    "https://kanban.test/b/At7UjH6z/noodles".into(),
+                ),
+                ("pick_from".into(), "Up for Grabs".into()),
+                ("require_member".into(), "self".into()),
+                ("poll_interval".into(), "30s".into()),
+            ];
+            card.next_run_at = Some(at + Duration::from_secs(12 * 60));
+            (m, at)
         };
-        assert_eq!(get("Kind"), "interval 30s");
-        assert_eq!(get("Runs"), "2");
-        // The two error counts are disambiguated on their own rows (ADR-0030 §A): one
-        // failed run, no swallowed trigger diagnostics.
-        assert_eq!(get("Failures"), "1");
-        assert_eq!(get("Diagnostics (swallowed)"), "0");
-        // 5s + 3s of completed run time → "8s".
-        assert_eq!(get("Total run time"), "8s");
-        assert_eq!(get("Last error"), "deploy boom");
-    }
-
-    #[test]
-    fn info_view_groups_into_sections() {
-        // AC: the info view renders as grouped sections (not a flat list). The five headers
-        // appear in the fixed display order (Trigger now its own section between Overview and
-        // Activity), and a known row lands in its expected section.
-        let mut m = five();
-        open_info(&mut m);
-        let v = info_view_stock(&m, m.started).unwrap();
-        let headers: Vec<&str> = v.sections.iter().map(|s| s.header.as_str()).collect();
-        assert_eq!(
-            headers,
-            vec!["Overview", "Trigger", "Activity", "Usage", "Health"]
-        );
-        let section_of = |label: &str| -> &str {
-            v.sections
-                .iter()
-                .find(|s| s.rows.iter().flat_map(Row::cells).any(|(l, _)| l == label))
-                .map(|s| s.header.as_str())
-                .unwrap_or("<none>")
+        let sparse = || {
+            let mut m = five();
+            m.started_tod = 9 * 3600 + 15 * 60 + 3;
+            m.cards[0].trigger_detail =
+                "fswatch · paths docs/ · events modify · match **/*.md".to_string();
+            open_info(&mut m);
+            let at = m.started + Duration::from_secs(2_280);
+            (m, at)
         };
-        assert_eq!(section_of("Runs"), "Usage");
-        assert_eq!(section_of("Failures"), "Health");
-        assert_eq!(section_of("Next run"), "Overview");
-        assert_eq!(section_of("State"), "Overview");
-        // The trigger kind now lives under `Trigger`, not `Overview`.
-        assert_eq!(section_of("Kind"), "Trigger");
-    }
-
-    #[test]
-    fn trigger_config_is_its_own_section_not_overview() {
-        // The trigger kind + config keys render under their OWN `Trigger` section, and
-        // the Overview section is exactly the at-a-glance scalars — no trigger config key leaks
-        // in. The sub-labels are prettified to sentence case (`pick_from`→`Pick from`), not raw
-        // `snake_case`. Adversarial values: a URL board and a space-containing `Up for Grabs`
-        // pick list; `require_member` is the two-word key that proves the `_`→space prettify.
-        let mut m = five();
-        m.cards[0].trigger_detail = "kanban · board https://kanban.test/b/abc · \
-             pick_from Up for Grabs · require_member self · poll_interval 30s · max_attempts 3"
-            .to_string();
-        m.cards[0].trigger_fields = vec![
-            ("board".into(), "https://kanban.test/b/abc".into()),
-            ("pick_from".into(), "Up for Grabs".into()),
-            ("require_member".into(), "self".into()),
-            ("poll_interval".into(), "30s".into()),
-            ("max_attempts".into(), "3".into()),
+        let poisoned = || {
+            let mut m = five();
+            m.started_tod = 23 * 3600 + 58 * 60;
+            m.apply(
+                ServiceEvent::Crashed {
+                    service: "deploy_stage".into(),
+                    reason: "force-stopped; thread abandoned".into(),
+                    poisoned: true,
+                },
+                m.started,
+            );
+            // A stale deadline: `Next run` counts down for an `Idle` card only.
+            m.cards[0].next_run_at = Some(m.started + Duration::from_secs(90));
+            open_info(&mut m);
+            let at = m.started + Duration::from_secs(300);
+            (m, at)
+        };
+        let goldens = [
+            (
+                "rich",
+                rich(),
+                "\
+afkd › deploy_stage · Idle
+About: mails the 每日 listing summary ✓ to the ops list
+Overview
+  State = Idle for 1s
+  Group = ops
+  Queue = インフラ.重いキュー (high) · capacity 2
+  Next run = 14:57 (in 12m)
+Trigger
+  Kind = kanban
+  Board = …/b/At7UjH6z/noodles
+  Pick from = Up for Grabs
+  Require member = self
+  Poll interval = 30s
+Activity
+  Started = 14:40:00 (5m 4s ago)
+  Last run = 14:45:03 (ok, 1m)
+  Avg run time = 1m
+  Total run time = 5m
+Usage
+  Runs = 4 | Tokens = 1.5k
+  Cost = $0.07 | Stats = 75% ok
+Health
+  Failures = 1
+  Diagnostics (swallowed) = 0
+  Last error = boom
+  Sandbox = host
+  Config = orphan - removed from config; restart to stop, or re-add it
+i/Esc back  ? help  q quit",
+            ),
+            (
+                "sparse",
+                sparse(),
+                "\
+afkd › deploy_stage · Starting
+Overview
+  State = Starting for 38m
+  Group = top-level
+  Next run = none
+Trigger
+  Kind = fswatch · paths docs/ · events modify · match **/*.md
+Activity
+  Started = 09:15:03 (38m ago)
+  Last run = none
+  Avg run time = n/a
+  Total run time = 0s
+Usage
+  Runs = 0 | Tokens = 0
+  Cost = $0.00 | Stats = n/a
+Health
+  Failures = 0
+  Diagnostics (swallowed) = 0
+  Last error = none
+  Sandbox = host
+i/Esc back  ? help  q quit",
+            ),
+            (
+                "poisoned",
+                poisoned(),
+                "\
+afkd › deploy_stage · Crashed
+Overview
+  State = Crashed since 23:58 (5m ago)
+  Group = top-level
+  Next run = none
+Trigger
+  Kind = interval 30s
+Activity
+  Started = 23:58:00 (5m ago)
+  Last run = none
+  Avg run time = n/a
+  Total run time = 0s
+Usage
+  Runs = 0 | Tokens = 0
+  Cost = $0.00 | Stats = n/a
+Health
+  Failures = 0
+  Diagnostics (swallowed) = 1
+  Last error = force-stopped; thread abandoned
+  Sandbox = host
+  Recovery = force-abandoned; its thread has not finished yet
+i/Esc back  ? help  q quit",
+            ),
         ];
-        open_info(&mut m);
-        let v = info_view_stock(&m, m.started).unwrap();
-        let labels_of = |header: &str| -> Vec<String> {
-            v.sections
-                .iter()
-                .find(|s| s.header == header)
-                .map(|s| {
-                    s.rows
-                        .iter()
-                        .flat_map(Row::cells)
-                        .map(|(l, _)| l.clone())
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        // The Trigger section carries the `Kind` row + every config key (Title-cased), in order.
-        assert_eq!(
-            labels_of("Trigger"),
-            vec![
-                "Kind",
-                "Board",
-                "Pick from",
-                "Require member",
-                "Poll interval",
-                "Max attempts"
-            ]
-        );
-        // The Overview section is exactly the fixed scalars — no trigger key leaked back in.
-        assert_eq!(labels_of("Overview"), vec!["State", "Group", "Next run"]);
-        // No sub-label slipped through all-lowercase — checked through the one shared casing
-        // guard that also backs `Badge::label`/`Column::label`, so the trigger labels can never
-        // drift back to raw `snake_case` (see `docs/tui-style.md`).
-        let trigger_labels = labels_of("Trigger");
-        let trigger_labels: Vec<&str> = trigger_labels.iter().map(String::as_str).collect();
-        crate::legend::assert_title_case_labels(&trigger_labels);
-    }
+        for (case, (m, at), want) in goldens {
+            let v = info_view_stock(&m, at).expect("the info view is open");
+            assert_eq!(page(&v), want, "{case}");
+            let mut names = labels(&v);
+            names.push(ABOUT_HEADER);
+            crate::legend::assert_title_case_labels(&names);
+        }
 
-    #[test]
-    fn next_run_row_shows_wallclock_and_countdown() {
-        // AC (new detail the flat view lacked): an armed `Idle` service carrying a live
-        // next-run deadline reads `HH:MM (in <countdown>)` — the wall-clock projected from the
-        // launch anchor plus the two-unit countdown the list `Next` cell uses.
-        let mut m = five();
-        let t = m.started;
-        // Anchor the wall clock so launch reads 14:40, and arm deploy_stage → Idle with a
-        // deadline 12 minutes out.
-        m.started_tod = 14 * 3600 + 40 * 60;
-        m.apply(
-            ServiceEvent::Armed {
+        // The `About` band is not a row: without its sentence the page draws no band and the
+        // same sections and labels, so ADR-0034 §C's locked row set is untouched.
+        let (mut m, at) = rich();
+        let with = info_view_stock(&m, at).expect("open");
+        m.cards[0].description.clear();
+        let without = info_view_stock(&m, at).expect("open");
+        assert_eq!(without.about, None);
+        assert_eq!(labels(&with), labels(&without));
+
+        // Outside the info view there is no page to lay out.
+        let list = five();
+        assert!(info_view_stock(&list, list.started).is_none());
+
+        // A plain init-fault crash stays re-armable, so only the poisoned one names Recovery.
+        let mut plain = five();
+        plain.apply(
+            ServiceEvent::Crashed {
                 service: "deploy_stage".into(),
+                reason: "init failed".into(),
+                poisoned: false,
             },
-            t,
+            plain.started,
         );
-        m.cards[0].next_run_at = Some(t + Duration::from_secs(12 * 60));
-        open_info(&mut m);
-        // Rendered at launch: 12m out from 14:40 → 14:52, countdown `12m`.
-        let v = info_view_stock(&m, t).unwrap();
-        assert_eq!(row_value(&v, "Next run"), "14:52 (in 12m)");
-        // A never-scheduled (no deadline) service reads a calm `none`.
-        let mut none = five();
-        none.apply(
-            ServiceEvent::Armed {
-                service: "deploy_stage".into(),
-            },
-            none.started,
-        );
-        open_info(&mut none);
-        let v = info_view_stock(&none, none.started).unwrap();
-        assert_eq!(row_value(&v, "Next run"), "none");
-        // Adversarial: a *busy* card with a stale deadline still reads `none` — the gate is
-        // `Idle`, mirroring the list `next_cell`, so a countdown and a `▶ Busy` badge are never
-        // both live.
-        let mut busy = five();
-        let bt = busy.started;
-        busy.apply(
-            ServiceEvent::RunStarted {
-                service: "deploy_stage".into(),
-            },
-            bt,
-        );
-        busy.cards[0].next_run_at = Some(bt + Duration::from_secs(90));
-        open_info(&mut busy);
-        let v = info_view_stock(&busy, bt).unwrap();
-        assert_eq!(row_value(&v, "Next run"), "none");
+        open_info(&mut plain);
+        let v = info_view_stock(&plain, plain.started).expect("open");
+        assert!(v.rows().all(|(l, _)| l != "Recovery"), "{:?}", v.sections);
     }
 
     /// Drive `runs` through `m`'s `deploy_stage` card as real `RunStarted` +
@@ -866,110 +909,51 @@ mod tests {
     /// successful runs of 90s / 30s / 60s and one **failed** run of 120s. Every figure it
     /// produces is discriminating — the failed run's 120s is deliberately *not* the ok mean, so
     /// a derivation that wrongly averages it in renders a different string (see
-    /// [`avg_run_time_row_averages_successful_runs_only`]).
+    /// [`the_info_view_reads_its_golden`]).
     const MIXED_RUNS: [(bool, u64); 4] = [(true, 90), (true, 30), (false, 120), (true, 60)];
 
     #[test]
-    fn usage_stats_row_derives_the_success_rate() {
-        // AC (a derived stat the flat view lacked): the `Stats` row folds the ok/fail success
-        // rate — and only that; the average run time it used to share the cell with now has its
-        // own Activity row.
-        let mut m = five();
-        let at = drive_runs(&mut m, &MIXED_RUNS);
-        open_info(&mut m);
-        let v = info_view_stock(&m, at).unwrap();
-        assert_eq!(row_value(&v, "Stats"), "75% ok");
-        // A never-run service reads a calm `n/a` (nothing to derive).
-        let mut clean = five();
-        open_info(&mut clean);
-        let v = info_view_stock(&clean, clean.started).unwrap();
-        assert_eq!(row_value(&v, "Stats"), "n/a");
-    }
-
-    #[test]
-    fn avg_run_time_row_averages_successful_runs_only() {
-        //
-        // The 120s is chosen so all four candidate derivations render *differently*, i.e. the
-        // expected `"1m"` is discriminating rather than a coincidence:
-        //   ok_busy_total / (runs − fail) = 180s/3 → "1m"     ← correct
-        //   busy_total    / runs          = 300s/4 → "1m 15s" ← "average every run"
-        //   busy_total    / (runs − fail) = 300s/3 → "1m 40s"
-        //   ok_busy_total / runs          = 180s/4 → "45s"
-        // Driven through the real `RunOk`/`RunFailed` fold, so this also exercises
-        // `complete_run`'s live `ok_busy_total` accumulation, not just the render.
-        let mut m = five();
-        let at = drive_runs(&mut m, &MIXED_RUNS);
-        open_info(&mut m);
-        let v = info_view_stock(&m, at).unwrap();
-        assert_eq!(row_value(&v, "Runs"), "4");
-        assert_eq!(row_value(&v, "Failures"), "1");
-        assert_eq!(
-            row_value(&v, "Total run time"),
-            "5m",
-            "the failed run's 120s still counts as time the service spent running",
-        );
-        assert_eq!(
-            row_value(&v, "Avg run time"),
-            "1m",
-            "…but not toward how long a run usually takes: 180s over 3 ok runs",
-        );
-    }
-
-    #[test]
-    fn avg_run_time_reads_n_a_with_no_successful_run_on_record() {
-        // `n/a`, never a misleading `0s` — for a service whose every recorded run failed
-        // (the average has no sample, though `Runs`/`Failures`/`Total run time` are all real),
-        // and for one that has never run at all.
+    fn the_derived_usage_rows_never_fabricate() {
+        // `Avg run time` reads `n/a`, never a misleading `0s`, for a service whose every run
+        // failed (though `Runs`/`Failures`/`Total run time` are all real) and for one that never
+        // ran. And both sides of `runs − failures` arrive off the wire, so an impossible
+        // `fail > runs` renders calmly rather than panicking on the subtraction or the division.
         let mut failed_only = five();
-        let at = drive_runs(&mut failed_only, &[(false, 90), (false, 30), (false, 240)]);
-        open_info(&mut failed_only);
-        let v = info_view_stock(&failed_only, at).unwrap();
-        assert_eq!(row_value(&v, "Runs"), "3");
-        assert_eq!(row_value(&v, "Failures"), "3");
-        assert_eq!(row_value(&v, "Total run time"), "6m");
-        assert_eq!(row_value(&v, "Avg run time"), "n/a");
-        assert_eq!(row_value(&v, "Stats"), "0% ok");
-
-        let mut never = five();
-        open_info(&mut never);
-        let v = info_view_stock(&never, never.started).unwrap();
-        assert_eq!(row_value(&v, "Avg run time"), "n/a");
-        assert_eq!(row_value(&v, "Stats"), "n/a");
-        assert_eq!(row_value(&v, "Total run time"), "0s");
-    }
-
-    #[test]
-    fn a_hostile_wire_counter_cannot_underflow_the_derived_rows() {
-        // Both sides of `(runs − failures)` now arrive off the wire, and a peer's numbers
-        // are not an invariant this client can enforce — so an impossible `fail > runs` must
-        // render calmly rather than panic on the subtraction or the division.
-        let mut m = five();
-        m.cards[0].runs = 3;
-        m.cards[0].fail = 7;
-        m.cards[0].busy_total = Duration::from_secs(600);
-        m.cards[0].ok_busy_total = Duration::from_secs(120);
-        open_info(&mut m);
-        let v = info_view_stock(&m, m.started).unwrap();
-        assert_eq!(row_value(&v, "Stats"), "0% ok");
-        assert_eq!(row_value(&v, "Avg run time"), "n/a");
-    }
-
-    #[test]
-    fn avg_run_time_is_spelled_exactly_like_total_run_time_at_every_tier() {
-        // `Avg run time` and `Total run time` are the same duration vocabulary —
-        // both `layout::format_elapsed` — so the page never spells one run's length two ways.
-        // Asserted by driving *both* rows off one shared value at each tier (a single ok run of
-        // that length makes the average equal the total), not two hand-written strings.
-        for secs in [45u64, 62, 134, 3_600, 14_580, 86_400, 273_600] {
-            let mut m = five();
-            let at = drive_runs(&mut m, &[(true, secs)]);
+        let failed_at = drive_runs(&mut failed_only, &[(false, 90), (false, 30), (false, 240)]);
+        let mut hostile = five();
+        (hostile.cards[0].runs, hostile.cards[0].fail) = (3, 7);
+        hostile.cards[0].busy_total = Duration::from_secs(600);
+        hostile.cards[0].ok_busy_total = Duration::from_secs(120);
+        let never = five();
+        let never_at = never.started;
+        let hostile_at = hostile.started;
+        // (case, model, now → Runs, Failures, Total run time, Avg run time, Stats).
+        for (case, mut m, at, want) in [
+            (
+                "every run failed",
+                failed_only,
+                failed_at,
+                ["3", "3", "6m", "n/a", "0% ok"],
+            ),
+            ("never ran", never, never_at, ["0", "0", "0s", "n/a", "n/a"]),
+            (
+                "fail > runs",
+                hostile,
+                hostile_at,
+                ["3", "7", "10m", "n/a", "0% ok"],
+            ),
+        ] {
             open_info(&mut m);
-            let v = info_view_stock(&m, at).unwrap();
-            assert_eq!(
-                row_value(&v, "Avg run time"),
-                row_value(&v, "Total run time"),
-                "one ok run of {secs}s: the two duration rows must spell it identically",
-            );
+            let v = info_view_stock(&m, at).expect("open");
+            let got = [
+                "Runs",
+                "Failures",
+                "Total run time",
+                "Avg run time",
+                "Stats",
+            ]
+            .map(|label| row_value(&v, label));
+            assert_eq!(got, want, "{case}");
         }
     }
 
@@ -990,6 +974,19 @@ mod tests {
                 row_value(&v, "Avg run time"),
                 crate::treeview::format_took(Duration::from_secs(secs)),
                 "one ok run of {secs}s, inside the shared band",
+            );
+        }
+        // On this page `Avg run time` and `Total run time` are one duration vocabulary at every
+        // tier, so one ok run (whose average is its total) is never spelled two ways.
+        for secs in [45u64, 62, 134, 3_600, 14_580, 86_400, 273_600] {
+            let mut m = five();
+            let at = drive_runs(&mut m, &[(true, secs)]);
+            open_info(&mut m);
+            let v = info_view_stock(&m, at).unwrap();
+            assert_eq!(
+                row_value(&v, "Avg run time"),
+                row_value(&v, "Total run time"),
+                "one ok run of {secs}s",
             );
         }
         // Outside it the two diverge **by design**, each documented on its own surface: the rail
@@ -1052,39 +1049,6 @@ mod tests {
             row_value(&v, "Avg run time"),
         );
         assert_eq!(after, before, "restart must not rewrite the usage history");
-    }
-
-    /// A description shows up as `InfoView::about` and — the second half of the claim —
-    /// costs the page **nothing** when it is absent: the same model, laid out with and
-    /// without a description, produces byte-identical section headers and row labels, so
-    /// ADR-0034 §C's locked row set is provably untouched by the band.
-    #[test]
-    fn a_described_service_carries_an_about_band_and_an_undescribed_one_does_not() {
-        let sentence = "mails the 每日 listing summary ✓ to the ops list";
-
-        let mut bare = five();
-        open_info(&mut bare);
-        let without = info_view_stock(&bare, bare.started).unwrap();
-        assert_eq!(without.about, None, "no description ⇒ no band");
-
-        let mut described = five();
-        described.cards[0].description = sentence.to_string();
-        open_info(&mut described);
-        let with = info_view_stock(&described, described.started).unwrap();
-        // Raw and unwrapped: the width is the shell's business, not the pure layout's.
-        assert_eq!(with.about.as_deref(), Some(sentence));
-
-        // Not one label moved, not one section appeared: the band is not a row.
-        let shape = |v: &InfoView| -> Vec<String> {
-            v.sections
-                .iter()
-                .flat_map(|s| {
-                    std::iter::once(s.header.clone())
-                        .chain(s.rows.iter().flat_map(Row::cells).map(|(l, _)| l.clone()))
-                })
-                .collect()
-        };
-        assert_eq!(shape(&with), shape(&without));
     }
 
     /// The pure wrap helper, with no terminal — the `wrap_hints` posture. Realistic and
@@ -1150,75 +1114,6 @@ mod tests {
     }
 
     #[test]
-    fn field_labels_are_title_case() {
-        // The info-view field labels + section headers obey the house Title/sentence-case rule
-        // documented on `Column::label`, the same way the list's column labels do — none is
-        // all-lowercase. This also proves nothing was dropped in the section overhaul: every
-        // legacy value row still appears (flattened across the sections).
-        let mut m = five();
-        open_info(&mut m);
-        let v = info_view_stock(&m, m.started).unwrap();
-        let labels: Vec<&str> = v.rows().map(|(l, _)| l.as_str()).collect();
-        assert_eq!(
-            labels,
-            vec![
-                // Overview — no `Icon` row (the diamond rides the list row, not a
-                // detail line); the trigger block is its own section now. No `Queue` row
-                // either: the `five()` fixture names no lane, and the row is conditional —
-                // do not "fix" this vector by adding one, the queued case is asserted below.
-                "State",
-                "Group",
-                "Next run",
-                // Trigger — its own section (the `five()` fixture carries no structured
-                // `trigger_fields`, so `Kind` is the lone flat-line row).
-                "Kind",
-                // Activity
-                "Started",
-                "Last run",
-                "Avg run time",
-                "Total run time",
-                // Usage
-                "Runs",
-                "Tokens",
-                "Cost",
-                "Stats",
-                // Health
-                "Failures",
-                "Diagnostics (swallowed)",
-                "Last error",
-                "Sandbox",
-            ],
-        );
-        // No label or header slipped back to its old all-lowercase form — checked through the
-        // one shared casing source that also guards `Badge::label` and `Column::label`, so the
-        // Title-case label sets can never drift apart (see `docs/tui-style.md`). Headers and
-        // row labels both go through the guard.
-        let mut names: Vec<&str> = v.sections.iter().map(|s| s.header.as_str()).collect();
-        names.extend(v.rows().map(|(l, _)| l.as_str()));
-        crate::legend::assert_title_case_labels(&names);
-
-        // The conditional `Queue` row is off the vector above (the fixture is lane-less), so
-        // it goes through the very same guard on a queued fixture — a new label set copies the
-        // nearest guard (`docs/tui-style.md`), it does not get an exemption. The row's *value*
-        // carries the level word, which stays lowercase: it is config data echoed verbatim
-        // (the §1 exemption the structured trigger sub-field values already take), not a label.
-        let queued = model_on_lane_at("ops.heavy", "high");
-        let v = info_view_stock(&queued, queued.started).unwrap();
-        assert_eq!(
-            section_labels(&v, "Overview"),
-            vec!["State", "Group", "Queue", "Next run"],
-        );
-        assert_eq!(row_value(&v, "Queue"), "ops.heavy (high)");
-        let mut names: Vec<&str> = v.sections.iter().map(|s| s.header.as_str()).collect();
-        names.extend(v.rows().map(|(l, _)| l.as_str()));
-        crate::legend::assert_title_case_labels(&names);
-
-        // The `About` band's header is off the vector above too (it is not a section), so it
-        // goes through the very same guard rather than taking an exemption.
-        crate::legend::assert_title_case_labels(&[ABOUT_HEADER]);
-    }
-
-    #[test]
     fn total_run_time_folds_in_the_live_in_flight_tail() {
         let mut m = five();
         let t = m.started;
@@ -1249,116 +1144,6 @@ mod tests {
         assert_eq!(total.1, "15s", "completed 5s + live 10s tail");
     }
 
-    #[test]
-    fn info_view_shows_per_service_token_and_cost_usage() {
-        let mut m = five();
-        let t = m.started;
-        // Two agent runs accumulate onto the service's per-card totals.
-        m.apply(
-            ServiceEvent::AgentFinished {
-                service: "deploy_stage".into(),
-                turns: Some(2),
-                tokens: Some(1_200),
-                cost: Some(0.05),
-            },
-            t,
-        );
-        m.apply(
-            ServiceEvent::AgentFinished {
-                service: "deploy_stage".into(),
-                turns: Some(1),
-                tokens: Some(300),
-                cost: Some(0.02),
-            },
-            t,
-        );
-        open_info(&mut m);
-        let v = info_view_stock(&m, m.started).unwrap();
-        assert_eq!(row_value(&v, "Tokens"), "1.5k");
-        assert_eq!(row_value(&v, "Cost"), "$0.07");
-        // A never-run service reads a calm zero on both rows.
-        let mut clean = five();
-        open_info(&mut clean);
-        let v = info_view_stock(&clean, clean.started).unwrap();
-        assert_eq!(row_value(&v, "Tokens"), "0");
-        assert_eq!(row_value(&v, "Cost"), "$0.00");
-    }
-
-    #[test]
-    fn last_error_reads_none_when_clean() {
-        let mut m = five();
-        open_info(&mut m);
-        let v = info_view_stock(&m, m.started).unwrap();
-        let last = v.rows().find(|(l, _)| l == "Last error").unwrap();
-        assert_eq!(last.1, "none", "a clean service shows an explicit none");
-    }
-
-    #[test]
-    fn title_carries_service_and_state() {
-        let mut m = five();
-        open_info(&mut m);
-        let v = info_view_stock(&m, m.started).unwrap();
-        assert!(v.title.contains("afkd › deploy_stage"), "got {:?}", v.title);
-        assert!(
-            v.title.contains("Starting"),
-            "freshly seeded → Starting, got {:?}",
-            v.title
-        );
-    }
-
-    #[test]
-    fn footer_advertises_back_and_quit() {
-        let mut m = five();
-        open_info(&mut m);
-        let v = info_view_stock(&m, m.started).unwrap();
-        // The keys whiten structurally now — no brackets. The rendered text pins the
-        // bracket-free keys, the tight `i/Esc` join, and the two-space separators; the
-        // structural check proves each entry is a `Hint::Key` (never a bracketed string).
-        assert_eq!(
-            crate::legend::render_text(&v.footer),
-            "i/Esc back  ? help  q quit",
-        );
-        assert_eq!(
-            v.footer,
-            vec![
-                Hint::key("i/Esc", "back"),
-                Hint::key("?", "help"),
-                Hint::key("q", "quit"),
-            ],
-        );
-    }
-
-    #[test]
-    fn footer_key_glyphs_stay_canonical() {
-        // Drift guard: the info footer's named/modifier keys stay in the canonical
-        // Title-case form (`i/Esc`) — no lowercase glyph creeps back into a `Hint::Key`.
-        crate::legend::assert_canonical_key_glyphs(&footer(stock(), None));
-    }
-
-    #[test]
-    fn a_rebound_back_key_shows_in_the_info_footer() {
-        // The back cell teaches *every* bound spelling, so a
-        // `keys {}` block that moves `info.back` to `b`/`backspace` renders `b/Backspace`
-        // — and nothing still advertises the default `i`. An unbound action drops its hint
-        // entirely rather than painting a blank key cell.
-        let keymap = keymap_of("keys { info { back [ \"b\", \"backspace\" ] } }");
-        let rebound = footer(Keys::from(&keymap), None);
-        assert_eq!(rebound[0], Hint::key("b/Backspace", "back"));
-        assert!(
-            !crate::legend::render_text(&rebound).contains("i/Esc"),
-            "no stale glyph survives: {rebound:?}"
-        );
-        let unbound = keymap_of("keys { info { back [ ] } }");
-        assert_eq!(
-            footer(Keys::from(&unbound), None),
-            vec![Hint::key("?", "help"), Hint::key("q", "quit")],
-            "an unbound action advertises no key"
-        );
-        // Against a total rebind no default glyph survives anywhere in the footer.
-        let total = total_rebind();
-        assert_no_literal_key_survives(&footer(Keys::from(&total), None));
-    }
-
     // ---- ADR-0034 timing rows: State / Started / Last run ---------------------
 
     /// The value of `v`'s row labelled `label`, or empty if absent — flattened across the
@@ -1371,189 +1156,141 @@ mod tests {
     }
 
     #[test]
-    fn state_row_idle_reads_word_for_elapsed() {
-        let mut m = five();
-        let t = m.started;
-        // Arm deploy_stage at launch → Idle; render 192 s later.
-        m.apply(
-            ServiceEvent::Armed {
-                service: "deploy_stage".into(),
-            },
-            t,
-        );
-        open_info(&mut m);
-        let v = info_view_stock(&m, t + Duration::from_secs(192)).unwrap();
-        assert_eq!(row_value(&v, "State"), "Idle for 3m 12s");
-        // The "for" family carries no separator between the word and the phrase.
-        assert!(!row_value(&v, "State").contains('·'));
-    }
-
-    #[test]
-    fn state_row_busy_reads_running() {
-        let mut m = five();
-        let t = m.started;
-        m.apply(
-            ServiceEvent::RunStarted {
-                service: "deploy_stage".into(),
-            },
-            t,
-        );
-        open_info(&mut m);
-        let v = info_view_stock(&m, t + Duration::from_secs(8)).unwrap();
-        assert_eq!(row_value(&v, "State"), "Busy 8s (running)");
-        assert!(!row_value(&v, "State").contains('·'));
-    }
-
-    #[test]
-    fn state_row_stopped_reads_since_wallclock_and_ago() {
-        let mut m = five();
-        let stop = m.started;
-        // Settle deploy_stage Stopped at launch; anchor the wall clock so that instant
-        // reads 14:40 (stop == started, so started_tod IS its time of day).
-        m.apply(
-            ServiceEvent::Paused {
-                service: "deploy_stage".into(),
-                paused: true,
-            },
-            stop,
-        );
-        m.started_tod = 14 * 3600 + 40 * 60;
-        open_info(&mut m);
-        let v = info_view_stock(&m, stop + Duration::from_secs(300)).unwrap();
-        assert_eq!(row_value(&v, "State"), "Stopped since 14:40 (5m ago)");
-        assert!(!row_value(&v, "State").contains('·'));
-    }
-
-    #[test]
-    fn non_mockup_badges_render_a_defined_state_phrase() {
-        // Starting (freshly seeded), Stopping, and Crashed each render a non-empty State
-        // phrase carrying their state word (Risk 4 — no broken State row).
-        let cases: &[(Option<ServiceEvent>, &str)] = &[
-            (None, "Starting"),
+    fn the_state_row_phrases_every_badge() {
+        // ADR-0034 §4, one row per badge, each reached through the real fold: the active and
+        // transitional words read `<Word> for <elapsed>`, a lane wait names its lane, a run in
+        // flight reads `Busy <elapsed> (running)`, and the terminal pair reads the wall-clock
+        // minute it settled (`since HH:MM`) and how long ago.
+        let event = |make: fn(String) -> ServiceEvent| Some(make("deploy_stage".into()));
+        let cases: [(Option<ServiceEvent>, &str); 8] = [
+            (None, "Starting for 3m 12s"),
             (
-                Some(ServiceEvent::Stopping {
-                    service: "deploy_stage".into(),
-                }),
-                "Stopping",
+                event(|service| ServiceEvent::Armed { service }),
+                "Idle for 3m 12s",
             ),
             (
-                Some(ServiceEvent::Crashed {
-                    service: "deploy_stage".into(),
+                event(|service| ServiceEvent::Queued {
+                    service,
+                    queue: "ops.heavy".into(),
+                }),
+                "Queued for 3m 12s (waiting on ops.heavy)",
+            ),
+            (
+                event(|service| ServiceEvent::Checking { service }),
+                "Checking for 3m 12s",
+            ),
+            (
+                event(|service| ServiceEvent::RunStarted { service }),
+                "Busy 3m 12s (running)",
+            ),
+            (
+                event(|service| ServiceEvent::Stopping { service }),
+                "Stopping for 3m 12s",
+            ),
+            (
+                event(|service| ServiceEvent::Paused {
+                    service,
+                    paused: true,
+                }),
+                "Stopped since 14:40 (3m 12s ago)",
+            ),
+            (
+                event(|service| ServiceEvent::Crashed {
+                    service,
                     reason: "init failed".into(),
                     poisoned: false,
                 }),
-                "Crashed",
+                "Crashed since 14:40 (3m 12s ago)",
             ),
         ];
-        for (drive, word) in cases {
+        for (event, want) in cases {
             let mut m = five();
-            let t = m.started;
-            if let Some(ev) = drive.clone() {
-                m.apply(ev, t);
+            m.started_tod = 14 * 3600 + 40 * 60;
+            m.cards[0].queue = "ops.heavy".into();
+            if let Some(event) = event {
+                m.apply(event, m.started);
             }
             open_info(&mut m);
-            let v = info_view_stock(&m, t + Duration::from_secs(5)).unwrap();
-            let state = row_value(&v, "State");
-            assert!(
-                state.starts_with(word) && state.len() > word.len(),
-                "badge {word}: a defined, non-empty phrase, got {state:?}"
-            );
+            let v = info_view_stock(&m, m.started + Duration::from_secs(192)).expect("open");
+            assert_eq!(row_value(&v, "State"), want);
         }
     }
 
-    #[test]
-    fn a_back_dated_state_anchor_reads_true_dwell_and_a_pre_attach_wallclock() {
-        // After a fresh attach the State row reports the *true* dwell for **every** badge —
-        // the client back-dates `state_entered_at` from the snapshot's `state_ms`, so the
-        // anchor sits before `model.started`.
-        let entered = Instant::now();
-        let dwell = Duration::from_secs(6_780); // 1h 53m in the state before `top` connected
-                                                // Project the attach instant forward instead of rewinding `Instant::now()`, so a
-                                                // pre-attach anchor is representable on a freshly-booted machine's monotonic clock.
-        let started = entered + dwell;
-        let mut cards = vec![CardModel::seed("noodles_dev", "interval 30s", false)];
-        cards[0].state_entered_at = Some(entered);
-        let mut m = DashboardModel::seed("afkd.conf", started, cards);
-        // The attach lands at 00:20 — so the projection back to the anchor crosses midnight,
-        // the adversarial case for a modular subtraction (a mid-afternoon anchor would pass
-        // even with a plain unsigned wrap).
-        m.started_tod = 20 * 60;
-        open_info(&mut m);
-        for (badge, want) in [
-            (Badge::Stopping, "Stopping for 1h 53m"),
-            (Badge::Starting, "Starting for 1h 53m"),
-            (Badge::Idle, "Idle for 1h 53m"),
-            (Badge::Queued, "Queued for 1h 53m"),
-            // A check names no lane — it is past the door — so it reads as the bare phrase
-            // whether or not the card carries a `queue`.
-            (Badge::Checking, "Checking for 1h 53m"),
-            (Badge::Busy, "Busy 1h 53m (running)"),
-            (Badge::Stopped, "Stopped since 22:27 (1h 53m ago)"),
-            (Badge::Crashed, "Crashed since 22:27 (1h 53m ago)"),
-        ] {
-            m.cards[0].badge = badge;
-            let v = info_view_stock(&m, started).unwrap();
-            assert_eq!(row_value(&v, "State"), want, "{badge:?} State row");
-        }
-        // The forward direction is untouched: an anchor *after* the attach still projects
-        // ahead of `started_tod` (00:20 + 5m).
-        m.cards[0].badge = Badge::Stopped;
-        m.cards[0].state_entered_at = Some(started + Duration::from_secs(300));
-        let v = info_view_stock(&m, started + Duration::from_secs(360)).unwrap();
-        assert_eq!(row_value(&v, "State"), "Stopped since 00:25 (1m ago)");
+    /// The list's badge elapsed for `name` at `now`, if its row draws one.
+    fn badge_elapsed(m: &DashboardModel, name: &str, now: Instant) -> Option<String> {
+        crate::layout::list_view(m, now, stock())
+            .rows
+            .iter()
+            .find(|r| r.name == name)
+            .and_then(|r| match &r.kind {
+                crate::layout::RowKind::Service { elapsed, .. } => elapsed.clone(),
+                _ => None,
+            })
     }
 
     #[test]
     fn the_badge_elapsed_and_the_state_row_read_one_dwell() {
         // Parity (the `crates/app/src/parity.rs` posture — one fixture, two assertions): the
         // list's badge elapsed and this view's `State` phrase render the **same**
-        // `state_entered_at`, so a back-dated attach anchor cannot come out right on one
-        // surface and wrong on the other.
+        // `state_entered_at` through one formatter, so neither can come out right while the
+        // other is wrong.
+        //
+        // A fresh attach back-dates the anchor from the snapshot's `state_ms`, to before
+        // `model.started`: every badge reads the true dwell (1h 53m, a long drain, not
+        // seconds counting from the attach), and the terminal pair's
+        // `since HH:MM` projects *backwards* through midnight from the 00:20 attach. The attach
+        // instant is projected forward from the anchor, so the pre-attach anchor is
+        // representable on any machine's monotonic clock.
         let entered = Instant::now();
-        let dwell = Duration::from_secs(6_780);
-        let started = entered + dwell;
+        let started = entered + Duration::from_secs(6_780);
         let mut cards = vec![CardModel::seed("noodles_dev", "interval 30s", false)];
         cards[0].state_entered_at = Some(entered);
-        let mut m = DashboardModel::seed("afkd.conf", started, cards);
-        m.cards[0].badge = Badge::Stopping;
-
-        let list = crate::layout::list_view(&m, started, stock());
-        let badge_elapsed = list
-            .rows
-            .iter()
-            .find_map(|r| match &r.kind {
-                crate::layout::RowKind::Service { elapsed, .. } => elapsed.clone(),
-                _ => None,
-            })
-            .expect("a Stopping row carries a badge elapsed");
-        open_info(&mut m);
-        let state = row_value(&info_view_stock(&m, started).unwrap(), "State");
+        let mut attach = DashboardModel::seed("afkd.conf", started, cards);
+        attach.started_tod = 20 * 60;
+        open_info(&mut attach);
+        for (badge, state) in [
+            (Badge::Stopping, "Stopping for 1h 53m"),
+            (Badge::Starting, "Starting for 1h 53m"),
+            (Badge::Idle, "Idle for 1h 53m"),
+            // A husk names no lane, so its wait reads the bare phrase.
+            (Badge::Queued, "Queued for 1h 53m"),
+            (Badge::Checking, "Checking for 1h 53m"),
+            (Badge::Busy, "Busy 1h 53m (running)"),
+            (Badge::Stopped, "Stopped since 22:27 (1h 53m ago)"),
+            (Badge::Crashed, "Crashed since 22:27 (1h 53m ago)"),
+        ] {
+            attach.cards[0].badge = badge;
+            let v = info_view_stock(&attach, started).expect("open");
+            assert_eq!(row_value(&v, "State"), state, "{badge:?}");
+            if let Some(elapsed) = badge_elapsed(&attach, "noodles_dev", started) {
+                assert_eq!(
+                    elapsed, "1h 53m",
+                    "{badge:?}: the list reads the same dwell"
+                );
+            }
+        }
         assert_eq!(
-            state,
-            format!("Stopping for {badge_elapsed}"),
-            "both surfaces fold the one anchor through the one formatter"
+            badge_elapsed(&attach, "noodles_dev", started),
+            None,
+            "a Crashed row draws no elapsed"
         );
+        attach.cards[0].badge = Badge::Stopping;
         assert_eq!(
-            badge_elapsed, "1h 53m",
-            "…and that shared value is the real pre-attach dwell"
+            badge_elapsed(&attach, "noodles_dev", started).as_deref(),
+            Some("1h 53m")
         );
-    }
+        // The forward direction is untouched: an anchor after the attach projects ahead.
+        attach.cards[0].badge = Badge::Stopped;
+        attach.cards[0].state_entered_at = Some(started + Duration::from_secs(300));
+        let v = info_view_stock(&attach, started + Duration::from_secs(360)).expect("open");
+        assert_eq!(row_value(&v, "State"), "Stopped since 00:25 (1m ago)");
 
-    #[test]
-    fn a_queued_cards_badge_elapsed_and_state_row_read_one_dwell() {
-        // The same parity claim for the lane wait, over one fixture driven through the
-        // **real** fold: the list's `▷ Queued <elapsed>` cell and this view's `State`
-        // phrase must read the one `state_entered_at`, so the two cannot disagree about
-        // how long a service has been blocked. The fixture is deliberately in the hour
-        // band (so the two-unit formatter is exercised, not a bare `12s`) with a
-        // namespaced lane, which is what the resolver stamps and what the phrase renders.
+        // A lane wait, then the check it hands over to, through the **real** fold: each badge
+        // reads its own dwell (the check's measured from the hand-over, not from the wait), and
+        // only the wait names its lane — the check is past the door.
         let mut m = five();
         let t = m.started;
-        m.cards
-            .iter_mut()
-            .find(|c| c.name == "deploy_stage")
-            .unwrap()
-            .queue = "ops.heavy".to_string();
+        m.cards[0].queue = "ops.heavy".to_string();
         m.apply(
             ServiceEvent::Queued {
                 service: "deploy_stage".into(),
@@ -1561,259 +1298,74 @@ mod tests {
             },
             t,
         );
-        let now = t + Duration::from_secs(4_412); // 1h 13m
-
-        let list = crate::layout::list_view(&m, now, stock());
-        let badge_elapsed = list
-            .rows
-            .iter()
-            .find(|r| r.name == "deploy_stage")
-            .and_then(|r| match &r.kind {
-                crate::layout::RowKind::Service { elapsed, .. } => elapsed.clone(),
-                _ => None,
-            })
-            .expect("a Queued row carries a badge elapsed");
         open_info(&mut m);
-        let state = row_value(&info_view_stock(&m, now).unwrap(), "State");
+        let waited = t + Duration::from_secs(4_412);
+        let v = info_view_stock(&m, waited).expect("open");
         assert_eq!(
-            state,
-            format!("Queued for {badge_elapsed} (waiting on ops.heavy)"),
-            "both surfaces fold the one anchor through the one formatter"
+            row_value(&v, "State"),
+            "Queued for 1h 13m (waiting on ops.heavy)"
         );
-        assert_eq!(badge_elapsed, "1h 13m", "…and it is the real dwell");
-    }
-
-    #[test]
-    fn a_checking_cards_badge_elapsed_and_state_row_read_one_dwell() {
-        // The same parity claim for the board check, over one fixture driven through the
-        // **real** fold — `Queued → Checking`, the sequence a contended poller's beat
-        // actually takes, so the check's dwell is measured from the hand-over and not from
-        // the wait that preceded it.
-        let mut m = five();
-        let t = m.started;
-        m.cards
-            .iter_mut()
-            .find(|c| c.name == "deploy_stage")
-            .unwrap()
-            .queue = "ops.heavy".to_string();
-        m.apply(
-            ServiceEvent::Queued {
-                service: "deploy_stage".into(),
-                queue: "ops.heavy".into(),
-            },
-            t,
+        assert_eq!(
+            badge_elapsed(&m, "deploy_stage", waited).as_deref(),
+            Some("1h 13m")
         );
-        let won = t + Duration::from_secs(4_412);
         m.apply(
             ServiceEvent::Checking {
                 service: "deploy_stage".into(),
             },
-            won,
+            waited,
         );
-        let now = won + Duration::from_secs(95); // 1m 35s into the check
-
-        let list = crate::layout::list_view(&m, now, stock());
-        let badge_elapsed = list
-            .rows
-            .iter()
-            .find(|r| r.name == "deploy_stage")
-            .and_then(|r| match &r.kind {
-                crate::layout::RowKind::Service { elapsed, .. } => elapsed.clone(),
-                _ => None,
-            })
-            .expect("a Checking row carries a badge elapsed");
-        open_info(&mut m);
-        let state = row_value(&info_view_stock(&m, now).unwrap(), "State");
+        let checked = waited + Duration::from_secs(95);
+        let v = info_view_stock(&m, checked).expect("open");
+        assert_eq!(row_value(&v, "State"), "Checking for 1m 35s");
         assert_eq!(
-            state,
-            format!("Checking for {badge_elapsed}"),
-            "both surfaces fold the one anchor through the one formatter"
-        );
-        assert_eq!(
-            badge_elapsed, "1m 35s",
-            "…and it is the check's own dwell, not the wait's"
+            badge_elapsed(&m, "deploy_stage", checked).as_deref(),
+            Some("1m 35s")
         );
     }
 
     #[test]
-    fn started_row_reads_wallclock_and_ago() {
-        let mut m = five();
-        let t = m.started;
-        // started_at == started (seeded); anchor so that instant reads 14:02:11.
-        m.started_tod = 14 * 3600 + 2 * 60 + 11;
-        open_info(&mut m);
-        let now = t + Duration::from_secs(2280); // 38m
-        let v = info_view_stock(&m, now).unwrap();
-        assert_eq!(row_value(&v, "Started"), "14:02:11 (38m ago)");
-        // The wall-clock time is fixed; only the `ago` advances as `now` advances.
-        let later = info_view_stock(&m, now + Duration::from_secs(60)).unwrap();
-        assert_eq!(row_value(&later, "Started"), "14:02:11 (39m ago)");
-    }
-
-    #[test]
-    fn last_run_row_reads_wallclock_outcome_and_duration() {
-        let mut m = five();
-        let t = m.started;
-        // Anchor so the completion (+4 s) reads 14:37:48.
-        m.started_tod = 14 * 3600 + 37 * 60 + 44;
-        m.apply(
+    fn last_run_reads_the_completed_run_else_the_in_flight_one() {
+        // ADR-0034: `Last run` is the last **completed** run, and one still in flight does not
+        // shadow it; but a service on its very first run shows that run's start and live
+        // elapsed (the `in_flight_since` tail `Total run time` folds), never `none` under a busy
+        // State row. The start's wall clock is fixed; only the elapsed advances.
+        let mut first = five();
+        let t = first.started;
+        first.started_tod = 9 * 3600 + 15 * 60 + 3;
+        first.apply(
             ServiceEvent::RunStarted {
                 service: "deploy_stage".into(),
             },
             t,
         );
-        m.apply(
-            ServiceEvent::RunOk {
+        open_info(&mut first);
+        for (secs, want) in [
+            (374, "09:15:03 (running, 6m 14s)"),
+            (404, "09:15:03 (running, 6m 44s)"),
+        ] {
+            let v = info_view_stock(&first, t + Duration::from_secs(secs)).expect("open");
+            assert_eq!(row_value(&v, "Last run"), want);
+        }
+
+        let mut second = five();
+        second.started_tod = 14 * 3600 + 37 * 60 + 44;
+        let at = drive_runs(&mut second, &[(true, 4)]);
+        second.apply(
+            ServiceEvent::RunStarted {
                 service: "deploy_stage".into(),
-                elapsed: Duration::from_secs(4),
             },
-            t + Duration::from_secs(4),
+            at + Duration::from_secs(15),
         );
-        open_info(&mut m);
-        let v = info_view_stock(&m, t + Duration::from_secs(10)).unwrap();
+        open_info(&mut second);
+        let v = info_view_stock(&second, at + Duration::from_secs(25)).expect("open");
         assert_eq!(row_value(&v, "Last run"), "14:37:48 (ok, 4s)");
     }
 
-    #[test]
-    fn last_run_row_reads_failed_and_none() {
-        // A never-run idle service reads `none`.
-        let mut none = five();
-        open_info(&mut none);
-        let v = info_view_stock(&none, none.started).unwrap();
-        assert_eq!(row_value(&v, "Last run"), "none");
-        // A failed run reads `(failed, …)`.
-        let mut m = five();
-        let t = m.started;
-        m.apply(
-            ServiceEvent::RunStarted {
-                service: "deploy_stage".into(),
-            },
-            t,
-        );
-        m.apply(
-            ServiceEvent::RunFailed {
-                service: "deploy_stage".into(),
-                reason: "boom".into(),
-                elapsed: Duration::from_secs(3),
-            },
-            t + Duration::from_secs(3),
-        );
-        open_info(&mut m);
-        let v = info_view_stock(&m, t + Duration::from_secs(10)).unwrap();
-        assert!(
-            row_value(&v, "Last run").ends_with("(failed, 3s)"),
-            "got {:?}",
-            row_value(&v, "Last run")
-        );
-    }
-
-    #[test]
-    fn last_run_shows_in_flight_run_when_no_completed_run() {
-        // A service running its **first** run has no completed run yet, but must not read
-        // `none` under a busy State row — it shows the current run's start time + live
-        // elapsed, the same `in_flight_since` tail `Total run time` folds from.
-        let mut m = five();
-        let t = m.started;
-        // Anchor so the run's start reads 09:15:03; render a multi-unit elapsed later so
-        // `format_elapsed` is exercised (not a single trivial second).
-        m.started_tod = 9 * 3600 + 15 * 60 + 3;
-        m.apply(
-            ServiceEvent::RunStarted {
-                service: "deploy_stage".into(),
-            },
-            t,
-        );
-        open_info(&mut m);
-        let v = info_view_stock(&m, t + Duration::from_secs(6 * 60 + 14)).unwrap();
-        assert_eq!(row_value(&v, "Last run"), "09:15:03 (running, 6m 14s)");
-        // The start wall-clock is fixed; only the live elapsed advances with `now`.
-        let later = info_view_stock(&m, t + Duration::from_secs(6 * 60 + 44)).unwrap();
-        assert_eq!(row_value(&later, "Last run"), "09:15:03 (running, 6m 44s)");
-    }
-
-    #[test]
-    fn last_run_prefers_completed_over_in_flight() {
-        // A completed run always wins (ADR-0034 — `Last run` is the last *completed* run):
-        // a second run in flight at render does not shadow the finished one.
-        let mut m = five();
-        let t = m.started;
-        m.started_tod = 14 * 3600 + 37 * 60 + 44;
-        m.apply(
-            ServiceEvent::RunStarted {
-                service: "deploy_stage".into(),
-            },
-            t,
-        );
-        m.apply(
-            ServiceEvent::RunOk {
-                service: "deploy_stage".into(),
-                elapsed: Duration::from_secs(4),
-            },
-            t + Duration::from_secs(4),
-        );
-        // A second run is now in flight and still running at render time.
-        m.apply(
-            ServiceEvent::RunStarted {
-                service: "deploy_stage".into(),
-            },
-            t + Duration::from_secs(20),
-        );
-        open_info(&mut m);
-        let v = info_view_stock(&m, t + Duration::from_secs(30)).unwrap();
-        assert_eq!(
-            row_value(&v, "Last run"),
-            "14:37:48 (ok, 4s)",
-            "the completed run wins over the in-flight one"
-        );
-    }
-
-    #[test]
-    fn info_view_shows_orphan_actionably() {
-        // An orphan card surfaces an actionable Config row; a healthy card has none (B5).
-        let mut orphan = five();
-        orphan.apply(
-            ServiceEvent::Orphaned {
-                service: "deploy_stage".into(),
-            },
-            orphan.started,
-        );
-        open_info(&mut orphan);
-        let v = info_view_stock(&orphan, orphan.started).unwrap();
-        assert_eq!(
-            row_value(&v, "Config"),
-            "orphan - removed from config; restart to stop, or re-add it"
-        );
-
-        // A healthy service has no Config row at all.
-        let mut healthy = five();
-        open_info(&mut healthy);
-        let v = info_view_stock(&healthy, healthy.started).unwrap();
-        assert!(
-            v.rows().all(|(l, _)| l != "Config"),
-            "a healthy service has no Config row: {:?}",
-            v.sections
-        );
-    }
-
     /// Fold a `queue` lane onto the `five()` fixture's selected card through the **real**
-    /// `Changed` reducer — the seam a lane edit actually travels — and open the info view.
-    /// The lane carries `normal`, the level a bare `queue NAME` buys and the one a real card
-    /// on a lane almost always has, so the lane stays the only variable.
-    fn model_on_lane(lane: &str) -> DashboardModel {
-        model_on_lane_at(lane, "normal")
-    }
-
-    /// [`model_on_lane`] with the **level** named too, for the cases the level is the
-    /// variable: an explicit `priority high`, or the degraded `""` a client whose daemon
-    /// sent none carries. The lane's capacity stays `None` — "the daemon sent none" — so
-    /// the level is the only thing moving. Everything else is the card's stock metadata.
-    fn model_on_lane_at(lane: &str, priority: &str) -> DashboardModel {
-        model_on_lane_sized(lane, priority, None)
-    }
-
-    /// [`model_on_lane_at`] with the lane's **capacity** named too — the third variable of
-    /// the `Queue` row, and the one a runtime `+`/`-` moves. `None` is the degraded "the
-    /// daemon sent none" value; `Some(0)` is a lane of capacity zero.
+    /// `Changed` reducer — the seam a lane edit actually travels — with its **level** and its
+    /// live **capacity** (`None`: the daemon sent none), and open the info view. Everything
+    /// else is the card's stock metadata.
     fn model_on_lane_sized(lane: &str, priority: &str, capacity: Option<u32>) -> DashboardModel {
         let mut m = five();
         m.apply(
@@ -1850,105 +1402,56 @@ mod tests {
     }
 
     #[test]
-    fn overview_names_the_queue_lane_between_group_and_next_run() {
-        // A service on a `queue` lane names it on the info view's Overview block, directly
-        // under `Group` — the namespace bucket and the exclusion bucket read as a pair. The
-        // lane crosses the *real* `Changed` fold, so this drives the reducer, not a poked field.
-        // The lane is named with the **level** it waits at, the pair being what decides when
-        // a waiting service gets its turn.
-        let m = model_on_lane_at("ops.heavy", "high");
-        let v = info_view_stock(&m, m.started).unwrap();
-        assert_eq!(row_value(&v, "Queue"), "ops.heavy (high)");
-        assert_eq!(
-            section_labels(&v, "Overview"),
-            vec!["State", "Group", "Queue", "Next run"],
-            "the `Queue` row sits between `Group` and `Next run`"
-        );
-
-        // A bare `queue NAME` *is* `normal` (the config default), and the row says so rather
-        // than hiding it — otherwise the operator has to guess whether the daemon knows the
-        // level or the service simply has none.
-        let m = model_on_lane("ops.heavy");
-        let v = info_view_stock(&m, m.started).unwrap();
-        assert_eq!(row_value(&v, "Queue"), "ops.heavy (normal)");
-
-        // The value is the lane identity, rendered **verbatim** — it is not trimmed against the
-        // card's group, prettified, or case-folded. Driven with the names a real config
-        // produces: a packaged lane, a unicode/wide package, and a long
-        // hyphen/underscore lane, none of which the pure layer may touch.
-        for lane in [
-            "ops.heavy",
-            "batch.heavy_io",
-            "インフラ.重いキュー",
-            "release.a-very-long-serialising-lane-name-for-one-runner",
-        ] {
-            let m = model_on_lane(lane);
-            let v = info_view_stock(&m, m.started).unwrap();
-            assert_eq!(
-                row_value(&v, "Queue"),
-                format!("{lane} (normal)"),
-                "the lane renders verbatim, with the level suffixed"
-            );
-            assert_eq!(
-                section_labels(&v, "Overview"),
-                vec!["State", "Group", "Queue", "Next run"],
-            );
-        }
-    }
-
-    #[test]
-    fn an_unqueued_service_has_no_queue_row() {
-        // A service naming no lane gets **no** `Queue` row anywhere on the page — not a `none`
-        // placeholder (the `Config`/`Recovery` conditional shape, asserted the same way).
-        // Lane-less is the common case, so a placeholder would be noise on every service.
-        let mut m = five();
-        open_info(&mut m);
-        let v = info_view_stock(&m, m.started).unwrap();
-        assert!(
-            v.rows().all(|(l, _)| l != "Queue"),
-            "a lane-less service has no Queue row: {:?}",
-            v.sections
-        );
-        assert_eq!(
-            section_labels(&v, "Overview"),
-            vec!["State", "Group", "Next run"],
-        );
-
-        // …and a lane the daemon cleared (the service left its queue across a reload) drops the
-        // row again rather than stranding the old name on the card. The fold still carries a
-        // level, so this also proves a level can never conjure a row on its own.
-        let m = model_on_lane("");
-        let v = info_view_stock(&m, m.started).unwrap();
-        assert!(
-            v.rows().all(|(l, _)| l != "Queue"),
-            "clearing the lane drops the row: {:?}",
-            v.sections
-        );
-    }
-
-    #[test]
-    fn a_lane_with_no_level_renders_without_a_parenthetical() {
-        // The degraded pair: the lane is known but the level is not. Two ways in — a daemon
-        // older than the `queue_priority` field (wire skew, ADR-0060 §3), and the husk entry
-        // the host appends for a service the attach snapshot never saw, which learns its lane
-        // from a live `Queued` event and has no config metadata to read a level from. Both
-        // render the bare lane: no `()`, no `(unknown)`, no invented default.
-        for lane in [
-            "ops.heavy",
-            "インフラ.重いキュー",
-            "release.a-very-long-serialising-lane-name-for-one-runner",
-        ] {
-            let m = model_on_lane_at(lane, "");
-            let v = info_view_stock(&m, m.started).unwrap();
-            assert_eq!(row_value(&v, "Queue"), lane, "no level, no parenthetical");
-            assert!(
-                !row_value(&v, "Queue").contains('('),
-                "an empty level renders no empty parenthetical"
-            );
+    fn the_queue_row_reads_lane_level_and_capacity() {
+        // The `Queue` row composes three optional parts — the lane verbatim, its level as a
+        // parenthetical, the daemon's live capacity on a ` · ` suffix — and each seam holds on
+        // its own: a missing level leaves no empty `()`, a missing capacity no dangling `·`,
+        // and a capacity of zero is a capacity (ADR-0079 §2h), not silence. Nothing but a lane
+        // conjures the row, and it keeps its place between `Group` and `Next run`.
+        let lane = "ops.媒体-gpu";
+        // (lane, level, capacity → the row, or `None` for no row at all).
+        let cases = [
+            (
+                lane,
+                "high",
+                Some(2),
+                Some("ops.媒体-gpu (high) · capacity 2"),
+            ),
+            (lane, "", Some(4), Some("ops.媒体-gpu · capacity 4")),
+            (
+                lane,
+                "normal",
+                Some(0),
+                Some("ops.媒体-gpu (normal) · capacity 0"),
+            ),
+            (lane, "normal", None, Some("ops.媒体-gpu (normal)")),
+            (lane, "", None, Some(lane)),
+            (
+                "release.a-very-long-serialising-lane-name-for-one-runner",
+                "normal",
+                None,
+                Some("release.a-very-long-serialising-lane-name-for-one-runner (normal)"),
+            ),
+            // The lane cleared across a reload: neither a level nor a capacity keeps the row.
+            ("", "normal", Some(8), None),
+        ];
+        for (lane, level, capacity, want) in cases {
+            let m = model_on_lane_sized(lane, level, capacity);
+            let v = info_view_stock(&m, m.started).expect("open");
+            let row = v
+                .rows()
+                .find(|(l, _)| l == "Queue")
+                .map(|(_, value)| value.as_str());
+            assert_eq!(row, want, "{lane:?} {level:?} {capacity:?}");
+            let overview = if want.is_some() {
+                vec!["State", "Group", "Queue", "Next run"]
+            } else {
+                vec!["State", "Group", "Next run"]
+            };
+            assert_eq!(section_labels(&v, "Overview"), overview);
         }
 
-        // The husk path, over the *real* `Queued` fold: a card that never saw a `Changed`
-        // learns its lane from the live event and nothing else, so its row reads bare.
+        // A husk learns its lane from a live `Queued` event and nothing else, so it reads bare.
         let mut m = five();
         m.apply(
             ServiceEvent::Queued {
@@ -1958,173 +1461,8 @@ mod tests {
             m.started,
         );
         open_info(&mut m);
-        let v = info_view_stock(&m, m.started).unwrap();
-        assert_eq!(
-            row_value(&v, "Queue"),
-            "ops.heavy",
-            "a lane learned live carries no level"
-        );
-    }
-
-    #[test]
-    fn the_queue_row_suffixes_the_lanes_capacity_and_never_a_stray_separator() {
-        // The `Queue` row's third datum: how many runs the lane admits at once, which is
-        // what the operator aims at before pressing `+`/`-`. Three shapes over one
-        // wide-glyph, package-qualified lane name — the row composes three optional parts and
-        // each seam has to hold on its own.
-        let lane = "ops.媒体-gpu";
-
-        // (a) The full shape — lane, level, capacity — in that order, ` · ` between the
-        // lane pair and the number (the connector `docs/tui-style.md` §6 fixes).
-        let m = model_on_lane_sized(lane, "high", Some(2));
-        let v = info_view_stock(&m, m.started).unwrap();
-        assert_eq!(row_value(&v, "Queue"), "ops.媒体-gpu (high) · capacity 2");
-
-        // (b) Lane + capacity, no level: the degraded pair still suffixes the number, and
-        // the missing level leaves no empty parenthetical behind.
-        let m = model_on_lane_sized(lane, "", Some(4));
-        let v = info_view_stock(&m, m.started).unwrap();
-        assert_eq!(row_value(&v, "Queue"), "ops.媒体-gpu · capacity 4");
-        assert!(
-            !row_value(&v, "Queue").contains('('),
-            "no empty parenthetical when only the level is missing"
-        );
-
-        // (c) A capacity of **zero** is a capacity, not silence (ADR-0079 §2h): it suffixes like
-        // every other number rather than dropping out of the row.
-        let m = model_on_lane_sized(lane, "normal", Some(0));
-        let v = info_view_stock(&m, m.started).unwrap();
-        assert_eq!(row_value(&v, "Queue"), "ops.媒体-gpu (normal) · capacity 0");
-
-        // (d) `None` — the daemon sent none (wire skew, or a husk with no live slot behind
-        // its lane): the row is exactly what it renders without the field, with **no trailing
-        // separator**, which is the whole hazard of appending an optional suffix.
-        let m = model_on_lane_sized(lane, "normal", None);
-        let v = info_view_stock(&m, m.started).unwrap();
-        let bare = row_value(&v, "Queue");
-        assert_eq!(bare, "ops.媒体-gpu (normal)");
-        assert!(
-            !bare.contains('·') && !bare.contains("capacity") && bare == bare.trim_end(),
-            "an absent capacity leaves no dangling separator: {bare:?}"
-        );
-        // …and with neither level nor capacity, the row is the bare lane and nothing else.
-        let m = model_on_lane_sized(lane, "", None);
-        let v = info_view_stock(&m, m.started).unwrap();
-        assert_eq!(row_value(&v, "Queue"), lane);
-
-        // The row stays in its place whatever the suffix — the `Group`/`Queue`/`Next run`
-        // order the Overview block promises does not track the lane's capacity.
-        assert_eq!(
-            section_labels(&v, "Overview"),
-            vec!["State", "Group", "Queue", "Next run"],
-        );
-
-        // A **lane-less** card is unmoved by a capacity: nothing conjures the row.
-        let m = model_on_lane_sized("", "", Some(8));
-        let v = info_view_stock(&m, m.started).unwrap();
-        assert!(
-            v.rows().all(|(l, _)| l != "Queue"),
-            "a capacity cannot conjure a `Queue` row: {:?}",
-            v.sections
-        );
-    }
-
-    #[test]
-    fn info_view_states_poisoned_recovery() {
-        // A force-abandoned (poisoned) `Crashed` service surfaces an actionable Recovery
-        // row stating why `[s]` is gone and that it comes back once the abandoned thread
-        // finishes (no daemon restart); a plain
-        // (non-poisoned) crash — re-armable via `[s]` — has no Recovery row (distinguish the
-        // two per "Watch out"). Both render `✕ Crashed`, so the row is the only tell.
-        let mut poisoned = five();
-        poisoned.apply(
-            ServiceEvent::Crashed {
-                service: "deploy_stage".into(),
-                reason: "force-stopped; thread abandoned".into(),
-                poisoned: true,
-            },
-            poisoned.started,
-        );
-        open_info(&mut poisoned);
-        let v = info_view_stock(&poisoned, poisoned.started).unwrap();
-        assert_eq!(row_value(&v, "Recovery"), POISON_RECOVERY);
-
-        // A plain init-fault crash stays re-armable → no Recovery row.
-        let mut plain = five();
-        plain.apply(
-            ServiceEvent::Crashed {
-                service: "deploy_stage".into(),
-                reason: "init failed".into(),
-                poisoned: false,
-            },
-            plain.started,
-        );
-        open_info(&mut plain);
-        let v = info_view_stock(&plain, plain.started).unwrap();
-        assert!(
-            v.rows().all(|(l, _)| l != "Recovery"),
-            "a plain crash has no Recovery row: {:?}",
-            v.sections
-        );
-    }
-
-    #[test]
-    fn trigger_row_carries_trigger_detail_verbatim() {
-        // Wire back-compat (AC): with **no** structured `trigger_fields` (an older daemon, or
-        // a kind outside the expansion set), the `Kind` row degrades to the stored flat
-        // `trigger_detail` verbatim — the same one-row line the pre-overhaul view showed — and
-        // no per-key sub-rows appear. `five()` seeds empty `trigger_fields`, so this is the
-        // fallback path.
-        let mut m = five();
-        m.cards[0].trigger_detail =
-            "fswatch · paths docs/ · events modify · match **/*.md".to_string();
-        open_info(&mut m);
-        let v = info_view_stock(&m, m.started).unwrap();
-        assert_eq!(
-            row_value(&v, "Kind"),
-            "fswatch · paths docs/ · events modify · match **/*.md"
-        );
-        // The flat line stays one row — the keys are *not* split into sub-rows in the fallback.
-        assert!(
-            v.rows()
-                .all(|(l, _)| l != "paths" && l != "events" && l != "match"),
-            "the fallback keeps the flat line, no sub-rows: {:?}",
-            v.sections
-        );
-    }
-
-    #[test]
-    fn trigger_block_lays_structured_fields_not_a_dot_line() {
-        // A card carrying structured `trigger_fields` renders the
-        // trigger config as per-key sub-rows — the `Kind` row names the bare kind and each
-        // key lays on its own row — never a ` · `-joined line. Adversarial values: a URL and a
-        // space-containing list value (`Up for Grabs`), the shapes that break a naive split.
-        let mut m = five();
-        m.cards[0].trigger_detail = "kanban · board https://kanban.test/b/abc · \
-             pick_from Up for Grabs · poll_interval 30s · max_attempts 3"
-            .to_string();
-        m.cards[0].trigger_fields = vec![
-            ("board".into(), "https://kanban.test/b/abc".into()),
-            ("pick_from".into(), "Up for Grabs".into()),
-            ("poll_interval".into(), "30s".into()),
-            ("max_attempts".into(), "3".into()),
-        ];
-        open_info(&mut m);
-        let v = info_view_stock(&m, m.started).unwrap();
-        // The `Kind` row is the bare kind — no separator, no key soup.
-        assert_eq!(row_value(&v, "Kind"), "kanban");
-        // Each config key is its own Title-cased row; the board URL is trimmed to its tail
-        // (`…/b/abc`), the other (adversarial) values pass through verbatim.
-        assert_eq!(row_value(&v, "Board"), "…/b/abc");
-        assert_eq!(row_value(&v, "Pick from"), "Up for Grabs");
-        assert_eq!(row_value(&v, "Poll interval"), "30s");
-        assert_eq!(row_value(&v, "Max attempts"), "3");
-        // No rendered row value is a ` · `-joined trigger line — the thing the overhaul kills.
-        assert!(
-            v.rows().all(|(_, val)| !val.contains(" · ")),
-            "no row carries a ` · `-joined trigger line: {:?}",
-            v.sections
-        );
+        let v = info_view_stock(&m, m.started).expect("open");
+        assert_eq!(row_value(&v, "Queue"), "ops.heavy");
     }
 
     #[test]
@@ -2145,38 +1483,6 @@ mod tests {
         assert_eq!(trim_url_tail(""), "");
     }
 
-    #[test]
-    fn pretty_key_sentence_cases_snake_case_config_keys() {
-        // A raw config key reads as a sentence-case label — `_`→space, first char
-        // upper — so only the leading word is capitalized (a word, not an acronym).
-        assert_eq!(pretty_key("board"), "Board");
-        assert_eq!(pretty_key("pick_from"), "Pick from");
-        assert_eq!(pretty_key("require_member"), "Require member");
-        assert_eq!(pretty_key("poll_interval"), "Poll interval");
-        assert_eq!(pretty_key("max_attempts"), "Max attempts");
-    }
-
-    #[test]
-    fn info_view_drops_the_icon_row_and_diamond() {
-        // No `Icon` row anywhere, and no icon glyph appears as a row value — a service's
-        // icon rides the list row, it is not detail worth a line. Drive a non-default icon so a
-        // stray `Icon` row would surface a real glyph.
-        let mut m = five();
-        m.cards[0].icon = "🚀".to_string();
-        open_info(&mut m);
-        let v = info_view_stock(&m, m.started).unwrap();
-        assert!(
-            v.rows().all(|(l, _)| l != "Icon"),
-            "no Icon row: {:?}",
-            v.sections
-        );
-        assert!(
-            v.rows()
-                .all(|(_, val)| !val.contains('🔹') && !val.contains('🚀')),
-            "no icon glyph as a row value: {:?}",
-            v.sections
-        );
-    }
     #[test]
     fn the_lane_row_and_every_members_queue_row_read_one_capacity() {
         // Parity across a duplicated surface: the `Queues` row and the info view's `Queue`

@@ -146,65 +146,6 @@ impl LogSeam {
 mod tests {
     use super::*;
 
-    /// A fixed stamp — the ring's ordering/eviction is date-agnostic, so one instant
-    /// serves every test entry.
-    fn stamp() -> StampTime {
-        StampTime {
-            year: 2026,
-            month: 6,
-            day: 26,
-            hour: 17,
-            minute: 42,
-            second: 9,
-            millis: 123,
-        }
-    }
-
-    /// A `LogEntry` carrying `text` at the fixed stamp — the test writer.
-    fn entry(text: &str) -> LogEntry {
-        LogEntry {
-            stamp: stamp(),
-            text: text.into(),
-            node: None,
-        }
-    }
-
-    /// Collect the retained entries' text, oldest → newest — the test reader.
-    fn texts(ring: &LogRing) -> Vec<String> {
-        ring.iter().map(|e| e.text.clone()).collect()
-    }
-
-    #[test]
-    fn pushes_retain_order_until_capacity() {
-        let mut ring = LogRing::new(3);
-        assert!(ring.is_empty());
-        ring.push(entry("a"));
-        ring.push(entry("b"));
-        ring.push(entry("c"));
-        assert_eq!(texts(&ring), vec!["a", "b", "c"]);
-        assert_eq!(ring.len(), 3);
-    }
-
-    #[test]
-    fn wraps_by_evicting_the_oldest() {
-        let mut ring = LogRing::new(3);
-        for v in ["a", "b", "c", "d", "e"] {
-            ring.push(entry(v));
-        }
-        // Only the three newest survive, oldest → newest (drop-oldest).
-        assert_eq!(texts(&ring), vec!["c", "d", "e"]);
-        assert_eq!(ring.len(), 3);
-    }
-
-    #[test]
-    fn zero_capacity_is_clamped_to_one() {
-        let mut ring = LogRing::new(0);
-        assert_eq!(ring.capacity(), 1);
-        ring.push(entry("x"));
-        ring.push(entry("y"));
-        assert_eq!(texts(&ring), vec!["y"]);
-    }
-
     /// A realistic in-progress `run.log` tail: a narration line, an escape-stripped build line,
     /// a unicode/wide path, an empty line, and a long line — the classes a real mid-run log
     /// carries across the seam.
@@ -218,139 +159,112 @@ mod tests {
         ]
     }
 
-    /// Fold `lines` through `seam`, returning the texts it admitted — the ring's-eye view.
-    fn admitted(seam: &mut LogSeam, lines: &[String]) -> Vec<String> {
-        lines
-            .iter()
-            .filter(|t| seam.admit(t))
-            .cloned()
-            .collect::<Vec<_>>()
+    fn lines(texts: &[&str]) -> Vec<String> {
+        texts.iter().map(|t| t.to_string()).collect()
     }
 
     #[test]
-    fn a_disarmed_seam_admits_everything() {
-        // The steady state (and a not-busy backfill's state): nothing is ever filtered, so a
-        // service that legitimately repeats a line keeps every copy.
-        let mut seam = LogSeam::default();
-        let repeated = vec!["polling…".to_string(); 4];
-        assert_eq!(admitted(&mut seam, &repeated), repeated);
-    }
-
-    #[test]
-    fn an_armed_seam_drops_the_overlapping_suffix_and_then_disarms() {
-        // The live stream replays a contiguous **suffix** of the backfilled tail (the
-        // `[register, disk-read]` window) and then continues with new lines. The suffix is
-        // dropped; every genuinely new line survives, in order.
+    fn the_seam_drops_exactly_the_replayed_overlap() {
         let tail = tail();
-        let mut seam = LogSeam::default();
-        seam.arm(tail.clone());
-
-        // The client registered after the first two lines were written, so the live stream
-        // starts at index 2.
-        let mut live: Vec<String> = tail[2..].to_vec();
-        live.push("    Finished release [optimized] target(s) in 41.20s".into());
-        live.push("[builder] done".into());
-
-        assert_eq!(
-            admitted(&mut seam, &live),
-            vec![
-                "    Finished release [optimized] target(s) in 41.20s".to_string(),
-                "[builder] done".to_string(),
-            ],
-            "exactly the replayed overlap is dropped, the new lines pass",
-        );
-        assert!(matches!(seam, LogSeam::Disarmed), "and the guard disarms");
-    }
-
-    #[test]
-    fn a_zero_overlap_stream_drops_nothing_and_disarms_on_the_first_line() {
-        // The common case: the client registers *after* the last tailed line was written, so
-        // nothing overlaps. The very first live line mismatches, disarming the guard — even
-        // though a later line coincidentally repeats a tailed one.
-        let tail = tail();
-        let mut seam = LogSeam::default();
-        seam.arm(tail.clone());
-
-        let live = vec![
-            "    Finished release [optimized] target(s) in 41.20s".to_string(),
-            tail[0].clone(), // a genuine repeat, arriving after the guard is gone
-        ];
-        assert_eq!(admitted(&mut seam, &live), live, "nothing is filtered");
-        assert!(matches!(seam, LogSeam::Disarmed));
-    }
-
-    #[test]
-    fn a_repeated_text_tail_drops_the_right_count_not_the_right_index() {
-        // The poll-loop shape the content key is weakest on: a tail whose lines are not
-        // distinct. `admit` pops through the **first** occurrence, so it drops exactly as many
-        // lines as overlapped — the count is right even though the matched index is not the
-        // one the line was written at.
-        let tail: Vec<String> = vec![
-            "waiting for the lock…".into(),
-            "waiting for the lock…".into(),
-            "waiting for the lock…".into(),
-        ];
-        let mut seam = LogSeam::default();
-        seam.arm(tail.clone());
-
-        // Two of the three overlapped; then the loop breaks out with a new line.
-        let live = vec![
-            "waiting for the lock…".to_string(),
-            "waiting for the lock…".to_string(),
-            "lock acquired".to_string(),
-        ];
-        assert_eq!(
-            admitted(&mut seam, &live),
-            vec!["lock acquired".to_string()],
-            "both overlapping repeats dropped, the new line kept",
-        );
-        assert!(
-            matches!(seam, LogSeam::Disarmed),
-            "the break-out line disarmed the guard, stranding the third remembered repeat",
-        );
-
-        // The honest weakness, pinned: had the loop polled once MORE before breaking out, that
-        // third live line would have matched the third remembered repeat and been over-dropped
-        // — never duplicated, but one line short. This is the cost of a content key (see
-        // `LogSeam`); an offset/sequence key would be exact.
-        let mut weak = LogSeam::default();
-        weak.arm(tail);
-        let over_polled = vec!["waiting for the lock…".to_string(); 4];
-        assert_eq!(
-            admitted(&mut weak, &over_polled),
-            vec!["waiting for the lock…".to_string()],
-            "three remembered repeats swallow three live ones — one poll's worth short; only \
-             the fourth survives, and only because the guard is exhausted by then",
-        );
-    }
-
-    #[test]
-    fn arming_with_nothing_leaves_the_seam_disarmed() {
-        // An empty in-progress `run.log` (a run that has emitted nothing yet) arms no guard,
-        // so the first live line is admitted rather than measured against an empty tail.
-        let mut seam = LogSeam::default();
-        seam.arm(Vec::new());
-        assert!(matches!(seam, LogSeam::Disarmed));
-        assert!(seam.admit("[builder] first output"));
-    }
-
-    #[test]
-    fn arm_remembers_only_the_newest_guard_lines() {
-        // A chatty run's whole `LOG_RING_CAPACITY` tail is not remembered: the guard keeps the
-        // newest `SEAM_GUARD_LINES`, so an old line is admitted (it can no longer be in the
-        // overlap window) while a recent one is still filtered.
-        let texts: Vec<String> = (0..SEAM_GUARD_LINES + 50)
+        let finished = "    Finished release [optimized] target(s) in 41.20s";
+        let waiting = "waiting for the lock…";
+        // A chatty run's whole tail, past what the guard remembers.
+        let chatty: Vec<String> = (0..SEAM_GUARD_LINES + 50)
             .map(|i| format!("line {i}"))
             .collect();
-        let mut seam = LogSeam::default();
-        seam.arm(texts.clone());
-        let LogSeam::Armed { expect } = &seam else {
-            panic!("armed");
-        };
-        assert_eq!(expect.len(), SEAM_GUARD_LINES);
+        let newest = chatty.last().expect("a last line").clone();
+        let with_new = |from: usize, new: &[&str]| [&tail[from..], &lines(new)[..]].concat();
 
-        // The newest remembered line is filtered; then the guard is exhausted and disarms.
-        assert!(!seam.admit(texts.last().expect("a last line")));
-        assert!(matches!(seam, LogSeam::Disarmed));
+        // (case, the backfill the seam is armed with (`None`: never armed), the live lines →
+        // the lines admitted, whether the guard is still armed after them).
+        type Case = (
+            &'static str,
+            Option<Vec<String>>,
+            Vec<String>,
+            Vec<String>,
+            bool,
+        );
+        let cases: Vec<Case> = vec![
+            (
+                "a disarmed seam keeps every copy of a repeated line",
+                None,
+                vec!["polling…".into(); 4],
+                vec!["polling…".into(); 4],
+                false,
+            ),
+            (
+                "the replayed suffix drops and the new lines pass",
+                Some(tail.clone()),
+                with_new(2, &[finished, "[builder] done"]),
+                lines(&[finished, "[builder] done"]),
+                false,
+            ),
+            (
+                "a partly replayed suffix keeps the guard armed",
+                Some(tail.clone()),
+                tail[1..3].to_vec(),
+                vec![],
+                true,
+            ),
+            (
+                "no overlap: the first line disarms, so a later repeat passes",
+                Some(tail.clone()),
+                vec![finished.into(), tail[0].clone()],
+                vec![finished.into(), tail[0].clone()],
+                false,
+            ),
+            (
+                "a repeated-text tail drops as many lines as overlapped",
+                Some(vec![waiting.into(); 3]),
+                lines(&[waiting, waiting, "lock acquired"]),
+                lines(&["lock acquired"]),
+                false,
+            ),
+            // The honest weakness of a content key (see `LogSeam`): one poll more and the
+            // third remembered repeat swallows a live one — one line short, never doubled.
+            (
+                "an over-polled repeat over-drops by the remembered count",
+                Some(vec![waiting.into(); 3]),
+                vec![waiting.into(); 4],
+                lines(&[waiting]),
+                false,
+            ),
+            (
+                "an empty backfill arms nothing",
+                Some(vec![]),
+                lines(&["[builder] first output"]),
+                lines(&["[builder] first output"]),
+                false,
+            ),
+            (
+                "a line older than the remembered guard passes",
+                Some(chatty.clone()),
+                lines(&["line 0"]),
+                lines(&["line 0"]),
+                false,
+            ),
+            (
+                "the newest remembered line drops and exhausts the guard",
+                Some(chatty),
+                vec![newest],
+                vec![],
+                false,
+            ),
+        ];
+        for (case, guard, live, want, armed_after) in cases {
+            let mut seam = LogSeam::default();
+            let arms = guard.as_ref().is_some_and(|g| !g.is_empty());
+            if let Some(guard) = guard {
+                seam.arm(guard);
+            }
+            assert_eq!(matches!(seam, LogSeam::Armed { .. }), arms, "{case}: armed");
+            let got: Vec<String> = live.iter().filter(|t| seam.admit(t)).cloned().collect();
+            assert_eq!(got, want, "{case}: admitted");
+            assert_eq!(
+                matches!(seam, LogSeam::Armed { .. }),
+                armed_after,
+                "{case}: armed after"
+            );
+        }
     }
 }

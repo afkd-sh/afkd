@@ -219,104 +219,51 @@ mod tests {
 
     use super::*;
 
-    /// Every role resolves under both coloured arms and under none of `Plain`, so a new
-    /// role cannot be added with only half a table (the `match`es are exhaustive, but
-    /// this pins the `Plain` leg too).
+    /// Every role's spelling on every arm: the ANSI column is the 16-colour render that
+    /// predates the switch, the RGB column the hexes `docs/tui-style.md` §5 quotes, and
+    /// `Plain` spells nothing — except through `always_hue`, which falls back to ANSI so the
+    /// one caller painting under `NO_COLOR` stays byte-identical.
     #[test]
-    fn every_role_resolves_in_both_coloured_arms_and_in_neither_plain_one() {
+    fn every_role_spells_its_contract_colour_on_every_arm() {
         let roles = [
-            Hue::Accent,
-            Hue::AccentDim,
-            Hue::Caution,
-            Hue::Alarm,
-            Hue::Ok,
-            Hue::Idle,
-            Hue::Muted,
-            Hue::Bright,
-            Hue::Selection,
-            Hue::Inherit,
+            (Hue::Accent, Color::Cyan, Color::Rgb(0x2e, 0xb8, 0xf8)),
+            // The pre-run tier aliases the accent at sixteen colours (no darker cyan).
+            (Hue::AccentDim, Color::Cyan, Color::Rgb(0x29, 0x8a, 0xb9)),
+            (Hue::Caution, Color::Yellow, Color::Rgb(0xd2, 0x99, 0x22)),
+            (Hue::Alarm, Color::Red, Color::Rgb(0xf8, 0x51, 0x49)),
+            (Hue::Ok, Color::Green, Color::Rgb(0x3f, 0xb9, 0x50)),
+            (Hue::Idle, Color::Gray, Color::Rgb(0xb1, 0xba, 0xc4)),
+            (Hue::Muted, Color::DarkGray, Color::Rgb(0x8b, 0x94, 0x9e)),
+            (Hue::Bright, Color::White, Color::Rgb(0xf0, 0xf6, 0xfc)),
+            (
+                Hue::Selection,
+                Color::Indexed(24),
+                Color::Rgb(0x0d, 0x4a, 0x63),
+            ),
+            // The connector's non-choice: the terminal's own fg in both coloured arms.
+            (Hue::Inherit, Color::Reset, Color::Reset),
         ];
-        for role in roles {
+        for (role, ansi, rgb) in roles {
             assert_eq!(Palette::Plain.hue(role), None, "{role:?} under Plain");
-            assert!(
-                Palette::Ansi.hue(role).is_some(),
-                "{role:?} has no ANSI spelling"
+            assert_eq!(Palette::Ansi.hue(role), Some(ansi), "{role:?} under Ansi");
+            assert_eq!(Palette::Rgb.hue(role), Some(rgb), "{role:?} under Rgb");
+            assert_eq!(
+                Palette::Plain.always_hue(role),
+                ansi,
+                "{role:?} always, Plain"
             );
-            assert!(
-                Palette::Rgb.hue(role).is_some(),
-                "{role:?} has no RGB spelling"
+            assert_eq!(
+                Palette::Ansi.always_hue(role),
+                ansi,
+                "{role:?} always, Ansi"
             );
+            assert_eq!(Palette::Rgb.always_hue(role), rgb, "{role:?} always, Rgb");
         }
-    }
-
-    /// The ANSI arm is the render that predates the switch: these are the literals the
-    /// shell's own assertions still name.
-    #[test]
-    fn the_ansi_arm_spells_the_sixteen_colour_render_it_replaced() {
-        assert_eq!(Palette::Ansi.hue(Hue::Accent), Some(Color::Cyan));
-        // The pre-run tier is the accent itself here — stated as the alias it is, so the
-        // 16-colour render is provably unmoved by the role's arrival rather than
-        // coincidentally equal to what it painted before.
-        assert_eq!(Palette::Ansi.hue(Hue::AccentDim), Some(Color::Cyan));
+        // `on()` is exactly "not `Plain`" — the predicate every `if color` became.
         assert_eq!(
-            Palette::Ansi.hue(Hue::AccentDim),
-            Palette::Ansi.hue(Hue::Accent)
+            [Palette::Plain, Palette::Ansi, Palette::Rgb].map(Palette::on),
+            [false, true, true]
         );
-        assert_eq!(Palette::Ansi.hue(Hue::Caution), Some(Color::Yellow));
-        assert_eq!(Palette::Ansi.hue(Hue::Alarm), Some(Color::Red));
-        assert_eq!(Palette::Ansi.hue(Hue::Ok), Some(Color::Green));
-        assert_eq!(Palette::Ansi.hue(Hue::Idle), Some(Color::Gray));
-        assert_eq!(Palette::Ansi.hue(Hue::Muted), Some(Color::DarkGray));
-        assert_eq!(Palette::Ansi.hue(Hue::Bright), Some(Color::White));
-        assert_eq!(Palette::Ansi.hue(Hue::Selection), Some(Color::Indexed(24)));
-    }
-
-    #[test]
-    fn the_rgb_arm_spells_the_hexes_the_style_contract_quotes() {
-        assert_eq!(
-            Palette::Rgb.hue(Hue::Accent),
-            Some(Color::Rgb(0x2e, 0xb8, 0xf8))
-        );
-        assert_eq!(
-            Palette::Rgb.hue(Hue::AccentDim),
-            Some(Color::Rgb(0x29, 0x8a, 0xb9))
-        );
-        assert_eq!(
-            Palette::Rgb.hue(Hue::Caution),
-            Some(Color::Rgb(0xd2, 0x99, 0x22))
-        );
-        assert_eq!(
-            Palette::Rgb.hue(Hue::Alarm),
-            Some(Color::Rgb(0xf8, 0x51, 0x49))
-        );
-        assert_eq!(
-            Palette::Rgb.hue(Hue::Ok),
-            Some(Color::Rgb(0x3f, 0xb9, 0x50))
-        );
-        assert_eq!(
-            Palette::Rgb.hue(Hue::Idle),
-            Some(Color::Rgb(0xb1, 0xba, 0xc4))
-        );
-        assert_eq!(
-            Palette::Rgb.hue(Hue::Muted),
-            Some(Color::Rgb(0x8b, 0x94, 0x9e))
-        );
-        assert_eq!(
-            Palette::Rgb.hue(Hue::Bright),
-            Some(Color::Rgb(0xf0, 0xf6, 0xfc))
-        );
-        assert_eq!(
-            Palette::Rgb.hue(Hue::Selection),
-            Some(Color::Rgb(0x0d, 0x4a, 0x63))
-        );
-    }
-
-    /// `Inherit` is the terminal's own fg in **both** coloured arms: the connector's
-    /// non-choice survives the depth switch untinted.
-    #[test]
-    fn inherit_stays_the_terminals_own_foreground_in_both_arms() {
-        assert_eq!(Palette::Ansi.hue(Hue::Inherit), Some(Color::Reset));
-        assert_eq!(Palette::Rgb.hue(Hue::Inherit), Some(Color::Reset));
     }
 
     /// No coloured arm reuses one triple for two roles: ten meanings, ten spellings — bar
@@ -368,98 +315,47 @@ mod tests {
         );
     }
 
-    /// The ungated resolution keeps the 16-colour spelling under `Plain`, so the one
-    /// caller that paints a hue under `NO_COLOR` stays byte-identical, and still swaps to
-    /// the 24-bit table under `Rgb`.
+    /// `auto` reads `COLORTERM`, tolerating case and surrounding whitespace; the two
+    /// explicit words ignore it; and the setting word itself is afkd's own grammar, matched
+    /// exactly, so a misspelling is a stamped fault rather than a silent guess. A config that
+    /// never names the key gets the 16-colour render it painted before.
     #[test]
-    fn always_hue_falls_back_to_the_ansi_spelling_under_plain() {
-        assert_eq!(Palette::Plain.always_hue(Hue::Muted), Color::DarkGray);
-        assert_eq!(Palette::Ansi.always_hue(Hue::Muted), Color::DarkGray);
-        assert_eq!(
-            Palette::Rgb.always_hue(Hue::Muted),
-            Color::Rgb(0x8b, 0x94, 0x9e)
-        );
-        // And it agrees with `hue` wherever `hue` yields anything at all.
-        for depth in [Palette::Ansi, Palette::Rgb] {
-            assert_eq!(depth.hue(Hue::Muted), Some(depth.always_hue(Hue::Muted)));
-        }
-    }
-
-    /// `on()` is exactly "not `Plain`" — the predicate every `if color` became.
-    #[test]
-    fn on_is_true_for_both_coloured_arms_only() {
-        assert!(!Palette::Plain.on());
-        assert!(Palette::Ansi.on());
-        assert!(Palette::Rgb.on());
-    }
-
-    /// The default depth is the 16-colour render, so a config that never mentions the
-    /// key paints exactly what it painted before.
-    #[test]
-    fn the_default_depth_is_ansi() {
-        assert_eq!(Palette::default(), Palette::Ansi);
-    }
-
-    /// `auto` reads `COLORTERM`, tolerating case and surrounding whitespace; anything
-    /// that is not a truecolor advertisement stays on the 16-colour arm.
-    #[test]
-    fn from_setting_resolves_auto_against_colorterm() {
-        let advertises = ["truecolor", "24bit", "TrueColor", "  truecolor  ", "24BIT"];
-        for var in advertises {
+    fn from_setting_reads_the_three_words_against_colorterm() {
+        use Palette::{Ansi, Rgb};
+        // (setting, COLORTERM → depth, or `None` for a fault).
+        type Case = (&'static str, Option<&'static [u8]>, Option<Palette>);
+        let cases: [Case; 22] = [
+            ("auto", Some(b"truecolor"), Some(Rgb)),
+            ("auto", Some(b"24bit"), Some(Rgb)),
+            ("auto", Some(b"TrueColor"), Some(Rgb)),
+            ("auto", Some(b"  truecolor  "), Some(Rgb)),
+            ("auto", Some(b"24BIT"), Some(Rgb)),
+            ("auto", Some(b""), Some(Ansi)),
+            ("auto", Some(b"256color"), Some(Ansi)),
+            ("auto", Some(b"truecolour"), Some(Ansi)),
+            ("auto", Some(b"24"), Some(Ansi)),
+            ("auto", None, Some(Ansi)),
+            // A non-UTF-8 value is lossily read and simply does not match.
+            ("auto", Some(b"true\xffcolor"), Some(Ansi)),
+            ("ansi", Some(b"truecolor"), Some(Ansi)),
+            ("ansi", None, Some(Ansi)),
+            ("truecolor", Some(b""), Some(Rgb)),
+            ("truecolor", None, Some(Rgb)),
+            ("", Some(b"truecolor"), None),
+            ("Truecolor", Some(b"truecolor"), None),
+            (" truecolor", Some(b"truecolor"), None),
+            ("truecolour", Some(b"truecolor"), None),
+            ("ANSI", Some(b"truecolor"), None),
+            ("Auto", Some(b"truecolor"), None),
+            ("rgb", Some(b"truecolor"), None),
+        ];
+        for (word, var, want) in cases {
             assert_eq!(
-                from_setting("auto", Some(OsStr::new(var))),
-                Some(Palette::Rgb),
-                "COLORTERM={var:?} advertises 24-bit colour"
+                from_setting(word, var.map(OsStr::from_bytes)),
+                want,
+                "{word:?} with COLORTERM={var:?}"
             );
         }
-        let quiet = ["", "   ", "256color", "xterm-256color", "truecolour", "24"];
-        for var in quiet {
-            assert_eq!(
-                from_setting("auto", Some(OsStr::new(var))),
-                Some(Palette::Ansi),
-                "COLORTERM={var:?} does not advertise 24-bit colour"
-            );
-        }
-        assert_eq!(from_setting("auto", None), Some(Palette::Ansi));
-
-        // A non-UTF-8 value is lossily read and simply does not match.
-        let mangled = OsStr::from_bytes(b"true\xffcolor");
-        assert_eq!(from_setting("auto", Some(mangled)), Some(Palette::Ansi));
-    }
-
-    /// The two explicit words ignore the environment entirely — `auto` is the only
-    /// value that consults it.
-    #[test]
-    fn the_explicit_words_ignore_colorterm() {
-        for var in [None, Some(OsStr::new("truecolor")), Some(OsStr::new(""))] {
-            assert_eq!(from_setting("ansi", var), Some(Palette::Ansi));
-            assert_eq!(from_setting("truecolor", var), Some(Palette::Rgb));
-        }
-    }
-
-    /// The setting word is afkd's own grammar: matched exactly, no case folding and no
-    /// trimming, so a misspelling is a stamped fault rather than a silent guess.
-    #[test]
-    fn from_setting_rejects_anything_but_the_three_words() {
-        for word in [
-            "",
-            " ",
-            "Truecolor",
-            "TRUECOLOR",
-            "truecolour",
-            " truecolor",
-            "truecolor ",
-            "ANSI",
-            "Auto",
-            "rgb",
-            "256color",
-            "yes",
-        ] {
-            assert_eq!(
-                from_setting(word, Some(OsStr::new("truecolor"))),
-                None,
-                "{word:?} is not a colour depth"
-            );
-        }
+        assert_eq!(Palette::default(), Ansi);
     }
 }

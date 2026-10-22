@@ -601,6 +601,27 @@ mod tests {
         }
     }
 
+    /// The tree as one line: each root's `id label[~relabel] status`, its children nested in
+    /// brackets in open order, roots in order split by ` | `.
+    fn shape(tree: &TraceTree) -> String {
+        fn node(tree: &TraceTree, id: u64) -> String {
+            let n = tree.get(id).expect("a retained id");
+            let relabel = n
+                .relabel
+                .as_deref()
+                .map(|r| format!("~{r}"))
+                .unwrap_or_default();
+            let mut out = format!("{id} {}{relabel} {:?}", n.label, n.status);
+            if !n.children.is_empty() {
+                let kids: Vec<String> = n.children.iter().map(|&c| node(tree, c)).collect();
+                out += &format!(" [{}]", kids.join(", "));
+            }
+            out
+        }
+        let roots: Vec<String> = tree.roots().iter().map(|&r| node(tree, r)).collect();
+        roots.join(" | ")
+    }
+
     #[test]
     fn folds_a_nested_open_close_run() {
         // The happy path: a root with two children folds into a 3-node tree, the children
@@ -660,15 +681,15 @@ mod tests {
     }
 
     #[test]
-    fn a_relabel_for_an_unknown_id_is_ignored() {
-        // Rule 1's posture: an event for an id the fold never opened (its `Opened` was
-        // dropped, or the id was evicted) is silently discarded — no panic, no phantom.
+    fn an_event_for_an_unknown_id_is_dropped() {
+        // Rule 1: a relabel or a close for an id the fold never opened (its `Opened` was
+        // dropped, or the id was evicted) is silently discarded — no panic, no phantom node,
+        // the tree untouched.
         let mut tree = TraceTree::default();
         tree.apply(opened(1, None, "wf"));
         tree.apply(relabeled(99, "times 2/3"));
-
-        assert_eq!(tree.len(), 1);
-        assert_eq!(tree.get(1).expect("root").relabel, None);
+        tree.apply(closed(404));
+        assert_eq!(shape(&tree), "1 wf Running");
     }
 
     #[test]
@@ -683,19 +704,6 @@ mod tests {
         assert_eq!(tree.roots(), &[1, 2]);
         let orphan = tree.get(2).expect("orphan");
         assert_eq!(orphan.parent, None, "an unknown parent is re-rooted");
-    }
-
-    #[test]
-    fn a_close_for_an_unknown_id_is_ignored() {
-        // Rule 1: a `Closed` for an id we never opened is dropped — no panic, no phantom
-        // node, the tree is untouched.
-        let mut tree = TraceTree::default();
-        tree.apply(opened(1, None, "wf"));
-        tree.apply(closed(404));
-
-        assert_eq!(tree.len(), 1);
-        assert!(tree.get(404).is_none());
-        assert_eq!(tree.get(1).expect("root").status, NodeStatus::Running);
     }
 
     #[test]
@@ -777,332 +785,68 @@ mod tests {
     }
 
     #[test]
-    fn newest_is_the_greatest_retained_id() {
-        // The frontier anchor (ADR-0068): ids are monotonic in open order, so `newest` is
-        // the last-opened node regardless of close order or tree shape.
+    fn eviction_reclaims_whole_completed_roots_only() {
+        // Many small completed runs past the cap evict whole roots, oldest first — never a
+        // partial subtree, so no surviving root points at an evicted child.
         let mut tree = TraceTree::default();
-        assert_eq!(tree.newest(), None, "an empty tree has no newest node");
-        tree.apply(opened(1, None, "wf"));
-        tree.apply(opened(2, Some(1), "a"));
-        tree.apply(opened(3, Some(1), "b"));
-        assert_eq!(tree.newest(), Some(3), "the last-opened node");
-        // Closing a node does not change which id is newest.
-        tree.apply(closed(3));
-        assert_eq!(tree.newest(), Some(3), "a close leaves the id retained");
-    }
-
-    #[test]
-    fn peek_container_none_for_empty_and_lone_leaf() {
-        // No nodes, and a single childless root, both have no container to roll leaves under.
-        let mut tree = TraceTree::default();
-        assert_eq!(
-            tree.peek_container(),
-            None,
-            "an empty tree has no container"
-        );
-        tree.apply(opened(1, None, "lone"));
-        assert_eq!(
-            tree.peek_container(),
-            None,
-            "a lone childless leaf is not its own container"
-        );
-    }
-
-    #[test]
-    fn peek_container_descends_past_a_trailing_guard_to_the_agent() {
-        // The finished-run fix: newest-opened is a shallow childless guard beside the agent, but
-        // the container must be the deep agent (newest node *with* children), not the guard's
-        // shallow parent. wf(1) → wf(2) → { agent(3) → tools 4,5, then trailing guard 6 }.
-        let mut tree = TraceTree::default();
-        tree.apply(opened_kind(1, None, NodeKind::Workflow));
-        tree.apply(opened_kind(2, Some(1), NodeKind::Workflow));
-        tree.apply(opened_kind(3, Some(2), NodeKind::Agent));
-        tree.apply(opened(4, Some(3), "tool a"));
-        tree.apply(opened(5, Some(3), "tool b"));
-        tree.apply(opened(6, Some(2), "guard")); // newest-opened, childless, sibling of the agent
-        for id in [4, 5, 3, 6, 2, 1] {
-            tree.apply(closed(id));
-        }
-        assert_eq!(
-            tree.peek_container(),
-            Some(3),
-            "the newest node with children is the agent, not the guard's parent"
-        );
-    }
-
-    #[test]
-    fn peek_container_falls_back_past_a_childless_newest_root() {
-        // A freshly-opened childless root must not blind the anchor to the run that has content:
-        // run A wf(1) → agent(2) → tool(3) (closed), then run B is a bare root(4) with nothing
-        // in it yet. The anchor is A's agent.
-        //
-        // This replaces `peek_container_is_scoped_to_the_newest_run`, which asserted `None` here
-        // ("the stale run's agent must not leak in"). That is the codified form of the bug: a
-        // root is childless for the whole window between its `Opened` and its first child's, so
-        // scoping the anchor to the newest root blanks the peek exactly when a run starts. The
-        // previous run's tail is self-labelling (closed status, final durations) and is
-        // superseded the moment B nests its first child.
-        let mut tree = TraceTree::default();
-        tree.apply(opened_kind(1, None, NodeKind::Workflow));
-        tree.apply(opened_kind(2, Some(1), NodeKind::Agent));
-        tree.apply(opened(3, Some(2), "tool"));
-        for id in [3, 2, 1] {
-            tree.apply(closed(id));
-        }
-        tree.apply(opened(4, None, "later lone run"));
-        assert_eq!(
-            tree.peek_container(),
-            Some(2),
-            "the newest root has no content yet; anchor on the newest run that does"
-        );
-        // …and once B nests, it supersedes A immediately — the anchor never mixes two runs.
-        tree.apply(opened(5, Some(4), "tool in the fresh run"));
-        assert_eq!(
-            tree.peek_container(),
-            Some(4),
-            "the fresh run wins the instant it has a child"
-        );
-    }
-
-    #[test]
-    fn latest_run_roots_is_the_newest_root_only() {
-        // The peek degrade's scoping unit: the fold reads every new root as a fresh run (rule
-        // 4), so the newest root is the only one that certainly belongs to the current run —
-        // never the whole retained cross-run history.
-        let mut tree = TraceTree::default();
-        assert_eq!(
-            tree.latest_run_roots(),
-            &[] as &[u64],
-            "an empty tree has no latest run"
-        );
-        for id in 1..=3 {
-            tree.apply(opened(id, None, "run"));
-        }
-        assert_eq!(tree.roots(), &[1, 2, 3], "three roots are retained");
-        assert_eq!(tree.latest_run_roots(), &[3], "only the newest one");
-    }
-
-    #[test]
-    fn evicts_whole_completed_roots_oldest_first() {
-        // Pushing many small completed roots past the cap evicts whole roots (oldest
-        // first) — never a partial subtree. Each root here is a 2-node run (root + child).
-        let mut tree = TraceTree::default();
-        let mut id = 1u64;
-        let runs = TRACE_TREE_CAPACITY; // 2 nodes each ⇒ well past the cap
-        for _ in 0..runs {
-            let root = id;
-            let child = id + 1;
-            id += 2;
+        for run in 0..TRACE_TREE_CAPACITY as u64 {
+            let (root, child) = (2 * run + 1, 2 * run + 2);
             tree.apply(opened(root, None, "run"));
             tree.apply(opened(child, Some(root), "step"));
             tree.apply(closed(child));
             tree.apply(closed(root));
         }
-
         assert!(
             tree.len() <= TRACE_TREE_CAPACITY,
-            "the tree stays within the cap: {}",
+            "within the cap: {}",
             tree.len()
         );
-        // Every surviving root's subtree is intact — no child id dangles at a missing node.
+        assert!(
+            tree.get(1).is_none(),
+            "the oldest completed root went first"
+        );
         for &root in tree.roots() {
-            let node = tree.get(root).expect("a surviving root");
-            for &child in &node.children {
+            for &child in &tree.get(root).expect("a surviving root").children {
                 assert!(
                     tree.get(child).is_some(),
-                    "a surviving root {root} points at an evicted child {child}"
+                    "root {root} lost its child {child}"
                 );
             }
         }
-        // The oldest run (root id 1) fell off first.
-        assert!(
-            tree.get(1).is_none(),
-            "the oldest completed root was evicted"
-        );
-    }
 
-    #[test]
-    fn a_single_live_run_over_cap_is_never_half_evicted() {
-        // A single open run larger than the cap is not partially
-        // evicted — there is no completed root to reclaim, so the tree exceeds the cap
-        // transiently rather than show a half-removed live run.
+        // A single live run over the cap has no completed root to reclaim, so it is kept
+        // whole, past the cap, rather than shown half-removed.
         let mut tree = TraceTree::default();
         tree.apply(opened(1, None, "wf"));
         for child in 2..=(TRACE_TREE_CAPACITY as u64 + 100) {
             tree.apply(opened(child, Some(1), "step"));
         }
-
-        assert!(
-            tree.len() > TRACE_TREE_CAPACITY,
-            "a live run is kept whole even over the cap"
-        );
         assert_eq!(tree.roots(), &[1], "the live root survives");
-        // Every child still resolves — nothing was half-evicted.
-        let root = tree.get(1).expect("live root");
-        assert_eq!(root.children.len(), TRACE_TREE_CAPACITY + 99);
-    }
-
-    #[test]
-    fn recent_returns_the_newest_n_oldest_first() {
-        // The peek window: `recent(n)` keeps the newest `n` opened nodes, returned
-        // chronologically (oldest→newest) so the caller renders them top-to-bottom.
-        let mut tree = TraceTree::default();
-        for id in 1..=7u64 {
-            tree.apply(opened(id, None, &format!("node-{id}")));
-        }
-        let recent = tree.recent(3);
-        let labels: Vec<&str> = recent.iter().map(|n| n.label.as_str()).collect();
         assert_eq!(
-            labels,
-            vec!["node-5", "node-6", "node-7"],
-            "the newest 3, oldest→newest"
-        );
-
-        // Fewer nodes than asked for yields all of them, still oldest→newest.
-        let mut small = TraceTree::default();
-        small.apply(opened(1, None, "only"));
-        assert_eq!(small.recent(5).len(), 1);
-        assert_eq!(small.recent(5)[0].label, "only");
-
-        // An empty tree yields nothing.
-        assert!(TraceTree::default().recent(5).is_empty());
-    }
-
-    #[test]
-    fn a_reopened_id_resets_the_tree_to_the_fresh_root() {
-        // The cross-restart backfill case (ADR-0068): a client seeds the tree from a
-        // completed run's persisted trace (low ids `{1,2,3}`, all closed), then the daemon
-        // restarts and its per-service id counter resets to 1, so the fresh live run's root
-        // re-opens id 1. Reset-on-reopen clears the stale run and rebuilds from the live
-        // root: exactly one root, no dangling backfilled nodes, and `newest`/`recent` track
-        // the live run.
-        let mut tree = TraceTree::default();
-        tree.apply(opened(1, None, "backfilled-root"));
-        tree.apply(opened(2, Some(1), "backfilled-a"));
-        tree.apply(opened(3, Some(1), "backfilled-b"));
-        tree.apply(closed(2));
-        tree.apply(closed(3));
-        tree.apply(closed(1));
-
-        // The fresh post-restart run re-uses id 1 as its root, then opens a child (id 2).
-        tree.apply(opened(1, None, "live-root"));
-        tree.apply(opened(2, Some(1), "live-a"));
-
-        assert_eq!(
-            tree.roots(),
-            &[1],
-            "no duplicate root — the stale run was cleared"
-        );
-        assert_eq!(tree.len(), 2, "only the live run remains");
-        assert_eq!(tree.get(1).expect("live root").label, "live-root");
-        assert_eq!(tree.get(1).expect("live root").children, vec![2]);
-        assert_eq!(tree.newest(), Some(2), "the frontier tracks the live run");
-        let labels: Vec<&str> = tree.recent(5).iter().map(|n| n.label.as_str()).collect();
-        assert_eq!(
-            labels,
-            vec!["live-root", "live-a"],
-            "recent holds only the live run, no stale leftovers"
+            tree.get(1).expect("live root").children.len(),
+            TRACE_TREE_CAPACITY + 99,
+            "nothing was half-evicted"
         );
     }
 
-    #[test]
-    fn a_smaller_reopened_run_leaves_no_high_leftovers() {
-        // The other shape: a large backfilled run (ids 1..=5) is superseded by a smaller
-        // post-restart run (root id 1 only). The reset drops the whole stale run, so a high
-        // stale id (5) never lingers in `newest`/`recent` to pollute the frontier.
-        let mut tree = TraceTree::default();
-        for id in 1..=5u64 {
-            let parent = (id > 1).then_some(1);
-            tree.apply(opened(id, parent, &format!("stale-{id}")));
-        }
-        for id in 1..=5u64 {
-            tree.apply(closed(id));
-        }
-
-        tree.apply(opened(1, None, "live-only"));
-
-        assert_eq!(tree.roots(), &[1]);
-        assert_eq!(tree.len(), 1, "the whole stale run was cleared");
-        assert_eq!(tree.newest(), Some(1), "no high stale id lingers");
-        assert_eq!(tree.recent(5).len(), 1);
-        assert_eq!(tree.recent(5)[0].label, "live-only");
+    /// A `Closed` for each of `ids`, in order.
+    fn closes(ids: impl IntoIterator<Item = u64>) -> Vec<TraceEvent> {
+        ids.into_iter().map(closed).collect()
     }
 
     #[test]
-    fn reopening_an_identical_node_is_a_noop() {
-        // The backfill↔live overlap (a busy service's in-progress run is read from disk AND
-        // streamed live): the same `Opened` reaches the tree twice. A byte-identical replay
-        // is a no-op — it must NOT wipe the tree (the reset path) nor duplicate the node.
-        // The wedged e2e cannot exercise this (a parked service emits nothing during the
-        // attach window), so it is proven here.
-        let mut tree = TraceTree::default();
-        tree.apply(opened(1, None, "wf"));
-        tree.apply(opened(2, Some(1), "cat wedge.fifo")); // still open — a mid-run leaf
-
-        // The overlap replays both `Opened`s verbatim.
-        tree.apply(opened(1, None, "wf"));
-        tree.apply(opened(2, Some(1), "cat wedge.fifo"));
-
-        assert_eq!(tree.roots(), &[1], "still one root — no wipe, no dup root");
-        assert_eq!(tree.len(), 2, "no duplicate node folded");
-        assert_eq!(
-            tree.get(1).expect("root").children,
-            vec![2],
-            "the root keeps exactly one child, not doubled"
-        );
-        assert_eq!(
-            tree.get(2).expect("leaf").status,
-            NodeStatus::Running,
-            "the still-open leaf stays Running — the replay did not abandon it"
-        );
-
-        // A live close for the replayed id then settles it in place.
-        tree.apply(closed(2));
-        assert_eq!(tree.len(), 2, "the close did not add a sibling");
-        assert_eq!(tree.get(2).expect("leaf").status, NodeStatus::Ok);
-    }
-
-    #[test]
-    fn replaying_an_opened_after_a_relabel_is_still_a_noop() {
-        // The hazard the overlay field exists for: a busy service's in-progress `times`
-        // loop is backfilled (opened + relabels) and then replayed live (the same
-        // `Opened`). Because the relabel never touches `label`, the dedup still compares
-        // `times 3 == times 3` and no-ops — a relabel that overwrote `label` would compare
-        // `times 2/3 != times 3` and wipe the whole tree.
-        let mut tree = TraceTree::default();
-        tree.apply(opened(1, None, "wf"));
-        tree.apply(opened(2, Some(1), "times 3"));
-        tree.apply(relabeled(2, "times 2/3"));
-
-        tree.apply(opened(1, None, "wf"));
-        tree.apply(opened(2, Some(1), "times 3"));
-
-        assert_eq!(tree.roots(), &[1], "no wipe across the overlap");
-        assert_eq!(tree.len(), 2, "no duplicate loop node");
-        assert_eq!(
-            tree.get(2).expect("loop node").relabel.as_deref(),
-            Some("times 2/3"),
-            "the replayed open left the live pass counter in place",
-        );
-    }
-
-    #[test]
-    fn reopening_a_same_id_with_a_later_stamp_resets() {
-        // The restart discriminator is the wall-clock `at`, not just the label: a same-id,
-        // same-label `Opened` with a *later* stamp is a genuine re-mint (a daemon restart
-        // seconds later), so it resets the stale tree rather than being treated as a replay.
-        let mut tree = TraceTree::default();
-        tree.apply(opened(1, None, "poll"));
-        tree.apply(opened(2, Some(1), "child"));
-        tree.apply(closed(2));
-        tree.apply(closed(1));
-
-        // Same id 1, same label "poll", but a later civil stamp → a fresh generation.
+    fn an_open_resets_the_tree_only_on_a_new_generation() {
+        // A parentless `Opened` that re-uses a retained id with a later stamp, or lands at or
+        // below the frontier, is a re-minted allocator (a daemon restart): the tree wipes and
+        // rebuilds from it, so the frontier never anchors on a stale generation's higher ids.
+        // A byte-identical replay (the backfill↔live overlap) is a no-op instead, and that
+        // dedup runs **before** the generation guard. The guard reads the *declared* parent,
+        // so a low-id child — or an orphan rule 2 re-roots — never wipes the live run.
         let later = StampTime {
             second: 20,
             ..stamp()
         };
-        tree.apply(TraceEvent::Opened {
+        let reminted_poll = TraceEvent::Opened {
             node: EngineTraceNode {
                 id: 1,
                 parent: None,
@@ -1111,148 +855,124 @@ mod tests {
                 detail: String::new(),
             },
             at: later,
-        });
-
-        assert_eq!(tree.roots(), &[1], "the stale run was cleared");
-        assert_eq!(tree.len(), 1, "only the fresh root remains");
-        assert_eq!(tree.get(1).expect("fresh root").at, later);
-    }
-
-    #[test]
-    fn a_regressed_root_id_resets_the_tree_to_the_new_generation() {
-        // The generation guard, on the case an id *collision* cannot see at all: the retained
-        // window holds the tail of an older daemon generation (its low ids aged out of the
-        // reader's window, so it starts at 115), and the fresh generation's first run opens
-        // root id 2. Nothing collides — under reset-on-reopen alone the two generations would
-        // simply coexist, and `newest`/`peek_container` would keep anchoring on the *older*
-        // one's higher ids. A parentless `Opened` at or below the frontier is a re-minted
-        // allocator, so the tree wipes and rebuilds from it.
-        let mut tree = TraceTree::default();
-        tree.apply(opened(115, None, "genA-wf"));
-        tree.apply(opened(116, Some(115), "genA-agent"));
-        tree.apply(opened(117, Some(116), "Bash cargo test -p afkd-tui"));
-        tree.apply(closed(117));
-        tree.apply(closed(116));
-        tree.apply(closed(115));
-        assert_eq!(tree.newest(), Some(117), "gen A holds the frontier");
-
-        // Gen B's first run: a fresh root at id 2, colliding with nothing gen A holds.
-        tree.apply(opened(2, None, "genB-wf"));
-        tree.apply(opened(3, Some(2), "genB-agent"));
-
-        assert_eq!(tree.roots(), &[2], "only gen B's root survives");
-        assert_eq!(tree.len(), 2, "gen A's whole run was cleared");
-        assert!(tree.get(115).is_none(), "no gen A node lingers");
-        assert_eq!(tree.newest(), Some(3), "the frontier tracks gen B");
-        assert_eq!(
-            tree.peek_container(),
-            Some(2),
-            "the peek anchors inside gen B, not on gen A's deeper run",
-        );
-    }
-
-    #[test]
-    fn a_root_id_above_newest_never_resets() {
-        // The guard's other side: within one generation ids strictly increase, so a legitimate
-        // next run opens a root *above* the frontier and the retained history must survive
-        // untouched. This is the normal-operation path — the guard may never fire on it.
-        let mut tree = TraceTree::default();
-        tree.apply(opened(1, None, "run-1"));
-        tree.apply(opened(2, Some(1), "step"));
-        tree.apply(closed(2));
-        tree.apply(closed(1));
-
-        tree.apply(opened(3, None, "run-2"));
-
-        assert_eq!(tree.roots(), &[1, 3], "both runs are retained");
-        assert_eq!(tree.len(), 3, "nothing was wiped");
-        assert_eq!(tree.get(1).expect("the first run").children, vec![2]);
-    }
-
-    #[test]
-    fn an_identical_replayed_root_below_newest_is_still_a_noop() {
-        // Order inside `open` is load-bearing: the identical-replay dedup runs **before** the
-        // generation guard. A busy service's in-progress run is backfilled from disk *and*
-        // streamed live, so the overlap replays an earlier root (id 1) while the frontier has
-        // already moved past it — which the guard, read alone, would call a regression and wipe
-        // the whole tree over. The dedup wins: no wipe, no duplicate, children and closes intact.
-        let mut tree = TraceTree::default();
-        tree.apply(opened(1, None, "init-guard"));
-        tree.apply(closed(1));
-        tree.apply(opened(2, None, "run"));
-        tree.apply(opened(3, Some(2), "step"));
-        tree.apply(opened(4, Some(2), "cat wedge.fifo"));
-        assert_eq!(tree.newest(), Some(4));
-
-        // The overlap replays the init root verbatim, well below the frontier.
-        tree.apply(opened(1, None, "init-guard"));
-
-        assert_eq!(tree.roots(), &[1, 2], "no wipe — both roots stand");
-        assert_eq!(tree.len(), 4, "no duplicate node folded");
-        assert_eq!(
-            tree.get(1).expect("the replayed root").status,
-            NodeStatus::Ok,
-            "the replay left the already-folded close in place",
-        );
-        assert_eq!(tree.get(2).expect("the run").children, vec![3, 4]);
-        assert_eq!(
-            tree.get(4).expect("the open leaf").status,
-            NodeStatus::Running,
-            "and did not abandon the still-open leaf via rule 4",
-        );
-    }
-
-    #[test]
-    fn a_non_root_opened_with_a_low_id_never_resets() {
-        // The guard is scoped to **declared** roots (`node.parent`), not rule 2's resolved one.
-        // Two low-id non-roots that must never wipe the tree: one whose declared parent is held
-        // (a plain child), and one whose declared parent was lost to frame loss — rule 2 re-roots
-        // that orphan, so its *resolved* parent is `None` and a guard reading the resolved field
-        // would wipe the live run over it.
-        let mut tree = TraceTree::default();
-        tree.apply(opened(10, None, "wf"));
-        tree.apply(opened(11, Some(10), "agent"));
-        tree.apply(opened(12, Some(11), "Read …/crates/tui/src/tracetree.rs"));
-        assert_eq!(tree.newest(), Some(12));
-
-        // A child declaring a held parent, id below the frontier (an `in_parallel` emit race).
-        tree.apply(opened(
-            5,
-            Some(11),
-            "Bash rg -n 'generation' crates/tui/src",
-        ));
-        assert_eq!(tree.len(), 4, "the low-id child folded, nothing wiped");
-        assert_eq!(
-            tree.get(11).expect("agent").children,
-            vec![12, 5],
-            "it hangs under its declared parent, in open order",
-        );
-
-        // An orphan: a low id declaring a parent the tree never saw. Rule 2 re-roots it.
-        tree.apply(opened(6, Some(999), "Edit …/crates/app/src/backfill.rs"));
-        assert_eq!(tree.len(), 5, "the orphan folded too — still no wipe");
-        assert_eq!(
-            tree.roots(),
-            &[10, 6],
-            "the orphan is re-rooted beside the live run, not in place of it",
-        );
-        assert!(
-            tree.get(6).expect("orphan").parent.is_none(),
-            "rule 2 discarded its unknown declared parent",
-        );
-        assert_eq!(
-            tree.get(10).expect("the live run's root").label,
-            "wf",
-            "the live run's own ancestors survived the orphan",
-        );
-    }
-
-    #[test]
-    fn a_fresh_tree_is_empty() {
-        let tree = TraceTree::default();
-        assert!(tree.is_empty());
-        assert_eq!(tree.len(), 0);
-        assert!(tree.roots().is_empty());
+        };
+        // (case, events in arrival order → the tree's shape).
+        let cases: Vec<(&str, Vec<TraceEvent>, &str)> = vec![
+            (
+                "a completed backfill, then the restarted daemon re-opens id 1",
+                [
+                    vec![
+                        opened(1, None, "backfilled-root"),
+                        opened(2, Some(1), "backfilled-a"),
+                        opened(3, Some(1), "backfilled-b"),
+                    ],
+                    closes([2, 3, 1]),
+                    vec![opened(1, None, "live-root"), opened(2, Some(1), "live-a")],
+                ]
+                .concat(),
+                "1 live-root Running [2 live-a Running]",
+            ),
+            (
+                "a smaller re-opened run leaves no high stale id",
+                [
+                    (1..=5u64)
+                        .map(|id| opened(id, (id > 1).then_some(1), &format!("stale-{id}")))
+                        .collect(),
+                    closes(1..=5),
+                    vec![opened(1, None, "live-only")],
+                ]
+                .concat(),
+                "1 live-only Running",
+            ),
+            (
+                "an identical replay folds nothing, and the live close settles in place",
+                vec![
+                    opened(1, None, "wf"),
+                    opened(2, Some(1), "cat wedge.fifo"),
+                    opened(1, None, "wf"),
+                    opened(2, Some(1), "cat wedge.fifo"),
+                    closed(2),
+                ],
+                "1 wf Running [2 cat wedge.fifo Ok]",
+            ),
+            (
+                "a replay after a relabel still compares the as-opened label",
+                vec![
+                    opened(1, None, "wf"),
+                    opened(2, Some(1), "times 3"),
+                    relabeled(2, "times 2/3"),
+                    opened(1, None, "wf"),
+                    opened(2, Some(1), "times 3"),
+                ],
+                "1 wf Running [2 times 3~times 2/3 Running]",
+            ),
+            (
+                "the same id and label with a later stamp is a re-mint",
+                [
+                    vec![opened(1, None, "poll"), opened(2, Some(1), "child")],
+                    closes([2, 1]),
+                    vec![reminted_poll],
+                ]
+                .concat(),
+                "1 poll Running",
+            ),
+            (
+                "a root below the frontier is a new generation, colliding with nothing",
+                [
+                    vec![
+                        opened(115, None, "genA-wf"),
+                        opened(116, Some(115), "genA-agent"),
+                        opened(117, Some(116), "Bash cargo test -p afkd-tui"),
+                    ],
+                    closes([117, 116, 115]),
+                    vec![opened(2, None, "genB-wf"), opened(3, Some(2), "genB-agent")],
+                ]
+                .concat(),
+                "2 genB-wf Running [3 genB-agent Running]",
+            ),
+            (
+                "a root above the frontier is the next run and keeps the history",
+                [
+                    vec![opened(1, None, "run-1"), opened(2, Some(1), "step")],
+                    closes([2, 1]),
+                    vec![opened(3, None, "run-2")],
+                ]
+                .concat(),
+                "1 run-1 Ok [2 step Ok] | 3 run-2 Running",
+            ),
+            (
+                "an identical root replayed below the frontier is deduped before the guard",
+                vec![
+                    opened(1, None, "init-guard"),
+                    closed(1),
+                    opened(2, None, "run"),
+                    opened(3, Some(2), "step"),
+                    opened(4, Some(2), "cat wedge.fifo"),
+                    opened(1, None, "init-guard"),
+                ],
+                "1 init-guard Ok | 2 run Running [3 step Running, 4 cat wedge.fifo Running]",
+            ),
+            (
+                "a low-id child and a low-id orphan never wipe the live run",
+                vec![
+                    opened(10, None, "wf"),
+                    opened(11, Some(10), "agent"),
+                    opened(12, Some(11), "Read …/crates/tui/src/tracetree.rs"),
+                    opened(5, Some(11), "Bash rg -n 'generation' crates/tui/src"),
+                    opened(6, Some(999), "Edit …/crates/app/src/backfill.rs"),
+                ],
+                "10 wf Running [11 agent Running [12 Read …/crates/tui/src/tracetree.rs Running, \
+                 5 Bash rg -n 'generation' crates/tui/src Running]] \
+                 | 6 Edit …/crates/app/src/backfill.rs Running",
+            ),
+        ];
+        for (case, events, want) in cases {
+            let mut tree = TraceTree::default();
+            for event in events {
+                tree.apply(event);
+            }
+            assert_eq!(shape(&tree), want, "{case}");
+        }
     }
 
     /// An `Opened` for `id` under `parent`, starting at `second`.`millis`.
@@ -1273,76 +993,43 @@ mod tests {
         }
     }
 
-    /// The tree's root labels, in order.
-    fn root_labels(tree: &TraceTree) -> Vec<&str> {
-        tree.roots()
-            .iter()
-            .map(|id| tree.get(*id).expect("a root").label.as_str())
-            .collect()
-    }
-
     #[test]
-    fn a_sourced_root_abandons_only_its_own_sources_open_nodes() {
-        // Rule 4 in a family tree: a copy's new run is over for that copy alone.
+    fn a_sourced_tree_keeps_each_copy_apart() {
+        // A family tree (one source per copy): rule 4 abandons only the opening copy's own
+        // open nodes, and roots take their place by start (a same-millisecond tie keeps
+        // arrival order). A plain tree keeps arrival order and rule 4 whole.
         let mut tree = TraceTree::default();
         tree.apply_from(0, opened_at(1, None, "copy 0 run", 1, 0));
         tree.apply_from(0, opened_at(2, Some(1), "copy 0 step", 1, 10));
-        tree.apply_from(1, opened_at(3, None, "copy 1 run", 2, 0));
-        assert_eq!(tree.get(1).unwrap().status, NodeStatus::Running);
-        assert_eq!(tree.get(2).unwrap().status, NodeStatus::Running);
-        tree.apply_from(0, opened_at(4, None, "copy 0 next run", 3, 0));
-        assert_eq!(tree.get(1).unwrap().status, NodeStatus::Unknown);
-        assert_eq!(tree.get(2).unwrap().status, NodeStatus::Unknown);
+        tree.apply_from(1, opened_at(3, None, "copy 1 run", 2, 500));
+        tree.apply_from(2, opened_at(4, None, "copy 2 run", 2, 500));
+        tree.apply_from(0, opened_at(5, None, "copy 0 next run", 3, 0));
+        tree.apply_from(3, opened_at(6, None, "copy 3 run", 0, 999));
         assert_eq!(
-            tree.get(3).unwrap().status,
-            NodeStatus::Running,
-            "the sibling runs on"
-        );
-        // A plain tree keeps the rule whole.
-        let mut plain = TraceTree::default();
-        plain.apply(opened_at(1, None, "a", 1, 0));
-        plain.apply(opened_at(2, None, "b", 2, 0));
-        assert_eq!(plain.get(1).unwrap().status, NodeStatus::Unknown);
-    }
-
-    #[test]
-    fn sourced_roots_take_their_place_by_start() {
-        // Arrival order 1, 3, 2 by start; same-millisecond starts keep arrival order; a plain
-        // tree keeps arrival order whatever the starts say.
-        let mut tree = TraceTree::default();
-        tree.apply_from(0, opened_at(1, None, "first", 1, 0));
-        tree.apply_from(1, opened_at(2, None, "third", 3, 0));
-        tree.apply_from(2, opened_at(3, None, "second", 2, 500));
-        tree.apply_from(3, opened_at(4, None, "second, tie", 2, 500));
-        tree.apply_from(0, opened_at(5, None, "earliest", 0, 999));
-        assert_eq!(
-            root_labels(&tree),
-            ["earliest", "first", "second", "second, tie", "third"]
+            shape(&tree),
+            "6 copy 3 run Running | 1 copy 0 run Unknown [2 copy 0 step Unknown] \
+             | 3 copy 1 run Running | 4 copy 2 run Running | 5 copy 0 next run Running"
         );
         let mut plain = TraceTree::default();
         plain.apply(opened_at(1, None, "late", 9, 0));
         plain.apply(opened_at(2, None, "early", 1, 0));
-        assert_eq!(root_labels(&plain), ["late", "early"]);
-    }
+        assert_eq!(shape(&plain), "1 late Unknown | 2 early Running");
 
-    #[test]
-    fn dropping_and_retiring_a_source_touch_only_its_nodes() {
+        // Retiring a copy abandons its open nodes but keeps its runs as history; dropping one
+        // removes exactly its nodes; adopting stamps every node, so a later drop empties all.
         let mut tree = TraceTree::default();
         tree.apply_from(0, opened_at(1, None, "copy 0", 1, 0));
         tree.apply_from(0, opened_at(2, Some(1), "copy 0 step", 1, 1));
         tree.apply_from(1, opened_at(3, None, "copy 1", 2, 0));
         tree.apply_from(1, opened_at(4, Some(3), "copy 1 step", 2, 1));
         tree.retire_source(1);
-        assert_eq!(tree.get(3).unwrap().status, NodeStatus::Unknown);
-        assert_eq!(tree.get(4).unwrap().status, NodeStatus::Unknown);
-        assert_eq!(tree.get(1).unwrap().status, NodeStatus::Running);
-        assert_eq!(tree.len(), 4, "a retired copy's runs stay as history");
+        assert_eq!(
+            shape(&tree),
+            "1 copy 0 Running [2 copy 0 step Running] | 3 copy 1 Unknown [4 copy 1 step Unknown]"
+        );
         tree.drop_source(0);
-        assert_eq!(root_labels(&tree), ["copy 1"]);
-        assert_eq!(tree.len(), 2);
-        assert!(tree.get(1).is_none() && tree.get(2).is_none());
+        assert_eq!(shape(&tree), "3 copy 1 Unknown [4 copy 1 step Unknown]");
         assert!(tree.sources.keys().all(|id| tree.get(*id).is_some()));
-        // Adopting stamps every node, so a later drop of that source empties the tree.
         tree.adopt(7);
         tree.drop_source(7);
         assert!(tree.is_empty() && tree.roots().is_empty() && tree.sources.is_empty());

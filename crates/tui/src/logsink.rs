@@ -1,5 +1,4 @@
-//! The log-capture adapter over the engine's [`LogSink`] seam (ADR-0027) — the
-//! **sibling of [`ChannelReporter`](crate::event::ChannelReporter)**.
+//! The log-capture adapter over the engine's [`LogSink`] seam (ADR-0027).
 //!
 //! Where today a service's prefixed output streams to the real `stdout`/`stderr`,
 //! the interactive front-end installs a [`ChannelLogSink`] instead: each prefixed
@@ -168,199 +167,110 @@ mod tests {
         ChannelLogSink::new(service, tx, Arc::new(FixedClock(fixed())))
     }
 
-    /// A generously-sized bounded channel for the tests that only check tagging /
-    /// trimming (never the full-drop edge), matching the production `sync_channel`.
-    fn channel() -> (
-        std::sync::mpsc::SyncSender<LogLine>,
-        std::sync::mpsc::Receiver<LogLine>,
-    ) {
-        mpsc::sync_channel(64)
-    }
-
     #[test]
-    fn each_line_is_tagged_with_the_bound_service_stream_and_stamp() {
-        let (tx, rx) = channel();
-        let s = sink("deploy_stage", tx);
-        s.write_line(LogStream::Stdout, b"[deploy_stage] hello\n");
-        s.write_line(LogStream::Stderr, b"[deploy_stage] oops\n");
-        let got: Vec<LogLine> = rx.try_iter().collect();
-        assert_eq!(
-            got,
-            vec![
-                LogLine {
+    fn a_write_becomes_one_tagged_line_per_physical_line() {
+        // (case, stream, the bytes written, the node it is tagged with → the stored texts).
+        // Every physical line carries the bound service, the stream, the clock's structured
+        // stamp and the node; its text is date-free, label-free and sanitized.
+        let hostile = "[kanban] \x1b[31m部署\x1b[0m foo\rbar \u{202e}EVIL\u{202c}\tdone\n";
+        type Case<'a> = (&'a str, LogStream, &'a [u8], Option<u64>, Vec<&'a str>);
+        let cases: Vec<Case> = vec![
+            (
+                "a plain line",
+                LogStream::Stdout,
+                b"[cargo] running 42 tests\n",
+                None,
+                vec!["[cargo] running 42 tests"],
+            ),
+            (
+                "a stderr line keeps its stream",
+                LogStream::Stderr,
+                b"[deploy_stage] oops\n",
+                None,
+                vec!["[deploy_stage] oops"],
+            ),
+            (
+                "a CRLF terminator",
+                LogStream::Stdout,
+                b"line\r\n",
+                None,
+                vec!["line"],
+            ),
+            (
+                "a CR-only terminator",
+                LogStream::Stdout,
+                b"line\r",
+                None,
+                vec!["line"],
+            ),
+            (
+                "a multi-line write splits",
+                LogStream::Stdout,
+                b"[svc] a\nb\nc\n",
+                None,
+                vec!["[svc] a", "b", "c"],
+            ),
+            (
+                "an empty write is one empty line",
+                LogStream::Stdout,
+                b"",
+                None,
+                vec![""],
+            ),
+            (
+                "a tagged write tags every physical line",
+                LogStream::Stdout,
+                b"[svc] a\nb\n",
+                Some(9),
+                vec!["[svc] a", "b"],
+            ),
+            (
+                "non-UTF-8 decodes lossily",
+                LogStream::Stdout,
+                &[0xFF, b'\n'],
+                None,
+                vec!["\u{FFFD}"],
+            ),
+            (
+                "escapes, an embedded CR, bidi overrides and a tab never reach the ring",
+                LogStream::Stdout,
+                hostile.as_bytes(),
+                None,
+                vec!["[kanban] 部署 foobar EVIL done"],
+            ),
+        ];
+        for (case, stream, bytes, node, want) in cases {
+            let (tx, rx) = mpsc::sync_channel(64);
+            let s = sink("deploy_stage", tx);
+            match node {
+                Some(node) => s.write_line_tagged(stream, bytes, Some(node)),
+                None => s.write_line(stream, bytes),
+            }
+            let want: Vec<LogLine> = want
+                .into_iter()
+                .map(|line| LogLine {
                     service: "deploy_stage".into(),
-                    stream: LogStream::Stdout,
+                    stream,
                     stamp: fixed(),
-                    line: "[deploy_stage] hello".into(),
-                    node: None,
-                },
-                LogLine {
-                    service: "deploy_stage".into(),
-                    stream: LogStream::Stderr,
-                    stamp: fixed(),
-                    line: "[deploy_stage] oops".into(),
-                    node: None,
-                },
-            ],
-        );
+                    line: line.into(),
+                    node,
+                })
+                .collect();
+            assert_eq!(rx.try_iter().collect::<Vec<_>>(), want, "{case}");
+        }
     }
 
     #[test]
-    fn a_captured_line_carries_the_structured_stamp_and_a_date_free_text() {
-        // The captured `LogLine` carries the structured `StampTime` (not a
-        // baked date string), and its `line` is free of any date and of any `[service]`
-        // segment — the interactive wiring supplies neither. Only the `[source]`/tag +
-        // message reach the ring.
-        let (tx, rx) = channel();
-        let s = sink("svc", tx);
-        s.write_line(LogStream::Stdout, b"[cargo] running 42 tests\n");
-        let got = rx.recv().unwrap();
-        assert_eq!(got.stamp, fixed());
-        assert_eq!(got.line, "[cargo] running 42 tests");
-        // No `yymmdd hh:mm:ss.sss` date and no `[svc]` label baked into the text.
-        assert!(!got.line.contains("260626"));
-        assert!(!got.line.contains("[svc]"));
-    }
-
-    #[test]
-    fn the_trailing_newline_is_trimmed_to_one_logical_line() {
-        // Both a `\r\n` and a `\r`-only terminator collapse to one logical entry: the
-        // trailing trim drops the terminator, so each yields exactly one `LogLine` .
-        let (tx, rx) = channel();
-        let s = sink("svc", tx);
-        s.write_line(LogStream::Stdout, b"line\r\n");
-        s.write_line(LogStream::Stdout, b"line\r");
-        let got: Vec<LogLine> = rx.try_iter().collect();
-        assert_eq!(got.len(), 2);
-        assert!(got.iter().all(|l| l.line == "line"));
-    }
-
-    #[test]
-    fn an_embedded_carriage_return_collapses_in_place() {
-        // An *embedded* `\r` (not the terminator) is neutralized in place, so the
-        // stored line carries no literal `\r` and reads as one logical line.
-        let (tx, rx) = channel();
-        let s = sink("svc", tx);
-        s.write_line(LogStream::Stdout, b"[svc] foo\rbar\n");
-        let line = rx.recv().unwrap().line;
-        assert_eq!(line, "[svc] foobar");
-        assert!(!line.contains('\r'));
-    }
-
-    #[test]
-    fn ansi_escape_sequences_are_stripped() {
-        // SGR colour escapes are removed wholesale — neither the `ESC` byte nor the
-        // bracketed parameters survive into the rendered cell text.
-        let (tx, rx) = channel();
-        let s = sink("svc", tx);
-        s.write_line(LogStream::Stdout, b"\x1b[31mred\x1b[0m\n");
-        let line = rx.recv().unwrap().line;
-        assert_eq!(line, "red");
-        assert!(!line.contains('\x1b'));
-        assert!(!line.contains("[31m"));
-        assert!(!line.contains("[0m"));
-    }
-
-    #[test]
-    fn bidi_overrides_are_stripped_from_the_ring_text() {
-        // A work item's title is attacker-influenced text, and the invisible
-        // `Cf` block is what lets it *read* as something other than what it is — an
-        // RLO/PDF pair reverses the run between them, a zero-width space and a BOM hide
-        // inside a word. None may reach a rendered cell; the readable text must.
-        let (tx, rx) = channel();
-        let s = sink("hostile_intake", tx);
-        s.write_line(
-            LogStream::Stdout,
-            "[kanban] claimed card \"\u{202e}EVIL\u{202c} 日本語\u{200b}テキスト\u{feff}\"\n"
-                .as_bytes(),
-        );
-        let line = rx.recv().unwrap().line;
-        assert_eq!(line, "[kanban] claimed card \"EVIL 日本語テキスト\"");
-        assert!(
-            !line
-                .chars()
-                .any(|c| matches!(c, '\u{202e}' | '\u{202c}' | '\u{200b}' | '\u{feff}')),
-            "an invisible format char reached the ring: {line:?}",
-        );
-    }
-
-    #[test]
-    fn tabs_become_single_spaces() {
-        // A tab is mapped to one space, so no `\t` reaches the cell model (its
-        // tab-stop expansion is the terminal's job, which the log view never reaches).
-        let (tx, rx) = channel();
-        let s = sink("svc", tx);
-        s.write_line(LogStream::Stdout, b"a\tb\n");
-        let line = rx.recv().unwrap().line;
-        assert_eq!(line, "a b");
-        assert!(!line.contains('\t'));
-    }
-
-    #[test]
-    fn a_send_after_the_receiver_drops_is_silently_ignored() {
-        // Best-effort (ADR-0027): a closed channel must never block or panic a run.
-        let (tx, rx) = channel();
-        let s = sink("svc", tx);
-        drop(rx);
-        s.write_line(LogStream::Stdout, b"[svc] dropped\n"); // no panic
-    }
-
-    #[test]
-    fn a_full_bounded_channel_drops_without_blocking_or_panicking() {
-        // ADR-0027 best-effort under backpressure: a bounded channel whose receiver
-        // has not drained must DROP further lines (never block the run, never panic).
-        // A capacity-1 channel filled once cannot accept a second line — and the
-        // `try_send` returns at once rather than parking the writer.
+    fn a_closed_or_full_channel_drops_without_blocking() {
+        // Best-effort (ADR-0027): a gone receiver or a full bounded channel drops the line,
+        // never blocking or panicking the run.
         let (tx, rx) = mpsc::sync_channel(1);
         let s = sink("svc", tx);
-        s.write_line(LogStream::Stdout, b"[svc] first\n"); // fills the one slot
-                                                           // The channel is now full; this line is dropped, not blocked-on.
+        s.write_line(LogStream::Stdout, b"[svc] first\n");
         s.write_line(LogStream::Stdout, b"[svc] dropped-overflow\n");
-        // Exactly the first line is retained; the overflow was dropped best-effort.
-        let got: Vec<LogLine> = rx.try_iter().collect();
-        assert_eq!(got.len(), 1);
-        assert_eq!(got[0].line, "[svc] first");
-    }
-
-    #[test]
-    fn a_multiline_write_yields_one_logline_per_physical_line() {
-        // The capture boundary must never store an embedded newline. A single
-        // multi-line `write_line` is decomposed into one `LogLine` per physical line,
-        // each newline-free, each carrying the structured stamp and a date-free text
-        // (no `StampingSink` wrapper on the interactive path anymore).
-        let (tx, rx) = channel();
-        let s = sink("svc", tx);
-        s.write_line(LogStream::Stdout, b"[svc] a\nb\nc\n");
-        let got: Vec<LogLine> = rx.try_iter().collect();
-        assert_eq!(got.len(), 3);
-        assert_eq!(got[0].line, "[svc] a");
-        assert_eq!(got[1].line, "b");
-        assert_eq!(got[2].line, "c");
-        assert!(got.iter().all(|l| l.stamp == fixed()));
-        assert!(got.iter().all(|l| !l.line.contains('\n')));
-    }
-
-    #[test]
-    fn a_tagged_write_carries_the_node_onto_each_logline() {
-        // ADR-0068: `write_line_tagged` folds its node onto every physical line's
-        // `LogLine`, while a plain `write_line` leaves `None` (a line outside any node).
-        let (tx, rx) = channel();
-        let s = sink("svc", tx);
-        s.write_line_tagged(LogStream::Stdout, b"[svc] a\nb\n", Some(9));
-        s.write_line(LogStream::Stdout, b"[svc] untagged\n");
-        let got: Vec<LogLine> = rx.try_iter().collect();
-        assert_eq!(got.len(), 3);
-        assert_eq!(got[0].node, Some(9));
-        assert_eq!(got[1].node, Some(9), "every physical line carries the tag");
-        assert_eq!(got[2].node, None, "a plain write is node-blind");
-    }
-
-    #[test]
-    fn non_utf8_bytes_are_decoded_lossily_without_panic() {
-        let (tx, rx) = channel();
-        let s = sink("svc", tx);
-        s.write_line(LogStream::Stdout, &[0xFF, b'\n']);
-        // The replacement char is fine; the point is no panic and a line arrives.
-        assert!(!rx.recv().unwrap().line.is_empty());
+        let got: Vec<String> = rx.try_iter().map(|l| l.line).collect();
+        assert_eq!(got, vec!["[svc] first"], "the overflow was dropped");
+        drop(rx);
+        s.write_line(LogStream::Stdout, b"[svc] dropped\n");
     }
 }

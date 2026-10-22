@@ -56,7 +56,7 @@ initialism keeps its capitals inside Title Case (`Next Run`, but `CPU Load`), th
 way `PID` or `URL` would. `Mem` and `Net` are abbreviated words, so leading
 capital only. `Net`'s `↓`/`↑` are data, not label.
 
-*Enforced by* `layout::the_strip_labels_are_title_case`, which runs the three
+*Enforced by* `layout::every_layout_label_set_is_title_case`, which runs the three
 consts through `assert_title_case_labels` and pins their drawn widths at 4/4/5
 cells, so a respelling that re-slices the trend lanes fails there rather than in
 the strip's goldens.

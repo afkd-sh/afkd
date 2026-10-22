@@ -2,24 +2,22 @@
 //!
 //! The engine defines the observer seam; this module consumes it, defining **no**
 //! parallel vocabulary of its own beyond the [`ServiceEvent`] value the channel
-//! carries (a one-to-one transcription of a [`Reporter`] call). The
-//! [`ChannelReporter`] is the `Arc<dyn Reporter>` the app attaches to the
-//! supervisor: each engine call becomes one `ServiceEvent` pushed onto an
-//! `mpsc::Sender`, drained by the shell's tick loop on the main thread. Service
-//! threads only ever *send*; the render loop only ever *reads* — no shared mutable
-//! model crosses threads.
+//! carries (a one-to-one transcription of a [`Reporter`] call). The daemon's host
+//! transcribes each engine call onto the wire, and `afkd top` decodes each wire event
+//! back into a `ServiceEvent` the shell folds on the main thread.
 
-use std::sync::mpsc::Sender;
 use std::time::Duration;
 
+// Only the docs link the trait: each transcribed variant names its `Reporter` method.
+#[cfg(doc)]
 use afkd_engine::report::Reporter;
 
 /// One observed event folded into the dashboard model.
 ///
 /// **Two groups, one fold.** Most variants are a direct one-to-one transcription of a
-/// [`Reporter`] method call: [`ChannelReporter`] turns each engine call into one of
-/// these and sends it down the channel (the engine seam is clock-free, so the shell
-/// stamps an arrival [`std::time::Instant`] when it folds the event).
+/// [`Reporter`] method call: each is the client-side image of one engine call (the
+/// engine seam is clock-free, so the shell stamps an arrival [`std::time::Instant`]
+/// when it folds the event).
 ///
 /// The **reconcile group** ([`Added`](ServiceEvent::Added),
 /// [`Orphaned`](ServiceEvent::Orphaned), [`Adopted`](ServiceEvent::Adopted),
@@ -27,10 +25,9 @@ use afkd_engine::report::Reporter;
 /// (ADR-0028): these are **app-synthesized** by the cold-reload wiring and applied
 /// **app-side** via [`DashboardModel::apply`](crate::model::DashboardModel::apply) — the
 /// *same* single fold reducer the Reporter transcriptions take, so every model transition
-/// stays in one auditable place. They are **never** produced by [`ChannelReporter`] and
-/// **never** cross the engine channel; the engine `Reporter` trait is untouched. Routing
-/// them through `apply` (rather than a second pure-model method) keeps the model's
-/// one-pathway boundary intact.
+/// stays in one auditable place. They are **never** transcribed from a [`Reporter`]
+/// call; the engine `Reporter` trait is untouched. Routing them through `apply` (rather
+/// than a second pure-model method) keeps the model's one-pathway boundary intact.
 ///
 /// `Eq` is **not** derived: [`ServiceEvent::AgentFinished`] carries a
 /// `cost: Option<f64>` (the run cost from the provider envelope), and `f64` is not
@@ -333,243 +330,5 @@ impl ServiceEvent {
             | ServiceEvent::Dropped { service } => Some(service),
             ServiceEvent::QueueCapacity { .. } => None,
         }
-    }
-}
-
-/// The [`Reporter`] the app attaches: every engine call is transcribed to a
-/// [`ServiceEvent`] and sent down the channel. An `mpsc::Sender` is already `Sync`
-/// (rustc ≥ 1.96), so the bare sender is shared across every service thread without a
-/// `Mutex` (and so without a poison branch). A send that fails — the receiver (the
-/// shell) has gone — is dropped: the dashboard is a best-effort observer, never a
-/// back-pressure on the run.
-pub struct ChannelReporter {
-    tx: Sender<ServiceEvent>,
-}
-
-impl ChannelReporter {
-    /// Build a reporter that sends each event on `tx`.
-    pub fn new(tx: Sender<ServiceEvent>) -> Self {
-        Self { tx }
-    }
-
-    /// Best-effort send: drop the event if the receiver is gone (never
-    /// `unwrap`/`expect`, never block the run).
-    fn emit(&self, event: ServiceEvent) {
-        let _ = self.tx.send(event);
-    }
-}
-
-impl Reporter for ChannelReporter {
-    fn service_armed(&self, service: &str) {
-        self.emit(ServiceEvent::Armed {
-            service: service.to_string(),
-        });
-    }
-
-    fn service_paused(&self, service: &str, paused: bool) {
-        self.emit(ServiceEvent::Paused {
-            service: service.to_string(),
-            paused,
-        });
-    }
-
-    fn service_stopping(&self, service: &str) {
-        self.emit(ServiceEvent::Draining {
-            service: service.to_string(),
-        });
-    }
-
-    fn queue_waiting(&self, service: &str, queue: &str) {
-        self.emit(ServiceEvent::Queued {
-            service: service.to_string(),
-            queue: queue.to_string(),
-        });
-    }
-
-    fn check_started(&self, service: &str) {
-        self.emit(ServiceEvent::Checking {
-            service: service.to_string(),
-        });
-    }
-
-    fn check_finished(&self, service: &str) {
-        self.emit(ServiceEvent::CheckDone {
-            service: service.to_string(),
-        });
-    }
-
-    fn run_started(&self, service: &str) {
-        self.emit(ServiceEvent::RunStarted {
-            service: service.to_string(),
-        });
-    }
-
-    fn step_entered(&self, service: &str, breadcrumb: &str) {
-        self.emit(ServiceEvent::StepEntered {
-            service: service.to_string(),
-            breadcrumb: breadcrumb.to_string(),
-        });
-    }
-
-    fn run_ok(&self, service: &str, elapsed: Duration) {
-        self.emit(ServiceEvent::RunOk {
-            service: service.to_string(),
-            elapsed,
-        });
-    }
-
-    fn run_failed(&self, service: &str, reason: &str, elapsed: Duration) {
-        self.emit(ServiceEvent::RunFailed {
-            service: service.to_string(),
-            reason: reason.to_string(),
-            elapsed,
-        });
-    }
-
-    fn agent_finished(
-        &self,
-        service: &str,
-        turns: Option<u32>,
-        tokens: Option<u64>,
-        cost: Option<f64>,
-    ) {
-        self.emit(ServiceEvent::AgentFinished {
-            service: service.to_string(),
-            turns,
-            tokens,
-            cost,
-        });
-    }
-
-    fn service_error(&self, service: &str, reason: &str) {
-        self.emit(ServiceEvent::Errored {
-            service: service.to_string(),
-            reason: reason.to_string(),
-        });
-    }
-
-    fn service_crashed(&self, service: &str, reason: &str) {
-        self.emit(ServiceEvent::Crashed {
-            service: service.to_string(),
-            reason: reason.to_string(),
-            poisoned: false,
-        });
-    }
-
-    fn service_abandoned(&self, service: &str, reason: &str) {
-        // A force-abandon folds to the same terminal `Crashed` badge as a plain crash, but
-        // poisoned: the card refuses `[s]` and the daemon refuses a re-arm (Decision 1/2).
-        self.emit(ServiceEvent::Crashed {
-            service: service.to_string(),
-            reason: reason.to_string(),
-            poisoned: true,
-        });
-    }
-
-    fn quit_requested(&self, service: &str) {
-        self.emit(ServiceEvent::QuitRequested {
-            service: service.to_string(),
-        });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::mpsc;
-
-    #[test]
-    fn each_reporter_call_transcribes_to_one_event() {
-        let (tx, rx) = mpsc::channel();
-        let reporter = ChannelReporter::new(tx);
-        reporter.service_armed("svc");
-        reporter.run_started("svc");
-        reporter.step_entered("svc", "in_worktree");
-        reporter.run_ok("svc", Duration::from_millis(29));
-        reporter.run_failed("svc", "boom", Duration::from_millis(7));
-        reporter.agent_finished("svc", Some(3), Some(20_078), Some(0.05));
-        reporter.service_paused("svc", true);
-        reporter.service_stopping("svc");
-        reporter.queue_waiting("svc", "ops.heavy");
-        reporter.check_started("svc");
-        reporter.check_finished("svc");
-        reporter.service_error("svc", "board unreachable");
-        reporter.service_crashed("svc", "init failed: boom");
-        reporter.service_abandoned("svc", "force-stopped; thread abandoned");
-        let got: Vec<ServiceEvent> = rx.try_iter().collect();
-        assert_eq!(
-            got,
-            vec![
-                ServiceEvent::Armed {
-                    service: "svc".into()
-                },
-                ServiceEvent::RunStarted {
-                    service: "svc".into()
-                },
-                ServiceEvent::StepEntered {
-                    service: "svc".into(),
-                    breadcrumb: "in_worktree".into()
-                },
-                // The engine-measured `elapsed` lands on the event verbatim.
-                ServiceEvent::RunOk {
-                    service: "svc".into(),
-                    elapsed: Duration::from_millis(29)
-                },
-                ServiceEvent::RunFailed {
-                    service: "svc".into(),
-                    reason: "boom".into(),
-                    elapsed: Duration::from_millis(7)
-                },
-                // The per-run usage lands on the event verbatim.
-                ServiceEvent::AgentFinished {
-                    service: "svc".into(),
-                    turns: Some(3),
-                    tokens: Some(20_078),
-                    cost: Some(0.05)
-                },
-                ServiceEvent::Paused {
-                    service: "svc".into(),
-                    paused: true
-                },
-                ServiceEvent::Draining {
-                    service: "svc".into()
-                },
-                // The wait names its lane; the check pair that closes it and brackets the
-                // vendor window names only the service, on both edges.
-                ServiceEvent::Queued {
-                    service: "svc".into(),
-                    queue: "ops.heavy".into()
-                },
-                ServiceEvent::Checking {
-                    service: "svc".into()
-                },
-                ServiceEvent::CheckDone {
-                    service: "svc".into()
-                },
-                ServiceEvent::Errored {
-                    service: "svc".into(),
-                    reason: "board unreachable".into()
-                },
-                ServiceEvent::Crashed {
-                    service: "svc".into(),
-                    reason: "init failed: boom".into(),
-                    poisoned: false,
-                },
-                ServiceEvent::Crashed {
-                    service: "svc".into(),
-                    reason: "force-stopped; thread abandoned".into(),
-                    poisoned: true,
-                },
-            ]
-        );
-    }
-
-    #[test]
-    fn a_send_after_the_receiver_drops_is_silently_ignored() {
-        let (tx, rx) = mpsc::channel();
-        let reporter = ChannelReporter::new(tx);
-        drop(rx);
-        // No panic, no fault — the dashboard never back-pressures the run.
-        reporter.run_ok("svc", Duration::ZERO);
     }
 }

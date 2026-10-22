@@ -598,7 +598,7 @@ mod tests {
 
     /// The composers over the stock keymap reproduce today's cells: one glyph for a
     /// multi-bound action, every glyph when the cell teaches both, and the paired shapes
-    /// (including `Ctrl+U/D`'s elided second prefix).
+    /// (including `Ctrl+U/D`'s elided second prefix — elided only when the prefix is shared).
     #[test]
     fn composers_reproduce_the_default_cells() {
         let keys = stock();
@@ -631,16 +631,13 @@ mod tests {
             keys.hint_move(act::LIST_UP, act::LIST_DOWN, "Move selection"),
             Some(Hint::key("k/↑  j/↓", "Move selection"))
         );
-    }
-
-    /// The `Ctrl+` elision is *shared-prefix* only: a pair whose halves differ in modifier
-    /// keeps both spellings, so a rebind can never read as the wrong chord.
-    #[test]
-    fn pair_elides_only_a_shared_ctrl_prefix() {
-        let keys = keymap_of("keys { output { log { half_up [ \"u\" ] } } }");
-        let keys = Keys::from(&keys);
+        // The `Ctrl+` elision is *shared-prefix* only: a pair whose halves differ in modifier
+        // keeps both spellings, so a rebind can never read as the wrong chord.
+        let rebound = keymap_of("keys { output { log { half_up [ \"u\" ] } } }");
         assert_eq!(
-            keys.pair(act::LOG_HALF_UP, act::LOG_HALF_DOWN).as_deref(),
+            Keys::from(&rebound)
+                .pair(act::LOG_HALF_UP, act::LOG_HALF_DOWN)
+                .as_deref(),
             Some("u/Ctrl+D")
         );
     }

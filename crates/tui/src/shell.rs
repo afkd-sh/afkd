@@ -11626,7 +11626,7 @@ mod tests {
 
         // --- Tab back: the log returns at the offset it left. This is the render-level half
         // of the scroll-survival property (the pure-model half is
-        // `both_panes_keep_independent_scroll_across_focus_toggles`): while the tree was shown
+        // `each_pane_owns_its_nav_and_its_scroll`): while the tree was shown
         // the log's viewport stamped 0 every frame, and a 0-row viewport must not move the
         // stored `LogScroll` value. ---
         m.apply_intent(UiIntent::RunFocusToggle);

@@ -17,9 +17,9 @@
 //!   redraw, and keypress → [`Control`].
 //!
 //! The crate consumes the engine's [`afkd_engine::report::Reporter`] vocabulary
-//! and defines no parallel one: the attached observer ([`ChannelReporter`])
-//! transcribes each engine call to a [`ServiceEvent`] on an `mpsc` channel the
-//! shell drains on the main thread.
+//! and defines no parallel one: each engine call reaches the dashboard as one
+//! [`ServiceEvent`] (the daemon's host transcribes the call onto the wire, and `afkd top`
+//! decodes it back), folded on the main thread.
 //!
 //! **Presentation style.** Every render surface here (list/log/tree/info/footer/help)
 //! obeys one style contract — casing, key-hint rendering, terminology, duration/number
@@ -54,9 +54,7 @@ pub mod treeview;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 
-use afkd_engine::report::Reporter;
-
-pub use event::{ChannelReporter, ServiceEvent, ServiceSpec};
+pub use event::{ServiceEvent, ServiceSpec};
 pub use family::FamilyCount;
 pub use infoview::InfoView;
 pub use keys::Keys;
@@ -74,16 +72,6 @@ pub use shell::{quitting_refuses, Control, KeyContext, Shell};
 pub use tracetree::{TraceTree, TRACE_TREE_CAPACITY};
 pub use treeview::{render_offline, Connector, Guide, TreeRow};
 
-/// Build the dashboard observer and its event channel: the `Arc<dyn Reporter>` the
-/// app attaches to the [`Supervisor`](afkd_engine::supervisor::Supervisor) (via
-/// `with_reporter`) and the [`Receiver`] the shell's tick loop drains on the main
-/// thread. Service threads only ever *send*; the render loop only ever *reads* — no
-/// shared mutable model crosses threads.
-pub fn observer() -> (Arc<dyn Reporter>, Receiver<ServiceEvent>) {
-    let (tx, rx) = mpsc::channel();
-    (Arc::new(ChannelReporter::new(tx)), rx)
-}
-
 /// How many captured log lines the bounded log channel buffers before back-pressure
 /// would set in (ADR-0027). The channel is **best-effort**: rather than ever block a
 /// service run, a sink whose lines outrun the shell's per-tick drain drops the
@@ -96,11 +84,10 @@ pub(crate) const LOG_CHANNEL_CAPACITY: usize = 4096;
 /// [`Receiver`] the shell's tick loop drains into each service's
 /// [`LogRing`](crate::logring::LogRing), plus a `sink_for(name)` closure the app calls
 /// once per service to mint that service's [`ChannelLogSink`] (an
-/// `Arc<dyn LogSink>`) — the **separate** channel from [`observer`]'s `ServiceEvent`
-/// stream. Every sink shares the one [`SyncSender`](std::sync::mpsc::SyncSender); the
-/// render loop only ever reads. The channel is **bounded** ([`LOG_CHANNEL_CAPACITY`])
-/// and best-effort: a full/closed channel drops the line via `try_send`, never blocking
-/// a run.
+/// `Arc<dyn LogSink>`) — a channel **separate** from the `ServiceEvent` stream. Every sink
+/// shares the one [`SyncSender`](std::sync::mpsc::SyncSender); the render loop only ever
+/// reads. The channel is **bounded** ([`LOG_CHANNEL_CAPACITY`]) and best-effort: a
+/// full/closed channel drops the line via `try_send`, never blocking a run.
 /// The concrete civil-time [`LogClock`](afkd_engine::logclock::LogClock) is injected
 /// from `app` (which owns the `system` adapter), keeping `tui` free of any OS/`system`
 /// dependency: each minted [`ChannelLogSink`] reads it once per captured physical line
@@ -146,18 +133,6 @@ mod tests {
     }
 
     #[test]
-    fn observer_transcribes_a_reporter_call_to_a_service_event() {
-        let (reporter, rx) = observer();
-        reporter.run_started("svc");
-        assert_eq!(
-            rx.try_iter().collect::<Vec<_>>(),
-            vec![ServiceEvent::RunStarted {
-                service: "svc".into()
-            }],
-        );
-    }
-
-    #[test]
     fn log_channel_sink_tags_lines_with_their_service_and_stamp() {
         // The injected clock stamps each captured line, and the stored text is date-free
         // (no `StampingSink` wrap on this path) — the structured `StampTime` carries the
@@ -170,13 +145,5 @@ mod tests {
         assert_eq!(got[0].service, "svc");
         assert_eq!(got[0].line, "[svc] hello");
         assert_eq!(got[0].stamp, fixed());
-    }
-
-    #[test]
-    fn the_log_capacity_constants_are_exported_and_positive() {
-        // Assert the re-exported capacities compile and carry sane values (a const
-        // block so the compile-time check is not flagged as a constant assertion).
-        const _: () = assert!(LOG_CHANNEL_CAPACITY > 0);
-        const _: () = assert!(LOG_RING_CAPACITY > 0);
     }
 }

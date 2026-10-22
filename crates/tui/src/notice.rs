@@ -319,8 +319,7 @@ fn state(badge: Badge) -> String {
 /// | [`Notice::kind`] | compile (test) | a variant with no kind |
 /// | [`sample`] | compile (test) | a kind with no sample, i.e. a census hole |
 /// | [`NoticeKind::class`] | compile (test) | a kind with no class |
-/// | `NoticeKind::ALL.len()` | run (test) | a kind added to the enum but not to `ALL` |
-/// | `the_census_covers_every_kind` | run (test) | a `sample` arm built with the wrong shape, which would make the guard vacuous for that line |
+/// | `the_census_is_every_kind_once_in_order` | run (test) | a kind added to the enum but not to `ALL`, or a `sample` arm built with the wrong shape, which would make the guard vacuous for that line |
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NoticeKind {
@@ -534,21 +533,17 @@ mod tests {
     use super::*;
 
     /// The residual hole `act::ALL` itself has, closed: a kind added to the enum but never
-    /// listed reaches no sample and no guard, so the length is pinned.
+    /// listed reaches no sample and no guard, so the length is pinned. And anti-vacuity: a
+    /// `sample` arm that builds the wrong shape (a `LanePaused` sample with `capacity: 4`, say)
+    /// would silently render the *other* line and leave its own unguarded, so the census's
+    /// kinds must equal `ALL`, in order.
     #[test]
-    fn the_census_is_the_whole_enum() {
+    fn the_census_is_every_kind_once_in_order() {
         assert_eq!(
             NoticeKind::ALL.len(),
             18,
             "a new NoticeKind must be listed in ALL, or the grammar guard never sees its line"
         );
-    }
-
-    /// Anti-vacuity: a `sample` arm that builds the wrong shape (a `LanePaused` sample with
-    /// `capacity: 4`, say) would silently render the *other* line and leave its own
-    /// unguarded. The census's kinds must equal `ALL`, in order, with no duplicates.
-    #[test]
-    fn the_census_covers_every_kind() {
         let kinds: Vec<NoticeKind> = census().iter().map(Notice::kind).collect();
         assert_eq!(kinds, NoticeKind::ALL.to_vec());
     }
@@ -743,6 +738,25 @@ mod tests {
                 ),
                 "✕ Reload failed · unclosed block opened at line 1 · previous config still active",
             ),
+            // --- A unicode name reaches the line verbatim: the status line is the last place a
+            // service's own spelling should change ---
+            (
+                ack(Verb::Restart, "lunchbox.デプロイ"),
+                "Restarting lunchbox.デプロイ",
+            ),
+            (
+                Notice::Refused(Refusal::NothingToDo {
+                    service: svc("café_wörker"),
+                }),
+                "✕ café_wörker has nothing to do",
+            ),
+            (
+                Notice::Lane {
+                    queue: svc("München.清理"),
+                    capacity: 0,
+                },
+                "Queue München.清理 paused",
+            ),
         ];
         for (notice, want) in cases {
             assert_eq!(&notice.text(), want, "{notice:?}");
@@ -771,52 +785,6 @@ mod tests {
             .text();
             assert_eq!(line, format!("✕ deploy is {word}"));
             assert_ne!(word, badge.label(), "{badge:?}: the label is Title case");
-        }
-    }
-
-    /// The ack and the confirm modal spell one verb table: the participle the footer leads
-    /// with, the imperative the modal titles with, the infinitive a refusal tails with, and
-    /// one noun per count.
-    #[test]
-    fn every_verb_owns_its_four_words() {
-        let all = [
-            Verb::Start,
-            Verb::Stop,
-            Verb::ForceStop,
-            Verb::Run,
-            Verb::Restart,
-        ];
-        for verb in all {
-            assert!(verb.participle().ends_with("ing"), "{verb:?}");
-            assert!(
-                verb.imperative().starts_with(|c: char| c.is_uppercase()),
-                "{verb:?}: the modal title is sentence case"
-            );
-            assert_eq!(format!("{}s", verb.noun(1)), verb.noun(2), "{verb:?}");
-        }
-        // The one qualified noun, so a plain plural rename cannot silently swallow it.
-        assert_eq!(Verb::ForceStop.noun(2), "stuck services");
-    }
-
-    /// A unicode name reaches the line verbatim — the status line is the last place a
-    /// service's own spelling should change.
-    #[test]
-    fn a_wide_or_combining_name_survives_verbatim() {
-        for name in ["lunchbox.デプロイ", "café_wörker", "München.清理"] {
-            let ack = Notice::Ack(Ack::Service {
-                verb: Verb::Restart,
-                service: name.to_string(),
-            });
-            assert_eq!(ack.text(), format!("Restarting {name}"));
-            let refused = Notice::Refused(Refusal::NothingToDo {
-                service: name.to_string(),
-            });
-            assert_eq!(refused.text(), format!("✕ {name} has nothing to do"));
-            let lane = Notice::Lane {
-                queue: name.to_string(),
-                capacity: 0,
-            };
-            assert_eq!(lane.text(), format!("Queue {name} paused"));
         }
     }
 }

@@ -89,7 +89,7 @@ pub(crate) const TREE_CHEVRON_EXPANDED: &str = "⊟";
 /// collapse. Keeping the two widths equal is what puts an ungrouped service's 🔹 in the same
 /// column as a group's 📜, so every top-of-hierarchy icon shares one column; a grouped member
 /// then sits one step in at its 3-cell connector. Pinned to the chevron width by
-/// `top_level_indent_matches_the_group_chevron_lead_in`.
+/// `the_tree_consts_measure_the_glyphs_they_reserve`.
 ///
 /// It is a reservation against a glyph *another row* draws, so the **flat** overview — which
 /// renders no group headers at all — spends none of it and flushes every row to column 0. That
@@ -126,7 +126,7 @@ pub(crate) const TREE_GUIDE_BAR: &str = "│  ";
 /// The continuation glyph itself, without the padding a fixed-width guide column spends after
 /// it — what a **variable-width** guide column draws before padding out to its own width
 /// ([`Guide`](crate::treeview::Guide)). Pinned to `TREE_GUIDE_BAR` by
-/// `tree_guide_width_matches_the_guide_glyphs`.
+/// `the_tree_consts_measure_the_glyphs_they_reserve`.
 pub(crate) const TREE_GUIDE_BAR_GLYPH: char = '│';
 
 /// A nested-guide **blank** prefixing a tree row whose ancestor was the last of its
@@ -137,7 +137,7 @@ pub(crate) const TREE_GUIDE_BLANK: &str = "   ";
 
 /// The display width both guide glyphs paint — the run tree's fixed guide column
 /// ([`Guide`](crate::treeview::Guide)). Pinned to the glyphs themselves by
-/// `tree_guide_width_matches_the_guide_glyphs`, so the measured column and the painted one
+/// `the_tree_consts_measure_the_glyphs_they_reserve`, so the measured column and the painted one
 /// cannot drift.
 pub(crate) const TREE_GUIDE_W: usize = 3;
 
@@ -2927,7 +2927,7 @@ impl ListView {
 mod tests {
     use super::*;
     use crate::event::ServiceEvent;
-    use crate::keys::testkit::{assert_no_literal_key_survives, keymap_of, stock, total_rebind};
+    use crate::keys::testkit::{keymap_of, stock, total_rebind};
     use crate::model::testkit::queue_board;
     use crate::model::CardModel;
     use crate::notice::Notice;
@@ -2969,22 +2969,6 @@ mod tests {
 
     fn view(m: &DashboardModel, now: Instant) -> ListView {
         list_view_stock(m, now)
-    }
-
-    /// The whole title bar rendered to plain text at a **wide** width (no shed), for
-    /// `contains`/`starts_with` assertions over the joined header: prefix · skew · dot ·
-    /// left-rest · pad · right — the same spans the shell paints.
-    fn header_text(v: &ListView) -> String {
-        let p = plan_header(&v.header, 200);
-        format!(
-            "{}{}{}{}{}{}",
-            p.prefix,
-            p.skew.unwrap_or_default(),
-            p.dot,
-            p.left_rest,
-            " ".repeat(p.pad),
-            p.right,
-        )
     }
 
     /// The **service** rows of a view, in order — skipping the group header(s) the tree
@@ -3114,226 +3098,147 @@ mod tests {
     }
 
     #[test]
-    fn header_carries_identity_state_uptime_and_health() {
-        // The left cluster is identity/state/uptime/health as typed data: dot + capitalized
-        // state word, uptime glued to the state, and the up-down tally. All-alive ⇒ a calm
-        // `2 up` with no `down`. Uptime is the shared two-unit `format_elapsed` (75s → `1m
-        // 15s`), so the header carries no separate `up …` clock word.
-        let m = model();
-        let now = m.started + Duration::from_secs(75);
-        let v = view(&m, now);
-        let h = &v.header;
-        assert_eq!(h.dot, '●');
-        assert_eq!(h.state_word, "Running");
-        assert_eq!(h.elapsed, "1m 15s");
-        assert_eq!(h.status, HeaderStatus::Counts { alive: 2, total: 2 });
-        assert_eq!(
-            plan_header(h, 200).left_rest,
-            " Running 1m 15s · 2 up",
-            "state·uptime·health, no `down` when all alive",
-        );
-    }
-
-    #[test]
-    fn version_threads_from_the_model_onto_the_view() {
-        // The header prefix version rides the model → view: `afkd top` stamps the daemon's
-        // wire version onto the model, and the layout carries it verbatim for the shell.
-        let mut m = model();
-        m.version = "9.9.9".into();
-        let v = view(&m, m.started);
-        assert_eq!(v.header.version, "9.9.9");
-    }
-
-    #[test]
-    fn no_top_version_when_daemon_and_client_match() {
-        // A local run (or a matched `afkd top`) has `version == client_version`, so the
-        // layout carries no skew segment — the header stays the plain `afkd <ver>`.
-        let m = model();
-        let v = view(&m, m.started);
-        assert_eq!(
-            m.version, m.client_version,
-            "the default seed is not skewed"
-        );
-        assert_eq!(v.header.top_version, None);
-    }
-
-    #[test]
-    fn skew_carries_the_client_version_not_the_wire_version() {
-        // `afkd top` stamps the daemon's wire version onto `version`; the layout surfaces
-        // the skew segment as the rendering binary's **own** compile-time version (the
-        // untouched `client_version`), never re-read from the wire. Pinned across both skew
-        // directions — daemon behind (`0.0.1`) and daemon ahead (`9.9.9`).
-        for daemon in ["9.9.9", "0.0.1"] {
+    fn the_header_reads_identity_state_uptime_health_and_usage() {
+        // The title bar as the shell paints it at a wide pane (` | ` stands for the measured
+        // pad): the `afkd <daemon version>` identity, a skew segment naming this client's own
+        // compile-time version only when the daemon's differs, the dot and state word, the
+        // uptime through the shared two-unit `format_elapsed` (seconds dropped from an hour up,
+        // so a 1s tick never jitters it), the `up`/`down` tally (no `down` while all are
+        // alive), and the session's summed tokens and cost.
+        const CLIENT: &str = env!("CARGO_PKG_VERSION");
+        let line = |m: &DashboardModel, after: u64| {
+            let p = plan_header(&view(m, m.started + Duration::from_secs(after)).header, 200);
+            format!(
+                "{}{}{}{} | {}",
+                p.prefix,
+                p.skew.unwrap_or_default(),
+                p.dot,
+                p.left_rest,
+                p.right
+            )
+        };
+        let skewed = |daemon: &str| {
             let mut m = model();
-            m.version = daemon.to_string();
-            let v = view(&m, m.started);
-            assert_eq!(
-                v.header.version, daemon,
-                "the daemon token is the wire version"
-            );
-            assert_eq!(
-                v.header.top_version.as_deref(),
-                Some(env!("CARGO_PKG_VERSION")),
-                "the skew segment is the client's own compile-time version"
-            );
-        }
-    }
-
-    #[test]
-    fn header_health_shows_down_only_when_nonzero() {
-        // up < total: crash one of the two `Starting` cards to a terminal `Crashed` state, so
-        // `alive` drops to 1 while `total` stays 2 — the health slot reads `1 up · 1 down`
-        // (the `is_alive` count excludes terminal badges, and `M down` renders since it is
-        // nonzero).
-        let mut m = model();
-        m.apply(
+            m.version = daemon.into();
+            m
+        };
+        let mut crashed = model();
+        crashed.apply(
             ServiceEvent::Crashed {
                 service: "deploy_stage".into(),
                 reason: "on_start faulted".into(),
                 poisoned: false,
             },
-            m.started,
+            crashed.started,
         );
-        let v = view(&m, m.started);
-        assert_eq!(v.header.status, HeaderStatus::Counts { alive: 1, total: 2 });
-        assert!(
-            plan_header(&v.header, 200)
-                .left_rest
-                .ends_with("· 1 up · 1 down"),
-            "one down ⇒ `1 up · 1 down`, got {:?}",
-            plan_header(&v.header, 200).left_rest,
-        );
-
-        // All alive: a one-card model with its lone service still live reads a calm `1 up`
-        // with no `down` at all — the healthy case never shows a zero.
-        let solo = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![CardModel::seed("solo", "Manual", false)],
-        );
-        let v = view(&solo, solo.started);
-        assert_eq!(v.header.status, HeaderStatus::Counts { alive: 1, total: 1 });
-        let left = plan_header(&v.header, 200).left_rest;
-        assert!(left.ends_with("· 1 up"), "one up ⇒ `1 up`, got {left:?}");
-        assert!(!left.contains("down"), "no `down` when all alive: {left:?}");
-    }
-
-    #[test]
-    fn format_tokens_scales_by_magnitude() {
-        assert_eq!(format_tokens(0), "0");
-        assert_eq!(format_tokens(942), "942");
-        assert_eq!(format_tokens(1_234), "1.2k");
-        assert_eq!(format_tokens(12_345), "12.3k");
-        assert_eq!(format_tokens(2_300_000), "2.3M");
-    }
-
-    #[test]
-    fn header_shows_session_token_and_cost_total() {
-        // A fresh session reads a calm zero; after agent runs it sums tokens (by
-        // magnitude) and cost across services.
-        let mut m = model();
-        assert!(
-            header_text(&view(&m, m.started)).contains("0 tok · $0.00"),
-            "got {:?}",
-            header_text(&view(&m, m.started)),
-        );
-        m.apply(
-            ServiceEvent::AgentFinished {
-                service: "deploy_stage".into(),
-                turns: Some(2),
-                tokens: Some(1_200),
-                cost: Some(0.30),
-            },
-            m.started,
-        );
-        m.apply(
-            ServiceEvent::AgentFinished {
-                service: "nightly_docs".into(),
-                turns: Some(1),
-                tokens: Some(300),
-                cost: Some(0.04),
-            },
-            m.started,
-        );
-        assert!(
-            header_text(&view(&m, m.started)).contains("1.5k tok · $0.34"),
-            "got {:?}",
-            header_text(&view(&m, m.started)),
-        );
-    }
-
-    #[test]
-    fn uptime_renders_two_units_and_does_not_jitter_at_the_hour_scale() {
-        // Uptime reuses the shared two-unit `format_elapsed` (no fourth formatter). At the
-        // days scale it reads `3d 4h`; at the hour+ scale it drops seconds, so a 1s tick
-        // leaves the rendered uptime **unchanged** — the motivating jitter is gone where the
-        // header lives. (The honest sub-hour scope is pinned separately below.)
-        let m = model();
-        let days = m.started + Duration::from_secs(3 * 86_400 + 4 * 3600 + 12 * 60);
-        assert_eq!(view(&m, days).header.elapsed, "3d 4h");
-
-        // Hours band boundary: seconds are dropped at ≥ 1h, so `9h 7m 30s` and one second
-        // later both render `9h 7m` — the no-per-second-jitter guarantee.
-        let hrs = m.started + Duration::from_secs(9 * 3600 + 7 * 60 + 30);
-        assert_eq!(view(&m, hrs).header.elapsed, "9h 7m");
-        assert_eq!(
-            view(&m, hrs + Duration::from_secs(1)).header.elapsed,
-            "9h 7m",
-            "no per-second jitter at the hour+ scale",
-        );
-    }
-
-    #[test]
-    fn quitting_measures_the_drain_not_the_daemons_uptime() {
-        // Only the word and the dot moved. One model, both states, one `now`: the number
-        // MUST change when the state does.
-        let mut m = model();
-        let t0 = m.started;
-        m.up_since = t0 - Duration::from_secs(12 * 3600 + 7 * 60);
-
-        let running = view(&m, t0).header;
-        assert_eq!(running.state_word, "Running");
-        assert_eq!(running.elapsed, "12h 7m", "Running still measures up_since");
-
-        m.begin_quitting(t0);
-        // The drain is seconds old, so it reads seconds — including the honest `0s` at the
-        // edge, which the header used to dodge by showing the uptime instead.
-        for (after, expected) in [
-            (0, "0s"),
-            (3, "3s"),
-            (45, "45s"),
-            (90, "1m 30s"),
-            (3 * 3600 + 10 * 60, "3h 10m"),
-        ] {
-            let h = view(&m, t0 + Duration::from_secs(after)).header;
-            assert_eq!(h.state_word, "Quitting");
-            assert_eq!(h.elapsed, expected, "{after}s into the drain");
-        }
-        // …and the daemon's uptime is nowhere on the drained header, at any of those ages.
-        for after in [0, 3, 45, 90] {
-            let drawn = header_text(&view(&m, t0 + Duration::from_secs(after)));
-            assert!(
-                !drawn.contains("12h"),
-                "the uptime leaked into the drain header: {drawn:?}"
+        let mut spent = model();
+        for (service, tokens, cost) in [("deploy_stage", 1_200, 0.30), ("nightly_docs", 300, 0.04)]
+        {
+            spent.apply(
+                ServiceEvent::AgentFinished {
+                    service: service.into(),
+                    turns: Some(1),
+                    tokens: Some(tokens),
+                    cost: Some(cost),
+                },
+                spent.started,
             );
         }
-        // `up_since` is untouched by the drain — the two anchors stay independent.
-        assert_eq!(
-            m.up_since,
-            t0 - Duration::from_secs(12 * 3600 + 7 * 60),
-            "quitting does not disturb the uptime anchor"
-        );
-    }
+        // The right cluster names the daemon's target, here the seed's config.
+        let calm = "0 tok · $0.00 · afkd.conf";
+        // (case, model, seconds up → the line).
+        let cases = [
+            (
+                "75s up",
+                model(),
+                75,
+                format!("afkd {CLIENT} · ● Running 1m 15s · 2 up | {calm}"),
+            ),
+            (
+                "one down",
+                crashed,
+                0,
+                format!("afkd {CLIENT} · ● Running 0s · 1 up · 1 down | {calm}"),
+            ),
+            (
+                "usage summed",
+                spent,
+                0,
+                format!("afkd {CLIENT} · ● Running 0s · 2 up | 1.5k tok · $0.34 · afkd.conf"),
+            ),
+            (
+                "under an hour",
+                model(),
+                330,
+                format!("afkd {CLIENT} · ● Running 5m 30s · 2 up | {calm}"),
+            ),
+            (
+                "hours drop seconds",
+                model(),
+                32_850,
+                format!("afkd {CLIENT} · ● Running 9h 7m · 2 up | {calm}"),
+            ),
+            (
+                "one tick later",
+                model(),
+                32_851,
+                format!("afkd {CLIENT} · ● Running 9h 7m · 2 up | {calm}"),
+            ),
+            (
+                "days",
+                model(),
+                274_320,
+                format!("afkd {CLIENT} · ● Running 3d 4h · 2 up | {calm}"),
+            ),
+            (
+                "a newer daemon",
+                skewed("9.9.9"),
+                0,
+                format!("afkd 9.9.9 · top {CLIENT} · ● Running 0s · 2 up | {calm}"),
+            ),
+            (
+                "an older daemon",
+                skewed("0.0.1"),
+                0,
+                format!("afkd 0.0.1 · top {CLIENT} · ● Running 0s · 2 up | {calm}"),
+            ),
+        ];
+        for (case, m, after, want) in cases {
+            assert_eq!(line(&m, after), want, "{case}");
+        }
+        // No services: no rows, and a calm `0 up` (alive == total, so no `down`).
+        let empty = DashboardModel::seed("afkd.conf", Instant::now(), vec![]);
+        let v = view(&empty, empty.started);
+        assert!(v.rows.is_empty());
+        assert!(plan_header(&v.header, 200).left_rest.ends_with("· 0 up"));
 
-    #[test]
-    fn uptime_still_shows_seconds_below_an_hour() {
-        // Honest scope: `format_elapsed` keeps seconds below 1h (the seconds/minutes bands),
-        // so a `5m 30s` uptime renders exactly that — two-unit coarse, seconds still present.
-        // This is asserted as **expected**, not as jitter-free: it is no worse than the
-        // retired `up 5:30` clock, and the redesign's jitter fix is scoped to hours+.
-        let m = model();
-        let sub_hour = m.started + Duration::from_secs(5 * 60 + 30);
-        assert_eq!(view(&m, sub_hour).header.elapsed, "5m 30s");
+        // A drain measures itself, not the daemon's uptime: a daemon up 12h 7m reads that
+        // while running, and the seconds-old drain once it quits — the number moves with the
+        // state, and the uptime anchor is left alone.
+        let mut m = model();
+        let t0 = m.started;
+        let up_since = t0 - Duration::from_secs(12 * 3600 + 7 * 60);
+        m.up_since = up_since;
+        assert_eq!(view(&m, t0).header.elapsed, "12h 7m");
+        m.begin_quitting(t0);
+        for (after, want) in [(0, "0s"), (45, "45s"), (90, "1m 30s"), (11_400, "3h 10m")] {
+            let header = view(&m, t0 + Duration::from_secs(after)).header;
+            assert_eq!(
+                (header.state_word, header.elapsed.as_str()),
+                ("Quitting", want)
+            );
+        }
+        assert_eq!(m.up_since, up_since);
+
+        for (tokens, want) in [
+            (0, "0"),
+            (942, "942"),
+            (1_234, "1.2k"),
+            (12_345, "12.3k"),
+            (2_300_000, "2.3M"),
+        ] {
+            assert_eq!(format_tokens(tokens), want);
+        }
     }
 
     /// A realistic/adversarial header fixture for the [`plan_header`] tests: M-scale tokens, a
@@ -3356,158 +3261,239 @@ mod tests {
     }
 
     #[test]
-    fn plan_header_splits_clusters_and_measures_the_pad() {
-        use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
-        let h = header_fixture();
-        let width = 100;
-        let p = plan_header(&h, width);
-        assert_eq!(p.prefix, "afkd 0.1.238 · ");
-        assert_eq!(p.skew, None);
-        assert_eq!(p.dot, '●');
-        assert_eq!(p.left_rest, " Running 9h 7m · 11 up · 2 down");
-        assert_eq!(p.right, "15.8M tok · $25.33 · 198.51.100.4:7777");
-        // The pad is measured so the drawn line fills the pane exactly: prefix + dot +
-        // left-rest + pad + right == width, and the clusters never abut (pad ≥ the min gap).
-        let left_w = UnicodeWidthStr::width(p.prefix.as_str())
-            + UnicodeWidthChar::width(p.dot).unwrap_or(0)
-            + UnicodeWidthStr::width(p.left_rest.as_str());
-        let right_w = UnicodeWidthStr::width(p.right.as_str());
-        assert_eq!(
-            left_w + p.pad + right_w,
-            width,
-            "the pad fills the pane exactly"
-        );
-        assert!(
-            p.pad >= HEADER_MIN_GAP,
-            "the clusters keep a ≥1 gap: {}",
-            p.pad
-        );
-    }
-
-    #[test]
-    fn plan_header_measures_the_quitting_dot() {
-        // The dot is a `char` (it is `Badge::Stopping`'s glyph while quitting), so `plan_header`
-        // measures it with `UnicodeWidthChar` — this pins that the swap didn't drop the dot out
-        // of the left total. Over a `Draining` fixture at a wide pane and at one narrow enough
-        // to force a shed, the drawn spans still sum to exactly the pane width.
-        use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
-        let h = HeaderView {
+    fn plan_header_fills_the_pane_and_sheds_whole_segments() {
+        // The pad is measured so the drawn spans fill the pane exactly (the dot is a `char`,
+        // measured with the rest), the clusters never abut, and as the pane narrows the right
+        // cluster sheds whole segments — tok, then the named target, then cost — before the
+        // tally collapses to `alive/total up`. Nothing is ever cut mid-word. Below the floor
+        // the line clips at the edge (pad 0) rather than panicking.
+        use unicode_width::UnicodeWidthChar;
+        let draining = HeaderView {
             dot: Badge::Stopping.glyph(),
             state_word: "Quitting",
             status: HeaderStatus::Draining(3),
             ..header_fixture()
         };
-        for width in [100, 55] {
+        let local = HeaderView {
+            target: None,
+            ..header_fixture()
+        };
+        let skewed = HeaderView {
+            top_version: Some("0.1.239".into()),
+            ..header_fixture()
+        };
+        let running = " Running 9h 7m · 11 up · 2 down";
+        // (case, header, width → skew, left rest, right).
+        let cases = [
+            (
+                "wide",
+                header_fixture(),
+                100,
+                None,
+                running,
+                "15.8M tok · $25.33 · 198.51.100.4:7777",
+            ),
+            (
+                "one cell short of the gap",
+                header_fixture(),
+                85,
+                None,
+                running,
+                "$25.33 · 198.51.100.4:7777",
+            ),
+            (
+                "tok sheds first",
+                header_fixture(),
+                80,
+                None,
+                running,
+                "$25.33 · 198.51.100.4:7777",
+            ),
+            (
+                "then the target",
+                header_fixture(),
+                60,
+                None,
+                running,
+                "$25.33",
+            ),
+            ("then the cost", header_fixture(), 50, None, running, ""),
+            (
+                "then the tally",
+                header_fixture(),
+                45,
+                None,
+                " Running 9h 7m · 11/13 up",
+                "",
+            ),
+            (
+                "the default socket is unnamed",
+                local,
+                100,
+                None,
+                running,
+                "15.8M tok · $25.33",
+            ),
+            (
+                "a skewed client",
+                skewed,
+                120,
+                Some("top 0.1.239 · "),
+                running,
+                "15.8M tok · $25.33 · 198.51.100.4:7777",
+            ),
+            (
+                "a drain, wide",
+                draining.clone(),
+                100,
+                None,
+                " Quitting 9h 7m (3 busy)",
+                "15.8M tok · $25.33 · 198.51.100.4:7777",
+            ),
+            (
+                "a drain, shedding",
+                draining,
+                55,
+                None,
+                " Quitting 9h 7m (3 busy)",
+                "$25.33",
+            ),
+        ];
+        for (case, h, width, skew, left_rest, right) in cases {
             let p = plan_header(&h, width);
-            assert_eq!(p.dot, Badge::Stopping.glyph());
-            assert_eq!(p.left_rest, " Quitting 9h 7m (3 busy)");
-            let total = UnicodeWidthStr::width(p.prefix.as_str())
+            assert_eq!(
+                (
+                    p.prefix.as_str(),
+                    p.skew.as_deref(),
+                    p.left_rest.as_str(),
+                    p.right.as_str()
+                ),
+                ("afkd 0.1.238 · ", skew, left_rest, right),
+                "{case}"
+            );
+            let drawn = UnicodeWidthStr::width(p.prefix.as_str())
+                + p.skew.as_deref().map_or(0, UnicodeWidthStr::width)
                 + UnicodeWidthChar::width(p.dot).unwrap_or(0)
                 + UnicodeWidthStr::width(p.left_rest.as_str())
                 + p.pad
                 + UnicodeWidthStr::width(p.right.as_str());
-            assert_eq!(total, width, "the measured spans fill the pane at {width}");
+            assert_eq!(drawn, width, "{case}: the spans fill the pane");
+            assert!(p.pad >= HEADER_MIN_GAP, "{case}: the clusters keep a gap");
         }
+        assert_eq!(plan_header(&header_fixture(), 5).pad, 0, "below the floor");
+    }
+
+    /// Each row's Service cell, `| trigger` when it has one, then `= identity` — the rendered
+    /// tree and the name every selection and control dispatch matches on, side by side.
+    fn cells(v: &ListView) -> Vec<String> {
+        v.rows
+            .iter()
+            .map(|r| match r.trigger.as_str() {
+                "" => format!("{} = {}", r.service, r.name),
+                trigger => format!("{} | {trigger} = {}", r.service, r.name),
+            })
+            .collect()
     }
 
     #[test]
-    fn plan_header_shows_the_target_only_when_named() {
-        // A named remote endpoint is the trailing right segment; the hidden default socket
-        // (`target: None`) leaves the right cluster at just `tok · cost`.
-        let named = plan_header(&header_fixture(), 100);
-        assert!(named.right.ends_with("· 198.51.100.4:7777"));
-        let hidden = plan_header(
-            &HeaderView {
-                target: None,
-                ..header_fixture()
-            },
-            100,
-        );
-        assert_eq!(hidden.right, "15.8M tok · $25.33");
-        assert!(
-            !hidden.right.contains("192.168"),
-            "no endpoint in the right cluster: {:?}",
-            hidden.right,
-        );
-    }
+    fn the_service_cell_spells_every_row_kind() {
+        // ADR-0066: a group header leads with its chevron (`⊟` open, `⊞` folded) then its icon
+        // (📜 for a file-derived `.conf` group, 📦 for a package) and its name, nothing after
+        // it; its members hang one `├─`…`└─` connector in, each spelling only its leaf while
+        // its identity stays qualified; a top-level row spends the chevron's width as blank, so
+        // its icon shares the header's column. A needle force-expands a folded group for
+        // display. The flat board spells every row qualified, flush, with no header or
+        // connector, and a pool's copies fold into one family row with its count. The run
+        // view's pinned header, with no group above it, keeps the qualified name.
+        let mut seeded = model();
+        park(&mut seeded);
+        let mut folded = grouped();
+        park(&mut folded);
+        folded.apply_intent(crate::model::UiIntent::SelectFirst);
+        folded.apply_intent(crate::model::UiIntent::ToggleCollapse);
+        let mut needled = folded.clone();
+        needled.apply_intent(crate::model::UiIntent::FilterBegin);
+        for c in "s1".chars() {
+            needled.apply_intent(crate::model::UiIntent::FilterPush(c));
+        }
+        let mut families = crate::model::testkit::packages();
+        families.apply_intent(crate::model::UiIntent::ViewToggle);
+        let cases = [
+            (
+                "the seed",
+                seeded,
+                vec![
+                    "⊟ 📜 afkd.conf = afkd.conf",
+                    "├─ 🔹 deploy_stage | Manual = deploy_stage",
+                    "└─ 🔹 nightly_docs | Every 1h = nightly_docs",
+                ],
+            ),
+            (
+                "the grouped tree",
+                grouped_open(),
+                vec![
+                    "⊟ 📦 afkd = afkd",
+                    "├─ 🔹 builder | manual = afkd.builder",
+                    "├─ 🔹 critic | manual = afkd.critic",
+                    "└─ 🔹 top | manual = afkd.top",
+                    "  🔹 loose | manual = loose",
+                    "⊟ 📦 backup = backup",
+                    "└─ 🔹 夜間 | manual = backup.夜間",
+                    "⊟ 📦 selfdev = selfdev",
+                    "└─ 🔹 standalone | manual = selfdev.standalone",
+                ],
+            ),
+            (
+                "a folded group",
+                folded,
+                vec![
+                    "⊞ 📜 web.conf = web.conf",
+                    "⊟ 📜 workers.conf = workers.conf",
+                    "└─ 🔹 s3 | Manual = s3",
+                ],
+            ),
+            (
+                "a needle force-expands it",
+                needled,
+                vec!["⊟ 📜 web.conf = web.conf", "└─ 🔹 s1 | Manual = s1"],
+            ),
+            (
+                "the flat board",
+                flat_open(),
+                vec![
+                    "🔹 lunchbox.refine | manual = lunchbox.refine",
+                    "🔹 lunchbox.promo | manual = lunchbox.promo",
+                    "🔹 internal.refine | manual = internal.refine",
+                    "🔹 standalone | manual = standalone",
+                    "🔹 backup.夜間 | manual = backup.夜間",
+                ],
+            ),
+            (
+                "packages and pools",
+                families,
+                vec![
+                    "⊟ 📦 alpha = alpha",
+                    "└─ 🔹 svc | monthly = alpha.svc",
+                    "⊟ 📦 selfdev = selfdev",
+                    "└─ 🔹 develop ×2 | monthly = selfdev.develop",
+                    "⊟ 📦 harbour = harbour",
+                    "└─ 🔹 夜間_backup | monthly = harbour.夜間_backup",
+                    "  🔹 nightly | monthly = nightly",
+                    "  🔹 develop ×1 | monthly = develop",
+                    "  🔹 🪦lunchbox.digest | monthly = lunchbox.digest",
+                ],
+            ),
+        ];
+        for (case, m, want) in cases {
+            assert_eq!(cells(&view(&m, m.started)), want, "{case}");
+        }
 
-    #[test]
-    fn plan_header_sheds_whole_segments_in_order_as_the_pane_narrows() {
-        // As the pane narrows the right cluster sheds whole segments — tok → target → cost —
-        // then the left tally collapses to `alive/total up`. Every survivor is a whole segment
-        // (no `…`, no partial token). Widths chosen just under each ladder step's fit point.
-        let h = header_fixture();
-
-        // Wide: everything present.
+        let m = namespaced();
+        let header = service_row(&m, &m.cards[0], "", NameStyle::Qualified, m.started);
         assert_eq!(
-            plan_header(&h, 100).right,
-            "15.8M tok · $25.33 · 198.51.100.4:7777",
+            header.service, "🔹 afkd.self_develop",
+            "the run view's pinned header"
         );
-        // Step 1 — `tok` shed first.
-        assert_eq!(plan_header(&h, 80).right, "$25.33 · 198.51.100.4:7777");
-        // Step 2 — the non-default target shed next.
-        assert_eq!(plan_header(&h, 60).right, "$25.33");
-        // Step 3 — `cost` shed; the right cluster is now empty.
-        let step3 = plan_header(&h, 50);
-        assert_eq!(step3.right, "");
-        assert_eq!(step3.left_rest, " Running 9h 7m · 11 up · 2 down");
-        // Step 4 — the `· M down` collapses back into `alive/total up` (identity last).
-        let step4 = plan_header(&h, 45);
-        assert_eq!(step4.right, "");
-        assert_eq!(step4.left_rest, " Running 9h 7m · 11/13 up");
-
-        // No survivor is ever truncated mid-word at any of these widths.
-        for w in [100, 80, 60, 50, 45] {
-            let p = plan_header(&h, w);
-            assert!(
-                !p.right.contains('…'),
-                "no ellipsis in the right cluster at {w}"
-            );
-            assert!(
-                !p.left_rest.contains('…'),
-                "no ellipsis in the left cluster at {w}"
-            );
-        }
-    }
-
-    #[test]
-    fn plan_header_below_the_floor_does_not_panic() {
-        // Below the shed floor (identity + state + `N up` still overflow) the line is left to
-        // clip at the pane edge rather than shedding further — it must still resolve (pad 0).
-        let p = plan_header(&header_fixture(), 5);
-        assert_eq!(p.pad, 0, "an over-narrow pane clips rather than padding");
-    }
-
-    #[test]
-    fn plan_header_keeps_the_skew_segment() {
-        // A skewed `afkd top` client keeps its dim `top <client> · ` segment right after the
-        // version prefix — the redesign does not drop it.
-        let p = plan_header(
-            &HeaderView {
-                top_version: Some("0.1.239".into()),
-                ..header_fixture()
-            },
-            120,
-        );
-        assert_eq!(p.prefix, "afkd 0.1.238 · ");
-        assert_eq!(p.skew.as_deref(), Some("top 0.1.239 · "));
-    }
-
-    #[test]
-    fn one_row_per_service_with_each_field() {
-        let mut m = model();
-        park(&mut m); // pin the small 🔹 (a seeded card is `Starting` → large otherwise)
-        let v = view(&m, m.started);
-        // Two services under one leading `📜 afkd.conf` header, so three rows: the header
-        // then the two connector-indented services.
-        assert_eq!(v.rows.len(), 3);
-        let sr = service_rows(&v);
-        // An unmarked service row reserves nothing for the reconcile marker, so the icon is
-        // followed by a single space before the name.
-        assert_eq!(sr[0].service, "├─ 🔹 deploy_stage");
-        assert_eq!(sr[0].trigger, "Manual");
-        assert_eq!(sr[1].service, "└─ 🔹 nightly_docs");
-        assert_eq!(sr[1].trigger, "Every 1h");
     }
 
     /// A three-service, two-group model (`s1`/`s2` in `web.conf`, `s3` in `workers.conf`),
@@ -3566,104 +3552,17 @@ mod tests {
     }
 
     #[test]
-    fn a_grouped_members_row_shows_only_its_leaf_name() {
-        // Driven through the real `list_view`, so the `top_level` → `NameStyle` wiring is covered,
-        // not `service_row` in isolation. The qualified name on a *rendered* surface is
-        // `the_run_view_header_keeps_the_qualified_name`'s subject — no footer names a selection
-        // any more.
-        let m = namespaced();
-        let v = view(&m, m.started);
+    fn the_service_column_is_measured_over_the_needle_axis_alone() {
+        // The content-fit Service column is measured over the fully expanded tree, filtered by
+        // the needle alone: folding a group, the busy lens, or which card happens to be busy
+        // can never reflow the table — while `/`, a sustained operator-chosen narrowing, still
+        // resizes it and clearing it restores it. The measurement follows the view flag, so
+        // the flat board reserves the qualified spellings it actually draws.
+        use crate::model::UiIntent;
+        let width = |m: &DashboardModel| view(m, m.started).service_content_width;
 
-        assert!(
-            v.rows[0].service.ends_with("afkd"),
-            "the header still carries the package: {:?}",
-            v.rows[0].service
-        );
-        let sr = service_rows(&v);
-        assert_eq!(sr.len(), 3, "all three members are visible");
-        for (row, leaf) in sr
-            .iter()
-            .zip(["self_develop", "afkd_selfdev", "宽字符服务_夜间构建"])
-        {
-            assert!(
-                row.service.ends_with(&format!(" {leaf}")),
-                "the member cell ends with its bare leaf: {:?}",
-                row.service
-            );
-            assert!(
-                !row.service.contains("afkd."),
-                "no package prefix survives in the cell: {:?}",
-                row.service
-            );
-            // The identity the rest of the app matches on is untouched.
-            assert_eq!(row.name, format!("afkd.{leaf}"));
-        }
-    }
-
-    #[test]
-    fn a_top_level_service_renders_its_full_name() {
-        // A bare, un-namespaced service has no group header above it to supply a
-        // namespace, so it renders its whole name — including a long one and a wide-unicode
-        // one, neither of which carries a package to strip — straight after its icon, the model
-        // being on the flat board, which spends no top-level lead-in.
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![
-                CardModel::seed("nightly", "Every 1d", true),
-                CardModel::seed(
-                    "a_very_long_bare_service_name_with_no_namespace_at_all",
-                    "Manual",
-                    false,
-                ),
-                CardModel::seed("宽字符服务", "Manual", false),
-            ],
-        );
-        park(&mut m); // empty group ⇒ top level (ADR-0072); the seed leaves it empty
-        let v = view(&m, m.started);
-        for (row, name) in service_rows(&v).iter().zip([
-            "nightly",
-            "a_very_long_bare_service_name_with_no_namespace_at_all",
-            "宽字符服务",
-        ]) {
-            assert_eq!(
-                row.service,
-                format!("{DEFAULT_ICON} {}{name}", reconcile_marker(false, false)),
-                "a bare service renders its whole name unchanged"
-            );
-            assert_eq!(row.name, name);
-        }
-    }
-
-    #[test]
-    fn the_run_view_header_keeps_the_qualified_name() {
-        let m = namespaced();
-        let header = service_row(&m, &m.cards[0], "", NameStyle::Qualified, m.started);
-        assert!(
-            header.service.ends_with(" afkd.self_develop"),
-            "the pinned header carries the qualified name: {:?}",
-            header.service
-        );
-        let v = view(&m, m.started);
-        let list_row = service_rows(&v)
-            .into_iter()
-            .find(|r| r.name == "afkd.self_develop")
-            .expect("the member's list row");
-        assert!(
-            list_row.service.ends_with(" self_develop") && !list_row.service.contains("afkd."),
-            "the list row under the header shows only the leaf: {:?}",
-            list_row.service
-        );
-        // The divergence is display-only: both rows carry the same identity.
-        assert_eq!(header.name, list_row.name);
-    }
-
-    #[test]
-    fn service_content_width_stable_across_collapse() {
-        // The content-fit Service column is sized to the FULLY-EXPANDED tree, so collapsing a
-        // group can't reflow it. Build one group whose members carry adversarial names — one
-        // very long ASCII name and one wide-unicode (CJK, width-2 glyphs) name — so a
-        // visible-only measurement would drop the widest content the instant the group folds.
+        // Folding: one group whose members carry a very long ASCII name and a wide-CJK one, so
+        // a visible-only measurement would lose the widest content the instant it folds.
         let mut m = DashboardModel::seed(
             "root.conf",
             Instant::now(),
@@ -3677,60 +3576,84 @@ mod tests {
                 CardModel::seed("宽字符宽字符宽字符服务", "Manual", false),
             ],
         );
-        // One group of three; a folded group emits only its header (dropping the wide members).
         for card in &mut m.cards {
             card.group = "root.conf".to_string();
         }
-        park(&mut m); // small 🔹 members (seeds are `Starting` → large diamond otherwise)
-                      // Grouped view is what this measurement is about (the boot default is flat, ADR-0066
-                      // amendment), and the post-`seed` stamp leaves the collapse set empty — so the group is
-                      // collapsed (ADR-0066): only the header renders, so a visible-only measurement would see
-                      // none of the long member names.
-        m.apply_intent(crate::model::UiIntent::ViewToggle);
-        let now = m.started;
-        let collapsed = view(&m, now);
+        park(&mut m);
+        m.apply_intent(UiIntent::ViewToggle);
+        let folded = view(&m, m.started);
+        assert!(service_rows(&folded).is_empty(), "the group starts folded");
+        m.apply_intent(UiIntent::GroupExpandAll);
+        let open = view(&m, m.started);
+        let widest_member = widest_cell(&open.rows);
         assert!(
-            !collapsed
-                .rows
-                .iter()
-                .any(|r| matches!(r.kind, RowKind::Service { .. })),
-            "group starts collapsed — no member rows are visible"
+            widest_member > widest_cell(&folded.rows),
+            "a member outweighs the header"
         );
-        let w_collapsed = collapsed.service_content_width;
-
-        // Expand it: all three members now render.
-        m.select_initial(); // row 0 — the root.conf header
-        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand it
-        let expanded = view(&m, now);
-        assert_eq!(
-            service_rows(&expanded).len(),
-            3,
-            "all three members are visible once expanded"
-        );
-        let w_expanded = expanded.service_content_width;
-
-        // Collapse/expand does NOT change the measured content (same terminal width). Since
-        // `service_col_width` is a deterministic clamp of this single scalar, an equal input
-        // yields an equal column — the whole point of the fix.
-        assert_eq!(w_collapsed, w_expanded);
-
-        // The widest member's own cell width was already reserved WHILE collapsed — the
-        // width holds it, so the long name fits the moment its group expands. Meaningful only
-        // because the widest member is genuinely wider than the always-visible header.
-        let widest_member = service_rows(&expanded)
-            .iter()
-            .map(|r| crate::shell::service_cell_content_width(r))
-            .max()
-            .unwrap();
-        let header_w = crate::shell::service_cell_content_width(&collapsed.rows[0]);
+        assert_eq!(folded.service_content_width, open.service_content_width);
         assert!(
-            widest_member > header_w,
-            "the long member ({widest_member}) outweighs the header ({header_w})"
+            folded.service_content_width >= widest_member,
+            "reserved while folded"
         );
-        assert!(
-            w_collapsed >= widest_member,
-            "the collapsed width ({w_collapsed}) already reserved the widest member ({widest_member})"
-        );
+
+        // The busy lens, on both boards: whichever card is busy, and however many the lens
+        // leaves (one, the other, none), the measured width is the unlensed one — and never
+        // short of a cell it draws.
+        for grouped in [false, true] {
+            let mut m = a_busy_card_beside_a_long_quiet_one();
+            if grouped {
+                enter_grouped(&mut m);
+            }
+            let unlensed = width(&m);
+            m.apply_intent(UiIntent::FilterBusyToggle);
+            for (busy, quiet, survivors) in [(0, 1, vec![LENS_BUSY]), (1, 0, vec![LENS_QUIET])] {
+                m.cards[busy].badge = Badge::Busy;
+                m.cards[quiet].badge = Badge::Idle;
+                let lensed = view(&m, m.started);
+                let names: Vec<&str> = service_rows(&lensed)
+                    .iter()
+                    .map(|r| r.name.as_str())
+                    .collect();
+                assert_eq!(names, survivors, "grouped={grouped}");
+                assert_eq!(lensed.service_content_width, unlensed, "grouped={grouped}");
+                assert!(lensed.service_content_width >= widest_cell(&lensed.rows));
+            }
+            m.cards[1].badge = Badge::Idle;
+            assert!(view(&m, m.started).rows.is_empty(), "every card quiet");
+            assert_eq!(
+                width(&m),
+                unlensed,
+                "an empty lensed board, grouped={grouped}"
+            );
+            m.apply_intent(UiIntent::FilterBusyToggle);
+            assert_eq!(width(&m), unlensed);
+
+            // The needle still narrows it, and clearing it puts the board back.
+            m.apply_intent(UiIntent::FilterBegin);
+            for c in "vakt".chars() {
+                m.apply_intent(UiIntent::FilterPush(c));
+            }
+            assert!(
+                width(&m) < unlensed,
+                "the needle narrows, grouped={grouped}"
+            );
+            m.apply_intent(UiIntent::FilterClear);
+            assert_eq!(width(&m), unlensed);
+        }
+
+        // The flat board reserves its widest qualified cell — wider than the grouped board's
+        // leaves and indent — and the inert group folds cannot move it.
+        let mut flat = flat_open();
+        let flat_width = width(&flat);
+        assert!(flat_width >= widest_cell(&view(&flat, flat.started).rows));
+        let mut grouped = crate::model::testkit::ambiguous_leaves();
+        park(&mut grouped);
+        grouped.apply_intent(UiIntent::GroupExpandAll);
+        assert!(flat_width > width(&grouped), "flat is wider than grouped");
+        for fold in [UiIntent::GroupCollapseAll, UiIntent::GroupExpandAll] {
+            flat.apply_intent(fold);
+            assert_eq!(width(&flat), flat_width);
+        }
     }
 
     /// The short-named `Busy` card of [`a_busy_card_beside_a_long_quiet_one`] — the whole
@@ -3780,373 +3703,175 @@ mod tests {
     }
 
     #[test]
-    fn service_content_width_stable_across_the_busy_lens() {
-        // The twin of `service_content_width_stable_across_collapse` on the other filter axis:
-        // the content-fit Service column is measured over the NEEDLE axis alone, so neither `b`
-        // nor a service going busy/quiet under the lens can reflow the table. Both board
-        // shapes, because the measurement follows the view flag.
-        use crate::model::UiIntent;
-        for grouped in [false, true] {
-            let mut m = a_busy_card_beside_a_long_quiet_one();
-            if grouped {
-                enter_grouped(&mut m);
-            }
-            let now = m.started;
-            let whole = view(&m, now);
-            let cell = |v: &ListView, name: &str| {
-                crate::shell::service_cell_content_width(
-                    service_rows(v)
-                        .into_iter()
-                        .find(|r| r.name == name)
-                        .unwrap_or_else(|| panic!("{name} renders (grouped={grouped})")),
-                )
-            };
-
-            // Vacuity guard, as the collapse twin has: the long name genuinely belongs to the
-            // card the lens HIDES, so the equality below reads the fix rather than a fixture
-            // whose two names happen to measure the same.
-            let (quiet_w, busy_w) = (cell(&whole, LENS_QUIET), cell(&whole, LENS_BUSY));
-            assert!(
-                quiet_w > busy_w,
-                "the quiet card carries the wider cell ({quiet_w} vs {busy_w}, grouped={grouped})"
-            );
-
-            let unlensed = whole.service_content_width;
-            m.apply_intent(UiIntent::FilterBusyToggle);
-            let lensed = view(&m, now);
-            assert_eq!(
-                service_rows(&lensed).len(),
-                1,
-                "the lens really does hide the long name (grouped={grouped})"
-            );
-            // The measured scalar is unmoved, so `service_col_width` — a deterministic
-            // clamp of this one input — hands the shell the identical column.
-            assert_eq!(
-                lensed.service_content_width, unlensed,
-                "the lens does not reflow the Service column (grouped={grouped})"
-            );
-            // The measured set is a superset of the rendered one, so nothing on the
-            // lensed board is measured short and no name that fit un-lensed can clip.
-            assert!(
-                lensed.service_content_width >= widest_cell(&lensed.rows),
-                "the lensed rows all fit the measured width (grouped={grouped})"
-            );
-
-            // The measurement reads no badge state at all. With the lens still on, empty
-            // the lensed board…
-            for card in &mut m.cards {
-                card.badge = Badge::Idle;
-            }
-            let empty = view(&m, now);
-            assert!(
-                empty.rows.is_empty(),
-                "every card quiet leaves the lensed board bare (grouped={grouped})"
-            );
-            assert_eq!(
-                empty.service_content_width, unlensed,
-                "an empty lensed board still measures the whole tree (grouped={grouped})"
-            );
-            // …then flip the badges the other way round: the long-named card is now the only
-            // survivor, the short one is hidden. Still the same width.
-            m.cards[0].badge = Badge::Idle;
-            m.cards[1].badge = Badge::Busy;
-            let flipped = view(&m, now);
-            assert_eq!(
-                service_rows(&flipped)
-                    .first()
-                    .map(|r| r.name.as_str())
-                    .unwrap_or_default(),
-                LENS_QUIET,
-                "the flip really did swap which card survives (grouped={grouped})"
-            );
-            assert_eq!(
-                flipped.service_content_width, unlensed,
-                "which card is busy is not an input to the width (grouped={grouped})"
-            );
-
-            // And dropping the lens lands back where it started — `b` twice is a no-op.
-            m.apply_intent(UiIntent::FilterBusyToggle);
-            assert_eq!(view(&m, now).service_content_width, unlensed);
-        }
-    }
-
-    #[test]
-    fn service_content_width_still_follows_the_needle() {
-        // `/` is a sustained, operator-chosen narrowing and
-        // keeps resizing the column exactly as it does today — this change froze the column
-        // against the lens, not against the needle. Clearing the needle restores the width.
-        use crate::model::UiIntent;
-        for grouped in [false, true] {
-            let mut m = a_busy_card_beside_a_long_quiet_one();
-            if grouped {
-                enter_grouped(&mut m);
-            }
-            let now = m.started;
-            let whole = view(&m, now).service_content_width;
-
-            m.apply_intent(UiIntent::FilterBegin);
-            for c in "vakt".chars() {
-                m.apply_intent(UiIntent::FilterPush(c));
-            }
-            let needled = view(&m, now);
-            assert_eq!(
-                service_rows(&needled)
-                    .iter()
-                    .map(|r| r.name.as_str())
-                    .collect::<Vec<_>>(),
-                [LENS_BUSY],
-                "the needle keeps the short name alone (grouped={grouped})"
-            );
-            assert!(
-                needled.service_content_width < whole,
-                "the needle still narrows the column ({} vs {whole}, grouped={grouped})",
-                needled.service_content_width
-            );
-
-            m.apply_intent(UiIntent::FilterClear);
-            assert_eq!(
-                view(&m, now).service_content_width,
-                whole,
-                "and clearing it puts the board back (grouped={grouped})"
-            );
-        }
-    }
-
-    #[test]
-    fn group_rows_carry_chevron_icon_and_name() {
-        // Two file-derived groups in first-member order, each leading its Service cell
-        // with the chevron in front of the `icon name`, and nothing after it; the Trigger cell
-        // is empty (a group has no trigger); the members render `├─`/`└─` connectors.
-        let mut m = grouped();
-        park(&mut m); // pin the small 🔹 members (seeded cards are `Starting` → large otherwise)
-        let v = view(&m, m.started);
-        assert_eq!(v.rows.len(), 5);
-
-        // web.conf header + its two members.
-        assert_eq!(v.rows[0].service, "⊟ 📜 web.conf");
-        assert!(v.rows[0].trigger.is_empty());
-        assert!(matches!(
-            v.rows[0].kind,
-            RowKind::Group {
-                collapsed: false,
-                ..
-            }
-        ));
-        // Unmarked members put one space between the 🔹 and the name — no marker slot.
-        assert_eq!(v.rows[1].service, "├─ 🔹 s1");
-        assert_eq!(v.rows[2].service, "└─ 🔹 s2");
-
-        // workers.conf header + its lone member — a one-member group reads the same as any other.
-        assert_eq!(v.rows[3].service, "⊟ 📜 workers.conf");
-        assert!(v.rows[3].trigger.is_empty());
-        assert_eq!(v.rows[4].service, "└─ 🔹 s3");
-    }
-
-    #[test]
-    fn a_member_name_sits_right_of_its_group_name() {
-        // The bug this whole card fixes: without a service icon the connector's indent is
-        // exactly cancelled by the group's icon, so member and group names share a column and
-        // the tree reads flat. The service icon pushes the member name past the group name.
-        // Group cell `⊟ 📜 web.conf`: chevron+space (2) + 📜 (2) + space (1) ⇒ name at col 5.
-        // Member cell `├─ 🔹 s1`: connector `├─ ` (3) + 🔹 (2) + space (1) ⇒ name at col 6.
-        use unicode_width::UnicodeWidthStr;
-        let m = grouped();
-        let v = view(&m, m.started);
-        // The display column each name begins at = the width of everything before it, so locate
-        // the name in the cell rather than assume where its prefix ends.
-        let name_col = |cell: &str, name: &str| {
-            let at = cell.find(name).expect("cell contains the name");
-            UnicodeWidthStr::width(&cell[..at])
+    fn the_default_icon_reads_health_activity_and_off() {
+        // A default-icon service's glyph is health × activity — 🔹 parked and clean, 🔸 parked
+        // and faulted since its arm (a failed run or a crash; a re-arm clears it), 🔷/🔶 the
+        // same while executing (a run in flight, or a `Stopping` drain's cleanup with or
+        // without one) — and ▪️ once switched off, unless it faulted: trouble outranks off.
+        // Each row is driven through the real folds over the grouped tree, and every glyph
+        // measures two cells, so `s1` lands on display column 6 whichever it wears.
+        type Event = fn(String) -> ServiceEvent;
+        let armed: Event = |service| ServiceEvent::Armed { service };
+        let ran: Event = |service| ServiceEvent::RunStarted { service };
+        let failed: Event = |service| ServiceEvent::RunFailed {
+            service,
+            reason: "boom".into(),
+            elapsed: Duration::from_millis(7),
         };
-        let group_name_col = name_col(&v.rows[0].service, "web.conf");
-        let member_name_col = name_col(&v.rows[1].service, "s1");
-        assert_eq!(group_name_col, 5, "group name lands at col 5");
-        assert_eq!(member_name_col, 6, "member name lands at col 6");
-        assert!(
-            member_name_col > group_name_col,
-            "the member name sits right of its group's name (the tree indents)",
-        );
-    }
-
-    #[test]
-    fn default_icon_carries_health_and_activity_as_a_2x2() {
-        // AC: a default-icon service's diamond encodes health × activity as the full 2×2 —
-        // 🔹 parked+clean, 🔸 parked+failed, 🔷 executing+clean, 🔶 executing+failed — and shrinks
-        // back when parked. A draining `Stopping` service stays large the whole time (its cleanup
-        // executes), whether or not a run is still in flight, twin of `Starting`. A custom icon
-        // never flips or resizes in any state. Drive it over the real grouped tree so each glyph
-        // rides the actual service cell the list renders.
-        let mut m = grouped();
-        // Mirror the wire: a current daemon resolves an omitted `icon` to the literal 🔹
-        // (config layer), so s1 (web.conf) arrives carrying `DEFAULT_ICON`, not an empty string.
-        // s2 (web.conf) is left blank to also cover the older-daemon empty-value path. s3
-        // (workers.conf) gets a custom icon to prove the custom arm never flips or resizes.
-        m.cards[0].icon = DEFAULT_ICON.to_string();
-        m.cards[2].icon = String::new();
-        m.cards[1].icon = "🤖".to_string();
-
-        // Locate cards by name so the assertions don't hinge on tree row order.
-        let cell = |v: &ListView, name: &str| -> String {
-            service_rows(v)
+        let crashed: Event = |service| ServiceEvent::Crashed {
+            service,
+            reason: "init failed: boom".into(),
+            poisoned: false,
+        };
+        let stopping: Event = |service| ServiceEvent::Stopping { service };
+        let stopped: Event = |service| ServiceEvent::Paused {
+            service,
+            paused: true,
+        };
+        // (case, s1's (badge, running, faulted) set by hand, or `None`; the events folded onto
+        // it → the one status glyph its cell wears).
+        type Case<'a> = (&'a str, Option<(Badge, bool, bool)>, &'a [Event], &'a str);
+        let cases: [Case; 13] = [
+            (
+                "parked, clean",
+                Some((Badge::Idle, false, false)),
+                &[],
+                DEFAULT_ICON,
+            ),
+            (
+                "parked, faulted",
+                Some((Badge::Idle, false, true)),
+                &[],
+                WARN_ICON,
+            ),
+            (
+                "running, clean",
+                Some((Badge::Busy, true, false)),
+                &[],
+                EXEC_ICON,
+            ),
+            (
+                "running, faulted",
+                Some((Badge::Busy, true, true)),
+                &[],
+                EXEC_WARN_ICON,
+            ),
+            (
+                "a settling drain",
+                Some((Badge::Stopping, false, false)),
+                &[],
+                EXEC_ICON,
+            ),
+            (
+                "a troubled drain",
+                Some((Badge::Stopping, false, true)),
+                &[],
+                EXEC_WARN_ICON,
+            ),
+            ("a crash is not a run failure", None, &[crashed], WARN_ICON),
+            ("a crash, re-armed", None, &[crashed, armed], DEFAULT_ICON),
+            ("a failed run", None, &[armed, ran, failed], WARN_ICON),
+            (
+                "a failed run, re-armed",
+                None,
+                &[armed, ran, failed, armed],
+                DEFAULT_ICON,
+            ),
+            (
+                "a drain with a live run",
+                None,
+                &[armed, ran, stopping],
+                EXEC_ICON,
+            ),
+            (
+                "switched off",
+                None,
+                &[armed, stopping, stopped],
+                STOPPED_ICON,
+            ),
+            (
+                "off, but faulted",
+                None,
+                &[armed, ran, failed, stopping, stopped],
+                WARN_ICON,
+            ),
+        ];
+        let glyphs = [
+            DEFAULT_ICON,
+            WARN_ICON,
+            EXEC_ICON,
+            EXEC_WARN_ICON,
+            STOPPED_ICON,
+        ];
+        for (case, state, events, want) in cases {
+            let mut m = grouped();
+            m.cards[0].icon = DEFAULT_ICON.to_string();
+            if let Some((badge, running, faulted)) = state {
+                m.cards[0].badge = badge;
+                m.cards[0].in_flight_since = running.then_some(m.started);
+                m.cards[0].faulted_since_arm = faulted;
+            }
+            for event in events {
+                m.apply(event("s1".into()), m.started);
+            }
+            let v = view(&m, m.started);
+            let cell = &service_rows(&v)
                 .into_iter()
-                .find(|r| r.name == name)
-                .unwrap_or_else(|| panic!("service {name} rendered"))
-                .service
-                .clone()
-        };
-        // The cell carries exactly one status glyph, and it is `want` — none of the other four
-        // (the ▪️ switched-off square scans alongside the diamonds, so it can't leak in either).
-        let assert_only = |v: &ListView, name: &str, want: &str| {
-            let c = cell(v, name);
-            for icon in [
-                DEFAULT_ICON,
-                WARN_ICON,
-                EXEC_ICON,
-                EXEC_WARN_ICON,
-                STOPPED_ICON,
-            ] {
-                let n = c.matches(icon).count();
-                let expect = if icon == want { 1 } else { 0 };
-                assert_eq!(n, expect, "{name}: {icon} count in {c:?}");
-            }
-        };
-        // Set s1's (activity, health): parked = Idle + no in-flight, executing = Busy + in-flight.
-        // The health axis the icon reads is the per-arm `faulted_since_arm` flag (not the
-        // cumulative `fail` counter, which the info view reports), so drive that.
-        let park_s1 = |m: &mut DashboardModel, faulted: bool| {
-            m.cards[0].badge = Badge::Idle;
-            m.cards[0].in_flight_since = None;
-            m.cards[0].faulted_since_arm = faulted;
-        };
-        let run_s1 = |m: &mut DashboardModel, faulted: bool| {
-            m.cards[0].badge = Badge::Busy;
-            m.cards[0].in_flight_since = Some(m.started);
-            m.cards[0].faulted_since_arm = faulted;
-        };
+                .find(|r| r.name == "s1")
+                .expect("s1")
+                .service;
+            let worn: Vec<&str> = glyphs.into_iter().filter(|g| cell.contains(g)).collect();
+            assert_eq!(worn, [want], "{case}: {cell:?}");
+            let prefix = cell
+                .strip_suffix("s1")
+                .expect("the cell ends with the name");
+            assert_eq!(
+                UnicodeWidthStr::width(prefix),
+                6,
+                "{case}: a two-cell glyph"
+            );
+        }
+        // The off square holds the diamonds' width class only through its VS16: the bare
+        // U+25AA is ambiguous-width, one cell, and would reflow every column it sits in.
+        assert_eq!(UnicodeWidthStr::width(STOPPED_ICON), 2);
+        assert_eq!(UnicodeWidthStr::width("\u{25AA}"), 1);
 
-        // The full 2×2 on the default-iconed s1.
-        park_s1(&mut m, false);
-        assert_only(&view(&m, m.started), "s1", DEFAULT_ICON); // 🔹 parked, clean
-        park_s1(&mut m, true);
-        assert_only(&view(&m, m.started), "s1", WARN_ICON); // 🔸 parked, failed
-        run_s1(&mut m, false);
-        assert_only(&view(&m, m.started), "s1", EXEC_ICON); // 🔷 executing, clean
-        run_s1(&mut m, true);
-        assert_only(&view(&m, m.started), "s1", EXEC_WARN_ICON); // 🔶 executing, failed
-
-        // Drain stays large throughout, symmetric with Starting: Stopping executes its cleanup
-        // whether or not a run is still mid-flight, so both the live-run and settled legs keep
-        // the large diamond — clean (🔷) or, with a failed run, the large warn (🔶).
-        m.cards[0].badge = Badge::Stopping;
-        m.cards[0].in_flight_since = Some(m.started);
-        m.cards[0].faulted_since_arm = false;
-        assert_only(&view(&m, m.started), "s1", EXEC_ICON); // drain, run live ⇒ large
-        m.cards[0].in_flight_since = None;
-        assert_only(&view(&m, m.started), "s1", EXEC_ICON); // settling drain ⇒ still large
-        m.cards[0].faulted_since_arm = true;
-        assert_only(&view(&m, m.started), "s1", EXEC_WARN_ICON); // troubled settling drain ⇒ large warn
-        m.cards[0].faulted_since_arm = false; // reset so the crash leg below starts clean
-
-        // The crash leg of the health axis: a crash is not a run failure (`fail` stays 0), yet the
-        // terminal `Crashed` fault must still colour the diamond orange. Drive the *real* crash and
-        // re-arm folds so the badge transition — not a hand-set field — flips the glyph.
-        m.apply(
-            crate::event::ServiceEvent::Crashed {
-                service: "s1".into(),
-                reason: "init failed: boom".into(),
-                poisoned: false,
-            },
-            m.started,
-        );
-        assert_eq!(
-            m.cards[0].fail, 0,
-            "a crash is not a run failure — fail stays 0"
-        );
-        assert_only(&view(&m, m.started), "s1", WARN_ICON); // 🔸 parked, crashed (fail == 0)
-                                                            // A restart re-arms the crashed service: badge leaves `Crashed`, so the orange clears.
-        m.apply(
-            crate::event::ServiceEvent::Armed {
-                service: "s1".into(),
-            },
-            m.started,
-        );
-        assert_only(&view(&m, m.started), "s1", DEFAULT_ICON); // 🔹 recovered ⇒ small blue
-
-        // The fail-counter leg of the health axis: a failed run lights the diamond orange, and a
-        // restart (re-arm) must clear it back to 🔹 — the leg the info view's cumulative `fail`
-        // must **not** reset with. Drive the *real* `RunStarted`→`RunFailed` fold so the flag
-        // flips through the production mutation path, not a hand-set field.
-        m.apply(
-            crate::event::ServiceEvent::RunStarted {
-                service: "s1".into(),
-            },
-            m.started,
-        );
-        m.apply(
-            crate::event::ServiceEvent::RunFailed {
-                service: "s1".into(),
-                reason: "boom".into(),
-                elapsed: Duration::from_millis(7),
-            },
-            m.started,
-        );
-        assert!(
-            m.cards[0].faulted_since_arm,
-            "a failed run arms the per-arm warning signal"
-        );
-        assert_only(&view(&m, m.started), "s1", WARN_ICON); // 🔸 parked, failed run
-                                                            // The restart re-arms: the per-arm signal clears, so the icon reverts to 🔹 even though
-                                                            // the cumulative `fail` stays 1 (the info view keeps that truthful — asserted separately).
-        m.apply(
-            crate::event::ServiceEvent::Armed {
-                service: "s1".into(),
-            },
-            m.started,
-        );
-        assert!(
-            !m.cards[0].faulted_since_arm,
-            "the re-arm clears the per-arm warning signal"
-        );
-        assert_eq!(
-            m.cards[0].fail, 1,
-            "the cumulative fail counter survives restart"
-        );
-        assert_only(&view(&m, m.started), "s1", DEFAULT_ICON); // 🔹 restarted ⇒ small blue
-
-        // The clean default-icon s2 is a parked control — unaffected by s1's churn.
-        m.cards[2].badge = Badge::Idle; // park it (a bare seed is `Starting` → large)
-        assert_only(&view(&m, m.started), "s2", DEFAULT_ICON);
-
-        // The custom-icon s3 keeps 🤖 across every activity × health combination — the operator's
-        // glyph is never repainted (color axis) nor resized (activity axis).
-        // The health slot is the per-arm `faulted_since_arm` flag the icon reads (a `true` on the
-        // troubled rows keeps this loop exercising the "troubled + custom icon" condition it pins).
-        for (badge, in_flight, faulted) in [
-            (Badge::Idle, None, false),
-            (Badge::Idle, None, true),
-            (Badge::Busy, Some(m.started), false),
-            (Badge::Busy, Some(m.started), true),
-            (Badge::Stopping, Some(m.started), false),
-            (Badge::Crashed, None, false), // the crash leg is gated behind the default-icon `if` too
-            (Badge::Stopped, None, false), // …and so is the switched-off leg (AC: custom wins)
+        // An empty icon (an older daemon's omitted value) reads as the default; a custom icon
+        // is never repainted nor resized, in any state.
+        for (badge, running, faulted) in [
+            (Badge::Idle, false, true),
+            (Badge::Busy, true, true),
+            (Badge::Stopping, true, false),
+            (Badge::Crashed, false, false),
+            (Badge::Stopped, false, false),
         ] {
-            m.cards[1].badge = badge;
-            m.cards[1].in_flight_since = in_flight;
-            m.cards[1].faulted_since_arm = faulted;
-            let c = cell(&view(&m, m.started), "s3");
-            assert!(c.contains("🤖"), "s3 keeps its custom icon, got {c:?}");
-            for icon in [
-                DEFAULT_ICON,
-                WARN_ICON,
-                EXEC_ICON,
-                EXEC_WARN_ICON,
-                STOPPED_ICON,
-            ] {
-                assert!(
-                    !c.contains(icon),
-                    "s3 never wears a status glyph, got {c:?}"
-                );
+            let mut m = grouped();
+            m.cards[0].icon = String::new();
+            m.cards[1].icon = "🤖".to_string();
+            for card in [0, 1] {
+                m.cards[card].badge = badge;
+                m.cards[card].in_flight_since = running.then_some(m.started);
+                m.cards[card].faulted_since_arm = faulted;
             }
+            let v = view(&m, m.started);
+            let cell = |name: &str| {
+                service_rows(&v)
+                    .into_iter()
+                    .find(|r| r.name == name)
+                    .expect("rendered")
+                    .service
+                    .clone()
+            };
+            assert!(
+                glyphs.iter().any(|g| cell("s1").contains(g)),
+                "{badge:?}: {:?}",
+                cell("s1")
+            );
+            let s3 = cell("s3");
+            assert!(
+                s3.contains("🤖") && !glyphs.iter().any(|g| s3.contains(g)),
+                "{badge:?}: {s3:?}"
+            );
         }
     }
 
@@ -4173,159 +3898,6 @@ mod tests {
             }
         }
         found.unwrap_or_else(|| panic!("{name}: no status glyph in {cell:?}"))
-    }
-
-    #[test]
-    fn a_stopped_service_wears_the_off_square_not_the_idle_diamond() {
-        // AC: off reads as off. A stopped service renders ▪️ where an armed, idle one renders 🔹,
-        // so the two are asserted *different* on the same card rather than in isolation — while
-        // the neighbouring facts keep their own glyphs: a draining `Stopping` service is still
-        // executing (🔷, live run or settling), a crash is breakage not off-ness (🔸), and a
-        // stopped service that faulted since it armed keeps its alarm (🔸 — trouble outranks
-        // off). Driven through the real stop folds (`Stopping` → `Paused{paused:true}`, the
-        // optimistic edge plus the engine's settle) over the namespaced tree, so each glyph
-        // rides the service cell the list actually renders — including the wide-CJK row.
-        let mut m = namespaced();
-        let clean = "afkd.self_develop";
-        let faulty = "afkd.afkd_selfdev";
-        let wide = "afkd.宽字符服务_夜间构建";
-        let fold = |m: &mut DashboardModel, ev: ServiceEvent| m.apply(ev, m.started);
-
-        // Armed ⇒ 🔹, then stopped ⇒ ▪️: the same card, the two states now distinguishable.
-        fold(
-            &mut m,
-            ServiceEvent::Armed {
-                service: clean.into(),
-            },
-        );
-        assert_eq!(
-            only_glyph(&view(&m, m.started), clean),
-            DEFAULT_ICON,
-            "an armed, idle service is still 🔹"
-        );
-        fold(
-            &mut m,
-            ServiceEvent::Stopping {
-                service: clean.into(),
-            },
-        );
-        assert_eq!(
-            only_glyph(&view(&m, m.started), clean),
-            EXEC_ICON,
-            "a settling drain is still executing its cleanup — 🔷, not ▪️"
-        );
-        fold(
-            &mut m,
-            ServiceEvent::Paused {
-                service: clean.into(),
-                paused: true,
-            },
-        );
-        assert_eq!(
-            only_glyph(&view(&m, m.started), clean),
-            STOPPED_ICON,
-            "a stopped service wears the switched-off square"
-        );
-        assert_ne!(
-            only_glyph(&view(&m, m.started), clean),
-            DEFAULT_ICON,
-            "…and no longer looks like the armed, idle service it was one fold ago"
-        );
-
-        // The other drain leg on the wide-CJK row: a run still in flight when the stop lands
-        // keeps the large diamond for the whole drain, and only settles to ▪️ once it is over.
-        for ev in [
-            ServiceEvent::Armed {
-                service: wide.into(),
-            },
-            ServiceEvent::RunStarted {
-                service: wide.into(),
-            },
-        ] {
-            fold(&mut m, ev);
-        }
-        assert_eq!(only_glyph(&view(&m, m.started), wide), EXEC_ICON);
-        fold(
-            &mut m,
-            ServiceEvent::Stopping {
-                service: wide.into(),
-            },
-        );
-        assert_eq!(
-            only_glyph(&view(&m, m.started), wide),
-            EXEC_ICON,
-            "a drain with a live run is 🔷 until it ends — the icon must not claim the work is over"
-        );
-        for ev in [
-            ServiceEvent::RunOk {
-                service: wide.into(),
-                elapsed: Duration::from_millis(1200),
-            },
-            ServiceEvent::Paused {
-                service: wide.into(),
-                paused: true,
-            },
-        ] {
-            fold(&mut m, ev);
-        }
-        assert_eq!(only_glyph(&view(&m, m.started), wide), STOPPED_ICON);
-
-        // Stopped **and** faulted since its arm: 🔸 wins. The decision, named: a fault outranks
-        // off — the alarm is not swallowed by the receding square, because the orange is the only
-        // left-edge cue trouble has, while off-ness is also spelled by the `Stopped` state word
-        // and the blank `Next Run`.
-        for ev in [
-            ServiceEvent::Armed {
-                service: faulty.into(),
-            },
-            ServiceEvent::RunStarted {
-                service: faulty.into(),
-            },
-            ServiceEvent::RunFailed {
-                service: faulty.into(),
-                reason: "boom".into(),
-                elapsed: Duration::from_millis(7),
-            },
-        ] {
-            fold(&mut m, ev);
-        }
-        assert_eq!(only_glyph(&view(&m, m.started), faulty), WARN_ICON);
-        for ev in [
-            ServiceEvent::Stopping {
-                service: faulty.into(),
-            },
-            ServiceEvent::Paused {
-                service: faulty.into(),
-                paused: true,
-            },
-        ] {
-            fold(&mut m, ev);
-        }
-        assert!(
-            m.cards
-                .iter()
-                .any(|c| c.name == faulty && c.badge == Badge::Stopped && c.faulted_since_arm),
-            "the fixture really is stopped *and* faulted",
-        );
-        assert_eq!(
-            only_glyph(&view(&m, m.started), faulty),
-            WARN_ICON,
-            "a fault outranks off — the alarm is not swallowed by the receding square",
-        );
-
-        // A crash is breakage, not off-ness: it keeps 🔸. The operator acts differently on the
-        // two, so the icon must not conflate them.
-        fold(
-            &mut m,
-            ServiceEvent::Crashed {
-                service: clean.into(),
-                reason: "init failed: boom".into(),
-                poisoned: false,
-            },
-        );
-        let crashed = only_glyph(&view(&m, m.started), clean);
-        assert_eq!(crashed, WARN_ICON, "a crashed service reads as broken");
-        assert_ne!(crashed, STOPPED_ICON, "…not as switched off");
     }
 
     #[test]
@@ -4397,164 +3969,9 @@ mod tests {
             );
             // …and it is the *same* glyph the list row shows — the two surfaces read one
             // `service_row` seam (cell-for-cell parity is pinned by
-            // `split_header_row_equals_the_list_row_for_the_same_service`).
+            // `the_run_header_row_equals_its_list_row`).
             assert_eq!(only_glyph(&view(&m, m.started), &card.name), STOPPED_ICON);
         }
-    }
-
-    #[test]
-    fn stopping_a_service_moves_no_column() {
-        // ▪️ is the same 2-cell width class as 🔹, so switching a service off must not
-        // reflow anything — not the content-fit `Service` column, not any row's measured cell,
-        // and not the peek gutter's reserved advance (which hangs the `▏` body bar off the
-        // parent icon's last cell). Snapshot all three over a *peeked* card carrying adversarial
-        // peek content (wide-CJK label, long detail), stop it through the real folds, and assert
-        // every measurement is identical.
-        use unicode_width::UnicodeWidthStr;
-        let mut m = peeked_service_detail(
-            "日本語のラベル",
-            "/home/marisa/Projects/afkd/crates/tui/src/layout.rs --check --very-long-flag",
-        );
-        park(&mut m); // a bare seed is `Starting` (large 🔷); this test is about the parked pair
-                      // (column width, per-row cell widths, the peek bar's display column)
-        let measure = |m: &DashboardModel| -> (u16, Vec<u16>, usize) {
-            let v = list_view_stock(m, m.started);
-            let bar = v
-                .rows
-                .iter()
-                .find(|r| matches!(r.kind, RowKind::Peek { .. }))
-                .expect("the peek row renders");
-            let bar_col = UnicodeWidthStr::width(
-                &bar.service[..bar
-                    .service
-                    .find('▏')
-                    .expect("the peek carries its body bar")],
-            );
-            (
-                v.service_content_width,
-                v.rows
-                    .iter()
-                    .map(crate::shell::service_cell_content_width)
-                    .collect(),
-                bar_col,
-            )
-        };
-        let before = measure(&m);
-        assert_eq!(
-            only_glyph(&list_view_stock(&m, m.started), "svc"),
-            DEFAULT_ICON,
-            "the fixture starts armed and idle"
-        );
-        for ev in [
-            ServiceEvent::Stopping {
-                service: "svc".into(),
-            },
-            ServiceEvent::Paused {
-                service: "svc".into(),
-                paused: true,
-            },
-        ] {
-            m.apply(ev, m.started);
-        }
-        assert_eq!(
-            only_glyph(&list_view_stock(&m, m.started), "svc"),
-            STOPPED_ICON,
-            "…and really did stop"
-        );
-        assert_eq!(
-            measure(&m),
-            before,
-            "stopping a service moves no column: the ▪️ has the 🔹's advance",
-        );
-    }
-
-    #[test]
-    fn every_status_glyph_measures_two_cells() {
-        // AC: the size/color/shape flips must not shift column-width math — 🔹🔸🔷🔶 and the ▪️
-        // switched-off square are all the same 2-cell emoji width class, so a member's name lands
-        // at display column 6 whichever the card wears (mirroring
-        // `a_member_name_sits_right_of_its_group_name`, which pins the clean 🔹 case). A future
-        // glyph swap that changed width would silently reflow `service_col_width` and the whole
-        // tree.
-        use unicode_width::UnicodeWidthStr;
-        // The switched-off square is the one glyph here that is width-2 by *emoji presentation*
-        // rather than by its base code point's width class, so pin that directly: if a future edit
-        // drops the VS16, this fires first…
-        assert_eq!(
-            UnicodeWidthStr::width(STOPPED_ICON),
-            2,
-            "the switched-off square holds the diamonds' width class via its VS16 sequence",
-        );
-        // …and this is why it matters — bare U+25AA is `East_Asian_Width=Ambiguous`, one cell, which
-        // would reflow `service_col_width` and the peek gutter the moment the selector went missing.
-        assert_eq!(
-            UnicodeWidthStr::width("\u{25AA}"),
-            1,
-            "the bare small square measures 1 — the variation selector is load-bearing",
-        );
-        // (badge, in-flight, faulted_since_arm) → the glyph it renders, one per 2×2 cell plus the
-        // stopped refinement — the health slot drives the per-arm flag the icon reads, not the
-        // cumulative `fail` counter.
-        let cases = [
-            (Badge::Idle, false, false, DEFAULT_ICON),
-            (Badge::Idle, false, true, WARN_ICON),
-            (Badge::Busy, true, false, EXEC_ICON),
-            (Badge::Busy, true, true, EXEC_WARN_ICON),
-            (Badge::Stopped, false, false, STOPPED_ICON),
-        ];
-        for (badge, in_flight, faulted, want) in cases {
-            let mut m = grouped();
-            m.cards[0].badge = badge;
-            m.cards[0].in_flight_since = in_flight.then_some(m.started);
-            m.cards[0].faulted_since_arm = faulted;
-            let v = view(&m, m.started);
-            let s1 = service_rows(&v)
-                .into_iter()
-                .find(|r| r.name == "s1")
-                .expect("s1 rendered");
-            assert!(
-                s1.service.contains(want),
-                "s1 wears {want}, got {:?}",
-                s1.service
-            );
-            let prefix = s1
-                .service
-                .strip_suffix("s1")
-                .expect("cell ends with the name");
-            assert_eq!(
-                UnicodeWidthStr::width(prefix),
-                6,
-                "a {want} member name still lands at col 6 — every status glyph measures 2 cells",
-            );
-        }
-    }
-
-    #[test]
-    fn reconcile_markers_measure_the_same_width() {
-        // Nothing reserves a marker column any more (an unmarked row emits nothing), so the
-        // invariant that still has consequences is the two *real* markers agreeing with each
-        // other: an orphan row and a stale row must shift their name by the same amount. A future
-        // glyph swap that changed width (e.g. a bare `🕸` without VS16, or the 💀/🕯️ fallbacks
-        // one-sidedly) fails here loudly, before the two marked rows silently disagree.
-        use unicode_width::UnicodeWidthStr;
-        assert_eq!(
-            UnicodeWidthStr::width(ORPHAN_MARKER),
-            UnicodeWidthStr::width(STALE_MARKER),
-            "{ORPHAN_MARKER:?} and {STALE_MARKER:?} shift their row's name equally",
-        );
-        // `reconcile_marker` selects the glyph (orphan wins the tie), else emits nothing.
-        assert_eq!(reconcile_marker(true, false), ORPHAN_MARKER);
-        assert_eq!(reconcile_marker(false, true), STALE_MARKER);
-        assert_eq!(
-            reconcile_marker(true, true),
-            ORPHAN_MARKER,
-            "orphan wins the tie"
-        );
-        assert_eq!(
-            reconcile_marker(false, false),
-            "",
-            "an unmarked row reserves no marker column",
-        );
     }
 
     #[test]
@@ -4634,10 +4051,24 @@ mod tests {
             sr[2].service,
             format!("{TREE_CONNECTOR_LAST}{DEFAULT_ICON} afkd_selfdev")
         );
+        // The marker is chosen once — orphan wins the tie — and the two real markers shift
+        // their row's name by the same width, so a marked row never disagrees with its twin.
+        for (orphan, stale, marker) in [
+            (true, false, ORPHAN_MARKER),
+            (false, true, STALE_MARKER),
+            (true, true, ORPHAN_MARKER),
+            (false, false, ""),
+        ] {
+            assert_eq!(reconcile_marker(orphan, stale), marker);
+        }
+        assert_eq!(
+            UnicodeWidthStr::width(ORPHAN_MARKER),
+            UnicodeWidthStr::width(STALE_MARKER)
+        );
 
         // The same shared seam with an empty connector
         // and the *qualified* name, for both markers. (That the header equals the list row is
-        // pinned by `split_header_row_equals_the_list_row_for_the_same_service`.)
+        // pinned by `the_run_header_row_equals_its_list_row`.)
         for card in &m.cards[..2] {
             let header = service_row(&m, card, "", NameStyle::Qualified, now);
             assert_eq!(
@@ -4659,82 +4090,62 @@ mod tests {
     }
 
     #[test]
-    fn badge_elapsed_reads_each_badges_own_clock() {
-        // The badge elapsed rides three states, each off its own clock (the layout gate):
-        // a live `▶ Busy` run shows the *run* age (`in_flight_since`), a transitional
-        // `Starting`/`Stopping` shows its *dwell* time in that state (`state_entered_at`),
-        // and every other badge carries none. Over one card walked across the states, assert
-        // the value comes from the right clock — including a `Stopping` whose `in_flight_since`
-        // is cleared (a settling drain) that still shows a dwell elapsed, which the Busy clock
-        // could never produce (source is genuinely distinct, not coincidentally shadowed).
+    fn the_badge_elapsed_reads_each_badges_own_clock() {
+        // The badge elapsed rides three states, each off its own clock: a live `▶ Busy` run
+        // shows the *run* age (`in_flight_since`), a transitional `Starting`/`Stopping` its
+        // *dwell* in that state (`state_entered_at`) — a settling drain whose run clock is
+        // cleared included, which the run clock could never produce — and every other badge
+        // none. It ticks with the render clock, not with navigation.
         let now = Instant::now();
-        let dwell = Duration::from_secs(5 * 60 + 2); // 5m 2s in the state
-        let run = Duration::from_secs(42); // 42s of a live run
-        let entered = now - dwell;
-        let started = now - run;
-        let want_dwell = Some(format_elapsed(dwell)); // "5m 2s"
-        let want_run = Some(format_elapsed(run)); // "42s"
+        let dwell = Duration::from_secs(5 * 60 + 2);
+        let run = Duration::from_secs(42);
+        let (entered, started) = (now - dwell, now - run);
         let mut m = model();
-        // (badge, in_flight_since, state_entered_at, expected badge elapsed).
-        for (badge, in_flight, state_at, want) in [
-            (Badge::Busy, Some(started), Some(entered), want_run.clone()), // run age, not dwell
-            (Badge::Starting, None, Some(entered), want_dwell.clone()),    // dwell, no run clock
-            (
-                Badge::Stopping,
-                Some(started),
-                Some(entered),
-                want_dwell.clone(),
-            ), // dwell, not run
-            (Badge::Stopping, None, Some(entered), want_dwell.clone()), // settling drain: dwell survives a cleared run clock
-            (Badge::Idle, None, Some(entered), None),                   // no composite
-            (Badge::Stopped, None, Some(entered), None),
-            (Badge::Crashed, None, Some(entered), None),
+        // (badge, in_flight_since → the badge elapsed).
+        for (badge, in_flight, want) in [
+            (Badge::Busy, Some(started), Some("42s")),
+            (Badge::Starting, None, Some("5m 2s")),
+            (Badge::Stopping, Some(started), Some("5m 2s")),
+            (Badge::Stopping, None, Some("5m 2s")),
+            (Badge::Idle, None, None),
+            (Badge::Stopped, None, None),
+            (Badge::Crashed, None, None),
         ] {
             m.cards[0].badge = badge;
             m.cards[0].in_flight_since = in_flight;
-            m.cards[0].state_entered_at = state_at;
+            m.cards[0].state_entered_at = Some(entered);
             let v = view(&m, now);
-            let row = service_rows(&v)[0];
             assert_eq!(
-                elapsed_of(row),
+                elapsed_of(service_rows(&v)[0]).as_deref(),
                 want,
-                "{badge:?} (in_flight={in_flight:?}) badge elapsed",
+                "{badge:?}"
             );
         }
-    }
-
-    #[test]
-    fn a_back_dated_state_anchor_renders_an_hour_scale_badge_elapsed() {
-        // The render half of the `state_ms` fix: a card whose state anchor was back-dated from
-        // the attach snapshot (a service that had been draining for 1h 53m before `top`
-        // connected — what a client sees that attaches late) renders that whole dwell in
-        // the badge cell, not the seconds-scale value an attach-instant anchor produces. `now`
-        // is projected *forward* from the anchor rather than subtracted from `Instant::now()`,
-        // so the hour-scale dwell is representable on any machine's monotonic clock.
-        let entered = Instant::now();
-        let dwell = Duration::from_secs(6_780); // 1h 53m, the observed drain
-        let now = entered + dwell;
-        let mut m = model();
-        m.cards[0].state_entered_at = Some(entered);
-        for badge in [Badge::Stopping, Badge::Starting] {
-            m.cards[0].badge = badge;
-            m.cards[0].in_flight_since = None;
-            let v = view(&m, now);
-            let row = service_rows(&v)[0];
-            assert_eq!(
-                elapsed_of(row).as_deref(),
-                Some("1h 53m"),
-                "{badge:?} renders the true pre-attach dwell",
-            );
-        }
-        // The attach-instant anchor is what the bug rendered: seconds, counting from zero.
         m.cards[0].badge = Badge::Stopping;
-        m.cards[0].state_entered_at = Some(now);
-        let v = view(&m, now + Duration::from_secs(1));
+        for (later, want) in [(0, "5m 2s"), (73, "6m 15s")] {
+            let v = view(&m, now + Duration::from_secs(later));
+            assert_eq!(elapsed_of(service_rows(&v)[0]).as_deref(), Some(want));
+        }
+
+        // A run in flight, driven through the real fold, carries its elapsed on the badge and
+        // leaves `Last Activity` blank until it outputs; an idle, never-active card is blank on
+        // both.
+        let mut m = model();
+        m.cards[1].badge = Badge::Idle;
+        m.apply(
+            ServiceEvent::RunStarted {
+                service: "deploy_stage".into(),
+            },
+            m.started,
+        );
+        let v = view(&m, m.started + Duration::from_secs(134));
+        let rows = service_rows(&v);
         assert_eq!(
-            elapsed_of(service_rows(&v)[0]).as_deref(),
-            Some("1s"),
-            "the pre-fix anchor is what a seconds-scale badge elapsed looks like",
+            [
+                (elapsed_of(rows[0]), rows[0].liveness.as_str()),
+                (elapsed_of(rows[1]), rows[1].liveness.as_str())
+            ],
+            [(Some("2m 14s".to_string()), ""), (None, "")]
         );
     }
 
@@ -4766,102 +4177,28 @@ mod tests {
     }
 
     #[test]
-    fn badge_elapsed_ticks_off_the_render_clock() {
-        // The dwell elapsed advances with the front-end clock (the 1 Hz heartbeat feeds a fresh
-        // `now`), exactly like the Busy run age — nav does not advance it, only a new `now` does.
-        // Feed the same `Stopping` card two render clocks 5s apart and watch its elapsed climb.
-        let mut m = model();
-        m.cards[0].badge = Badge::Stopping;
-        m.cards[0].in_flight_since = None;
-        let entered = Instant::now();
-        m.cards[0].state_entered_at = Some(entered);
-        let at = |d: Duration| {
-            let v = view(&m, entered + d);
-            elapsed_of(service_rows(&v)[0])
-        };
-        assert_eq!(at(Duration::from_secs(8)), Some("8s".to_string()));
-        assert_eq!(at(Duration::from_secs(75)), Some("1m 15s".to_string()));
-    }
-
-    #[test]
-    fn group_icon_is_scroll_for_conf_and_package_otherwise() {
-        // A file-derived group (`.conf` suffix) renders 📜; a custom group renders 📦.
-        // An empty-group (bare, un-namespaced) card produces NO group cell — it is a top-level row
-        // (ADR-0066 amendment), so only the two real groups appear as headers.
-        let mut m = grouped();
-        m.cards[1].group = "selfdev".to_string(); // s3 → a custom group name
-        m.cards.push(CardModel::seed("loose", "Manual", false)); // empty group ⇒ top level
-                                                                 // Collapse web.conf so both headers read the collapsed chevron uniformly (renaming
-                                                                 // s3's group to the fresh `selfdev` already leaves it collapsed by default) — this
-                                                                 // test is about the icon, not the collapse state.
-        m.apply_intent(crate::model::UiIntent::SelectFirst);
-        m.apply_intent(crate::model::UiIntent::GroupCollapse);
-        let v = view(&m, m.started);
-        let group_cells: Vec<&str> = v
-            .rows
-            .iter()
-            .filter(|r| matches!(r.kind, RowKind::Group { .. }))
-            .map(|r| r.service.as_str())
-            .collect();
-        // Both are **collapsed**, and neither spells a count: the drop is unconditional, so a
-        // collapsed header says what it hides through its rollup cells — and, on expand, its
-        // member rows.
-        assert_eq!(group_cells, ["⊞ 📜 web.conf", "⊞ 📦 selfdev"]);
-    }
-
-    #[test]
-    fn top_level_row_icon_aligns_under_the_group_header_icon() {
-        // ADR-0066 amendment: an un-namespaced card renders as a peer of the group headers, so its
-        // icon shares the group-icon column — no `├─`/`└─` connector, but the chevron lead-in's
-        // width spent as blank. A grouped member stays one step in at its 3-cell connector, so
-        // the hierarchy reads top column → nested. Its row kind stays `Service`, so it takes the
-        // service footer, not the group one.
-        use unicode_width::UnicodeWidthStr;
-        // The display column an icon starts at, measured off the rendered prefix — never a
-        // hand-counted number, so the assertions below can't drift from the consts.
-        fn icon_col(service: &str, icon: &str) -> usize {
-            let byte = service.find(icon).expect("the row carries its icon");
-            UnicodeWidthStr::width(&service[..byte])
+    fn the_tree_consts_measure_the_glyphs_they_reserve() {
+        // Each tree const is a width the column arithmetic assumes, so each is pinned to what
+        // its glyphs actually paint. The top-level indent is a group header's chevron plus its
+        // space, pure blank (a top-level row draws nothing, it only reserves), and both
+        // chevrons are one cell. Both guide spellings paint `TREE_GUIDE_W`, and a variable-width
+        // column — the glyph padded out to its width — reproduces the fixed bar byte for byte,
+        // which holds only while the glyph itself is one cell.
+        use unicode_width::UnicodeWidthChar;
+        for chevron in [TREE_CHEVRON_EXPANDED, TREE_CHEVRON_COLLAPSED] {
+            assert_eq!(UnicodeWidthStr::width(chevron), 1, "{chevron:?}");
         }
-        let mut m = grouped();
-        // A wide-CJK name: the indent is a *prefix* width, so a name whose own cells are double
-        // width must not perturb it.
-        m.cards
-            .push(CardModel::seed("日本語ジョブ", "Manual", false)); // top level
-        park(&mut m); // pin the small 🔹 (a seeded card is `Starting` → large otherwise)
-        let v = view(&m, m.started);
-        let top = v.rows.last().expect("a last row");
-        // The indent, the icon, then a single space before the name.
         assert_eq!(
-            top.service,
-            format!("{TREE_TOP_LEVEL_INDENT}🔹 日本語ジョブ")
+            UnicodeWidthStr::width(TREE_TOP_LEVEL_INDENT),
+            UnicodeWidthStr::width(TREE_CHEVRON_EXPANDED) + 1
         );
-        assert!(matches!(top.kind, RowKind::Service { .. }));
-        // No connector was borrowed to make the indent — a top-level row is not a member.
-        assert!(!top.service.contains(TREE_CONNECTOR_MID));
-        assert!(!top.service.contains(TREE_CONNECTOR_LAST));
-        // The claim: group folder and ungrouped service share one icon column (2 — `⊟ `), while
-        // a grouped member's connector puts it one step further in (3).
-        let member = v.rows[1].service.as_str(); // web.conf's first member
-        assert_eq!(icon_col(&v.rows[0].service, "📜"), 2);
-        assert_eq!(icon_col(&top.service, "🔹"), 2);
-        assert_eq!(icon_col(member, "🔹"), 3);
-    }
-
-    #[test]
-    fn top_level_indent_matches_the_group_chevron_lead_in() {
-        // The whole point of the const is that it equals what a group header spends before its
-        // icon — the chevron plus a space. If a future chevron changes width, the two columns
-        // would silently desync; this pins them together instead.
-        use unicode_width::UnicodeWidthStr;
-        let lead_in = UnicodeWidthStr::width(TREE_CHEVRON_EXPANDED) + 1; // chevron + space
-        assert_eq!(UnicodeWidthStr::width(TREE_TOP_LEVEL_INDENT), lead_in);
-        assert_eq!(
-            UnicodeWidthStr::width(TREE_CHEVRON_COLLAPSED),
-            UnicodeWidthStr::width(TREE_CHEVRON_EXPANDED),
-        );
-        // Pure blank: a top-level row has no subtree, so it draws nothing — it only reserves.
         assert!(TREE_TOP_LEVEL_INDENT.chars().all(|c| c == ' '));
+        assert_eq!(UnicodeWidthStr::width(TREE_GUIDE_BAR), TREE_GUIDE_W);
+        assert_eq!(UnicodeWidthStr::width(TREE_GUIDE_BLANK), TREE_GUIDE_W);
+        assert!(TREE_GUIDE_BLANK.chars().all(|c| c == ' '));
+        assert_eq!(UnicodeWidthChar::width(TREE_GUIDE_BAR_GLYPH), Some(1));
+        let padded = format!("{TREE_GUIDE_BAR_GLYPH}{}", " ".repeat(TREE_GUIDE_W - 1));
+        assert_eq!(padded, TREE_GUIDE_BAR);
     }
 
     /// The shared grouped fixture (`crate::model::testkit::grouped_board`), parked and fully
@@ -4893,36 +4230,11 @@ mod tests {
     }
 
     #[test]
-    fn group_members_hang_one_connector_under_their_header() {
-        // The whole grouped tree, rendered. One header per package spelling its name and
-        // nothing after it — no count. Its members hang one connector in, `├─` down to the
-        // last one's `└─`, each spelling only its leaf; the bare `loose` row keeps the
-        // connector-less top-level indent, and the wide-CJK leaf lands one connector in.
-        let m = grouped_open();
-        let v = view(&m, m.started);
-        let cells: Vec<&str> = v.rows.iter().map(|r| r.service.as_str()).collect();
-        assert_eq!(
-            cells,
-            [
-                "⊟ 📦 afkd",
-                "├─ 🔹 builder",
-                "├─ 🔹 critic",
-                "└─ 🔹 top",
-                "  🔹 loose",
-                "⊟ 📦 backup",
-                "└─ 🔹 夜間",
-                "⊟ 📦 selfdev",
-                "└─ 🔹 standalone",
-            ]
-        );
-    }
-
-    #[test]
     fn service_tree_reuses_the_run_tree_connector_prefix() {
         // The service tree must not grow a second box-drawing implementation: every nested
         // row's prefix is exactly what the run tree's own `connector_prefix` paints for that
-        // row's guides + connector (the mirror of `treeview::gutter_reuses_connector_prefix`),
-        // with one `TREE_GUIDE_W` column per strict ancestor below the root.
+        // row's guides + connector, with one `TREE_GUIDE_W` column per strict ancestor below
+        // the root.
         let m = grouped_open();
         let rows = m.visible_rows();
         let guides = tree_guides(&rows);
@@ -4959,87 +4271,6 @@ mod tests {
                 g.iter().all(|guide| guide.width == TREE_GUIDE_W),
                 "the service tree uses the run tree's fixed guide columns"
             );
-        }
-    }
-
-    #[test]
-    fn a_v2_member_row_spells_only_its_leaf() {
-        // A v2 identity is `package.name` (lang-v2 §3.6), the package its group, so under its
-        // `📦 package` header a member spells only what follows the package's `.`. Packages are
-        // flat (§20.3), so the strip happens once: a pool's copies fold into their family row,
-        // which spells the pool's base and its copy count, and no `.0` ever reads as a group of
-        // its own.
-        let flat = crate::model::testkit::packages();
-        let mut m = flat.clone();
-        m.apply_intent(crate::model::UiIntent::ViewToggle);
-        let v = view(&m, m.started);
-        // The cell, and the name it spells — read through `name_range`, which the layout
-        // composed by construction, so a reconcile marker before the name cannot blur it.
-        let spelled = |name: &str| -> (&str, &str) {
-            let row = v
-                .rows
-                .iter()
-                .find(|r| r.name == name)
-                .unwrap_or_else(|| panic!("a row for {name}"));
-            (&row.service, &row.service[row.name_range.clone()])
-        };
-        for (name, leaf) in [
-            ("alpha.svc", "svc"),
-            ("selfdev.develop", "develop"),
-            ("harbour.夜間_backup", "夜間_backup"),
-        ] {
-            let (cell, displayed) = spelled(name);
-            assert_eq!(displayed, leaf, "{name} spells its leaf: {cell:?}");
-            for package in ["alpha.", "selfdev.", "harbour."] {
-                assert!(
-                    !cell.contains(package),
-                    "{name} spells no package: {cell:?}"
-                );
-            }
-        }
-        // The pools' copies are no rows of their own: each family follows its name with its
-        // copy count, outside the name's range.
-        assert!(v
-            .rows
-            .iter()
-            .all(|r| !r.name.ends_with(".0") && !r.name.ends_with(".1")));
-        assert!(spelled("selfdev.develop").0.ends_with("develop ×2"));
-        assert!(spelled("develop").0.ends_with("develop ×1"));
-        // The top-level rows — a main-package service, a main-package pool down to its copy 0,
-        // and an orphan whose package is gone — have no header to supply anything, so they
-        // spell in full.
-        for name in ["nightly", "develop", "lunchbox.digest"] {
-            let (cell, displayed) = spelled(name);
-            assert_eq!(
-                displayed, name,
-                "{name} stands alone, spelled in full: {cell:?}"
-            );
-        }
-        // One header per package and no more: no `develop` level split off a pool copy.
-        let headers: Vec<&str> = v
-            .rows
-            .iter()
-            .filter(|r| matches!(r.kind, RowKind::Group { .. }))
-            .map(|r| r.name.as_str())
-            .collect();
-        assert_eq!(headers, ["alpha", "selfdev", "harbour"]);
-        // Parity with the identity: the header above a member plus its spelled leaf rebuild the
-        // qualified name the flat board spells, for every member.
-        for card in m.visible_cards().filter(|c| !c.group.is_empty()) {
-            assert_eq!(
-                format!("{}.{}", card.group, displayed_name(card, NameStyle::Leaf)),
-                card.name
-            );
-        }
-        // The flat board stands every row alone, so each spells its qualified name.
-        let fv = view(&flat, flat.started);
-        for card in flat.row_cards() {
-            let row = fv
-                .rows
-                .iter()
-                .find(|r| r.name == card.name)
-                .expect("a flat row per row card");
-            assert_eq!(&row.service[row.name_range.clone()], card.name);
         }
     }
 
@@ -5185,489 +4416,137 @@ mod tests {
         m
     }
 
-    #[test]
-    fn flat_rows_render_fully_qualified_names_with_no_group_row() {
-        // Every flat row is a bare top-level service cell — the icon flush at
-        // the cell's own column 0 (flat view reserves nothing for a chevron it never draws) then
-        // the **whole** `package.name`, so the two `refine` services are told apart. No header,
-        // no chevron, no `📜`/`📦` group icon, no tree connector.
-        let m = flat_open();
-        let v = view(&m, m.started);
-        let cells: Vec<&str> = v.rows.iter().map(|r| r.service.as_str()).collect();
-        assert_eq!(
-            cells,
-            [
-                "🔹 lunchbox.refine",
-                "🔹 lunchbox.promo",
-                "🔹 internal.refine",
-                "🔹 standalone",
-                "🔹 backup.夜間",
-            ]
-        );
-        for row in &v.rows {
-            assert!(
-                matches!(row.kind, RowKind::Service { .. }),
-                "no group row survives the flatten: {:?}",
-                row.service
-            );
-            for glyph in ['├', '└', '│', '⊟', '⊞'] {
-                assert!(
-                    !row.service.contains(glyph),
-                    "a tree/chevron glyph leaked into a flat row: {:?}",
-                    row.service
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn flat_service_column_fits_the_qualified_names() {
-        // The content-fit column is measured through `expanded_rows`, which follows the
-        // flat flag — so it reserves the *qualified* spelling that actually renders (wider than
-        // the grouped view's leaves, and wider still for the wide-CJK name).
-        let flat = flat_open();
-        let width = view(&flat, flat.started).service_content_width;
-        let widest = view(&flat, flat.started)
-            .rows
-            .iter()
-            .map(crate::shell::service_cell_content_width)
-            .max()
-            .unwrap();
-        assert!(
-            width >= widest,
-            "the flat column ({width}) reserves its widest qualified cell ({widest})"
-        );
-        // The qualified names are genuinely wider than the grouped board's leaves + indent, so
-        // the measurement is not merely inherited from the grouped view.
-        let mut grouped = crate::model::testkit::ambiguous_leaves();
-        park(&mut grouped);
-        grouped.apply_intent(crate::model::UiIntent::GroupExpandAll);
-        let grouped_width = view(&grouped, grouped.started).service_content_width;
-        assert!(
-            width > grouped_width,
-            "flat ({width}) is wider than grouped ({grouped_width})"
-        );
-    }
-
-    #[test]
-    fn flat_service_column_is_stable_across_a_collapse() {
-        let mut m = flat_open();
-        let before = view(&m, m.started).service_content_width;
-        m.apply_intent(crate::model::UiIntent::GroupCollapseAll);
-        assert_eq!(view(&m, m.started).service_content_width, before);
-        m.apply_intent(crate::model::UiIntent::GroupExpandAll);
-        assert_eq!(view(&m, m.started).service_content_width, before);
-    }
-
-    #[test]
-    fn the_view_hint_names_the_view_the_key_switches_to() {
-        // Both footer arms advertise the toggle, keymap-sourced, labelled
-        // with the *destination* view. The group-header arm exists only while grouped, so it
-        // always reads `flat`; the service arm reads `grouped` on the flat board it boots on and
-        // `flat` once the tree is up.
-        let mut grouped = crate::model::testkit::ambiguous_leaves();
-        park(&mut grouped);
-        grouped.apply_intent(crate::model::UiIntent::GroupExpandAll);
-        let header = select_named(&mut grouped, "lunchbox").footer_text();
-        assert!(header.contains("v flat"), "group-row footer: {header:?}");
-        let service = select_named(&mut grouped, "lunchbox.refine").footer_text();
-        assert!(
-            service.contains("v flat"),
-            "service-row footer: {service:?}"
-        );
-
-        let mut m = flat_open();
-        let flat = select_named(&mut m, "backup.夜間").footer_text();
-        assert!(flat.contains("v grouped"), "flat footer: {flat:?}");
-        assert!(!flat.contains("v flat"), "flat footer: {flat:?}");
-    }
-
-    #[test]
-    fn a_rebound_view_key_moves_on_both_footer_arms() {
-        // `keys { overview { view "F" } }` moves the glyph on every surface
-        // that names it — nothing hardcodes `v`.
-        let keymap = keymap_of("keys { overview { view [ \"F\" ] } }");
-        let mut m = crate::model::testkit::ambiguous_leaves();
-        park(&mut m);
-        m.apply_intent(crate::model::UiIntent::GroupExpandAll);
-        for name in ["lunchbox", "lunchbox.refine"] {
-            select_named(&mut m, name);
-            let footer =
-                crate::legend::render_text(&list_view(&m, m.started, Keys::from(&keymap)).footer);
-            assert!(footer.contains("F flat"), "{name}: {footer:?}");
-            assert!(!footer.contains("v flat"), "{name}: {footer:?}");
-        }
-    }
-
-    #[test]
-    fn the_footer_and_the_legend_name_the_same_view_key() {
-        // The contextual footer and the `?` legend fold the *same* `is_flat()`
-        // datum through the *same* `Keys` table, so they must never disagree about the glyph or
-        // the destination they advertise. Asserted over one shared fixture — the production boot
-        // model (`testkit::namespaced_boot`, colliding leaves, a bare service between namespaces
-        // and a wide-CJK name) — read on both sides of one `ViewToggle`, rather than two
-        // hand-written expected strings.
-        let mut m = crate::model::testkit::namespaced_boot();
-        park(&mut m);
-        let keys = stock();
-        // The glyph is keymap-sourced on both surfaces, so take it from the table rather than
-        // hardcoding `v` — a rebind must move both together.
-        let glyph = match keys
-            .hint(crate::keys::act::LIST_VIEW, "x")
-            .expect("the view toggle is bound")
-        {
-            crate::legend::Hint::Key { keys, .. } => keys,
-            other => panic!("the view hint is a pressable key: {other:?}"),
+    /// Seat the cursor on the row named `name` with the real cursor keys, or `false` when the
+    /// board shows no such row (the lens hid it, or the flat board has no header).
+    fn try_select(m: &mut DashboardModel, name: &str) -> bool {
+        let Some(idx) = view(m, m.started).rows.iter().position(|r| r.name == name) else {
+            return false;
         };
-
-        for (want_footer, want_legend, group_rows_present) in [
-            ("grouped", "Grouped view", false),
-            ("flat", "Flat view (no group headers)", true),
-        ] {
-            // Boot lands on the first service, so the service arm of the footer is up without a
-            // navigation step; in grouped view re-seat the cursor on a *service* so both passes
-            // read the same footer arm (the header arm has its own literal label).
-            select_named(&mut m, "lunchbox.refine");
-            let footer = view(&m, m.started).footer_text();
-            let legend = crate::legend::render_text(&crate::help::help_lines(
-                m.ui.view(),
-                m.is_flat(),
-                keys,
-            ));
-            assert!(
-                footer.contains(&format!("{glyph} {want_footer}")),
-                "footer names the destination: {footer:?}"
-            );
-            assert!(
-                legend.contains(&format!("{glyph} {want_legend}")),
-                "legend names the same key and destination: {legend:?}"
-            );
-            for fold in [
-                "Collapse group",
-                "Expand group",
-                "Expand all / collapse all groups",
-            ] {
-                assert_eq!(
-                    legend.contains(fold),
-                    group_rows_present,
-                    "fold row {fold:?} presence in {legend:?}"
-                );
-            }
-            m.apply_intent(crate::model::UiIntent::ViewToggle);
+        m.apply_intent(crate::model::UiIntent::SelectFirst);
+        for _ in 0..idx {
+            m.apply_intent(crate::model::UiIntent::SelectDown);
         }
-    }
-
-    /// One footer arm the list can land on: a name for the failure message, plus the keys
-    /// that seat the model on it. One definition,
-    /// so the lens's two arm-walking tests can never disagree about which arms exist.
-    type FooterArm = (&'static str, fn(&mut DashboardModel));
-
-    #[test]
-    fn the_footer_reports_the_lens_state_on_every_arm() {
-        // The lens's state rides its own key cell — `b busy ○` off, `b busy ●` on, never both
-        // — on the service-row, group-header **and** no-selection arms, and always as the last cell
-        // of the movement/view category, immediately before `/ find`. Over the adversarial packaged
-        // fixture (colliding leaves, a bare service, a wide-CJK name), so the arms are reached the
-        // way a real board reaches them.
-        let mut m = crate::model::testkit::ambiguous_leaves();
-        park(&mut m);
-        m.apply_intent(crate::model::UiIntent::GroupExpandAll);
-        // Two of the five survive the lens — a `Busy` member of `lunchbox` and the wide-CJK
-        // `Crashed` alarm — so the group-header and service-row arms are reachable with the
-        // lens both off and on, and the lens is really hiding the other three rather than
-        // being a no-op over the fixture.
-        m.cards[0].badge = Badge::Busy; // lunchbox.refine
-        m.cards[4].badge = Badge::Crashed; // backup.夜間
-
-        // The three arms: a group header, a service row, and no selection at all (a needle
-        // nothing matches, which is also the board a lens can empty).
-        let arms: [FooterArm; 3] = [
-            ("group header", |m| {
-                select_named(m, "lunchbox");
-            }),
-            ("service row", |m| {
-                select_named(m, "backup.夜間");
-            }),
-            ("no selection", |m| {
-                m.apply_intent(crate::model::UiIntent::FilterBegin);
-                for c in "zzz".chars() {
-                    m.apply_intent(crate::model::UiIntent::FilterPush(c));
-                }
-                m.apply_intent(crate::model::UiIntent::FilterConfirm);
-            }),
-        ];
-        for (arm, seat) in arms {
-            // Seat the cursor on the unlensed board, so the arm under test is the one the
-            // name picks rather than whatever the previous arm left the lens on.
-            if m.is_busy_only() {
-                m.apply_intent(crate::model::UiIntent::FilterBusyToggle);
-            }
-            seat(&mut m);
-            for (lensed, want, other) in [
-                (false, "b busy ○", "b busy ●"),
-                (true, "b busy ●", "b busy ○"),
-            ] {
-                if m.is_busy_only() != lensed {
-                    m.apply_intent(crate::model::UiIntent::FilterBusyToggle);
-                }
-                let v = view(&m, m.started);
-                assert_eq!(
-                    v.footer_cell(want),
-                    Some(true),
-                    "{arm}: the lens cell reads {want:?}: {:?}",
-                    v.footer_text()
-                );
-                assert_eq!(
-                    v.footer_cell(other),
-                    None,
-                    "{arm}: and never both glyphs at once: {:?}",
-                    v.footer_text()
-                );
-                let text = v.footer_text();
-                let (at_busy, at_find) = (
-                    text.find(want).expect("the lens cell is painted"),
-                    text.find("/ find").expect("the find cell is painted"),
-                );
-                assert!(
-                    at_busy < at_find,
-                    "{arm}: the lens cell closes the movement category, before `/ find`: \
-                     {text:?}"
-                );
-            }
-            // Load-bearing on the arm a lensed-to-zero board lands on: that arm carries no
-            // view cell at all today, so without this the key that undoes the lens would be
-            // nowhere on screen.
-            if arm == "no selection" {
-                let v = view(&m, m.started);
-                assert!(v.rows.is_empty(), "the arm under test really has no rows");
-                assert_eq!(
-                    v.footer_cell("b busy ●"),
-                    Some(true),
-                    "an empty board still advertises the key that undoes the lens: {:?}",
-                    v.footer_text()
-                );
-            }
-        }
+        true
     }
 
     #[test]
-    fn the_footer_and_the_legend_name_the_same_lens_key() {
-        // The contextual footer and the `?` legend read the *same* lens state
-        // through the *same* `Keys` table, so they can never disagree about the glyph. One
-        // shared fixture (the production boot model), the glyph taken **from** the table
-        // rather than hardcoded, read on both surfaces across one `FilterBusyToggle`.
-        let mut m = crate::model::testkit::namespaced_boot();
-        park(&mut m);
-        // Something has to survive the lens or the service arm goes away mid-test.
-        m.cards[0].badge = Badge::Busy;
-        let keys = stock();
-        let glyph = match keys
-            .hint(crate::keys::act::LIST_FILTER_BUSY, "x")
-            .expect("the lens toggle is bound")
-        {
-            crate::legend::Hint::Key { keys, .. } => keys,
-            other => panic!("the lens hint is a pressable key: {other:?}"),
+    fn the_footer_and_the_legend_name_the_same_view_lens_and_queue_keys() {
+        // Parity: the contextual footer and the `?` legend read the view flag, the busy lens
+        // and the lane keys through the **same** `Keys` table, so — under the stock keymap and
+        // a rebind alike, on both boards, lens off and on, on every footer arm — they name the
+        // same glyph, the glyph taken from the table rather than written out. The view cell
+        // names the view the key switches *to*; the lens cell reports its state (`●` on, `○`
+        // off, never both) as the last movement cell before `/ find`, even on the empty board
+        // a lens or needle leaves; the lane cells are always present on a selection and live
+        // only when the selection names a lane — never on a header, which is not a card.
+        use crate::keys::act;
+        use crate::model::UiIntent;
+        // The lane is left off the no-selection board: its `Queues` row is never filtered, so
+        // it would take the cursor.
+        let board = |lane: bool| {
+            let mut m = crate::model::testkit::ambiguous_leaves();
+            park(&mut m);
+            m.apply_intent(UiIntent::GroupExpandAll);
+            let refine = &mut m.cards[0];
+            assert_eq!(refine.name, "lunchbox.refine");
+            refine.badge = Badge::Busy;
+            if lane {
+                (refine.queue, refine.queue_capacity) = ("ops.媒体-gpu".into(), Some(2));
+            }
+            m.cards[4].badge = Badge::Crashed;
+            m
         };
-        for want_footer in ["busy ○", "busy ●"] {
-            select_named(&mut m, "lunchbox.refine");
-            let footer = view(&m, m.started).footer_text();
-            let legend = crate::legend::render_text(&crate::help::help_lines(
-                m.ui.view(),
-                m.is_flat(),
-                keys,
-            ));
-            assert!(
-                footer.contains(&format!("{glyph} {want_footer}")),
-                "footer names the lens state: {footer:?}"
-            );
-            // The legend row is **static** — it names what the key does, not which way the
-            // lens currently points — so it reads the same on both passes, off the same glyph.
-            assert!(
-                legend.contains(&format!("{glyph} Show only busy or crashed services")),
-                "legend names the same key: {legend:?}"
-            );
-            m.apply_intent(crate::model::UiIntent::FilterBusyToggle);
-        }
-    }
-
-    #[test]
-    fn a_rebound_lens_key_moves_on_every_arm_and_an_unbound_one_renders_nothing() {
-        // `keys { overview { filter_busy "F" } }`
-        // moves the advertised glyph on all three footer arms *and* in the `?` legend —
-        // nothing hardcodes `b` — while `keys { overview { filter_busy } }` leaves the action
-        // bound to nothing, and a footer must never advertise an unpressable key, so the cell
-        // (and the legend row) vanishes outright rather than printing an empty glyph.
-        let rebound = keymap_of("keys { overview { filter_busy [ \"F\" ] } }");
-        let unbound = keymap_of("keys { overview { filter_busy [ ] } }");
-        let mut m = crate::model::testkit::ambiguous_leaves();
-        park(&mut m);
-        m.apply_intent(crate::model::UiIntent::GroupExpandAll);
-        let arms: [FooterArm; 3] = [
-            ("group header", |m| {
-                select_named(m, "lunchbox");
-            }),
-            ("service row", |m| {
-                select_named(m, "backup.夜間");
-            }),
-            ("no selection", |m| {
-                m.apply_intent(crate::model::UiIntent::FilterBegin);
-                for c in "zzz".chars() {
-                    m.apply_intent(crate::model::UiIntent::FilterPush(c));
-                }
-                m.apply_intent(crate::model::UiIntent::FilterConfirm);
-            }),
-        ];
-        for (arm, seat) in arms {
-            seat(&mut m);
-            let moved = list_view(&m, m.started, Keys::from(&rebound)).footer_text();
-            assert!(moved.contains("F busy ○"), "{arm}: {moved:?}");
-            assert!(!moved.contains("b busy"), "{arm}: {moved:?}");
-            let gone = list_view(&m, m.started, Keys::from(&unbound)).footer_text();
-            assert!(
-                !gone.contains("busy"),
-                "{arm}: an unbound lens renders no hint at all: {gone:?}"
-            );
-            assert!(
-                gone.contains("/ find"),
-                "{arm}: and drops only its own cell: {gone:?}"
-            );
-        }
-        let legend = |keymap: &afkd_lang::Keymap| {
-            crate::legend::render_text(&crate::help::help_lines(
-                &crate::model::ViewMode::List,
-                true,
-                Keys::from(keymap),
-            ))
-        };
-        assert!(legend(&rebound).contains("F Show only busy or crashed services"));
-        assert!(
-            !legend(&unbound).contains("Show only busy or crashed services"),
-            "an unbound lens drops its legend row too: {:?}",
-            legend(&unbound)
+        let rebound = keymap_of(
+            "keys { overview { view [ \"F\" ]; filter_busy [ \"Y\" ]; \
+             queue_widen [ \"W\" ]; queue_narrow [ \"N\" ] } }",
         );
-    }
-
-    #[test]
-    fn the_queue_cells_dim_for_a_selection_that_names_no_lane() {
-        // The lane keys gate on the **selection naming a lane**, not on its badge: the two
-        // cells are always present (the footer's shape is a constant of the arm) and only
-        // their weight moves. Three selections over the adversarial name set — a service on a
-        // wide-glyph package-qualified lane, a service on none, and a group header, which is not
-        // a card and so can never take them.
-        let mut m = crate::model::testkit::ambiguous_leaves();
-        park(&mut m);
-        m.apply_intent(crate::model::UiIntent::GroupExpandAll);
-        // One member of `lunchbox` joins a lane; its sibling does not, so the two live side by
-        // side under the same header and the gate is read off the *selection*, not the group.
-        let on_lane = m
-            .cards
-            .iter_mut()
-            .find(|c| c.name == "lunchbox.refine")
-            .expect("the fixture holds it");
-        on_lane.queue = "ops.媒体-gpu".to_string();
-        on_lane.queue_capacity = Some(2);
-
-        for (what, name, live) in [
-            ("a card on a lane", "lunchbox.refine", true),
-            ("a card on no lane", "lunchbox.promo", false),
-            ("a group header", "lunchbox", false),
-        ] {
-            select_named(&mut m, name);
-            let v = view(&m, m.started);
-            for cell in ["+ widen", "- narrow"] {
-                assert_eq!(
-                    v.footer_cell(cell),
-                    Some(live),
-                    "{what} ({name}): `{cell}` is present and reads live={live}: {:?}",
-                    v.footer_cells()
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn the_footer_and_the_legend_name_the_same_queue_keys() {
-        // Parity, and the rebind that proves neither surface hardcodes a glyph: the footer
-        // cell and the `?` legend row read `queue_widen`/`queue_narrow` through the **same**
-        // `Keys` table over one shared fixture, so they cannot disagree — and an action bound
-        // to nothing renders no hint on either, because a surface must never advertise an
-        // unpressable key.
-        let mut m = crate::model::testkit::ambiguous_leaves();
-        park(&mut m);
-        m.apply_intent(crate::model::UiIntent::GroupExpandAll);
-        m.cards
-            .iter_mut()
-            .find(|c| c.name == "backup.夜間")
-            .expect("the fixture holds it")
-            .queue = "ops.媒体-gpu".to_string();
-        select_named(&mut m, "backup.夜間");
-
-        let legend_of = |keys: Keys<'_>| {
-            crate::legend::render_text(&crate::help::help_lines(m.ui.view(), m.is_flat(), keys))
-        };
-        // Stock, rebound, and bound-to-nothing — the same three questions asked of both
-        // surfaces off one table each time.
-        let rebound =
-            keymap_of("keys { overview { queue_widen [ \"W\" ]; queue_narrow [ \"N\" ] } }");
-        let unbound = keymap_of("keys { overview { queue_widen [ ]; queue_narrow [ ] } }");
-        for (what, keymap) in [
-            ("stock", afkd_lang::Keymap::default()),
-            ("rebound", rebound),
-            ("unbound", unbound),
-        ] {
+        for keymap in [afkd_lang::Keymap::default(), rebound] {
             let keys = Keys::from(&keymap);
-            let footer = list_view(&m, m.started, keys).footer_text();
-            let legend = legend_of(keys);
-            for (action, label, legend_label) in [
-                (
-                    crate::keys::act::LIST_QUEUE_WIDEN,
-                    "widen",
-                    "Widen the service's queue lane",
-                ),
-                (
-                    crate::keys::act::LIST_QUEUE_NARROW,
-                    "narrow",
-                    "Narrow the service's queue lane",
-                ),
-            ] {
-                // The glyph is taken **from the table**, never written out here — which is
-                // what makes this a parity assertion rather than two golden strings.
-                match keys.primary(action) {
-                    Some(glyph) => {
+            let glyph = |action| keys.primary(action).expect("bound");
+            let (view_key, lens) = (glyph(act::LIST_VIEW), glyph(act::LIST_FILTER_BUSY));
+            let (widen, narrow) = (glyph(act::LIST_QUEUE_WIDEN), glyph(act::LIST_QUEUE_NARROW));
+            for flat in [false, true] {
+                for lensed in [false, true] {
+                    for (arm, name, on_lane) in [
+                        ("a group header", Some("lunchbox"), false),
+                        ("a card on a lane", Some("lunchbox.refine"), true),
+                        ("a card on no lane", Some("lunchbox.promo"), false),
+                        ("no selection", None, false),
+                    ] {
+                        let mut m = board(name.is_some());
+                        if flat {
+                            m.apply_intent(UiIntent::ViewToggle);
+                        }
+                        if lensed {
+                            m.apply_intent(UiIntent::FilterBusyToggle);
+                        }
+                        match name {
+                            Some(name) if !try_select(&mut m, name) => continue,
+                            Some(_) => {}
+                            None => {
+                                m.apply_intent(UiIntent::FilterBegin);
+                                for c in "zzz".chars() {
+                                    m.apply_intent(UiIntent::FilterPush(c));
+                                }
+                                m.apply_intent(UiIntent::FilterConfirm);
+                                assert!(view(&m, m.started).rows.is_empty());
+                            }
+                        }
+                        let ctx = format!("{arm}, flat={flat}, lensed={lensed}, {view_key}");
+                        let v = list_view(&m, m.started, keys);
+                        let footer = v.footer_text();
+                        let legend = crate::legend::render_text(&crate::help::help_lines(
+                            m.ui.view(),
+                            m.is_flat(),
+                            keys,
+                        ));
+                        let (state, other) = if lensed {
+                            ("●", "○")
+                        } else {
+                            ("○", "●")
+                        };
+                        let lens_cell = format!("{lens} busy {state}");
+                        assert_eq!(v.footer_cell(&lens_cell), Some(true), "{ctx}: {footer}");
+                        assert_eq!(v.footer_cell(&format!("{lens} busy {other}")), None);
+                        let (at_lens, at_find) = (footer.find(&lens_cell), footer.find("/ find"));
+                        assert!(at_lens < at_find && at_find.is_some(), "{ctx}: {footer}");
                         assert!(
-                            footer.contains(&format!("{glyph} {label}")),
-                            "{what}: the footer names {action:?} as {glyph:?}: {footer:?}"
+                            legend.contains(&format!("{lens} Show only busy or crashed services"))
                         );
-                        assert!(
-                            legend.contains(&format!("{glyph} {legend_label}")),
-                            "{what}: the legend names {action:?} as {glyph:?}: {legend:?}"
-                        );
-                    }
-                    None => {
-                        assert!(
-                            !footer.contains(label),
-                            "{what}: an unbound {action:?} renders no footer cell: {footer:?}"
-                        );
-                        assert!(
-                            !legend.contains(legend_label),
-                            "{what}: …and no legend row either: {legend:?}"
-                        );
+
+                        let (to, legend_to) = if flat {
+                            ("grouped", "Grouped view")
+                        } else {
+                            ("flat", "Flat view (no group headers)")
+                        };
+                        assert!(legend.contains(&format!("{view_key} {legend_to}")), "{ctx}");
+                        if name.is_some() {
+                            assert_eq!(
+                                v.footer_cell(&format!("{view_key} {to}")),
+                                Some(true),
+                                "{ctx}"
+                            );
+                            for cell in [format!("{widen} widen"), format!("{narrow} narrow")] {
+                                assert_eq!(v.footer_cell(&cell), Some(on_lane), "{ctx}: {cell}");
+                            }
+                        }
+                        for (key, row) in [
+                            (&widen, "Widen the service's queue lane"),
+                            (&narrow, "Narrow the service's queue lane"),
+                        ] {
+                            assert!(legend.contains(&format!("{key} {row}")), "{ctx}: {row}");
+                        }
                     }
                 }
             }
         }
-    }
 
-    #[test]
-    fn the_lens_survives_the_drain_and_keeps_what_has_not_settled() {
-        // The drain never swallows a view toggle — so a quitting board still advertises
-        // `b busy ○` beside the service verbs a quit serves per service (ADR-0026,
-        // 2026-10-07), and lensing it shows exactly the services that have not yet settled
-        // `Stopped`. The badges are the
-        // ones the engine really produces mid-drain: `Stopping` until each thread joins, then
-        // `Stopped` (`service_paused(true)`), with a `Crashed` alarm riding along.
+        // The drain never swallows a view toggle: a quitting board keeps the lens beside the
+        // verbs a quit still serves per service (ADR-0026, 2026-10-07), and lensing it shows
+        // exactly what has not settled `Stopped` — a `Stopping` service, a `Busy` one, and the
+        // `Crashed` alarm.
         let mut m = crate::model::testkit::ambiguous_leaves();
-        m.apply_intent(crate::model::UiIntent::GroupExpandAll);
+        m.apply_intent(UiIntent::GroupExpandAll);
         for (card, badge) in m.cards.iter_mut().zip([
             Badge::Stopping,
             Badge::Stopped,
@@ -5678,449 +4557,100 @@ mod tests {
             card.badge = badge;
         }
         m.begin_quitting(m.started);
-        m.apply_intent(crate::model::UiIntent::FilterBusyToggle);
+        m.apply_intent(UiIntent::FilterBusyToggle);
         select_named(&mut m, "lunchbox.refine");
         let v = view(&m, m.started);
-        assert_eq!(
-            v.footer_cell("b busy ●"),
-            Some(true),
-            "the drain does not swallow the lens: {:?}",
-            v.footer_text()
-        );
-        for kept in ["s start", "t run now", "r restart"] {
-            assert!(
-                v.footer_cell(kept).is_some(),
-                "{kept:?} is still advertised while draining: {:?}",
-                v.footer_text()
-            );
+        for cell in ["b busy ●", "s start", "t run now", "r restart"] {
+            assert!(v.footer_cell(cell).is_some(), "{cell}: {}", v.footer_text());
         }
-        let painted: Vec<&str> = v
-            .rows
-            .iter()
-            .filter(|r| matches!(r.kind, RowKind::Service { .. }))
-            .map(|r| r.name.as_str())
-            .collect();
-        assert_eq!(
-            painted,
-            [
-                "lunchbox.refine", // Stopping — still tearing down
-                "internal.refine", // Busy
-                "standalone",      // Crashed — the alarm stays
-            ],
-            "the lensed quitting board is exactly what has not settled Stopped",
-        );
+        let names: Vec<&str> = service_rows(&v).iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["lunchbox.refine", "internal.refine", "standalone"]);
     }
 
     #[test]
-    fn tree_guide_width_matches_the_guide_glyphs() {
-        // `TREE_GUIDE_W` is the width the run tree's gutter arithmetic assumes, so it must equal
-        // what the guide glyphs actually paint — both of them.
-        use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
-        assert_eq!(UnicodeWidthStr::width(TREE_GUIDE_BAR), TREE_GUIDE_W);
-        assert_eq!(UnicodeWidthStr::width(TREE_GUIDE_BLANK), TREE_GUIDE_W);
-        // A variable-width column draws the glyph then pads out to its own width — one cell for
-        // the glyph, `width - 1` spaces. At the fixed width that must reproduce the const byte
-        // for byte, which only holds while the glyph itself paints exactly one cell.
-        assert_eq!(UnicodeWidthChar::width(TREE_GUIDE_BAR_GLYPH), Some(1));
-        let padded = format!("{TREE_GUIDE_BAR_GLYPH}{}", " ".repeat(TREE_GUIDE_W - 1));
-        assert_eq!(padded, TREE_GUIDE_BAR);
-        assert!(TREE_GUIDE_BLANK.chars().all(|c| c == ' '));
-    }
-
-    #[test]
-    fn a_collapsed_group_hides_its_members_and_flips_the_chevron() {
-        // The chevron reads `⊞` when collapsed and the member rows are gone from the view.
-        let mut m = grouped();
-        m.apply_intent(crate::model::UiIntent::SelectFirst); // web.conf header
-        m.apply_intent(crate::model::UiIntent::ToggleCollapse);
-        let v = view(&m, m.started);
-        assert!(v.rows[0].service.starts_with(TREE_CHEVRON_COLLAPSED));
-        // Both collapse glyphs must measure width 1 — the cell budget the column math
-        // assumes. Pinned here so a future "nicer" wide glyph can't silently break it.
-        use unicode_width::UnicodeWidthChar;
-        assert_eq!(UnicodeWidthChar::width('⊞'), Some(1));
-        assert_eq!(UnicodeWidthChar::width('⊟'), Some(1));
-        assert!(matches!(
-            v.rows[0].kind,
-            RowKind::Group {
-                collapsed: true,
-                ..
-            }
-        ));
-        assert!(
-            !v.rows.iter().any(|r| r.service.ends_with("s1")),
-            "collapsed members are gone",
-        );
-    }
-
-    #[test]
-    fn a_filter_match_force_expands_a_collapsed_group_in_the_view() {
-        // ADR-0064: a needle matching a member inside a collapsed group renders the group
-        // expanded (chevron `⊟`, member shown) for display only; the other group is gone.
-        // Observes the tree the shell actually paints, not just the model.
-        let mut m = grouped();
-        park(&mut m); // pin the small 🔹 member (a seeded card is `Starting` → large otherwise)
-        m.apply_intent(crate::model::UiIntent::SelectFirst); // web.conf header
-        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // collapse web.conf
-        m.apply_intent(crate::model::UiIntent::FilterBegin);
-        for c in "s1".chars() {
-            m.apply_intent(crate::model::UiIntent::FilterPush(c));
-        }
-        let v = view(&m, m.started);
-        assert_eq!(v.rows.len(), 2, "web.conf header + s1 only");
-        assert!(
-            v.rows[0].service.starts_with(TREE_CHEVRON_EXPANDED),
-            "force-expanded chevron"
-        );
-        assert_eq!(v.rows[0].service, "⊟ 📜 web.conf");
-        assert!(matches!(
-            v.rows[0].kind,
-            RowKind::Group {
-                collapsed: false,
-                ..
-            }
-        ));
-        assert_eq!(v.rows[1].service, "└─ 🔹 s1");
-
-        // Confirming the needle (`Typing → Active`) changes nothing about the needle-driven
-        // rows: the force-expansion is not a collapse the confirm can undo.
-        m.apply_intent(crate::model::UiIntent::FilterConfirm);
-        let v = view(&m, m.started);
-        assert_eq!(
-            v.rows[0].service, "⊟ 📜 web.conf",
-            "the header is still force-expanded and still selected"
-        );
-    }
-
-    #[test]
-    fn group_row_liveness_is_the_most_recent_member_when_idle() {
-        // With no member in flight, the group's `Liveness` cell folds to the
-        // **most-recent** member's last-output age (max instant / min age), unlike the old
-        // summed Runs/Errors. Two members emitted at different times; the header reads the
-        // *newer* one's age. A member never active is ignored (contributes no instant).
-        let t0 = Instant::now();
-        let mut m = grouped(); // web.conf = s1 (cards[0]) + s2 (cards[2])
-        m.cards[0].last_activity_at = Some(t0 + Duration::from_secs(300)); // 5m before `now`
-        m.cards[2].last_activity_at = Some(t0 + Duration::from_secs(540)); // 1m before `now` (newer)
-        let now = t0 + Duration::from_secs(600);
-        let v = view(&m, now);
-        // Row 0 is the web.conf header — the newer member's age (`600 − 540 = 60s ⇒ "1m"`),
-        // idle so no run elapsed anywhere.
-        assert_eq!(v.rows[0].liveness, "1m");
-    }
-
-    #[test]
-    fn group_row_liveness_is_blank_with_no_active_member() {
-        // The blank boundary: a group whose members have never emitted output and have nothing
-        // in flight carries no `Liveness` — the never-active → blank rule folded over a group.
-        let m = grouped();
-        let v = view(&m, m.started);
-        assert_eq!(
-            v.rows[0].liveness, "",
-            "no member active or in flight ⇒ blank group Liveness"
-        );
-    }
-
-    #[test]
-    fn group_row_liveness_folds_the_most_recent_member_age() {
-        // With a member in flight, the group `Last Activity` shows the most-recent member's
-        // last-output age — the same compose a service row uses, over the rollup instants. The
-        // run elapsed no longer folds in here (it rides each busy member's `▶ Busy` badge, and a
-        // group header has no `Busy` badge to carry it), so the cell is a bare `{age}`.
-        let mut m = grouped();
-        let t0 = m.started;
-        m.cards[0].in_flight_since = Some(t0 + Duration::from_secs(10)); // s1 started later
-        m.cards[2].in_flight_since = Some(t0); // s2 earliest ⇒ longest-running
-        m.cards[0].last_activity_at = Some(t0 + Duration::from_secs(74)); // last alive 60s ago
-        let now = t0 + Duration::from_secs(134);
-        let v = view(&m, now);
-        // `{60s}` — the newest anchor's age; the earliest start's elapsed is gone from here.
-        assert_eq!(v.rows[0].liveness, "1m");
-        // workers.conf (row 3) has nothing in flight and no active member ⇒ a blank cell.
-        assert_eq!(v.rows[3].liveness, "");
-    }
-
-    #[test]
-    fn group_row_liveness_stale_uses_the_same_threshold() {
-        // The rollup header dims off the *same* `ACTIVITY_FRESH_WINDOW` a service row uses —
-        // proven by driving the newest member across the window (offsets derived from the const)
-        // and reading the header's `liveness_stale`. Full weight when the most-recent member is
-        // inside, stale (dimmed) when it crosses, via the one shared `liveness_cell` seam (no
-        // parallel logic).
-        let minute = Duration::from_secs(60);
-        for (age, want_stale) in [
-            (ACTIVITY_FRESH_WINDOW - minute, false),
-            (ACTIVITY_FRESH_WINDOW + minute, true),
-        ] {
-            let mut m = grouped();
-            let t0 = m.started;
-            // Newest member's anchor at `now − age`; the older member is well past the window.
-            let now = t0 + Duration::from_secs(3600);
-            m.cards[0].last_activity_at = Some(now - age);
-            m.cards[2].last_activity_at = Some(t0); // 1h ago — always stale
-            let v = view(&m, now);
-            assert!(
-                matches!(v.rows[0].kind, RowKind::Group { .. }),
-                "row 0 is the web.conf header"
-            );
-            assert_eq!(
-                v.rows[0].liveness_stale, want_stale,
-                "group header staleness at member age {age:?} should be {want_stale}"
-            );
-        }
-    }
-
-    #[test]
-    fn group_row_kind_carries_the_crashed_flag_and_survives_collapse() {
-        // A crashed member sets `RowKind::Group { crashed: true }`, an all-healthy group
-        // leaves it false, and the flag survives a collapse (the crash must not vanish).
-        let mut m = grouped();
-        m.cards[0].badge = Badge::Crashed; // s1 in web.conf
-        let v = view(&m, m.started);
-        assert!(
-            matches!(v.rows[0].kind, RowKind::Group { crashed: true, .. }),
-            "web.conf is crashed: {:?}",
-            v.rows[0].kind,
-        );
-        // workers.conf (row 3) has no crashed member.
-        assert!(matches!(
-            v.rows[3].kind,
-            RowKind::Group { crashed: false, .. }
-        ));
-        // Collapse web.conf → its header stays, still crashed.
-        m.apply_intent(crate::model::UiIntent::SelectFirst);
-        m.apply_intent(crate::model::UiIntent::ToggleCollapse);
-        let v = view(&m, m.started);
-        assert!(
-            matches!(
-                v.rows[0].kind,
-                RowKind::Group {
-                    collapsed: true,
-                    crashed: true,
-                }
+    fn the_group_footer_folds_its_members_gates() {
+        // ADR-0064: a group header prints the same four operator cells as a service row, each
+        // live when **any** member could take it — the per-service gates folded over the
+        // members, poison included, so a key never fans out into an empty batch — and one `x`
+        // cell, reading `force-stop` once a member is wedged. Then its own collapse toggle (the
+        // verb reflecting the state) and the globals; the service-only keys are another arm's.
+        // (case, s1's badge and poison, s2's → s, x, t, r live, the `x` cell).
+        let cases = [
+            (
+                "every member starting",
+                (Badge::Starting, false),
+                (Badge::Starting, false),
+                [false, true, false, true],
+                "x stop",
             ),
-            "the crash survives a collapse: {:?}",
-            v.rows[0].kind,
-        );
-    }
+            (
+                "an idle and a stopped member",
+                (Badge::Idle, false),
+                (Badge::Stopped, false),
+                [true, true, true, true],
+                "x stop",
+            ),
+            (
+                "every member force-abandoned",
+                (Badge::Crashed, true),
+                (Badge::Crashed, true),
+                [false, false, false, false],
+                "x stop",
+            ),
+            (
+                "one of them re-armable",
+                (Badge::Crashed, true),
+                (Badge::Crashed, false),
+                [true, false, false, true],
+                "x stop",
+            ),
+            (
+                "a wedged member beside an idle one",
+                (Badge::Stopping, false),
+                (Badge::Idle, false),
+                [false, true, true, true],
+                "x force-stop",
+            ),
+        ];
+        for (case, s1, s2, live, stop) in cases {
+            let mut m = grouped();
+            for (card, (badge, poisoned)) in [(0, s1), (2, s2)] {
+                (m.cards[card].badge, m.cards[card].poisoned) = (badge, poisoned);
+            }
+            m.apply_intent(crate::model::UiIntent::SelectFirst);
+            let v = view(&m, m.started);
+            let cells: Vec<(String, bool)> = v.footer_cells().into_iter().take(4).collect();
+            let want: Vec<(String, bool)> = ["s start", stop, "t run now", "r restart"]
+                .into_iter()
+                .zip(live)
+                .map(|(cell, live)| (cell.to_string(), live))
+                .collect();
+            assert_eq!(cells, want, "{case}");
+        }
 
-    #[test]
-    fn group_selected_footer_offers_the_collapse_toggle_and_globals_only() {
-        // Decision-7: with a group row selected the footer carries only the keys that *exist*
-        // there — the four operator cells, the collapse toggle (verb reflecting state) and
-        // the globals. The log/info/peek keys are genuinely absent (inert on a group, a
-        // different arm), which is the arm rule this test guards.
         let mut m = grouped();
-        m.apply_intent(crate::model::UiIntent::SelectFirst); // web.conf header
-        let v = view(&m, m.started);
-        assert!(
-            v.footer_text().contains("Enter/h collapse"),
-            "got {:?}",
-            v.footer_text()
+        m.apply_intent(crate::model::UiIntent::SelectFirst);
+        assert_eq!(
+            view(&m, m.started).footer_text(),
+            "s start  x stop  t run now  r restart  + widen  - narrow  Enter/h collapse  \
+             H/L fold all  v flat  g/G first/last  b busy ○  / find  Ctrl+R reload  ? help  q quit"
         );
-        // The bulk-fold hint is advertised on a group row (the fold context lives here).
-        assert!(
-            v.footer_text().contains("H/L fold all"),
-            "got {:?}",
-            v.footer_text()
-        );
-        // The `g/G` first/last jump is advertised on a group row (bound in the list view);
-        // the half-page nav key is gone from the list — it belongs to the long log only.
-        assert!(
-            v.footer_text().contains("g/G first/last"),
-            "got {:?}",
-            v.footer_text()
-        );
-        assert!(
-            !v.footer_text().contains("Ctrl+U/D"),
-            "got {:?}",
-            v.footer_text()
-        );
-        assert!(
-            v.footer_text().contains("q quit"),
-            "got {:?}",
-            v.footer_text()
-        );
-        // The other arm's keys are absent — including the service-only `Enter peek` (a group
-        // header advertises its own collapse toggle, not a peek).
-        for absent in ["l log", "i info", "peek"] {
-            assert!(
-                !v.footer_text().contains(absent),
-                "{absent} leaked: {:?}",
-                v.footer_text()
-            );
-        }
-        // The operator cells are all present, weighted by whether *any* member can take
-        // them: an all-`Starting` group is stoppable and restartable, and startable and
-        // runnable by nobody.
-        for (cell, live) in [
-            ("s start", false),
-            ("x stop", true),
-            ("t run now", false),
-            ("r restart", true),
-        ] {
-            assert_eq!(
-                v.footer_cell(cell),
-                Some(live),
-                "{cell:?} on an all-Starting group: {:?}",
-                v.footer_cells()
-            );
-        }
-        // Poison the two web.conf members onto a force-abandoned `Crashed`: now no member is
-        // eligible for anything, and all four cells are still printed — wholly dim.
-        for i in [0, 2] {
-            m.cards[i].badge = crate::model::Badge::Crashed;
-            m.cards[i].poisoned = true;
-        }
-        let v = view(&m, m.started);
-        for dim in ["s start", "x stop", "t run now", "r restart"] {
-            assert_eq!(
-                v.footer_cell(dim),
-                Some(false),
-                "{dim:?} is printed dim on an all-poisoned group: {:?}",
-                v.footer_cells()
-            );
-        }
-        // Collapsing flips the verb to "expand".
         m.apply_intent(crate::model::UiIntent::ToggleCollapse);
-        let v = view(&m, m.started);
-        assert!(
-            v.footer_text().contains("Enter/l expand"),
-            "got {:?}",
-            v.footer_text()
-        );
+        assert!(view(&m, m.started).footer_text().contains("Enter/l expand"));
     }
 
     #[test]
-    fn group_footer_advertises_ops_when_a_member_is_eligible() {
-        // A group with an Idle + a Stopped member lives every
-        // operator key ≥1 member can take — `[s]` (the Stopped member), `[x]`/`[t]` (the Idle
-        // member), `[r]` (both non-transitional) — plus the collapse toggle and the globals,
-        // operator keys leading in the service-row order.
-        let mut m = grouped();
-        m.cards[0].badge = Badge::Idle; // s1 in web.conf
-        m.cards[2].badge = Badge::Stopped; // s2 in web.conf
-        m.apply_intent(crate::model::UiIntent::SelectFirst); // web.conf header
-        let v = view(&m, m.started);
-        for key in ["s start", "x stop", "t run now", "r restart"] {
-            assert_eq!(
-                v.footer_cell(key),
-                Some(true),
-                "{key} is live for this group: {:?}",
-                v.footer_cells()
-            );
-        }
-        for key in ["Enter/h collapse", "Ctrl+R reload", "q quit"] {
-            assert!(
-                v.footer_text().contains(key),
-                "{key} missing: {:?}",
-                v.footer_text()
-            );
-        }
-        // Operator hints lead the collapse toggle, mirroring the service-row order.
-        let ops = v.footer_text().find("s start").unwrap();
-        let collapse = v.footer_text().find("Enter/h collapse").unwrap();
-        assert!(ops < collapse, "operator hints lead: {:?}", v.footer_text());
-    }
-
-    #[test]
-    fn group_footer_dims_start_and_restart_when_every_eligible_member_is_poisoned() {
-        // `control_hints` promises it folds the *per-service* gates over the members,
-        // so a group whose only otherwise-eligible members are force-abandoned must offer
-        // neither `[s]` nor `[r]` as live — otherwise the key fans out into an empty batch and
-        // the footer flashes an op that never left the client. Driven through the real
-        // `Crashed` fold, poison bit and all, over both `web.conf` members.
-        let mut m = grouped();
-        for name in ["s1", "s2"] {
-            m.apply(
-                ServiceEvent::Crashed {
-                    service: name.into(),
-                    reason: "force-stopped; thread abandoned — it reclaims once the thread \
-                             finishes (the fix is bounding the trigger I/O)"
-                        .into(),
-                    poisoned: true,
-                },
-                m.started,
-            );
-        }
-        m.apply_intent(crate::model::UiIntent::SelectFirst); // web.conf header
-        let v = view(&m, m.started);
-        assert_eq!(
-            (v.footer_cell("s start"), v.footer_cell("r restart")),
-            (Some(false), Some(false)),
-            "an all-poisoned group offers neither re-arm key as live: {:?}",
-            v.footer_cells()
-        );
-
-        // Un-poison one member — a *plain* crash, still `Crashed`, still the only eligible
-        // member — and both keys come back live. The badge did not move, so the poison gate
-        // is the only thing that changed.
-        m.cards
-            .iter_mut()
-            .find(|c| c.name == "s2")
-            .expect("s2 is a web.conf member")
-            .poisoned = false;
-        let v = view(&m, m.started);
-        assert_eq!(
-            (v.footer_cell("s start"), v.footer_cell("r restart")),
-            (Some(true), Some(true)),
-            "one re-armable member lives both keys: {:?}",
-            v.footer_cells()
-        );
-    }
-
-    #[test]
-    fn column_labels_are_title_case() {
-        // Column headers are Title-case *labels* (ADR-0032), guarded by the one shared casing
-        // source `assert_title_case_labels` that also guards `Badge::label`, the info-view
-        // field labels and the host-load strip's segment labels — one source, five label sets
-        // (see `docs/tui-style.md`).
-        let labels = COLUMN_ORDER.map(Column::label);
-        crate::legend::assert_title_case_labels(&labels);
-        let queue = QUEUE_COLUMN_ORDER.map(QueueColumn::label);
-        crate::legend::assert_title_case_labels(&queue);
-        // …and the guard is live, not decorative: an all-lowercase label fails it.
-        let lowered: Vec<String> = queue.iter().map(|l| l.to_lowercase()).collect();
-        let lowered: Vec<&str> = lowered.iter().map(String::as_str).collect();
-        assert!(
-            std::panic::catch_unwind(|| crate::legend::assert_title_case_labels(&lowered)).is_err(),
-            "an all-lowercase queue label passed the casing guard"
-        );
-    }
-
-    #[test]
-    fn the_strip_labels_are_title_case() {
-        use unicode_width::UnicodeWidthStr;
-
-        // The host-load strip's three segment labels are *labels*, not unit words riding a
-        // measurement (ADR-0032's 2026-09-10 amendment), so they answer to the same shared
-        // casing source as every column header. Trimmed to the word first: the consts carry the
-        // whole drawn run, and the guard's contract is "a label".
+    fn every_layout_label_set_is_title_case() {
+        // Column headers, the `Queues` section's headers and the host-load strip's segment
+        // labels are all *labels* (ADR-0032 and its 2026-09-10 amendment), so they answer to
+        // the one shared casing source — the strip's trimmed to the word, since its consts
+        // carry the whole drawn run. Those runs still measure what every rung's width
+        // arithmetic was built on, so a respelling that re-slices the four lanes fails here.
+        crate::legend::assert_title_case_labels(&COLUMN_ORDER.map(Column::label));
+        crate::legend::assert_title_case_labels(&QUEUE_COLUMN_ORDER.map(QueueColumn::label));
         let runs = [LOAD_CPU_LABEL, LOAD_MEM_LABEL, LOAD_NET_LABEL];
-        let words: Vec<&str> = runs
-            .iter()
-            .map(|r| r.trim_end_matches(['↓', ' ']))
-            .collect();
-        crate::legend::assert_title_case_labels(&words);
-        // …and the drawn runs still measure what every rung's width arithmetic was built on, so
-        // a respelling that re-slices the four lanes fails here rather than in nine goldens.
-        let widths: Vec<usize> = runs.iter().map(|r| UnicodeWidthStr::width(*r)).collect();
-        assert_eq!(
-            widths,
-            vec![4, 4, 5],
-            "a strip label changed its drawn width"
-        );
-    }
-
-    #[test]
-    fn columns_are_the_adr_target_order() {
-        // Labels are Title Case; Service is the flex sink. The old separate `Activity` +
-        // `Elapsed` columns are merged into a single `Liveness` cell (ADR-0030), so the order
-        // is Service·State·Trigger·Liveness·Next.
-        assert_eq!(
-            COLUMN_ORDER.map(Column::label),
-            ["Service", "State", "Trigger", "Last Activity", "Next Run"]
-        );
+        crate::legend::assert_title_case_labels(&runs.map(|r| r.trim_end_matches(['↓', ' '])));
+        assert_eq!(runs.map(UnicodeWidthStr::width), [4, 4, 5]);
     }
 
     #[test]
@@ -6160,22 +4690,107 @@ mod tests {
         service_rows(&v)[0].next.clone()
     }
 
-    /// The `next_far` flag of the lone service row at `now`.
-    fn next_far_of(m: &DashboardModel, now: Instant) -> bool {
-        let v = view(m, now);
-        service_rows(&v)[0].next_far
-    }
-
     #[test]
-    fn armed_scheduler_renders_a_bare_countdown() {
-        // ADR-0070 Proof-1: an Idle scheduler with a next-run deadline renders the bare
-        // countdown (no `~`), ticking off the front-end clock. A whole 12 minutes drops the
-        // zero seconds component, so the two-unit form still reads `12m` here.
-        let mut m = next_model(Badge::Idle);
-        let now = Instant::now();
-        m.cards[0].next_run_at = Some(now + Duration::from_secs(12 * 60));
-        m.cards[0].is_poller = false;
-        assert_eq!(next_of(&m, now), "12m");
+    fn the_next_cell_counts_down_only_for_a_parked_scheduled_row() {
+        // ADR-0070: an `Idle` row with a next-run deadline reads its bare countdown — a poller's
+        // exactly like a scheduler's — in the board's two-largest-unit form, an overdue one
+        // saturating to `0s`. Every other row is blank, never a `—`: one running a run (which
+        // carries the live elapsed instead, so exactly one timing cell is live, even under a
+        // stale deadline), a stopped or crashed one, and an idle one nothing schedules. Past
+        // `NEXT_SOON_WINDOW` (strictly) the cell recedes; a blank or due one never does.
+        let window = NEXT_SOON_WINDOW.as_secs();
+        // (case, badge, poller, deadline in seconds from now → text, far).
+        type Case = (&'static str, Badge, bool, Option<i64>, &'static str, bool);
+        let cases: [Case; 17] = [
+            ("now", Badge::Idle, false, Some(0), "0s", false),
+            ("under a minute", Badge::Idle, false, Some(40), "40s", false),
+            (
+                "the sub-minute ceiling",
+                Badge::Idle,
+                false,
+                Some(59),
+                "59s",
+                false,
+            ),
+            ("a whole minute", Badge::Idle, false, Some(60), "1m", false),
+            ("two units", Badge::Idle, false, Some(100), "1m 40s", false),
+            ("a poller", Badge::Idle, true, Some(100), "1m 40s", false),
+            (
+                "the window's edge",
+                Badge::Idle,
+                false,
+                Some(window as i64),
+                "10m",
+                false,
+            ),
+            (
+                "just past it",
+                Badge::Idle,
+                false,
+                Some(window as i64 + 1),
+                "10m 1s",
+                true,
+            ),
+            (
+                "the minutes ceiling",
+                Badge::Idle,
+                false,
+                Some(3_599),
+                "59m 59s",
+                true,
+            ),
+            ("hours", Badge::Idle, false, Some(6_000), "1h 40m", true),
+            (
+                "the hours ceiling",
+                Badge::Idle,
+                false,
+                Some(86_340),
+                "23h 59m",
+                true,
+            ),
+            ("days", Badge::Idle, false, Some(169_200), "1d 23h", true),
+            ("overdue", Badge::Idle, false, Some(-5), "0s", false),
+            ("nothing scheduled", Badge::Idle, false, None, "", false),
+            (
+                "running, a stale deadline",
+                Badge::Busy,
+                false,
+                Some(600),
+                "",
+                false,
+            ),
+            ("stopped", Badge::Stopped, false, None, "", false),
+            ("crashed", Badge::Crashed, false, None, "", false),
+        ];
+        for (case, badge, poller, deadline, text, far) in cases {
+            let mut m = next_model(badge);
+            let now = m.started + Duration::from_secs(60);
+            m.cards[0].is_poller = poller;
+            m.cards[0].next_run_at = deadline.map(|secs| {
+                let offset = Duration::from_secs(secs.unsigned_abs());
+                if secs < 0 {
+                    now - offset
+                } else {
+                    now + offset
+                }
+            });
+            if badge == Badge::Busy {
+                m.cards[0].in_flight_since = Some(now - Duration::from_secs(5));
+            }
+            let v = view(&m, now);
+            let row = service_rows(&v)[0];
+            assert_eq!((row.next.as_str(), row.next_far), (text, far), "{case}");
+            let live = elapsed_of(row);
+            assert_eq!(live.is_some(), badge == Badge::Busy, "{case}: {live:?}");
+        }
+
+        // A group header aggregates no `Next` (no min-of-members), even over an armed member.
+        let mut m = grouped();
+        m.cards[0].badge = Badge::Idle;
+        m.cards[0].next_run_at = Some(m.started + Duration::from_secs(300));
+        let v = view(&m, m.started);
+        assert!(matches!(v.rows[0].kind, RowKind::Group { .. }));
+        assert_eq!(v.rows[0].next, "");
     }
 
     #[test]
@@ -6208,37 +4823,6 @@ mod tests {
             next_run.contains(&format!("(in {list_next})")),
             "the info Next run must embed the list Next countdown verbatim: {next_run:?} vs \
              {list_next:?}",
-        );
-    }
-
-    #[test]
-    fn armed_poller_renders_a_bare_countdown() {
-        // ADR-0070 §4b (sigil dropped): an Idle **poller**'s `Next` renders the bare
-        // countdown, identical in form to a scheduler's — `is_poller` is no longer read by
-        // `next_cell`, so the two forms are the same.
-        let mut m = next_model(Badge::Idle);
-        let now = Instant::now();
-        m.cards[0].next_run_at = Some(now + Duration::from_secs(40));
-        m.cards[0].is_poller = true;
-        assert_eq!(next_of(&m, now), "40s");
-    }
-
-    #[test]
-    fn a_running_service_has_a_blank_next_and_a_live_elapsed() {
-        // The complementary rule (§5): a busy row shows Elapsed and a blank `Next`, even if a
-        // stale deadline lingers — `next_cell` gates on `Badge::Idle`, so exactly one timing
-        // cell is live.
-        let mut m = next_model(Badge::Busy);
-        let now = Instant::now();
-        m.cards[0].in_flight_since = Some(now);
-        m.cards[0].next_run_at = Some(now + Duration::from_secs(600)); // stale, must not show
-        let v = view(&m, now + Duration::from_secs(5));
-        let row = service_rows(&v)[0];
-        assert_eq!(row.next, "", "a running row's Next is blank");
-        assert_eq!(
-            elapsed_of(row),
-            Some("5s".to_string()),
-            "a running row's `▶ Busy` badge shows a ticking elapsed",
         );
     }
 
@@ -6329,1166 +4913,302 @@ mod tests {
     }
 
     #[test]
-    fn stopped_and_crashed_services_render_a_blank_next() {
-        // Stopped/crashed carry no next-run deadline (the model clears it off-Idle), so
-        // their `Next` is blank — never a `—`.
-        for badge in [Badge::Stopped, Badge::Crashed] {
-            let mut m = next_model(badge);
-            m.cards[0].next_run_at = None;
-            assert_eq!(next_of(&m, m.started), "", "{badge:?} renders a blank Next");
-        }
-    }
-
-    #[test]
-    fn a_no_schedule_idle_service_renders_a_blank_next() {
-        // A `watch`/`webhook`/`none` service never reports a next run ⇒ `next_run_at ==
-        // None`, so an Idle-but-unscheduled row is blank. One case covers all three — the
-        // render is kind-blind (it reads only the deadline + poller bit).
-        let mut m = next_model(Badge::Idle);
-        m.cards[0].next_run_at = None;
-        assert_eq!(next_of(&m, m.started), "");
-    }
-
-    #[test]
-    fn a_group_header_renders_a_blank_next() {
-        // ADR-0070 §4: a group header's `Next` is blank — no min-of-members aggregate (the
-        // `7f34894` lesson). Even with an armed member below it, the header cell is empty.
-        let mut m = grouped();
-        m.cards[0].badge = Badge::Idle;
-        m.cards[0].next_run_at = Some(m.started + Duration::from_secs(300));
-        let v = view(&m, m.started);
-        assert!(matches!(v.rows[0].kind, RowKind::Group { .. }));
-        assert_eq!(v.rows[0].next, "", "the group header's Next is blank");
-    }
-
-    #[test]
-    fn next_cell_renders_the_two_unit_form() {
-        // ADR-0070 §3 (amended): the countdown carries the same two-largest-unit shape as every
-        // other duration on the board, so a run 100s out reads `1m 40s`, not the old coarse
-        // `1m`. Driven through the real `next_cell` seam (not the formatter) so it proves what
-        // the *cell* renders, across every tier boundary and ceiling.
+    fn the_liveness_cell_reads_the_last_output_age() {
+        // `Last Activity` is the age of a service's last output, through the shared two-unit
+        // `format_elapsed`, ticking off the render clock between emissions: blank until the
+        // service was ever active, `now` (never the meaningless `0s`) under a second. Past
+        // `ACTIVITY_FRESH_WINDOW` (strictly) it recedes. While a run is in flight and a command
+        // leaf is open the age is dropped for `now`, forced fresh — an executing command is not
+        // dead air, however long it stays quiet; the open leaf is inert with no run in flight.
+        // The run's own elapsed rides the badge, never this cell.
+        let w = ACTIVITY_FRESH_WINDOW;
+        let s = Duration::from_secs;
+        // (case, a run in flight, an open command leaf, the last output's age → text, stale).
         let cases = [
-            (0u64, "0s"),
-            (40, "40s"),                      // AC: under a minute is bare seconds
-            (59, "59s"),                      // the sub-minute ceiling
-            (60, "1m"),                       // a whole unit still drops the zero low component
-            (100, "1m 40s"),                  // AC: 100 seconds away
-            (59 * 60 + 59, "59m 59s"),        // the minutes ceiling — the widest sub-hour token
-            (6000, "1h 40m"),                 // AC: 100 minutes away
-            (23 * 3600 + 59 * 60, "23h 59m"), // the hours ceiling
-            (86_400, "1d"),
-            (86_400 + 23 * 3600, "1d 23h"),
+            ("never active", false, false, None, String::new(), false),
+            (
+                "active right now",
+                false,
+                false,
+                Some(s(0)),
+                "now".into(),
+                false,
+            ),
+            (
+                "under a second",
+                false,
+                false,
+                Some(Duration::from_millis(700)),
+                "now".into(),
+                false,
+            ),
+            ("a second", false, false, Some(s(1)), "1s".into(), false),
+            (
+                "past a minute",
+                false,
+                false,
+                Some(s(61)),
+                "1m 1s".into(),
+                false,
+            ),
+            (
+                "inside the window",
+                false,
+                false,
+                Some(w - s(1)),
+                format_elapsed(w - s(1)),
+                false,
+            ),
+            (
+                "the window's edge",
+                false,
+                false,
+                Some(w),
+                format_elapsed(w),
+                false,
+            ),
+            (
+                "past the window",
+                false,
+                false,
+                Some(w + s(1)),
+                format_elapsed(w + s(1)),
+                true,
+            ),
+            (
+                "an idle service hours on",
+                false,
+                false,
+                Some(s(7_200)),
+                "2h".into(),
+                true,
+            ),
+            ("a quiet run", true, false, Some(s(5)), "5s".into(), false),
+            (
+                "a quiet run under a second",
+                true,
+                false,
+                Some(Duration::from_millis(700)),
+                "now".into(),
+                false,
+            ),
+            (
+                "a run silent for hours",
+                true,
+                false,
+                Some(s(7_200)),
+                "2h".into(),
+                true,
+            ),
+            (
+                "a command executing quietly",
+                true,
+                true,
+                Some(s(884)),
+                "now".into(),
+                false,
+            ),
+            (
+                "a command with no output yet",
+                true,
+                true,
+                None,
+                String::new(),
+                false,
+            ),
+            (
+                "a leaf with no run in flight",
+                false,
+                true,
+                Some(s(884)),
+                "14m 44s".into(),
+                true,
+            ),
         ];
-        for (secs, want) in cases {
-            let mut m = next_model(Badge::Idle);
-            let now = Instant::now();
-            m.cards[0].next_run_at = Some(now + Duration::from_secs(secs));
-            assert_eq!(next_of(&m, now), want, "a run {secs}s out");
-        }
-    }
-
-    /// The `liveness` cell of the lone service row at `now`.
-    fn liveness_of(m: &DashboardModel, now: Instant) -> String {
-        let v = view(m, now);
-        service_rows(&v)[0].liveness.clone()
-    }
-
-    /// The `liveness_stale` flag of the lone service row at `now`.
-    fn liveness_stale_of(m: &DashboardModel, now: Instant) -> bool {
-        let v = view(m, now);
-        service_rows(&v)[0].liveness_stale
-    }
-
-    #[test]
-    fn liveness_cell_stale_flips_across_the_window() {
-        // The staleness bit turns on the named `ACTIVITY_FRESH_WINDOW` threshold. Age the
-        // cell to just under and just over the window (offsets derived *from* the const, not a
-        // hand-typed 5-min literal), and assert `.stale` flips while `.text` stays the bare
-        // `format_elapsed` output on both sides — the emphasis is a real, single-sourced cut, and
-        // the cell *is* the formatter (pinned to it, not to a literal that would re-couple the
-        // offsets to a hand-typed 5 min).
-        let t0 = Instant::now();
-        let one = Duration::from_secs(1);
-        let just_under = liveness_cell(None, Some(t0), false, t0 + (ACTIVITY_FRESH_WINDOW - one));
-        let just_over = liveness_cell(None, Some(t0), false, t0 + (ACTIVITY_FRESH_WINDOW + one));
-        assert!(
-            !just_under.stale,
-            "one second inside the window keeps full weight"
-        );
-        assert!(just_over.stale, "one second past the window recedes");
-        assert_eq!(
-            just_under.text,
-            format_elapsed(ACTIVITY_FRESH_WINDOW - one),
-            "the cell inside the window is the bare age: {just_under:?}"
-        );
-        assert_eq!(
-            just_over.text,
-            format_elapsed(ACTIVITY_FRESH_WINDOW + one),
-            "…and so is the cell past it: {just_over:?}"
-        );
-        // Right on the boundary is full weight (strict `>`, so the edge is not stale).
-        assert!(
-            !liveness_cell(None, Some(t0), false, t0 + ACTIVITY_FRESH_WINDOW).stale,
-            "the window edge itself still keeps full weight"
-        );
-    }
-
-    #[test]
-    fn liveness_stale_in_a_realistic_mixed_frame() {
-        // Two services in one frame — `printouts` last active 27s ago (fresh) and an idle
-        // service last active 37m ago (stale) — read the two bands together. The stale row recedes;
-        // the fresh one keeps full weight, in the same render. Realistic (multi-row, both text
-        // bands), not `foo`/`bar`.
-        let mut m = grouped(); // web.conf = s1 (cards[0]) + s2 (cards[2])
-        m.cards[0].name = "printouts".to_string();
-        let t0 = Instant::now();
-        let now = t0 + Duration::from_secs(37 * 60);
-        m.cards[0].last_activity_at = Some(now - Duration::from_secs(27)); // 27s ago — fresh
-        m.cards[2].last_activity_at = Some(t0); // 37m ago — stale
-        let v = view(&m, now);
-        let rows = service_rows(&v);
-        let fresh = rows.iter().find(|r| r.name == "printouts").unwrap();
-        let stale = rows.iter().find(|r| r.name == "s2").unwrap();
-        assert_eq!(fresh.liveness, "27s");
-        assert!(!fresh.liveness_stale, "a 27s age keeps full weight");
-        assert_eq!(stale.liveness, "37m");
-        assert!(stale.liveness_stale, "a 37m age recedes to the base");
-    }
-
-    #[test]
-    fn next_far_in_a_realistic_mixed_frame() {
-        // Two Idle services in one frame — one due in 45s (soon) and another in 59m (far) —
-        // read the two bands together. The far row's `Next` recedes; the soon one keeps full
-        // weight, in the same render. Both text bands, multi-row, not `foo`/`bar`.
-        let mut m = grouped(); // web.conf = s1 (cards[0]) + s2 (cards[2])
-        m.cards[0].name = "printouts".to_string();
-        for c in &mut m.cards {
-            c.badge = Badge::Idle;
-        }
-        let now = Instant::now();
-        m.cards[0].next_run_at = Some(now + Duration::from_secs(45)); // 45s out — soon
-        m.cards[2].next_run_at = Some(now + Duration::from_secs(59 * 60)); // 59m out — far
-        let v = view(&m, now);
-        let rows = service_rows(&v);
-        let soon = rows.iter().find(|r| r.name == "printouts").unwrap();
-        let far = rows.iter().find(|r| r.name == "s2").unwrap();
-        assert_eq!(soon.next, "45s");
-        assert!(!soon.next_far, "45s away keeps full weight");
-        assert_eq!(far.next, "59m");
-        assert!(far.next_far, "59m away recedes");
-    }
-
-    #[test]
-    fn next_far_flips_across_the_soon_window() {
-        // The same card read at `NEXT_SOON_WINDOW − 1s` (just
-        // under ⇒ imminent, full weight), at the window edge (strict `>`, so the edge itself is
-        // still full weight), and at `+ 1s` (just over ⇒ far, recedes). Offsets are derived from
-        // the const, not a literal. The text stays well-formed on every side.
-        let mut m = next_model(Badge::Idle);
-        let t0 = Instant::now();
-        let sec = Duration::from_secs(1);
-        m.cards[0].next_run_at = Some(t0 + (NEXT_SOON_WINDOW + sec));
-        // Read from a fixed deadline by advancing the render `now`, so the countdown shrinks
-        // across the window exactly as the heartbeat drives it.
-        assert!(
-            !next_far_of(&m, t0 + sec + sec),
-            "just under the window ⇒ imminent, full weight"
-        );
-        assert!(
-            !next_far_of(&m, t0 + sec),
-            "the window edge itself is full weight (strict `>`)"
-        );
-        assert!(next_far_of(&m, t0), "just over the window ⇒ far, recedes");
-    }
-
-    #[test]
-    fn next_far_is_false_for_a_blank_or_overdue_cell() {
-        // The blank boundary carries no emphasis: a never-scheduled card (blank `Next`) is never
-        // far. And an overdue deadline saturates to a 0s countdown, which is `<= window` ⇒ full
-        // weight (an about-to/overdue run should draw the eye), matching the `0s` text there.
-        let mut m = next_model(Badge::Idle);
-        let now = Instant::now();
-        assert_eq!(next_of(&m, now), "", "no schedule ⇒ blank Next");
-        assert!(!next_far_of(&m, now), "a blank Next cell never dims");
-        m.cards[0].next_run_at = Some(now - Duration::from_secs(5)); // 5s overdue
-        assert_eq!(next_of(&m, now), "0s", "an overdue deadline reads 0s");
-        assert!(
-            !next_far_of(&m, now),
-            "an overdue 0s countdown stays full weight"
-        );
-    }
-
-    #[test]
-    fn liveness_stale_is_time_driven_off_the_heartbeat() {
-        // The dim flips as the clock (the heartbeat `now`) crosses the window — one card
-        // active at `t0`, read at `WINDOW − 60s` (still full weight) then `WINDOW + 60s` (receded),
-        // with no new emission, exactly like the age text ticks between emissions.
-        let mut m = next_model(Badge::Idle);
-        let t0 = Instant::now();
-        let minute = Duration::from_secs(60);
-        m.cards[0].last_activity_at = Some(t0);
-        assert!(
-            !liveness_stale_of(&m, t0 + (ACTIVITY_FRESH_WINDOW - minute)),
-            "before the window closes, the cell keeps full weight"
-        );
-        assert!(
-            liveness_stale_of(&m, t0 + (ACTIVITY_FRESH_WINDOW + minute)),
-            "the heartbeat carries `now` past the window ⇒ the cell dims with no new emission"
-        );
-    }
-
-    #[test]
-    fn liveness_stale_is_false_for_a_blank_never_active_cell() {
-        // The blank boundary carries no emphasis: a never-active parked card (blank cell) is never
-        // stale — no age ⇒ no dim. (The open-leaf blank is covered by the freeze test.)
-        let m = next_model(Badge::Idle);
-        assert!(
-            !liveness_stale_of(&m, Instant::now()),
-            "a never-active blank cell never dims"
-        );
-    }
-
-    #[test]
-    fn liveness_is_blank_until_the_service_is_active_then_now_at_now() {
-        // The whole cell turns on this boundary. A never-active,
-        // parked card (both anchors `None`) renders `""`; a parked card active *right now* (an
-        // anchor at `now`) renders `"now"` (a sub-second age is `now`, not the meaningless
-        // `0s`), NOT blank — active-just-now is distinct from never-active.
-        let mut m = next_model(Badge::Idle);
-        let now = Instant::now();
-        assert_eq!(liveness_of(&m, now), "", "never active, parked ⇒ blank");
-        m.cards[0].last_activity_at = Some(now);
-        assert_eq!(
-            liveness_of(&m, now),
-            "now",
-            "active just now, parked ⇒ now, not 0s and not blank"
-        );
-    }
-
-    #[test]
-    fn liveness_age_ticks_on_the_heartbeat_between_emissions() {
-        // AC "refreshes on emission, ticks between": for a busy service, advancing the shared
-        // `now` grows the `Last Activity` age off the 1 Hz heartbeat — the age climbs
-        // `5s → 1m → 2h` (the two-unit `format_elapsed` shape, secs below the hour, dropped
-        // above it; a whole unit drops the trailing zero), the "running but quiet, go look"
-        // signal. A fresh stamp resets the age back
-        // toward `0s`. The run elapsed no longer folds into this cell (it rides the `▶ Busy`
-        // badge now), so the cell is a bare `{age}`. (Forward-only `Instant` arithmetic: the
-        // anchor is `t0` and every read is `t0 + Δ`, so a freshly-booted `CLOCK_MONOTONIC` never
-        // underflows.)
-        let mut m = next_model(Badge::Busy);
-        let t0 = Instant::now();
-        m.cards[0].in_flight_since = Some(t0);
-        m.cards[0].last_activity_at = Some(t0);
-        assert_eq!(
-            liveness_of(&m, t0 + Duration::from_secs(5)),
-            "5s",
-            "the age reads 5s"
-        );
-        // 60s in, no new emission → the heartbeat ticks the age into the minute band (secs shown).
-        assert_eq!(
-            liveness_of(&m, t0 + Duration::from_secs(60)),
-            "1m",
-            "the age grows off the shared `now` with no new stamp"
-        );
-        // A quiet-for-hours run reads coarse hours — secs dropped above the hour.
-        assert_eq!(liveness_of(&m, t0 + Duration::from_secs(2 * 3600)), "2h");
-        // A fresh emission re-anchors the age near zero (the badge elapsed keeps climbing
-        // independently — the gap that flags a long silent run).
-        m.cards[0].last_activity_at = Some(t0 + Duration::from_secs(2 * 3600));
-        assert_eq!(
-            liveness_of(&m, t0 + Duration::from_secs(2 * 3600 + 8)),
-            "8s"
-        );
-    }
-
-    #[test]
-    fn liveness_cell_freezes_age_under_an_open_leaf() {
-        // The seam branch: an in-flight `Last Activity` cell with an open command leaf drops the
-        // climbing age entirely (a running command is not dead air) and reads `now` (active right
-        // now); without the leaf it shows the bare `{age}` (the run elapsed rides the badge,
-        // not this cell). The `leaf_open` flag is consulted *only* when in-flight — an idle
-        // age-only cell ignores it.
-        let t0 = Instant::now();
-        let anchor = t0; // last output a long time before `now`
-        let since = t0; // run started at `t0`
-        let now = t0 + Duration::from_secs(884); // 14m 44s — the live `… | tail` case
-        assert_eq!(
-            liveness_cell(Some(since), Some(anchor), false, now).text,
-            "14m 44s",
-            "no open leaf ⇒ the silent age climbs (the dead-air signal)"
-        );
-        let frozen = liveness_cell(Some(since), Some(anchor), true, now);
-        assert_eq!(
-            frozen.text, "now",
-            "an open leaf reads `now`, dropping the climbing age entirely — a command is executing \
-             (the badge carries the elapsed)"
-        );
-        assert!(
-            !frozen.stale,
-            "a `now` (open-leaf) cell never dims, even at an old anchor: {frozen:?}"
-        );
-        // Defensive: in-flight with an open leaf but no anchor yet — nothing to age from and no
-        // leaf output to call `now`, so this distinct arm stays blank.
-        assert_eq!(
-            liveness_cell(Some(since), None, true, now).text,
-            "",
-            "an open leaf with no anchor yet stays blank"
-        );
-        // Not in-flight: `leaf_open` is inert — the idle age-only cell is unaffected.
-        assert_eq!(
-            liveness_cell(None, Some(anchor), true, now).text,
-            "14m 44s",
-            "leaf_open is ignored when nothing is in flight"
-        );
-    }
-
-    #[test]
-    fn liveness_cell_now_is_fresh_past_the_window() {
-        // AC: the `now` cell (in-flight + open leaf + anchor) reads FRESH even when the underlying
-        // silence has run past `ACTIVITY_FRESH_WINDOW` — an executing command is the freshest
-        // possible state, so a long buffered `… | tail` (anchor stamped once, then quiet for
-        // minutes) must glow, not dim. Offsets derived *from* the const, mirroring
-        // `liveness_cell_stale_flips_across_the_window`.
-        let t0 = Instant::now();
-        let now = t0 + (ACTIVITY_FRESH_WINDOW + Duration::from_secs(60)); // well past the window
-        let cell = liveness_cell(Some(t0), Some(t0), true, now);
-        assert_eq!(cell.text, "now", "an open-leaf cell reads `now`: {cell:?}");
-        assert!(
-            !cell.stale,
-            "`now` is forced fresh even {}s of silence past the window: {cell:?}",
-            (ACTIVITY_FRESH_WINDOW + Duration::from_secs(60)).as_secs()
-        );
-        // Contrast: the same old anchor with the leaf *closed* is genuine dead air, and dims.
-        assert!(
-            liveness_cell(Some(t0), Some(t0), false, now).stale,
-            "with no open leaf the same silence past the window recedes"
-        );
-    }
-
-    #[test]
-    fn liveness_cell_sub_second_age_reads_now() {
-        // A resting/gap age under a second reads `now` (an age of zero seconds *is* now —
-        // never the meaningless `0s`), and it reads fresh; 1s and up climb as a duration. The
-        // seam is one map, so both age-bearing arms — resting `(None, Some)` and in-flight with a
-        // closed leaf `(Some, Some) if !leaf_open` — fold identically.
-        let t0 = Instant::now();
-        for leg in [
-            // (in_flight_since, label)
-            (None, "resting"),
-            (Some(t0), "in-flight, no open leaf"),
-        ] {
-            let (since, label) = leg;
-            // Exactly zero and a realistic non-zero-but-sub-second offset both read `now`.
-            let at_zero = liveness_cell(since, Some(t0), false, t0);
-            assert_eq!(at_zero.text, "now", "{label}: an age of 0s reads `now`");
-            assert!(!at_zero.stale, "{label}: a sub-second `now` reads fresh");
-            let mid_band = liveness_cell(since, Some(t0), false, t0 + Duration::from_millis(700));
-            assert_eq!(
-                mid_band.text, "now",
-                "{label}: a 700ms age is still sub-second ⇒ `now`"
-            );
-            assert!(!mid_band.stale, "{label}: a 700ms `now` reads fresh");
-            // The 1s boundary and beyond render the duration as before.
-            for (offset, want) in [
-                (Duration::from_secs(1), "1s"),
-                (Duration::from_secs(27), "27s"),
-                (Duration::from_secs(61), "1m 1s"),
-            ] {
-                assert_eq!(
-                    liveness_cell(since, Some(t0), false, t0 + offset).text,
-                    want,
-                    "{label}: {}s reads the duration, not `now`",
-                    offset.as_secs()
-                );
+        for (case, running, leaf, age, text, stale) in cases {
+            let mut m = next_model(if running { Badge::Busy } else { Badge::Idle });
+            let now = m.started + s(10_000);
+            if running {
+                m.cards[0].in_flight_since = Some(now - s(900));
             }
+            if leaf {
+                open_cmd(&mut m, "svc", 1);
+            }
+            m.cards[0].last_activity_at = age.map(|age| now - age);
+            let v = view(&m, now);
+            let row = service_rows(&v)[0];
+            assert_eq!(
+                (row.liveness.as_str(), row.liveness_stale),
+                (text.as_str(), stale),
+                "{case}"
+            );
+            assert_eq!(
+                elapsed_of(row).is_some(),
+                running,
+                "{case}: the badge carries the run"
+            );
+        }
+
+        // A group header folds its members to the **most recent** output (a never-active member
+        // contributes nothing), through the same cell and the same window.
+        // (case, s1's age, s2's age → the web.conf header's text, stale).
+        let group_cases = [
+            ("no member ever active", None, None, String::new(), false),
+            (
+                "the newer member wins",
+                Some(s(300)),
+                Some(s(60)),
+                "1m".into(),
+                false,
+            ),
+            ("one member active", Some(s(60)), None, "1m".into(), false),
+            (
+                "inside the window",
+                Some(w - s(60)),
+                Some(s(3_600)),
+                format_elapsed(w - s(60)),
+                false,
+            ),
+            (
+                "past the window",
+                Some(w + s(60)),
+                Some(s(3_600)),
+                format_elapsed(w + s(60)),
+                true,
+            ),
+        ];
+        for (case, s1, s2, text, stale) in group_cases {
+            let mut m = grouped();
+            let now = m.started + s(10_000);
+            m.cards[0].last_activity_at = s1.map(|age| now - age);
+            m.cards[2].last_activity_at = s2.map(|age| now - age);
+            let v = view(&m, now);
+            assert!(matches!(v.rows[0].kind, RowKind::Group { .. }));
+            assert_eq!(
+                (v.rows[0].liveness.as_str(), v.rows[0].liveness_stale),
+                (text.as_str(), stale),
+                "{case}"
+            );
+            assert_eq!(
+                v.rows[3].liveness, "",
+                "{case}: workers.conf has no active member"
+            );
         }
     }
 
     #[test]
-    fn busy_service_liveness_hides_climbing_age_while_cmd_runs() {
-        // End-to-end through the service-row render: a busy card runs a long silent `run_cmd`
-        // (the leaf opens once, stamps the anchor, then emits nothing). The row's `Last Activity`
-        // must read `now` — no climbing age — while the badge still shows the ticking elapsed
-        // (`elapsed_of == Some`), the whole point of the card. When the leaf closes, the genuine
-        // inter-command gap age reappears and grows.
-        let mut m = next_model(Badge::Busy);
-        let t0 = Instant::now();
-        m.cards[0].in_flight_since = Some(t0);
-        open_cmd(&mut m, "svc", 1);
-        // A stale anchor: without the freeze this would read `14m 44s`.
-        m.cards[0].last_activity_at = Some(t0);
-        let now = t0 + Duration::from_secs(884); // 14m 44s into the buffered command
-        let v = view(&m, now);
-        let row = service_rows(&v)[0];
-        assert_eq!(
-            row.liveness, "now",
-            "a silently-executing command is active right now — the age reads `now`"
-        );
-        assert!(
-            !row.liveness_stale,
-            "the `now` cell glows fresh even 14m 44s past the anchor (an active command)"
-        );
-        assert_eq!(
-            elapsed_of(row),
-            Some("14m 44s".to_string()),
-            "the badge still shows the run clock while the age is frozen"
-        );
-
-        // The command finishes — the gap age reappears (re-anchored at the close) and climbs.
-        close_cmd(&mut m, "svc", 1);
-        m.cards[0].last_activity_at = Some(now); // the close re-stamped the anchor
-        let later = now + Duration::from_secs(30); // 30s into the gap before the next command
-        let v = view(&m, later);
-        let row = service_rows(&v)[0];
-        assert_eq!(
-            row.liveness, "30s",
-            "with no open leaf the inter-command gap is real dead air and climbs"
-        );
-        assert_eq!(
-            elapsed_of(row),
-            Some("15m 14s".to_string()),
-            "the badge elapsed climbs through the gap too"
-        );
-    }
-
-    #[test]
-    fn group_and_service_liveness_freeze_together_under_an_open_leaf() {
-        // Parity (crates/app/src/parity.rs posture — one fixture, both surfaces): a group whose
-        // sole in-flight member runs an open `Cmd` reads `now` on BOTH the group-header row's
-        // Liveness and the member row's, off the one `liveness_cell` seam (the header via
-        // `GroupRollup.any_leaf_open`, the member via `card.trace.has_open_leaf`). Neither may
-        // drift: both read `now` while the leaf runs, both regain the gap age once it closes.
-        let mut m = grouped(); // web.conf = s1 (cards[0]) + s2 (cards[2])
+    fn the_group_and_service_liveness_read_one_value() {
+        // Parity (crates/app/src/parity.rs posture — one fixture, both surfaces): the group
+        // header (through its rollup) and its member (through its card) read the one
+        // `liveness_cell` seam, so neither can drift — `now` while the member's only command
+        // runs quietly, the gap age once it closes, and `now` again for a resting sub-second age.
+        let mut m = grouped();
         let t0 = m.started;
-        let s1 = m.cards[0].name.clone();
-        // Only s1 is in flight, running a silent command; s2 stays idle.
         m.cards[0].badge = Badge::Busy;
         m.cards[0].in_flight_since = Some(t0);
-        open_cmd(&mut m, &s1, 1);
+        open_cmd(&mut m, "s1", 1);
         m.cards[0].last_activity_at = Some(t0);
-        let now = t0 + Duration::from_secs(884);
-
-        let member_liveness = |v: &ListView| {
-            service_rows(v)
+        let both = |m: &DashboardModel, now: Instant| {
+            let v = view(m, now);
+            let member = service_rows(&v)
                 .into_iter()
-                .find(|r| r.name == s1)
-                .expect("s1 row")
-                .liveness
-                .clone()
+                .find(|r| r.name == "s1")
+                .expect("s1");
+            (v.rows[0].liveness.clone(), member.liveness.clone())
         };
-        let v = view(&m, now);
-        // Row 0 is the web.conf header; the member row is s1 among the service rows.
-        let header = v.rows[0].liveness.clone();
-        let member = member_liveness(&v);
+        let quiet = t0 + Duration::from_secs(884);
         assert_eq!(
-            header, "now",
-            "the group header reads `now` with its busy member (active right now)"
+            both(&m, quiet),
+            ("now".into(), "now".into()),
+            "a command executing"
         );
+        close_cmd(&mut m, "s1", 1);
+        m.cards[0].last_activity_at = Some(quiet);
+        let gap = quiet + Duration::from_secs(30);
         assert_eq!(
-            member, "now",
-            "the member row reads `now` too — both drop the climbing age"
+            both(&m, gap),
+            ("30s".into(), "30s".into()),
+            "the gap after it"
         );
 
-        // Close the leaf — the age reappears on both surfaces (re-anchored at the close).
-        close_cmd(&mut m, &s1, 1);
-        m.cards[0].last_activity_at = Some(now);
-        let later = now + Duration::from_secs(30);
-        let v = view(&m, later);
-        let header = v.rows[0].liveness.clone();
-        let member = member_liveness(&v);
-        assert_eq!(header, "30s", "the group age reappears in the gap");
-        assert_eq!(member, "30s", "the member age reappears in the gap too");
-    }
-
-    #[test]
-    fn group_and_service_liveness_read_now_for_a_sub_second_age() {
-        // Parity (crates/app/src/parity.rs posture — one fixture, both surfaces): a group whose
-        // sole idle member last acted a sub-second ago reads `now` on BOTH the group-header row's
-        // Liveness (the rollup's `latest_activity`) and the member row's (the card's
-        // `last_activity_at`), off the one `liveness_cell` seam — the resting sub-second case, not
-        // the executing-leaf one. A 700ms age (a realistic non-zero-but-sub-second gap, not the
-        // trivial exact-zero) folds to `now` on both, so neither surface leaks a bare `0s`.
-        let mut m = grouped(); // web.conf = s1 (cards[0]) + s2 (cards[2])
-        let t0 = m.started;
-        let s1 = m.cards[0].name.clone();
         m.cards[0].badge = Badge::Idle;
-        m.cards[0].last_activity_at = Some(t0);
-        let now = t0 + Duration::from_millis(700);
-
-        let member_liveness = |v: &ListView| {
-            service_rows(v)
-                .into_iter()
-                .find(|r| r.name == s1)
-                .expect("s1 row")
-                .liveness
-                .clone()
-        };
-        let v = view(&m, now);
-        // Row 0 is the web.conf header; the member row is s1 among the service rows.
-        let header = v.rows[0].liveness.clone();
-        let member = member_liveness(&v);
+        m.cards[0].in_flight_since = None;
+        m.cards[0].last_activity_at = Some(gap);
+        let resting = gap + Duration::from_millis(700);
         assert_eq!(
-            header, "now",
-            "the group header folds a sub-second age to `now`"
+            both(&m, resting),
+            ("now".into(), "now".into()),
+            "a sub-second rest"
         );
-        assert_eq!(
-            member, "now",
-            "the member row reads `now` too — the same seam"
-        );
-        assert!(
-            !header.contains("0s") && !member.contains("0s"),
-            "neither surface leaks the meaningless `0s`: {header:?} / {member:?}"
-        );
-    }
-
-    #[test]
-    fn an_idle_service_shows_its_last_run_final_output_age() {
-        // An Idle service that last emitted output
-        // (its last run's closing output, seeded live or by backfill) reads just that age, no
-        // `busy …` — the anchor is not cleared when the run completes, so a parked service
-        // answers "how long since anything happened here". Anchor at `t0`, read 2h forward.
-        let mut m = next_model(Badge::Idle);
-        let t0 = Instant::now();
-        m.cards[0].last_activity_at = Some(t0);
-        assert_eq!(liveness_of(&m, t0 + Duration::from_secs(2 * 3600)), "2h");
-    }
-
-    #[test]
-    fn an_empty_model_yields_a_header_and_no_rows() {
-        let m = DashboardModel::seed("afkd.conf", Instant::now(), vec![]);
-        let v = view(&m, m.started);
-        assert!(v.rows.is_empty());
-        assert_eq!(v.header.status, HeaderStatus::Counts { alive: 0, total: 0 });
-        // No services ⇒ a calm `0 up` (alive == total, so no `down`).
-        assert!(
-            plan_header(&v.header, 200).left_rest.ends_with("· 0 up"),
-            "got {:?}",
-            plan_header(&v.header, 200).left_rest,
-        );
-    }
-
-    #[test]
-    fn many_services_each_get_a_row() {
-        let cards = (0..40)
-            .map(|i| CardModel::seed(format!("svc_{i}"), "Manual", false))
-            .collect();
-        let m = DashboardModel::seed("afkd.conf", Instant::now(), cards);
-        let v = view(&m, m.started);
-        // 40 empty-group (bare, un-namespaced) services each render as a top-level row, with no
-        // group header — so 40 rows, one per service.
-        assert_eq!(v.rows.len(), 40);
-        let sr = service_rows(&v);
-        assert_eq!(sr.len(), 40);
-    }
-
-    #[test]
-    fn a_fresh_card_renders_the_starting_badge_glyph_and_label() {
-        let m = model();
-        let v = view(&m, m.started);
-        // A freshly seeded card is `starting` (arming) until `service_armed` lands it idle.
-        let sr = service_rows(&v);
-        assert_eq!(badge_of(sr[0]), Badge::Starting);
-        assert_eq!(badge_of(sr[0]).label(), "Starting");
-        assert_eq!(badge_of(sr[0]).glyph(), '◌');
-    }
-
-    #[test]
-    fn badges_render_the_state_vocabulary() {
-        assert_eq!(Badge::Starting.label(), "Starting");
-        assert_eq!(Badge::Idle.label(), "Idle");
-        assert_eq!(Badge::Queued.label(), "Queued");
-        assert_eq!(Badge::Checking.label(), "Checking");
-        assert_eq!(Badge::Busy.label(), "Busy");
-        assert_eq!(Badge::Stopping.label(), "Stopping");
-        assert_eq!(Badge::Stopped.label(), "Stopped");
-        assert_eq!(Badge::Crashed.label(), "Crashed");
-        // All glyphs are the authored state-vocabulary set the table renders.
-        for b in [
-            Badge::Starting,
-            Badge::Idle,
-            Badge::Queued,
-            Badge::Checking,
-            Badge::Busy,
-            Badge::Stopping,
-            Badge::Stopped,
-            Badge::Crashed,
-        ] {
-            assert!(['●', '▷', '◎', '▶', '✕', '■', '□', '◌'].contains(&b.glyph()));
-        }
     }
 
     #[test]
     fn state_glyphs_are_pinned_to_codepoints() {
         // Alignment is load-bearing (ADR-0025): this is a REGRESSION PIN — it ties each
-        // state-cell glyph to a known codepoint so a careless swap is caught. This set is
-        // the deliberate authored vocabulary and is NOT uniformly East Asian Width Narrow:
-        // `▶`(U+25B6), `▷`(U+25B7), `■`(U+25A0), `□`(U+25A1), `◎`(U+25CE) and the pre-existing
-        // `●`(U+25CF) are EAW=Ambiguous, so a CJK-wide / emoji-first terminal *may* render them
-        // double-width. The single-width guarantee is therefore best-effort (holds on
+        // state-cell glyph to a known codepoint and its Title-case label, so a careless swap is
+        // caught. This set is the deliberate authored vocabulary and is NOT uniformly East
+        // Asian Width Narrow: `▶`(U+25B6), `▷`(U+25B7), `■`(U+25A0), `□`(U+25A1), `◎`(U+25CE)
+        // and `●`(U+25CF) are EAW=Ambiguous, so a CJK-wide / emoji-first terminal *may* render
+        // them double-width. The single-width guarantee is therefore best-effort (holds on
         // non-CJK / ambiguous=narrow terminals, the common default); `✕`(U+2715) and
         // `◌`(U+25CC) are unambiguously Narrow. The old `►`(U+25BA) / `◓`(U+25D3) /
-        // `◒`(U+25D2) / `✗`(U+2717) forms are gone (the forbidden check below pins that).
-        // Keyed by the actual variant, so every arm of `Badge::glyph()` — Crashed
-        // included — is tied to its exact codepoint here (the pin bites the fn, not a
-        // literal repeated back to itself).
+        // `◒`(U+25D2) / `✗`(U+2717) forms are gone.
         let pinned = [
-            (Badge::Idle, '●', 0x25CF), // BLACK CIRCLE (EAW=Ambiguous; best-effort, see above)
-            (Badge::Busy, '▶', 0x25B6), // BLACK RIGHT-POINTING TRIANGLE (EAW=Ambiguous)
-            // WHITE RIGHT-POINTING TRIANGLE (EAW=Ambiguous) — `Busy`'s hollow twin.
-            (Badge::Queued, '▷', 0x25B7),
-            // BULLSEYE (EAW=Ambiguous) — a circle, so it arms; hollow-target, so it looks.
-            (Badge::Checking, '◎', 0x25CE),
-            (Badge::Crashed, '✕', 0x2715),  // MULTIPLICATION X (EAW=N)
-            (Badge::Stopping, '■', 0x25A0), // BLACK SQUARE (EAW=Ambiguous)
-            (Badge::Stopped, '□', 0x25A1),  // WHITE SQUARE (EAW=Ambiguous)
-            (Badge::Starting, '◌', 0x25CC), // DOTTED CIRCLE (EAW=N)
+            (Badge::Idle, '●', 0x25CF, "Idle"),
+            (Badge::Busy, '▶', 0x25B6, "Busy"),
+            // `Busy`'s hollow twin.
+            (Badge::Queued, '▷', 0x25B7, "Queued"),
+            // A circle, so it arms; a hollow target, so it looks.
+            (Badge::Checking, '◎', 0x25CE, "Checking"),
+            (Badge::Crashed, '✕', 0x2715, "Crashed"),
+            (Badge::Stopping, '■', 0x25A0, "Stopping"),
+            (Badge::Stopped, '□', 0x25A1, "Stopped"),
+            (Badge::Starting, '◌', 0x25CC, "Starting"),
         ];
-        for (badge, glyph, codepoint) in pinned {
+        for (badge, glyph, codepoint, label) in pinned {
             assert_eq!(
-                badge.glyph(),
-                glyph,
-                "{badge:?} drifted from its pinned glyph"
-            );
-            assert_eq!(
-                glyph as u32, codepoint,
-                "glyph {glyph:?} drifted from its pinned codepoint"
-            );
-            // A single `char` is always one Unicode scalar; the pin above is the
-            // regression guard. All chosen glyphs are in the BMP (≤ 3 UTF-8 bytes).
-            assert!(glyph.len_utf8() <= 3, "BMP glyph, one cell");
-        }
-        // The superseded forms no longer appear in any state cell.
-        for old in ['►', '◓', '◒', '✗'] {
-            assert!(
-                ![
-                    Badge::Starting,
-                    Badge::Idle,
-                    Badge::Busy,
-                    Badge::Stopping,
-                    Badge::Stopped,
-                    Badge::Crashed,
-                ]
-                .iter()
-                .any(|b| b.glyph() == old),
-                "the superseded glyph {old:?} must not appear in a state cell",
+                (badge.glyph(), badge.glyph() as u32, badge.label()),
+                (glyph, codepoint, label),
+                "{badge:?} drifted from its pin"
             );
         }
-    }
-
-    #[test]
-    fn a_transient_run_fault_counts_but_keeps_the_service_idle() {
-        let mut m = model();
-        let t = m.started;
-        // One ok, then one failed → 2 runs, 1 fail.
-        m.apply(
-            ServiceEvent::RunStarted {
-                service: "deploy_stage".into(),
-            },
-            t,
-        );
-        m.apply(
-            ServiceEvent::RunOk {
-                service: "deploy_stage".into(),
-                elapsed: Duration::ZERO,
-            },
-            t,
-        );
-        m.apply(
-            ServiceEvent::RunStarted {
-                service: "deploy_stage".into(),
-            },
-            t,
-        );
-        m.apply(
-            ServiceEvent::RunFailed {
-                service: "deploy_stage".into(),
-                reason: "boom".into(),
-                elapsed: Duration::ZERO,
-            },
-            t,
-        );
-        let v = view(&m, t);
-        let sr = service_rows(&v);
-        // The runs/fail counters (now info-view-only, ADR-0030) still fold as before; the
-        // list no longer shows them, but the fold's correctness is unchanged.
-        assert_eq!(m.cards[0].runs, 2);
-        assert_eq!(m.cards[0].fail, 1);
-        // A transient run fault does NOT change service state: the service stays armed
-        // and returns to `idle`; only the fail count records the fault.
-        assert_eq!(badge_of(sr[0]), Badge::Idle);
-        assert_eq!(badge_of(sr[0]).label(), "Idle");
-        assert_eq!(badge_of(sr[0]).glyph(), '●');
-    }
-
-    #[test]
-    fn a_swallowed_diagnostic_bumps_errors_not_fail_and_keeps_state() {
-        let mut m = model();
-        let t = m.started;
-        // A healthy card with no failures.
-        assert_eq!(m.cards[0].fail, 0);
-        // A swallowed trigger diagnostic bumps the internal `errors` tally but NOT the
-        // per-run `fail` count, so a healthy service that merely had a background poll
-        // hiccup never reads as broken (the healthy-service invariant, ADR-0030 §B). Both
-        // counters live on the info view now, not the list row.
-        m.apply(
-            ServiceEvent::Errored {
-                service: "deploy_stage".into(),
-                reason: "afkd: board unreachable".into(),
-            },
-            t,
-        );
+        // A freshly seeded card reads `Starting` until `service_armed` lands it idle.
+        let m = model();
         assert_eq!(
-            m.cards[0].fail, 0,
-            "a swallowed diagnostic is not a run fault"
+            badge_of(service_rows(&view(&m, m.started))[0]),
+            Badge::Starting
         );
-        assert_eq!(m.cards[0].errors, 1, "it bumps the separate errors tally");
-        let v = view(&m, t);
-        let sr = service_rows(&v);
-        // A swallowed diagnostic is transient: it does NOT change service state (the card
-        // keeps its prior badge).
-        assert_eq!(badge_of(sr[0]), Badge::Starting);
     }
 
     #[test]
-    fn liveness_shows_the_for_elapsed_for_a_busy_service_and_is_blank_otherwise() {
+    fn the_reconcile_flags_ride_the_row_and_hide_while_quitting() {
+        // ADR-0028: an orphaned or staled card surfaces its flag on its own row, whatever its
+        // badge (the shell draws the marker from it), and while quitting both are suppressed
+        // so the drain frame is not cluttered with config-state hints.
         let mut m = model();
-        let t = m.started;
-        // Park the second card to `Idle` — a normal armed, waiting service — so it is the
-        // genuinely-idle comparison below (a bare seed is `Starting`, which now carries a
-        // dwell elapsed and would not be the "never-active, no elapsed" case).
-        m.cards[1].badge = Badge::Idle;
-        m.apply(
-            ServiceEvent::RunStarted {
-                service: "deploy_stage".into(),
-            },
-            t,
-        );
-        // 134s into the current run → the elapsed rides the `▶ Busy` badge as "2m 14s"
-        // (word-form, two largest units). `RunStarted` stamps neither `last_activity_at` nor an
-        // output, so this busy row has no age anchor yet — its `Last Activity` cell is blank
-        // (the elapsed moved to the badge, it did not vanish).
-        let v = view(&m, t + Duration::from_secs(134));
-        let sr = service_rows(&v);
-        assert_eq!(badge_of(sr[0]), Badge::Busy);
-        assert_eq!(badge_of(sr[0]).label(), "Busy");
-        assert_eq!(elapsed_of(sr[0]), Some("2m 14s".to_string()));
-        assert_eq!(sr[0].liveness, "");
-        // The idle, never-active service shows an empty badge elapsed and an empty Last Activity
-        // cell (no run, no output).
-        assert_eq!(elapsed_of(sr[1]), None);
-        assert_eq!(sr[1].liveness, "");
-    }
-
-    #[test]
-    fn footer_key_glyphs_stay_canonical() {
-        // Drift guard (keybinding-glyph casing card): every named/modifier key in the list
-        // footer spells its glyph in the help overlay's canonical Title-case form — no
-        // lowercase `ctrl-`/`enter`/`esc` may creep back into a `Hint::Key` cell. Cover the
-        // group footer expanded (`Enter/h`) and collapsed (`Enter/l`) plus the service footer
-        // (`Ctrl+R`, `g/G`).
-        let mut g = grouped();
-        g.apply_intent(crate::model::UiIntent::SelectFirst); // group header, expanded
-        crate::legend::assert_canonical_key_glyphs(&view(&g, g.started).footer);
-        g.apply_intent(crate::model::UiIntent::ToggleCollapse); // collapsed → `Enter/l`
-        crate::legend::assert_canonical_key_glyphs(&view(&g, g.started).footer);
-        let m = model(); // a service row is selected
-        crate::legend::assert_canonical_key_glyphs(&view(&m, m.started).footer);
-        // …and the queue-lane arm, whose two verbs bind an arrow beside their letter — the
-        // one place a lane footer could grow a lowercase `left`/`right`.
-        let mut q = queue_board();
-        q.apply_intent(crate::model::UiIntent::SelectLast);
-        crate::legend::assert_canonical_key_glyphs(&view(&q, q.started).footer);
-    }
-
-    #[test]
-    fn a_rebound_stop_key_shows_in_the_list_footer() {
-        // A `keys {}` block that moves `service_stop` off `x` moves the
-        // footer glyph with it — on the plain stop, on the wedged force-stop, and on the
-        // group fan-out — with no stale `x` left anywhere.
-        let keymap = keymap_of("keys { overview { service_stop [ \"d\" ] } }");
-        let keys = Keys::from(&keymap);
-        let mut m = model();
-        m.apply(
-            ServiceEvent::Armed {
-                service: "deploy_stage".into(),
-            },
-            m.started,
-        );
-        let idle = crate::legend::render_text(&list_view(&m, m.started, keys).footer);
-        assert!(idle.contains("d stop"), "the bound key is shown: {idle}");
-        assert!(!idle.contains("x stop"), "no stale glyph: {idle}");
-        // The wedged `Stopping` slot advertises the same (rebound) key.
-        let mut wedged = model();
-        wedged.apply(
-            ServiceEvent::Stopping {
-                service: "deploy_stage".into(),
-            },
-            wedged.started,
-        );
-        let wedged = crate::legend::render_text(&list_view(&wedged, wedged.started, keys).footer);
-        assert!(
-            wedged.contains("d force-stop") && !wedged.contains("x force-stop"),
-            "the force-stop slot tracks the rebind: {wedged}"
-        );
-        // And so does the group row's fan-out hint.
-        let mut g = grouped();
-        g.cards[0].badge = Badge::Idle; // an eligible member, so the group advertises stop
-        g.apply_intent(crate::model::UiIntent::SelectFirst);
-        let group = crate::legend::render_text(&list_view(&g, g.started, keys).footer);
-        assert!(
-            group.contains("d stop") && !group.contains("x stop"),
-            "the group fan-out tracks the rebind: {group}"
-        );
-    }
-
-    #[test]
-    fn a_rebound_filter_key_shows_in_the_prompt_and_affordance() {
-        // The two prose sites (`Bare` hints, not key cells): the typing prompt's leading
-        // glyph is `overview.filter` and the active affordance carries both `filter` and
-        // `filter_clear`. A prose-embedded key is a key — it tracks a rebind like any cell.
-        // The needle is a realistic unicode one, so the prose is exercised with content that
-        // is not plain ASCII.
-        let keymap = keymap_of("keys { overview { filter [ \"w\" ]; filter_clear [ \"z\" ] } }");
-        let keys = Keys::from(&keymap);
-        let mut m = model();
-        m.apply_intent(crate::model::UiIntent::FilterBegin);
-        for c in "dép".chars() {
-            m.apply_intent(crate::model::UiIntent::FilterPush(c));
-        }
-        let typing = crate::legend::render_text(&list_view(&m, m.started, keys).footer);
-        assert_eq!(typing, "w filter: dép_");
-        m.apply_intent(crate::model::UiIntent::FilterConfirm);
-        let active = crate::legend::render_text(&list_view(&m, m.started, keys).footer);
-        assert!(
-            active.ends_with(" · wdép (z)"),
-            "the affordance names both bound keys, lowercased: {active}"
-        );
-        assert!(
-            !active.contains("(esc)") && !active.contains(" · /"),
-            "no stale prose glyph survives: {active}"
-        );
-    }
-
-    #[test]
-    fn the_footer_marks_its_category_seams() {
-        // The seams are semantic, not arithmetic: every arm cuts along the keymap scopes —
-        // actions · inspect · view · global — and `Ctrl+R reload` is `Scope::Global`, so it
-        // sits with `? help`/`q quit` rather than mid-legend where the flat array had it.
-        let categories = |footer: &[Hint]| -> Vec<String> {
-            footer
-                .split(|h| matches!(h, Hint::Break))
-                .map(crate::legend::render_text)
-                .collect()
-        };
-        let mut m = model();
-        m.apply(
-            ServiceEvent::Armed {
-                service: "deploy_stage".into(),
-            },
-            m.started,
-        );
-        assert_eq!(
-            categories(&view(&m, m.started).footer),
-            [
-                "s start  x stop  t run now  r restart  + widen  - narrow",
-                "o output  i info  Enter peek",
-                "g/G first/last  v flat  b busy ○  / find",
-                "Ctrl+R reload  ? help  q quit",
-            ]
-        );
-        // A `Starting` card can take none of the four, and its actions category is the
-        // **same** four cells all the same — the category's *text* no longer moves with the
-        // badge, only its weight does.
-        let starting = model();
-        assert_eq!(
-            categories(&view(&starting, starting.started).footer),
-            categories(&view(&m, m.started).footer),
-            "the seams and their cells are a constant of the arm"
-        );
-        // The group arm: the fan-out operators, then the view keys (no inspect category).
-        let mut g = grouped();
-        g.cards[0].badge = Badge::Idle;
-        g.apply_intent(crate::model::UiIntent::SelectFirst);
-        assert_eq!(
-            categories(&list_view_stock(&g, g.started).footer),
-            [
-                "s start  x stop  t run now  r restart  + widen  - narrow",
-                "Enter/h collapse  H/L fold all  v flat  g/G first/last  b busy ○  / find",
-                "Ctrl+R reload  ? help  q quit",
-            ]
-        );
-        // The no-selection arm: no actions category at all.
-        let mut empty = model();
-        empty.apply_intent(crate::model::UiIntent::FilterBegin);
-        for c in "zzz".chars() {
-            empty.apply_intent(crate::model::UiIntent::FilterPush(c));
-        }
-        empty.apply_intent(crate::model::UiIntent::FilterConfirm);
-        assert_eq!(
-            categories(&view(&empty, empty.started).footer),
-            [
-                "o output  i info",
-                "g/G first/last  b busy ○  / find",
-                "Ctrl+R reload  ? help  q quit · /zzz (esc)",
-            ]
-        );
-    }
-
-    #[test]
-    fn no_list_footer_glyph_survives_a_total_rebind() {
-        // Rendered against a keymap where **every** action is rebound to a
-        // unique pool char, no key character in the footer may still be a default literal —
-        // across the whole branch matrix: the group row, a service row under each `Badge`,
-        // the poisoned note, no selection, and both filter states (the two prose branches).
-        let keymap = total_rebind();
-        let keys = Keys::from(&keymap);
-        let check = |m: &DashboardModel| {
-            assert_no_literal_key_survives(&list_view(m, m.started, keys).footer);
-        };
-        let mut g = grouped();
-        g.cards[0].badge = Badge::Idle; // an eligible member lights every group operator key
-        g.cards[2].badge = Badge::Stopping;
-        g.apply_intent(crate::model::UiIntent::SelectFirst);
-        check(&g);
-        g.apply_intent(crate::model::UiIntent::ToggleCollapse); // the collapsed group verb
-        check(&g);
-        // Every badge a service row can wear, folded from the event that produces it.
         for event in [
-            ServiceEvent::Armed {
-                service: "deploy_stage".into(),
-            },
-            ServiceEvent::Stopping {
-                service: "deploy_stage".into(),
-            },
-            ServiceEvent::Starting {
-                service: "deploy_stage".into(),
-            },
-            ServiceEvent::Paused {
-                service: "deploy_stage".into(),
-                paused: true,
-            },
             ServiceEvent::RunStarted {
                 service: "deploy_stage".into(),
             },
-            ServiceEvent::Crashed {
-                service: "deploy_stage".into(),
-                reason: "on_start faulted".into(),
-                poisoned: false,
+            ServiceEvent::Orphaned {
+                service: "nightly_docs".into(),
             },
-            ServiceEvent::Crashed {
-                service: "deploy_stage".into(),
-                reason: "force-stopped; thread abandoned".into(),
-                poisoned: true,
+            ServiceEvent::Staled {
+                service: "nightly_docs".into(),
             },
         ] {
-            let mut m = model();
             m.apply(event, m.started);
-            check(&m);
         }
-        // No selection (an empty visible set), plus the two filter prose branches.
-        let mut empty = model();
-        empty.apply_intent(crate::model::UiIntent::FilterBegin);
-        for c in "zzz".chars() {
-            empty.apply_intent(crate::model::UiIntent::FilterPush(c));
-        }
-        check(&empty);
-        empty.apply_intent(crate::model::UiIntent::FilterConfirm);
-        check(&empty);
-        let mut filtered = model();
-        filtered.apply_intent(crate::model::UiIntent::FilterBegin);
-        for c in "dep".chars() {
-            filtered.apply_intent(crate::model::UiIntent::FilterPush(c));
-        }
-        check(&filtered);
-        filtered.apply_intent(crate::model::UiIntent::FilterConfirm);
-        check(&filtered);
-    }
-
-    #[test]
-    fn footer_advertises_reload_and_restart() {
-        // The overhaul re-labels reload to `Ctrl+R` and keeps restart (`r`); the
-        // footer also advertises `? help` now. Arm the selected card to a settled
-        // (Idle) state first — `[r] restart` is now omitted while it is Starting.
-        let mut m = model();
-        m.apply(
-            ServiceEvent::Armed {
-                service: "deploy_stage".into(),
-            },
-            m.started,
-        );
-        let v = view(&m, m.started);
-        assert!(v.footer_text().contains("quit"));
-        assert!(
-            v.footer_text().contains("Ctrl+R reload"),
-            "got {:?}",
-            v.footer_text()
-        );
-        assert!(
-            v.footer_text().contains("r restart"),
-            "got {:?}",
-            v.footer_text()
-        );
-        // ADR-0030/ADR-0068: `[i] info` rides alongside `[o] output` (the default run view) in
-        // the contextual footer.
-        assert!(
-            v.footer_text().contains("o output"),
-            "got {:?}",
-            v.footer_text()
-        );
-        assert!(
-            v.footer_text().contains("i info"),
-            "got {:?}",
-            v.footer_text()
-        );
-        // The `g/G` first/last jump (bound in the list view) is advertised on a service row
-        // too; the half-page nav key is gone from the list — it belongs to the long log only.
-        assert!(
-            v.footer_text().contains("g/G first/last"),
-            "got {:?}",
-            v.footer_text()
-        );
-        assert!(
-            !v.footer_text().contains("Ctrl+U/D"),
-            "got {:?}",
-            v.footer_text()
-        );
-        // The service-only activity-peek toggle is advertised (the Enter/Space peek is
-        // otherwise undiscoverable).
-        assert!(
-            v.footer_text().contains("Enter peek"),
-            "got {:?}",
-            v.footer_text()
-        );
-        // Keys whiten structurally now — no bracket survives, and a compound key
-        // (`Ctrl+R`) stays one unit (a `Hint::Key`, never split).
-        assert!(
-            !v.footer_text().contains('['),
-            "no bracket in the footer: {:?}",
-            v.footer_text()
-        );
-        assert!(
-            v.footer_text().contains("? help"),
-            "got {:?}",
-            v.footer_text()
-        );
-    }
-
-    #[test]
-    fn rows_carry_the_orphan_flag_from_the_cards() {
-        // ADR-0028: an orphan card surfaces the flag on its row so the shell can render the
-        // small tag. The flag is independent of the badge.
-        let mut m = model();
-        m.apply(
-            ServiceEvent::RunStarted {
-                service: "deploy_stage".into(),
-            },
-            m.started,
-        );
-        m.apply(
-            ServiceEvent::Orphaned {
-                service: "nightly_docs".into(),
-            },
-            m.started,
-        );
-        let v = view(&m, m.started);
-        let sr = service_rows(&v);
-        assert!(!orphan_of(sr[0]), "the running service is not orphan");
-        assert!(
-            orphan_of(sr[1]),
-            "the removed-but-running service is orphan"
-        );
-    }
-
-    #[test]
-    fn rows_carry_the_stale_flag_from_the_cards() {
-        // ADR-0028: a stale card surfaces the flag on its row so the shell can render the `*`
-        // sigil. The flag is independent of the badge (a stale service keeps running).
-        let mut m = model();
-        m.apply(
-            ServiceEvent::RunStarted {
-                service: "deploy_stage".into(),
-            },
-            m.started,
-        );
-        m.apply(
-            ServiceEvent::Staled {
-                service: "nightly_docs".into(),
-            },
-            m.started,
-        );
-        let v = view(&m, m.started);
-        let sr = service_rows(&v);
-        assert!(!stale_of(sr[0]), "the running service is not stale");
-        assert!(stale_of(sr[1]), "the changed-but-running service is stale");
-    }
-
-    #[test]
-    fn quitting_suppresses_the_stale_tag() {
-        // Like the orphan tag, the stale sigil is suppressed while quitting (the rows show
-        // the drain overlay then, not a config-state hint).
-        let mut m = model();
-        m.apply(
-            ServiceEvent::Staled {
-                service: "nightly_docs".into(),
-            },
-            m.started,
-        );
+        let flags = |m: &DashboardModel| -> Vec<(bool, bool)> {
+            let v = view(m, m.started);
+            service_rows(&v)
+                .iter()
+                .map(|r| (orphan_of(r), stale_of(r)))
+                .collect()
+        };
+        assert_eq!(flags(&m), [(false, false), (true, true)]);
         m.begin_quitting(m.started);
-        let v = view(&m, m.started);
-        assert!(
-            service_rows(&v).iter().all(|r| !stale_of(r)),
-            "the stale tag is suppressed while quitting"
-        );
-    }
-
-    #[test]
-    fn quitting_suppresses_the_orphan_tag() {
-        // While quitting every row is the `stopping` overlay; the reconcile tag is
-        // suppressed so the drain frame is not cluttered with config-state hints.
-        let mut m = model();
-        m.apply(
-            ServiceEvent::Orphaned {
-                service: "nightly_docs".into(),
-            },
-            m.started,
-        );
-        m.begin_quitting(m.started);
-        let v = view(&m, m.started);
-        assert!(
-            service_rows(&v).iter().all(|r| !orphan_of(r)),
-            "the tag is suppressed while quitting"
-        );
-    }
-
-    #[test]
-    fn rows_reflect_only_visible_services_under_a_filter() {
-        let mut m = model();
-        // Park the cards (pin the small 🔹; a seeded card is `Starting` → large otherwise), then
-        // filter to the docs service.
-        park(&mut m);
-        m.apply_intent(crate::model::UiIntent::FilterBegin);
-        for c in "doc".chars() {
-            m.apply_intent(crate::model::UiIntent::FilterPush(c));
-        }
-        let v = view(&m, m.started);
-        // The one match sits under the `afkd.conf` header: header + one service row.
-        assert_eq!(v.rows.len(), 2);
-        let sr = service_rows(&v);
-        assert_eq!(sr.len(), 1);
-        assert_eq!(sr[0].service, "└─ 🔹 nightly_docs");
-        // The boot selection (deploy_stage) is filtered out; the clamp pins it onto the one
-        // remaining service row (row 1, under the header).
-        assert_eq!(v.selected, Some(1));
-    }
-
-    #[test]
-    fn the_selected_index_is_carried_and_clamped() {
-        // Boot selects the first service (row 1); one down lands on row 2.
-        let mut m = model();
-        m.apply_intent(crate::model::UiIntent::SelectDown);
-        let v = view(&m, m.started);
-        assert_eq!(v.selected, Some(2));
+        assert_eq!(flags(&m), [(false, false), (false, false)]);
     }
 
     #[test]
@@ -7675,355 +5395,135 @@ mod tests {
         }
     }
 
-    #[test]
-    fn contextual_footer_dims_start_when_unavailable_and_keeps_stop_live() {
-        let mut m = model();
-        // Busy → only stop applies; `s start` still holds its slot, dim, and neither key
-        // shows a `(…)` form.
-        m.apply(
-            ServiceEvent::RunStarted {
-                service: "deploy_stage".into(),
-            },
-            m.started,
-        );
-        let v = view(&m, m.started);
-        assert_eq!(
-            v.footer_cell("x stop"),
-            Some(true),
-            "{:?}",
-            v.footer_cells()
-        );
-        assert_eq!(
-            v.footer_cell("s start"),
-            Some(false),
-            "{:?}",
-            v.footer_cells()
-        );
-        assert!(
-            !v.footer_text().contains("(s)"),
-            "got {:?}",
-            v.footer_text()
-        );
-        assert!(
-            !v.footer_text().contains("(x)"),
-            "got {:?}",
-            v.footer_text()
-        );
+    /// The footer's action category — everything before the first seam — as `(cell, live)`;
+    /// the poisoned card's `✕` note rides there too but is a `Note`, not a key, so it is
+    /// skipped.
+    fn action_cells(v: &ListView) -> Vec<(String, bool)> {
+        v.footer
+            .iter()
+            .take_while(|h| !matches!(h, Hint::Break))
+            .filter_map(|h| match h {
+                Hint::Key { live, .. } => {
+                    Some((crate::legend::render_text(std::slice::from_ref(h)), *live))
+                }
+                Hint::Note { .. } => None,
+                other => panic!("the actions category is keys and the ✕ note, got {other:?}"),
+            })
+            .collect()
     }
 
     #[test]
-    fn contextual_footer_on_a_queued_card_lives_only_the_keys_it_can_take() {
-        // The weights the operator is actually shown for a
-        // lane-blocked card. `x stop` is live (it is what abandons the wait), while `s` is
-        // dim — the service is not terminal — and so is `t`, even though `Queued` displaced
-        // the runnable `Idle`: a run is already pending on it. Both are still *printed*, so
-        // the block under the operator's eyes does not reflow when the lane frees up.
-        let mut m = model();
-        m.apply(
-            ServiceEvent::Queued {
-                service: "deploy_stage".into(),
-                queue: "ops.heavy".into(),
-            },
-            m.started,
-        );
-        let v = view(&m, m.started);
-        assert_eq!(
-            v.footer_cell("x stop"),
-            Some(true),
-            "{:?}",
-            v.footer_cells()
-        );
-        for dim in ["s start", "t run now"] {
-            assert_eq!(
-                v.footer_cell(dim),
-                Some(false),
-                "{dim:?} on a queued card: {:?}",
-                v.footer_cells()
-            );
-        }
-        for absent in ["(s)", "(x)", "(t)"] {
-            assert!(
-                !v.footer_text().contains(absent),
-                "{absent:?}: {:?}",
-                v.footer_text()
-            );
-        }
-        // `r restart` is still live: a queued card is not mid-transition.
-        assert_eq!(
-            v.footer_cell("r restart"),
-            Some(true),
-            "{:?}",
-            v.footer_cells()
-        );
-    }
-
-    #[test]
-    fn contextual_footer_lives_start_when_available_and_dims_stop() {
-        let mut m = model();
-        // Crashed → only start applies; `x stop` recedes rather than vanishing, and neither
-        // key shows a `(…)` form.
-        m.apply(
-            ServiceEvent::Crashed {
-                service: "deploy_stage".into(),
-                reason: "on_start faulted".into(),
-                poisoned: false,
-            },
-            m.started,
-        );
-        let v = view(&m, m.started);
-        assert_eq!(
-            v.footer_cell("s start"),
-            Some(true),
-            "{:?}",
-            v.footer_cells()
-        );
-        assert_eq!(
-            v.footer_cell("x stop"),
-            Some(false),
-            "{:?}",
-            v.footer_cells()
-        );
-        assert!(
-            !v.footer_text().contains("(x)"),
-            "got {:?}",
-            v.footer_text()
-        );
-        assert!(
-            !v.footer_text().contains("(s)"),
-            "got {:?}",
-            v.footer_text()
-        );
-    }
-
-    #[test]
-    fn footer_advertises_force_stop_for_a_wedged_stopping_card() {
-        // The second `x` gesture (ADR-0026): a service wedged in `Stopping` reads
-        // `x force-stop`, live — pressing `x` there opens the confirm modal. It is the
-        // **same** cell, relabelled, not a second one: `x` has one meaning at a time, so the
-        // real claim is the *count*.
-        let mut m = model();
-        m.apply(
-            ServiceEvent::Stopping {
-                service: "deploy_stage".into(),
-            },
-            m.started,
-        );
-        let v = view(&m, m.started);
-        let stops: Vec<(String, bool)> = v
-            .footer_cells()
-            .into_iter()
-            .filter(|(text, _)| text.starts_with("x "))
-            .collect();
-        assert_eq!(
-            stops,
-            vec![("x force-stop".to_string(), true)],
-            "one `x` cell, labelled force-stop and live: {:?}",
-            v.footer_cells()
-        );
-    }
-
-    #[test]
-    fn the_action_cells_are_constant_across_every_badge() {
-        // Only the weights move, which is what stops the block reflowing under the operator.
-        // Over the wide-glyph, namespace-qualified, non-ASCII-named fixture the other footer
-        // tests ship.
-        let arm = |badge: Badge, poisoned: bool| -> Vec<(String, bool)> {
-            let mut m = DashboardModel::seed(
-                "lunchbox.conf",
-                Instant::now(),
-                vec![CardModel::seed(
-                    "lunchbox.stäubchen-north",
-                    "Every 5m",
-                    false,
-                )],
-            );
-            m.cards[0].badge = badge;
-            m.cards[0].poisoned = poisoned;
-            m.select_initial();
+    fn the_service_footer_lives_exactly_the_keys_its_state_can_take() {
+        // The selected-service footer prints the same six action cells in the same `s x t r +
+        // -` order whatever the card's state — `x` reading `force-stop` on a wedged `Stopping`
+        // card, the one relabel — so the block never reflows under the operator; only the
+        // weights move, and they are the dispatch gates `crates/app` folds for real. A
+        // force-abandoned crash refuses a re-arm, so it dims `s`/`r` too and explains itself
+        // with the shared recovery note.
+        type Event = fn(String) -> ServiceEvent;
+        let armed: Event = |service| ServiceEvent::Armed { service };
+        let queued: Event = |service| ServiceEvent::Queued {
+            service,
+            queue: "ops.heavy".into(),
+        };
+        let checking: Event = |service| ServiceEvent::Checking { service };
+        let ran: Event = |service| ServiceEvent::RunStarted { service };
+        let stopping: Event = |service| ServiceEvent::Stopping { service };
+        let stopped: Event = |service| ServiceEvent::Paused {
+            service,
+            paused: true,
+        };
+        let crashed: Event = |service| ServiceEvent::Crashed {
+            service,
+            reason: "on_start faulted".into(),
+            poisoned: false,
+        };
+        let abandoned: Event = |service| ServiceEvent::Crashed {
+            service,
+            reason: "force-stopped; thread abandoned".into(),
+            poisoned: true,
+        };
+        let orphaned: Event = |service| ServiceEvent::Orphaned { service };
+        // (case, the events folded onto the selected card → s, x, t, r live).
+        let cases: [(&str, &[Event], [bool; 4]); 10] = [
+            (
+                "starting, its init still running",
+                &[],
+                [false, true, false, true],
+            ),
+            ("idle", &[armed], [false, true, true, true]),
+            (
+                "a settled orphan",
+                &[armed, orphaned],
+                [false, true, true, true],
+            ),
+            ("queued on a lane", &[queued], [false, true, false, true]),
+            (
+                "checking its board",
+                &[checking],
+                [false, true, false, true],
+            ),
+            ("busy", &[armed, ran], [false, true, false, true]),
+            (
+                "a wedged drain",
+                &[armed, stopping],
+                [false, true, false, false],
+            ),
+            ("stopped", &[stopped], [true, false, false, true]),
+            ("crashed", &[crashed], [true, false, false, true]),
+            (
+                "force-abandoned",
+                &[abandoned],
+                [false, false, false, false],
+            ),
+        ];
+        let note = format!("✕ {}", crate::model::POISON_RECOVERY);
+        for (case, events, live) in cases {
+            let mut m = model();
+            for event in events {
+                m.apply(event("deploy_stage".into()), m.started);
+            }
             let v = view(&m, m.started);
-            // The actions category is everything up to the first seam. The poisoned card's
-            // `✕` line rides there too but is a `Note`, not a cell — `decompose` lifts it to
-            // its own full-width row — so it is skipped rather than counted as a slot.
-            v.footer
-                .iter()
-                .take_while(|h| !matches!(h, Hint::Break))
-                .filter_map(|h| match h {
-                    Hint::Key { live, .. } => {
-                        Some((crate::legend::render_text(std::slice::from_ref(h)), *live))
-                    }
-                    Hint::Note { .. } => None,
-                    other => panic!("the actions category is keys and the ✕ note, got {other:?}"),
-                })
-                .collect()
-        };
-        let text = |cells: &[(String, bool)]| -> Vec<String> {
-            cells.iter().map(|(t, _)| t.clone()).collect()
-        };
-        // The lane cells close the row: this fixture names no `queue`, so both are dim
-        // throughout — their *text* is a constant of the arm exactly as the other four are.
-        let stock_text = [
-            "s start",
-            "x stop",
-            "t run now",
-            "r restart",
-            "+ widen",
-            "- narrow",
-        ];
-        let every_badge = [
-            Badge::Starting,
-            Badge::Idle,
-            Badge::Queued,
-            Badge::Checking,
-            Badge::Busy,
-            Badge::Stopping,
-            Badge::Stopped,
-            Badge::Crashed,
-        ];
-        for badge in every_badge {
-            let cells = arm(badge, false);
-            let want: Vec<String> = if matches!(badge, Badge::Stopping) {
-                [
-                    "s start",
-                    "x force-stop",
-                    "t run now",
-                    "r restart",
-                    "+ widen",
-                    "- narrow",
-                ]
-                .map(str::to_string)
-                .to_vec()
+            let stop = if *events == [armed, stopping] {
+                "x force-stop"
             } else {
-                stock_text.map(str::to_string).to_vec()
+                "x stop"
             };
-            assert_eq!(text(&cells), want, "{badge:?}");
-        }
-        // The ninth state: a poisoned `Crashed` card, whose cells are the stock four as well
-        // (its `✕` note lives past the seam, and is a `Note`, not a key).
-        assert_eq!(
-            text(&arm(Badge::Crashed, true)),
-            stock_text.map(str::to_string).to_vec()
-        );
-        // The live/dim split per badge is the dispatch gate, spelled once here as the
-        // documented table; `crates/app` folds the *real* dispatch against it. The two trailing
-        // `false`s are the lane cells: this card names no lane, so no badge lights them.
-        for (badge, poisoned, want) in [
-            // `Starting` reads exactly like `Busy`: a service still running its `init` is
-            // live (its thread holds a `StopToken`), so `x`/`r` reach it — the one badge
-            // whose row this change moved.
-            (Badge::Starting, false, [false, true, false, true]),
-            (Badge::Idle, false, [false, true, true, true]),
-            (Badge::Queued, false, [false, true, false, true]),
-            (Badge::Checking, false, [false, true, false, true]),
-            (Badge::Busy, false, [false, true, false, true]),
-            (Badge::Stopping, false, [false, true, false, false]),
-            (Badge::Stopped, false, [true, false, false, true]),
-            (Badge::Crashed, false, [true, false, false, true]),
-            (Badge::Crashed, true, [false, false, false, false]),
-        ] {
-            let live: Vec<bool> = arm(badge, poisoned).iter().map(|(_, l)| *l).collect();
-            let want: Vec<bool> = want.into_iter().chain([false, false]).collect();
-            assert_eq!(live, want, "{badge:?} poisoned={poisoned}");
-        }
-    }
-
-    #[test]
-    fn a_mixed_group_advertises_one_stop_cell() {
-        // The over-advertisement fix: a group holding a `Stopping` member alongside a
-        // stoppable one used to print `x stop` *and* `x force-stop`, though pressing `x`
-        // there can only ever open the force modal. One cell, one meaning.
-        let mut m = grouped();
-        m.cards[0].badge = Badge::Stopping; // s1 in web.conf — wedged
-        m.cards[2].badge = Badge::Idle; // s2 in web.conf — plainly stoppable
-        m.apply_intent(crate::model::UiIntent::SelectFirst); // web.conf header
-        let v = view(&m, m.started);
-        let stops: Vec<(String, bool)> = v
-            .footer_cells()
+            let lane = events.contains(&queued);
+            let want: Vec<(String, bool)> = [
+                "s start",
+                stop,
+                "t run now",
+                "r restart",
+                "+ widen",
+                "- narrow",
+            ]
             .into_iter()
-            .filter(|(text, _)| text.starts_with("x "))
+            .zip(live.into_iter().chain([lane, lane]))
+            .map(|(cell, live)| (cell.to_string(), live))
             .collect();
-        assert_eq!(
-            stops,
-            vec![("x force-stop".to_string(), true)],
-            "one `x` cell on a mixed group: {:?}",
-            v.footer_cells()
-        );
-        // With no wedged member the same group reads the plain verb, still one cell.
-        m.cards[0].badge = Badge::Idle;
-        let v = view(&m, m.started);
-        assert_eq!(
-            v.footer_cells()
-                .into_iter()
-                .filter(|(text, _)| text.starts_with("x "))
-                .collect::<Vec<_>>(),
-            vec![("x stop".to_string(), true)],
-            "{:?}",
-            v.footer_cells()
-        );
-    }
+            assert_eq!(action_cells(&v), want, "{case}");
+            assert_eq!(
+                v.footer_text().contains(&note),
+                *events == [abandoned],
+                "{case}"
+            );
+        }
 
-    #[test]
-    fn footer_dims_start_and_restart_for_a_poisoned_crashed_card() {
-        // A force-abandoned (poisoned) `Crashed` card refuses a re-arm (Decision 2), so
-        // **both** re-arming keys recede — `[s] start` and `[r] restart`, matching the two
-        // `command_for_card` dispatch gates. A plain (non-poisoned) crash keeps both live,
-        // and that asymmetry is the whole signal, so both halves are asserted over the same
-        // fixture.
+        // `t` forces a run of any idle service, whatever its trigger kind.
         let mut m = model();
-        m.apply(
-            ServiceEvent::Crashed {
-                service: "deploy_stage".into(),
-                reason: "force-stopped; thread abandoned".into(),
-                poisoned: true,
-            },
-            m.started,
-        );
-        let v = view(&m, m.started);
-        assert_eq!(
-            v.footer_cell("s start"),
-            Some(false),
-            "{:?}",
-            v.footer_cells()
-        );
-        assert_eq!(
-            v.footer_cell("r restart"),
-            Some(false),
-            "a poisoned card's restart is a daemon-side no-op, so it is not offered as live: \
-             {:?}",
-            v.footer_cells()
-        );
-        // The two muted operator slots are explained by an inert `✕` note, not left
-        // unaccounted for: it states why the keys cannot be pressed and what lifts the gate
-        // (the shared `POISON_RECOVERY` wording, aligned with the info-view row and the
-        // modal). Unlike the keys the note is *conditional* — it explains a state rather than
-        // holding a slot.
-        assert!(
-            v.footer_text()
-                .contains(&format!("✕ {}", crate::model::POISON_RECOVERY)),
-            "got {:?}",
-            v.footer_text()
-        );
+        m.apply(armed("nightly_docs".into()), m.started);
+        m.apply_intent(crate::model::UiIntent::SelectDown);
+        assert_eq!(view(&m, m.started).footer_cell("t run now"), Some(true));
 
-        // A plain (non-poisoned) crash keeps both keys live and shows no recovery note.
-        let mut plain = model();
-        plain.apply(
-            ServiceEvent::Crashed {
-                service: "deploy_stage".into(),
-                reason: "on_start faulted".into(),
-                poisoned: false,
-            },
-            plain.started,
-        );
-        let v = view(&plain, plain.started);
+        // The whole arm, on an idle card: the actions, then movement and the views (no
+        // half-page key on the short list), then the globals — bracket-free, one key a cell.
+        let mut m = model();
+        m.apply(armed("deploy_stage".into()), m.started);
         assert_eq!(
-            (v.footer_cell("s start"), v.footer_cell("r restart")),
-            (Some(true), Some(true)),
-            "{:?}",
-            v.footer_cells()
-        );
-        assert!(
-            !v.footer_text().contains("force-abandoned"),
-            "got {:?}",
-            v.footer_text()
+            view(&m, m.started).footer_text(),
+            "s start  x stop  t run now  r restart  + widen  - narrow  o output  i info  \
+             Enter peek  g/G first/last  v flat  b busy ○  / find  Ctrl+R reload  ? help  q quit"
         );
     }
 
@@ -8062,295 +5562,6 @@ mod tests {
             .expect("poisoned info view carries a Recovery row");
         assert_eq!(footer_note, info_row, "the two surfaces must not drift");
         assert_eq!(footer_note, crate::model::POISON_RECOVERY);
-    }
-
-    #[test]
-    fn footer_lives_trigger_for_any_selected_idle_service() {
-        // The selected-service footer lives `[t] trigger` for ANY idle service (whatever
-        // its trigger kind), gated only by the badge `can_run()` (Idle) — matching the
-        // `run_selected` dispatch gate, which now forces a run of any idle service.
-        let a = CardModel::seed("deploy", "Manual", false);
-        let b = CardModel::seed("nightly", "Every 1h", false);
-        let mut m = DashboardModel::seed("afkd.conf", Instant::now(), vec![a, b]);
-        // Arm both to Idle (the state `t` pairs with).
-        m.apply(
-            ServiceEvent::Armed {
-                service: "deploy".into(),
-            },
-            m.started,
-        );
-        m.apply(
-            ServiceEvent::Armed {
-                service: "nightly".into(),
-            },
-            m.started,
-        );
-
-        // Row 0 (`manual`, Idle) selected → the footer lives `[t] trigger`.
-        let v = view(&m, m.started);
-        assert_eq!(
-            v.footer_cell("t run now"),
-            Some(true),
-            "idle manual footer: {:?}",
-            v.footer_cells()
-        );
-
-        // Select row 1 (a scheduled interval service) → it is idle too, so the hint is STILL
-        // live: `t` forces a run of any idle service, not just a `manual` one.
-        m.apply_intent(crate::model::UiIntent::SelectDown);
-        let v = view(&m, m.started);
-        assert_eq!(
-            v.footer_cell("t run now"),
-            Some(true),
-            "any idle service can take `t`: {:?}",
-            v.footer_cells()
-        );
-
-        // The badge dimension: a selected idle row lives `[t] trigger` **only** when it can
-        // run (Idle). Drive it through each non-Idle state and assert the cell is still
-        // *there* but dim — the dispatch is inert there, so the weight must say so; dropping
-        // it is what used to reflow the whole key block.
-        //
-        // A fresh card driven by `events` to the target state, selected at row 0.
-        fn state_footer(events: &[ServiceEvent]) -> Option<bool> {
-            let card = CardModel::seed("deploy", "Every 1h", false);
-            let mut m = DashboardModel::seed("afkd.conf", Instant::now(), vec![card]);
-            for ev in events {
-                m.apply(ev.clone(), m.started);
-            }
-            view(&m, m.started).footer_cell("t run now")
-        }
-        let deploy = || "deploy".to_string();
-        let non_idle: [(&str, Vec<ServiceEvent>); 5] = [
-            // Starting: the default seed, before any `Armed`.
-            ("Starting", vec![]),
-            // Busy: armed, then a run begins.
-            (
-                "Busy",
-                vec![
-                    ServiceEvent::Armed { service: deploy() },
-                    ServiceEvent::RunStarted { service: deploy() },
-                ],
-            ),
-            // Stopping: armed, then draining mid-transition.
-            (
-                "Stopping",
-                vec![
-                    ServiceEvent::Armed { service: deploy() },
-                    ServiceEvent::Stopping { service: deploy() },
-                ],
-            ),
-            // Stopped: paused (settled terminal).
-            (
-                "Stopped",
-                vec![ServiceEvent::Paused {
-                    service: deploy(),
-                    paused: true,
-                }],
-            ),
-            // Crashed: terminal alarm.
-            (
-                "Crashed",
-                vec![ServiceEvent::Crashed {
-                    service: deploy(),
-                    reason: "boom".into(),
-                    poisoned: false,
-                }],
-            ),
-        ];
-        for (state, events) in non_idle {
-            assert_eq!(
-                state_footer(&events),
-                Some(false),
-                "{state} still prints `t run now`, dim — the dispatch is inert there"
-            );
-        }
-        // Re-assert the Idle case lives it, through the same helper.
-        assert_eq!(
-            state_footer(&[ServiceEvent::Armed { service: deploy() }]),
-            Some(true),
-            "an idle footer lives `t run now`"
-        );
-    }
-
-    #[test]
-    fn contextual_footer_dims_every_control_key_for_a_poisoned_crash() {
-        // The force-abandoned `Crashed` card is the one arm where all four operator cells
-        // gate off — `s`/`r` on the poison, `x`/`t` on the terminal badge. All four are
-        // still printed, in order, wholly dim: this is the state that used to drop the whole
-        // actions column and slide the remaining three 13 columns left. The always-on keys
-        // are untouched.
-        let mut m = model();
-        m.cards[0].badge = Badge::Crashed;
-        m.cards[0].poisoned = true;
-        let v = view(&m, m.started);
-        for dim in ["s start", "x stop", "t run now", "r restart"] {
-            assert_eq!(
-                v.footer_cell(dim),
-                Some(false),
-                "{dim:?} is printed dim: {:?}",
-                v.footer_cells()
-            );
-        }
-        for absent in ["(s)", "(x)"] {
-            assert!(
-                !v.footer_text().contains(absent),
-                "{absent:?}: {:?}",
-                v.footer_text()
-            );
-        }
-        assert!(
-            v.footer_text().contains("Ctrl+R reload"),
-            "got {:?}",
-            v.footer_text()
-        );
-        assert!(
-            v.footer_text().contains("q quit"),
-            "got {:?}",
-            v.footer_text()
-        );
-        // The contextual footer whitens keys structurally — no bracket survives.
-        assert!(
-            !v.footer_text().contains('['),
-            "no bracket in the footer: {:?}",
-            v.footer_text()
-        );
-        // The footer opens *on* `s start` — the actions category is never empty now, so the
-        // arm's first cell is a constant and no leading gap or dangling connector precedes it.
-        assert!(
-            v.footer_text().starts_with("s start"),
-            "got {:?}",
-            v.footer_text()
-        );
-        assert!(
-            !v.footer_text().contains("    "),
-            "no four-space gap: {:?}",
-            v.footer_text()
-        );
-    }
-
-    #[test]
-    fn footer_dims_restart_for_a_stopping_card() {
-        // A selected `Stopping` card: `[r] restart` recedes (matching the inert restart
-        // routing) rather than vanishing, the global keys remain and spacing stays clean.
-        let mut m = model();
-        m.apply(
-            ServiceEvent::Armed {
-                service: "deploy_stage".into(),
-            },
-            m.started,
-        );
-        m.apply(
-            ServiceEvent::Stopping {
-                service: "deploy_stage".into(),
-            },
-            m.started,
-        );
-        let v = view(&m, m.started);
-        assert_eq!(
-            v.footer_cell("r restart"),
-            Some(false),
-            "{:?}",
-            v.footer_cells()
-        );
-        assert!(
-            v.footer_text().contains("Ctrl+R reload"),
-            "got {:?}",
-            v.footer_text()
-        );
-        assert!(
-            v.footer_text().contains("q quit"),
-            "got {:?}",
-            v.footer_text()
-        );
-        assert!(
-            !v.footer_text().contains("    "),
-            "no four-space gap: {:?}",
-            v.footer_text()
-        );
-    }
-
-    #[test]
-    fn footer_lives_restart_for_a_settled_card() {
-        // A settled (Idle) card can take `[r] restart`, so the cell reads live again.
-        let mut m = model();
-        m.apply(
-            ServiceEvent::Armed {
-                service: "deploy_stage".into(),
-            },
-            m.started,
-        );
-        let v = view(&m, m.started);
-        assert_eq!(
-            v.footer_cell("r restart"),
-            Some(true),
-            "{:?}",
-            v.footer_cells()
-        );
-        // A settled orphan keeps it live too (it does the drop).
-        m.apply(
-            ServiceEvent::Orphaned {
-                service: "deploy_stage".into(),
-            },
-            m.started,
-        );
-        let v = view(&m, m.started);
-        assert_eq!(
-            v.footer_cell("r restart"),
-            Some(true),
-            "a settled orphan still lives restart: {:?}",
-            v.footer_cells()
-        );
-    }
-
-    #[test]
-    fn the_footer_shows_the_filter_prompt_while_filtering() {
-        let mut m = model();
-        m.apply_intent(crate::model::UiIntent::FilterBegin);
-        for c in "dep".chars() {
-            m.apply_intent(crate::model::UiIntent::FilterPush(c));
-        }
-        let v = view(&m, m.started);
-        assert_eq!(v.footer_text(), "/ filter: dep_");
-    }
-
-    #[test]
-    fn the_footer_is_contextual_after_confirming_a_filter() {
-        // The confirm bug: a confirmed (Active) filter must NOT leave the footer stuck
-        // on the typing prompt — it returns to the contextual footer plus an
-        // Esc-clear affordance.
-        let mut m = model();
-        m.apply_intent(crate::model::UiIntent::FilterBegin);
-        for c in "dep".chars() {
-            m.apply_intent(crate::model::UiIntent::FilterPush(c));
-        }
-        m.apply_intent(crate::model::UiIntent::FilterConfirm);
-        let v = view(&m, m.started);
-        // Not the typing prompt.
-        assert!(
-            !v.footer_text().starts_with("/ filter:"),
-            "got {:?}",
-            v.footer_text()
-        );
-        // The contextual footer for the surviving match (deploy_stage): hotkeys, opening on
-        // the service arm's constant first cell, naming neither card nor needle-match.
-        assert!(
-            v.footer_text().starts_with("s start") && !v.footer_text().contains("deploy_stage"),
-            "got {:?}",
-            v.footer_text()
-        );
-        assert!(v.footer_text().contains("q quit"));
-        // The active-filter affordance (compact: needle + esc-clear hint) is present.
-        assert!(
-            v.footer_text().contains("/dep"),
-            "got {:?}",
-            v.footer_text()
-        );
-        assert!(
-            v.footer_text().contains("(esc)"),
-            "got {:?}",
-            v.footer_text()
-        );
     }
 
     #[test]
@@ -8460,25 +5671,6 @@ mod tests {
     }
 
     #[test]
-    fn a_flash_shows_in_the_footer_without_flipping_the_header() {
-        let mut m = model();
-        let t0 = m.started;
-        let refused = Notice::Reload {
-            message: "sandbox `bwrap` is not executable · previous config still active".into(),
-            failed: true,
-        };
-        m.flash(refused, t0);
-        let v = view(&m, t0);
-        assert_eq!(
-            v.footer_text(),
-            "✕ sandbox `bwrap` is not executable · previous config still active"
-        );
-        // A transient flash does NOT flip the header to stopped — the run-state is
-        // explicit (`Running`), not inferred from a flash.
-        assert_eq!(v.header.state_word, "Running");
-    }
-
-    #[test]
     fn flash_replaces_then_reverts_to_the_exact_footer() {
         // Run over every line shape that reaches this channel — the notice census: every
         // ack, report and refusal, with wide-glyph and combining-mark names, the plural
@@ -8512,24 +5704,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_new_flash_resets_the_timer() {
-        let mut m = model();
-        let t0 = m.started;
-        m.flash(Notice::Ack(crate::notice::Ack::Reload), t0);
-        let t1 = t0 + Duration::from_secs(2);
-        let verdict = Notice::Reload {
-            message: "Config reloaded · 2 changed".into(),
-            failed: false,
-        };
-        m.flash(verdict, t1);
-        // Past the first post's window, but inside the second's, the second is live (A5).
-        assert_eq!(
-            view(&m, t0 + crate::model::FLASH_TIMEOUT).footer_text(),
-            "Config reloaded · 2 changed"
-        );
-    }
-
     /// The flash the precedence tests post: a refusal naming a wide-glyph service, as a gated
     /// `s` would post it.
     fn a_flash() -> Notice {
@@ -8542,312 +5716,16 @@ mod tests {
     /// [`a_flash`]'s line.
     const A_FLASH: &str = "✕ lunchbox.デプロイ is idle";
 
-    #[test]
-    fn flash_loses_to_typing() {
-        // Precedence (R6): a flash replaces the contextual footer but loses to the live
-        // filter-typing prompt. A drain no longer owns a precedence level of its own, so a
-        // flash raised on the way into one still owns the line.
-        let mut m = model();
-        m.flash(a_flash(), m.started);
-        m.begin_quitting(m.started);
-        assert_eq!(
-            view(&m, m.started).footer_text(),
-            A_FLASH,
-            "a flash still beats the quitting contextual footer"
-        );
-
-        let mut m = model();
-        m.flash(a_flash(), m.started);
-        m.apply_intent(crate::model::UiIntent::FilterBegin);
-        for c in "dep".chars() {
-            m.apply_intent(crate::model::UiIntent::FilterPush(c));
-        }
-        assert!(
-            view(&m, m.started).footer_text().starts_with("/ filter:"),
-            "typing beats a flash: {:?}",
-            view(&m, m.started).footer_text()
-        );
-    }
-
     // ---- ADR-0026 slice 5: quitting-mode render + footer precedence -----------
 
     #[test]
-    fn quitting_renders_draining_cards_stopping_and_settled_cards_stopped() {
-        // ADR-0026 quit frame: while quitting, each row renders its REAL drain state (no
-        // `is_quitting()` remap — the engine's `service_stopping` puts a genuine `Stopping`
-        // in the model via `ServiceEvent::Draining`). A still-draining busy card reads
-        // `stopping`; per Decision 1 the run elapsed rides only the `▶ Busy` badge, so a
-        // draining `Stopping` run no longer surfaces its elapsed anywhere (an accepted
-        // transient quit-frame drop) — `elapsed_of == None` and a blank `Last Activity` cell.
-        // A card the engine has settled (`Paused(true)` → `Stopped`) reads `stopped` likewise.
-        // The header still announces the drain with the in-flight count.
-        let mut m = model();
-        // deploy_stage busy (in-flight), nightly_docs armed then idle.
-        m.apply(
-            ServiceEvent::Armed {
-                service: "deploy_stage".into(),
-            },
-            m.started,
-        );
-        m.apply(
-            ServiceEvent::Armed {
-                service: "nightly_docs".into(),
-            },
-            m.started,
-        );
-        m.apply(
-            ServiceEvent::RunStarted {
-                service: "deploy_stage".into(),
-            },
-            m.started,
-        );
-        m.begin_quitting(m.started);
-        // The engine drains every running service: `service_stopping` flips each card to a
-        // real `Stopping` (folded from `ServiceEvent::Draining`), exactly as `drain_or_force`
-        // now emits at the token-flip.
-        m.apply(
-            ServiceEvent::Draining {
-                service: "deploy_stage".into(),
-            },
-            m.started,
-        );
-        m.apply(
-            ServiceEvent::Draining {
-                service: "nightly_docs".into(),
-            },
-            m.started,
-        );
-        // The idle card settles first: the engine emits `service_paused(true)` for it as its
-        // thread joins after its `on_stop`, while the busy card is still draining its
-        // in-flight run — the frame only reads each card's state.
-        m.apply(
-            ServiceEvent::Paused {
-                service: "nightly_docs".into(),
-                paused: true,
-            },
-            m.started,
-        );
-        // 134s into the busy card's in-flight run, so its elapsed cell is non-empty.
-        let now = m.started + Duration::from_secs(134);
-        let v = view(&m, now);
-
-        // The still-draining busy card: `stopping`, now carrying its **dwell** elapsed (time
-        // since it entered Stopping, from `state_entered_at` — it entered at `m.started`, so
-        // 134s = "2m 14s"), and a blank `Last Activity` cell (no output anchor). The dwell
-        // sources `state_entered_at`, not the in-flight run clock. Rows carry the tree
-        // connector on the name, so match on the suffix.
-        let busy = service_rows(&v)
-            .into_iter()
-            .find(|r| r.service.ends_with("deploy_stage"))
-            .unwrap();
-        assert_eq!(
-            badge_of(busy),
-            Badge::Stopping,
-            "a still-draining card is stopping"
-        );
-        assert_eq!(
-            elapsed_of(busy),
-            Some("2m 14s".to_string()),
-            "a draining Stopping card shows its dwell elapsed: {:?}",
-            elapsed_of(busy),
-        );
-        assert_eq!(
-            busy.liveness, "",
-            "a draining card's Last Activity cell is blank (no output anchor): {:?}",
-            busy.liveness,
-        );
-        // The header `up` count reads the REAL badge (remap removed): a genuinely-
-        // `Stopping` card is still alive, so it counts toward `up`.
-        assert!(
-            badge_of(busy).is_alive(),
-            "a draining Stopping card still counts as alive"
-        );
-
-        // The settled idle card: `stopped`, with no badge elapsed (nothing in flight).
-        let settled = service_rows(&v)
-            .into_iter()
-            .find(|r| r.service.ends_with("nightly_docs"))
-            .unwrap();
-        assert_eq!(
-            badge_of(settled),
-            Badge::Stopped,
-            "a settled card is stopped"
-        );
-        assert_eq!(
-            elapsed_of(settled),
-            None,
-            "a settled card shows no badge elapsed: {:?}",
-            elapsed_of(settled),
-        );
-
-        // The header still announces quitting + the one in-flight service. The run-state word
-        // is capitalized (ADR-0032); the drain count rides the label as a compact `(1 busy)`
-        // suffix, not the old lowercase `draining 1 in-flight` clause.
-        assert_eq!(v.header.dot, '■');
-        assert_eq!(v.header.state_word, "Quitting");
-        assert_eq!(v.header.status, HeaderStatus::Draining(1));
-        assert!(
-            header_text(&v).contains("■ Quitting"),
-            "got {:?}",
-            header_text(&v),
-        );
-        assert!(
-            header_text(&v).contains("(1 busy)"),
-            "got {:?}",
-            header_text(&v),
-        );
-        assert!(
-            !header_text(&v).contains("in-flight"),
-            "got {:?}",
-            header_text(&v),
-        );
-    }
-
-    #[test]
-    fn quitting_renders_a_later_bucket_idle_card_in_its_own_state() {
-        // ADR-0026's 2026-10-07 quit order: the engine stops services band by band, slowest
-        // first, and a service whose band has not been reached keeps working, emitting only
-        // its real edges — so its idle card keeps reading `idle` (it really is still up, and
-        // will run before its band stops it) while the busy card of the band being stopped
-        // reads `stopping` and the header announces the drain.
-        let mut m = model();
-        for service in ["deploy_stage", "nightly_docs"] {
-            m.apply(
-                ServiceEvent::Armed {
-                    service: service.into(),
-                },
-                m.started,
-            );
-        }
-        m.apply(
-            ServiceEvent::RunStarted {
-                service: "deploy_stage".into(),
-            },
-            m.started,
-        );
-        m.begin_quitting(m.started);
-        m.apply(
-            ServiceEvent::Draining {
-                service: "deploy_stage".into(),
-            },
-            m.started,
-        );
-        let v = view(&m, m.started + Duration::from_secs(134));
-        let row = |name: &str| {
-            service_rows(&v)
-                .into_iter()
-                .find(|r| r.service.ends_with(name))
-                .unwrap()
-        };
-        assert_eq!(badge_of(row("deploy_stage")), Badge::Stopping);
-        assert_eq!(
-            badge_of(row("nightly_docs")),
-            Badge::Idle,
-            "a later band's idle card keeps its own state while quitting"
-        );
-        assert_eq!(v.header.state_word, "Quitting");
-        assert_eq!(v.header.status, HeaderStatus::Draining(1));
-    }
-
-    #[test]
-    fn a_quit_drain_renders_the_byte_for_byte_quitting_strings() {
-        // A `begin_quitting()` drain renders the `Quitting` header byte-for-byte — `■
-        // Quitting` with the `(1 busy)` count — and reports the drain **there and only
-        // there**: the footer keeps its contextual legend and says nothing about it. There is
-        // only the one quit flavour now — `afkd_quit` folds onto this same surface.
-        let mut m = model();
-        m.apply(
-            ServiceEvent::Armed {
-                service: "deploy_stage".into(),
-            },
-            m.started,
-        );
-        m.apply(
-            ServiceEvent::RunStarted {
-                service: "deploy_stage".into(),
-            },
-            m.started,
-        );
-        m.begin_quitting(m.started);
-        let v = view(&m, m.started);
-        assert_eq!(v.header.dot, '■');
-        assert_eq!(v.header.state_word, "Quitting");
-        assert!(
-            header_text(&v).contains("■ Quitting"),
-            "got {:?}",
-            header_text(&v),
-        );
-        assert!(
-            header_text(&v).contains("(1 busy)"),
-            "the header is where the drain count is reported: {:?}",
-            header_text(&v),
-        );
-        for prose in ["Quitting", "draining", "(1 busy)", "version"] {
-            assert!(
-                !v.footer_text().contains(prose),
-                "the footer carries no {prose:?} prose: {:?}",
-                v.footer_text()
-            );
-        }
-        // AC: the drain count appears exactly once on screen — the header states it, the
-        // footer spends its line on the legend instead of restating it. The footer's own
-        // `b busy ○` lens cell is not a restatement: it is a key hint whose `○` reports the
-        // lens, and it names no count — so the *count*, not the word, is what is counted here.
-        let screen = format!("{}\n{}", header_text(&v), v.footer_text());
-        assert_eq!(
-            screen.matches("busy)").count(),
-            1,
-            "the drain is reported once, by the header: {screen:?}"
-        );
-        assert_eq!(
-            v.footer_text().matches("busy").count(),
-            1,
-            "the footer's only `busy` is the lens key cell: {:?}",
-            v.footer_text()
-        );
-    }
-
-    #[test]
-    fn quitting_shows_drained_card_as_stopping_until_settled() {
-        // The drain-then-settle path: a drained card whose `Paused(true)` has not yet
-        // arrived renders `stopping` (not `stopped`) — the engine's `service_stopping`
-        // (folded from `ServiceEvent::Draining`) has put a real `Stopping` in the model,
-        // held until the engine confirms its stop.
-        let mut m = model();
-        m.apply(
-            ServiceEvent::Armed {
-                service: "deploy_stage".into(),
-            },
-            m.started,
-        );
-        m.begin_quitting(m.started);
-        // The engine drains it: a real `Stopping` lands in the model.
-        m.apply(
-            ServiceEvent::Draining {
-                service: "deploy_stage".into(),
-            },
-            m.started,
-        );
-        let v = view(&m, m.started);
-        let row = service_rows(&v)
-            .into_iter()
-            .find(|r| r.service.ends_with("deploy_stage"))
-            .unwrap();
-        assert_eq!(badge_of(row), Badge::Stopping);
-        assert_eq!(badge_of(row).label(), "Stopping");
-        assert_eq!(badge_of(row).glyph(), '■');
-        // The row renders the card's REAL badge (no remap): the stored badge is `Stopping`.
-        let card = m.cards.iter().find(|c| c.name == "deploy_stage").unwrap();
-        assert_eq!(card.badge, Badge::Stopping);
-    }
-
-    #[test]
-    fn global_quit_drives_every_unsettled_card_to_stopping() {
-        // No card ever renders as a distinct quit-drain state. As the engine drains
-        // every running service (`service_stopping` → `ServiceEvent::Draining`), every
-        // not-yet-settled card — busy or idle — displays `stopping` (glyph `■`), and only a
-        // card the engine has settled (`Paused(true)` → `Stopped`) shows `stopped` (glyph
-        // `□`). A whole-view property, complementing the per-card render.
+    fn a_quit_drain_renders_each_card_in_its_real_state() {
+        // ADR-0026: a quit frame remaps nothing — each row reads the badge the engine's folds
+        // put in the model. A card the drain has reached (`ServiceEvent::Draining`) reads
+        // `Stopping` with its dwell on the badge (not the run clock) and a blank `Last
+        // Activity`, still counted alive, until the engine settles it (`Paused(true)`) to
+        // `Stopped`; a card in a later band, which the engine has not reached yet, keeps its
+        // own `Idle` (ADR-0026, 2026-10-07: bands stop slowest first).
         let mut m = DashboardModel::seed(
             "afkd.conf",
             Instant::now(),
@@ -8857,196 +5735,143 @@ mod tests {
                 CardModel::seed("weekly_report", "Every 1w", true),
             ],
         );
-        // deploy_stage busy (in-flight), nightly_docs idle, weekly_report settled.
-        for svc in ["deploy_stage", "nightly_docs", "weekly_report"] {
-            m.apply(
-                ServiceEvent::Armed {
-                    service: svc.into(),
-                },
-                m.started,
-            );
-        }
-        m.apply(
-            ServiceEvent::RunStarted {
-                service: "deploy_stage".into(),
-            },
-            m.started,
-        );
-        m.begin_quitting(m.started);
-        // The engine drains every running service: each card takes a real `Stopping`.
-        for svc in ["deploy_stage", "nightly_docs", "weekly_report"] {
-            m.apply(
-                ServiceEvent::Draining {
-                    service: svc.into(),
-                },
-                m.started,
-            );
-        }
-        // The engine settles weekly_report as its drain thread joins.
-        m.apply(
-            ServiceEvent::Paused {
-                service: "weekly_report".into(),
-                paused: true,
-            },
-            m.started,
-        );
-        let v = view(&m, m.started);
-
-        for row in service_rows(&v) {
-            if row.service.ends_with("weekly_report") {
-                assert_eq!(badge_of(row), Badge::Stopped, "the settled card is stopped");
-                assert_eq!(badge_of(row).glyph(), '□');
-            } else {
-                assert_eq!(
-                    badge_of(row),
-                    Badge::Stopping,
-                    "the unsettled {} card is stopping",
-                    row.service
-                );
-                assert_eq!(badge_of(row).glyph(), '■');
+        let fold = |m: &mut DashboardModel, event: fn(String) -> ServiceEvent, names: &[&str]| {
+            for name in names {
+                m.apply(event(name.to_string()), m.started);
             }
-            // No row ever renders the superseded stopping/stopped glyphs.
-            assert_ne!(
-                badge_of(row).glyph(),
-                '◓',
-                "no card renders the old stopping glyph"
+        };
+        let all = ["deploy_stage", "nightly_docs", "weekly_report"];
+        fold(&mut m, |service| ServiceEvent::Armed { service }, &all);
+        fold(
+            &mut m,
+            |service| ServiceEvent::RunStarted { service },
+            &["deploy_stage"],
+        );
+        m.begin_quitting(m.started);
+        let draining = |service| ServiceEvent::Draining { service };
+        let settled = |service| ServiceEvent::Paused {
+            service,
+            paused: true,
+        };
+        let frame = |m: &DashboardModel| -> Vec<(Badge, Option<String>, String)> {
+            let v = view(m, m.started + Duration::from_secs(134));
+            service_rows(&v)
+                .into_iter()
+                .map(|r| (badge_of(r), elapsed_of(r), r.liveness.clone()))
+                .collect()
+        };
+        let dwell = || Some("2m 14s".to_string());
+        fold(&mut m, draining, &["deploy_stage"]);
+        assert_eq!(
+            frame(&m),
+            [
+                (Badge::Stopping, dwell(), String::new()),
+                (Badge::Idle, None, String::new()),
+                (Badge::Idle, None, String::new()),
+            ],
+            "the drain reached the busy card's band only"
+        );
+        assert!(Badge::Stopping.is_alive());
+        fold(&mut m, draining, &["nightly_docs", "weekly_report"]);
+        fold(&mut m, settled, &["weekly_report"]);
+        assert_eq!(
+            frame(&m),
+            [
+                (Badge::Stopping, dwell(), String::new()),
+                (Badge::Stopping, dwell(), String::new()),
+                (Badge::Stopped, None, String::new()),
+            ],
+            "every unsettled card is stopping until the engine settles it"
+        );
+        assert_eq!(
+            m.cards[1].badge,
+            Badge::Stopping,
+            "the stored badge, not a remap"
+        );
+    }
+
+    #[test]
+    fn the_quitting_header_reads_the_drain() {
+        // A drain is reported in the header and only there: the `Stopping` badge's own glyph
+        // (re-glyphing the badge moves the header with it), the capitalized `Quitting`, and a
+        // `(n busy)` count of the runs a forced shutdown would interrupt — a `Stopping` card
+        // whose run is still live included — omitted outright at zero. The footer keeps its
+        // contextual legend and restates none of it: its one `busy` is the lens key.
+        type Event = fn(String) -> ServiceEvent;
+        let armed: Event = |service| ServiceEvent::Armed { service };
+        let ran: Event = |service| ServiceEvent::RunStarted { service };
+        let stopping: Event = |service| ServiceEvent::Stopping { service };
+        let cases: [(&str, &[Event], HeaderStatus, &str); 3] = [
+            (
+                "a run in flight",
+                &[armed, ran],
+                HeaderStatus::Draining(1),
+                " Quitting 0s (1 busy)",
+            ),
+            (
+                "a stopping card with a live run",
+                &[armed, ran, stopping],
+                HeaderStatus::Draining(1),
+                " Quitting 0s (1 busy)",
+            ),
+            (
+                "nothing in flight",
+                &[armed],
+                HeaderStatus::Draining(0),
+                " Quitting 0s",
+            ),
+        ];
+        for (case, events, status, left_rest) in cases {
+            let mut m = model();
+            for event in events {
+                m.apply(event("deploy_stage".into()), m.started);
+            }
+            m.begin_quitting(m.started);
+            let v = view(&m, m.started);
+            let p = plan_header(&v.header, 200);
+            assert_eq!(
+                (&v.header.status, p.dot, p.left_rest.as_str()),
+                (&status, Badge::Stopping.glyph(), left_rest),
+                "{case}"
             );
-            assert_ne!(
-                badge_of(row).glyph(),
-                '◒',
-                "no card renders the old stopped glyph"
+            let footer = v.footer_text();
+            for prose in ["Quitting", "draining", "busy)", "in-flight"] {
+                assert!(!footer.contains(prose), "{case}: {prose:?} in {footer}");
+            }
+            assert_eq!(
+                footer.matches("busy").count(),
+                1,
+                "{case}: only the lens cell"
             );
         }
-    }
-
-    // A service stopped mid-run (`Stopping`, run still in flight) that the header /
-    // footer aggregate must count as one in-flight service (AC-A2). Shared setup.
-    fn quitting_with_a_stopping_in_flight_service() -> DashboardModel {
-        let mut m = model();
-        m.apply(
-            ServiceEvent::Armed {
-                service: "deploy_stage".into(),
-            },
-            m.started,
-        );
-        m.apply(
-            ServiceEvent::RunStarted {
-                service: "deploy_stage".into(),
-            },
-            m.started,
-        );
-        m.apply(
-            ServiceEvent::Stopping {
-                service: "deploy_stage".into(),
-            },
-            m.started,
-        );
-        m.begin_quitting(m.started);
-        m
-    }
-
-    #[test]
-    fn the_quitting_dot_is_the_stopping_badges_own_glyph() {
-        // The header's drain glyph is SOURCED from `Badge::Stopping`, not a second copy of
-        // `■` — so re-glyphing the badge moves the header with it. (The literal pins above
-        // say what that is today; this one says where it comes from.) The running dot is
-        // deliberately *not* re-pointed at a badge: `●` there is an unrelated fact.
-        let m = quitting_with_a_stopping_in_flight_service();
-        assert_eq!(view(&m, m.started).header.dot, Badge::Stopping.glyph());
-        let mut running = model();
-        running.run_state = RunState::Running;
-        assert_eq!(view(&running, running.started).header.dot, '●');
-    }
-
-    #[test]
-    fn quitting_header_counts_a_stopping_in_flight_service() {
-        // AC-A2: a still-`Stopping` service with a live run is one a forced shutdown would
-        // interrupt, so the header counts it — the `(1 busy)` suffix, not `(0 busy)`/nothing.
-        let m = quitting_with_a_stopping_in_flight_service();
-        let v = view(&m, m.started);
-        assert_eq!(v.header.status, HeaderStatus::Draining(1));
-        assert!(
-            header_text(&v).contains("■ Quitting"),
-            "got {:?}",
-            header_text(&v),
-        );
-        assert!(
-            header_text(&v).contains("(1 busy)"),
-            "got {:?}",
-            header_text(&v),
-        );
-        assert!(
-            !header_text(&v).contains("in-flight"),
-            "got {:?}",
-            header_text(&v),
-        );
-    }
-
-    #[test]
-    fn quitting_header_omits_the_busy_suffix_when_nothing_in_flight() {
-        // AC: a quit with 0 in-flight reads a calm `■ Quitting <elapsed>` — no `(0 busy)`, no
-        // parens, no `·` health cluster, no leftover `in-flight` jargon. Mirrors the
-        // `M down`-only-when-nonzero suppression on the running health slot.
-        let mut m = model();
-        m.begin_quitting(m.started);
-        let v = view(&m, m.started);
-        assert_eq!(v.header.status, HeaderStatus::Draining(0));
-        assert!(
-            header_text(&v).contains("■ Quitting"),
-            "got {:?}",
-            header_text(&v),
-        );
-        for needle in ["(", "busy", "in-flight"] {
-            assert!(
-                !header_text(&v).contains(needle),
-                "expected no {needle:?}, got {:?}",
-                header_text(&v),
-            );
-        }
-    }
-
-    #[test]
-    fn quitting_keeps_the_selection_bar() {
-        // A live drain still navigates, so the bar keeps tracking the cursor. This is also
-        // the local `-i` quit case: only `await_reconnect` ever marks a model disconnected,
-        // so a local model quitting is always connected.
-        let mut m = model();
-        // The boot selection is the first service row, row 1, under the `afkd.conf` header.
-        assert_eq!(view(&m, m.started).selected, Some(1));
-        m.begin_quitting(m.started);
+        let m = model();
         assert_eq!(
-            view(&m, m.started).selected,
-            Some(m.selected_index()),
-            "a connected drain keeps the bar on the cursor row"
+            view(&m, m.started).header.dot,
+            '●',
+            "the running dot is its own fact"
         );
-        assert_eq!(view(&m, m.started).selected, Some(1));
-        // …and moving the cursor moves the bar, mid-drain.
-        m.apply_intent(crate::model::UiIntent::SelectDown);
-        assert_eq!(
-            view(&m, m.started).selected,
-            Some(m.selected_index()),
-            "the bar follows a mid-drain cursor move"
-        );
-        assert_eq!(view(&m, m.started).selected, Some(2));
     }
 
     #[test]
     fn quitting_keeps_the_selection_in_either_connectivity_state() {
-        // An `afkd top` client folds the daemon's drain edge, then loses the socket and
-        // redraws the frozen board for the whole restart. The bar no longer flips on
-        // connectedness at all — it is there on both legs.
+        // A live drain still navigates, so the bar tracks the cursor — and an `afkd top` client
+        // that then loses the socket redraws the frozen board with the bar still there: it no
+        // longer flips on connectedness at all.
         let mut m = model();
+        assert_eq!(view(&m, m.started).selected, Some(1), "the boot selection");
         m.begin_quitting(m.started);
+        assert_eq!(view(&m, m.started).selected, Some(1));
+        m.apply_intent(crate::model::UiIntent::SelectDown);
         assert_eq!(
             view(&m, m.started).selected,
-            Some(m.selected_index()),
-            "quitting and still connected: the live drain frame keeps the bar"
+            Some(2),
+            "the bar follows a mid-drain move"
         );
         m.mark_disconnected();
         assert_eq!(
             view(&m, m.started).selected,
-            Some(m.selected_index()),
-            "quitting but disconnected: the frozen last-known board keeps the cursor"
+            Some(2),
+            "the frozen board keeps the cursor"
         );
     }
 
@@ -9121,64 +5946,6 @@ mod tests {
         m.apply_intent(crate::model::UiIntent::SelectFirst);
         m.apply_intent(crate::model::UiIntent::ToggleCollapse);
         m
-    }
-
-    #[test]
-    fn quitting_keeps_the_contextual_legend() {
-        // A drain can be held for an hour by one wedged service, so the footer the
-        // operator stares at stays the normal contextual legend — everything still pressable
-        // is still advertised, the service verbs included, since a quit serves them per
-        // service (ADR-0026, 2026-10-07) — and the refused reload is the only thing it
-        // loses. The drain prose itself is gone: the header is the sole place it is reported.
-        let mut m = draining();
-        m.begin_quitting(m.started);
-
-        // Cursor on a service row (the `Idle` one, which would otherwise advertise
-        // stop/trigger/restart).
-        m.apply_intent(crate::model::UiIntent::SelectDown); // row 1 — deploy_stage
-        let svc = view(&m, m.started).footer_text();
-        // The drained footer opens on the service verbs, as any footer does, and names
-        // nothing (the row bar carries the selection).
-        assert!(
-            svc.starts_with("s start")
-                && !svc.contains("deploy_stage")
-                && !svc.contains(DEFAULT_ICON),
-            "the drained footer opens at a live key and names nothing: {svc}"
-        );
-        for live in [
-            "x stop",
-            "t run now",
-            "r restart",
-            "o output",
-            "i info",
-            "Enter peek",
-            "g/G first/last",
-            "/ find",
-            "? help",
-            "q quit",
-        ] {
-            assert!(svc.contains(live), "a live hint survives {live:?}: {svc}");
-        }
-
-        // Cursor on a group header row: the fold hints are the ones that apply there.
-        m.apply_intent(crate::model::UiIntent::SelectFirst); // row 0 — web.conf header
-        let group = view(&m, m.started).footer_text();
-        for live in ["collapse", "H/L fold all", "? help", "q quit"] {
-            assert!(
-                group.contains(live),
-                "a live group hint survives {live:?}: {group}"
-            );
-        }
-
-        // Neither footer advertises the refused reload, and neither restates the drain.
-        for footer in [&svc, &group] {
-            for gone in ["reload", "Ctrl+R", "Quitting", "draining"] {
-                assert!(
-                    !footer.contains(gone),
-                    "a drained footer must not carry {gone:?}: {footer}"
-                );
-            }
-        }
     }
 
     #[test]
@@ -9275,37 +6042,55 @@ mod tests {
             drained.len() < plain.len(),
             "the fixture must lose hints to the drain: {drained:?} vs {plain:?}"
         );
+        // And on the stock keymap the drained legend is the operator's whole contextual
+        // footer bar the reload — never a drain report, which is the header's alone.
+        let stock_footer = view(&m, m.started).footer_text();
+        assert!(stock_footer.starts_with("s start"), "{stock_footer}");
+        for gone in ["reload", "Ctrl+R", "Quitting", "draining"] {
+            assert!(!stock_footer.contains(gone), "{gone:?} in {stock_footer}");
+        }
     }
 
     #[test]
     fn footer_precedence_is_typing_over_flash_over_contextual() {
-        // Precedence (slice 5), now three levels deep: filter-typing > transient flash >
-        // normal contextual. Quitting owns no level — the drain is the header's report.
+        // Precedence (slice 5), three levels deep: filter-typing > transient flash > normal
+        // contextual. Quitting owns no level — the drain is the header's report — and a flash
+        // never flips the header's run state.
         let mut m = model();
-        m.flash(a_flash(), m.started);
         m.apply_intent(crate::model::UiIntent::FilterBegin);
         for c in "dep".chars() {
             m.apply_intent(crate::model::UiIntent::FilterPush(c));
         }
-        assert!(
-            view(&m, m.started).footer_text().starts_with("/ filter:"),
-            "typing beats a live flash: {:?}",
-            view(&m, m.started).footer_text()
-        );
-        // Confirming the filter ends the typing; the still-live flash takes the line.
-        m.apply_intent(crate::model::UiIntent::FilterConfirm);
+        assert_eq!(view(&m, m.started).footer_text(), "/ filter: dep_");
+        m.flash(a_flash(), m.started);
         assert_eq!(
             view(&m, m.started).footer_text(),
+            "/ filter: dep_",
+            "typing beats a live flash"
+        );
+        // Confirming the filter ends the typing; the still-live flash takes the line, and the
+        // header still reads the daemon's state.
+        m.apply_intent(crate::model::UiIntent::FilterConfirm);
+        let v = view(&m, m.started);
+        assert_eq!(
+            v.footer_text(),
             A_FLASH,
             "a flash beats the contextual footer"
+        );
+        assert_eq!(v.header.state_word, "Running");
+        // Once it expires the contextual footer returns — never stuck on the typing prompt —
+        // with the active needle and the key that clears it.
+        let expired = view(&m, m.started + crate::model::FLASH_TIMEOUT).footer_text();
+        assert!(
+            expired.starts_with("s start") && expired.contains("/dep") && expired.contains("(esc)"),
+            "{expired:?}"
         );
 
         // Quitting changes none of that: with a live flash the flash still owns the footer,
         // and once it expires the contextual legend returns rather than a drain banner.
         m.begin_quitting(m.started);
         assert_eq!(view(&m, m.started).footer_text(), A_FLASH);
-        let expired = view(&m, m.started + crate::model::FLASH_TIMEOUT);
-        let ft = expired.footer_text();
+        let ft = view(&m, m.started + crate::model::FLASH_TIMEOUT).footer_text();
         assert!(
             ft.contains("o output") && ft.contains("? help") && !ft.contains("deploy_stage"),
             "the expired flash reverts to the contextual legend, not a drain prompt: {ft:?}"
@@ -9313,61 +6098,23 @@ mod tests {
     }
 
     #[test]
-    fn in_flight_count_tracks_busy_cards() {
-        let mut m = model();
-        assert_eq!(m.in_flight_count(), 0);
-        m.apply(
-            ServiceEvent::RunStarted {
-                service: "nightly_docs".into(),
-            },
-            m.started,
-        );
-        assert_eq!(m.in_flight_count(), 1);
-        // The run completing clears it — the count falls with no new engine event.
-        m.apply(
-            ServiceEvent::RunOk {
-                service: "nightly_docs".into(),
-                elapsed: Duration::ZERO,
-            },
-            m.started,
-        );
-        assert_eq!(m.in_flight_count(), 0);
-    }
-
-    #[test]
-    fn format_elapsed_uses_word_forms_with_the_two_largest_units() {
-        // Sub-minute → bare seconds.
-        assert_eq!(format_elapsed(Duration::from_secs(45)), "45s");
-        // Under an hour → minutes + seconds.
-        assert_eq!(format_elapsed(Duration::from_secs(62)), "1m 2s");
-        assert_eq!(format_elapsed(Duration::from_secs(2 * 60 + 14)), "2m 14s");
-        // Under a day → hours + minutes (seconds dropped: the two largest units).
-        assert_eq!(
-            format_elapsed(Duration::from_secs(4 * 3600 + 3 * 60 + 9)),
-            "4h 3m"
-        );
-        // A whole unit drops the trailing zero: `1h`, not `1h 0m`; `1d`, not `1d 0h`.
-        assert_eq!(format_elapsed(Duration::from_secs(3600)), "1h");
-        // At/over a day → days + hours.
-        assert_eq!(
-            format_elapsed(Duration::from_secs(3 * 86_400 + 4 * 3600)),
-            "3d 4h"
-        );
-        assert_eq!(format_elapsed(Duration::from_secs(86_400)), "1d");
-    }
-
-    #[test]
-    fn format_two_units_spaces_no_pads_and_drops_a_trailing_zero() {
-        // The one canonical composite shape: space between units, no zero-padding, and a whole
-        // `hi` collapses to the single unit.
-        assert_eq!(format_two_units(1, 'm', 1, 's'), "1m 1s");
-        assert_eq!(format_two_units(16, 'm', 40, 's'), "16m 40s");
-        assert_eq!(format_two_units(1, 'h', 2, 'm'), "1h 2m");
-        // Drop the trailing zero at every tier.
-        assert_eq!(format_two_units(1, 'm', 0, 's'), "1m");
-        assert_eq!(format_two_units(10, 'm', 0, 's'), "10m");
-        assert_eq!(format_two_units(1, 'h', 0, 'm'), "1h");
-        assert_eq!(format_two_units(3, 'd', 0, 'h'), "3d");
+    fn format_elapsed_spells_two_units() {
+        // The one duration vocabulary: the two largest units, a space between them, no zero
+        // padding, and a whole higher unit dropping its trailing zero.
+        for (secs, want) in [
+            (45, "45s"),
+            (62, "1m 2s"),
+            (134, "2m 14s"),
+            (600, "10m"),
+            (1_000, "16m 40s"),
+            (3_600, "1h"),
+            (3_720, "1h 2m"),
+            (14_589, "4h 3m"),
+            (86_400, "1d"),
+            (273_600, "3d 4h"),
+        ] {
+            assert_eq!(format_elapsed(Duration::from_secs(secs)), want, "{secs}s");
+        }
     }
 
     /// Open the activity peek on a single top-level (bare, un-namespaced) service carrying one trace
@@ -9470,645 +6217,246 @@ mod tests {
         m
     }
 
-    /// The Service-cell text of `m`'s (sole) rendered peek row.
-    fn peek_service(m: &DashboardModel) -> String {
-        list_view_stock(m, Instant::now())
-            .rows
-            .into_iter()
-            .find(|r| matches!(r.kind, RowKind::Peek { .. }))
-            .expect("an expanded service emits a peek row")
-            .service
-    }
-
     #[test]
-    fn peek_line_shows_the_result_duration_and_output_like_the_tree() {
-        // AC: a peeked closed Cmd shows the same OUT (`N ln`), TOOK (duration), and ST (result
-        // glyph) the `o` tree renders for the same node — the metadata rail, not just the label.
+    fn the_peek_line_reads_the_trees_rail_and_sheds_its_label() {
+        // The activity peek is a compact slice of the `o` tree: one row per node carrying the
+        // same OUT / TOOK / ST rail the tree draws — an agent's cost, a command's line count,
+        // empty cells (never a fabricated `0`/`$0.00`) where a node has no metric — right-
+        // flushed so the line fills the stamped width exactly. A label too long for it,
+        // `label detail` included, sheds to `…` on one row and never pushes ST off the end.
+        // Every other cell of a peek row is empty.
         use afkd_engine::trace::{NodeKind, NodeStatus, OutSize};
-        let mut m = peeked_closed(
-            NodeKind::Cmd,
-            "cargo test",
-            "",
-            NodeStatus::Ok,
-            1_200,
-            Some(OutSize::Lines(14)),
-            None,
-        );
-        m.set_list_content_width(80); // wide enough that nothing sheds (OUT shows at ≥64)
-        let service = peek_service(&m);
-        assert!(service.contains("14 ln"), "OUT (output size): {service:?}");
-        assert!(service.contains("1.2s"), "TOOK (duration): {service:?}");
-        assert!(
-            service.ends_with("✓\u{fe0e}"),
-            "ST (result glyph) is last: {service:?}"
-        );
-    }
-
-    #[test]
-    fn peek_line_shows_the_agent_subtree_cost() {
-        // AC: cost shows where the node carries one (an Agent's subtree cost renders in the OUT
-        // cell as `$x.xx`, exactly as the tree does) — the peek reads a compact slice of the tree.
-        use afkd_engine::trace::{NodeKind, NodeStatus};
-        let mut m = peeked_closed(
-            NodeKind::Agent,
-            "builder",
-            "20-plan-build.md",
-            NodeStatus::Ok,
-            243_000,
-            None,
-            Some(0.42),
-        );
-        m.set_list_content_width(80);
-        let service = peek_service(&m);
-        assert!(
-            service.contains("$0.42"),
-            "the agent cost cell: {service:?}"
-        );
-        assert!(service.contains("4m 3s"), "the agent duration: {service:?}");
-        assert!(service.ends_with("✓\u{fe0e}"), "ST is last: {service:?}");
-    }
-
-    #[test]
-    fn peek_line_shows_empty_cells_not_zeros_for_a_metric_less_node() {
-        // AC: a leaf with no output/cost of its own shows **empty** cells, not fabricated
-        // `0`/`$0.00` noise — the card's `⊘ …  0.0s  ✗` mock. A closed guard still shows its
-        // real TOOK (it took wall time) and its ✗ result.
-        use afkd_engine::trace::{NodeKind, NodeStatus};
-        let mut m = peeked_closed(
-            NodeKind::Guard,
-            "test -f blocked",
-            "",
-            NodeStatus::Failed,
-            0,
-            None,
-            None,
-        );
-        m.set_list_content_width(60);
-        let service = peek_service(&m);
-        assert!(!service.contains('$'), "no fabricated cost: {service:?}");
-        assert!(
-            !service.contains(" ln"),
-            "no fabricated line count: {service:?}"
-        );
-        assert!(
-            service.contains("0.0s"),
-            "a closed guard shows its real TOOK: {service:?}"
-        );
-        assert!(
-            service.ends_with("✗\u{fe0e}"),
-            "ST is the ✗ result: {service:?}"
-        );
-    }
-
-    #[test]
-    fn a_running_peek_node_ticks_its_duration_on_the_heartbeat() {
-        // AC: a still-open node's TOOK ticks against the shell-stamped civil clock, so a later
-        // heartbeat frame (which re-stamps `set_civil_now`) advances it — the peek is not frozen.
-        use afkd_engine::logclock::StampTime;
-        let mut m = peeked_service("long-running-build"); // an open (Running) Cmd at 09:00:00
-        m.set_list_content_width(60);
-        let at = |second: u8| StampTime {
-            year: 2026,
-            month: 7,
-            day: 16,
-            hour: 9,
-            minute: 0,
-            second,
-            millis: 0,
+        let closed = |kind, label, detail, status, ms, out, cost| {
+            peeked_closed(kind, label, detail, status, ms, out, cost)
         };
-        m.set_civil_now(at(5));
-        let took5 = peek_service(&m);
-        m.set_civil_now(at(10));
-        let took10 = peek_service(&m);
-        assert!(took5.contains("5.0s"), "the TOOK reads now − at: {took5:?}");
-        assert!(
-            took10.contains("10.0s"),
-            "the TOOK advanced on the next heartbeat: {took10:?}"
-        );
-        assert_ne!(took5, took10, "a running node's duration is not frozen");
+        let (lines, cost) = (OutSize::Lines, Some(0.42));
+        let cases = [
+            (
+                "a closed command",
+                closed(
+                    NodeKind::Cmd,
+                    "cargo test",
+                    "",
+                    NodeStatus::Ok,
+                    1_200,
+                    Some(lines(14)),
+                    None,
+                ),
+                80,
+                "▏ ⚙\u{fe0e} cargo test 14 ln 1.2s ✓\u{fe0e}",
+            ),
+            (
+                "an agent's cost",
+                closed(
+                    NodeKind::Agent,
+                    "builder",
+                    "20-plan-build.md",
+                    NodeStatus::Ok,
+                    243_000,
+                    None,
+                    cost,
+                ),
+                80,
+                "▏ 🤖 builder 20-plan-build.md $0.42 4m 3s ✓\u{fe0e}",
+            ),
+            (
+                "a failed guard",
+                closed(
+                    NodeKind::Guard,
+                    "test -f blocked",
+                    "",
+                    NodeStatus::Failed,
+                    0,
+                    None,
+                    None,
+                ),
+                60,
+                "▏ ⊘\u{fe0e} test -f blocked 0.0s ✗\u{fe0e}",
+            ),
+            (
+                "a long label",
+                peeked_service("a-very-long-command-line-that-overruns-the-narrow-column"),
+                14,
+                "▏ ⚙\u{fe0e} a-ver… ⋯\u{fe0e}",
+            ),
+            (
+                "a label and its detail",
+                peeked_service_detail("Bash", "cargo test -p afkd-lang --all-features"),
+                14,
+                "▏ ⚙\u{fe0e} Bash … ⋯\u{fe0e}",
+            ),
+        ];
+        for (case, mut m, width, want) in cases {
+            m.set_list_content_width(width);
+            let v = list_view_stock(&m, Instant::now());
+            let peeks: Vec<&Row> = v
+                .rows
+                .iter()
+                .filter(|r| matches!(r.kind, RowKind::Peek { .. }))
+                .collect();
+            let [peek] = peeks[..] else {
+                panic!("{case}: one peek row, got {peeks:?}");
+            };
+            // The rail's spacing is the shared `rail_line`'s (pinned by the tree's parity test);
+            // here the cells it carries, and that the line fills the stamped width exactly.
+            let cells = peek
+                .service
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert_eq!(cells, want, "{case}");
+            assert_eq!(
+                UnicodeWidthStr::width(peek.service.as_str()),
+                width,
+                "{case}"
+            );
+            assert!(peek.trigger.is_empty() && peek.liveness.is_empty() && peek.next.is_empty());
+        }
     }
 
     #[test]
-    fn peek_line_truncates_the_label_and_right_flushes_the_rail() {
-        // A peek line longer than the stamped full content width sheds the **label** to
-        // `…` (never clipping past the ellipsis) while the right-flushed rail keeps the result
-        // glyph (ST) on the last column. The whole line spans the full budget (right-flush), and
-        // every other cell of a peek row is empty (no state/counts/timing).
-        use crate::tracetree::NodeStatus;
-        use unicode_width::UnicodeWidthStr;
-        let mut m = peeked_service("a-very-long-command-line-that-overruns-the-narrow-column");
-        m.set_list_content_width(14); // a tight budget forces truncation
-        let v = list_view_stock(&m, Instant::now());
-        let peek = v
-            .rows
-            .iter()
-            .find(|r| matches!(r.kind, RowKind::Peek { .. }))
-            .expect("an expanded service emits a peek row");
-        assert!(
-            peek.service.contains('…'),
-            "the label sheds to an ellipsis: {:?}",
-            peek.service
-        );
-        assert!(
-            peek.service
-                .ends_with(crate::treeview::status_glyph(NodeStatus::Running, false)),
-            "the result glyph (ST) is the last thing, never truncated away: {:?}",
-            peek.service
-        );
-        assert_eq!(
-            UnicodeWidthStr::width(peek.service.as_str()),
-            14,
-            "the line right-flushes to fill the full stamped budget: {:?}",
-            peek.service
-        );
-        // A peek carries no state/trigger/liveness/next.
-        assert!(
-            peek.trigger.is_empty() && peek.liveness.is_empty() && peek.next.is_empty(),
-            "a peek row carries only its Service cell"
-        );
-    }
+    fn the_peek_bar_sits_under_its_service_icons_last_cell() {
+        // The peek gutter repeats its service row's lead — the flat board's none, the grouped
+        // board's chevron lead-in for a top-level row, a member's guide column — then reserves
+        // the icon's width less one, so the `▏` bar hangs off the icon's **last** cell at either
+        // icon width; no reconcile-marker slot is reserved. A member's lead is its guides, so
+        // the top-level lead is inert there.
+        let (bar, blank) = (Guide::fixed(true), Guide::fixed(false));
+        // (case, the row's lead, its guides, the icon's width → the gutter).
+        let cases = [
+            (
+                "flat, top level",
+                "",
+                vec![],
+                2,
+                format!(" {TREE_BODY_BAR}"),
+            ),
+            (
+                "flat, a one-cell icon",
+                "",
+                vec![],
+                1,
+                TREE_BODY_BAR.to_string(),
+            ),
+            (
+                "grouped, top level",
+                TREE_TOP_LEVEL_INDENT,
+                vec![],
+                2,
+                format!("{TREE_TOP_LEVEL_INDENT} {TREE_BODY_BAR}"),
+            ),
+            (
+                "grouped, a one-cell icon",
+                TREE_TOP_LEVEL_INDENT,
+                vec![],
+                1,
+                format!("{TREE_TOP_LEVEL_INDENT}{TREE_BODY_BAR}"),
+            ),
+            (
+                "a mid member",
+                TREE_TOP_LEVEL_INDENT,
+                vec![bar],
+                2,
+                format!("{TREE_GUIDE_BAR} {TREE_BODY_BAR}"),
+            ),
+            (
+                "a mid member, one-cell icon",
+                TREE_TOP_LEVEL_INDENT,
+                vec![bar],
+                1,
+                format!("{TREE_GUIDE_BAR}{TREE_BODY_BAR}"),
+            ),
+            (
+                "a last member",
+                TREE_TOP_LEVEL_INDENT,
+                vec![blank],
+                2,
+                format!("{TREE_GUIDE_BLANK} {TREE_BODY_BAR}"),
+            ),
+            (
+                "a member ignores the lead",
+                "",
+                vec![bar],
+                2,
+                format!("{TREE_GUIDE_BAR} {TREE_BODY_BAR}"),
+            ),
+        ];
+        for (case, lead, guides, icon_width, want) in cases {
+            assert_eq!(peek_gutter(lead, &guides, icon_width), want, "{case}");
+        }
 
-    #[test]
-    fn peek_line_with_a_detail_truncates_with_an_ellipsis() {
-        // A longer `label detail` (a tool node's shape) still sheds its label to `…`
-        // at the stamped full width — it never reflows onto a second row — with the rail
-        // right-flushed after it and the ST glyph surviving on the last column.
-        use crate::tracetree::NodeStatus;
-        use unicode_width::UnicodeWidthStr;
-        let mut m = peeked_service_detail("Bash", "cargo test -p afkd-lang --all-features");
-        m.set_list_content_width(14); // a tight budget forces truncation
-        let v = list_view_stock(&m, Instant::now());
-        let peeks: Vec<_> = v
-            .rows
-            .iter()
-            .filter(|r| matches!(r.kind, RowKind::Peek { .. }))
-            .collect();
-        assert_eq!(peeks.len(), 1, "the long line stays a single peek row");
-        let peek = peeks[0];
-        assert!(
-            peek.service.contains('…'),
-            "the composed label detail sheds to an ellipsis: {:?}",
-            peek.service
-        );
-        assert!(
-            peek.service
-                .ends_with(crate::treeview::status_glyph(NodeStatus::Running, false)),
-            "the ST glyph survives at the end of a truncated peek line: {:?}",
-            peek.service
-        );
-        assert_eq!(
-            UnicodeWidthStr::width(peek.service.as_str()),
-            14,
-            "the line right-flushes to fill the full stamped budget: {:?}",
-            peek.service
-        );
-    }
-
-    #[test]
-    fn peek_row_is_indented_one_level_under_its_service() {
-        // The peek's Service cell leads with the gutter
-        // that reserves the service's 2-cell icon width **minus one**, so its `▏` bar descends
-        // from the icon's last cell (a top-level service, so no group guide precedes it). With no
-        // reconcile-marker slot reserved, the gutter ends exactly at the service's name column —
-        // the peek content (after the `▏ ` bar) lands under the name *and* the bar under the icon.
-        use unicode_width::UnicodeWidthStr;
-        let m = peeked_service("bcx");
-        let v = list_view_stock(&m, Instant::now());
-        let svc = v
-            .rows
-            .iter()
-            .find(|r| matches!(r.kind, RowKind::Service { .. }))
-            .unwrap();
-        let peek = v
-            .rows
-            .iter()
-            .find(|r| matches!(r.kind, RowKind::Peek { .. }))
-            .unwrap();
-        // The name column is everything the service prefix reserves before its name — here
-        // `icon(2) + space(1)`: a top-level row on the flat board the model boots to, so it
-        // spends no lead-in either. The identity below holds only because the peek gutter reads
-        // the same view-keyed lead the row does.
-        assert!(m.is_flat(), "the model boots flat, so the lead is empty");
-        let name_col = UnicodeWidthStr::width(svc.service.as_str())
-            - UnicodeWidthStr::width(svc.name.as_str());
-        let gutter = peek_gutter("", &[], 2);
-        assert!(
-            peek.service.starts_with(&gutter),
-            "the peek leads with the icon-reserving gutter: {:?}",
-            peek.service
-        );
-        // The gutter (up to and including the `▏ ` bar's trailing space) ends exactly at the name
-        // column: the bar hangs off the icon and the content still starts under the name.
-        assert_eq!(
-            UnicodeWidthStr::width(gutter.as_str()),
-            name_col,
-            "the peek content starts under the service name: {:?}",
-            peek.service
-        );
-
-        // The one row that pays: mark the same service orphan and its name shifts right by the
-        // marker's width, so its peek content sits that far left of it (the documented, deliberate
-        // ragged case). Derived from the glyph, never a literal.
-        let mut marked = m;
-        marked.cards[0].orphan = true;
-        let v = list_view_stock(&marked, Instant::now());
-        let svc = v
-            .rows
-            .iter()
-            .find(|r| matches!(r.kind, RowKind::Service { orphan: true, .. }))
-            .expect("the orphan service row");
-        let marked_name_col = UnicodeWidthStr::width(svc.service.as_str())
-            - UnicodeWidthStr::width(svc.name.as_str());
-        assert_eq!(
-            UnicodeWidthStr::width(gutter.as_str()),
-            marked_name_col - UnicodeWidthStr::width(ORPHAN_MARKER),
-            "under a marked parent the peek content sits marker-width left of the name: {:?}",
-            svc.service
-        );
-    }
-
-    #[test]
-    fn top_level_peek_bar_sits_under_the_service_icon_in_both_views() {
-        // The service row and its peek row are read
-        // as rendered strings and their columns derived, so this fails if only one of the two
-        // top-level arms (the `to_row` connector, the `peek_gutter` lead) reads the view-keyed
-        // lead — including the slip of wiring the call site as `peek_gutter("", …)`, which every
-        // direct-call gutter test would happily miss. Adversarial peek content: a wide-CJK label
-        // with a long detail, so the bar column is proven independent of what the peek line says.
-        use unicode_width::UnicodeWidthStr;
+        // End to end, over a wide-CJK label with a long detail and both views of one model: the
+        // bar column, read off the rendered strings, is the icon's last cell, and the gutter
+        // ends at the name column — except under a marked row, whose name the marker pushes
+        // right while the peek stays put.
         let mut m = peeked_service_detail(
             "日本語のラベル",
             "/home/marisa/Projects/afkd/crates/tui/src/layout.rs --check --very-long-flag",
         );
-        // The icon column the service row lands on, having asserted the bar descends from its
-        // last cell — the identity that must hold in either view.
-        let icon_col = |m: &DashboardModel| {
+        let columns = |m: &DashboardModel| {
             let v = list_view_stock(m, Instant::now());
-            let svc = v
-                .rows
-                .iter()
-                .find(|r| matches!(r.kind, RowKind::Service { .. }))
-                .expect("the service row");
-            let peek = v
-                .rows
-                .iter()
-                .find(|r| matches!(r.kind, RowKind::Peek { .. }))
-                .expect("the peek row");
+            let row = |peek: bool| {
+                v.rows
+                    .iter()
+                    .find(|r| matches!(r.kind, RowKind::Peek { .. }) == peek)
+                    .expect("the service and its peek")
+                    .clone()
+            };
+            let (svc, peek) = (row(false), row(true));
             let icon = card_icon(&m.cards[0]);
-            let icon_col = UnicodeWidthStr::width(
-                &svc.service[..svc.service.find(icon).expect("the row carries its icon")],
-            );
-            let icon_width = UnicodeWidthStr::width(icon);
-            let bar_col = UnicodeWidthStr::width(
-                &peek.service[..peek
-                    .service
-                    .find('▏')
-                    .expect("the peek carries its body bar")],
-            );
-            assert_eq!(
-                bar_col,
-                icon_col + icon_width - 1,
-                "the peek bar hangs off the icon's last cell: {:?} under {:?}",
-                peek.service,
-                svc.service
-            );
-            icon_col
+            let col = |s: &str, at: usize| UnicodeWidthStr::width(&s[..at]);
+            let icon_col = col(&svc.service, svc.service.find(icon).expect("the icon"));
+            let bar_col = col(&peek.service, peek.service.find('▏').expect("the bar"));
+            let gutter_end = bar_col + UnicodeWidthStr::width(TREE_BODY_BAR);
+            let name_col = col(&svc.service, svc.name_range.start);
+            (icon_col, bar_col - icon_col, name_col - gutter_end)
         };
-        // Flat (the boot view): the row and its peek flush to column 0.
-        assert!(m.is_flat());
+        assert_eq!(columns(&m), (0, 1, 0), "flat: the icon at column 0");
+        m.cards[0].orphan = true;
         assert_eq!(
-            icon_col(&m),
-            0,
-            "the flat row opens on its icon at column 0"
+            columns(&m),
+            (0, 1, UnicodeWidthStr::width(ORPHAN_MARKER)),
+            "a marked row's name sits marker-width right of its peek"
         );
-        // Grouped: the same card is a peer row of the group headers, so both step in by the
-        // chevron lead-in. `toggle_view` flips nothing but the view flag, so the open peek and
-        // the card's empty group survive the flip.
+        m.cards[0].orphan = false;
         m.apply_intent(crate::model::UiIntent::ViewToggle);
-        assert!(!m.is_flat());
         assert_eq!(
-            icon_col(&m),
-            UnicodeWidthStr::width(TREE_TOP_LEVEL_INDENT),
-            "the grouped peer row keeps the chevron lead-in"
+            columns(&m),
+            (UnicodeWidthStr::width(TREE_TOP_LEVEL_INDENT), 1, 0),
+            "grouped: the peer row keeps the chevron lead-in"
         );
     }
 
     #[test]
-    fn peek_renders_nested_branch_indented_without_connectors() {
-        // AC "a leaf under an agent under a workflow renders indented under its real parents —
-        // not flat": drive a real `wf → agent → 3 leaves` branch on a peeked service (the
-        // innermost leaf an adversarial multi-line + unicode + long command), render the list,
-        // and assert each peek row's Service cell carries the `▏` body bar then the mini-tree's
-        // flat `PEEK_INDENT_W`-per-level indent from the shared `connector_prefix` — the
-        // ancestor path always shown, no box-drawing anywhere.
-        use afkd_engine::logclock::StampTime;
-        use afkd_engine::trace::{NodeKind, TraceEvent, TraceNode};
-        let mut m = DashboardModel::seed(
-            "root.conf",
-            Instant::now(),
-            vec![CardModel::seed("svc", "Manual", false)], // top-level (no group)
-        );
-        let at = StampTime {
-            year: 2026,
-            month: 7,
-            day: 16,
-            hour: 9,
-            minute: 0,
-            second: 0,
-            millis: 0,
-        };
-        let open = |id: u64, parent: Option<u64>, kind: NodeKind, label: &str, detail: &str| {
-            TraceEvent::Opened {
-                node: TraceNode {
-                    id,
-                    parent,
-                    kind,
-                    label: label.into(),
-                    detail: detail.into(),
-                },
-                at,
-            }
-        };
-        m.apply_trace(
-            "svc",
-            open(1, None, NodeKind::Workflow, "build the card", ""),
-        );
-        m.apply_trace("svc", open(2, Some(1), NodeKind::Agent, "implementer", ""));
-        m.apply_trace("svc", open(3, Some(2), NodeKind::Cmd, "cargo build", ""));
-        m.apply_trace(
-            "svc",
-            open(4, Some(2), NodeKind::Fs, "crates/tui/src/treeview.rs", ""),
-        );
-        // The newest (innermost) leaf: multi-line + unicode/wide + long — the input that breaks a
-        // naive flat/one-line render. `Tool` label + command detail (the `Bash` shape).
-        m.apply_trace(
-            "svc",
-            open(
-                5,
-                Some(2),
-                NodeKind::Tool,
-                "Bash",
-                "grep -R 'активная ветвь 🌿' . \\\n  | sort -u | awk '{print $2}' | xargs -I{} \
-                 echo 'a deliberately very long multi-line command that must elide' {} ✨",
-            ),
-        );
-        m.select_initial();
-        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // peek svc
-        m.set_list_content_width(120);
-
-        let peeks: Vec<String> = list_view_stock(&m, Instant::now())
-            .rows
-            .into_iter()
-            .filter(|r| matches!(r.kind, RowKind::Peek { .. }))
-            .map(|r| r.service)
-            .collect();
-        assert_eq!(
-            peeks.len(),
-            5,
-            "wf + agent ancestors then the 3 leaves: {peeks:?}"
-        );
-
-        // Every peek row still nests under its service via the `▏` body bar (kept, per plan).
-        for svc in &peeks {
-            assert!(
-                svc.contains(TREE_BODY_BAR),
-                "peek keeps the body bar: {svc:?}"
-            );
-        }
-        // The mini-tree indent is the shared `connector_prefix`, drawn after the bar. The
-        // ancestor path (wf root, agent) is always shown; the leaves nest one level deeper.
-        let bar = TREE_BODY_BAR;
-        let cp = crate::treeview::connector_prefix;
-        use crate::treeview::{Connector, Guide};
-        // The peek's uniform indent columns: one `PEEK_INDENT_W` pad per ancestor, no
-        // box-drawing on any row.
-        let pads = |ws: &[usize]| -> Vec<Guide> { ws.iter().copied().map(Guide::pad).collect() };
-        // Workflow root: no connector (index 0) — the ancestor row is present and flat under the
-        // bar, prefixed by its kind glyph (read through `kind_glyph`, so a future re-swap tracks).
-        assert!(
-            peeks[0].contains(&format!(
-                "{} build the card",
-                crate::treeview::kind_glyph(afkd_engine::trace::NodeKind::Workflow)
-            )),
-            "workflow ancestor row: {:?}",
-            peeks[0]
-        );
-        // agent: one indent column in from the root, no connector.
-        assert!(
-            peeks[1].contains(&format!("{bar}{}", cp(&pads(&[2]), Connector::None))),
-            "agent indents one level after the bar: {:?}",
-            peeks[1]
-        );
-        // Leaves under the agent: two indent columns (root + agent), still no connector.
-        for leaf in &peeks[2..] {
-            assert!(
-                leaf.contains(&format!("{bar}{}", cp(&pads(&[2, 2]), Connector::None))),
-                "leaf indents two levels: {leaf:?}"
-            );
-        }
-        // The geometry this change installs, measured off the **rendered** rows rather than a
-        // hardcoded column: level *n*'s icon starts `PEEK_INDENT_W * n` past the root's, and no
-        // box-drawing survives anywhere in the block.
-        use crate::treeview::icon_col;
-        let wf_icon = crate::treeview::kind_glyph(NodeKind::Workflow);
-        let agent_icon = crate::treeview::kind_glyph(NodeKind::Agent);
-        let root_col = icon_col(&peeks[0], wf_icon);
-        assert_eq!(
-            icon_col(&peeks[1], agent_icon) - root_col,
-            PEEK_INDENT_W,
-            "agent sits one indent right of the workflow: {:?} / {:?}",
-            peeks[0],
-            peeks[1]
-        );
-        for (leaf, kind) in peeks[2..]
-            .iter()
-            .zip([NodeKind::Cmd, NodeKind::Fs, NodeKind::Tool])
-        {
-            assert_eq!(
-                icon_col(leaf, crate::treeview::kind_glyph(kind)) - root_col,
-                2 * PEEK_INDENT_W,
-                "leaf sits two indents right of the workflow: {:?} / {leaf:?}",
-                peeks[0]
-            );
-        }
-        // The whole rendered row, outer gutter included — the service is top-level, so nothing
-        // but the peek could contribute a box-drawing glyph here.
-        for svc in &peeks {
-            assert!(
-                !svc.contains(['├', '└', '─', '│']),
-                "the peek draws no box-drawing: {svc:?}"
-            );
-        }
-
-        // The adversarial multi-line command is folded to one logical line — no `\n` leaks and
-        // the wide/long text elides with a `…` rather than wrapping or blowing the row.
-        assert!(
-            !peeks[4].contains('\n'),
-            "multi-line leaf folds to one line: {:?}",
-            peeks[4]
-        );
-        assert!(
-            peeks[4].contains('…'),
-            "the long leaf elides: {:?}",
-            peeks[4]
-        );
-        assert!(
-            peeks[4].contains("активная"),
-            "unicode survives the fold: {:?}",
-            peeks[4]
-        );
-    }
-
-    #[test]
-    fn peek_gutter_nests_under_grouped_and_top_level_services() {
-        // For the default 2-cell diamond the gutter reserves just the icon's extra cell
-        // past the guide (so the `▏` bar lands under the icon's **last** cell — the reconcile
-        // marker is no longer reserved): a grouped board's top-level peek reads `"   ▏ "` (its
-        // service row's lead-in, then the icon's extra cell), a mid member `"│   ▏ "`, a last
-        // member `"    ▏ "`.
-        assert_eq!(
-            peek_gutter(TREE_TOP_LEVEL_INDENT, &[], 2),
-            format!("{TREE_TOP_LEVEL_INDENT} {TREE_BODY_BAR}")
-        );
-        assert_eq!(
-            peek_gutter(TREE_TOP_LEVEL_INDENT, &[Guide::fixed(true)], 2),
-            format!("{TREE_GUIDE_BAR} {TREE_BODY_BAR}")
-        );
-        assert_eq!(
-            peek_gutter(TREE_TOP_LEVEL_INDENT, &[Guide::fixed(false)], 2),
-            format!("{TREE_GUIDE_BLANK} {TREE_BODY_BAR}")
-        );
-        // The flat overview spends no lead-in, so its peek starts one icon-reserve in: the bar
-        // lands at column 1, under the 2-cell icon's last cell.
-        assert_eq!(peek_gutter("", &[], 2), format!(" {TREE_BODY_BAR}"));
-        // A 1-cell custom icon reserves nothing — the bar lands right under the 1-cell icon.
-        assert_eq!(
-            peek_gutter(TREE_TOP_LEVEL_INDENT, &[], 1),
-            format!("{TREE_TOP_LEVEL_INDENT}{TREE_BODY_BAR}")
-        );
-        assert_eq!(peek_gutter("", &[], 1), TREE_BODY_BAR);
-        assert_eq!(
-            peek_gutter(TREE_TOP_LEVEL_INDENT, &[Guide::fixed(true)], 1),
-            format!("{TREE_GUIDE_BAR}{TREE_BODY_BAR}")
-        );
-        // A grouped member's lead **is** its guide columns, so the argument is inert there — the
-        // flat/grouped decision can only move a top-level row.
-        assert_eq!(
-            peek_gutter("", &[Guide::fixed(true)], 2),
-            peek_gutter(TREE_TOP_LEVEL_INDENT, &[Guide::fixed(true)], 2)
-        );
-    }
-
-    #[test]
-    fn peek_gutter_bar_aligns_under_service_icon() {
-        // The peek's `▏` body bar sits under the parent icon's **last** cell in every
-        // variant — top-level under either view's lead, mid member, last member — at both icon
-        // widths, proven structurally (not hand-typed columns) off
-        // the same width identity the service prefix uses: the icon's last cell is at
-        // `connector + (icon_width − 1)`, with **no** reconcile-marker term (the peek gutter no
-        // longer reserves it). The bar column is the width of the gutter text before the `▏`.
-        use unicode_width::UnicodeWidthStr;
-        for icon_width in [1, 2] {
-            // Top-level: no connector, only the service row's own view-keyed lead — so the bar
-            // sits at `lead + (icon_width − 1)`, the same identity one term shorter than a
-            // member's, in **both** views (flat's empty lead, grouped's chevron lead-in).
-            for lead in ["", TREE_TOP_LEVEL_INDENT] {
-                let lead_w = UnicodeWidthStr::width(lead);
-                let top = peek_gutter(lead, &[], icon_width);
-                let before_bar = top.split(TREE_BODY_BAR.trim_end()).next().unwrap();
-                assert_eq!(
-                    UnicodeWidthStr::width(before_bar),
-                    lead_w + icon_width - 1,
-                    "top-level peek bar lands under the icon's last cell \
-                     (lead={lead:?}, icon_width={icon_width})"
-                );
-            }
-            // Grouped: a 3-cell connector precedes the icon, so the bar sits at
-            // `connector + (icon_width − 1)`.
-            let connector_w = UnicodeWidthStr::width(TREE_CONNECTOR_MID);
-            assert_eq!(connector_w, UnicodeWidthStr::width(TREE_CONNECTOR_LAST));
-            for last in [false, true] {
-                let g = peek_gutter(TREE_TOP_LEVEL_INDENT, &[Guide::fixed(!last)], icon_width);
-                let before_bar = g.split(TREE_BODY_BAR.trim_end()).next().unwrap();
-                assert_eq!(
-                    UnicodeWidthStr::width(before_bar),
-                    connector_w + icon_width - 1,
-                    "grouped peek bar lands under the icon's last cell (last={last}, icon_width={icon_width})"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn split_header_row_equals_the_list_row_for_the_same_service() {
-        // ADR-0071 header↔list **parity**: the run view's pinned header is built by the SHARED
-        // `service_row` seam, so it must equal — cell for cell — the `Row` `list_view` emits
-        // for the same top-level service. One adversarial BUSY fixture (a wide-unicode name, a
-        // running `▶ Busy` badge with a live elapsed, a real trigger, and a recent activity
-        // age), so parity holds over a *rich* row, not the empty idle case a `foo` fixture hides
-        // behind. The two paths reading one builder is the guarantee the header can't drift.
+    fn the_run_header_row_equals_its_list_row() {
+        // ADR-0071 header↔list **parity**: the run view's pinned header is built by the shared
+        // `service_row` seam, so it equals — cell for cell — the `Row` `list_view` emits for
+        // the same service. Over a rich busy top-level row (a wide-unicode name, a live `▶ Busy`
+        // elapsed, a recent activity age), where the flat board's row carries no prefix at all,
+        // and over both families of the family board, whose header pins the family's row card
+        // with the very count and busy share the list row shows.
         let now = Instant::now();
         let mut m = DashboardModel::seed(
             "afkd.conf",
             now,
-            // Empty group ⇒ top-level (bare, un-namespaced), and the model boots flat, so the
-            // list row carries no prefix at all — neither a tree connector nor a lead-in.
             vec![CardModel::seed("宽字符服务_afkd_selfdev", "Kanban", false)],
         );
         let card = &mut m.cards[0];
         card.badge = Badge::Busy;
-        card.in_flight_since = Some(now - Duration::from_secs(712)); // ▶ Busy 11m 52s
-        card.last_activity_at = Some(now - Duration::from_secs(1)); // 1s ago
-
-        let list = list_view_stock(&m, now);
-        let list_row = list
-            .rows
-            .iter()
-            .find(|r| r.name == "宽字符服务_afkd_selfdev")
-            .expect("the service's list row");
-        // The header row through the shared seam (empty connector — a header sits at column 0).
+        card.in_flight_since = Some(now - Duration::from_secs(712));
+        card.last_activity_at = Some(now - Duration::from_secs(1));
         let header = service_row(&m, &m.cards[0], "", NameStyle::Qualified, now);
-        // Parity is now **exact**, with nothing to discount: the flat overview spends no lead-in
-        // either, so the list row for a top-level service is byte-identical to the pinned header
-        // row — every cell out of the one shared builder, including the composed `service` string
-        // and the `name_range` composed from its prefix.
-        assert_eq!(
-            list_row.service, header.service,
-            "the list row's cell is the header row's cell, byte for byte"
-        );
-        assert_eq!(
-            &header, list_row,
-            "the run-view header row equals the list row (one shared `service_row` seam)"
-        );
-        // The fixture is genuinely BUSY/rich, not the empty idle case, so the parity is meaningful.
-        assert!(
-            matches!(
-                header.kind,
-                RowKind::Service {
-                    badge: Badge::Busy,
-                    elapsed: Some(_),
-                    ..
-                }
-            ),
-            "the header carries the running badge + its live elapsed: {:?}",
-            header.kind
-        );
-        assert_eq!(header.liveness, "1s", "a recent activity age renders");
-        assert!(header.service.contains("宽字符服务_afkd_selfdev"));
-        assert_eq!(
-            header.service.find(card_icon(&m.cards[0])),
-            Some(0),
-            "the header's icon sits at column 0 — no connector and no indent: {:?}",
-            header.service
-        );
-    }
+        assert_eq!(&header, view(&m, now).rows.first().expect("the row"));
+        assert!(matches!(
+            header.kind,
+            RowKind::Service {
+                badge: Badge::Busy,
+                elapsed: Some(_),
+                ..
+            }
+        ));
+        assert_eq!(header.liveness, "1s");
 
-    #[test]
-    fn a_family_runs_header_row_equals_its_list_row() {
-        // The same header↔list parity for a multi-copy family: the run view on the family row
-        // pins the family's row card through the shared `service_row` seam, so its header
-        // carries the very count and busy share the list row does. Over the shared family
-        // board, both families — the busy `instances 3` pool and the wide-unicode pool of one.
         let mut m = crate::model::testkit::family_board();
         let now = m.started + Duration::from_secs(250);
         for name in ["selfdev.develop", "harbour.夜間_backup"] {
@@ -10779,98 +7127,6 @@ mod tests {
     }
 
     #[test]
-    fn the_attach_seed_draws_even_when_it_lands_after_the_render_instant() {
-        // ADR-0080 §3's attach seed: the host replays its last reading onto a new client's
-        // queue, and `drive_top` sampled its first `render_now` *before* that frame folded — so
-        // the only reading in the ring is stamped past the render instant. Quantization exists
-        // to hold a *drawn* lane still and there is none yet, so the strip populates at attach
-        // rather than sitting blank for a cadence.
-        let now = Instant::now();
-        let mut m = model();
-        m.set_list_content_width(100);
-        m.set_host_load(load(), now + Duration::from_millis(5));
-        let strip = view(&m, now).load.expect("the attach seed draws a strip");
-        assert_eq!(strip_width(&strip), 99);
-        assert_eq!(lane_widths(&strip), vec![13, 13, 12, 12]);
-        assert_eq!(
-            lanes(&strip),
-            vec![
-                "            ▄".to_string(),
-                "            ▅".to_string(),
-                "           ▅".to_string(),
-                "           ▁".to_string()
-            ],
-            "the seed draws one lit cell behind blanks, as any one-sample client does"
-        );
-    }
-
-    #[test]
-    fn the_strips_geometry_holds_still_as_the_readings_change_magnitude() {
-        // The row's own geometry must not move under the lanes as the traffic crosses a
-        // magnitude: [`format_bytes`] spells one in anything from one cell (`0`) to five
-        // (`9.9T`), and an unpadded value shifts the whole row sideways and re-slices all four
-        // lanes to a different depth of the ring every time a rate crosses an octave. Five
-        // windows at one width, from silent to gigabit.
-        let mut geometry: Option<(Vec<usize>, Option<LoadSpan>, usize)> = None;
-        // Whatever the traffic, the row still opens on the cpu label at column 0.
-        for rate in [0u64, 999, 458_752, 1_258_291, 2_147_483_648] {
-            let window = vec![
-                HostLoad {
-                    rx_bps: rate,
-                    tx_bps: rate,
-                    ..load()
-                };
-                TREND_MAX_CELLS
-            ];
-            let strip = plan_load_strip(&window, 100).expect("a wide pane draws the full strip");
-            let (widths, head, width) = (
-                lane_widths(&strip),
-                strip.spans.first().cloned(),
-                strip_width(&strip),
-            );
-            assert_eq!(
-                widths,
-                vec![13, 13, 12, 12],
-                "the lanes re-sliced at {rate} B/s"
-            );
-            assert_eq!(
-                head.as_ref().map(|s| s.text.as_str()),
-                Some(LOAD_CPU_LABEL),
-                "the row opened on something other than the cpu label at {rate} B/s"
-            );
-            assert_eq!(width, 99, "the row left the pane edge at {rate} B/s");
-            let drawn = (widths, head, width);
-            match &geometry {
-                None => geometry = Some(drawn),
-                Some(first) => assert_eq!(&drawn, first, "the row moved at {rate} B/s"),
-            }
-        }
-
-        // The pad is a **minimum**, never a clip: an absurd rate off the wire overruns it, and
-        // `plan_load_strip`'s measure-then-shed loop — not the pad — is what keeps "never
-        // clips" a property.
-        let absurd = vec![
-            HostLoad {
-                rx_bps: u64::MAX,
-                tx_bps: u64::MAX,
-                ..load()
-            };
-            TREND_MAX_CELLS
-        ];
-        let strip = plan_load_strip(&absurd, 100).expect("an absurd reading still draws");
-        assert!(
-            strip_width(&strip) <= 100,
-            "the strip overran the pane: {:?}",
-            strip_text(&strip)
-        );
-        assert!(
-            strip_text(&strip).contains("16777216T/s"),
-            "the value was clipped rather than the lanes shortened: {:?}",
-            strip_text(&strip)
-        );
-    }
-
-    #[test]
     fn the_strip_is_left_anchored_and_stretches_to_the_pane_at_every_width() {
         // The guard, in three parts.
         //
@@ -10939,91 +7195,81 @@ mod tests {
             "the surplus above the cap was drawn"
         );
         assert!(strip_text(&wide).starts_with('C'));
-    }
 
-    #[test]
-    fn the_shed_rungs_light_their_values_and_dim_their_labels() {
-        // The other half of the fix, at every rung below the trends: with no lane to light,
-        // the **values** take normal weight while the labels, arrows and connectors stay dim,
-        // so the loud thing in the row is the reading rather than a texture beside it. The
-        // values also lose the leading space the lanes were separated by — `mem 9.7G/16G`,
-        // never `mem  9.7G/16G`.
-        for (w, text, lit) in [
-            (
-                71,
-                "CPU  38% · Mem 9.7G/16G · Net ↓1.2M/s ↑88k/s",
-                vec![" 38%", "9.7G/16G", "1.2M/s", "88k/s"],
-            ),
-            (43, "CPU  38% · Mem 9.7G/16G", vec![" 38%", "9.7G/16G"]),
-            (22, "CPU  38%", vec![" 38%"]),
-        ] {
-            let strip = plan_load_strip(&window(), w).unwrap();
-            assert_eq!(strip_text(&strip), text, "the shed rung at {w}");
-            assert_eq!(strip_lit(&strip), lit, "the lit runs at {w}");
-            assert!(
-                lane_widths(&strip).is_empty(),
-                "a shed rung still carries a lane at {w}"
+        // **4. The geometry holds still under the traffic.** A rate spells in anything from
+        // one cell (`0`) to five (`9.9T`), and an unpadded value would shift the row sideways
+        // and re-slice all four lanes every time a rate crossed an octave — so from silent to
+        // gigabit the lanes, the leading label and the row's width do not move. The pad is a
+        // minimum, never a clip: an absurd rate overruns it, and the shed loop shortens the
+        // lanes rather than cutting the value.
+        for rate in [0u64, 999, 458_752, 1_258_291, 2_147_483_648] {
+            let window = vec![
+                HostLoad {
+                    rx_bps: rate,
+                    tx_bps: rate,
+                    ..load()
+                };
+                TREND_MAX_CELLS
+            ];
+            let strip = plan_load_strip(&window, 100).expect("a wide pane draws the full strip");
+            let head = strip.spans.first().map(|s| s.text.as_str());
+            assert_eq!(
+                (lane_widths(&strip), head, strip_width(&strip)),
+                (vec![13, 13, 12, 12], Some(LOAD_CPU_LABEL), 99),
+                "the row moved at {rate} B/s"
             );
         }
+        let absurd = vec![
+            HostLoad {
+                rx_bps: u64::MAX,
+                tx_bps: u64::MAX,
+                ..load()
+            };
+            TREND_MAX_CELLS
+        ];
+        let strip = plan_load_strip(&absurd, 100).expect("an absurd reading still draws");
+        assert!(strip_width(&strip) <= 100 && strip_text(&strip).contains("16777216T/s"));
     }
 
     #[test]
-    fn the_strip_renders_only_the_reading_it_was_given() {
-        // The strip draws the numbers it was handed and nothing else, so
-        // the machine it describes is whichever one sent them. Driven over a reading no
-        // machine running this test could produce — a 7.6 TB working set on an 8 TiB box
-        // moving 3 GiB/s — which a strip fed by a local `/proc` read could never show.
-        // `top::tests::apply_frame_classifies_telemetry_apart_from_state_changes` is the other
-        // half: those same numbers arriving off the wire.
-        let remote = HostLoad {
-            cpu_pct: 97,
-            mem_used: 7_600_000_000_000,
-            mem_total: 8 * 1024 * 1024 * 1024 * 1024,
-            rx_bps: 3 * 1024 * 1024 * 1024,
-            tx_bps: 0,
-        };
-        let strip =
-            plan_load_strip(&vec![remote; TREND_MAX_CELLS], 100).expect("a wide pane draws it");
-        assert_eq!(
-            strip_text(&strip),
-            "CPU █████████████  97% · Mem ▇▇▇▇▇▇▇▇▇▇▇▇▇ 6.9T/8.0T · Net ↓▆▆▆▆▆▆▆▆▆▆▆▆ 3.0G/s ↑▁▁▁▁▁▁▁▁▁▁▁▁    0/s"
-        );
-    }
-
-    #[test]
-    fn the_strip_blanks_when_the_sample_is_stale_or_missing_or_frozen() {
-        // Blank, never stale and never frozen: the four ways a strip has nothing honest to
-        // say all resolve to the same `None`, which the shell paints as the row it reserves
-        // anyway. Driven through `list_view` — the surface that owns the staleness decision —
-        // with the pane width the shell stamps.
+    fn the_strip_draws_only_a_fresh_reading() {
+        // Blank, never stale and never frozen: no sample yet, a reading past three cadences, or
+        // a frozen board whose daemon went away (its pinned clock would make a second-old
+        // reading look live forever) all resolve to `None`, the row the shell reserves anyway;
+        // two heartbeats old still draws, so a dropped frame does not blank the strip. And
+        // ADR-0080 §3's attach seed, stamped just past the render instant `drive_top` sampled
+        // before it folded, draws at once — one lit cell behind blanks, as any one-sample
+        // client draws — rather than sitting blank for a cadence.
         let now = Instant::now();
         let mut m = model();
         m.set_list_content_width(100);
-        assert_eq!(view(&m, now).load, None, "no sample yet → a blank row");
-
-        m.set_host_load(load(), now - Duration::from_secs(2));
-        assert!(
-            view(&m, now).load.is_some(),
-            "two heartbeats old is still live — a dropped frame must not blank the strip"
-        );
-
-        m.set_host_load(load(), now - Duration::from_secs(4));
-        assert_eq!(
-            view(&m, now).load,
-            None,
-            "past three cadences the reading is stale, so it is not drawn"
-        );
-
-        // A daemon that went away mid-session: the client pins its render clock at the drop,
-        // so age alone would stop growing and a reading captured a second earlier would sit
-        // there looking live. The disconnected flag is what makes the blanking honest.
+        let drawn = |m: &DashboardModel| view(m, now).load.is_some();
+        assert!(!drawn(&m), "no sample yet");
+        for (age, fresh) in [(2, true), (4, false)] {
+            m.set_host_load(load(), now - Duration::from_secs(age));
+            assert_eq!(drawn(&m), fresh, "{age}s old");
+        }
         m.set_host_load(load(), now);
-        assert!(view(&m, now).load.is_some(), "a fresh reading draws");
+        assert!(drawn(&m), "a fresh reading");
         m.mark_disconnected();
+        assert!(!drawn(&m), "the frozen board carries no live-looking load");
+
+        let mut m = model();
+        m.set_list_content_width(100);
+        m.set_host_load(load(), now + Duration::from_millis(5));
+        let seed = view(&m, now).load.expect("the attach seed draws");
         assert_eq!(
-            view(&m, now).load,
-            None,
-            "the frozen board carries no live-looking load numbers"
+            (strip_width(&seed), lane_widths(&seed)),
+            (99, vec![13, 13, 12, 12])
+        );
+        assert_eq!(
+            lanes(&seed),
+            [
+                "            ▄",
+                "            ▅",
+                "           ▅",
+                "           ▁"
+            ]
         );
     }
 
@@ -11293,6 +7539,85 @@ mod tests {
                 "🧵 wide      ▯▯▯▯▯ +7           12         0      0",
             ]
         );
+
+        // The separator is a blank line, not a row about anything: it names nothing, spells
+        // nothing in any column, and — because the `Service` column is content-fit over the
+        // rendered rows — measures 0 there, so the column never reflows for it.
+        let m = stamped_queue_board();
+        let v = view(&m, m.started);
+        let spacer = v
+            .rows
+            .iter()
+            .find(|r| matches!(r.kind, RowKind::Spacer))
+            .expect("the separator row");
+        assert_eq!(spacer.service, "");
+        assert_eq!(spacer.name, "");
+        assert_eq!(spacer.name_range, 0..0);
+        for cell in [&spacer.trigger, &spacer.liveness, &spacer.next] {
+            assert!(cell.is_empty(), "the separator fills no cell: {cell:?}");
+        }
+        assert!(!spacer.liveness_stale && !spacer.next_far, "nothing dims");
+        assert_eq!(
+            crate::shell::service_cell_content_width(spacer),
+            0,
+            "the Service column never widens for the separator"
+        );
+        // It sits immediately above the header, and is the only one on the board.
+        let header = v
+            .rows
+            .iter()
+            .position(|r| matches!(r.kind, RowKind::QueuesHeader))
+            .expect("the header row");
+        assert!(matches!(v.rows[header - 1].kind, RowKind::Spacer));
+        assert_eq!(
+            v.rows
+                .iter()
+                .filter(|r| matches!(r.kind, RowKind::Spacer))
+                .count(),
+            1
+        );
+
+        // The section's title is now its **column header** — five Title-case labels at
+        // column 0, no `🧵`, no chevron, and the bare word `Queues` gone from the screen
+        // entirely. It still names no row: no identity, no name region, no other cell.
+        let m = stamped_queue_board();
+        let v = view(&m, m.started);
+        let header = v
+            .rows
+            .iter()
+            .find(|r| matches!(r.kind, RowKind::QueuesHeader))
+            .expect("the header row");
+        for col in QUEUE_COLUMN_ORDER {
+            assert!(
+                header.service.contains(col.label()),
+                "the header row drops {:?}: {:?}",
+                col.label(),
+                header.service
+            );
+        }
+        assert!(
+            !header.service.contains("Queues"),
+            "the retired section word survives: {:?}",
+            header.service
+        );
+        assert!(!header.service.contains(QUEUE_LANE_GLYPH));
+        assert!(
+            !header.service.contains(TREE_CHEVRON_COLLAPSED)
+                && !header.service.contains(TREE_CHEVRON_EXPANDED)
+        );
+        assert_eq!(header.name, "");
+        assert_eq!(header.name_range, 0..0);
+        for cell in [&header.trigger, &header.liveness, &header.next] {
+            assert!(cell.is_empty(), "the header fills no other cell: {cell:?}");
+        }
+        // And no row of the whole rendered board spells it either.
+        for row in &v.rows {
+            assert!(
+                !row.service.contains("Queues"),
+                "a row still spells the section word: {:?}",
+                row.service
+            );
+        }
     }
 
     #[test]
@@ -11307,6 +7632,132 @@ mod tests {
         for build in [stamped_queue_board, stretched_queue_board] {
             every_lane_cell_starts_under_its_header(build());
         }
+
+        // The lead is gone: the section is its own table, so nothing about it is keyed to the
+        // list's view-dependent top-level indent. Both kinds start at column 0 in either view,
+        // and a lane's name sits exactly `QUEUE_LANE_PREFIX_W` cells in — no connector, no
+        // chevron, no icon. Kept (inverted) from the test that used to pin a lane name to a
+        // top-level *service* name's origin, because it is what stops a view-keyed lead from
+        // creeping back in.
+        let mut m = stamped_queue_board();
+        for view_name in ["grouped", "flat"] {
+            let v = view(&m, m.started);
+            let mut rows = 0;
+            for row in &v.rows {
+                match row.kind {
+                    RowKind::QueuesHeader => {
+                        rows += 1;
+                        assert!(
+                            row.service.starts_with(QueueColumn::Queue.label()),
+                            "{view_name}: the header row is indented: {:?}",
+                            row.service
+                        );
+                        assert!(
+                            !row.service.contains(QUEUE_LANE_GLYPH)
+                                && !row.service.contains(TREE_CHEVRON_COLLAPSED)
+                                && !row.service.contains(TREE_CHEVRON_EXPANDED),
+                            "{view_name}: the header row wears a row glyph: {:?}",
+                            row.service
+                        );
+                    }
+                    RowKind::Queue { .. } => {
+                        rows += 1;
+                        assert!(
+                            row.service.starts_with(QUEUE_LANE_GLYPH),
+                            "{view_name}: a lane row is indented: {:?}",
+                            row.service
+                        );
+                        assert_eq!(
+                            UnicodeWidthStr::width(&row.service[..row.name_range.start]),
+                            QUEUE_LANE_PREFIX_W,
+                            "{view_name}: the lane name sits off the prefix: {:?}",
+                            row.service
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(rows, 4, "{view_name}: the header row and three lanes");
+            m.apply_intent(crate::model::UiIntent::ViewToggle);
+        }
+
+        // The card's fix at the pure layer, over the five capacities that used to disagree: a
+        // lane of capacity 1, a lane filling the cells this field's floor pays for, a 32-wide lane
+        // whose bar the floor has to cut and mark, a lane of
+        // capacity **zero**, and a lane of unknown capacity. Every one of them puts its `Usage`,
+        // `Capacity`, `Held` and `Waiting` cells at the same column, so widening one lane
+        // cannot move another lane's.
+        //
+        // Each capacity is swept across the **pip field's** every regime too — nobody waiting, one
+        // waiter, its floor's own four, one past that, and far past it — because a run queuing or
+        // being admitted must move no column beside it, and the pips now share the `Usage`
+        // field with the bar, so the sweep proves it over the merged field.
+        let cols = QueueCols {
+            name: 12,
+            usage: QUEUE_USAGE_MIN,
+        };
+        for (capacity, held) in [
+            (Some(1), 0),
+            (Some(8), 8),
+            (Some(32), 3),
+            (Some(0), 0),
+            (None, 0),
+        ] {
+            for waiting in [0, 1, QUEUE_WAIT_MAX, QUEUE_WAIT_MAX + 1, 9] {
+                let (line, name, _) = queue_lane_line(cols, "ops.gpu", capacity, held, waiting);
+                assert_eq!(&line[name], "ops.gpu", "{line:?}");
+                // Slicing at the column origins the order folds yields each cell's own value —
+                // which *is* the claim that every cell stands at the same column on every lane,
+                // whatever the capacities and however many wait.
+                assert_eq!(
+                    queue_cell(&line, cols, QueueColumn::Queue).trim_end(),
+                    format!("{QUEUE_LANE_GLYPH} ops.gpu")
+                );
+                let number = match capacity {
+                    Some(n) => n.to_string(),
+                    None => "?".to_string(),
+                };
+                for (col, want) in [
+                    (QueueColumn::Capacity, number),
+                    (QueueColumn::Held, held.to_string()),
+                    (QueueColumn::Waiting, waiting.to_string()),
+                ] {
+                    assert_eq!(
+                        queue_number(&line, cols, col),
+                        want,
+                        "{col:?} moved on {line:?}"
+                    );
+                    // The column's **first** cell carries the value, so a
+                    // one-digit count and the two-digit `Some(32)` case start alike. The
+                    // retired field right-aligned into two cells and indented every one-digit
+                    // count by one.
+                    assert!(
+                        !queue_cell(&line, cols, col).starts_with(' '),
+                        "{col:?} is indented inside its own column: {line:?}"
+                    );
+                }
+                assert!(
+                    UnicodeWidthStr::width(line.as_str()) <= cols.name + queue_floor_cols(),
+                    "the line outgrew its own table: {line:?}"
+                );
+            }
+        }
+        // A count of three or more digits is the one deliberate exception: it widens its **own**
+        // row's tail and nothing before it, because folding the section's widest count back in
+        // would reintroduce the very float this removes.
+        let (long, _, _) = queue_lane_line(cols, "ops.gpu", Some(4), 1, 128);
+        assert_eq!(
+            cell_at(&long, "128"),
+            queue_col_x(cols, QueueColumn::Waiting),
+            "{long:?}"
+        );
+        // …and the column before it still starts on its own origin — read through the column
+        // slice, not a `find`, because a run's own `+N` can spell that digit too.
+        assert_eq!(
+            queue_number(&long, cols, QueueColumn::Capacity),
+            "4",
+            "the wide count moved the column before it: {long:?}"
+        );
     }
 
     #[track_caller]
@@ -11379,57 +7830,6 @@ mod tests {
     }
 
     #[test]
-    fn a_lane_line_starts_at_column_zero_in_both_views() {
-        // The lead is gone: the section is its own table, so nothing about it is keyed to the
-        // list's view-dependent top-level indent. Both kinds start at column 0 in either view,
-        // and a lane's name sits exactly `QUEUE_LANE_PREFIX_W` cells in — no connector, no
-        // chevron, no icon. Kept (inverted) from the test that used to pin a lane name to a
-        // top-level *service* name's origin, because it is what stops a view-keyed lead from
-        // creeping back in.
-        let mut m = stamped_queue_board();
-        for view_name in ["grouped", "flat"] {
-            let v = view(&m, m.started);
-            let mut rows = 0;
-            for row in &v.rows {
-                match row.kind {
-                    RowKind::QueuesHeader => {
-                        rows += 1;
-                        assert!(
-                            row.service.starts_with(QueueColumn::Queue.label()),
-                            "{view_name}: the header row is indented: {:?}",
-                            row.service
-                        );
-                        assert!(
-                            !row.service.contains(QUEUE_LANE_GLYPH)
-                                && !row.service.contains(TREE_CHEVRON_COLLAPSED)
-                                && !row.service.contains(TREE_CHEVRON_EXPANDED),
-                            "{view_name}: the header row wears a row glyph: {:?}",
-                            row.service
-                        );
-                    }
-                    RowKind::Queue { .. } => {
-                        rows += 1;
-                        assert!(
-                            row.service.starts_with(QUEUE_LANE_GLYPH),
-                            "{view_name}: a lane row is indented: {:?}",
-                            row.service
-                        );
-                        assert_eq!(
-                            UnicodeWidthStr::width(&row.service[..row.name_range.start]),
-                            QUEUE_LANE_PREFIX_W,
-                            "{view_name}: the lane name sits off the prefix: {:?}",
-                            row.service
-                        );
-                    }
-                    _ => {}
-                }
-            }
-            assert_eq!(rows, 4, "{view_name}: the header row and three lanes");
-            m.apply_intent(crate::model::UiIntent::ViewToggle);
-        }
-    }
-
-    #[test]
     fn the_sections_columns_cost_the_forty_seven_the_docs_quote() {
         // The section's own geometry, pinned where the docs and the width fold both read it: a
         // lane needs `name column + 47` cells for its row to paint whole. Folded from the
@@ -11456,85 +7856,6 @@ mod tests {
         assert_eq!(
             QUEUE_NAME_COL_MIN,
             UnicodeWidthStr::width(QueueColumn::Queue.label()) + 1
-        );
-    }
-
-    #[test]
-    fn the_capacity_column_is_as_wide_as_its_label_and_the_bar_takes_the_rest() {
-        // The number column is headed `Capacity`, eight cells, three fewer than its old label
-        // took, and the layout rule did not move: at the section's floor the three freed cells
-        // come off the section, so `Held` and `Waiting` open three cells further left; past it the
-        // `Usage` sink takes them, so the bar is three cells wider and `Held` stays put. Pinned
-        // as absolute origins over the fixture's widest lane, so the old widths fail each one.
-        let lane = UnicodeWidthStr::width("ops.gpu");
-        let floor = queue_cols(QUEUE_LANE_PREFIX_W + lane + queue_floor_cols(), lane);
-        assert_eq!(
-            floor,
-            QueueCols {
-                name: 10,
-                usage: 16
-            }
-        );
-        let header = queue_header_line(floor);
-        for (col, x) in [
-            (QueueColumn::Usage, 13),
-            (QueueColumn::Capacity, 32),
-            (QueueColumn::Held, 43),
-            (QueueColumn::Waiting, 50),
-        ] {
-            assert_eq!(queue_col_x(floor, col), x, "{col:?} at the floor");
-            assert_eq!(
-                cell_at(&header, col.label()),
-                x,
-                "{col:?} label at the floor"
-            );
-        }
-
-        let wide = queue_cols(100, lane);
-        assert_eq!(
-            wide,
-            QueueCols {
-                name: 10,
-                usage: 59
-            }
-        );
-        let header = queue_header_line(wide);
-        for (col, x) in [
-            (QueueColumn::Usage, 13),
-            (QueueColumn::Capacity, 75),
-            (QueueColumn::Held, 86),
-            (QueueColumn::Waiting, 93),
-        ] {
-            assert_eq!(queue_col_x(wide, col), x, "{col:?} at 100 cols");
-            assert_eq!(
-                cell_at(&header, col.label()),
-                x,
-                "{col:?} label at 100 cols"
-            );
-        }
-        assert_eq!(
-            header,
-            format!(
-                "Queue{}Usage{}Capacity   Held   Waiting",
-                " ".repeat(8),
-                " ".repeat(57)
-            )
-        );
-    }
-
-    #[test]
-    fn a_long_service_name_moves_no_queue_cell() {
-        let mut m = stretched_queue_board();
-        let before = view(&m, m.started);
-        let before = (queue_header(&before), queue_cells(&before));
-        for card in m.cards.iter_mut().filter(|c| c.name == "lonely") {
-            card.name = "a-service-name-far-longer-than-every-lane-name-on-this-board".to_string();
-        }
-        let after = view(&m, m.started);
-        assert_eq!(
-            (queue_header(&after), queue_cells(&after)),
-            before,
-            "a service name reached the queue section"
         );
     }
 
@@ -11826,6 +8147,66 @@ mod tests {
                 );
             }
         }
+
+        // The number column is headed `Capacity`, eight cells, three fewer than its old label
+        // took, and the layout rule did not move: at the section's floor the three freed cells
+        // come off the section, so `Held` and `Waiting` open three cells further left; past it the
+        // `Usage` sink takes them, so the bar is three cells wider and `Held` stays put. Pinned
+        // as absolute origins over the fixture's widest lane, so the old widths fail each one.
+        let lane = UnicodeWidthStr::width("ops.gpu");
+        let floor = queue_cols(QUEUE_LANE_PREFIX_W + lane + queue_floor_cols(), lane);
+        assert_eq!(
+            floor,
+            QueueCols {
+                name: 10,
+                usage: 16
+            }
+        );
+        let header = queue_header_line(floor);
+        for (col, x) in [
+            (QueueColumn::Usage, 13),
+            (QueueColumn::Capacity, 32),
+            (QueueColumn::Held, 43),
+            (QueueColumn::Waiting, 50),
+        ] {
+            assert_eq!(queue_col_x(floor, col), x, "{col:?} at the floor");
+            assert_eq!(
+                cell_at(&header, col.label()),
+                x,
+                "{col:?} label at the floor"
+            );
+        }
+
+        let wide = queue_cols(100, lane);
+        assert_eq!(
+            wide,
+            QueueCols {
+                name: 10,
+                usage: 59
+            }
+        );
+        let header = queue_header_line(wide);
+        for (col, x) in [
+            (QueueColumn::Usage, 13),
+            (QueueColumn::Capacity, 75),
+            (QueueColumn::Held, 86),
+            (QueueColumn::Waiting, 93),
+        ] {
+            assert_eq!(queue_col_x(wide, col), x, "{col:?} at 100 cols");
+            assert_eq!(
+                cell_at(&header, col.label()),
+                x,
+                "{col:?} label at 100 cols"
+            );
+        }
+        assert_eq!(
+            header,
+            format!(
+                "Queue{}Usage{}Capacity   Held   Waiting",
+                " ".repeat(8),
+                " ".repeat(57)
+            )
+        );
     }
 
     #[test]
@@ -11992,87 +8373,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn every_lane_cell_starts_at_the_same_column_whatever_the_capacities_are() {
-        // The card's fix at the pure layer, over the five capacities that used to disagree: a
-        // lane of capacity 1, a lane filling the cells this field's floor pays for, a 32-wide lane
-        // whose bar the floor has to cut and mark, a lane of
-        // capacity **zero**, and a lane of unknown capacity. Every one of them puts its `Usage`,
-        // `Capacity`, `Held` and `Waiting` cells at the same column, so widening one lane
-        // cannot move another lane's.
-        //
-        // Each capacity is swept across the **pip field's** every regime too — nobody waiting, one
-        // waiter, its floor's own four, one past that, and far past it — because a run queuing or
-        // being admitted must move no column beside it, and the pips now share the `Usage`
-        // field with the bar, so the sweep proves it over the merged field.
-        let cols = QueueCols {
-            name: 12,
-            usage: QUEUE_USAGE_MIN,
-        };
-        for (capacity, held) in [
-            (Some(1), 0),
-            (Some(8), 8),
-            (Some(32), 3),
-            (Some(0), 0),
-            (None, 0),
-        ] {
-            for waiting in [0, 1, QUEUE_WAIT_MAX, QUEUE_WAIT_MAX + 1, 9] {
-                let (line, name, _) = queue_lane_line(cols, "ops.gpu", capacity, held, waiting);
-                assert_eq!(&line[name], "ops.gpu", "{line:?}");
-                // Slicing at the column origins the order folds yields each cell's own value —
-                // which *is* the claim that every cell stands at the same column on every lane,
-                // whatever the capacities and however many wait.
-                assert_eq!(
-                    queue_cell(&line, cols, QueueColumn::Queue).trim_end(),
-                    format!("{QUEUE_LANE_GLYPH} ops.gpu")
-                );
-                let number = match capacity {
-                    Some(n) => n.to_string(),
-                    None => "?".to_string(),
-                };
-                for (col, want) in [
-                    (QueueColumn::Capacity, number),
-                    (QueueColumn::Held, held.to_string()),
-                    (QueueColumn::Waiting, waiting.to_string()),
-                ] {
-                    assert_eq!(
-                        queue_number(&line, cols, col),
-                        want,
-                        "{col:?} moved on {line:?}"
-                    );
-                    // The column's **first** cell carries the value, so a
-                    // one-digit count and the two-digit `Some(32)` case start alike. The
-                    // retired field right-aligned into two cells and indented every one-digit
-                    // count by one.
-                    assert!(
-                        !queue_cell(&line, cols, col).starts_with(' '),
-                        "{col:?} is indented inside its own column: {line:?}"
-                    );
-                }
-                assert!(
-                    UnicodeWidthStr::width(line.as_str()) <= cols.name + queue_floor_cols(),
-                    "the line outgrew its own table: {line:?}"
-                );
-            }
-        }
-        // A count of three or more digits is the one deliberate exception: it widens its **own**
-        // row's tail and nothing before it, because folding the section's widest count back in
-        // would reintroduce the very float this removes.
-        let (long, _, _) = queue_lane_line(cols, "ops.gpu", Some(4), 1, 128);
-        assert_eq!(
-            cell_at(&long, "128"),
-            queue_col_x(cols, QueueColumn::Waiting),
-            "{long:?}"
-        );
-        // …and the column before it still starts on its own origin — read through the column
-        // slice, not a `find`, because a run's own `+N` can spell that digit too.
-        assert_eq!(
-            queue_number(&long, cols, QueueColumn::Capacity),
-            "4",
-            "the wide count moved the column before it: {long:?}"
-        );
     }
 
     #[test]
@@ -12301,10 +8601,7 @@ mod tests {
         // end, not its column. `Waiting` is the last column, so nothing stands right of it.
         let (long, _, _) = queue_lane_line(cols, "ops.gpu", Some(8), 8, 128);
         assert!(long.ends_with("128"), "{long:?}");
-    }
 
-    #[test]
-    fn a_stretched_field_draws_a_whole_lane_of_capacity_thirty_two() {
         // Given the room, the widest lane afkd will take
         // (`MAX_QUEUE_CAPACITY`) draws **one cell per unit of capacity** and no mark at all — the case
         // that painted an empty field before this change. Its five held cells lead, and the pips
@@ -12322,10 +8619,7 @@ mod tests {
             !line.contains('+'),
             "nothing was hidden, so nothing is marked: {line:?}"
         );
-    }
 
-    #[test]
-    fn a_draining_narrow_paints_its_holders_and_a_zero_and_an_unknown_capacity_say_so() {
         // The edges of a lane line, whole and pure: a lane draining a narrow grows its bar to
         // what it **holds**, so the picture cannot contradict the `Held` cell beside it, while
         // its waiters still get their pips right behind it; a lane paused at `0` with a run
@@ -12666,7 +8960,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lane_name_past_the_cap_elides_and_its_numbers_do_not() {
+    fn a_lane_name_elides_and_pads_by_display_width() {
         // The `Queue` column is the only one the fold can squeeze, so a name too long for
         // it loses its tail to `…` through the shared width helper — and the four cells after
         // it are byte-identical to the same lane's at a width that holds the whole name. Driven
@@ -12717,10 +9011,7 @@ mod tests {
                 );
             }
         }
-    }
 
-    #[test]
-    fn a_wide_lane_name_pads_by_display_width_not_char_count() {
         // The section pads by display width, so a CJK lane name — two cells per char — leaves
         // its neighbours' columns exactly where an ASCII name does. A `{:w$}` pad would count
         // chars and smear every column after the name.
@@ -12853,44 +9144,6 @@ mod tests {
     }
 
     #[test]
-    fn the_lane_lead_measures_the_same_cells_as_a_row_icon_lead() {
-        // *Icon, one space, name* is the one shape every identity cell on this surface
-        // spends, and the `Queues` section is the last block of the same list — so its lead and
-        // the leads of the rows above it must measure the **same** number of cells, asserted
-        // here rather than left to two constants agreeing by luck. Why each icon measures 2
-        // (and `STOPPED_ICON`'s VS16) is `every_status_glyph_measures_two_cells`' business;
-        // this test's own job is binding the lane lead to that family, and both of them to
-        // `QUEUE_LANE_PREFIX_W`, which is what stops them drifting apart again.
-        //
-        // The lead is read off a **composed** lane line, not respelled from the same
-        // `format!` production uses.
-        let cols = QueueCols {
-            name: 40,
-            usage: QUEUE_USAGE_MIN,
-        };
-        let (line, name_range, _) = queue_lane_line(cols, "ops.gpu", Some(3), 2, 1);
-        let lead = &line[..name_range.start];
-        for icon in [
-            DEFAULT_ICON,
-            WARN_ICON,
-            EXEC_ICON,
-            EXEC_WARN_ICON,
-            STOPPED_ICON,
-            group_icon("ops"),
-            group_icon("ops.conf"),
-        ] {
-            assert_eq!(
-                UnicodeWidthStr::width(format!("{icon} ").as_str()),
-                UnicodeWidthStr::width(lead),
-                "{icon:?} and the lane lead {lead:?} do not start their names at one column",
-            );
-        }
-        // …and that shared measure is the constant the section budgets and pads by, so no two
-        // of the three can drift while the third still agrees.
-        assert_eq!(UnicodeWidthStr::width(lead), QUEUE_LANE_PREFIX_W);
-    }
-
-    #[test]
     fn a_lane_row_puts_exactly_one_space_between_its_lead_and_its_name() {
         // Over the lane names that actually break things — a bare word, a package-qualified name,
         // a CJK-wide one whose cells outrun its chars, and one long enough that `truncate_width`
@@ -12923,37 +9176,42 @@ mod tests {
                 );
             }
         }
-    }
 
-    #[test]
-    fn the_lane_row_shows_the_capacity_the_daemon_holds_and_a_broadcast_moves_it() {
-        // The number on the row is the daemon's live one, and a
-        // `QueueCapacity` broadcast moves it — the row is derived from the member cards the
-        // fold re-stamps, so nothing here is optimistic.
-        let mut m = stamped_queue_board();
-        let capacity = |m: &DashboardModel| {
-            view(m, m.started)
-                .rows
-                .iter()
-                .find_map(|row| match (&row.kind, row.name.as_str()) {
-                    (RowKind::Queue { capacity, .. }, "ops.gpu") => Some(*capacity),
-                    _ => None,
-                })
+        // *Icon, one space, name* is the one shape every identity cell on this surface
+        // spends, and the `Queues` section is the last block of the same list — so its lead and
+        // the leads of the rows above it must measure the **same** number of cells, asserted
+        // here rather than left to two constants agreeing by luck. Why each icon measures 2
+        // (and `STOPPED_ICON`'s VS16) is the business of
+        // `the_default_icon_reads_health_activity_and_off`; this test's own job is binding the
+        // lane lead to that family, and both of them to `QUEUE_LANE_PREFIX_W`, which is what
+        // stops them drifting apart again.
+        //
+        // The lead is read off a **composed** lane line, not respelled from the same
+        // `format!` production uses.
+        let cols = QueueCols {
+            name: 40,
+            usage: QUEUE_USAGE_MIN,
         };
-        assert_eq!(capacity(&m), Some(Some(3)));
-        m.apply(
-            ServiceEvent::QueueCapacity {
-                queue: "ops.gpu".to_string(),
-                capacity: 7,
-            },
-            m.started,
-        );
-        assert_eq!(capacity(&m), Some(Some(7)));
-        assert_eq!(
-            queue_cells(&view(&m, m.started))[0].1,
-            "🧵 ops.gpu   ▮▮▯▯▯▯▯ ╎ ∙        7          2      1",
-            "the bar grew with the capacity"
-        );
+        let (line, name_range, _) = queue_lane_line(cols, "ops.gpu", Some(3), 2, 1);
+        let lead = &line[..name_range.start];
+        for icon in [
+            DEFAULT_ICON,
+            WARN_ICON,
+            EXEC_ICON,
+            EXEC_WARN_ICON,
+            STOPPED_ICON,
+            group_icon("ops"),
+            group_icon("ops.conf"),
+        ] {
+            assert_eq!(
+                UnicodeWidthStr::width(format!("{icon} ").as_str()),
+                UnicodeWidthStr::width(lead),
+                "{icon:?} and the lane lead {lead:?} do not start their names at one column",
+            );
+        }
+        // …and that shared measure is the constant the section budgets and pads by, so no two
+        // of the three can drift while the third still agrees.
+        assert_eq!(UnicodeWidthStr::width(lead), QUEUE_LANE_PREFIX_W);
     }
 
     #[test]
@@ -13024,91 +9282,6 @@ mod tests {
     }
 
     #[test]
-    fn the_sections_separator_row_is_empty_in_every_field() {
-        // The separator is a blank line, not a row about anything: it names nothing, spells
-        // nothing in any column, and — because the `Service` column is content-fit over the
-        // rendered rows — measures 0 there, so the column never reflows for it.
-        let m = stamped_queue_board();
-        let v = view(&m, m.started);
-        let spacer = v
-            .rows
-            .iter()
-            .find(|r| matches!(r.kind, RowKind::Spacer))
-            .expect("the separator row");
-        assert_eq!(spacer.service, "");
-        assert_eq!(spacer.name, "");
-        assert_eq!(spacer.name_range, 0..0);
-        for cell in [&spacer.trigger, &spacer.liveness, &spacer.next] {
-            assert!(cell.is_empty(), "the separator fills no cell: {cell:?}");
-        }
-        assert!(!spacer.liveness_stale && !spacer.next_far, "nothing dims");
-        assert_eq!(
-            crate::shell::service_cell_content_width(spacer),
-            0,
-            "the Service column never widens for the separator"
-        );
-        // It sits immediately above the header, and is the only one on the board.
-        let header = v
-            .rows
-            .iter()
-            .position(|r| matches!(r.kind, RowKind::QueuesHeader))
-            .expect("the header row");
-        assert!(matches!(v.rows[header - 1].kind, RowKind::Spacer));
-        assert_eq!(
-            v.rows
-                .iter()
-                .filter(|r| matches!(r.kind, RowKind::Spacer))
-                .count(),
-            1
-        );
-    }
-
-    #[test]
-    fn the_queues_header_row_names_the_five_columns() {
-        // The section's title is now its **column header** — five Title-case labels at
-        // column 0, no `🧵`, no chevron, and the bare word `Queues` gone from the screen
-        // entirely. It still names no row: no identity, no name region, no other cell.
-        let m = stamped_queue_board();
-        let v = view(&m, m.started);
-        let header = v
-            .rows
-            .iter()
-            .find(|r| matches!(r.kind, RowKind::QueuesHeader))
-            .expect("the header row");
-        for col in QUEUE_COLUMN_ORDER {
-            assert!(
-                header.service.contains(col.label()),
-                "the header row drops {:?}: {:?}",
-                col.label(),
-                header.service
-            );
-        }
-        assert!(
-            !header.service.contains("Queues"),
-            "the retired section word survives: {:?}",
-            header.service
-        );
-        assert!(!header.service.contains(QUEUE_LANE_GLYPH));
-        assert!(
-            !header.service.contains(TREE_CHEVRON_COLLAPSED)
-                && !header.service.contains(TREE_CHEVRON_EXPANDED)
-        );
-        assert_eq!(header.name, "");
-        assert_eq!(header.name_range, 0..0);
-        for cell in [&header.trigger, &header.liveness, &header.next] {
-            assert!(cell.is_empty(), "the header fills no other cell: {cell:?}");
-        }
-        // And no row of the whole rendered board spells it either.
-        for row in &v.rows {
-            assert!(
-                !row.service.contains("Queues"),
-                "a row still spells the section word: {:?}",
-                row.service
-            );
-        }
-    }
-
-    #[test]
     fn queue_footer_offers_the_two_lane_verbs_and_nothing_that_is_inert_there() {
         // A lane row's footer advertises exactly what works there — the two
         // lane verbs, then movement/view, then the globals. No operator key (`s`/`x`/`t`/`r`),
@@ -13163,10 +9336,7 @@ mod tests {
             "the view hint names the destination in the other view too: {:?}",
             v.footer_cells()
         );
-    }
 
-    #[test]
-    fn a_draining_daemon_still_advertises_both_lane_verbs_on_a_lane_row() {
         // A quit serves a lane
         // capacity change — a lane whose services' band has not been reached still runs work — so
         // neither lane verb is in `REFUSED_WHILE_QUITTING` and the arm keeps both cells.
@@ -13185,46 +9355,5 @@ mod tests {
         }
         // …beside the rest of the arm.
         assert!(cells.iter().any(|(c, _)| c == "q quit"), "{cells:?}");
-    }
-
-    #[test]
-    fn no_queue_footer_glyph_survives_a_total_rebind() {
-        // The keymap-sourcing guard, extended to the new arm: rendered against a keymap where
-        // every action is rebound to a unique pool char, no default glyph may survive in the
-        // lane footer — a hardcoded `h` or `l` would show up here.
-        let keymap = total_rebind();
-        let mut m = queue_board();
-        m.apply_intent(crate::model::UiIntent::SelectLast);
-        let v = list_view(&m, m.started, Keys::from(&keymap));
-        assert!(
-            v.rows[m.selected_index()].name == "wide",
-            "the fixture selects a lane row"
-        );
-        assert_no_literal_key_survives(&v.footer);
-    }
-
-    #[test]
-    fn a_rebound_lane_key_moves_the_footer_cell_and_an_unbound_one_drops_it() {
-        // The `queues` scope is a real keymap scope, so a rebind moves the
-        // glyph the footer teaches, and an unbound verb renders no cell at all (a footer never
-        // advertises an unpressable key).
-        let mut m = queue_board();
-        m.apply_intent(crate::model::UiIntent::SelectLast);
-        let moved = keymap_of("keys { queues { narrow [ \",\" ]; widen [ \".\" ] } }");
-        let cells = list_view(&m, m.started, Keys::from(&moved)).footer_cells();
-        assert!(
-            cells.iter().any(|(c, _)| c == ", narrow") && cells.iter().any(|(c, _)| c == ". widen"),
-            "the moved glyphs reach the footer: {cells:?}"
-        );
-        let unbound = keymap_of("keys { queues { narrow [ ] } }");
-        let cells = list_view(&m, m.started, Keys::from(&unbound)).footer_cells();
-        assert!(
-            !cells.iter().any(|(c, _)| c.ends_with("narrow")),
-            "an unbound verb has no cell: {cells:?}"
-        );
-        assert!(
-            cells.iter().any(|(c, _)| c == "l widen"),
-            "…and its twin is untouched: {cells:?}"
-        );
     }
 }

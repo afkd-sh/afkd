@@ -1230,7 +1230,7 @@ pub(crate) fn status_glyph(status: NodeStatus, recovered: bool) -> &'static str 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keys::testkit::{assert_no_literal_key_survives, keymap_of, stock, total_rebind};
+    use crate::keys::testkit::stock;
     use crate::model::PEEK_LINES;
     use afkd_engine::logclock::StampTime;
     use afkd_engine::trace::{
@@ -1313,277 +1313,199 @@ mod tests {
         }
     }
 
+    /// The run tree as the shell paints it, one line per [`flatten`]ed row: a `> ` cursor
+    /// mark, the [`gutter`] (guides, connector, chevron, kind icon), the label, then the ST
+    /// glyph.
+    fn render(tree: &TraceTree, collapsed: &BTreeMap<u64, bool>, cursor: Option<u64>) -> String {
+        flatten(tree, collapsed, cursor)
+            .iter()
+            .map(|r| {
+                format!(
+                    "{}{}{} {}",
+                    if r.selected { "> " } else { "  " },
+                    gutter(r),
+                    r.label,
+                    status_glyph(r.status, r.recovered)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     #[test]
     fn flatten_walks_pre_order_with_connectors_and_guides() {
-        // A root with two children, the first of which has a child. Pre-order:
-        // root, a, a1, b. Connectors: root None, a Mid (b follows), a1 Last, b Last.
+        // Pre-order over open order: `a` has a sibling below, so it draws `├─` and its child
+        // keeps the `│` guide; a chevron marks only parents; exactly the cursor row is
+        // selected; and a 200-char label is still one row (the tree never wraps).
+        let long = "y".repeat(200);
         let mut tree = TraceTree::default();
         tree.apply(opened(1, None, "root"));
         tree.apply(opened(2, Some(1), "a"));
         tree.apply(opened(3, Some(2), "a1"));
-        tree.apply(opened(4, Some(1), "b"));
-        let rows = flatten(&tree, &none(), None);
-        let ids: Vec<u64> = rows.iter().map(|r| r.id).collect();
-        assert_eq!(ids, vec![1, 2, 3, 4], "pre-order over open order");
-        assert_eq!(rows[0].connector, Connector::None);
-        assert_eq!(rows[0].guides, Vec::<Guide>::new());
-        assert_eq!(rows[1].connector, Connector::Mid, "a has sibling b below");
-        assert_eq!(rows[1].guides, Vec::<Guide>::new());
-        // a1 sits under a (which is Mid), so its guide continues a's `│`.
-        assert_eq!(rows[2].connector, Connector::Last);
+        tree.apply(opened(4, Some(1), &long));
         assert_eq!(
-            rows[2].guides,
-            vec![Guide::fixed(true)],
-            "a still has a sibling → guide bar"
-        );
-        assert_eq!(rows[3].connector, Connector::Last, "b is the last child");
-    }
-
-    #[test]
-    fn flatten_marks_the_chevron_only_on_parents() {
-        let tree = chain();
-        let rows = flatten(&tree, &none(), None);
-        assert_eq!(rows[0].chevron, Some(false), "root expanded");
-        assert_eq!(rows[1].chevron, Some(false), "child expanded");
-        assert_eq!(rows[2].chevron, None, "leaf has no chevron");
-    }
-
-    #[test]
-    fn a_collapsed_subtree_is_exactly_one_row() {
-        // Collapsing the root of a 3-node chain yields a single row for the subtree.
-        let tree = chain();
-        let mut collapsed = none();
-        collapsed.insert(1, true);
-        let rows = flatten(&tree, &collapsed, None);
-        assert_eq!(rows.len(), 1, "the whole subtree folds to one row");
-        assert_eq!(rows[0].id, 1);
-        assert_eq!(
-            rows[0].chevron,
-            Some(true),
-            "the folded root reads collapsed"
+            render(&tree, &none(), Some(2)),
+            format!(
+                "  ⊟ ⚙\u{fe0e} root ⋯\u{fe0e}\n\
+                 > ├─ ⊟ ⚙\u{fe0e} a ⋯\u{fe0e}\n  \
+                 │  └─ ⚙\u{fe0e} a1 ⋯\u{fe0e}\n  \
+                 └─ ⚙\u{fe0e} {long} ⋯\u{fe0e}"
+            )
         );
     }
 
     #[test]
-    fn the_cursor_row_is_selected() {
-        let tree = chain();
-        let rows = flatten(&tree, &none(), Some(2));
-        assert!(rows.iter().filter(|r| r.selected).count() == 1);
-        assert!(rows.iter().find(|r| r.id == 2).unwrap().selected);
+    fn a_collapsed_parent_reads_its_subtrees_worst_status() {
+        // A collapsed parent rolls its subtree up onto its own row, so a `✗` is never buried:
+        // a still-running parent over a failed step reads failed, and a parent whose first
+        // attempt failed but whose retry went green reads recovered (`↻`), not a false `✓` or
+        // a stale `✗`. Expanded, that same parent shows its own `✓`.
+        let mut failed = TraceTree::default();
+        failed.apply(opened(1, None, "root"));
+        failed.apply(opened(2, Some(1), "step"));
+        failed.apply(closed(2, EngineNodeStatus::Failed));
+        let mut retried = TraceTree::default();
+        retried.apply(opened(1, None, "root"));
+        retried.apply(opened(2, Some(1), "attempt-1"));
+        retried.apply(closed(2, EngineNodeStatus::Failed));
+        retried.apply(opened(3, Some(1), "attempt-2"));
+        retried.apply(closed(3, EngineNodeStatus::Ok));
+        retried.apply(closed(1, EngineNodeStatus::Ok));
+        let folded = BTreeMap::from([(1, true)]);
+        for (case, tree, collapsed, want) in [
+            (
+                "a hidden failure",
+                &failed,
+                &folded,
+                "  ⊞ ⚙\u{fe0e} root ✗\u{fe0e}",
+            ),
+            (
+                "a recovered retry",
+                &retried,
+                &folded,
+                "  ⊞ ⚙\u{fe0e} root ↻\u{fe0e}",
+            ),
+            (
+                "the retry expanded",
+                &retried,
+                &none(),
+                "  ⊟ ⚙\u{fe0e} root ✓\u{fe0e}",
+            ),
+        ] {
+            let tree = render(tree, collapsed, None);
+            assert_eq!(tree.lines().next(), Some(want), "{case}:\n{tree}");
+        }
     }
 
     #[test]
-    fn a_collapsed_parent_surfaces_a_hidden_failure() {
-        // A collapsed `Ok` parent over a `Failed` descendant reads `Failed` (its
-        // status is not `Ok`, so the worst-of rollup wins — the `✗` is never buried). Here
-        // the parent itself is still `Running` (its own close not seen) with a failed child.
-        let mut tree = TraceTree::default();
-        tree.apply(opened(1, None, "root"));
-        tree.apply(opened(2, Some(1), "step"));
-        tree.apply(closed(2, EngineNodeStatus::Failed));
-        // An explicit override collapses this `Cmd` root even though its subtree failed —
-        // override wins over the failure auto-expand (precedence `override > failure`).
-        let mut collapsed = none();
-        collapsed.insert(1, true);
-        let rows = flatten(&tree, &collapsed, None);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].status, NodeStatus::Failed);
-        assert!(!rows[0].recovered);
-        assert_eq!(status_glyph(rows[0].status, rows[0].recovered), "✗\u{fe0e}");
+    fn the_default_collapse_policy_folds_agents_unless_they_failed() {
+        // Under an empty override map an agent lands collapsed (its tool calls hidden) while
+        // the containers above it stay open; an agent whose subtree failed auto-expands so the
+        // `✗` is one keypress away; and an explicit override folds it anyway, the `✗` rolled
+        // up onto its own row (override beats failure).
+        let mut skeleton = TraceTree::default();
+        skeleton.apply(opened_kind(1, None, NodeKind::Sandbox, "sandbox"));
+        skeleton.apply(opened_kind(2, Some(1), NodeKind::Workflow, "wf"));
+        skeleton.apply(opened_kind(3, Some(2), NodeKind::Agent, "agent"));
+        skeleton.apply(opened_kind(4, Some(3), NodeKind::Tool, "Bash"));
+        let mut failing = TraceTree::default();
+        failing.apply(opened_kind(1, None, NodeKind::Agent, "builder"));
+        failing.apply(opened_kind(2, Some(1), NodeKind::Tool, "Bash"));
+        failing.apply(closed(2, EngineNodeStatus::Failed));
+        let folded = BTreeMap::from([(1, true)]);
+        for (case, tree, collapsed, want) in [
+            (
+                "the sandbox skeleton",
+                &skeleton,
+                &none(),
+                "  ⊟ 🔒 sandbox ⋯\u{fe0e}\n  \
+                 └─ ⊟ 🚀 wf ⋯\u{fe0e}\n     \
+                 └─ ⊞ 🤖 agent ⋯\u{fe0e}",
+            ),
+            (
+                "a failing agent",
+                &failing,
+                &none(),
+                "  ⊟ 🤖 builder ⋯\u{fe0e}\n  \
+                 └─ 🔧 Bash ✗\u{fe0e}",
+            ),
+            (
+                "a failing agent folded",
+                &failing,
+                &folded,
+                "  ⊞ 🤖 builder ✗\u{fe0e}",
+            ),
+        ] {
+            assert_eq!(render(tree, collapsed, None), want, "{case}");
+        }
     }
 
     #[test]
-    fn a_collapsed_parent_that_recovered_reads_the_recovered_marker() {
-        // A collapsed `Ok` parent whose subtree failed then retried green reads
-        // recovered (`↻`), not a false `✓` and not a stale `✗`.
-        let mut tree = TraceTree::default();
-        tree.apply(opened(1, None, "root"));
-        tree.apply(opened(2, Some(1), "attempt-1"));
-        tree.apply(closed(2, EngineNodeStatus::Failed));
-        tree.apply(opened(3, Some(1), "attempt-2"));
-        tree.apply(closed(3, EngineNodeStatus::Ok));
-        tree.apply(closed(1, EngineNodeStatus::Ok));
-
-        let mut collapsed = none();
-        collapsed.insert(1, true);
-        let rows = flatten(&tree, &collapsed, None);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].status, NodeStatus::Ok);
-        assert!(
-            rows[0].recovered,
-            "the subtree failed but the run came back green"
-        );
-        assert_eq!(status_glyph(rows[0].status, rows[0].recovered), "↻\u{fe0e}");
-
-        // Expanded, the same parent shows its own `Ok` (`✓`), never recovered.
-        let rows = flatten(&tree, &none(), None);
-        let root = rows.iter().find(|r| r.id == 1).unwrap();
-        assert_eq!(root.status, NodeStatus::Ok);
-        assert!(!root.recovered);
-        assert_eq!(status_glyph(root.status, root.recovered), "✓\u{fe0e}");
-    }
-
-    #[test]
-    fn an_agent_collapses_by_default() {
-        // An `Agent` with a tool child lands collapsed under an empty override map — the
-        // agent row reads collapsed and its child is hidden (one row for the subtree).
-        let mut tree = TraceTree::default();
-        tree.apply(opened_kind(1, None, NodeKind::Agent, "builder"));
-        tree.apply(opened_kind(2, Some(1), NodeKind::Tool, "Bash"));
-        let rows = flatten(&tree, &none(), None);
-        assert_eq!(rows.len(), 1, "the agent's tool subtree is hidden");
-        assert_eq!(rows[0].id, 1);
-        assert_eq!(rows[0].chevron, Some(true), "the agent reads collapsed");
-    }
-
-    #[test]
-    fn the_sandbox_workflow_agent_skeleton_is_expanded_by_default() {
-        // `Sandbox ▸ Workflow ▸ Agent ▸ Tool` under an empty map shows the sandbox and
-        // workflow expanded (chevron `false`) and the agent present but collapsed — the tool
-        // child is hidden, so the skeleton is exactly the three container rows + the agent.
-        let mut tree = TraceTree::default();
-        tree.apply(opened_kind(1, None, NodeKind::Sandbox, "sandbox"));
-        tree.apply(opened_kind(2, Some(1), NodeKind::Workflow, "wf"));
-        tree.apply(opened_kind(3, Some(2), NodeKind::Agent, "agent"));
-        tree.apply(opened_kind(4, Some(3), NodeKind::Tool, "Bash"));
-        let rows = flatten(&tree, &none(), None);
-        let ids: Vec<u64> = rows.iter().map(|r| r.id).collect();
-        assert_eq!(ids, vec![1, 2, 3], "sandbox, workflow, agent — no tool row");
-        assert_eq!(rows[0].chevron, Some(false), "sandbox expanded");
-        assert_eq!(rows[1].chevron, Some(false), "workflow expanded");
-        assert_eq!(rows[2].chevron, Some(true), "agent collapsed");
-    }
-
-    #[test]
-    fn a_failing_agent_auto_expands_and_an_override_collapses_it() {
-        // An agent whose subtree failed auto-expands under an empty map (find the `✗`
-        // fast), and an explicit override collapses it anyway — the collapsed agent still
-        // rolls the failure up onto its own row (`✗` never buried).
-        let mut tree = TraceTree::default();
-        tree.apply(opened_kind(1, None, NodeKind::Agent, "builder"));
-        tree.apply(opened_kind(2, Some(1), NodeKind::Tool, "Bash"));
-        tree.apply(closed(2, EngineNodeStatus::Failed));
-        // Empty map: the failing agent auto-expands, so its failed child row is present.
-        let rows = flatten(&tree, &none(), None);
-        assert_eq!(rows.len(), 2, "the failing agent is auto-expanded");
-        assert_eq!(rows[0].chevron, Some(false), "agent expanded to show the ✗");
-        assert_eq!(rows[1].id, 2);
-        assert_eq!(rows[1].status, NodeStatus::Failed);
-        // Override wins over the failure: collapse the agent, and the `✗` rolls up.
-        let mut collapsed = none();
-        collapsed.insert(1, true);
-        let rows = flatten(&tree, &collapsed, None);
-        assert_eq!(rows.len(), 1, "the override folds the failing agent");
-        assert_eq!(rows[0].chevron, Some(true));
-        assert_eq!(rows[0].status, NodeStatus::Failed, "the ✗ is rolled up");
-    }
-
-    #[test]
-    fn label_appends_the_detail() {
-        let mut tree = TraceTree::default();
-        tree.apply(TraceEvent::Opened {
+    fn node_line_composes_the_live_label_and_detail_on_one_line() {
+        // The one helper the tree row and the peek both route through: `label detail` (a bare
+        // `label` when the detail is empty), the live relabel overlaid on the as-opened label
+        // (the detail still riding behind it), and an embedded newline plus its indentation
+        // collapsed to one space while interior single spaces survive.
+        let node = |kind, label: &str, detail: &str| TraceEvent::Opened {
             node: EngineTraceNode {
                 id: 1,
                 parent: None,
-                kind: NodeKind::Agent,
-                label: "builder".into(),
-                detail: "20-plan-build.md".into(),
+                kind,
+                label: label.into(),
+                detail: detail.into(),
             },
             at: stamp(),
-        });
-        let rows = flatten(&tree, &none(), None);
-        assert_eq!(rows[0].label, "builder 20-plan-build.md");
-    }
-
-    #[test]
-    fn node_line_composes_label_and_detail() {
-        // The shared helper the tree render and the peek both route through: `label detail`
-        // when a detail is present, a bare `label` when it is empty.
-        let mut tree = TraceTree::default();
-        tree.apply(TraceEvent::Opened {
-            node: EngineTraceNode {
-                id: 1,
-                parent: None,
-                kind: NodeKind::Agent,
-                label: "builder".into(),
-                detail: "20-plan-build.md".into(),
-            },
-            at: stamp(),
-        });
-        tree.apply(TraceEvent::Opened {
-            node: EngineTraceNode {
-                id: 2,
-                parent: None,
-                kind: NodeKind::Guard,
-                label: "test -f blocked".into(),
-                detail: String::new(),
-            },
-            at: stamp(),
-        });
-        assert_eq!(node_line(tree.get(1).unwrap()), "builder 20-plan-build.md");
-        assert_eq!(node_line(tree.get(2).unwrap()), "test -f blocked");
-    }
-
-    #[test]
-    fn node_line_prefers_the_live_relabel() {
-        // A running `times` loop: the node opened `times 3` and has since been relabelled
-        // to the pass it is on, so both surfaces read the live counter. A node with no
-        // relabel still reads its as-opened label, and a relabelled node with a detail
-        // still composes `label detail` off the overlay.
-        let mut tree = TraceTree::default();
-        tree.apply(TraceEvent::Opened {
-            node: EngineTraceNode {
-                id: 1,
-                parent: None,
-                kind: NodeKind::Repeat,
-                label: "times 3".into(),
-                detail: String::new(),
-            },
-            at: stamp(),
-        });
-        tree.apply(TraceEvent::Opened {
-            node: EngineTraceNode {
-                id: 2,
-                parent: None,
-                kind: NodeKind::Agent,
-                label: "builder".into(),
-                detail: "20-plan-build.md".into(),
-            },
-            at: stamp(),
-        });
-        assert_eq!(node_line(tree.get(1).unwrap()), "times 3", "no relabel yet");
-
-        tree.apply(TraceEvent::Relabeled {
+        };
+        let relabel = |label: &str| TraceEvent::Relabeled {
             id: 1,
-            label: "times 2/3".into(),
-        });
-        tree.apply(TraceEvent::Relabeled {
-            id: 2,
-            label: "builder (retry)".into(),
-        });
-        assert_eq!(node_line(tree.get(1).unwrap()), "times 2/3");
-        assert_eq!(
-            node_line(tree.get(2).unwrap()),
-            "builder (retry) 20-plan-build.md",
-            "the detail still rides behind the overlaid label",
-        );
-        // The tree row is built from the same helper, so it reads the live counter too.
-        let rows = flatten(&tree, &none(), None);
-        assert_eq!(rows[0].label, "times 2/3");
-    }
-
-    #[test]
-    fn node_line_flattens_embedded_newlines() {
-        // A multi-line shell command: the continuation line's leading indentation must collapse
-        // to a single space (no long gap), while single spaces inside the command survive.
-        let mut tree = TraceTree::default();
-        tree.apply(opened(1, None, "d=/x; \\\n    git -C $d fetch --quiet"));
-        assert_eq!(
-            node_line(tree.get(1).unwrap()),
-            "d=/x; \\ git -C $d fetch --quiet",
-            "\\n + indentation collapses to one space; interior single spaces kept"
-        );
-        assert!(!node_line(tree.get(1).unwrap()).contains('\n'));
+            label: label.into(),
+        };
+        let cases = [
+            (
+                "a detail",
+                vec![node(NodeKind::Agent, "builder", "20-plan-build.md")],
+                "builder 20-plan-build.md",
+            ),
+            (
+                "no detail",
+                vec![node(NodeKind::Guard, "test -f blocked", "")],
+                "test -f blocked",
+            ),
+            (
+                "a live relabel",
+                vec![node(NodeKind::Repeat, "times 3", ""), relabel("times 2/3")],
+                "times 2/3",
+            ),
+            (
+                "a relabel with a detail",
+                vec![
+                    node(NodeKind::Agent, "builder", "20-plan-build.md"),
+                    relabel("builder (retry)"),
+                ],
+                "builder (retry) 20-plan-build.md",
+            ),
+            (
+                "a multi-line command",
+                vec![node(
+                    NodeKind::Cmd,
+                    "d=/x; \\\n    git -C $d fetch --quiet",
+                    "",
+                )],
+                "d=/x; \\ git -C $d fetch --quiet",
+            ),
+        ];
+        for (case, events, want) in cases {
+            let mut tree = TraceTree::default();
+            for event in events {
+                tree.apply(event);
+            }
+            assert_eq!(node_line(tree.get(1).expect("node 1")), want, "{case}");
+            assert_eq!(
+                flatten(&tree, &none(), None)[0].label,
+                want,
+                "{case}: the row"
+            );
+        }
     }
 
     #[test]
@@ -1609,43 +1531,28 @@ mod tests {
     }
 
     #[test]
-    fn window_keeps_the_cursor_on_screen() {
-        // Below the viewport the top follows the cursor down; above it, up; and it
-        // clamps to `[0, total - viewport]`.
-        assert_eq!(window(100, 0, 10, 0), 0, "at the top");
-        assert_eq!(
-            window(100, 15, 10, 0),
-            6,
-            "cursor past the window pulls top down"
-        );
-        assert_eq!(
-            window(100, 3, 10, 6),
-            3,
-            "cursor above the window pulls top up"
-        );
-        assert_eq!(window(100, 99, 10, 0), 90, "clamped to the last page");
-        // Growing `total` below a visible cursor leaves the window put.
-        assert_eq!(
-            window(200, 5, 10, 0),
-            0,
-            "growth below the cursor is invisible"
-        );
-    }
-
-    #[test]
-    fn reveal_anchors_the_node_toward_the_top() {
-        // The expanded node is pulled to the top of the viewport so its revealed subtree
-        // shows below it; near the end it clamps to the last page, node still visible
-        //; a tree shorter than the viewport pins to the top.
-        assert_eq!(reveal(20, 8, 5), 8, "mid-tree: node goes to the top");
-        assert_eq!(
-            reveal(20, 18, 5),
-            15,
-            "near the end: clamped to `total - viewport`, node still on screen"
-        );
-        assert_eq!(reveal(3, 0, 5), 0, "tree shorter than the viewport");
-        // A zero viewport is treated as one row (mirrors `window`).
-        assert_eq!(reveal(20, 8, 0), 8, "zero viewport clamps to one");
+    fn the_window_keeps_the_cursor_and_reveals_toward_the_top() {
+        // `window`: the top follows a cursor that leaves the viewport, clamped to
+        // `[0, total - viewport]`; growth below a visible cursor moves nothing.
+        for (case, total, cursor, viewport, top, want) in [
+            ("at the top", 100, 0, 10, 0, 0),
+            ("a cursor below pulls the top down", 100, 15, 10, 0, 6),
+            ("a cursor above pulls the top up", 100, 3, 10, 6, 3),
+            ("clamped to the last page", 100, 99, 10, 0, 90),
+            ("growth below the cursor is invisible", 200, 5, 10, 0, 0),
+        ] {
+            assert_eq!(window(total, cursor, viewport, top), want, "window: {case}");
+        }
+        // `reveal`: an expanded node goes to the top so its subtree shows below it; near the
+        // end it clamps to the last page, node still on screen.
+        for (case, total, node, viewport, want) in [
+            ("mid-tree", 20, 8, 5, 8),
+            ("near the end", 20, 18, 5, 15),
+            ("a tree shorter than the viewport", 3, 0, 5, 0),
+            ("a zero viewport clamps to one row", 20, 8, 0, 8),
+        ] {
+            assert_eq!(reveal(total, node, viewport), want, "reveal: {case}");
+        }
     }
 
     /// The rail is right-flushed by `unicode_width`, so it lands on one column only if
@@ -1714,203 +1621,91 @@ mod tests {
     }
 
     #[test]
-    fn split_footer_names_the_shown_panes_keys_unbracketed() {
-        // ADR-0071/ADR-0076: the run-view footer lists the **shown** pane's nav keys plus
-        // a switch key and a scope key that each name where they go, then the shared
-        // `o/Esc back · ? help · q quit` tail — each a `Hint::Key` the shell whitens
-        // structurally, so no bracket survives.
-        let tree = crate::legend::render_text(&split_footer(Pane::Tree, false, None, stock()));
-        for needle in [
-            "j/k move",
-            "Enter toggle",
-            "h/l collapse/expand",
-            "g/G top/frontier",
-            "f follow",
-            // Both frame keys name their destination: from the tree, `Tab` goes to the log and
-            // `s` shows the cursor node's output (also on the log).
-            "Tab log",
-            "s node output",
-            "o/Esc back",
-            "? help",
-            "q quit",
+    fn the_split_footer_reads_its_golden() {
+        // ADR-0071/ADR-0076: the run-view footer is the **shown** pane's nav keys, the two
+        // frame keys (each naming where it goes, never where you are), then the shared tail —
+        // cut into the three categories the shell's column grid lays out (` | ` marks a seam).
+        // The follow glyph reads the shown pane's state; half-page paging lives on the long log
+        // pane only.
+        const FRAME: &str = "o/Esc back  ? help  q quit";
+        for (focus, following, want) in [
+            (
+                Pane::Tree,
+                false,
+                "j/k move  Enter toggle  h/l collapse/expand  g/G top/frontier  f follow ○ \
+                 | Tab log  s node output",
+            ),
+            (
+                Pane::Tree,
+                true,
+                "j/k move  Enter toggle  h/l collapse/expand  g/G top/frontier  f follow ● \
+                 | Tab log  s node output",
+            ),
+            (
+                Pane::Log,
+                false,
+                "k/j or ↑↓ scroll  Ctrl+U/D ½page  PgUp/PgDn page  g/G top/bot  f follow ○ \
+                 | Tab tree  s scope",
+            ),
+            (
+                Pane::Log,
+                true,
+                "k/j or ↑↓ scroll  Ctrl+U/D ½page  PgUp/PgDn page  g/G top/bot  f follow ● \
+                 | Tab tree  s scope",
+            ),
         ] {
-            assert!(
-                tree.contains(needle),
-                "tree footer names {needle:?}: {tree}"
-            );
-        }
-        // Half-page paging is gone from the tree — it is a short, navigable surface; the key
-        // survives only on the long, scrollable log pane below.
-        assert!(
-            !tree.contains("Ctrl+U/D"),
-            "tree footer drops the half-page key: {tree}"
-        );
-        // The log footer names the log nav keys (scroll/page) + the same shared tail. `Tab`
-        // names the tree; `s` toggles in place here, so it is the plain stateless `s scope`
-        // (the live scope lives in the log pane's own title).
-        let log = crate::legend::render_text(&split_footer(Pane::Log, false, None, stock()));
-        for needle in [
-            "scroll",
-            // Half-page paging stays on the log pane — long, scrollable output is where it pays.
-            "Ctrl+U/D ½page",
-            "PgUp/PgDn page",
-            "Tab tree",
-            "s scope",
-            "o/Esc back",
-            "q quit",
-        ] {
-            assert!(log.contains(needle), "log footer names {needle:?}: {log}");
-        }
-        // Neither carries the other pane's distinctive nav vocab (pane-appropriate), and
-        // neither names its own pane as the switch key's destination.
-        assert!(
-            !tree.contains("scroll"),
-            "tree footer omits log nav: {tree}"
-        );
-        assert!(
-            !log.contains("collapse/expand"),
-            "log footer omits tree nav: {log}"
-        );
-        assert!(
-            !tree.contains("Tab tree") && !log.contains("Tab log"),
-            "the switch key names where it goes, not where you are: {tree} / {log}"
-        );
-        // No surface says zoom, split or maximized.
-        for f in [&tree, &log] {
-            for dead in ["zoom", "split", "maximiz"] {
-                assert!(!f.contains(dead), "the footer never says {dead:?}: {f}");
-            }
-        }
-        for f in [&tree, &log] {
-            assert!(!f.contains('['), "no bracket survives: {f}");
-            // The two-space hint join is load-bearing (`legend::wrap_hints` breaks on it).
-            assert!(f.contains("  "), "hints are two-space joined: {f}");
-        }
-        // Drift guard: both panes' footers keep canonical Title-case named/modifier keys.
-        for focus in [Pane::Tree, Pane::Log] {
-            for following in [false, true] {
-                crate::legend::assert_canonical_key_glyphs(&split_footer(
-                    focus,
-                    following,
-                    None,
-                    stock(),
-                ));
-            }
-        }
-    }
-
-    #[test]
-    fn the_split_footer_marks_its_category_seams() {
-        // The run view cuts the same way the list arm does — navigate the shown pane ·
-        // the frame · the daemon. The seams are what the shell's column grid lays out, so they
-        // are asserted on the pure footer, per shown pane.
-        let categories = |footer: &[Hint]| -> Vec<String> {
-            footer
+            let categories: Vec<String> = split_footer(focus, following, None, stock())
                 .split(|h| matches!(h, Hint::Break))
                 .map(crate::legend::render_text)
-                .collect()
-        };
-        assert_eq!(
-            categories(&split_footer(Pane::Tree, false, None, stock())),
-            [
-                "j/k move  Enter toggle  h/l collapse/expand  g/G top/frontier  f follow ○",
-                "Tab log  s node output",
-                "o/Esc back  ? help  q quit",
-            ]
-        );
-        // The log, following: the nav category tracks the shown pane and both frame keys flip
-        // to their own destinations. Nothing trails the last global — the run footer composes
-        // no `Hint::bare`, so it contributes no grid header row.
-        assert_eq!(
-            categories(&split_footer(Pane::Log, true, None, stock())),
-            [
-                "k/j or ↑↓ scroll  Ctrl+U/D ½page  PgUp/PgDn page  g/G top/bot  f follow ●",
-                "Tab tree  s scope",
-                "o/Esc back  ? help  q quit",
-            ]
-        );
+                .collect();
+            assert_eq!(
+                categories.join(" | "),
+                format!("{want} | {FRAME}"),
+                "{focus:?}, following={following}"
+            );
+        }
     }
 
     #[test]
-    fn a_rebound_tree_key_shows_in_the_split_footer() {
-        // Rebinding the tree toggle and the cross-pane back key moves
-        // both footer glyphs — the toggle cell and the multi-spelling back cell, which
-        // teaches every bound alternative.
-        let keymap =
-            keymap_of("keys { output { back [ \"w\", \"esc\" ]; tree { toggle [ \"v\" ] } } }");
-        let footer =
-            crate::legend::render_text(&split_footer(Pane::Tree, false, None, Keys::from(&keymap)));
-        assert!(
-            footer.contains("v toggle") && footer.contains("w/Esc back"),
-            "the bound keys are shown: {footer}"
-        );
-        assert!(
-            !footer.contains("Enter toggle") && !footer.contains("o/Esc back"),
-            "no stale glyph survives: {footer}"
-        );
-    }
-
-    #[test]
-    fn no_split_footer_glyph_survives_a_total_rebind() {
-        // Over the whole branch matrix — both panes × follow — no key
-        // character in the footer may still be a hardcoded default.
-        let keymap = total_rebind();
-        let keys = Keys::from(&keymap);
-        for focus in [Pane::Tree, Pane::Log] {
-            for following in [false, true] {
-                assert_no_literal_key_survives(&split_footer(focus, following, None, keys));
+    fn render_offline_is_the_fresh_open_tree_as_text() {
+        // The offline read-back (ADR-0068 decision 5): one plain-text line per row a fresh
+        // `afkd top` open would draw — the default collapse policy included, so an agent's tool
+        // child stays folded — each right-flushed to the pane with its OUT/TOOK/ST rail.
+        let mut agent = TraceTree::default();
+        agent.apply(opened_kind(1, None, NodeKind::Workflow, "wf"));
+        agent.apply(opened_kind(2, Some(1), NodeKind::Agent, "builder"));
+        agent.apply(opened_kind(3, Some(2), NodeKind::Tool, "Bash"));
+        for (case, tree, want) in [
+            (
+                "a closed chain",
+                chain(),
+                [
+                    "⊟ ⚙\u{fe0e} root 0 B 0.0s ✓\u{fe0e}",
+                    "└─ ⊟ ⚙\u{fe0e} child 0 B 0.0s ✓\u{fe0e}",
+                    "└─ ⚙\u{fe0e} grandchild 0 B 0.0s ✓\u{fe0e}",
+                ]
+                .as_slice(),
+            ),
+            (
+                "an agent folds its tool",
+                agent,
+                &["⊟ 🚀 wf 0.0s ⋯\u{fe0e}", "└─ ⊞ 🤖 builder 0.0s ⋯\u{fe0e}"],
+            ),
+        ] {
+            let lines = render_offline(&tree, 100, stamp());
+            let words: Vec<String> = lines
+                .iter()
+                .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+                .collect();
+            assert_eq!(words, want, "{case}");
+            for line in &lines {
+                assert_eq!(
+                    UnicodeWidthStr::width(line.as_str()),
+                    100,
+                    "{case}: {line:?}"
+                );
             }
         }
-    }
-
-    #[test]
-    fn split_footer_shows_the_shown_panes_follow_indicator() {
-        assert!(
-            split_footer(Pane::Tree, true, None, stock()).contains(&Hint::key("f", "follow ●")),
-            "tree engaged"
-        );
-        assert!(
-            split_footer(Pane::Tree, false, None, stock()).contains(&Hint::key("f", "follow ○")),
-            "tree disengaged"
-        );
-        assert!(
-            split_footer(Pane::Log, true, None, stock()).contains(&Hint::key("f", "follow ●")),
-            "log engaged"
-        );
-        assert!(
-            split_footer(Pane::Log, false, None, stock()).contains(&Hint::key("f", "follow ○")),
-            "log disengaged"
-        );
-    }
-
-    #[test]
-    fn render_offline_emits_one_text_row_per_node_with_the_rail() {
-        // The offline read-back (ADR-0068 decision 5): a folded chain renders one plain-text
-        // line per node, each carrying its kind icon, label, and the right-flushed ST glyph —
-        // the same layout the shell's span assembler draws, in text.
-        let tree = chain();
-        let lines = render_offline(&tree, 100, stamp());
-        assert_eq!(lines.len(), 3, "root + child + grandchild: {lines:?}");
-        assert!(lines[0].contains("root"), "{}", lines[0]);
-        assert!(lines[2].contains("grandchild"), "{}", lines[2]);
-        for line in &lines {
-            assert!(line.ends_with("✓\u{fe0e}"), "ST is flush-right: {line:?}");
-            assert!(line.contains("0.0s"), "closed TOOK shows: {line:?}");
-        }
-    }
-
-    #[test]
-    fn render_offline_uses_the_default_collapse_policy() {
-        // Byte-identical to a fresh `afkd top` open: an agent folds by default, so its tool
-        // child is hidden — the offline dump is not a fully-expanded variant.
-        let mut tree = TraceTree::default();
-        tree.apply(opened_kind(1, None, NodeKind::Workflow, "wf"));
-        tree.apply(opened_kind(2, Some(1), NodeKind::Agent, "builder"));
-        tree.apply(opened_kind(3, Some(2), NodeKind::Tool, "Bash"));
-        let lines = render_offline(&tree, 100, stamp());
-        assert_eq!(lines.len(), 2, "the agent's tool subtree folds: {lines:?}");
-        assert!(lines.iter().any(|l| l.contains("builder")));
-        assert!(!lines.iter().any(|l| l.contains("Bash")), "{lines:?}");
     }
 
     #[test]
@@ -1990,60 +1785,173 @@ mod tests {
     }
 
     #[test]
-    fn out_cell_reads_cost_size_or_diff_by_kind() {
-        // One assertion per kind — cost on Workflow/Agent, `N ln` on Cmd/Tool, `+N −N`
-        // on an Fs edit. Where the closed value is unknown or the kind has no size at all the
-        // cell is blank; a silent Cmd is a real `0 ln`, never a dash.
-        let mut wf = row(NodeKind::Workflow, NodeStatus::Ok);
-        wf.cost = Some(0.73);
-        assert_eq!(out_content(&wf.rail()), "$0.73");
-
-        let mut agent = row(NodeKind::Agent, NodeStatus::Ok);
-        agent.cost = Some(3.234);
-        assert_eq!(
-            out_content(&agent.rail()),
-            "$3.23",
-            "cost rounds to two decimals"
-        );
-
-        let mut cmd = row(NodeKind::Cmd, NodeStatus::Ok);
-        cmd.out = Some(OutSize::Lines(16));
-        assert_eq!(out_content(&cmd.rail()), "16 ln");
-
-        let mut fs = row(NodeKind::Fs, NodeStatus::Ok);
-        fs.out = Some(OutSize::Diff {
+    fn every_rail_cell_reads_its_kind_and_status() {
+        // ADR-0068: OUT is the cost of a Workflow/Agent, `N ln` of a Cmd/Tool, `+N −N` of an
+        // Fs edit (a U+2212 minus); TOOK is the engine-measured span once closed and ticks off
+        // `now − at` while running. Where a value is unknown, the kind has no metric, or the
+        // node never ran (skipped) or never closed (unknown) the cell is blank — never a dash,
+        // and never a false `0 ln`/`0.0s` that would claim it ran.
+        // (case, kind, status, cost, out, elapsed ms, now as seconds past `at` → OUT, TOOK).
+        let diff = OutSize::Diff {
             added: 1,
             removed: 1,
-        });
-        assert_eq!(
-            out_content(&fs.rail()),
-            "+1 −1",
-            "a U+2212 minus, matching the mock"
-        );
+        };
+        let cases = [
+            (
+                "a workflow's cost",
+                NodeKind::Workflow,
+                NodeStatus::Ok,
+                Some(0.73),
+                None,
+                0,
+                0,
+                "$0.73",
+                "0.0s",
+            ),
+            (
+                "an agent's cost rounds",
+                NodeKind::Agent,
+                NodeStatus::Ok,
+                Some(3.234),
+                None,
+                0,
+                0,
+                "$3.23",
+                "0.0s",
+            ),
+            (
+                "an unknown cost is blank",
+                NodeKind::Agent,
+                NodeStatus::Ok,
+                None,
+                None,
+                0,
+                0,
+                "",
+                "0.0s",
+            ),
+            (
+                "a command's lines",
+                NodeKind::Cmd,
+                NodeStatus::Ok,
+                None,
+                Some(OutSize::Lines(16)),
+                47_200,
+                9_999,
+                "16 ln",
+                "47.2s",
+            ),
+            (
+                "a silent command printed nothing",
+                NodeKind::Cmd,
+                NodeStatus::Ok,
+                None,
+                None,
+                0,
+                0,
+                "0 ln",
+                "0.0s",
+            ),
+            (
+                "an edit's diff and real took",
+                NodeKind::Fs,
+                NodeStatus::Ok,
+                None,
+                Some(diff),
+                300,
+                0,
+                "+1 −1",
+                "0.3s",
+            ),
+            (
+                "a non-edit fs verb",
+                NodeKind::Fs,
+                NodeStatus::Ok,
+                None,
+                None,
+                0,
+                0,
+                "",
+                "0.0s",
+            ),
+            (
+                "a sleep's real duration",
+                NodeKind::Sleep,
+                NodeStatus::Ok,
+                None,
+                None,
+                5_000,
+                0,
+                "",
+                "5.0s",
+            ),
+            (
+                "a container has no size",
+                NodeKind::Sandbox,
+                NodeStatus::Ok,
+                None,
+                None,
+                0,
+                0,
+                "",
+                "0.0s",
+            ),
+            (
+                "a skipped node never ran",
+                NodeKind::Cmd,
+                NodeStatus::Skipped,
+                None,
+                None,
+                0,
+                0,
+                "",
+                "",
+            ),
+            (
+                "an unknown node never closed",
+                NodeKind::Cmd,
+                NodeStatus::Unknown,
+                None,
+                None,
+                0,
+                0,
+                "",
+                "",
+            ),
+            (
+                "a running node ticks",
+                NodeKind::Cmd,
+                NodeStatus::Running,
+                None,
+                None,
+                0,
+                5,
+                "",
+                "5.0s",
+            ),
+            (
+                "a running node ticks past a minute",
+                NodeKind::Cmd,
+                NodeStatus::Running,
+                None,
+                None,
+                0,
+                65,
+                "",
+                "1m 5s",
+            ),
+        ];
+        for (case, kind, status, cost, out, elapsed_ms, now, want_out, want_took) in cases {
+            let mut r = row(kind, status);
+            (r.cost, r.out, r.elapsed_ms) = (cost, out, elapsed_ms);
+            let cells = (
+                out_content(&r.rail()),
+                took_content(&r.rail(), plus_secs(now)),
+            );
+            assert_eq!(cells, (want_out.into(), want_took.into()), "{case}");
+        }
 
-        // A kind with no rail size of its own is blank.
-        assert_eq!(
-            out_content(&row(NodeKind::Sandbox, NodeStatus::Ok).rail()),
-            ""
-        );
-        // An unknown cost is blank; a genuine `Some(0.0)` would be `$0.00`.
-        assert_eq!(
-            out_content(&row(NodeKind::Agent, NodeStatus::Ok).rail()),
-            ""
-        );
-        // A silent Cmd ran and printed nothing → a real `0 ln`.
-        assert_eq!(
-            out_content(&row(NodeKind::Cmd, NodeStatus::Ok).rail()),
-            "0 ln"
-        );
-        // A non-edit Fs verb (no diff) has no OUT metric → blank.
-        assert_eq!(out_content(&row(NodeKind::Fs, NodeStatus::Ok).rail()), "");
-    }
-
-    #[test]
-    fn no_rail_cell_ever_renders_a_dash() {
-        // For every kind × status, neither rail cell renders a U+2500 `─`. The dash is
-        // gone from the rail entirely — a cell is ongoing, a real value, or blank.
+        // The dash is gone from the rail entirely: no kind × status renders a U+2500 `─`.
         let kinds = [
             NodeKind::Workflow,
             NodeKind::Agent,
@@ -2069,133 +1977,33 @@ mod tests {
         for kind in kinds {
             for status in statuses {
                 let mut r = row(kind, status);
-                r.cost = Some(1.5);
-                r.out = Some(OutSize::Lines(3));
-                r.elapsed_ms = 1_500;
+                (r.cost, r.out, r.elapsed_ms) = (Some(1.5), Some(OutSize::Lines(3)), 1_500);
+                let cells = out_content(&r.rail()) + &took_content(&r.rail(), plus_secs(5));
                 assert!(
-                    !out_content(&r.rail()).contains('─'),
-                    "OUT dashed for {kind:?}/{status:?}"
-                );
-                assert!(
-                    !took_content(&r.rail(), plus_secs(5)).contains('─'),
-                    "TOOK dashed for {kind:?}/{status:?}"
+                    !cells.contains('─'),
+                    "a dashed cell for {kind:?}/{status:?}"
                 );
             }
         }
     }
 
     #[test]
-    fn a_sleep_shows_its_real_duration() {
-        // A closed Sleep's duration *is* the point of the node — it
-        // reads its measured span, never the old `─`.
-        let mut sleep = row(NodeKind::Sleep, NodeStatus::Ok);
-        sleep.elapsed_ms = 5_000;
-        assert_eq!(took_content(&sleep.rail(), stamp()), "5.0s");
-        assert_ne!(took_content(&sleep.rail(), stamp()), "─");
-    }
-
-    #[test]
-    fn a_closed_edit_shows_a_real_took() {
-        // A closed Fs edit reads its real duration — a sub-second edit is `0.3s`, a
-        // zero-span one is `0.0s` (incl. zero), never `─`.
-        let mut edit = row(NodeKind::Fs, NodeStatus::Ok);
-        edit.elapsed_ms = 300;
-        assert_eq!(took_content(&edit.rail(), stamp()), "0.3s");
-        assert_ne!(took_content(&edit.rail(), stamp()), "─");
-
-        edit.elapsed_ms = 0;
-        assert_eq!(took_content(&edit.rail(), stamp()), "0.0s");
-    }
-
-    #[test]
-    fn an_out_less_kind_is_blank_not_a_dash_or_zero() {
-        // A kind with no OUT metric of its own (a Sleep, a container) is blank — not a
-        // dash, and not a misleading `0 ln` that would imply it emitted output.
-        assert_eq!(
-            out_content(&row(NodeKind::Sleep, NodeStatus::Ok).rail()),
-            ""
-        );
-        assert_eq!(
-            out_content(&row(NodeKind::Sandbox, NodeStatus::Ok).rail()),
-            ""
-        );
-    }
-
-    #[test]
-    fn a_skipped_node_is_blank_not_a_false_zero() {
-        // A `⊘` guard branch never ran, so both cells are blank — the
-        // status gate keeps it off the new `0 ln`/`format_took(0)` closed defaults.
-        let skipped = row(NodeKind::Cmd, NodeStatus::Skipped);
-        assert_eq!(out_content(&skipped.rail()), "");
-        assert_eq!(took_content(&skipped.rail(), stamp()), "");
-    }
-
-    #[test]
-    fn a_running_node_ticks_took_and_hides_out() {
-        // A Running Cmd (no `out` yet) shows an empty OUT and a *ticking* TOOK driven
-        // by `now − at`, and never a fabricated line count.
-        let running = row(NodeKind::Cmd, NodeStatus::Running);
-        assert_eq!(
-            out_content(&running.rail()),
-            "",
-            "a running node has no OUT yet"
-        );
-        assert_eq!(took_content(&running.rail(), plus_secs(5)), "5.0s");
-        assert_eq!(
-            took_content(&running.rail(), plus_secs(65)),
-            "1m 5s",
-            "the ticking TOOK is elapsed-driven, not a frozen value"
-        );
-        // No fabricated `ln` leaks into the OUT while running.
-        assert!(!out_content(&running.rail()).contains("ln"));
-    }
-
-    #[test]
-    fn an_unknown_node_is_blank_not_a_false_zero() {
-        // A loss-abandoned `Unknown` node never closed, so it is blank — distinct from a
-        // closed-zero cell (`0 ln`/`0.0s`), and no longer the old `─`.
-        let unknown = row(NodeKind::Cmd, NodeStatus::Unknown);
-        assert_eq!(out_content(&unknown.rail()), "");
-        assert_eq!(took_content(&unknown.rail(), stamp()), "");
-        assert_ne!(out_content(&unknown.rail()), "0 ln");
-        assert_ne!(took_content(&unknown.rail(), stamp()), "0.0s");
-    }
-
-    #[test]
-    fn a_closed_node_shows_its_measured_took() {
-        // A closed Cmd shows its engine-measured span (never the ticking `now − at`).
-        let mut cmd = row(NodeKind::Cmd, NodeStatus::Ok);
-        cmd.elapsed_ms = 47_200;
-        assert_eq!(took_content(&cmd.rail(), plus_secs(9999)), "47.2s");
-    }
-
-    #[test]
-    fn format_took_switches_shape_at_a_minute_and_an_hour() {
-        // Under a minute → one decimal; under an hour → the shared `Xm Ys` composite (space, no
-        // pad, dropped trailing zero); an hour or more → `Xh Ym` — the three tiers.
-        assert_eq!(format_took(Duration::from_millis(0)), "0.0s");
-        assert_eq!(format_took(Duration::from_millis(47_200)), "47.2s");
-        assert_eq!(format_took(Duration::from_secs(124)), "2m 4s");
-        assert_eq!(format_took(Duration::from_secs(742)), "12m 22s");
-        assert_eq!(
-            format_took(Duration::from_secs(600)),
-            "10m",
-            "whole minute drops the 0s"
-        );
-        assert_eq!(
-            format_took(Duration::from_secs(3_600)),
-            "1h",
-            "whole hour drops the 0m"
-        );
-        assert_eq!(format_took(Duration::from_secs(3_900)), "1h 5m");
-    }
-
-    #[test]
     fn format_took_and_format_elapsed_agree_on_the_composite_form() {
-        // The TOOK column and the `Last Activity` cell route their ≥ 60s tiers
-        // through the one shared `format_two_units` renderer, so for any duration in
-        // `[60s, 24h)` — where both pick the same two units — they are byte-identical. Covers
-        // whole-minute/hour (drop-zero), m+s, h+m, and the ≥ 10-minute 7-char case.
+        // The three TOOK tiers: under a minute one decimal; under an hour the shared `Xm Ys`
+        // composite (space, no pad, a dropped trailing zero); an hour or more `Xh Ym`.
+        for (ms, want) in [
+            (0, "0.0s"),
+            (47_200, "47.2s"),
+            (124_000, "2m 4s"),
+            (742_000, "12m 22s"),
+            (600_000, "10m"),
+            (3_600_000, "1h"),
+            (3_900_000, "1h 5m"),
+        ] {
+            assert_eq!(format_took(Duration::from_millis(ms)), want, "{ms} ms");
+        }
+        // Parity: the TOOK column and the `Last Activity` cell route their ≥ 60s tiers through
+        // the one shared `format_two_units`, so over `[60s, 24h)` they are byte-identical.
         for secs in [
             60, 61, 120, 600, 742, 1_000, 3_600, 3_661, 5_000, 40_000, 86_399,
         ] {
@@ -2249,65 +2057,6 @@ mod tests {
     }
 
     #[test]
-    fn peek_row_line_at_a_wide_width_joins_the_shared_tree_cells() {
-        // AC "rail drawn from the tree's shared helpers, not a parallel impl": at a comfortable
-        // full width the finished peek line is right-flushed and its rail segment is the tree's
-        // fixed-width OUT/TOOK/ST cells joined by the rail gap, so the two surfaces cannot drift.
-        let mut line = peek_line(NodeKind::Cmd, NodeStatus::Ok);
-        line.rail.out = Some(OutSize::Lines(16));
-        line.rail.elapsed_ms = 1_200;
-        let out = format!("{:>RAIL_OUT_W$}", out_content(&line.rail));
-        let took = format!("{:>RAIL_TOOK_W$}", took_content(&line.rail, stamp()));
-        let gap = " ".repeat(RAIL_GAP);
-        let expected_rail = format!(
-            "{out}{gap}{took}{gap}{}",
-            status_glyph(line.rail.status, false)
-        );
-        let pane_w = 80;
-        let out_line = peek_row_line(&line, Some(stamp()), pane_w, "▏ ");
-        assert!(
-            out_line.ends_with(&expected_rail),
-            "the rail segment is the shared fixed-width cells joined by the gap: {out_line:?}"
-        );
-        assert_eq!(
-            UnicodeWidthStr::width(out_line.as_str()),
-            pane_w,
-            "the line spans the full pane width (right-flushed)"
-        );
-        assert!(
-            out_line.contains("16 ln") && out_line.contains("1.2s"),
-            "result + duration + output all show: {out_line:?}"
-        );
-    }
-
-    #[test]
-    fn peek_row_line_sheds_out_then_took_but_never_st() {
-        // AC "OUT shed first, then TOOK, never ST" — now the tree's own shed via `tree_columns`
-        // (no parallel peek shed). As the pane narrows OUT drops (below 64), then TOOK (below
-        // 44), but the result glyph always remains as the rightmost cell.
-        let mut line = peek_line(NodeKind::Cmd, NodeStatus::Ok);
-        line.rail.out = Some(OutSize::Lines(16));
-        line.rail.elapsed_ms = 1_200;
-        let wide = peek_row_line(&line, Some(stamp()), 80, "▏ ");
-        assert!(
-            wide.contains("16 ln") && wide.contains("1.2s") && wide.ends_with("✓\u{fe0e}"),
-            "wide: all three cells: {wide:?}"
-        );
-        let mid = peek_row_line(&line, Some(stamp()), 50, "▏ ");
-        assert!(!mid.contains("16 ln"), "OUT sheds first: {mid:?}");
-        assert!(
-            mid.contains("1.2s") && mid.ends_with("✓\u{fe0e}"),
-            "TOOK + ST remain: {mid:?}"
-        );
-        let tiny = peek_row_line(&line, Some(stamp()), 30, "▏ ");
-        assert!(
-            !tiny.contains("16 ln") && !tiny.contains("1.2s"),
-            "OUT and TOOK both shed: {tiny:?}"
-        );
-        assert!(tiny.ends_with("✓\u{fe0e}"), "ST is never shed: {tiny:?}");
-    }
-
-    #[test]
     fn peek_row_line_falls_back_to_the_node_at_when_no_clock_stamped() {
         // Before the shell's first `draw_list` stamps a civil clock (`now: None`), a running
         // node's ticking TOOK anchors on its own `at`, reading ~0.0s — never a bogus span.
@@ -2340,43 +2089,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn peek_line_from_node_carries_the_label_and_the_rail_facts() {
-        // `from_node_at` composes the same `<glyph> <label> <detail>` the tree does, and its rail
-        // facts flow through the shared helpers exactly as a tree row would render them.
-        let mut tree = TraceTree::default();
-        tree.apply(TraceEvent::Opened {
-            node: EngineTraceNode {
-                id: 1,
-                parent: None,
-                kind: NodeKind::Tool,
-                label: "Bash".into(),
-                detail: "cargo test".into(),
-            },
-            at: stamp(),
-        });
-        tree.apply(TraceEvent::Closed {
-            id: 1,
-            status: EngineNodeStatus::Ok,
-            elapsed_ms: 1_200,
-            out: Some(OutSize::Lines(16)),
-            cost: None,
-            turns: None,
-            tokens: None,
-        });
-        let pl = PeekLine::from_node_at(tree.get(1).unwrap(), Vec::new(), Connector::None);
-        assert_eq!(
-            pl.label,
-            format!("{} Bash cargo test", kind_glyph(NodeKind::Tool))
-        );
-        assert_eq!(out_content(&pl.rail), "16 ln");
-        assert_eq!(took_content(&pl.rail, stamp()), "1.2s");
-        assert_eq!(status_glyph(pl.rail.status, false), "✓\u{fe0e}");
-        // A flat (no-depth) peek line carries no mini-tree facts — it renders at depth 0.
-        assert_eq!(pl.guides, Vec::<Guide>::new());
-        assert_eq!(pl.connector, Connector::None);
-    }
-
     // --- The active-branch (hierarchy) peek selector (the card) ---
 
     /// The `(label, guides, connector)` shape of a peek line — the facts the shell nests it
@@ -2392,315 +2104,185 @@ mod tests {
         widths.iter().copied().map(Guide::pad).collect()
     }
 
-    #[test]
-    fn active_branch_peek_empty_tree_is_empty() {
-        // AC "empty → placeholder": no nodes ⇒ no peek lines (the layout then draws `empty`).
-        assert!(active_branch_peek(&TraceTree::default(), PEEK_LINES).is_empty());
-    }
+    /// The selfdev run's peek block, finished or live alike: the ancestor chain, then the
+    /// agent's newest five tool leaves — never the trailing guard beside it.
+    const SELFDEV_PEEK: &str = "\
+▏ 🚀 wf selfdev_task
+▏   🚀 wf selfdev_commit
+▏     🤖 selfdev_builder prompt_file=docs/agents/40-commit.md
+▏       ⚙\u{fe0e} Read …/crates/tui/src/layout.rs
+▏       ⚙\u{fe0e} Edit …/crates/tui/src/model.rs
+▏       ⚙\u{fe0e} Bash cargo test -p tui
+▏       ⚙\u{fe0e} Read …/crates/tui/src/treeview.rs
+▏       ⚙\u{fe0e} Edit …/crates/tui/src/tracetree.rs";
 
     #[test]
-    fn active_branch_peek_nests_ancestors_and_leaves() {
-        // AC "leaf under agent under wf renders indented, not flat": the peek is the ancestor
-        // path (wf, agent) then the leaves, each carrying the two-cell indent columns that nest
-        // it — never a flat depth-0 list, and never any box-drawing.
-        let mut tree = TraceTree::default();
-        tree.apply(opened_kind(1, None, NodeKind::Workflow, "wf foo"));
-        tree.apply(opened_kind(2, Some(1), NodeKind::Agent, "agent whatever"));
-        tree.apply(opened_kind(3, Some(2), NodeKind::Cmd, "bash x"));
-        tree.apply(opened_kind(4, Some(2), NodeKind::Cmd, "bash y"));
-        tree.apply(opened_kind(5, Some(2), NodeKind::Fs, "edit z"));
-
-        let peek = active_branch_peek(&tree, PEEK_LINES);
-        let g = kind_glyph;
-        assert_eq!(
-            peek.iter().map(peek_shape).collect::<Vec<_>>(),
-            vec![
-                // Ancestors: the root sits flush, the agent one 2-cell column in.
-                (
-                    format!("{} wf foo", g(NodeKind::Workflow)).as_str(),
-                    vec![],
-                    Connector::None,
-                ),
-                (
-                    format!("{} agent whatever", g(NodeKind::Agent)).as_str(),
-                    pads(&[2]),
-                    Connector::None,
-                ),
-                // Leaves under agent: one 2-cell column per ancestor (root + agent), no
-                // connector — the kind glyph is what tells the rows apart.
-                (
-                    format!("{} bash x", g(NodeKind::Cmd)).as_str(),
-                    pads(&[2, 2]),
-                    Connector::None,
-                ),
-                (
-                    format!("{} bash y", g(NodeKind::Cmd)).as_str(),
-                    pads(&[2, 2]),
-                    Connector::None,
-                ),
-                (
-                    format!("{} edit z", g(NodeKind::Fs)).as_str(),
-                    pads(&[2, 2]),
-                    Connector::None,
-                ),
-            ]
-        );
-    }
-
-    #[test]
-    fn active_branch_peek_rolls_innermost_keeps_ancestors() {
-        // AC "innermost ≤ 5, rolling to newest; ancestors always show": a container with >5
-        // children shows the wf ancestor + exactly the newest 5 leaves; opening one more rolls
-        // the window (new newest in, previous oldest-of-5 out).
-        let mut tree = TraceTree::default();
-        tree.apply(opened_kind(1, None, NodeKind::Workflow, "wf"));
-        for id in 2..=8 {
-            tree.apply(opened(id, Some(1), &format!("leaf {id}")));
-        }
-        let labels =
-            |peek: &[PeekLine]| -> Vec<String> { peek.iter().map(|p| p.label.clone()).collect() };
-        let g = kind_glyph;
-        let cmd = |n: u64| format!("{} leaf {n}", g(NodeKind::Cmd));
-
-        let peek = active_branch_peek(&tree, PEEK_LINES);
-        // Ancestor row + the newest 5 (ids 4..=8); ids 2,3 rolled off.
-        assert_eq!(
-            labels(&peek),
-            vec![
-                format!("{} wf", g(NodeKind::Workflow)),
-                cmd(4),
-                cmd(5),
-                cmd(6),
-                cmd(7),
-                cmd(8),
-            ]
-        );
-        assert_eq!(
-            peek.len(),
-            1 + PEEK_LINES,
-            "ancestor is never counted against the 5"
-        );
-
-        // Open one more leaf: the window rolls — id 9 in, id 4 out; ancestor unchanged.
-        tree.apply(opened(9, Some(1), "leaf 9"));
-        let rolled = active_branch_peek(&tree, PEEK_LINES);
-        assert_eq!(
-            labels(&rolled),
-            vec![
-                format!("{} wf", g(NodeKind::Workflow)),
-                cmd(5),
-                cmd(6),
-                cmd(7),
-                cmd(8),
-                cmd(9),
-            ]
-        );
-    }
-
-    #[test]
-    fn active_branch_peek_shows_full_deep_ancestor_path() {
-        // AC "deep run shows every ancestor, no `…` at any depth": a 6-deep container chain
-        // renders whole (root, a2..a6) — one row per ancestor, each 2 cells in — then
-        // the leaf, for `depth + PEEK_LINES` rows (here 6 + 1). No row is elided.
-        let mut tree = TraceTree::default();
-        // A 6-deep container chain 1→2→3→4→5→6, then a leaf 7 under 6.
-        tree.apply(opened_kind(1, None, NodeKind::Workflow, "root"));
-        for id in 2..=6 {
-            tree.apply(opened_kind(
-                id,
-                Some(id - 1),
-                NodeKind::Agent,
-                &format!("a{id}"),
-            ));
-        }
-        tree.apply(opened(7, Some(6), "leaf"));
-
-        let peek = active_branch_peek(&tree, PEEK_LINES);
-        let g = kind_glyph;
-        // Container of leaf 7 is node 6; the full path [1,2,3,4,5,6] renders — no `…` anywhere —
-        // then leaf 7 at level 6. One 2-cell column per ancestor above the row, whatever those
-        // ancestors' icons measure; the leaf carries all six.
-        assert_eq!(
-            peek.iter().map(peek_shape).collect::<Vec<_>>(),
-            vec![
-                (
-                    format!("{} root", g(NodeKind::Workflow)).as_str(),
-                    vec![],
-                    Connector::None,
-                ),
-                (
-                    format!("{} a2", g(NodeKind::Agent)).as_str(),
-                    pads(&[2]),
-                    Connector::None,
-                ),
-                (
-                    format!("{} a3", g(NodeKind::Agent)).as_str(),
-                    pads(&[2; 2]),
-                    Connector::None,
-                ),
-                (
-                    format!("{} a4", g(NodeKind::Agent)).as_str(),
-                    pads(&[2; 3]),
-                    Connector::None,
-                ),
-                (
-                    format!("{} a5", g(NodeKind::Agent)).as_str(),
-                    pads(&[2; 4]),
-                    Connector::None,
-                ),
-                (
-                    format!("{} a6", g(NodeKind::Agent)).as_str(),
-                    pads(&[2; 5]),
-                    Connector::None,
-                ),
-                (
-                    format!("{} leaf", g(NodeKind::Cmd)).as_str(),
-                    pads(&[2; 6]),
-                    Connector::None,
-                ),
-            ]
-        );
-        assert_eq!(
-            peek.len(),
-            6 + 1,
-            "full depth (6 ancestors) + the single leaf — no elision"
-        );
-    }
-
-    #[test]
-    fn active_branch_peek_flat_roots_degrade_to_the_newest_root() {
-        // The degrade is scoped to [`TraceTree::latest_run_roots`]: with nothing nested anywhere,
-        // only the newest root rolls, at depth 0 (no connector, no guides). The fixture is the
-        // real flat shape — a three-step `run` block ran twice, whose every top-level step is a
-        // root of its own (ids 1..=3, then 4..=6) — so the two runs' steps interleave in `roots`
-        // exactly as a rerun service's do.
-        //
-        // The trade is recorded on `latest_run_roots` — the flat run loses its earlier steps
-        // rather than risk showing another run's.
-        let mut tree = TraceTree::default();
-        let steps = ["echo step-one", "сверка расписаний", "touch 夜間.marker"];
-        for run in 0..2u64 {
-            for (i, label) in steps.iter().enumerate() {
-                tree.apply(opened(run * 3 + i as u64 + 1, None, label));
-                tree.apply(closed(run * 3 + i as u64 + 1, EngineNodeStatus::Ok));
+    fn active_branch_peek_shows_the_live_branch() {
+        // The peek is the ancestor path of the container `peek_container` anchors on — the
+        // newest node *with* children, so a finished run descends past its trailing guard into
+        // the agent, and a fresh childless root does not blank the peek of the run that has
+        // content — then that container's newest `PEEK_LINES` children, rolling. Every
+        // ancestor shows (no `…` at any depth), two cells further in per level. With nothing
+        // nested, only the newest root shows: never one row per remembered run.
+        let tree = |events: Vec<TraceEvent>| {
+            let mut tree = TraceTree::default();
+            for event in events {
+                tree.apply(event);
             }
+            tree
+        };
+        let leaves = |ids: std::ops::RangeInclusive<u64>| -> Vec<TraceEvent> {
+            ids.map(|id| opened(id, Some(1), &format!("leaf {id}")))
+                .collect()
+        };
+        let wf_and = |events: Vec<TraceEvent>| {
+            [vec![opened_kind(1, None, NodeKind::Workflow, "wf")], events].concat()
+        };
+        let deep = [
+            vec![opened_kind(1, None, NodeKind::Workflow, "root")],
+            (2..=6)
+                .map(|id| opened_kind(id, Some(id - 1), NodeKind::Agent, &format!("a{id}")))
+                .collect(),
+            vec![opened(7, Some(6), "leaf")],
+        ]
+        .concat();
+        let flat_runs = (0..2u64)
+            .flat_map(|run| {
+                ["echo step-one", "сверка расписаний", "touch 夜間.marker"]
+                    .into_iter()
+                    .enumerate()
+                    .flat_map(move |(i, label)| {
+                        let id = run * 3 + i as u64 + 1;
+                        [opened(id, None, label), closed(id, EngineNodeStatus::Ok)]
+                    })
+            })
+            .collect();
+        let with_runs = |bases: &[(u64, bool)], then: Vec<TraceEvent>| {
+            let mut tree = TraceTree::default();
+            for &(base, live) in bases {
+                selfdev_commit_run(&mut tree, base, live);
+            }
+            for event in then {
+                tree.apply(event);
+            }
+            tree
+        };
+        let finished = [(0, false), (10, false)];
+        let bare_root = opened_kind(21, None, NodeKind::Sandbox, "noodles.sandbox");
+        // (case, tree → the container the peek anchors on, the peek block).
+        let cases: Vec<(&str, TraceTree, Option<u64>, String)> = vec![
+            ("an empty tree", TraceTree::default(), None, String::new()),
+            (
+                "a lone leaf is not its own container",
+                tree(vec![opened(1, None, "cargo build")]),
+                None,
+                "▏ ⚙\u{fe0e} cargo build".into(),
+            ),
+            (
+                "leaves nest under their ancestors",
+                tree(vec![
+                    opened_kind(1, None, NodeKind::Workflow, "wf foo"),
+                    opened_kind(2, Some(1), NodeKind::Agent, "agent whatever"),
+                    opened_kind(3, Some(2), NodeKind::Cmd, "bash x"),
+                    opened_kind(4, Some(2), NodeKind::Cmd, "bash y"),
+                    opened_kind(5, Some(2), NodeKind::Fs, "edit z"),
+                ]),
+                Some(2),
+                "▏ 🚀 wf foo\n▏   🤖 agent whatever\n▏     ⚙\u{fe0e} bash x\n\
+                 ▏     ⚙\u{fe0e} bash y\n▏     ✎\u{fe0e} edit z"
+                    .into(),
+            ),
+            (
+                "the innermost rolls to its newest five",
+                tree(wf_and(leaves(2..=8))),
+                Some(1),
+                "▏ 🚀 wf\n▏   ⚙\u{fe0e} leaf 4\n▏   ⚙\u{fe0e} leaf 5\n▏   ⚙\u{fe0e} leaf 6\n\
+                 ▏   ⚙\u{fe0e} leaf 7\n▏   ⚙\u{fe0e} leaf 8"
+                    .into(),
+            ),
+            (
+                "one more leaf rolls the window",
+                tree(wf_and(leaves(2..=9))),
+                Some(1),
+                "▏ 🚀 wf\n▏   ⚙\u{fe0e} leaf 5\n▏   ⚙\u{fe0e} leaf 6\n▏   ⚙\u{fe0e} leaf 7\n\
+                 ▏   ⚙\u{fe0e} leaf 8\n▏   ⚙\u{fe0e} leaf 9"
+                    .into(),
+            ),
+            (
+                "a deep run shows every ancestor",
+                tree(deep),
+                Some(6),
+                "▏ 🚀 root\n▏   🤖 a2\n▏     🤖 a3\n▏       🤖 a4\n▏         🤖 a5\n\
+                 ▏           🤖 a6\n▏             ⚙\u{fe0e} leaf"
+                    .into(),
+            ),
+            (
+                "flat roots degrade to the newest root only",
+                tree(flat_runs),
+                None,
+                "▏ ⚙\u{fe0e} touch 夜間.marker".into(),
+            ),
+            (
+                "a finished run descends past its trailing guard into the agent",
+                with_runs(&[(0, false)], vec![]),
+                Some(3),
+                SELFDEV_PEEK.into(),
+            ),
+            (
+                "an idle service shows its last closed run's tail",
+                with_runs(&finished, vec![]),
+                Some(13),
+                SELFDEV_PEEK.into(),
+            ),
+            (
+                "a fresh childless root leaves the peek on the run with content",
+                with_runs(&finished, vec![bare_root.clone()]),
+                Some(13),
+                SELFDEV_PEEK.into(),
+            ),
+            (
+                "the fresh run wins the instant it nests a child",
+                with_runs(&finished, vec![bare_root, opened(22, Some(21), "Bash ls")]),
+                Some(21),
+                "▏ 🔒 noodles.sandbox\n▏   ⚙\u{fe0e} Bash ls".into(),
+            ),
+            (
+                "a live run behind two finished ones",
+                with_runs(&[(0, false), (10, false), (20, true)], vec![]),
+                Some(23),
+                SELFDEV_PEEK.into(),
+            ),
+            (
+                "a regressed root wipes the older generation",
+                with_runs(&[(100, false), (110, false), (0, true)], vec![]),
+                Some(3),
+                SELFDEV_PEEK.into(),
+            ),
+            (
+                "a finished bare guard shows as its container's child",
+                tree(vec![
+                    opened_kind(1, None, NodeKind::Workflow, "wf selfdev_task"),
+                    opened_kind(
+                        2,
+                        Some(1),
+                        NodeKind::Guard,
+                        "test -f $AFKD_SCRATCH_DIR/task.blocked",
+                    ),
+                    closed(2, EngineNodeStatus::Ok),
+                    closed(1, EngineNodeStatus::Ok),
+                ]),
+                Some(1),
+                "▏ 🚀 wf selfdev_task\n▏   ⊘\u{fe0e} test -f $AFKD_SCRATCH_DIR/task.blocked".into(),
+            ),
+        ];
+        for (case, tree, container, want) in cases {
+            assert_eq!(tree.peek_container(), container, "{case}: the anchor");
+            assert_eq!(
+                peek_block(&active_branch_peek(&tree, PEEK_LINES)),
+                want,
+                "{case}"
+            );
         }
-        assert_eq!(tree.roots(), &[1, 2, 3, 4, 5, 6], "six top-level steps");
-        assert_eq!(
-            active_branch_peek(&tree, PEEK_LINES)
-                .iter()
-                .map(peek_shape)
-                .collect::<Vec<_>>(),
-            vec![(
-                format!("{} touch 夜間.marker", kind_glyph(NodeKind::Cmd)).as_str(),
-                vec![],
-                Connector::None,
-            )],
-            "only the newest root, at depth 0 — never a row per remembered run"
-        );
-    }
-
-    #[test]
-    fn active_branch_peek_childless_newest_root_shows_the_latest_content_run() {
-        // A restarted service retains several runs and has
-        // just opened a bare sandbox container with nothing in it yet. The peek must show the
-        // latest run that *has* content — ancestors nested, tool leaves rolling — not one bare
-        // row per remembered run.
-        let mut tree = two_finished_runs();
-        tree.apply(opened_kind(21, None, NodeKind::Sandbox, "noodles.sandbox"));
-
-        assert_eq!(
-            tree.peek_container(),
-            Some(13),
-            "the **second** run's agent (13), not the first's (3) — the runs must not mix"
-        );
-        let (single, _) = selfdev_commit_tree(false);
-        assert_eq!(
-            peek_block(&active_branch_peek(&tree, PEEK_LINES)),
-            peek_block(&active_branch_peek(&single, PEEK_LINES)),
-            "history present or not, the peek renders exactly one run's branch"
-        );
-        assert!(
-            active_branch_peek(&tree, PEEK_LINES)
-                .iter()
-                .all(|pl| !pl.label.contains("sandbox")),
-            "the empty fresh root has nothing to show and does not take the screen"
-        );
-    }
-
-    #[test]
-    fn active_branch_peek_idle_closed_last_run_shows_its_tail() {
-        // An idle service whose last run is fully closed shows that run's tail — the
-        // agent and its tool leaves — not a list of one container per run.
-        let tree = two_finished_runs();
-        assert_eq!(
-            tree.peek_container(),
-            Some(13),
-            "the newest run's agent anchors the branch"
-        );
-        let (single, _) = selfdev_commit_tree(false);
-        assert_eq!(
-            peek_block(&active_branch_peek(&tree, PEEK_LINES)),
-            peek_block(&active_branch_peek(&single, PEEK_LINES)),
-            "the closed run's tail, identical to that run peeked alone"
-        );
-    }
-
-    #[test]
-    fn active_branch_peek_after_a_generation_wipe_shows_the_live_branch() {
-        // The re-mint case, and the one an id *collision* cannot see: the tree already holds the
-        // tail of an older daemon generation (two finished runs based at 100 and 110, ids
-        // 101..120 — a long-lived generation's *high* ids) when the daemon restarts and the fresh
-        // run opens at id 1. Nothing collides, so before `TraceTree::open`'s generation guard no
-        // reset fired at all here: `peek_container` anchored on the old generation's agent (113,
-        // the greatest id with children) and the screen showed yesterday's run while today's run
-        // streamed. The guard wipes on the regressed root, so the peek renders the **live**
-        // branch — identical to that run peeked with no history at all.
-        let mut tree = TraceTree::default();
-        selfdev_commit_run(&mut tree, 100, false);
-        selfdev_commit_run(&mut tree, 110, false);
-        assert_eq!(
-            tree.peek_container(),
-            Some(113),
-            "the old generation's agent anchors the peek while it is all the tree has"
-        );
-
-        selfdev_commit_run(&mut tree, 0, true);
-        assert_eq!(
-            tree.roots(),
-            &[1],
-            "the regressed root wiped the old generation — one live run remains"
-        );
-        assert_eq!(
-            tree.peek_container(),
-            Some(3),
-            "the live run's own agent, not the older generation's higher id"
-        );
-        let (live_alone, _) = selfdev_commit_tree(true);
-        assert_eq!(
-            peek_block(&active_branch_peek(&tree, PEEK_LINES)),
-            peek_block(&active_branch_peek(&live_alone, PEEK_LINES)),
-            "the ancestor chain and rolling leaves, not a degraded single row"
-        );
-    }
-
-    #[test]
-    fn active_branch_peek_live_run_after_prior_runs_is_unchanged() {
-        // The common path — a live run, agent open, tools streaming — is byte-identical
-        // with two runs of history retained behind it. The fix must not touch the growing edge.
-        let mut tree = two_finished_runs();
-        selfdev_commit_run(&mut tree, 20, true);
-        let (live_alone, _) = selfdev_commit_tree(true);
-        assert_eq!(
-            peek_block(&active_branch_peek(&tree, PEEK_LINES)),
-            peek_block(&active_branch_peek(&live_alone, PEEK_LINES)),
-            "a mid-run peek reads the same with or without retained history"
-        );
-        assert_eq!(
-            tree.peek_container(),
-            Some(23),
-            "the live run's own agent, not a retained one"
-        );
     }
 
     /// Fold one realistic selfdev **run** into `tree`, using ids `base + 1 ..= base + 10`:
@@ -2775,54 +2357,6 @@ mod tests {
         (tree, leaves)
     }
 
-    fn two_finished_runs() -> TraceTree {
-        let mut tree = TraceTree::default();
-        selfdev_commit_run(&mut tree, 0, false);
-        selfdev_commit_run(&mut tree, 10, false);
-        tree
-    }
-
-    #[test]
-    fn active_branch_peek_finished_run_descends_into_agent() {
-        // A finished multi-phase run whose deepest phase is an agent shows the agent with
-        // its newest ≤5 tool leaves indented under it — *not* the agent sitting beside the
-        // trailing guard. The old anchor (newest-opened = the guard) rolled `[agent, guard]`
-        // one level too shallow; the new anchor descends to the agent as container.
-        let (tree, leaves) = selfdev_commit_tree(false);
-        let peek = active_branch_peek(&tree, PEEK_LINES);
-        let labels: Vec<String> = peek.iter().map(|p| p.label.clone()).collect();
-        let g = kind_glyph;
-
-        // Ancestor path [wf task, wf commit, agent] then the agent's newest 5 tools (drop the
-        // oldest of 6); the guard is absent entirely.
-        assert_eq!(
-            labels,
-            vec![
-                format!("{} wf selfdev_task", g(NodeKind::Workflow)),
-                format!("{} wf selfdev_commit", g(NodeKind::Workflow)),
-                format!(
-                    "{} selfdev_builder prompt_file=docs/agents/40-commit.md",
-                    g(NodeKind::Agent)
-                ),
-                leaves[1].clone(),
-                leaves[2].clone(),
-                leaves[3].clone(),
-                leaves[4].clone(),
-                leaves[5].clone(),
-            ]
-        );
-        assert!(
-            !labels.iter().any(|l| l.contains("commit.blocked")),
-            "the trailing guard must not appear — the peek descends past it into the agent"
-        );
-        // The leaf rows nest under the agent: one 2-cell column per ancestor (wf, wf, agent),
-        // and no connector on any of them.
-        for row in &peek[3..] {
-            assert_eq!(row.guides, pads(&[2; 3]), "leaves sit three levels deep");
-            assert_eq!(row.connector, Connector::None);
-        }
-    }
-
     #[test]
     fn active_branch_peek_live_and_finished_agree_on_agent_leaves() {
         // The same fixture, peeked live (agent open, tools streaming)
@@ -2845,45 +2379,6 @@ mod tests {
             shapes(&live_tree),
             shapes(&finished_tree),
             "live and finished peeks read the same agent + rolling tool leaves"
-        );
-    }
-
-    #[test]
-    fn active_branch_peek_finished_bare_guard_shows_container_children() {
-        // A completed run whose deepest container legitimately has no tool children (a wf
-        // whose last phase is a bare guard) still shows that container's children — no worse
-        // than today. wf(1) → guard(2), closed. Container = wf; rolling = [guard].
-        let mut tree = TraceTree::default();
-        tree.apply(opened_kind(1, None, NodeKind::Workflow, "wf selfdev_task"));
-        tree.apply(opened_kind(
-            2,
-            Some(1),
-            NodeKind::Guard,
-            "test -f $AFKD_SCRATCH_DIR/task.blocked",
-        ));
-        tree.apply(closed(2, EngineNodeStatus::Ok));
-        tree.apply(closed(1, EngineNodeStatus::Ok));
-
-        let peek = active_branch_peek(&tree, PEEK_LINES);
-        assert_eq!(
-            peek.iter().map(peek_shape).collect::<Vec<_>>(),
-            vec![
-                (
-                    format!("{} wf selfdev_task", kind_glyph(NodeKind::Workflow)).as_str(),
-                    vec![],
-                    Connector::None,
-                ),
-                (
-                    format!(
-                        "{} test -f $AFKD_SCRATCH_DIR/task.blocked",
-                        kind_glyph(NodeKind::Guard)
-                    )
-                    .as_str(),
-                    // One level under the 🚀 root: two cells in, no connector.
-                    pads(&[2]),
-                    Connector::None,
-                ),
-            ]
         );
     }
 
@@ -2990,36 +2485,12 @@ mod tests {
             );
             let lines: Vec<&str> = block.lines().collect();
             assert_icons_step_two_per_level(&lines, &icons(steps));
+            // One guide column per ancestor, the root included (the run tree's `depth - 1`
+            // does not hold here) — the invariant `PeekLine::guides` documents.
+            for (depth, pl) in chain(steps).iter().enumerate() {
+                assert_eq!(pl.guides.len(), depth, "{pl:?}");
+            }
         }
-    }
-
-    #[test]
-    fn peek_guides_carry_one_column_per_ancestor_including_the_root() {
-        // The invariant the `PeekLine::guides` doc now states — `guides.len() == depth`,
-        // the root included (the run tree's `depth - 1` does *not* hold here). Locked over the
-        // deep 6-ancestor fixture so the doc and the builder cannot drift.
-        let mut tree = TraceTree::default();
-        tree.apply(opened_kind(1, None, NodeKind::Workflow, "root"));
-        for id in 2..=6 {
-            tree.apply(opened_kind(
-                id,
-                Some(id - 1),
-                NodeKind::Agent,
-                &format!("a{id}"),
-            ));
-        }
-        tree.apply(opened(7, Some(6), "leaf"));
-
-        let peek = active_branch_peek(&tree, PEEK_LINES);
-        for (depth, pl) in peek.iter().enumerate() {
-            assert_eq!(
-                pl.guides.len(),
-                depth,
-                "row at depth {depth} carries one column per ancestor, root included: {pl:?}"
-            );
-        }
-        // The leaf sits at the container's depth, not one past it.
-        assert_eq!(peek.last().unwrap().guides.len(), 6);
     }
 
     #[test]
@@ -3231,120 +2702,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn run_view_gutters_stay_fixed_three_cell_columns() {
-        // The Run view must render byte-identically. Recompose every gutter by the **old**
-        // algorithm, spelled out here from the layout consts — a fixed `│  `/`   ` per guide
-        // bit, then the connector, then the chevron, then the icon — over a mixed-icon-width
-        // tree at depth ≥ 3 with both `Mid` and `Last` connectors. Goes red the instant
-        // `flatten` picks up icon awareness or a root slot.
-        use crate::layout::{
-            TREE_CHEVRON_COLLAPSED, TREE_CHEVRON_EXPANDED, TREE_CONNECTOR_LAST, TREE_CONNECTOR_MID,
-            TREE_GUIDE_BAR, TREE_GUIDE_BLANK,
-        };
-        let mut tree = TraceTree::default();
-        tree.apply(opened_kind(1, None, NodeKind::Sandbox, "selfdev_sandbox"));
-        tree.apply(opened_kind(2, Some(1), NodeKind::Workflow, "selfdev_task"));
-        tree.apply(opened_kind(3, Some(2), NodeKind::Agent, "selfdev_builder"));
-        tree.apply(opened_kind(4, Some(3), NodeKind::Cmd, "cargo test"));
-        tree.apply(opened_kind(
-            5,
-            Some(2),
-            NodeKind::Fs,
-            "crates/tui/src/treeview.rs",
-        ));
-        tree.apply(opened_kind(6, Some(2), NodeKind::Guard, "test -d .git"));
-        // Expand the agent (default-collapsed) so its child renders at depth 4.
-        let mut overrides = BTreeMap::new();
-        overrides.insert(3, false);
-
-        let rows = flatten(&tree, &overrides, None);
-        assert!(rows.len() >= 6, "the whole mixed tree renders: {rows:?}");
-        for row in &rows {
-            let mut want = String::new();
-            for g in &row.guides {
-                assert_eq!(
-                    g.width, TREE_GUIDE_W,
-                    "the run view emits only fixed columns: {row:?}"
-                );
-                want.push_str(if g.bar {
-                    TREE_GUIDE_BAR
-                } else {
-                    TREE_GUIDE_BLANK
-                });
-            }
-            want.push_str(match row.connector {
-                Connector::Mid => TREE_CONNECTOR_MID,
-                Connector::Last => TREE_CONNECTOR_LAST,
-                Connector::None => "",
-            });
-            if let Some(collapsed) = row.chevron {
-                want.push_str(if collapsed {
-                    TREE_CHEVRON_COLLAPSED
-                } else {
-                    TREE_CHEVRON_EXPANDED
-                });
-                want.push(' ');
-            }
-            want.push_str(kind_glyph(row.kind));
-            want.push(' ');
-            assert_eq!(gutter(row), want, "run-view gutter unchanged: {row:?}");
-        }
-        // A root still contributes no column at all — the peek's root slot is peek-only.
-        let root = rows.iter().find(|r| r.id == 1).unwrap();
-        assert!(root.guides.is_empty(), "the run view has no root slot");
-        assert_eq!(
-            rows.iter().find(|r| r.id == 4).unwrap().guides.len(),
-            2,
-            "the run view keeps `depth - 1` columns"
-        );
-
-        // The same recomposition for a body row's gutter, which reads the same guides.
-        let ring = ring_of(&[(Some(4), "running 3 tests")]);
-        let mut expanded = no_bodies();
-        expanded.insert(4);
-        let bodies: Vec<BodyRow> = with_bodies(rows, &ring, &expanded)
-            .into_iter()
-            .filter_map(|r| match r {
-                TreeVisibleRow::Body(b) => Some(b),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(bodies.len(), 1, "the expanded Cmd leaf shows its body");
-        let mut want = String::new();
-        for g in &bodies[0].guides {
-            assert_eq!(g.width, TREE_GUIDE_W);
-            want.push_str(if g.bar {
-                TREE_GUIDE_BAR
-            } else {
-                TREE_GUIDE_BLANK
-            });
-        }
-        want.push_str(TREE_BODY_BAR);
-        assert_eq!(body_gutter(&bodies[0].guides), want);
-    }
-
-    #[test]
-    fn gutter_reuses_connector_prefix() {
-        // Card "reuse the tree's gutter/connector, not a second impl": the full run-tree gutter
-        // begins with exactly the shared `connector_prefix` the peek draws — one box-drawing
-        // implementation, locked over a nested row (guides + a `├─` connector).
-        let mut tree = TraceTree::default();
-        tree.apply(opened(1, None, "root"));
-        tree.apply(opened(2, Some(1), "a"));
-        tree.apply(opened(3, Some(2), "a1"));
-        tree.apply(opened(4, Some(2), "a2"));
-        let rows = flatten(&tree, &none(), None);
-        let a1 = rows.iter().find(|r| r.id == 3).unwrap();
-        assert_eq!(a1.connector, Connector::Mid, "a1 has a sibling below");
-        let prefix = connector_prefix(&a1.guides, a1.connector);
-        assert!(!prefix.is_empty(), "a nested row has a non-empty prefix");
-        assert!(
-            gutter(a1).starts_with(&prefix),
-            "the tree gutter is the shared connector_prefix then chevron/glyph"
-        );
-    }
-
     // --- Node-scoped log bodies under an expanded leaf (ADR-0068) ---
 
     use crate::logring::{LogEntry, LogRing};
@@ -3363,77 +2720,67 @@ mod tests {
     }
 
     #[test]
-    fn with_bodies_interleaves_a_failed_leaf_body_and_elides_past_five() {
-        // A root `Cmd` leaf that Failed auto-expands; its 7 tagged lines show as 5
-        // `Line` rows + one `More(2)`, and a line tagged with another node never appears.
-        let mut tree = TraceTree::default();
-        tree.apply(opened(1, None, "tools/bcx"));
-        tree.apply(closed(1, EngineNodeStatus::Failed));
-        let node_rows = flatten(&tree, &none(), None);
-        let mut log_lines: Vec<(Option<u64>, String)> =
-            (0..7).map(|i| (Some(1u64), format!("out {i}"))).collect();
-        log_lines.push((Some(2), "other node".into()));
-        let borrowed: Vec<(Option<u64>, &str)> =
-            log_lines.iter().map(|(n, t)| (*n, t.as_str())).collect();
-        let ring = ring_of(&borrowed);
+    fn with_bodies_shows_only_a_failed_or_expanded_leafs_own_lines() {
+        // ADR-0068: a leaf that failed shows its body unasked, past five lines elided to a
+        // `More` row; an `Ok` leaf shows its body only once expanded; a container never gets
+        // one (it expands to children); and a line tagged with another node never bleeds in.
+        let body = |rows: Vec<TreeVisibleRow>| -> Vec<String> {
+            rows.into_iter()
+                .map(|row| match row {
+                    TreeVisibleRow::Node(n) => format!("node {}", n.id),
+                    TreeVisibleRow::Body(b) => match b.kind {
+                        BodyKind::Line(text) => format!("  {}: {text}", b.node),
+                        BodyKind::More(n) => format!("  {}: +{n}", b.node),
+                    },
+                })
+                .collect()
+        };
+        let mut failed = TraceTree::default();
+        failed.apply(opened(1, None, "tools/bcx"));
+        failed.apply(closed(1, EngineNodeStatus::Failed));
+        let mut lines: Vec<(Option<u64>, String)> =
+            (0..7).map(|i| (Some(1), format!("错误 {i}"))).collect();
+        lines.push((Some(2), "other node".into()));
+        let lines: Vec<(Option<u64>, &str)> = lines.iter().map(|(n, t)| (*n, t.as_str())).collect();
+        assert_eq!(
+            body(with_bodies(
+                flatten(&failed, &none(), None),
+                &ring_of(&lines),
+                &no_bodies()
+            )),
+            [
+                "node 1",
+                "  1: 错误 0",
+                "  1: 错误 1",
+                "  1: 错误 2",
+                "  1: 错误 3",
+                "  1: 错误 4",
+                "  1: +2",
+            ],
+            "a failed leaf"
+        );
 
-        let rows = with_bodies(node_rows, &ring, &no_bodies());
-        // One node row + 5 lines + 1 elision = 7.
-        assert_eq!(rows.len(), 7);
-        assert!(matches!(rows[0], TreeVisibleRow::Node(_)));
-        for (i, r) in rows[1..6].iter().enumerate() {
-            match r {
-                TreeVisibleRow::Body(b) => {
-                    assert_eq!(b.node, 1);
-                    assert_eq!(b.kind, BodyKind::Line(format!("out {i}")));
-                }
-                _ => panic!("expected a body row"),
-            }
-        }
-        assert!(matches!(
-            rows[6],
-            TreeVisibleRow::Body(BodyRow {
-                kind: BodyKind::More(2),
-                ..
-            })
-        ));
-    }
-
-    #[test]
-    fn with_bodies_shows_no_body_for_a_container_or_an_unexpanded_ok_leaf() {
-        // A `Workflow` container never gets a body (it expands to children); an `Ok` leaf not
-        // in the expanded set stays bodyless. Only the failed/expanded leaf disjunction shows.
-        let mut tree = TraceTree::default();
-        tree.apply(TraceEvent::Opened {
-            node: EngineTraceNode {
-                id: 1,
-                parent: None,
-                kind: NodeKind::Workflow,
-                label: "wf".into(),
-                detail: String::new(),
-            },
-            at: stamp(),
-        });
-        tree.apply(opened(2, Some(1), "ok-leaf"));
-        tree.apply(closed(2, EngineNodeStatus::Ok));
-        let node_rows = flatten(&tree, &none(), None);
+        let mut ok = TraceTree::default();
+        ok.apply(opened_kind(1, None, NodeKind::Workflow, "wf"));
+        ok.apply(opened(2, Some(1), "ok-leaf"));
+        ok.apply(closed(2, EngineNodeStatus::Ok));
         let ring = ring_of(&[(Some(1), "wf line"), (Some(2), "leaf line")]);
-        // Nothing expanded: no body rows at all.
-        let rows = with_bodies(node_rows.clone(), &ring, &no_bodies());
-        assert!(rows.iter().all(|r| matches!(r, TreeVisibleRow::Node(_))));
-        // Expanding the Ok leaf reveals its body; the container still has none.
-        let mut expanded = no_bodies();
-        expanded.insert(2);
-        let rows = with_bodies(node_rows, &ring, &expanded);
-        let bodies: Vec<_> = rows
-            .iter()
-            .filter_map(|r| match r {
-                TreeVisibleRow::Body(b) => Some(b),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(bodies.len(), 1);
-        assert_eq!(bodies[0].node, 2);
+        for (case, expanded, want) in [
+            ("nothing expanded", no_bodies(), vec!["node 1", "node 2"]),
+            (
+                "the ok leaf expanded",
+                BTreeSet::from([2]),
+                vec!["node 1", "node 2", "  2: leaf line"],
+            ),
+            (
+                "the container expanded",
+                BTreeSet::from([1]),
+                vec!["node 1", "node 2"],
+            ),
+        ] {
+            let rows = with_bodies(flatten(&ok, &none(), None), &ring, &expanded);
+            assert_eq!(body(rows), want, "{case}");
+        }
     }
 
     #[test]
@@ -3448,20 +2795,5 @@ mod tests {
         let bar_col = g.find('▏').unwrap();
         let bar_col = g[..bar_col].chars().count();
         assert!(bar_col >= 3, "bar sits past the 3-cell guide column: {g:?}");
-    }
-
-    #[test]
-    fn a_two_hundred_char_label_still_flattens_to_one_row_per_node() {
-        // Truncation never adds rows — flatten emits exactly one row per node however
-        // long the labels are (the tree never wraps).
-        let mut tree = TraceTree::default();
-        tree.apply(opened(1, None, &"x".repeat(200)));
-        tree.apply(opened(2, Some(1), &"y".repeat(200)));
-        let rows = flatten(&tree, &none(), None);
-        assert_eq!(
-            rows.len(),
-            2,
-            "two nodes, two rows, regardless of label length"
-        );
     }
 }

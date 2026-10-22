@@ -61,20 +61,6 @@ impl<T> Ring<T> {
     pub fn capacity(&self) -> usize {
         self.capacity
     }
-
-    /// Raise the capacity to `new_capacity`, keeping every retained value. A
-    /// `new_capacity` no larger than the current one is a **no-op** — the ring is
-    /// monotonic in capacity (it only ever grows), so "keep the high-water capacity"
-    /// falls out for free. Growing never evicts (`len ≤ old capacity ≤ new capacity`),
-    /// so all stored values are retained in order, none zeroed; the extra room is
-    /// `reserve`d up front so push stays `O(1)`. [`LogRing`](crate::logring::LogRing)
-    /// is monotonic in length, not capacity, so it never calls this.
-    pub fn grow_to(&mut self, new_capacity: usize) {
-        if new_capacity > self.capacity {
-            self.values.reserve(new_capacity - self.capacity);
-            self.capacity = new_capacity;
-        }
-    }
 }
 
 #[cfg(test)]
@@ -87,25 +73,22 @@ mod tests {
     }
 
     #[test]
-    fn pushes_retain_order_until_capacity() {
+    fn pushes_keep_order_and_evict_the_oldest_past_capacity() {
         let mut ring: Ring<u32> = Ring::new(3);
         assert!(ring.is_empty());
-        ring.push(1);
-        ring.push(2);
-        ring.push(3);
-        assert_eq!(vals(&ring), vec![1, 2, 3]);
-        assert_eq!(ring.len(), 3);
-    }
-
-    #[test]
-    fn wraps_by_evicting_the_oldest() {
-        let mut ring: Ring<u32> = Ring::new(3);
-        for v in [1, 2, 3, 4, 5] {
+        // (pushed so far → retained oldest → newest); past three the oldest falls off, and
+        // a wrapped deque still reads oldest → newest.
+        for (v, want) in [
+            (1, vec![1]),
+            (2, vec![1, 2]),
+            (3, vec![1, 2, 3]),
+            (4, vec![2, 3, 4]),
+            (5, vec![3, 4, 5]),
+        ] {
             ring.push(v);
+            assert_eq!(vals(&ring), want, "after pushing {v}");
+            assert_eq!(ring.len(), want.len(), "after pushing {v}");
         }
-        // Only the three newest survive, oldest → newest (O(1) drop-oldest).
-        assert_eq!(vals(&ring), vec![3, 4, 5]);
-        assert_eq!(ring.len(), 3);
     }
 
     #[test]
@@ -115,49 +98,5 @@ mod tests {
         ring.push(7);
         ring.push(8);
         assert_eq!(vals(&ring), vec![8]);
-    }
-
-    #[test]
-    fn grow_to_raises_capacity_retaining_values() {
-        // Grow a full ring: capacity rises, every value is retained in order, none zeroed.
-        let mut ring: Ring<u32> = Ring::new(3);
-        for v in [1, 2, 3] {
-            ring.push(v);
-        }
-        ring.grow_to(6);
-        assert_eq!(ring.capacity(), 6);
-        assert_eq!(vals(&ring), vec![1, 2, 3]);
-        // The deeper ring now holds up to six before it evicts again.
-        for v in [4, 5, 6] {
-            ring.push(v);
-        }
-        assert_eq!(vals(&ring), vec![1, 2, 3, 4, 5, 6]);
-        ring.push(7);
-        assert_eq!(vals(&ring), vec![2, 3, 4, 5, 6, 7]);
-    }
-
-    #[test]
-    fn grow_to_smaller_is_a_noop() {
-        // A target no larger than the current capacity leaves the ring untouched (the
-        // monotonic-capacity / high-water contract).
-        let mut ring: Ring<u32> = Ring::new(5);
-        for v in [1, 2, 3] {
-            ring.push(v);
-        }
-        ring.grow_to(2);
-        assert_eq!(ring.capacity(), 5);
-        assert_eq!(vals(&ring), vec![1, 2, 3]);
-    }
-
-    #[test]
-    fn iter_reads_oldest_to_newest_after_a_wrap() {
-        // After a wrap the deque is non-contiguous internally; `iter` still yields
-        // oldest → newest without any `make_contiguous`.
-        let mut ring: Ring<u32> = Ring::new(2);
-        for v in [1, 2, 3] {
-            ring.push(v);
-        }
-        let seen: Vec<u32> = ring.iter().copied().collect();
-        assert_eq!(seen, vec![2, 3]);
     }
 }

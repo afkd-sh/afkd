@@ -2204,10 +2204,10 @@ fn badge_from_state(state: &str) -> Badge {
     }
 }
 
-/// Map a wire [`Event`] to the afkd-tui [`ServiceEvent`] the model folds — the inverse
-/// of [`afkd_tui::ChannelReporter`] (host side). The three timed variants convert ms →
-/// [`Duration`]; usage passes through on `AgentFinished`. An unknown event decodes to
-/// nothing (§3 skew rule) so a newer daemon's event never faults an older client.
+/// Map a wire [`Event`] to the afkd-tui [`ServiceEvent`] the model folds — the inverse of
+/// the host's `Reporter` → wire transcription ([`crate::host`]). The three timed variants
+/// convert ms → [`Duration`]; usage passes through on `AgentFinished`. An unknown event
+/// decodes to nothing (§3 skew rule) so a newer daemon's event never faults an older client.
 fn event_to_service_event(event: Event) -> Option<ServiceEvent> {
     Some(match event {
         Event::ServiceArmed { service } => ServiceEvent::Armed { service },

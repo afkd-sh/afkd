@@ -252,7 +252,6 @@ fn expand(ring: &LogRing, width: usize, scope: Option<u64>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keys::testkit::{assert_no_literal_key_survives, keymap_of, stock, total_rebind};
     use crate::logring::LogRing;
     use crate::logsink::LogLine;
     use crate::model::{CardModel, UiIntent, ViewMode};
@@ -338,235 +337,6 @@ mod tests {
         m.apply_intent(UiIntent::TreeOpen);
         assert!(matches!(m.ui.view(), ViewMode::Run { .. }));
         assert!(m.is_log_view(), "the run view opens on the log pane");
-    }
-
-    // ---- ADR-0042 pure render helpers ---------------------------------------
-
-    /// The TUI stamp is time-only `HH:MM:SS.mmm`, exactly 12 display columns, with
-    /// no date segment (the day marker carries the date instead).
-    #[test]
-    fn stamp_is_time_only_twelve_columns() {
-        let s = stamp_hms(&stamp());
-        assert_eq!(s, "17:42:09.123");
-        assert_eq!(UnicodeWidthStr::width(s.as_str()), 12);
-        assert!(!s.contains("2026") && !s.contains("260626"), "no date: {s}");
-    }
-
-    /// `expand` synthesizes a `-- YYYY-MM-DD --` marker before the first line **and**
-    /// at every civil-day rollover; a single-day ring gets exactly one (top) marker.
-    #[test]
-    fn day_marker_heads_the_log_and_marks_each_rollover() {
-        let mut ring = LogRing::new(10);
-        ring.push(LogEntry {
-            stamp: stamp_at(26),
-            text: "a".into(),
-            node: None,
-        });
-        ring.push(LogEntry {
-            stamp: stamp_at(27),
-            text: "b".into(),
-            node: None,
-        });
-        let rows = expand(&ring, 80, None);
-        assert_eq!(rows[0], MARK_26);
-        assert_eq!(rows[1], r("a"));
-        assert_eq!(rows[2], "-- 2026-06-27 --");
-        assert_eq!(rows[3], r("b"));
-
-        // A single-day ring renders exactly one marker, at the top.
-        let mut same = LogRing::new(10);
-        same.push(LogEntry {
-            stamp: stamp_at(26),
-            text: "a".into(),
-            node: None,
-        });
-        same.push(LogEntry {
-            stamp: stamp_at(26),
-            text: "b".into(),
-            node: None,
-        });
-        let rows = expand(&same, 80, None);
-        assert_eq!(rows, vec![MARK_26.to_string(), r("a"), r("b")]);
-    }
-
-    /// After the line that originated a boundary marker is evicted, `expand` still
-    /// heads the surviving front with a marker carrying its date — the marker is never a
-    /// stored ring entry, so it re-emits at the head instead of ageing out.
-    #[test]
-    fn head_marker_re_emits_after_the_boundary_line_evicts() {
-        // Capacity 1: pushing the day-27 line evicts the day-26 line.
-        let mut ring = LogRing::new(1);
-        ring.push(LogEntry {
-            stamp: stamp_at(26),
-            text: "a".into(),
-            node: None,
-        });
-        ring.push(LogEntry {
-            stamp: stamp_at(27),
-            text: "b".into(),
-            node: None,
-        });
-        let rows = expand(&ring, 80, None);
-        assert_eq!(rows[0], "-- 2026-06-27 --");
-        assert_eq!(rows[1], r("b"));
-        // No stored entry is ever a marker string.
-        assert!(ring.iter().all(|e| !e.text.starts_with("-- ")));
-    }
-
-    /// A line mixing narrow + EAW-wide glyphs longer than the width wraps into rows
-    /// each ≤ the budget *by display width*, each continuation aligned-hangs (no marker) at
-    /// the fixed 13-column indent (text resumes at col 13, budget `width - 13`), and
-    /// concatenating the stripped rows recovers the full text (nothing truncated).
-    #[test]
-    fn wraps_by_display_width_with_the_aligned_hang() {
-        let width = 20;
-        let logical = "narrow 世界 and more text that surely exceeds twenty display columns";
-        let rows = wrap(logical, width);
-        assert!(rows.len() > 1, "a long line wraps: {rows:?}");
-        assert!(UnicodeWidthStr::width(rows[0].as_str()) <= width);
-        for cont in &rows[1..] {
-            assert!(
-                cont.starts_with(CONT_HANG),
-                "continuation aligned-hangs: {cont:?}"
-            );
-            // The hang is 13 spaces — no marker — and text resumes at 0-based col 13.
-            assert_eq!(&cont[..CONT_INDENT], "             ");
-            // No continuation marker of any kind, and the char at col 13 is not `|`.
-            assert!(!cont.contains("|>"), "no `|>` marker: {cont:?}");
-            assert!(
-                !cont.contains('↳') && !cont.contains('⋮'),
-                "no unicode marker: {cont:?}"
-            );
-            assert_ne!(&cont[CONT_INDENT..CONT_INDENT + 1], "|", "no `|` at col 13");
-            assert!(
-                UnicodeWidthStr::width(cont.as_str()) <= width,
-                "row ≤ width: {cont:?}"
-            );
-            // The continuation content honours the `width - 13` budget.
-            let remainder = cont.strip_prefix(CONT_HANG).unwrap();
-            assert!(
-                UnicodeWidthStr::width(remainder) <= width - CONT_INDENT,
-                "content ≤ width - 13: {cont:?}"
-            );
-        }
-        let mut recovered = rows[0].clone();
-        for cont in &rows[1..] {
-            recovered.push_str(cont.strip_prefix(CONT_HANG).unwrap());
-        }
-        assert_eq!(recovered, logical, "nothing truncated");
-    }
-
-    /// A degenerate width (narrower than the 13-column indent, or a single glyph
-    /// wider than the budget) does a minimum-one-column split that neither panics nor
-    /// drops a glyph, always returning ≥ 1 row.
-    #[test]
-    fn degenerate_wrap_never_panics_or_drops_a_glyph() {
-        for width in [0usize, 1, 3, 12] {
-            let logical = "世abc界"; // wide + narrow mix
-            let rows = wrap(logical, width);
-            assert!(!rows.is_empty(), "≥ 1 row at width {width}");
-            let mut recovered = rows[0].clone();
-            for cont in &rows[1..] {
-                recovered.push_str(cont.strip_prefix(CONT_HANG).unwrap_or(cont));
-            }
-            assert_eq!(recovered, logical, "no glyph lost at width {width}");
-        }
-    }
-
-    /// A long line renders with **no** `…` and full recoverability — truncation is
-    /// gone from the render path.
-    #[test]
-    fn long_lines_wrap_with_no_ellipsis_and_full_recovery() {
-        let long = "z".repeat(100);
-        let rows = wrap(&long, 20);
-        assert!(rows.iter().all(|row| !row.contains('…')), "no ellipsis");
-        let mut recovered = rows[0].clone();
-        for cont in &rows[1..] {
-            recovered.push_str(cont.strip_prefix(CONT_HANG).unwrap());
-        }
-        assert_eq!(recovered, long);
-    }
-
-    /// With the marker gone, a continuation row is still unambiguously identifiable —
-    /// the format is timestamp-led, so a first row leads with an `HH:MM:SS` digit, a day
-    /// marker with `-- `, and a continuation with the 13-space aligned hang. The leading
-    /// whitespace alone tells the three row kinds apart.
-    #[test]
-    fn continuation_is_distinguishable_by_leading_whitespace() {
-        let mut ring = LogRing::new(10);
-        ring.push(LogEntry {
-            stamp: stamp_at(26),
-            text: "a long same-day line that surely wraps past twenty display columns".into(),
-            node: None,
-        });
-        let rows = expand(&ring, 20, None);
-        assert!(rows.len() > 2, "the long line wraps: {rows:?}");
-        // Row 0 is the day marker, row 1 the timestamp-led first row of the wrapped line.
-        assert!(rows[0].starts_with("-- "), "day marker: {:?}", rows[0]);
-        assert!(
-            rows[1].starts_with(|c: char| c.is_ascii_digit()),
-            "first row is timestamp-led: {:?}",
-            rows[1]
-        );
-        // Every continuation row leads with a space, and never a digit or `-`, so the
-        // leading whitespace distinguishes it from a first row or a day marker.
-        for cont in &rows[2..] {
-            assert!(
-                cont.starts_with(' '),
-                "continuation leads with space: {cont:?}"
-            );
-            assert!(
-                !cont.starts_with(|c: char| c.is_ascii_digit() || c == '-'),
-                "not a first row or marker: {cont:?}"
-            );
-        }
-    }
-
-    // ---- ADR-0027/0042 layout + physical-row scroll -------------------------
-
-    /// Outside the run view there is no logged service, so `log_view` lays nothing out.
-    #[test]
-    fn no_log_view_yields_none() {
-        let m = model_with_log("svc", 3);
-        // Still in the list view → no log layout.
-        assert!(log_view(&m, 10, 70).is_none());
-    }
-
-    /// ADR-0071 slice C: the neutral [`LogView`] carries the current scope label — the
-    /// shell paints it as the pane title (`Log · <node>` vs `Log · all`). `None` unscoped,
-    /// `Some(node_line)` when scoped to the tree cursor's node.
-    #[test]
-    fn scope_field_carries_the_cursor_node_label() {
-        use afkd_engine::trace::{NodeKind, TraceEvent, TraceNode};
-        let mut m = model_with_log("svc", 0);
-        // Fold a one-node tree so the run-view cursor has a node to scope to.
-        m.apply_trace(
-            "svc",
-            TraceEvent::Opened {
-                node: TraceNode {
-                    id: 1,
-                    parent: None,
-                    kind: NodeKind::Cmd,
-                    label: "cargo build --workspace".into(),
-                    detail: String::new(),
-                },
-                at: stamp(),
-            },
-        );
-        m.set_log_viewport(10);
-        m.set_log_content_width(80);
-        m.apply_intent(UiIntent::TreeOpen); // run view, cursor on node 1
-        assert_eq!(
-            log_view(&m, 10, 80).unwrap().scope,
-            None,
-            "unscoped → no scope label"
-        );
-        m.apply_intent(UiIntent::RunScopeToggle); // scope to the cursor node
-        assert_eq!(
-            log_view(&m, 10, 80).unwrap().scope.as_deref(),
-            Some("cargo build --workspace"),
-            "scoped → the cursor node's node_line",
-        );
     }
 
     /// Parity (duplicated surface): the scoped log pane and the run-tree's inline body rows both
@@ -673,272 +443,204 @@ mod tests {
         );
     }
 
-    /// With a marker present the scroll math counts physical rows — a following
-    /// window over 100 lines + 1 head marker (101 physical) tails the newest rows.
+    /// ADR-0042: a `-- YYYY-MM-DD --` marker heads the log and marks every civil-day rollover
+    /// (a one-day ring gets exactly one); each line reads as the time-only 12-column stamp,
+    /// one space, then its text. The marker is never a stored entry, so once the line that
+    /// opened a day evicts, the surviving head re-emits its own date.
     #[test]
-    fn following_shows_the_last_page() {
-        let mut m = model_with_log("svc", 100);
-        open_log(&mut m, 10); // fresh log starts following
-        let v = log_view(&m, 10, 80).unwrap();
-        // 100 lines + 1 head marker = 101 physical rows; following tails the last 10.
-        assert_eq!(v.lines.len(), 10);
-        assert_eq!(v.lines.first().unwrap(), &r("[svc] line 90"));
-        assert_eq!(v.lines.last().unwrap(), &r("[svc] line 99"));
+    fn day_markers_head_the_log_and_every_rollover_and_survive_eviction() {
+        let ring_of = |cap: usize, days: &[(u8, &str)]| {
+            let mut ring = LogRing::new(cap);
+            for &(day, text) in days {
+                ring.push(LogEntry {
+                    stamp: stamp_at(day),
+                    text: text.into(),
+                    node: None,
+                });
+            }
+            ring
+        };
+        let mark_27 = "-- 2026-06-27 --".to_string();
+        let cases = [
+            (
+                "a rollover",
+                ring_of(10, &[(26, "a"), (27, "b")]),
+                vec![MARK_26.into(), r("a"), mark_27.clone(), r("b")],
+            ),
+            (
+                "one day",
+                ring_of(10, &[(26, "a"), (26, "[ci] 部署 ok")]),
+                vec![MARK_26.into(), r("a"), r("[ci] 部署 ok")],
+            ),
+            (
+                "the day-26 line evicted",
+                ring_of(1, &[(26, "a"), (27, "b")]),
+                vec![mark_27, r("b")],
+            ),
+        ];
+        for (case, ring, want) in cases {
+            assert_eq!(expand(&ring, 80, None), want, "{case}");
+        }
     }
 
+    /// ADR-0042: a long line wraps **by display width**, never truncates (no `…`): the first
+    /// row budgets the whole width, each continuation hangs the fixed 13 spaces (so the
+    /// leading whitespace alone tells it from a stamped row or a marker) and budgets
+    /// `width - 13`. A degenerate width does a minimum-one-glyph split that never panics and
+    /// never drops a glyph.
     #[test]
-    fn scrolling_up_moves_the_window_and_shows_a_scrollbar() {
+    fn wrap_hangs_by_display_width_and_recovers_every_glyph() {
+        let mixed = "narrow 世界 and more text that surely exceeds twenty display columns";
+        let long = "z".repeat(100);
+        // (case, logical line, width, rows it wraps to).
+        let cases = [
+            ("mixed narrow and wide", mixed, 20, 8),
+            ("a long run", long.as_str(), 20, 13),
+            ("zero width", "世abc界", 0, 5),
+            ("one column", "世abc界", 1, 5),
+            ("narrower than a wide glyph", "世abc界", 3, 4),
+            ("narrower than the hang", "世abc界", 12, 1),
+        ];
+        for (case, logical, width, n) in cases {
+            let rows = wrap(logical, width);
+            assert_eq!(rows.len(), n, "{case}: {rows:?}");
+            let (first, cont) = rows.split_first().expect("at least one row");
+            let mut recovered = first.clone();
+            // A row's own text fits its budget, or is the one glyph too wide for it.
+            let fits = |text: &str, budget: usize| {
+                UnicodeWidthStr::width(text) <= budget.max(1) || text.chars().count() == 1
+            };
+            assert!(fits(first, width), "{case}: first row {first:?}");
+            for row in cont {
+                let text = row
+                    .strip_prefix(CONT_HANG)
+                    .unwrap_or_else(|| panic!("{case}: {row:?} hangs 13 spaces"));
+                assert!(
+                    fits(text, width.saturating_sub(CONT_INDENT)),
+                    "{case}: {row:?}"
+                );
+                recovered.push_str(text);
+            }
+            assert_eq!(recovered, logical, "{case}: nothing truncated or dropped");
+            assert!(
+                rows.iter().all(|row| !row.contains('…')),
+                "{case}: no ellipsis"
+            );
+        }
+    }
+
+    /// ADR-0027/0042: the window, the scrollbar and the follow tail all count **physical**
+    /// rows — the head marker is one, a wrapped line its whole span — so `total` is
+    /// width-coupled. The thumb's arithmetic is `scrollbar`'s; here only whether one shows
+    /// and where it pins.
+    #[test]
+    fn the_log_window_counts_physical_rows() {
+        let window = |m: &DashboardModel| log_view(m, 10, 80).expect("the log pane is open");
         let mut m = model_with_log("svc", 100);
         open_log(&mut m, 10);
-        // Scroll up 5 rows off the bottom.
+        // Following: 100 lines + 1 marker = 101 rows, so the last page is lines 90..=99.
+        let v = window(&m);
+        assert_eq!(v.lines.len(), 10);
+        assert_eq!(
+            (&v.lines[0], &v.lines[9]),
+            (&r("[svc] line 90"), &r("[svc] line 99"))
+        );
+        let bar = v.scrollbar.expect("101 rows overflow 10");
+        assert_eq!(
+            bar.thumb_start + bar.thumb_len,
+            bar.track_len,
+            "pinned to the bottom"
+        );
+        // Five rows up: physical 86..96, lines 85..=94 under the marker.
         for _ in 0..5 {
             m.apply_intent(UiIntent::LogScrollUp);
         }
-        let v = log_view(&m, 10, 80).unwrap();
-        // top was 91 (following over 101 physical), now 86 → physical rows 86..96, which
-        // are lines 85..95 under the head marker.
-        assert_eq!(v.lines.first().unwrap(), &r("[svc] line 85"));
-        assert_eq!(v.lines.last().unwrap(), &r("[svc] line 94"));
-        let bar = v
-            .scrollbar
-            .expect("a scrollbar shows when not everything fits");
-        assert_eq!(bar.track_len, 10);
-        assert!(bar.thumb_len >= 1 && bar.thumb_len < bar.track_len);
-    }
+        let v = window(&m);
+        assert_eq!(
+            (&v.lines[0], &v.lines[9]),
+            (&r("[svc] line 85"), &r("[svc] line 94"))
+        );
+        // The top jump lands on the marker, thumb at row 0.
+        m.apply_intent(UiIntent::LogTop);
+        let v = window(&m);
+        assert_eq!(v.lines[0], MARK_26);
+        assert_eq!(v.scrollbar.map(|bar| bar.thumb_start), Some(0));
 
-    #[test]
-    fn everything_fitting_draws_no_scrollbar() {
+        // Four lines and a marker fit a 20-row pane: no scrollbar.
         let mut m = model_with_log("svc", 4);
         open_log(&mut m, 20);
-        // 4 lines + 1 marker = 5 physical rows ≤ viewport 20 → no scrollbar.
-        let v = log_view(&m, 20, 80).unwrap();
-        assert!(v.scrollbar.is_none());
-    }
+        assert_eq!(log_view(&m, 20, 80).expect("open").scrollbar, None);
 
-    #[test]
-    fn top_jump_pins_to_the_first_line() {
-        let mut m = model_with_log("svc", 100);
-        open_log(&mut m, 10);
-        m.apply_intent(UiIntent::LogTop);
-        let v = log_view(&m, 10, 80).unwrap();
-        assert_eq!(
-            v.lines.first().unwrap(),
-            MARK_26,
-            "the head marker is on top"
-        );
-        let bar = v.scrollbar.unwrap();
-        assert_eq!(bar.thumb_start, 0, "thumb at the very top");
-    }
-
-    /// The physical-row count is width-coupled — a single long line wraps into more
-    /// rows at a narrow width, so `total` (and the scrollbar) grow when the width shrinks.
-    #[test]
-    fn total_is_width_coupled_via_wrapping() {
+        // One 60-column line: a marker and one row at 200 columns, a marker and nine rows
+        // (73 columns stamped: 20, then 7 per hung row) at 20.
         let mut m = model_with_log("svc", 0);
         push(&mut m, "svc", &"x".repeat(60));
         open_log(&mut m, 50);
-        // Wide: the line fits one row → marker + 1 line = 2 physical rows.
-        let wide = log_view(&m, 50, 200).unwrap();
-        assert_eq!(wide.lines.len(), 2);
-        // Narrow: the same line wraps into several rows → strictly more physical rows.
-        let narrow = log_view(&m, 50, 20).unwrap();
-        assert!(
-            narrow.lines.len() > wide.lines.len(),
-            "narrower width wraps into more rows: {} vs {}",
-            narrow.lines.len(),
-            wide.lines.len()
-        );
+        assert_eq!(log_view(&m, 50, 200).expect("open").lines.len(), 2);
+        assert_eq!(log_view(&m, 50, 20).expect("open").lines.len(), 10);
     }
 
+    /// The headline bug, in physical-row space (ADR-0042): a frozen view keeps the *same* rows
+    /// under the user's eyes while the ring evicts beneath it, clamps to the head (still
+    /// frozen, never jumping to Following) once its anchor itself ages out, and a following
+    /// view keeps tailing the newest page.
     #[test]
-    fn log_nav_hints_name_the_scroll_keys_and_the_follow_indicator() {
-        // ADR-0071: the log pane's nav hints (folded into the split footer by
-        // `treeview::split_footer`) name the scroll/paging keys and the live `f ●/○` follow
-        // indicator, bracket-free (keys whiten structurally).
-        let ft = crate::legend::render_text(&log_nav_hints(true, stock()));
-        assert!(!ft.contains('['), "no brackets survive: {ft:?}");
-        assert!(ft.contains("scroll"));
-        assert!(ft.contains("g/G top/bot"), "got {ft:?}");
-        // The scroll legend leads with `k/j` (not the old `i/j` — the headline bug fix half).
-        assert!(ft.contains("k/j"), "got {ft:?}");
-        assert!(!ft.contains("i/j"), "got {ft:?}");
-        // The paging keys use the canonical Title-case glyphs; the old caret form is gone.
-        assert!(ft.contains("Ctrl+U/D"), "got {ft:?}");
-        assert!(ft.contains("PgUp/PgDn"), "got {ft:?}");
-        assert!(!ft.contains("^U"), "got {ft:?}");
-        // Hints are two-space separated — no `·` sub-group separator, no 3-space run.
-        assert!(!ft.contains(" · "), "got {ft:?}");
-        assert!(!ft.contains("   "), "got {ft:?}");
-        // Only `f` is the key — it whitens, the live `●`/`○` glyph stays in the label.
-        assert!(ft.contains("f follow ●"), "following → lit: {ft:?}");
-        assert!(
-            crate::legend::render_text(&log_nav_hints(false, stock())).contains("f follow ○"),
-            "not following → unlit",
-        );
-    }
-
-    #[test]
-    fn a_rebound_log_key_shows_in_the_nav_hints() {
-        // The paired cells track a rebind — including the composed
-        // scroll cell, whose ` or ` tail names the *alternative* spellings. Dropping the
-        // arrow aliases (binding `up`/`down` to one chord each) drops the tail with them,
-        // rather than leaving a bare ` or `.
-        let keymap = keymap_of("keys { output { log { half_up [ \"v\" ]; up [ \"e\", \"up\" ]; down [ \"n\", \"down\" ] } } }");
-        let hints = crate::legend::render_text(&log_nav_hints(true, Keys::from(&keymap)));
-        assert!(
-            hints.starts_with("e/n or ↑↓ scroll"),
-            "the scroll cell is composed from the bound keys: {hints}"
-        );
-        assert!(
-            hints.contains("v/Ctrl+D ½page"),
-            "a pair whose halves differ in modifier keeps both spellings: {hints}"
-        );
-        assert!(
-            !hints.contains("k/j") && !hints.contains("Ctrl+U/D"),
-            "no stale glyph survives: {hints}"
-        );
-        // Both alternatives gone ⇒ no ` or ` tail at all.
-        let bare = keymap_of("keys { output { log { up [ \"e\" ]; down [ \"n\" ] } } }");
-        let hints = crate::legend::render_text(&log_nav_hints(true, Keys::from(&bare)));
-        assert!(
-            hints.starts_with("e/n scroll"),
-            "an alias-free rebind drops the ` or ` tail: {hints}"
-        );
-    }
-
-    #[test]
-    fn no_log_nav_hint_glyph_survives_a_total_rebind() {
-        // Under a total rebind no key character in the nav hints may
-        // still be a hardcoded default, in either follow state.
-        let keymap = total_rebind();
-        for following in [false, true] {
-            assert_no_literal_key_survives(&log_nav_hints(following, Keys::from(&keymap)));
-        }
-    }
-
-    #[test]
-    fn log_nav_hint_key_glyphs_stay_canonical() {
-        // Drift guard: the log pane's nav-hint named/modifier keys stay canonical Title-case
-        // (`Ctrl+U/D`, `PgUp/PgDn`) across both follow states — no lowercase glyph creeps in.
-        for following in [false, true] {
-            crate::legend::assert_canonical_key_glyphs(&log_nav_hints(following, stock()));
-        }
-    }
-
-    #[test]
-    fn frozen_top_stable_below_capacity() {
-        // Below capacity a push does not evict, so a frozen window is untouched. 6 lines
-        // + 1 head marker = 7 physical rows; following top = 3.
+    fn a_frozen_view_holds_its_rows_across_eviction() {
         let (cap, viewport) = (10, 4);
+        let lines = |range: std::ops::Range<usize>| -> Vec<String> {
+            range.map(|i| r(&format!("line {i}"))).collect()
+        };
+        let window = |m: &DashboardModel| log_view(m, viewport, 80).expect("open").lines;
+
+        // Below capacity a push evicts nothing, so the frozen window does not move.
         let mut m = model_with_small_ring("svc", cap);
         for i in 0..6 {
             push(&mut m, "svc", &format!("line {i}"));
         }
         open_log(&mut m, viewport);
-        m.apply_intent(UiIntent::LogScrollUp); // freeze mid-buffer (top 3 → 2)
-        let frozen = log_view(&m, viewport, 80).unwrap().lines;
-        assert_eq!(
-            frozen,
-            vec![r("line 1"), r("line 2"), r("line 3"), r("line 4")]
-        );
-        // A push while below capacity evicts nothing → the frozen window is unchanged.
+        m.apply_intent(UiIntent::LogScrollUp);
+        assert_eq!(window(&m), lines(1..5));
         push(&mut m, "svc", "line 6");
-        let v = log_view(&m, viewport, 80).unwrap();
-        assert_eq!(v.lines, frozen);
-    }
+        assert_eq!(window(&m), lines(1..5), "below capacity");
 
-    #[test]
-    fn frozen_view_holds_content_across_eviction() {
-        // The headline bug, in physical-row space (ADR-0042): at capacity, a frozen view
-        // keeps the *same* rows under the user's eyes as the ring drops its oldest line
-        // on each push — the head marker cancels the evicted line's marker, so an
-        // unwrapped same-day line evicts exactly one physical row.
-        let (cap, viewport) = (10, 4);
+        // At capacity every evicting push keeps the same rows under the anchor (the head
+        // marker cancels the evicted line's, so one same-day line is one row).
         let mut m = model_with_small_ring("svc", cap);
         for i in 0..cap {
             push(&mut m, "svc", &format!("line {i}"));
         }
         open_log(&mut m, viewport);
-        // 10 lines + 1 marker = 11 physical; following top = 7. Step up 3 → top 4.
         for _ in 0..3 {
             m.apply_intent(UiIntent::LogScrollUp);
         }
-        let frozen = log_view(&m, viewport, 80).unwrap().lines;
-        assert_eq!(
-            frozen,
-            vec![r("line 3"), r("line 4"), r("line 5"), r("line 6")]
-        );
-        // Each evicting push keeps the exact same content visible under the anchor.
+        assert_eq!(window(&m), lines(3..7));
         for i in cap..cap + 3 {
             push(&mut m, "svc", &format!("line {i}"));
-            let v = log_view(&m, viewport, 80).unwrap();
-            assert_eq!(v.lines, frozen, "content held after pushing line {i}");
+            assert_eq!(window(&m), lines(3..7), "held after pushing line {i}");
         }
-    }
-
-    #[test]
-    fn frozen_clamps_to_oldest_when_anchor_evicted() {
-        // Once the anchored content itself ages out, the view clamps to the top (the head
-        // marker + oldest surviving line) and stays frozen — never jumping to Following.
-        let (cap, viewport) = (10, 4);
-        let mut m = model_with_small_ring("svc", cap);
-        for i in 0..cap {
-            push(&mut m, "svc", &format!("line {i}"));
-        }
-        open_log(&mut m, viewport);
-        for _ in 0..3 {
-            m.apply_intent(UiIntent::LogScrollUp); // freeze anchored mid-buffer
-        }
-        // Push until the anchored rows (and several more) have aged out of the ring.
-        for i in cap..cap + 6 {
+        // Three more pushes evict the anchored rows: the view clamps to the head.
+        for i in cap + 3..cap + 6 {
             push(&mut m, "svc", &format!("line {i}"));
         }
         assert!(
             !m.ui.log_scroll().is_following(),
             "never jumps to Following"
         );
-        let v = log_view(&m, viewport, 80).unwrap();
-        // Clamped to the top: the head marker, then the oldest surviving line (line 6).
-        assert_eq!(v.lines[0], MARK_26);
-        assert_eq!(
-            v.lines[1],
-            r("line 6"),
-            "oldest surviving line below the marker"
-        );
-    }
+        assert_eq!(window(&m)[..2], [MARK_26.to_string(), r("line 6")]);
 
-    #[test]
-    fn following_tails_across_eviction() {
-        // A following view keeps tailing the bottom across eviction — `on_evict` is a
-        // no-op for Following, so its top stays derived from the live physical count.
-        let (cap, viewport) = (10, 4);
+        // A following view tails the newest page across eviction.
         let mut m = model_with_small_ring("svc", cap);
         for i in 0..cap {
             push(&mut m, "svc", &format!("line {i}"));
         }
-        open_log(&mut m, viewport); // fresh log follows
-        assert!(m.ui.log_scroll().is_following());
+        open_log(&mut m, viewport);
         for i in cap..cap + 5 {
             push(&mut m, "svc", &format!("line {i}"));
-            let v = log_view(&m, viewport, 80).unwrap();
-            // Always the last page: the four newest lines (rendered).
-            let newest: Vec<String> = ((i - 3)..=i).map(|j| r(&format!("line {j}"))).collect();
-            assert_eq!(v.lines, newest, "following tails after pushing line {i}");
+            assert_eq!(
+                window(&m),
+                lines(i - 3..i + 1),
+                "tails after pushing line {i}"
+            );
         }
-    }
-
-    #[test]
-    fn scrollbar_thumb_is_proportional_and_pins_at_the_bottom() {
-        // 100 lines, viewport 10: at the bottom the thumb pins to the last rows.
-        let bar = scrollbar(100, 10, 90).unwrap();
-        assert_eq!(bar.track_len, 10);
-        assert_eq!(
-            bar.thumb_start + bar.thumb_len,
-            bar.track_len,
-            "pinned to bottom"
-        );
-        // At the top the thumb starts at row 0.
-        let top = scrollbar(100, 10, 0).unwrap();
-        assert_eq!(top.thumb_start, 0);
     }
 }
