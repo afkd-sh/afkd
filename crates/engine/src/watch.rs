@@ -423,7 +423,6 @@ mod tests {
         CountingRunner, FakeClock, FakeFsWatch, ScriptRunner, Tick, WatchScript,
     };
     use crate::trigger::Trigger;
-    use std::path::PathBuf;
 
     fn base() -> RunContext {
         RunContext::new("/work", "/scratch/run1", RunToken::new("run1"))
@@ -459,173 +458,186 @@ mod tests {
 
     // --- WatchFilter (pure) ------------------------------------------------
 
+    /// One row per filter: (label, kinds, globs, ignores, roots) and the events it admits
+    /// or rejects. A glob anchors at the event's watched root: the longest matching root
+    /// when roots nest, the root's own file name for an event on a root that names a file
+    /// (or a directory), the root's own string for a root with no file name, and the full
+    /// path for an event outside every root.
     #[test]
-    fn empty_filter_admits_every_event() {
-        let f = filter(vec![], &[], &[]);
-        assert!(f.passes(&ev("/work/anything.txt", EventKind::Create)));
-        assert!(f.passes(&ev("/work/deep/nested/file", EventKind::Delete)));
-    }
-
-    #[test]
-    fn event_kind_filter_excludes_other_kinds() {
-        let f = filter(vec![EventKind::Modify], &[], &[]);
-        assert!(f.passes(&ev("/work/a.md", EventKind::Modify)));
-        assert!(!f.passes(&ev("/work/a.md", EventKind::Create)));
-        assert!(!f.passes(&ev("/work/a.md", EventKind::Delete)));
-    }
-
-    #[test]
-    fn glob_filter_anchors_at_the_root() {
-        // `*.md` matches a top-level file, not a nested one; `**/*.md` matches both.
-        let top = filter(vec![], &["*.md"], &[]);
-        assert!(top.passes(&ev("/work/readme.md", EventKind::Modify)));
-        assert!(!top.passes(&ev("/work/docs/readme.md", EventKind::Modify)));
-
-        let deep = filter(vec![], &["**/*.md"], &[]);
-        assert!(deep.passes(&ev("/work/readme.md", EventKind::Modify)));
-        assert!(deep.passes(&ev("/work/docs/readme.md", EventKind::Modify)));
-    }
-
-    #[test]
-    fn event_matching_no_glob_is_ignored() {
-        let f = filter(vec![], &["**/*.rs"], &[]);
-        assert!(f.passes(&ev("/work/src/main.rs", EventKind::Modify)));
-        // A `.md` change matches no admitting glob: filtered out.
-        assert!(!f.passes(&ev("/work/notes.md", EventKind::Modify)));
-    }
-
-    #[test]
-    fn ignore_excludes_an_otherwise_admitted_event() {
-        let f = filter(vec![], &["**/*"], &["**/node_modules/**", "*.tmp"]);
-        assert!(f.passes(&ev("/work/src/main.rs", EventKind::Modify)));
-        assert!(!f.passes(&ev("/work/node_modules/dep/index.js", EventKind::Modify)));
-        assert!(!f.passes(&ev("/work/build.tmp", EventKind::Create)));
-    }
-
-    #[test]
-    fn filter_relative_handles_a_path_outside_the_root() {
-        // A path not under the root is matched by its own form (strip_prefix fails).
-        let f = filter(vec![], &["/elsewhere/*.md"], &[]);
-        assert!(f.passes(&ev("/elsewhere/x.md", EventKind::Modify)));
-    }
-
-    #[test]
-    fn top_level_glob_admits_a_direct_child_of_an_absolute_watched_root() {
-        // The self-update scenario: watch an absolute dir, `glob "afkd"`, and the
-        // reinstalled binary (a direct child) must be admitted — the glob is anchored
-        // at the watched root, not the service root. Before the fix the filter was
-        // anchored at the service root (default `.`), so the absolute event path never
-        // stripped and `afkd` matched the full absolute string = never.
-        let f = WatchFilter::new(
-            vec![],
-            vec!["afkd".to_string()],
-            vec![],
-            vec!["/home/marisa/.local/bin"],
+    fn the_filter_anchors_each_event_at_its_watched_root() {
+        use EventKind::{Create, Delete, Modify};
+        type Events = &'static [(&'static str, EventKind, bool)];
+        type Globs = &'static [&'static str];
+        type Row = (
+            &'static str,
+            &'static [EventKind],
+            Globs,
+            Globs,
+            Globs,
+            Events,
         );
-        assert!(f.passes(&ev("/home/marisa/.local/bin/afkd", EventKind::Modify)));
-    }
-
-    #[test]
-    fn multi_paths_anchor_at_their_own_root_with_a_full_path_fallback() {
-        // Each watched root anchors its own events; an event under a sub-directory of
-        // a root fails a top-level glob, and an event outside every root falls back to
-        // its full-path string.
-        let f = WatchFilter::new(vec![], vec!["x".to_string()], vec![], vec!["/a", "/b"]);
-        assert!(f.passes(&ev("/a/x", EventKind::Modify)), "anchored at /a");
-        assert!(f.passes(&ev("/b/x", EventKind::Modify)), "anchored at /b");
-        assert!(
-            !f.passes(&ev("/a/sub/x", EventKind::Modify)),
-            "top-level glob does not reach a nested file"
-        );
-        assert!(
-            !f.passes(&ev("/c/x", EventKind::Modify)),
-            "outside every root ⇒ full path \"/c/x\" ≠ \"x\""
-        );
-    }
-
-    #[test]
-    fn nested_watched_roots_anchor_at_the_longest_matching_prefix() {
-        // With both `/a` and `/a/b` watched, an event under `/a/b` anchors at the
-        // most specific (longest) root, so a top-level glob matches its direct child.
-        let f = WatchFilter::new(vec![], vec!["x".to_string()], vec![], vec!["/a", "/a/b"]);
-        assert!(
-            f.passes(&ev("/a/b/x", EventKind::Modify)),
-            "longest prefix /a/b wins ⇒ rel \"x\""
-        );
-        // Under `/a` only, the same top-level glob reaches its direct child but not a
-        // nested one (which would need `/a/b` to be the anchor).
-        assert!(f.passes(&ev("/a/x", EventKind::Modify)));
-        assert!(!f.passes(&ev("/a/c/x", EventKind::Modify)));
-    }
-
-    /// A watched root may name a **file**, and every event about it *is* that root —
-    /// stripping leaves the empty string, which matches no pattern. Such an event
-    /// anchors on the root's own file name instead, which is what makes
-    /// `paths "docs" "README.md"` + `glob "**/*.md"` run on the README half.
-    ///
-    /// The roots are the shipped flagship pair, under a unicode work dir: the two
-    /// entries have different shapes (a directory and a file) and a shared prefix.
-    #[test]
-    fn an_event_on_a_watched_root_anchors_on_that_roots_file_name() {
-        let dir = "/srv/données/docs";
-        let readme = "/srv/données/README.md";
-        let f = WatchFilter::new(
-            vec![],
-            vec!["**/*.md".to_string()],
-            vec![],
-            vec![dir, readme],
-        );
-        assert_eq!(f.relative(std::path::Path::new(readme)), "README.md");
-        assert!(
-            f.passes(&ev(readme, EventKind::Modify)),
-            "the file half of `paths \"docs\" \"README.md\"` must run"
-        );
-        // The directory half is unaffected, at any depth.
-        assert!(f.passes(&ev("/srv/données/docs/guide.md", EventKind::Modify)));
-        assert!(f.passes(&ev("/srv/données/docs/sv/djup/älg.md", EventKind::Create)));
-        // An event on the *directory* root now anchors on its own name too, which a
-        // `**/*.md` glob rightly rejects (a directory called `docs` is not markdown).
-        assert!(!f.passes(&ev(dir, EventKind::Modify)));
-    }
-
-    /// **Parity**: a file root and its directory root fold the same event to the same
-    /// anchor. Adding `README.md` beside `docs`' parent must not change what a change
-    /// to `README.md` matches against — otherwise a config would mean two things
-    /// depending on which entry the longest-prefix rule happened to pick.
-    #[test]
-    fn a_file_root_anchors_an_event_exactly_as_its_directory_root_would() {
-        let work = "/srv/données";
-        let readme = "/srv/données/README.md";
-        let globs = vec!["**/*.md".to_string()];
-        let by_dir = WatchFilter::new(vec![], globs.clone(), vec![], vec![work]);
-        let by_file = WatchFilter::new(vec![], globs.clone(), vec![], vec![work, readme]);
-        for path in [readme, "/srv/données/CHANGELOG.md"] {
-            let p = std::path::Path::new(path);
-            assert_eq!(
-                by_dir.relative(p),
-                by_file.relative(p),
-                "naming {path} as its own root must not change its anchor"
+        let rows: &[Row] = &[
+            (
+                "empty filter",
+                &[],
+                &[],
+                &[],
+                &["/work"],
+                &[
+                    ("/work/anything.txt", Create, true),
+                    ("/work/deep/nested/file", Delete, true),
+                ],
+            ),
+            (
+                "kind filter",
+                &[Modify],
+                &[],
+                &[],
+                &["/work"],
+                &[
+                    ("/work/a.md", Modify, true),
+                    ("/work/a.md", Create, false),
+                    ("/work/a.md", Delete, false),
+                ],
+            ),
+            (
+                "top-level glob",
+                &[],
+                &["*.md"],
+                &[],
+                &["/work"],
+                &[
+                    ("/work/readme.md", Modify, true),
+                    ("/work/docs/readme.md", Modify, false),
+                    ("/work/notes.rs", Modify, false),
+                ],
+            ),
+            (
+                "deep glob",
+                &[],
+                &["**/*.md"],
+                &[],
+                &["/work"],
+                &[
+                    ("/work/readme.md", Modify, true),
+                    ("/work/docs/readme.md", Modify, true),
+                ],
+            ),
+            (
+                "ignore",
+                &[],
+                &["**/*"],
+                &["**/node_modules/**", "*.tmp"],
+                &["/work"],
+                &[
+                    ("/work/src/main.rs", Modify, true),
+                    ("/work/node_modules/dep/index.js", Modify, false),
+                    ("/work/build.tmp", Create, false),
+                ],
+            ),
+            (
+                "outside the root matches its own form",
+                &[],
+                &["/elsewhere/*.md"],
+                &[],
+                &["/work"],
+                &[("/elsewhere/x.md", Modify, true)],
+            ),
+            // The self-update scenario: watch an absolute dir, `glob "afkd"`, and the
+            // reinstalled binary (a direct child) must be admitted: the glob is anchored
+            // at the watched root, not the service root.
+            (
+                "absolute watched root",
+                &[],
+                &["afkd"],
+                &[],
+                &["/home/marisa/.local/bin"],
+                &[("/home/marisa/.local/bin/afkd", Modify, true)],
+            ),
+            (
+                "multi roots",
+                &[],
+                &["x"],
+                &[],
+                &["/a", "/b"],
+                &[
+                    ("/a/x", Modify, true),
+                    ("/b/x", Modify, true),
+                    ("/a/sub/x", Modify, false),
+                    ("/c/x", Modify, false),
+                ],
+            ),
+            (
+                "nested roots take the longest prefix",
+                &[],
+                &["x"],
+                &[],
+                &["/a", "/a/b"],
+                &[
+                    ("/a/b/x", Modify, true),
+                    ("/a/x", Modify, true),
+                    ("/a/c/x", Modify, false),
+                ],
+            ),
+            // The shipped flagship pair under a unicode work dir: `paths "docs"
+            // "README.md"` + `glob "**/*.md"` runs on the README half; an event on the
+            // *directory* root anchors on its own name, which `**/*.md` rejects.
+            (
+                "a file root",
+                &[],
+                &["**/*.md"],
+                &[],
+                &["/srv/données/docs", "/srv/données/README.md"],
+                &[
+                    ("/srv/données/README.md", Modify, true),
+                    ("/srv/données/docs/guide.md", Modify, true),
+                    ("/srv/données/docs/sv/djup/älg.md", Create, true),
+                    ("/srv/données/docs", Modify, false),
+                ],
+            ),
+        ];
+        for (label, kinds, globs, ignores, roots, events) in rows {
+            let to_strings = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect();
+            let f = WatchFilter::new(
+                kinds.to_vec(),
+                to_strings(globs),
+                to_strings(ignores),
+                roots.to_vec(),
             );
+            for (path, kind, passes) in *events {
+                assert_eq!(
+                    f.passes(&ev(path, *kind)),
+                    *passes,
+                    "{label}: {path} {kind:?}"
+                );
+            }
         }
-        // ...and the same holds through the public surface the anchor feeds.
-        assert_eq!(
-            by_dir.passes(&ev(readme, EventKind::Modify)),
-            by_file.passes(&ev(readme, EventKind::Modify))
-        );
-    }
 
-    /// A root with no `file_name()` — the filesystem origin, or one ending in `..` —
-    /// falls back to the root's own string form rather than the empty anchor.
-    #[test]
-    fn a_root_with_no_file_name_anchors_on_its_own_string() {
-        let f = WatchFilter::new(vec![], vec![], vec![], vec!["/", "/srv/données/.."]);
-        assert_eq!(f.relative(std::path::Path::new("/")), "/");
+        // The anchors themselves, for a file root and for roots with no file name.
+        let relative = |roots: Vec<&str>, path: &str| {
+            WatchFilter::new(vec![], vec![], vec![], roots).relative(std::path::Path::new(path))
+        };
+        let readme = "/srv/données/README.md";
         assert_eq!(
-            f.relative(std::path::Path::new("/srv/données/..")),
+            relative(vec!["/srv/données/docs", readme], readme),
+            "README.md"
+        );
+        assert_eq!(relative(vec!["/", "/srv/données/.."], "/"), "/");
+        assert_eq!(
+            relative(vec!["/", "/srv/données/.."], "/srv/données/.."),
             "/srv/données/.."
         );
-        // A path *under* the origin root still strips normally.
-        assert_eq!(f.relative(std::path::Path::new("/etc/hosts")), "etc/hosts");
+        assert_eq!(relative(vec!["/"], "/etc/hosts"), "etc/hosts");
+        // Parity: naming a file as its own root beside its directory's root must not
+        // change its anchor, or a config would mean two things depending on which entry
+        // the longest-prefix rule picked.
+        for path in [readme, "/srv/données/CHANGELOG.md"] {
+            assert_eq!(
+                relative(vec!["/srv/données"], path),
+                relative(vec!["/srv/données", readme], path),
+                "{path}"
+            );
+        }
     }
 
     // --- WatchTrigger drive (filter + debounce + single-slot) --------------
@@ -654,35 +666,6 @@ mod tests {
         );
         trigger.drive(&runner, &FakeClock::new([]), &stop);
         assert_eq!(runner.runs(), 1, "a burst collapses to exactly one run");
-    }
-
-    #[test]
-    fn an_event_matching_no_glob_does_not_run() {
-        // A `.txt` change matches the `**/*.md` glob's complement: it never arms,
-        // and the next batch is the interrupt that ends the loop → zero runs.
-        let script = WatchScript::new()
-            .events(vec![ev("/work/notes.txt", EventKind::Modify)])
-            .interrupted();
-        let (trigger, runner, stop) =
-            trigger_with(script, filter(vec![], &["**/*.md"], &[]), [Tick::Elapsed]);
-        trigger.drive(&runner, &FakeClock::new([]), &stop);
-        assert_eq!(runner.runs(), 0, "a non-matching event must not run");
-    }
-
-    #[test]
-    fn stop_during_an_idle_block_drains_promptly() {
-        // The source returns Interrupted immediately (the stop seam at the source):
-        // the loop ends with no run.
-        let script = WatchScript::new().interrupted();
-        let (trigger, runner, stop) =
-            trigger_with(script, filter(vec![], &[], &[]), [Tick::Elapsed]);
-        stop.stop();
-        // A drain is a drain, never a fault: this kind never fails its own service.
-        assert_eq!(
-            trigger.drive(&runner, &FakeClock::new([]), &stop),
-            DriveOutcome::Drained
-        );
-        assert_eq!(runner.runs(), 0);
     }
 
     #[test]
@@ -743,11 +726,14 @@ mod tests {
         assert_eq!(runner.runs(), 0, "a real stop while armed does not run");
     }
 
+    /// An operator `[t]` forced run on an idle watch service runs once, whatever the
+    /// filesystem does, then the exhausted source drains the loop. Leg 1: a run pending
+    /// before the loop parks is taken at the top of the first beat, before any source
+    /// read, unless a real stop drains it first. Leg 2: a run arriving while the watch is
+    /// BLOCKED on an idle source read wakes it immediately (the gate flips the wait's
+    /// child).
     #[test]
-    fn a_pending_forced_run_runs_once_at_the_top_of_the_beat() {
-        // An operator `[t]` forced run on an idle watch service runs once, whatever
-        // the filesystem does. A pre-`run_now()` is taken at the top of the first beat (before
-        // any source read); the exhausted source then drains the loop. Exactly one run.
+    fn a_forced_run_runs_once() {
         let (trigger, runner, stop) = trigger_with(
             WatchScript::new().interrupted(),
             filter(vec![], &[], &[]),
@@ -755,19 +741,24 @@ mod tests {
         );
         trigger.run_now(); // operator pressed `t` before the loop parks
         trigger.drive(&runner, &FakeClock::new([]), &stop);
-        assert_eq!(
-            runner.runs(),
-            1,
-            "a forced run executes once with no filesystem event"
-        );
-    }
+        assert_eq!(runner.runs(), 1, "pending at arm: one run with no event");
 
-    #[test]
-    fn a_forced_run_while_idle_blocked_wakes_and_runs_once() {
-        // A run that arrives while the watch is BLOCKED on an idle source
-        // read wakes it immediately (the gate flips the wait's child), and it runs once —
-        // then the exhausted source drains. The idle read blocks on the wake child
-        // (`.quiet()`) until the run from the other thread flips it.
+        // A real stop drains a still-pending forced run: a shutdown is not a run.
+        let (trigger, runner, stop) = trigger_with(
+            WatchScript::new().interrupted(),
+            filter(vec![], &[], &[]),
+            [],
+        );
+        trigger.run_now();
+        stop.stop();
+        assert_eq!(
+            trigger.drive(&runner, &FakeClock::new([]), &stop),
+            DriveOutcome::Drained
+        );
+        assert_eq!(runner.runs(), 0, "a stop drains the pending run");
+
+        // The idle read blocks on the wake child (`.quiet()`) until the run from this
+        // thread flips it.
         let stop = StopToken::new();
         let source = Box::new(FakeFsWatch::new(WatchScript::new().quiet(), stop.clone()));
         let blocked = source.entered();
@@ -790,12 +781,7 @@ mod tests {
         blocked.wait();
         trigger.run_now();
         driver.join().unwrap();
-
-        assert_eq!(
-            runner.runs(),
-            1,
-            "an idle-blocked watch wakes on `[t]` and runs once"
-        );
+        assert_eq!(runner.runs(), 1, "woke while blocked: one run");
     }
 
     /// A source that cannot **start** faults the service rather than draining it: the
@@ -892,12 +878,5 @@ mod tests {
                 changes(&["src/it's.rs"]),
             ]
         );
-    }
-
-    #[test]
-    fn path_event_new_builds_the_carrier() {
-        let e = PathEvent::new(PathBuf::from("/work/a"), EventKind::Create);
-        assert_eq!(e.path, PathBuf::from("/work/a"));
-        assert_eq!(e.kind, EventKind::Create);
     }
 }

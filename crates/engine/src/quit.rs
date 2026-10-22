@@ -263,10 +263,13 @@ mod tests {
         out
     }
 
+    /// A service's typical time, one row per source. Records win when the service keeps
+    /// every run: the median of the newest ten (robust to a three-hour outlier and a
+    /// three-second crash, which a mean is not; an even count takes the mean of the two
+    /// middle runs). With no records, or under `keep_runs on_fail` (whose records are only
+    /// failures), the last run in memory stands in. With neither there is no time.
     #[test]
-    fn typical_is_the_median_of_the_last_ten_recorded_runs() {
-        // Ten builds of about an hour, one of which ran three hours and one crashed after
-        // three seconds: the median stays near an hour, which a mean would not.
+    fn a_services_typical_time() {
         let mut builds = vec![
             Duration::from_secs(3 * 3600),
             Duration::from_secs(3),
@@ -283,17 +286,27 @@ mod tests {
         builds.push(Duration::from_secs(9 * 3600));
         let times = FakeTimes::default()
             .recorded("develop", &builds)
-            .recorded("odd", &[HOUR, 3 * HOUR, Duration::from_secs(60)]);
-        assert_eq!(
-            typical(&times, "develop", true),
-            Some(Duration::from_secs((3600 + 3620) / 2)),
-            "an even count takes the mean of the two middle runs",
-        );
-        assert_eq!(
-            typical(&times, "odd", true),
-            Some(HOUR),
-            "an odd count, the middle"
-        );
+            .recorded("odd", &[HOUR, 3 * HOUR, Duration::from_secs(60)])
+            .last("brownout", Duration::from_secs(36))
+            .recorded("invoice_watch", &[Duration::from_secs(5)])
+            .last("invoice_watch", Duration::from_secs(201));
+        let secs = |s| Some(Duration::from_secs(s));
+        let rows = [
+            ("develop", true, secs((3600 + 3620) / 2)),
+            ("odd", true, Some(HOUR)),
+            ("brownout", true, secs(36)),
+            ("invoice_watch", false, secs(201)),
+            ("invoice_watch", true, secs(5)),
+            ("new", true, None),
+            ("new", false, None),
+        ];
+        for (service, keeps_all, expected) in rows {
+            assert_eq!(
+                typical(&times, service, keeps_all),
+                expected,
+                "{service} keeps_all={keeps_all}"
+            );
+        }
         assert!(
             times
                 .asked
@@ -305,52 +318,14 @@ mod tests {
         );
     }
 
+    /// The quit plan: four bands, slowest first, an empty band adding no stage, a
+    /// service with no time in the slowest band, a family bucketed as one by its slowest
+    /// known copy, and a detached keeper last whatever its time. A stage's members are
+    /// pending until it begins.
     #[test]
-    fn a_service_without_records_uses_its_last_run_in_memory() {
-        let times = FakeTimes::default()
-            .last("brownout", Duration::from_secs(36))
-            .recorded("invoice_watch", &[Duration::from_secs(5)])
-            .last("invoice_watch", Duration::from_secs(201));
-        // `keep_runs always` with nothing on disk falls back to memory.
-        assert_eq!(
-            typical(&times, "brownout", true),
-            Some(Duration::from_secs(36))
-        );
-        // `keep_runs on_fail` keeps only its failures on disk, so it never reads them.
-        assert_eq!(
-            typical(&times, "invoice_watch", false),
-            Some(Duration::from_secs(201)),
-        );
-        assert_eq!(
-            typical(&times, "invoice_watch", true),
-            Some(Duration::from_secs(5)),
-            "a service that keeps every run prefers its records",
-        );
-    }
-
-    #[test]
-    fn a_service_with_no_time_lands_in_the_slowest_bucket() {
-        let times = FakeTimes::default().last("fast", Duration::from_secs(36));
-        assert_eq!(typical(&times, "new", true), None);
-        assert_eq!(typical(&times, "new", false), None);
-        assert_eq!(band(None), 0);
-        let mut order = QuitOrder::plan([
-            member("fast", typical(&times, "fast", false)),
-            member("new", typical(&times, "new", true)),
-        ]);
-        assert_eq!(
-            stages(&mut order),
-            [
-                ("over 2h", vec!["new".to_string()]),
-                ("under 5m", vec!["fast".to_string()]),
-            ],
-        );
-    }
-
-    #[test]
-    fn bands_order_slowest_first_and_skip_empty_buckets() {
+    fn the_quit_plan_bands_slowest_first_and_the_keeper_last() {
         let min = |m: u64| Duration::from_secs(60 * m);
-        let cases = [
+        let bands = [
             (min(180), 0),
             (min(120) + Duration::from_secs(1), 0),
             (min(120), 1),
@@ -361,94 +336,56 @@ mod tests {
             (Duration::from_secs(36), 3),
             (Duration::ZERO, 3),
         ];
-        for (time, expected) in cases {
+        for (time, expected) in bands {
             assert_eq!(band(Some(time)), expected, "{time:?}");
         }
-        // Nothing between 5 and 30 minutes: that band adds no stage.
+        assert_eq!(band(None), 0);
+
+        let keeper = Member {
+            name: "brain".to_string(),
+            time: Some(3 * HOUR),
+            keeps_detached: true,
+        };
         let mut order = QuitOrder::plan([
             member("Brownout", Some(Duration::from_secs(36))),
             member("develop", Some(min(70))),
             member("deploy", Some(min(200))),
             member("keep_alive", Some(Duration::from_secs(2))),
+            member("new", None),
+            // A minted copy with no time yet does not drag the pool into the slowest band.
+            member("pool.0", Some(Duration::from_secs(60))),
+            member("pool.1", None),
+            member("pool.2", Some(min(40))),
+            keeper,
         ]);
+        assert!(order.current().is_none());
+        assert!(order.pending("pool") && order.pending("brain"));
+        assert!(!order.pending("pool.1"), "a copy is ordered by its family");
+        assert!(!order.pending("stopped_before_the_quit"));
+        assert_eq!(order.next_stage().map(|s| s.label), Some("over 2h"));
+        assert!(!order.pending("deploy"), "its stage has begun");
+        assert!(order.pending("develop"));
+        assert!(!order.begun_all());
+        // Nothing between 5 and 30 minutes: that band adds no stage.
         assert_eq!(
             stages(&mut order),
             [
-                ("over 2h", vec!["deploy".to_string()]),
-                ("30m to 2h", vec!["develop".to_string()]),
+                ("30m to 2h", vec!["develop".to_string(), "pool".to_string()]),
                 (
                     "under 5m",
                     vec!["brownout".to_string(), "keep_alive".to_string()]
                 ),
-            ],
-        );
-    }
-
-    #[test]
-    fn a_family_buckets_as_one_by_its_slowest_known_copy() {
-        // A minted copy with no time yet does not drag the pool into the slowest band.
-        let mut order = QuitOrder::plan([
-            member("pool.0", Some(Duration::from_secs(60))),
-            member("pool.1", None),
-            member("pool.2", Some(Duration::from_secs(40 * 60))),
-            member("solo", None),
-        ]);
-        assert!(order.pending("pool"));
-        assert!(!order.pending("pool.1"), "a copy is ordered by its family");
-        assert_eq!(
-            stages(&mut order),
-            [
-                ("over 2h", vec!["solo".to_string()]),
-                ("30m to 2h", vec!["pool".to_string()]),
-            ],
-        );
-        assert_eq!(family_key("Pool.1"), "pool");
-        assert_eq!(family_key("ops.worker.3"), "ops.worker");
-        assert_eq!(family_key("v1.2.x"), "v1.2.x", "not instance-shaped");
-    }
-
-    #[test]
-    fn a_detached_keeper_goes_last_whatever_its_time() {
-        let mut order = QuitOrder::plan([
-            Member {
-                name: "brain".to_string(),
-                time: Some(3 * HOUR),
-                keeps_detached: true,
-            },
-            member("develop", Some(3 * HOUR)),
-            member("brownout", Some(Duration::from_secs(36))),
-        ]);
-        assert_eq!(
-            stages(&mut order),
-            [
-                ("over 2h", vec!["develop".to_string()]),
-                ("under 5m", vec!["brownout".to_string()]),
                 (LAST, vec!["brain".to_string()]),
             ],
         );
-    }
-
-    #[test]
-    fn a_stage_is_pending_until_it_begins() {
-        let mut order = QuitOrder::plan([
-            member("slow", Some(3 * HOUR)),
-            member("fast", Some(Duration::from_secs(1))),
-        ]);
-        assert!(order.current().is_none());
-        assert!(order.pending("slow") && order.pending("fast"));
-        assert!(!order.pending("stopped_before_the_quit"));
-        assert_eq!(order.next_stage().map(|s| s.label), Some("over 2h"));
-        assert!(!order.pending("slow"), "its stage has begun");
-        assert!(order.pending("fast"));
-        assert!(!order.begun_all());
-        assert_eq!(order.next_stage().map(|s| s.label), Some("under 5m"));
-        assert!(!order.pending("fast"));
         assert!(order.begun_all());
-        assert_eq!(order.current().map(|s| s.label), Some("under 5m"));
-        assert!(order.next_stage().is_none());
+        assert_eq!(order.current().map(|s| s.label), Some(LAST));
         assert!(
             QuitOrder::plan([]).begun_all(),
             "nothing running, nothing to stop"
         );
+        assert_eq!(family_key("Pool.1"), "pool");
+        assert_eq!(family_key("ops.worker.3"), "ops.worker");
+        assert_eq!(family_key("v1.2.x"), "v1.2.x", "not instance-shaped");
     }
 }

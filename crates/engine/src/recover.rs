@@ -67,22 +67,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn off_by_default() {
-        assert!(!recovering());
-    }
-
-    #[test]
-    fn a_scope_marks_the_thread_recovering_until_it_drops() {
-        assert!(!recovering());
-        {
-            let _scope = RecoveryScope::enter();
-            assert!(recovering());
-        }
-        assert!(!recovering(), "the marker clears once the scope drops");
-    }
-
-    #[test]
     fn scopes_nest_so_an_inner_leave_keeps_an_outer_active() {
+        assert!(!recovering(), "a thread starts out not recovering");
         let outer = RecoveryScope::enter();
         {
             let _inner = RecoveryScope::enter();
@@ -91,6 +77,6 @@ mod tests {
         // The inner scope left, but the outer one is still live.
         assert!(recovering(), "the outer scope keeps the thread recovering");
         drop(outer);
-        assert!(!recovering());
+        assert!(!recovering(), "the marker clears once the last scope drops");
     }
 }

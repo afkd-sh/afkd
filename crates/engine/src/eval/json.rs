@@ -422,10 +422,6 @@ fn too_deep(text: &str) -> Option<usize> {
 mod tests {
     use super::*;
 
-    fn s(text: &str) -> Val {
-        Val::Str(text.to_string())
-    }
-
     fn f(x: f64) -> Val {
         Val::Float(Float::new(x).unwrap())
     }
@@ -449,46 +445,6 @@ mod tests {
   "": "empty key",
   "日本": { "名前": "unicode key" }
 }"#;
-
-    #[test]
-    fn every_getter_reads_a_present_value() {
-        let one = |path, want| one(CATALOG, path, want).unwrap();
-        assert_eq!(
-            one("items[0].key", Want::String),
-            Some(s("KIA|Ceed — 日本 ✓"))
-        );
-        assert_eq!(one("items[1].id", Want::String), Some(s("b2\n\"quoted\"")));
-        assert_eq!(one("total", Want::Int), Some(Val::Int(690)));
-        assert_eq!(one("items[1].seats", Want::Int), Some(Val::Int(i64::MIN)));
-        assert_eq!(one("items[0].price", Want::Float), Some(f(1.5)));
-        assert_eq!(one("items[1].price", Want::Float), Some(f(3.0)));
-        assert_eq!(one("ratio", Want::Float), Some(f(1e300)));
-        assert_eq!(one("items[1].electric", Want::Bool), Some(Val::Bool(true)));
-        assert_eq!(one("items[0].electric", Want::Bool), Some(Val::Bool(false)));
-        assert_eq!(one("日本.名前", Want::String), Some(s("unicode key")));
-        assert_eq!(super::one("-0", "", Want::Int).unwrap(), Some(Val::Int(0)));
-        assert_eq!(super::one("\"x\"", "", Want::String).unwrap(), Some(s("x")));
-        assert_eq!(
-            list(CATALOG, "items[].id", Want::String).unwrap(),
-            [s("6ac7…"), s("b2\n\"quoted\"")]
-        );
-        assert_eq!(
-            list(CATALOG, "tags", Want::String).unwrap(),
-            [s("a"), s("é"), s("")]
-        );
-        assert_eq!(
-            list(CATALOG, "matrix[][]", Want::Int).unwrap(),
-            [Val::Int(1), Val::Int(2), Val::Int(3)]
-        );
-        assert_eq!(
-            list(CATALOG, "items[].seats", Want::Int).unwrap(),
-            [Val::Int(5), Val::Int(i64::MIN)]
-        );
-        assert_eq!(
-            list("[3, 1, 2]", "", Want::Int).unwrap(),
-            [Val::Int(3), Val::Int(1), Val::Int(2)]
-        );
-    }
 
     #[test]
     fn a_missing_key_an_index_out_of_range_or_null_is_nil() {

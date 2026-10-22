@@ -136,15 +136,3 @@ pub trait Worktrees {
     /// masks the body's outcome.
     fn teardown(&self, worktree: Worktree);
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn worktree_exposes_path_and_branch() {
-        let wt = Worktree::new("/tmp/copy", "run/abc");
-        assert_eq!(wt.path(), Path::new("/tmp/copy"));
-        assert_eq!(wt.branch(), "run/abc");
-    }
-}

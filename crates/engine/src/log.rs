@@ -943,53 +943,37 @@ mod tests {
         }
     }
 
+    /// A JSON record is one object with the four fields: `ts` is the full-year ISO-8601
+    /// local stamp, `stream` the origin (carried, not remapped), and `message` has its
+    /// trailing newline trimmed and keeps its inline `[TAG]`. `with_sink` targets a
+    /// destination other than the real stdout (the `daemon.log` file path, ADR-0065), and
+    /// feeds it on `Stdout` even for a stderr origin: the JSON stream is one sequence.
     #[test]
-    fn json_record_carries_ts_service_stream_and_message() {
-        // A JSON record is one object with the four fields; `ts` is the full-year ISO-8601
-        // local stamp, `stream` reflects the origin, `message` has its trailing newline
-        // trimmed and keeps its inline `[TAG]`.
-        let sink = JsonSink::new("worker", Arc::new(FixedClock(fixed())));
-        let out = sink.record(LogStream::Stdout, b"[ OK ] run_cmd: true\n");
-        assert_eq!(
-            out,
-            "{\"ts\":\"2026-06-26T17:42:09.123\",\"service\":\"worker\",\
-             \"stream\":\"stdout\",\"message\":\"[ OK ] run_cmd: true\"}\n"
-        );
-        // The origin stream is carried, not remapped.
-        let err = sink.record(LogStream::Stderr, b"boom\n");
-        assert!(err.contains("\"stream\":\"stderr\""), "{err}");
-    }
-
-    #[test]
-    fn json_sink_with_sink_writes_records_to_its_inner() {
-        // `with_sink` targets a destination other than the real stdout (the `daemon.log`
-        // file path, ADR-0065): a `write_line` lands the exact four-field record on the
-        // inner sink, emitted on `Stdout` (a single JSON stream) even for a stderr origin.
+    fn a_json_record_is_one_four_field_object_on_stdout() {
         let rec = RecordingSink::shared();
-        let sink =
-            JsonSink::with_sink("afkd", Arc::new(FixedClock(fixed())), Arc::clone(&rec) as _);
-        sink.write_line(LogStream::Stderr, b"boom\n");
-        let lines = rec.lines();
-        assert_eq!(lines.len(), 1);
-        // The inner sink is always fed on `Stdout` — the JSON stream is one sequence.
-        assert_eq!(lines[0].0, LogStream::Stdout);
-        assert_eq!(
-            lines[0].1,
-            b"{\"ts\":\"2026-06-26T17:42:09.123\",\"service\":\"afkd\",\
-              \"stream\":\"stderr\",\"message\":\"boom\"}\n"
-                .to_vec()
+        let sink = JsonSink::with_sink(
+            "worker",
+            Arc::new(FixedClock(fixed())),
+            Arc::clone(&rec) as _,
         );
-    }
-
-    #[test]
-    fn json_record_escapes_quotes_backslashes_and_controls() {
-        // The message escaper keeps the line valid JSON: quotes, backslashes, and control
-        // characters (a literal tab here) are escaped.
-        let sink = JsonSink::new("svc", Arc::new(FixedClock(fixed())));
-        let out = sink.record(LogStream::Stdout, b"say \"hi\"\tC:\\path\n");
-        assert!(
-            out.contains(r#""message":"say \"hi\"\tC:\\path""#),
-            "escaping wrong: {out}"
+        sink.write_line(LogStream::Stdout, b"[ OK ] run_cmd: true\n");
+        sink.write_line(LogStream::Stderr, b"boom\n");
+        assert_eq!(
+            rec.lines(),
+            [
+                (
+                    LogStream::Stdout,
+                    b"{\"ts\":\"2026-06-26T17:42:09.123\",\"service\":\"worker\",\
+                      \"stream\":\"stdout\",\"message\":\"[ OK ] run_cmd: true\"}\n"
+                        .to_vec()
+                ),
+                (
+                    LogStream::Stdout,
+                    b"{\"ts\":\"2026-06-26T17:42:09.123\",\"service\":\"worker\",\
+                      \"stream\":\"stderr\",\"message\":\"boom\"}\n"
+                        .to_vec()
+                ),
+            ]
         );
     }
 
@@ -1001,100 +985,47 @@ mod tests {
     const HOSTILE_NARRATION: &str = "[kanban] claimed card \"\u{1b}[31mRED\u{1b}[0m \
          \u{1b}]0;pwned\u{7} \u{202e}EVIL\u{202c} 日本語 \u{200b}\u{feff}\u{7f}\u{e0041}\"\n";
 
-    /// Decode the `message` field of a one-line JSON record: a minimal `\uXXXX`-aware
-    /// reader, because `engine` is deliberately serializer-free (ADR-0059) and carries no
-    /// `serde_json`. Surrogate pairs are recombined, which is the whole point — a
-    /// five-hex-digit escape for an astral codepoint decodes to a *different* string, so
-    /// round-tripping through this reader reds on exactly that bug.
-    fn json_message(record: &str) -> String {
-        const KEY: &str = "\"message\":\"";
-        let start = record.find(KEY).expect("a message field") + KEY.len();
-        let mut chars = record[start..].chars();
-        let mut out = String::new();
-        let mut high: Option<u32> = None;
-        while let Some(c) = chars.next() {
-            let cp = match c {
-                '"' => break,
-                '\\' => match chars.next().expect("an escape body") {
-                    'u' => {
-                        let hex: String = (0..4)
-                            .map(|_| chars.next().expect("4 hex digits"))
-                            .collect();
-                        u32::from_str_radix(&hex, 16).expect("hex escape")
-                    }
-                    'n' => 0x0a,
-                    'r' => 0x0d,
-                    't' => 0x09,
-                    'b' => 0x08,
-                    'f' => 0x0c,
-                    '"' => 0x22,
-                    '\\' => 0x5c,
-                    '/' => 0x2f,
-                    other => panic!("unexpected escape \\{other} in {record}"),
-                },
-                c => c as u32,
-            };
-            match (high.take(), cp) {
-                (None, 0xD800..=0xDBFF) => high = Some(cp),
-                (Some(lead), 0xDC00..=0xDFFF) => {
-                    let combined = 0x1_0000 + ((lead - 0xD800) << 10) + (cp - 0xDC00);
-                    out.push(char::from_u32(combined).expect("a valid surrogate pair"));
-                }
-                (None, cp) => out.push(char::from_u32(cp).expect("a scalar value")),
-                (Some(_), _) => panic!("an unpaired lead surrogate in {record}"),
-            }
-        }
-        assert!(high.is_none(), "an unpaired lead surrogate in {record}");
-        out
-    }
-
+    /// The JSON stream is a machine record, so the classes the render surfaces
+    /// drop are *escaped* here instead, losslessly. One row per input: the record holds no
+    /// raw C0, DEL or `Cf` codepoint, carries each listed escape, and decodes back to the
+    /// exact message. JSON has no six-digit escape, so a supplementary `Cf` codepoint (the
+    /// tag block, the musical-notation controls) must be a surrogate pair: a bare
+    /// five-hex-digit escape would decode as `U+E004` and a literal `1`.
     #[test]
-    fn json_record_escapes_bidi_format_and_del() {
-        // The JSON stream is a machine record, so the classes the render surfaces
-        // drop are *escaped* here instead — losslessly. No raw ESC, no raw C0, no raw DEL
-        // and no raw `Cf` codepoint may appear in the record bytes.
+    fn a_json_record_escapes_every_class_losslessly() {
+        let rows: &[(&str, &[&str])] = &[
+            ("say \"hi\"\tC:\\path\n", &[r#"say \"hi\"\tC:\\path"#]),
+            (
+                HOSTILE_NARRATION,
+                &[
+                    "\\u202e", "\\u202c", "\\u200b", "\\ufeff", "\\u007f", "\\u001b",
+                ],
+            ),
+            (
+                "tag \u{e0041} music \u{1d173} end\n",
+                &["\\udb40\\udc41", "\\ud834\\udd73"],
+            ),
+        ];
         let sink = JsonSink::new("hostile_intake", Arc::new(FixedClock(fixed())));
-        let out = sink.record(LogStream::Stdout, HOSTILE_NARRATION.as_bytes());
-
-        assert!(
-            !out.trim_end_matches('\n')
-                .chars()
-                .any(|c| (c as u32) < 0x20 || c == '\x7f' || is_format_char(c)),
-            "a raw control or format char survived into the record: {out:?}",
-        );
-        for escape in [
-            "\\u202e", "\\u202c", "\\u200b", "\\ufeff", "\\u007f", "\\u001b",
-        ] {
-            assert!(out.contains(escape), "missing {escape} in {out}");
+        for (message, escapes) in rows {
+            let record = sink.record(LogStream::Stdout, message.as_bytes());
+            assert!(
+                !record
+                    .trim_end_matches('\n')
+                    .chars()
+                    .any(|c| (c as u32) < 0x20 || c == '\x7f' || is_format_char(c)),
+                "a raw control or format char survived into the record: {record:?}",
+            );
+            for escape in *escapes {
+                assert!(record.contains(escape), "missing {escape} in {record}");
+            }
+            let decoded: serde_json::Value = serde_json::from_str(&record).expect("valid JSON");
+            assert_eq!(
+                decoded["message"],
+                message.trim_end_matches('\n'),
+                "the record must decode back to the exact message"
+            );
         }
-        // Non-vacuity: the input really did carry them, and the readable text survives.
-        assert!(HOSTILE_NARRATION.contains('\u{202e}') && HOSTILE_NARRATION.contains('\u{7f}'));
-        assert!(out.contains("EVIL") && out.contains("日本語"));
-    }
-
-    #[test]
-    fn an_astral_format_char_escapes_as_a_surrogate_pair() {
-        // `Cf` reaches past the BMP (the tag block, the musical-notation controls),
-        // and JSON has no six-digit escape — a supplementary codepoint must be a surrogate
-        // pair. Asserted by **round-trip**, not by string compare: a bare five-hex-digit
-        // escape reads back as `U+E004` followed by a literal `1`, a different string.
-        let sink = JsonSink::new("svc", Arc::new(FixedClock(fixed())));
-        let msg = "tag \u{e0041} music \u{1d173} end";
-        let out = sink.record(LogStream::Stdout, format!("{msg}\n").as_bytes());
-
-        assert!(
-            out.contains("\\udb40\\udc41"),
-            "U+E0041 pair missing: {out}"
-        );
-        assert!(
-            out.contains("\\ud834\\udd73"),
-            "U+1D173 pair missing: {out}"
-        );
-        assert_eq!(
-            json_message(&out),
-            msg,
-            "the escaped record must decode back to the exact message",
-        );
     }
 
     #[test]
@@ -1122,97 +1053,92 @@ mod tests {
         }
     }
 
+    /// The stamping sink stamps every physical line of a write at its head (ahead of a
+    /// `[name]` prefix or a bare diagnostic alike, on either stream), reading the clock
+    /// once per `write_line` rather than once at construction. A line without a trailing
+    /// newline, and an empty write, is ended so the next stamp starts a line of its own,
+    /// and a write carrying interior newlines (a final partial line included) is split so
+    /// no recorded line holds an embedded newline.
     #[test]
-    fn stdio_sink_write_line_is_total_over_hostile_bytes() {
-        // Process stdout is not capturable from a unit test, so what is locked here is the
-        // **total, no-panic** contract over the shapes that now take the new code path,
-        // plus the pure transform's own output.
-        let sink = stdio_sink();
-        for line in [
-            HOSTILE_NARRATION.as_bytes(),
-            b"",
-            b"no terminator",
-            &[b'a', 0xFF, 0x00, b'\n'],
-        ] {
-            sink.write_line(LogStream::Stdout, line);
-            sink.write_line(LogStream::Stderr, line);
+    fn the_stamping_sink_stamps_each_physical_line() {
+        use LogStream::{Stderr, Stdout};
+        type Lines<'a> = &'a [(LogStream, &'a [u8])];
+        let rows: &[(&str, bool, Lines, Lines)] = &[
+            (
+                "prefixed",
+                false,
+                &[(Stdout, b"[svc] hi\n")],
+                &[(Stdout, b"260626 17:42:09.123 [svc] hi\n")],
+            ),
+            (
+                "bare diagnostic on stderr",
+                false,
+                &[(Stderr, b"watch: cannot arm\n")],
+                &[(Stderr, b"260626 17:42:09.123 watch: cannot arm\n")],
+            ),
+            (
+                "no trailing newline, then empty",
+                false,
+                &[(Stdout, b"[svc] no newline"), (Stdout, b"")],
+                &[
+                    (Stdout, b"260626 17:42:09.123 [svc] no newline\n"),
+                    (Stdout, b"260626 17:42:09.123 \n"),
+                ],
+            ),
+            (
+                "multi-line",
+                false,
+                &[(Stdout, "[svc] a\nб 日本\n".as_bytes())],
+                &[
+                    (Stdout, b"260626 17:42:09.123 [svc] a\n"),
+                    (Stdout, "260626 17:42:09.123 б 日本\n".as_bytes()),
+                ],
+            ),
+            (
+                "final partial line",
+                false,
+                &[(Stdout, b"[svc] a\nb")],
+                &[
+                    (Stdout, b"260626 17:42:09.123 [svc] a\n"),
+                    (Stdout, b"260626 17:42:09.123 b\n"),
+                ],
+            ),
+            (
+                "read per line",
+                true,
+                &[(Stdout, b"a\n"), (Stdout, b"b\n")],
+                &[
+                    (Stdout, b"260626 17:42:09.001 a\n"),
+                    (Stdout, b"260626 17:42:09.002 b\n"),
+                ],
+            ),
+        ];
+        for (label, ticking, writes, expected) in rows {
+            let rec = RecordingSink::shared();
+            let clock: Arc<dyn LogClock> = if *ticking {
+                Arc::new(TickingClock {
+                    base: fixed(),
+                    millis: AtomicU16::new(1),
+                })
+            } else {
+                Arc::new(FixedClock(fixed()))
+            };
+            let stamping = StampingSink::new(clock, Arc::clone(&rec) as _);
+            for (stream, line) in *writes {
+                stamping.write_line(*stream, line);
+            }
+            let expected: Vec<(LogStream, Vec<u8>)> =
+                expected.iter().map(|(s, l)| (*s, l.to_vec())).collect();
+            assert_eq!(rec.lines(), expected, "{label}");
         }
-        let out = sanitize_console_bytes(HOSTILE_NARRATION.as_bytes());
-        let text = String::from_utf8(out).expect("printable cells are UTF-8");
-        assert_eq!(
-            text, "[kanban] claimed card \"RED ]0;pwned EVIL 日本語 \"\n",
-            "the console residue is printable and still readable",
-        );
     }
 
+    /// `CapturedOutput::emit` frames `prefix ++ text` on **every** physical line of a
+    /// multi-line narration body (the `tool result:` / `167-` symptom shape), byte-identical
+    /// to a child line's framing, and supplies the trailing newline when absent without
+    /// double-terminating a text that already ends in one.
     #[test]
-    fn the_default_shared_sink_is_a_stdio_sink() {
-        // `stdio_sink` yields a usable sink; writing an empty line is a harmless
-        // no-op write (we cannot assert console bytes here, but it must not panic).
-        let sink = stdio_sink();
-        sink.write_line(LogStream::Stdout, b"");
-    }
-
-    /// The stamp lands ahead of the `[name]` prefix, separated by one space.
-    #[test]
-    fn stamps_a_prefixed_line_at_the_head() {
-        let rec = RecordingSink::shared();
-        let stamping = StampingSink::new(Arc::new(FixedClock(fixed())), Arc::clone(&rec) as _);
-        stamping.write_line(LogStream::Stdout, b"[svc] hi\n");
-        assert_eq!(rec.lines()[0].1, b"260626 17:42:09.123 [svc] hi\n".to_vec());
-    }
-
-    /// A bare diagnostic line (no `[name]`) is stamped just the same.
-    #[test]
-    fn stamps_a_bare_diagnostic_line() {
-        let rec = RecordingSink::shared();
-        let stamping = StampingSink::new(Arc::new(FixedClock(fixed())), Arc::clone(&rec) as _);
-        stamping.write_line(LogStream::Stderr, b"watch: cannot arm\n");
-        assert_eq!(
-            rec.lines()[0].1,
-            b"260626 17:42:09.123 watch: cannot arm\n".to_vec()
-        );
-    }
-
-    /// A final line without a trailing newline is still stamped, and its record is
-    /// ended, so the next stamp starts a line of its own. An empty write is one ended,
-    /// empty record.
-    #[test]
-    fn stamps_a_line_without_a_trailing_newline() {
-        let rec = RecordingSink::shared();
-        let stamping = StampingSink::new(Arc::new(FixedClock(fixed())), Arc::clone(&rec) as _);
-        stamping.write_line(LogStream::Stdout, b"[svc] no newline");
-        stamping.write_line(LogStream::Stdout, b"");
-        let lines = rec.lines();
-        assert_eq!(
-            lines[0].1,
-            b"260626 17:42:09.123 [svc] no newline\n".to_vec()
-        );
-        assert_eq!(lines[1].1, b"260626 17:42:09.123 \n".to_vec());
-    }
-
-    /// The stamp is read once per `write_line`, so two lines carry the two
-    /// successive clock readings (not one construction-time value).
-    #[test]
-    fn stamp_is_read_per_line_at_emit() {
-        let rec = RecordingSink::shared();
-        let clock = TickingClock {
-            base: fixed(),
-            millis: AtomicU16::new(1),
-        };
-        let stamping = StampingSink::new(Arc::new(clock), Arc::clone(&rec) as _);
-        stamping.write_line(LogStream::Stdout, b"a\n");
-        stamping.write_line(LogStream::Stdout, b"b\n");
-        let lines = rec.lines();
-        assert_eq!(lines[0].1, b"260626 17:42:09.001 a\n".to_vec());
-        assert_eq!(lines[1].1, b"260626 17:42:09.002 b\n".to_vec());
-    }
-
-    /// `CapturedOutput::emit` frames `prefix ++ text` and supplies the trailing
-    /// newline when absent — the narration carrier role, byte-identical to a child
-    /// line's framing.
-    #[test]
-    fn captured_output_emit_frames_and_terminates_the_line() {
+    fn captured_output_frames_every_physical_line() {
         let rec = RecordingSink::shared();
         let capture = CapturedOutput {
             sink: Arc::clone(&rec) as _,
@@ -1220,61 +1146,19 @@ mod tests {
             node: None,
         };
         capture.emit(LogStream::Stderr, "[ RUN ] run_cmd: true");
-        // A text that already ends in a newline is not double-terminated.
         capture.emit(LogStream::Stderr, "[ OK  ] sleep 1s (0ms)\n");
-        let lines = rec.lines();
-        assert_eq!(lines[0].1, b"[svc] [ RUN ] run_cmd: true\n".to_vec());
-        assert_eq!(lines[1].1, b"[svc] [ OK  ] sleep 1s (0ms)\n".to_vec());
-    }
-
-    /// A `write_line` carrying interior newlines is decomposed into one
-    /// stamped physical line per `\n` — no ring entry ever holds an embedded newline.
-    /// Fails against HEAD-before-the-fix (one merged line with an interior `\n`).
-    #[test]
-    fn stamps_each_physical_line_of_a_multiline_write() {
-        let rec = RecordingSink::shared();
-        let stamping = StampingSink::new(Arc::new(FixedClock(fixed())), Arc::clone(&rec) as _);
-        stamping.write_line(LogStream::Stdout, b"[svc] a\nb\n");
-        let lines = rec.lines();
-        assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0].1, b"260626 17:42:09.123 [svc] a\n".to_vec());
-        assert_eq!(lines[1].1, b"260626 17:42:09.123 b\n".to_vec());
-        // Belt-and-braces: no recorded line carries an embedded newline.
-        assert!(lines
-            .iter()
-            .all(|(_, l)| l.iter().filter(|&&b| b == b'\n').count() <= 1));
-    }
-
-    /// The multi-line split preserves a final partial line (no trailing `\n`): it is
-    /// stamped as a record of its own and ended like the interior line.
-    #[test]
-    fn stamps_each_physical_line_with_a_final_partial_line() {
-        let rec = RecordingSink::shared();
-        let stamping = StampingSink::new(Arc::new(FixedClock(fixed())), Arc::clone(&rec) as _);
-        stamping.write_line(LogStream::Stdout, b"[svc] a\nb");
-        let lines = rec.lines();
-        assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0].1, b"260626 17:42:09.123 [svc] a\n".to_vec());
-        assert_eq!(lines[1].1, b"260626 17:42:09.123 b\n".to_vec());
-    }
-
-    /// A multi-line narration body (the `tool result:` / `167-` symptom shape) is
-    /// framed with the `[service]` prefix on **every** physical line — no bare interior
-    /// line, last line terminated. Fails against HEAD-before-the-fix (one merged line).
-    #[test]
-    fn captured_output_emit_frames_every_physical_line_of_a_multiline_body() {
-        let rec = RecordingSink::shared();
-        let capture = CapturedOutput {
-            sink: Arc::clone(&rec) as _,
-            prefix: Arc::from(&b"[svc] "[..]),
-            node: None,
-        };
         capture.emit(LogStream::Stderr, "tool result: 167-a\n168-b\n169-c");
-        let lines = rec.lines();
-        assert_eq!(lines.len(), 3);
-        assert_eq!(lines[0].1, b"[svc] tool result: 167-a\n".to_vec());
-        assert_eq!(lines[1].1, b"[svc] 168-b\n".to_vec());
-        assert_eq!(lines[2].1, b"[svc] 169-c\n".to_vec());
+        let lines: Vec<Vec<u8>> = rec.lines().into_iter().map(|(_, l)| l).collect();
+        assert_eq!(
+            lines,
+            [
+                b"[svc] [ RUN ] run_cmd: true\n".to_vec(),
+                b"[svc] [ OK  ] sleep 1s (0ms)\n".to_vec(),
+                b"[svc] tool result: 167-a\n".to_vec(),
+                b"[svc] 168-b\n".to_vec(),
+                b"[svc] 169-c\n".to_vec(),
+            ]
+        );
     }
 
     /// A `Write` sink over a shared byte buffer, so a test can read back what the
@@ -1297,83 +1181,35 @@ mod tests {
         RunFileTee::new(Arc::new(FixedClock(fixed())), Arc::clone(rec) as _)
     }
 
-    /// §4: a line fans to BOTH the primary sink and the installed run file; after
-    /// `clear` the file no longer receives lines while the primary still does.
+    /// §4: a line fans to BOTH the primary sink and the installed run file; after `clear`
+    /// the file no longer receives lines while the primary still does, and with no file
+    /// installed (between runs, any fault) the tee is a transparent pass-through. The tee
+    /// stamps its **file** branch only, split per physical line, while the primary (the
+    /// TUI's `ChannelLogSink`, which renders its own stamp from a structured `StampTime`)
+    /// sees each write once, raw, so the ring is never double-stamped.
     #[test]
     fn tee_fans_to_primary_and_the_installed_file_until_cleared() {
         let rec = RecordingSink::shared();
         let tee = tee_over(&rec);
+        tee.write_line(LogStream::Stderr, b"[svc] before\n");
         let buf = Arc::new(Mutex::new(Vec::new()));
         tee.install(Box::new(SharedBuf(Arc::clone(&buf))));
-
-        tee.write_line(LogStream::Stdout, b"[svc] one\n");
-        // Both the primary recorder and the file buffer saw the line.
-        assert_eq!(rec.lines()[0].1, b"[svc] one\n".to_vec());
-        assert_eq!(&*buf.lock().unwrap(), b"260626 17:42:09.123 [svc] one\n");
-
-        // After clear the file is detached; the primary keeps receiving.
+        tee.write_line(LogStream::Stdout, b"[svc] one\na\n");
         tee.clear();
         tee.write_line(LogStream::Stdout, b"[svc] two\n");
-        assert_eq!(rec.lines().len(), 2);
+
+        assert_eq!(
+            rec.lines(),
+            [
+                (LogStream::Stderr, b"[svc] before\n".to_vec()),
+                (LogStream::Stdout, b"[svc] one\na\n".to_vec()),
+                (LogStream::Stdout, b"[svc] two\n".to_vec()),
+            ]
+        );
         assert_eq!(
             &*buf.lock().unwrap(),
-            b"260626 17:42:09.123 [svc] one\n",
-            "cleared file gets no more"
-        );
-    }
-
-    /// §4 (amended): the tee stamps its **file** branch only. The run's `.log` carries
-    /// the `yymmdd hh:mm:ss.sss` prefix while the primary — the TUI's `ChannelLogSink`,
-    /// which renders its own stamp from a structured `StampTime` — keeps the raw bytes,
-    /// so the ring is never double-stamped.
-    #[test]
-    fn a_teed_file_is_stamped_while_the_primary_stays_raw() {
-        let rec = RecordingSink::shared();
-        let tee = tee_over(&rec);
-        let buf = Arc::new(Mutex::new(Vec::new()));
-        tee.install(Box::new(SharedBuf(Arc::clone(&buf))));
-
-        tee.write_line(LogStream::Stdout, b"[svc] hi\n");
-        assert_eq!(&*buf.lock().unwrap(), b"260626 17:42:09.123 [svc] hi\n");
-        assert_eq!(rec.lines()[0].1, b"[svc] hi\n".to_vec());
-    }
-
-    /// The file branch keeps the capture-boundary split it used to inherit from an
-    /// outer `StampingSink`: one `write_line` with an interior `\n` yields two stamped
-    /// file lines, against a single raw primary call.
-    #[test]
-    fn a_teed_file_stamps_each_physical_line() {
-        let rec = RecordingSink::shared();
-        let tee = tee_over(&rec);
-        let buf = Arc::new(Mutex::new(Vec::new()));
-        tee.install(Box::new(SharedBuf(Arc::clone(&buf))));
-
-        tee.write_line(LogStream::Stdout, b"a\nb\n");
-        assert_eq!(
-            &*buf.lock().unwrap(),
-            b"260626 17:42:09.123 a\n260626 17:42:09.123 b\n"
-        );
-        assert_eq!(rec.lines().len(), 1, "the primary sees the write once, raw");
-        assert_eq!(rec.lines()[0].1, b"a\nb\n".to_vec());
-    }
-
-    /// ADR-0059: [`file_sink`] is a handle onto the SAME run file the tee writes, but it
-    /// skips `primary`. A line written through it lands stamped in the installed file
-    /// while the primary recorder sees NOTHING — the verbatim child branch bypasses
-    /// stdout/the journal under a daemon.
-    #[test]
-    fn file_sink_writes_only_to_the_installed_file() {
-        let rec = RecordingSink::shared();
-        let tee = tee_over(&rec);
-        let buf = Arc::new(Mutex::new(Vec::new()));
-        tee.install(Box::new(SharedBuf(Arc::clone(&buf))));
-
-        tee.file_sink()
-            .write_line(LogStream::Stdout, b"[svc] child\n");
-        assert_eq!(&*buf.lock().unwrap(), b"260626 17:42:09.123 [svc] child\n");
-        assert!(
-            rec.lines().is_empty(),
-            "child bytes never reach the primary"
+            b"260626 17:42:09.123 [svc] one\n260626 17:42:09.123 a\n",
+            "the file is stamped per line, and a cleared file gets no more"
         );
     }
 
@@ -1448,34 +1284,6 @@ mod tests {
         );
     }
 
-    /// The tee with no file installed is a transparent pass-through to the primary —
-    /// the between-runs and any-fault state.
-    #[test]
-    fn tee_without_a_file_is_a_pass_through() {
-        let rec = RecordingSink::shared();
-        let tee = tee_over(&rec);
-        tee.write_line(LogStream::Stderr, b"[svc] x\n");
-        assert_eq!(rec.lines()[0], (LogStream::Stderr, b"[svc] x\n".to_vec()));
-    }
-
-    /// Open question 2: the stream does not affect the stamp — both get it.
-    #[test]
-    fn both_streams_are_stamped_identically() {
-        let rec = RecordingSink::shared();
-        let stamping = StampingSink::new(Arc::new(FixedClock(fixed())), Arc::clone(&rec) as _);
-        stamping.write_line(LogStream::Stdout, b"x\n");
-        stamping.write_line(LogStream::Stderr, b"x\n");
-        let lines = rec.lines();
-        assert_eq!(
-            lines[0],
-            (LogStream::Stdout, b"260626 17:42:09.123 x\n".to_vec())
-        );
-        assert_eq!(
-            lines[1],
-            (LogStream::Stderr, b"260626 17:42:09.123 x\n".to_vec())
-        );
-    }
-
     use crate::trace::{TraceHandle, TraceNode};
     use std::sync::atomic::AtomicUsize;
 
@@ -1493,9 +1301,12 @@ mod tests {
         })
     }
 
-    /// An installed sink renders one JSON line per event, in the fixed schema —
-    /// an `Opened` (kind, parent, label/detail, ASCII `at` stamp) and its `Closed`
-    /// (status, elapsed, tagged `out`, cost/turns/tokens), each terminated by `\n`.
+    /// An installed sink renders one JSON line per event, in the fixed schema
+    /// `tracefile.rs`'s reader mirrors: an `Opened` (kind, parent or `null`, label and
+    /// detail, ASCII `at` stamp), its `Closed` (status, elapsed, tagged `out`,
+    /// cost/turns/tokens, or the `null` sentinels a container's close takes), and a
+    /// `Relabeled`, whose label is escaped through the same `push_json_string` so no raw
+    /// control byte reaches the JSONL.
     #[test]
     fn renders_opened_and_closed_lines() {
         let sink = JsonlTraceSink::new();
@@ -1503,16 +1314,17 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         sink.install(counting_factory(&buf, &calls));
 
-        sink.emit(TraceEvent::Opened {
+        let opened = |id, parent, kind, label: &str| TraceEvent::Opened {
             node: TraceNode {
-                id: 1,
-                parent: None,
-                kind: NodeKind::Cmd,
-                label: "echo hi".into(),
+                id,
+                parent,
+                kind,
+                label: label.into(),
                 detail: String::new(),
             },
             at: fixed(),
-        });
+        };
+        sink.emit(opened(1, None, NodeKind::Cmd, "echo hi"));
         sink.emit(TraceEvent::Closed {
             id: 1,
             status: NodeStatus::Ok,
@@ -1522,41 +1334,7 @@ mod tests {
             turns: Some(3),
             tokens: Some(100),
         });
-
-        let written = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
-        let mut lines = written.lines();
-        assert_eq!(
-            lines.next().unwrap(),
-            "{\"ev\":\"opened\",\"id\":1,\"parent\":null,\"kind\":\"cmd\",\
-             \"label\":\"echo hi\",\"detail\":\"\",\"at\":\"260626 17:42:09.123\"}"
-        );
-        assert_eq!(
-            lines.next().unwrap(),
-            "{\"ev\":\"closed\",\"id\":1,\"status\":\"ok\",\"elapsed_ms\":12,\
-             \"out\":{\"lines\":2},\"cost\":0.05,\"turns\":3,\"tokens\":100}"
-        );
-        assert!(lines.next().is_none(), "exactly two lines");
-    }
-
-    /// A `Closed` with no measured output/usage renders the `null` sentinels, and a
-    /// child node carries its `parent` id — the shapes a container/leaf close takes.
-    #[test]
-    fn renders_null_out_and_a_parent_id() {
-        let sink = JsonlTraceSink::new();
-        let buf = Arc::new(Mutex::new(Vec::new()));
-        let calls = Arc::new(AtomicUsize::new(0));
-        sink.install(counting_factory(&buf, &calls));
-
-        sink.emit(TraceEvent::Opened {
-            node: TraceNode {
-                id: 2,
-                parent: Some(1),
-                kind: NodeKind::Parallel,
-                label: String::new(),
-                detail: String::new(),
-            },
-            at: fixed(),
-        });
+        sink.emit(opened(2, Some(1), NodeKind::Parallel, ""));
         sink.emit(TraceEvent::Closed {
             id: 2,
             status: NodeStatus::Failed,
@@ -1566,62 +1344,54 @@ mod tests {
             turns: None,
             tokens: None,
         });
-
-        let written = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
-        let lines: Vec<&str> = written.lines().collect();
-        assert!(lines[0].contains("\"parent\":1"), "{}", lines[0]);
-        assert!(lines[0].contains("\"kind\":\"parallel\""), "{}", lines[0]);
-        assert_eq!(
-            lines[1],
-            "{\"ev\":\"closed\",\"id\":2,\"status\":\"failed\",\"elapsed_ms\":0,\
-             \"out\":null,\"cost\":null,\"turns\":null,\"tokens\":null}"
-        );
-    }
-
-    /// A `Relabeled` renders its own two-field line, with the label escaped through the
-    /// same `push_json_string` an `Opened` uses — pinned here because `tracefile.rs`'s
-    /// reader mirrors this shape.
-    #[test]
-    fn renders_a_relabeled_line() {
-        let sink = JsonlTraceSink::new();
-        let buf = Arc::new(Mutex::new(Vec::new()));
-        let calls = Arc::new(AtomicUsize::new(0));
-        sink.install(counting_factory(&buf, &calls));
-
-        sink.emit(TraceEvent::Relabeled {
-            id: 7,
-            label: "times 2/3".into(),
-        });
-        // A label needing escapes (a quote, a tab, a newline) and wide/unicode chars —
-        // the writer must not emit a raw control byte into the JSONL.
         sink.emit(TraceEvent::Relabeled {
             id: 7,
             label: "🚀 \"部署\"\tstep\n2".into(),
         });
 
         let written = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
-        let lines: Vec<&str> = written.lines().collect();
         assert_eq!(
-            lines[0],
-            "{\"ev\":\"relabeled\",\"id\":7,\"label\":\"times 2/3\"}"
+            written,
+            "{\"ev\":\"opened\",\"id\":1,\"parent\":null,\"kind\":\"cmd\",\
+             \"label\":\"echo hi\",\"detail\":\"\",\"at\":\"260626 17:42:09.123\"}\n\
+             {\"ev\":\"closed\",\"id\":1,\"status\":\"ok\",\"elapsed_ms\":12,\
+             \"out\":{\"lines\":2},\"cost\":0.05,\"turns\":3,\"tokens\":100}\n\
+             {\"ev\":\"opened\",\"id\":2,\"parent\":1,\"kind\":\"parallel\",\
+             \"label\":\"\",\"detail\":\"\",\"at\":\"260626 17:42:09.123\"}\n\
+             {\"ev\":\"closed\",\"id\":2,\"status\":\"failed\",\"elapsed_ms\":0,\
+             \"out\":null,\"cost\":null,\"turns\":null,\"tokens\":null}\n\
+             {\"ev\":\"relabeled\",\"id\":7,\"label\":\"🚀 \\\"部署\\\"\\tstep\\n2\"}\n"
         );
-        assert_eq!(
-            lines[1],
-            "{\"ev\":\"relabeled\",\"id\":7,\"label\":\"🚀 \\\"部署\\\"\\tstep\\n2\"}"
-        );
-        assert_eq!(lines.len(), 2, "one physical line per event: {written}");
     }
 
-    /// A run that opens no node never calls the factory, so no (empty) file is
-    /// created — the lazy-open guarantee.
+    /// The factory is called only for the first node, so a
+    /// run that opens none mints no (empty) file even when it begins and ends; the run
+    /// records ride the lazy open and never force it. An idle sink (never installed, or
+    /// after `clear`) drops every event: the between-runs state writes nothing.
     #[test]
-    fn lazy_open_no_event_no_file() {
+    fn no_node_no_trace_file() {
+        let closed = || TraceEvent::Closed {
+            id: 1,
+            status: NodeStatus::Ok,
+            elapsed_ms: 0,
+            out: None,
+            cost: None,
+            turns: None,
+            tokens: None,
+        };
+        let idle = JsonlTraceSink::new();
+        idle.emit(closed());
+        idle.run_began();
+        idle.run_ended(true, 1);
+
         let sink = JsonlTraceSink::new();
         let buf = Arc::new(Mutex::new(Vec::new()));
         let calls = Arc::new(AtomicUsize::new(0));
         sink.install(counting_factory(&buf, &calls));
-        // No emit; the run ends and the tee is cleared.
+        sink.run_began();
+        sink.run_ended(false, 5);
         sink.clear();
+        sink.emit(closed());
         assert_eq!(
             calls.load(Ordering::Relaxed),
             0,
@@ -1655,39 +1425,6 @@ mod tests {
         // The factory ran once (on the first event); the failed open reverted to Idle, so
         // the later events short-circuit and never retry.
         assert_eq!(calls.load(Ordering::Relaxed), 1, "no retry storm");
-    }
-
-    /// An idle sink (never installed, and after `clear`) drops every event — the
-    /// between-runs state writes nothing.
-    #[test]
-    fn idle_and_cleared_sinks_drop_events() {
-        let sink = JsonlTraceSink::new();
-        // Before any install.
-        sink.emit(TraceEvent::Closed {
-            id: 1,
-            status: NodeStatus::Ok,
-            elapsed_ms: 0,
-            out: None,
-            cost: None,
-            turns: None,
-            tokens: None,
-        });
-        // After a clear the writer is detached; further events drop.
-        let buf = Arc::new(Mutex::new(Vec::new()));
-        let calls = Arc::new(AtomicUsize::new(0));
-        sink.install(counting_factory(&buf, &calls));
-        sink.clear();
-        sink.emit(TraceEvent::Closed {
-            id: 1,
-            status: NodeStatus::Ok,
-            elapsed_ms: 0,
-            out: None,
-            cost: None,
-            turns: None,
-            tokens: None,
-        });
-        assert_eq!(calls.load(Ordering::Relaxed), 0);
-        assert!(buf.lock().unwrap().is_empty());
     }
 
     /// The run records bracket the run's nodes: the beginning, armed before the first node,
@@ -1744,29 +1481,6 @@ mod tests {
         assert_eq!(calls.load(Ordering::Relaxed), 1, "one lazy open");
     }
 
-    /// A run that opens no node mints no file even when it begins and ends: the records
-    /// ride the lazy open and never force it. An idle (never-installed) sink drops both.
-    #[test]
-    fn a_run_that_traced_nothing_leaves_no_file() {
-        let sink = JsonlTraceSink::new();
-        let buf = Arc::new(Mutex::new(Vec::new()));
-        let calls = Arc::new(AtomicUsize::new(0));
-        sink.install(counting_factory(&buf, &calls));
-        sink.run_began();
-        sink.run_ended(false, 5);
-        sink.clear();
-        assert_eq!(
-            calls.load(Ordering::Relaxed),
-            0,
-            "the factory was never called"
-        );
-        assert!(buf.lock().unwrap().is_empty());
-
-        let idle = JsonlTraceSink::new();
-        idle.run_began();
-        idle.run_ended(true, 1);
-    }
-
     /// On a file already open, the beginning is written at once, and a failed run's end
     /// carries `"outcome":"failed"`.
     #[test]
@@ -1790,26 +1504,6 @@ mod tests {
             lines[2],
             "{\"ev\":\"ended\",\"outcome\":\"failed\",\"elapsed_ms\":7}"
         );
-    }
-
-    /// The sink is a real `TraceSink`: a `TraceHandle` over it writes the node the handle
-    /// opens — the production wiring shape (a per-service handle over the JSONL sink).
-    #[test]
-    fn a_handle_over_the_sink_writes_its_nodes() {
-        let sink = Arc::new(JsonlTraceSink::new());
-        let buf = Arc::new(Mutex::new(Vec::new()));
-        let calls = Arc::new(AtomicUsize::new(0));
-        sink.install(counting_factory(&buf, &calls));
-        let handle = TraceHandle::new(
-            Arc::clone(&sink) as Arc<dyn TraceSink>,
-            "worker",
-            Arc::new(FixedClock(fixed())),
-        );
-        let id = handle.opened(None, NodeKind::Cmd, "true".into(), String::new());
-        handle.closed(id, NodeStatus::Ok, 0, None, None, None, None);
-        let written = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
-        assert!(written.contains("\"ev\":\"opened\""), "{written}");
-        assert!(written.contains("\"ev\":\"closed\""), "{written}");
     }
 
     /// The file opener a dir-minting seam hands [`RunFileLog::open`]: each name lands

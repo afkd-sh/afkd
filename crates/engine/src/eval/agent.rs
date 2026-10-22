@@ -553,26 +553,24 @@ mod tests {
         }
     }
 
-    /// The narration a send of `prompt` to `coder` emits, its worker replying `outcome`.
-    fn narrated(outcome: RunOutcome, prompt: &str) -> String {
-        let mut p = Parts::new();
-        p.agents.push(agent("coder"));
-        p.worker.push(outcome);
-        p.narrated(|interp, c| {
-            interp.send("coder", prompt.into(), None, c);
-        })
-        .join("\n")
-    }
-
     #[test]
     fn run_agent_deadline_cuts_short_and_kills_the_group() {
         // A worker that blocks past the agent's deadline: the engine must cut it short,
-        // not wait it out, and kill the run's group, keyed by the run token.
+        // not wait it out, and kill the run's group, keyed by the run token. The cut-short
+        // narrates a SEPARATE `[wf]` reason line before the `[SIG]` exit line, which names
+        // only the signal it sent.
         let mut p = Parts::new();
         p.agents.push(slow_agent());
+        let captured = RecordingSink::shared();
+        let (c, rec) = traced_ctx();
+        let c = c.with_narration(Some(CapturedOutput {
+            sink: Arc::clone(&captured) as Arc<dyn LogSink>,
+            prefix: Arc::from(&b"[svc] "[..]),
+            node: None,
+        }));
         let sent = p
             .interp_with(&SlowWorker)
-            .send("slow", "go".into(), None, &ctx());
+            .send("slow", "fix it".into(), None, &c);
         assert!(
             matches!(
                 sent.end,
@@ -584,6 +582,31 @@ mod tests {
             "cut short on its own deadline"
         );
         assert_eq!(p.process.killed_groups(), vec!["run1".to_string()]);
+        // The `Agent` node closes killed, with no usage: a cut-short envelope has none.
+        let closed: Vec<_> = lock(&rec.0)
+            .iter()
+            .filter_map(|ev| match ev {
+                TraceEvent::Closed {
+                    status,
+                    cost,
+                    turns,
+                    tokens,
+                    ..
+                } => Some((*status, *cost, *turns, *tokens)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(closed, [(NodeStatus::Killed, None, None, None)]);
+        assert_eq!(
+            captured.trimmed(),
+            [
+                "[svc] [RUN] run_agent: slow  prompt=fix it...",
+                // The prior `[wf]` reason line names the bare agent (no prompt token)…
+                "[svc] [wf] run_agent: slow timed out after 20ms - sending SIGKILL",
+                // …while the `[SIG]` exit line carries the full label.
+                "[svc] [SIG] run_agent: slow  prompt=fix it... (killed by SIGKILL)",
+            ]
+        );
     }
 
     #[test]
@@ -658,21 +681,32 @@ mod tests {
     }
 
     #[test]
-    fn run_agent_threads_the_trace_handle_and_its_own_node_as_parent() {
-        // ADR-0068: a send hands the provider the run's trace handle and its OWN `Agent`
-        // node as the parent for any tool node the provider projects, so a projected tool
-        // node nests under this agent, not at the run root.
+    fn captured_output_and_the_trace_flow_onto_the_worker_task() {
+        // ADR-0027: a send copies the context's `captured_output` onto the
+        // `WorkerTask.log_capture`, so the interactive wiring's capturing payload reaches
+        // the worker. (Headless/unit ctx is `None`, unchanged.) ADR-0068: it hands the
+        // provider the run's trace handle and its OWN `Agent` node as the parent for any
+        // tool node the provider projects, and tags the capture with that node, so a
+        // projected tool node and the streamed output nest under this agent, not at the
+        // run root.
         let mut p = Parts::new();
         p.agents.push(agent("planner"));
         let worker = CapturingWorker::new();
-        let (c, rec) = traced_ctx();
+        let (mut c, rec) = traced_ctx();
+        c.captured_output = Some(CapturedOutput {
+            sink: crate::log::stdio_sink(),
+            prefix: Arc::from(&b"[svc] "[..]),
+            node: None,
+        });
         p.interp_with(&worker)
-            .send("planner", "plan".into(), None, &c);
-        let events = lock(&rec.0).clone();
-        let agent_node = events
+            .send("planner", "plan".into(), None, &c.with_node(7));
+        let agent_node = lock(&rec.0)
             .iter()
             .find_map(|e| match e {
-                TraceEvent::Opened { node, .. } if node.kind == NodeKind::Agent => Some(node.id),
+                TraceEvent::Opened { node, .. } if node.kind == NodeKind::Agent => {
+                    assert_eq!(node.parent, Some(7));
+                    Some(node.id)
+                }
                 _ => None,
             })
             .expect("an Agent node opened");
@@ -681,241 +715,92 @@ mod tests {
             task.trace.is_some(),
             "the task carries the run's trace handle"
         );
+        assert_eq!(task.trace_parent, Some(agent_node));
         assert_eq!(
-            task.trace_parent,
-            Some(agent_node),
-            "the tool-node parent is the send's own Agent node"
+            task.log_capture.map(|capture| capture.node),
+            Some(Some(agent_node)),
+            "the ctx capture flowed onto the worker task, tagged with the send's node",
         );
-    }
-
-    #[test]
-    fn captured_output_flows_onto_the_worker_task() {
-        // ADR-0027: a send copies the context's `captured_output` onto the
-        // `WorkerTask.log_capture`, so the interactive wiring's capturing payload reaches
-        // the worker. (Headless/unit ctx is `None`, unchanged.)
-        let mut p = Parts::new();
-        p.agents.push(agent("planner"));
-        let worker = CapturingWorker::new();
-        let mut c = ctx();
-        c.captured_output = Some(CapturedOutput {
-            sink: crate::log::stdio_sink(),
-            prefix: Arc::from(&b"[svc] "[..]),
-            node: None,
-        });
-        p.interp_with(&worker)
-            .send("planner", "plan".into(), None, &c);
-        assert!(
-            worker.task().log_capture.is_some(),
-            "the ctx capture flowed onto the worker task",
-        );
-    }
-
-    #[test]
-    fn a_send_carries_its_prompt_verbatim_and_its_sessions_key() {
-        // The prompt reaches the worker whole — no snippet, no fold, no `.afkd` rewrite —
-        // and a session send's key rides the task, where a plain send's is absent.
-        let prompt = "see .afkd/plan.md — レビュー ✓\nsecond line\n\n";
-        let mut p = Parts::new();
-        p.agents.push(agent("planner"));
-        let worker = CapturingWorker::new();
-        let interp = p.interp_with(&worker);
-        interp.send("planner", prompt.into(), None, &ctx());
-        let plain = worker.task();
-        assert_eq!(plain.prompt, prompt);
-        assert_eq!(plain.session, None);
-        interp.send(
-            "planner",
-            prompt.into(),
-            Some("run1/session-0".into()),
-            &ctx(),
-        );
-        assert_eq!(worker.task().session.as_deref(), Some("run1/session-0"));
-    }
-
-    #[test]
-    fn the_agent_node_closes_with_the_envelopes_usage_or_killed_when_cut_short() {
-        let close = |events: &[TraceEvent]| {
-            events
-                .iter()
-                .find_map(|ev| match ev {
-                    TraceEvent::Closed {
-                        status,
-                        cost,
-                        turns,
-                        tokens,
-                        ..
-                    } => Some((*status, *cost, *turns, *tokens)),
-                    _ => None,
-                })
-                .expect("the Agent node closed")
-        };
-        let mut p = Parts::new();
-        p.agents.push(agent("coder"));
-        p.worker.push(finished(Some(3), Some(0.05), Some(1234)));
-        let events = p.traced(|interp, c| {
-            let sent = interp.send("coder", "fix — 修正".into(), None, c);
-            assert_eq!(
-                (sent.usage.cost, sent.usage.turns, sent.usage.tokens),
-                (0.05, Some(3), Some(1234))
-            );
-        });
-        let opened: Vec<_> = events
-            .iter()
-            .filter_map(|ev| match ev {
-                TraceEvent::Opened { node, .. } => {
-                    Some((node.kind, node.label.clone(), node.detail.clone()))
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            opened,
-            [(
-                NodeKind::Agent,
-                "coder".to_string(),
-                "prompt=fix — 修正...".to_string()
-            )]
-        );
-        assert_eq!(
-            close(&events),
-            (NodeStatus::Ok, Some(0.05), Some(3), Some(1234))
-        );
-
-        let mut p = Parts::new();
-        p.agents.push(slow_agent());
-        let (c, rec) = traced_ctx();
-        p.interp_with(&SlowWorker)
-            .send("slow", "go".into(), None, &c);
-        let events = lock(&rec.0).clone();
-        assert_eq!(close(&events), (NodeStatus::Killed, None, None, None));
     }
 
     // ---- narration (the service-log overhaul) -------------------------------
     //
     // Durations render `0ms` (the `FakeClock` is a fixed instant).
 
+    /// A send narrates one `[RUN]` line and one result line, each carrying the prompt
+    /// token (two-space separator): a 40-character leading snippet, newlines folded to
+    /// spaces, so a long multi-line unicode prompt stays one identifiable line. The
+    /// result is `[OK]` for `Finished`, rendering `(<turns>, <dur>, <tokens>, <cost>)`
+    /// and omitting whichever of turns/tokens/cost the envelope did not confirm, and
+    /// `[ERR]` naming why for every other end. No raw envelope reaches the log.
     #[test]
-    fn run_agent_emits_run_and_parsed_result() {
-        let joined = narrated(finished(Some(3), None, None), "go");
-        assert!(
-            joined.contains("[RUN] run_agent: coder  prompt=go..."),
-            "{joined}"
-        );
-        assert!(
-            joined.contains("[OK] run_agent: coder  prompt=go... ("),
-            "{joined}"
-        );
-        assert!(
-            !joined.contains("{\"type\""),
-            "no raw envelope in the log: {joined}"
-        );
-    }
-
-    /// A `Finished` result renders `(<turns>, <dur>, <tokens>, <cost>)`, omitting
-    /// whichever of turns/tokens/cost the envelope did not confirm; duration always shows.
-    #[test]
-    fn run_agent_finished_renders_turns_dur_cost_omitting_absent() {
-        for (outcome, expect) in [
-            (
-                finished(Some(3), Some(0.05), Some(1234)),
-                "(3 turns, 0ms, 1234 tok, $0.05)",
-            ),
-            (finished(Some(3), Some(0.05), None), "(3 turns, 0ms, $0.05)"),
-            (finished(Some(3), None, None), "(3 turns, 0ms)"),
-            (finished(None, None, None), "(0ms)"),
-        ] {
-            let joined = narrated(outcome, "go");
-            assert!(
-                joined.contains(&format!("[OK] run_agent: coder  prompt=go... {expect}")),
-                "{joined}"
-            );
-        }
-    }
-
-    /// `Unfinished` → `[ERR] … (turn limit, <dur>)`.
-    #[test]
-    fn run_agent_unfinished_is_err_turn_limit() {
-        let joined = narrated(RunOutcome::Unfinished, "go");
-        assert!(
-            joined.contains("[ERR] run_agent: coder  prompt=go... (turn limit, 0ms)"),
-            "{joined}"
-        );
-    }
-
-    /// `Abandoned` → `[ERR] … (ended with <n> background task(s) running, <dur>)`.
-    #[test]
-    fn run_agent_abandoned_is_err_background_pending() {
-        let joined = narrated(RunOutcome::Abandoned { pending: 1 }, "go");
-        assert!(
-            joined.contains(
-                "[ERR] run_agent: coder  prompt=go... (ended with 1 background task running, 0ms)"
-            ),
-            "{joined}"
-        );
-        let joined = narrated(RunOutcome::Abandoned { pending: 2 }, "go");
-        assert!(
-            joined.contains(
-                "[ERR] run_agent: coder  prompt=go... (ended with 2 background tasks running, 0ms)"
-            ),
-            "{joined}"
-        );
-    }
-
-    /// `NoReply` → `[ERR] … (no reply, <dur>)`.
-    #[test]
-    fn run_agent_no_reply_is_err_no_reply() {
-        let joined = narrated(RunOutcome::NoReply, "go");
-        assert!(
-            joined.contains("[ERR] run_agent: coder  prompt=go... (no reply, 0ms)"),
-            "{joined}"
-        );
-    }
-
-    /// The prompt token rides the start and result lines (two-space separator): a
-    /// 40-character leading snippet, newlines folded to spaces, so a long multi-line
-    /// unicode prompt stays one identifiable line.
-    #[test]
-    fn run_agent_renders_the_prompt_token() {
-        let prompt =
+    fn run_agent_narrates_its_outcome() {
+        let long =
             "レビュー the diff in crates/engine —\nthen file a follow-up change ✓ with the rest";
-        assert!(prompt.chars().count() > 60);
-        let joined = narrated(RunOutcome::finished(), prompt);
         let snippet = "レビュー the diff in crates/engine — then fi";
         assert_eq!(snippet.chars().count(), 40);
-        assert!(
-            joined.contains(&format!("[RUN] run_agent: coder  prompt={snippet}...\n")),
-            "{joined}"
-        );
-        assert!(
-            joined.contains(&format!("[OK] run_agent: coder  prompt={snippet}... (0ms)")),
-            "{joined}"
-        );
-        assert_eq!(joined.lines().count(), 2, "one line each: {joined}");
-    }
-
-    /// A deadline cut-short renders the SEPARATE prior `[wf]` reason line before the
-    /// `[SIG]` exit line (which names only the signal it sent).
-    #[test]
-    fn run_agent_cutshort_is_sig_with_prior_wf_line() {
-        let mut p = Parts::new();
-        p.agents.push(slow_agent());
-        let captured = RecordingSink::shared();
-        let c = ctx().with_narration(Some(CapturedOutput {
-            sink: Arc::clone(&captured) as Arc<dyn LogSink>,
-            prefix: Arc::from(&b"[svc] "[..]),
-            node: None,
-        }));
-        p.interp_with(&SlowWorker)
-            .send("slow", "fix it".into(), None, &c);
-        assert_eq!(
-            captured.trimmed(),
-            [
-                "[svc] [RUN] run_agent: slow  prompt=fix it...",
-                // The prior `[wf]` reason line names the bare agent (no prompt token)…
-                "[svc] [wf] run_agent: slow timed out after 20ms - sending SIGKILL",
-                // …while the `[SIG]` exit line carries the full label.
-                "[svc] [SIG] run_agent: slow  prompt=fix it... (killed by SIGKILL)",
-            ]
-        );
+        let rows = [
+            (
+                finished(Some(3), Some(0.05), Some(1234)),
+                "go",
+                "go",
+                "[OK]",
+                "(3 turns, 0ms, 1234 tok, $0.05)",
+            ),
+            (
+                finished(Some(3), Some(0.05), None),
+                "go",
+                "go",
+                "[OK]",
+                "(3 turns, 0ms, $0.05)",
+            ),
+            (
+                finished(Some(3), None, None),
+                "go",
+                "go",
+                "[OK]",
+                "(3 turns, 0ms)",
+            ),
+            (finished(None, None, None), long, snippet, "[OK]", "(0ms)"),
+            (
+                RunOutcome::Unfinished,
+                "go",
+                "go",
+                "[ERR]",
+                "(turn limit, 0ms)",
+            ),
+            (
+                RunOutcome::Abandoned { pending: 1 },
+                "go",
+                "go",
+                "[ERR]",
+                "(ended with 1 background task running, 0ms)",
+            ),
+            (
+                RunOutcome::Abandoned { pending: 2 },
+                "go",
+                "go",
+                "[ERR]",
+                "(ended with 2 background tasks running, 0ms)",
+            ),
+            (RunOutcome::NoReply, "go", "go", "[ERR]", "(no reply, 0ms)"),
+        ];
+        for (outcome, prompt, token, tag, result) in rows {
+            let label = format!("{outcome:?}");
+            let mut p = Parts::new();
+            p.agents.push(agent("coder"));
+            p.worker.push(outcome);
+            let lines = p.narrated(|interp, c| {
+                interp.send("coder", prompt.into(), None, c);
+            });
+            assert_eq!(
+                lines,
+                [
+                    format!("[svc] [RUN] run_agent: coder  prompt={token}..."),
+                    format!("[svc] {tag} run_agent: coder  prompt={token}... {result}"),
+                ],
+                "{label}"
+            );
+        }
     }
 }

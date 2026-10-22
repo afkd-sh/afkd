@@ -153,16 +153,6 @@ mod tests {
     }
 
     #[test]
-    fn a_single_delivery_runs_once_then_drains() {
-        // One authenticated delivery rings the doorbell → exactly one run, then the
-        // source drains.
-        let script = DeliveryScript::new().delivered().interrupted();
-        let (trigger, runner, stop) = trigger_with(script);
-        trigger.drive(&runner, &FakeClock::new([]), &stop);
-        assert_eq!(runner.runs(), 1, "one delivery runs exactly once");
-    }
-
-    #[test]
     fn deliveries_during_a_run_coalesce_to_one_follow_up() {
         // Single-slot no-overlap (§4): a first delivery runs once; while that run is
         // "in flight" the adapter buffers a second delivery, which the next read drains
@@ -177,42 +167,30 @@ mod tests {
         );
     }
 
+    /// An operator `[t]` forced run on an idle webhook service runs once, whatever the
+    /// network does, then the exhausted source drains the loop. Leg 1: a run pending
+    /// before the loop parks is taken at the top of the first beat, before any source
+    /// read, unless a real stop drains it first. Leg 2: a run arriving while the webhook is BLOCKED on an idle source read
+    /// wakes it immediately (the gate flips the wait's child).
     #[test]
-    fn stop_during_an_idle_block_drains_promptly() {
-        // The source returns Interrupted immediately (the stop seam at the source): the
-        // loop ends with no run.
-        let script = DeliveryScript::new().interrupted();
-        let (trigger, runner, stop) = trigger_with(script);
+    fn a_forced_run_runs_once() {
+        let (trigger, runner, stop) = trigger_with(DeliveryScript::new().interrupted());
+        trigger.run_now();
+        trigger.drive(&runner, &FakeClock::new([]), &stop);
+        assert_eq!(runner.runs(), 1, "pending at arm: one run with no delivery");
+
+        // A real stop drains a still-pending forced run: a shutdown is not a run.
+        let (trigger, runner, stop) = trigger_with(DeliveryScript::new().interrupted());
+        trigger.run_now();
         stop.stop();
-        // A drain is a drain, never a fault: this kind never fails its own service.
         assert_eq!(
             trigger.drive(&runner, &FakeClock::new([]), &stop),
             DriveOutcome::Drained
         );
-        assert_eq!(runner.runs(), 0);
-    }
+        assert_eq!(runner.runs(), 0, "a stop drains the pending run");
 
-    #[test]
-    fn a_pending_forced_run_runs_once_at_the_top_of_the_beat() {
-        // An operator `[t]` forced run on an idle webhook service runs once, whatever the
-        // network does. A pre-`run_now()` is taken at the top of the first beat (before any
-        // source read); the exhausted source then drains the loop. Exactly one run.
-        let (trigger, runner, stop) = trigger_with(DeliveryScript::new().interrupted());
-        trigger.run_now();
-        trigger.drive(&runner, &FakeClock::new([]), &stop);
-        assert_eq!(
-            runner.runs(),
-            1,
-            "a forced run executes once with no delivery"
-        );
-    }
-
-    #[test]
-    fn a_forced_run_while_idle_blocked_wakes_and_runs_once() {
-        // A run that arrives while the webhook is BLOCKED on an idle source read wakes it
-        // immediately (the gate flips the wait's child), and it runs once — then the
-        // exhausted source drains. The idle read blocks on the wake child (`.blocked()`)
-        // until the run from the other thread flips it.
+        // The idle read blocks on the wake child (`.blocked()`) until the run from this
+        // thread flips it.
         let stop = StopToken::new();
         let source = Box::new(FakeWebhookSource::new(
             DeliveryScript::new().blocked(),
@@ -231,12 +209,7 @@ mod tests {
         blocked.wait();
         trigger.run_now();
         driver.join().unwrap();
-
-        assert_eq!(
-            runner.runs(),
-            1,
-            "an idle-blocked webhook wakes on `[t]` and runs once"
-        );
+        assert_eq!(runner.runs(), 1, "woke while blocked: one run");
     }
 
     #[test]

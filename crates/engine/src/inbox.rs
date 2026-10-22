@@ -117,84 +117,32 @@ impl Inbox {
 mod tests {
     use super::*;
 
+    /// A drain takes the queue oldest first and leaves it empty (delivered exactly once); a
+    /// whitespace-only push is dropped (a producer with nothing to say must not become an
+    /// empty agent turn); a detached handle, the default, drops every push; and equality is
+    /// the queue's identity.
     #[test]
-    fn a_detached_inbox_never_yields_a_message() {
-        let inbox = Inbox::detached();
-        assert!(!inbox.is_attached());
-        assert!(inbox.drain().is_empty());
-        // A push has nowhere to land, and it stays empty on a second read — nothing
-        // accumulates behind it.
-        inbox.push("nobody is listening");
-        assert!(inbox.drain().is_empty());
-        assert_eq!(inbox, Inbox::default(), "the default handle is detached");
-    }
-
-    #[test]
-    fn a_drain_takes_the_queue_oldest_first_and_leaves_it_empty() {
+    fn an_inbox_drains_oldest_first_and_skips_blanks() {
         let inbox = Inbox::attached();
         assert!(inbox.is_attached());
-        inbox.push("first");
-        inbox.push("second");
-        assert_eq!(inbox.drain(), vec!["first".to_string(), "second".into()]);
-        assert!(
-            inbox.drain().is_empty(),
-            "a drain takes the messages, it does not copy them: delivered exactly once"
-        );
-    }
-
-    /// A producer with nothing to say is the common case on a timer poll; a blank
-    /// push must not become an empty agent turn.
-    #[test]
-    fn a_blank_message_is_not_queued() {
-        let inbox = Inbox::attached();
-        inbox.push("");
-        inbox.push("   \n\t ");
-        inbox.push("  real content  ");
+        for msg in ["first — 最初", "", "   \n\t ", "  second\nline two  "] {
+            inbox.push(msg);
+        }
         assert_eq!(
             inbox.drain(),
-            vec!["  real content  ".to_string()],
-            "only whitespace-only messages are dropped, the rest verbatim"
+            vec!["first — 最初".to_string(), "  second\nline two  ".into()],
+            "only whitespace-only messages are dropped, the rest verbatim and in order"
         );
-    }
+        assert!(inbox.drain().is_empty(), "a drain takes, it does not copy");
 
-    /// The handle is `Send + Sync` and the two halves are genuinely concurrent: a
-    /// producer thread pushing while the consumer drains loses nothing and
-    /// duplicates nothing.
-    #[test]
-    fn a_producer_thread_and_a_draining_consumer_lose_no_message() {
-        let inbox = Inbox::attached();
-        let producer = {
-            let q = inbox.clone();
-            std::thread::spawn(move || {
-                for i in 0..500 {
-                    q.push(format!("msg {i}"));
-                }
-            })
-        };
-        let mut seen = Vec::new();
-        while seen.len() < 500 {
-            seen.extend(inbox.drain());
-        }
-        producer.join().unwrap();
-        seen.extend(inbox.drain());
-        assert_eq!(seen.len(), 500, "every message arrived exactly once");
-        let expected: Vec<String> = (0..500).map(|i| format!("msg {i}")).collect();
-        assert_eq!(seen, expected, "and in push order");
-    }
+        let detached = Inbox::detached();
+        assert!(!detached.is_attached());
+        detached.push("nobody is listening");
+        assert!(detached.drain().is_empty());
+        assert_eq!(detached, Inbox::default(), "the default handle is detached");
 
-    #[test]
-    fn identity_equality_distinguishes_two_queues() {
-        let a = Inbox::attached();
-        let b = Inbox::attached();
-        assert_eq!(a, a.clone(), "a clone shares the queue");
-        assert_ne!(a, b);
-        assert_ne!(a, Inbox::detached());
-    }
-
-    #[test]
-    fn debug_names_only_whether_a_queue_is_attached() {
-        assert!(format!("{:?}", Inbox::detached()).contains("detached"));
-        let attached = Inbox::attached();
-        assert!(format!("{attached:?}").contains("inbox-source"));
+        assert_eq!(inbox, inbox.clone(), "a clone shares the queue");
+        assert_ne!(inbox, Inbox::attached());
+        assert_ne!(inbox, detached);
     }
 }

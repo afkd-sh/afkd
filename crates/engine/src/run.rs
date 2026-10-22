@@ -114,56 +114,28 @@ impl RunGate {
 mod tests {
     use super::*;
 
+    /// One gate through its lifecycle. A burst of requests coalesces to one pending run,
+    /// taken once. A request made between beats lands on the next `begin_wait` as a child
+    /// born flipped, so it is not missed. A request during a wait flips the installed child
+    /// (only that child, never the loop's own stop). After `end_wait` a request flips no
+    /// stale child.
     #[test]
-    fn gate_request_sets_a_pending_run_taken_once() {
-        // A `request` (the operator pressed `t`) records one pending run; `take`
-        // reports it exactly once, then the gate is empty again — a burst coalesces to
-        // one.
+    fn the_run_gate_hands_one_pending_run_to_one_wait() {
         let gate = RunGate::new();
+        let stop = StopToken::new();
         gate.request();
         gate.request();
         assert!(gate.take(), "a requested run is pending");
-        assert!(!gate.take(), "and only one — the gate is now empty");
-    }
+        assert!(!gate.take(), "and only one: the gate is now empty");
 
-    #[test]
-    fn gate_begin_wait_after_a_request_returns_an_already_flipped_child() {
-        // A run that arrived between beats (or in the UI-gate race) must not be missed:
-        // the next `begin_wait` returns a child born flipped, so the wait returns at once.
-        let gate = RunGate::new();
-        let stop = StopToken::new();
-        gate.request();
-        let child = gate.begin_wait(&stop);
-        assert!(
-            child.is_stopped(),
-            "a pending run flips the installed child"
-        );
-        assert!(!stop.is_stopped(), "the loop's own stop is untouched");
-    }
-
-    #[test]
-    fn gate_request_during_a_wait_flips_the_installed_child() {
-        // A run arriving while the drive is parked wakes it immediately by flipping the
-        // installed wake child — and only that child, never the loop's stop.
-        let gate = RunGate::new();
-        let stop = StopToken::new();
         let child = gate.begin_wait(&stop);
         assert!(!child.is_stopped(), "no run yet: the wait blocks");
         gate.request();
         assert!(child.is_stopped(), "the request wakes the installed wait");
-        assert!(
-            !stop.is_stopped(),
-            "an in-run sleep on the stop is not perturbed"
-        );
-    }
+        assert!(!stop.is_stopped(), "the loop's own stop is untouched");
+        gate.end_wait();
+        assert!(gate.take());
 
-    #[test]
-    fn gate_end_wait_clears_the_installed_child() {
-        // Once a wait returns, `end_wait` clears the installed child so a later `request`
-        // between beats flips nothing (only sets the flag) — honoured on the next
-        // `begin_wait`, which then returns a flipped child.
-        let gate = RunGate::new();
-        let stop = StopToken::new();
         let stale = gate.begin_wait(&stop);
         gate.end_wait();
         gate.request();
@@ -176,5 +148,6 @@ mod tests {
             child.is_stopped(),
             "the between-beats run lands on the next wait"
         );
+        assert!(!stop.is_stopped());
     }
 }

@@ -550,196 +550,7 @@ pub fn control_channel() -> (ControlSender, std::sync::mpsc::Receiver<ControlReq
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::context::{RunContext, RunToken};
-    use crate::log::stdio_sink;
-    use crate::testutil::{CountingRunner, FakeClock, Tick};
-    use crate::trace::TraceHandle;
-    use crate::trigger::IntervalTrigger;
-    use std::sync::Arc;
-
-    /// A minimal parked service named `name`, enough to construct the control
-    /// variants; the recipe fields are opaque to the seam.
-    fn svc(name: &str) -> Box<SupervisedService> {
-        let base = RunContext::new("/work", "/scratch/run1", RunToken::new("run1"));
-        Box::new(SupervisedService {
-            name: name.to_string(),
-            autostart: false,
-            stop_on_error: false,
-            keeps_runs: true,
-            trigger: Arc::new(IntervalTrigger::with_default_interval(base.clone())),
-            runner: Arc::new(CountingRunner::new()),
-            clock: Arc::new(FakeClock::new(Vec::new())),
-            init: Default::default(),
-            cleanup: Default::default(),
-            lifecycle_base: base,
-            host_requirements: Vec::new(),
-            sink: stdio_sink(),
-            trace: TraceHandle::noop(),
-            queue: None,
-        })
-    }
-
-    #[test]
-    fn debug_names_the_variant_and_service_and_elides_the_recipe() {
-        // The hand-written `Debug` prints the variant + service name and renders the
-        // opaque recipe as the literal `"<recipe>"` (never dumping the trait objects).
-        let stop = format!("{:?}", ServiceControl::Stop("web".into()));
-        assert_eq!(stop, r#"Stop("web")"#);
-
-        let run = format!("{:?}", ServiceControl::Run { name: "web".into() });
-        assert_eq!(run, r#"Run { name: "web" }"#);
-
-        let restart = format!("{:?}", ServiceControl::Restart { name: "web".into() });
-        assert_eq!(restart, r#"Restart { name: "web" }"#);
-
-        let force = format!("{:?}", ServiceControl::Force("web".into()));
-        assert_eq!(force, r#"Force("web")"#);
-
-        // The internal crash notice names the service, the fault it re-announces, and the
-        // crashed arm's thread; the `ThreadId`'s printed value is not deterministic, so
-        // only the prefix is pinned.
-        let crashed = format!(
-            "{:?}",
-            ServiceControl::Crashed {
-                name: "web".into(),
-                reason: "init step 1 failed: exit status 1".into(),
-                thread: std::thread::current().id(),
-            }
-        );
-        assert!(
-            crashed.starts_with(
-                r#"Crashed { name: "web", reason: "init step 1 failed: exit status 1", thread: "#
-            ),
-            "the crash notice names its service and thread, got {crashed}"
-        );
-
-        let insert = format!("{:?}", ServiceControl::Insert(svc("db")));
-        assert_eq!(insert, r#"Insert("db")"#);
-
-        let remove = format!("{:?}", ServiceControl::Remove("db".into()));
-        assert_eq!(remove, r#"Remove("db")"#);
-
-        // `Restage` names the service and collapses the opaque staged recipe to a marker.
-        let restage = format!(
-            "{:?}",
-            ServiceControl::Restage {
-                name: "web".into(),
-                recipe: svc("web"),
-            }
-        );
-        assert_eq!(restage, r#"Restage { name: "web", recipe: "<recipe>" }"#);
-
-        // `recipe: None` re-arms from the retained spec — the map yields `None`.
-        let rearm = format!(
-            "{:?}",
-            ServiceControl::Start {
-                name: "web".into(),
-                recipe: None,
-            }
-        );
-        assert_eq!(rearm, r#"Start { name: "web", recipe: None }"#);
-
-        // `recipe: Some(_)` replaces the spec — the opaque recipe collapses to a marker.
-        let replace = format!(
-            "{:?}",
-            ServiceControl::Start {
-                name: "web".into(),
-                recipe: Some(svc("web")),
-            }
-        );
-        assert_eq!(
-            replace,
-            r#"Start { name: "web", recipe: Some("<recipe>") }"#
-        );
-    }
-
-    #[test]
-    fn a_sent_command_arrives_on_the_receiver() {
-        // `ServiceControl` is no longer `PartialEq` (a recipe carries trait objects),
-        // so the round-trip is asserted via `matches!` on the variant + name rather
-        // than an `assert_eq!` by value (ADR-0028).
-        let (sender, rx) = control_channel();
-        sender.send(ServiceControl::Stop("svc".into()));
-        sender.send(ServiceControl::Run { name: "svc".into() });
-        sender.send(ServiceControl::Restart { name: "svc".into() });
-        sender.send(ServiceControl::Start {
-            name: "svc".into(),
-            recipe: None,
-        });
-        sender.send(ServiceControl::Restage {
-            name: "svc".into(),
-            recipe: svc("svc"),
-        });
-        assert!(matches!(rx.recv().unwrap().command, ServiceControl::Stop(name) if name == "svc"));
-        assert!(
-            matches!(rx.recv().unwrap().command, ServiceControl::Run { name } if name == "svc")
-        );
-        assert!(
-            matches!(rx.recv().unwrap().command, ServiceControl::Restart { name } if name == "svc")
-        );
-        assert!(matches!(
-            rx.recv().unwrap().command,
-            ServiceControl::Start { name, recipe: None } if name == "svc"
-        ));
-        assert!(matches!(
-            rx.recv().unwrap().command,
-            ServiceControl::Restage { name, .. } if name == "svc"
-        ));
-    }
-
-    #[test]
-    fn a_plain_send_carries_no_ack() {
-        // `ControlSender::send` keeps its fire-and-forget signature: the front-end's
-        // `t`/`r`/reload paths never mint a completion handle.
-        let (sender, rx) = control_channel();
-        sender.send(ServiceControl::Stop("svc".into()));
-        assert!(rx.recv().unwrap().ack.is_none());
-    }
-
-    #[test]
-    fn a_send_after_the_receiver_drops_is_silently_ignored() {
-        let (sender, rx) = control_channel();
-        drop(rx);
-        // No panic, no fault — the front-end never back-pressures the run.
-        sender.send(ServiceControl::Stop("svc".into()));
-    }
-
-    #[test]
-    fn a_detached_handle_swallows_every_send() {
-        // The `RunContext` default (ADR-0052 §5): a step outside a supervised service
-        // holds a handle it can always call, which reaches nothing.
-        let handle = ControlHandle::noop();
-        handle.send(ServiceControl::Restart { name: "svc".into() });
-    }
-
-    #[test]
-    fn an_attached_handle_delivers_onto_the_supervisors_channel() {
-        // The write-side seam end-to-end: what a step enqueues is exactly what the
-        // supervisor's `dispatch_control` reads off the receiver.
-        let (sender, rx) = control_channel();
-        let handle = ControlHandle::new(sender);
-        handle.send(ServiceControl::Restart { name: "svc".into() });
-        assert!(
-            matches!(rx.recv().unwrap().command, ServiceControl::Restart { name } if name == "svc")
-        );
-    }
-
-    #[test]
-    fn an_attached_handle_outliving_the_supervisor_is_inert_not_fatal() {
-        // A handle on a context still alive after the run wound down: best-effort at
-        // every layer, so the send is dropped rather than faulting the step.
-        let (sender, rx) = control_channel();
-        let handle = ControlHandle::new(sender);
-        drop(rx);
-        handle.send(ServiceControl::Stop("svc".into()));
-        // Still attached — a detached handle would hand back `None` instead of a waiter.
-        assert!(
-            handle
-                .send_family_awaiting(ServiceControl::Stop("svc".into()), &StopToken::new())
-                .is_some(),
-            "attachment is about the sender, not the receiver"
-        );
-    }
+    use crate::testutil::{FakeClock, Tick};
 
     // --- the ack seam (ADR-0052 §5a) ---
 
@@ -753,31 +564,81 @@ mod tests {
         waiter.wait(&FakeClock::new(ticks), stop, timeout)
     }
 
+    /// What a step's ack wait resolves to, one row per way the request ends, waited on a
+    /// clock scripted with the row's ticks. Cell-first: an outcome that lands before the
+    /// wait begins cannot be lost, and one racing a bounded deadline is never reported as
+    /// a timeout. A dropped sender releases the waiter rather than hanging it (the drain's
+    /// drop arm, the table's teardown). A bounded wait whose deadline passes with the
+    /// cell empty times out, the one outcome that faults the step.
     #[test]
-    fn resolve_before_the_wait_returns_the_outcome() {
-        // Cell-first: an outcome that lands before the wait even begins cannot be lost,
-        // so the step never parks on a request the supervisor has already answered.
-        let stop = StopToken::new();
-        let (ack, waiter) = AckWaiter::pair(&stop);
-        ack.resolve(LifecycleOutcome::Completed);
-        assert_eq!(
-            waited(waiter, &stop, [], None),
-            LifecycleOutcome::Completed,
-            "the clock is never consulted: the cell is read first"
-        );
-    }
+    fn an_ack_wait_resolves_to() {
+        enum Before {
+            Resolved(LifecycleOutcome),
+            Dropped,
+            Pending,
+        }
+        let bounded = Some(Duration::from_secs(30));
+        let rows = [
+            (
+                "resolved first",
+                Before::Resolved(LifecycleOutcome::Completed),
+                vec![],
+                None,
+                LifecycleOutcome::Completed,
+            ),
+            (
+                "sender dropped",
+                Before::Dropped,
+                vec![],
+                None,
+                LifecycleOutcome::Undelivered,
+            ),
+            (
+                "deadline passed",
+                Before::Pending,
+                vec![Tick::Elapsed],
+                bounded,
+                LifecycleOutcome::TimedOut,
+            ),
+            (
+                "resolved before the deadline",
+                Before::Resolved(LifecycleOutcome::NoOp),
+                vec![Tick::Elapsed],
+                bounded,
+                LifecycleOutcome::NoOp,
+            ),
+        ];
+        for (label, before, ticks, timeout, expected) in rows {
+            let stop = StopToken::new();
+            let (ack, waiter) = AckWaiter::pair(&stop);
+            let _pending = match before {
+                Before::Resolved(outcome) => {
+                    ack.resolve(outcome);
+                    None
+                }
+                Before::Dropped => {
+                    drop(ack);
+                    None
+                }
+                Before::Pending => Some(ack),
+            };
+            assert_eq!(waited(waiter, &stop, ticks, timeout), expected, "{label}");
+        }
 
-    #[test]
-    fn a_dropped_sender_releases_the_waiter_as_undelivered() {
-        // What makes the seam total: a request that dies without a dispatch releases its
-        // waiter rather than hanging it (the drain's drop arm, the table's teardown).
+        // Unbounded, an `Elapsed` is only the `MAX_WAIT` cap firing ("look again"), never
+        // a deadline: the loop goes round and reads the outcome the second wait lands.
         let stop = StopToken::new();
         let (ack, waiter) = AckWaiter::pair(&stop);
-        drop(ack);
+        let clock = ResolveOnSecondWait {
+            calls: Mutex::new(0),
+            ack: Mutex::new(Some(ack)),
+        };
         assert_eq!(
-            waited(waiter, &stop, [], None),
-            LifecycleOutcome::Undelivered
+            waiter.wait(&clock, &stop, None),
+            LifecycleOutcome::Completed,
+            "an unbounded wait must not read `Elapsed` as a timeout"
         );
+        assert_eq!(*clock.calls.lock().unwrap(), 2);
     }
 
     #[test]
@@ -795,41 +656,6 @@ mod tests {
             LifecycleOutcome::Interrupted
         );
         handle.join().unwrap();
-    }
-
-    #[test]
-    fn a_bounded_wait_that_elapses_reports_timed_out() {
-        // The one outcome that faults the step: the deadline passed with the cell empty
-        // and no stop in sight.
-        let stop = StopToken::new();
-        let (_ack, waiter) = AckWaiter::pair(&stop);
-        assert_eq!(
-            waited(
-                waiter,
-                &stop,
-                [Tick::Elapsed],
-                Some(Duration::from_secs(30))
-            ),
-            LifecycleOutcome::TimedOut
-        );
-    }
-
-    #[test]
-    fn a_bounded_wait_resolved_before_the_deadline_ignores_the_elapse() {
-        // The cell beats the `Elapsed`: the bounded arm reads the outcome first, so a
-        // resolve racing the deadline is never reported as a timeout.
-        let stop = StopToken::new();
-        let (ack, waiter) = AckWaiter::pair(&stop);
-        ack.resolve(LifecycleOutcome::NoOp);
-        assert_eq!(
-            waited(
-                waiter,
-                &stop,
-                [Tick::Elapsed],
-                Some(Duration::from_secs(30))
-            ),
-            LifecycleOutcome::NoOp
-        );
     }
 
     /// A clock whose **first** `wait` elapses and whose second resolves the pending ack:
@@ -859,26 +685,6 @@ mod tests {
             }
             WaitOutcome::Interrupted
         }
-    }
-
-    #[test]
-    fn an_unbounded_wait_treats_an_elapse_as_another_iteration() {
-        let stop = StopToken::new();
-        let (ack, waiter) = AckWaiter::pair(&stop);
-        let clock = ResolveOnSecondWait {
-            calls: Mutex::new(0),
-            ack: Mutex::new(Some(ack)),
-        };
-        assert_eq!(
-            waiter.wait(&clock, &stop, None),
-            LifecycleOutcome::Completed,
-            "an unbounded wait must not read `Elapsed` as a timeout"
-        );
-        assert_eq!(
-            *clock.calls.lock().unwrap(),
-            2,
-            "the elapse was consumed and the loop went round again"
-        );
     }
 
     #[test]

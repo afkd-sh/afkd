@@ -249,53 +249,54 @@ mod tests {
         frame
     }
 
+    /// A `Set` inserts a missing last key, but a missing middle key, a negative or
+    /// past-the-end index, and an `Add` to a missing key each fault, located.
     #[test]
-    fn set_inserts_a_missing_last_key_but_not_a_missing_middle_one() {
-        let mut frame = frame_with("m", Val::Map(BTreeMap::new()));
-        let key = vec![PathStep::Key("web-ui".into())];
-        frame.assign("m", &key, AssignOp::Set, Val::Int(1)).unwrap();
-        assert_eq!(
-            frame.get("m"),
-            Some(&Val::Map(BTreeMap::from([("web-ui".into(), Val::Int(1))])))
-        );
-        let deep = vec![PathStep::Field("a".into()), PathStep::Field("b".into())];
-        let Fault {
-            reason: message, ..
-        } = frame
-            .assign("m", &deep, AssignOp::Set, Val::Int(1))
-            .unwrap_err();
-        assert_eq!(message, "daemon.afkd:4: no key \"a\"");
-    }
-
-    #[test]
-    fn a_negative_or_past_the_end_index_faults() {
-        let mut frame = frame_with("xs", Val::List(vec![Val::Int(1)]));
-        for at in [-1, 1] {
-            let Fault {
-                reason: message, ..
-            } = frame
-                .assign("xs", &[PathStep::Index(at)], AssignOp::Set, Val::Int(0))
-                .unwrap_err();
-            assert_eq!(
-                message,
-                format!("daemon.afkd:4: index {at} is out of range for a list of 1 item")
-            );
-        }
-    }
-
-    #[test]
-    fn add_to_a_missing_key_faults_rather_than_inserting() {
-        let mut frame = frame_with("m", Val::Map(BTreeMap::new()));
-        let Fault {
-            reason: message, ..
-        } = frame
-            .assign(
-                "m",
-                &[PathStep::Field("n".into())],
+    fn a_path_write_faults_where_it_cannot_land() {
+        let map = || Val::Map(BTreeMap::new());
+        type Row = (Val, Vec<PathStep>, AssignOp, Result<Val, &'static str>);
+        let rows: Vec<Row> = vec![
+            (
+                map(),
+                vec![PathStep::Key("web-ui — 画面".into())],
+                AssignOp::Set,
+                Ok(Val::Map(BTreeMap::from([(
+                    "web-ui — 画面".into(),
+                    Val::Int(1),
+                )]))),
+            ),
+            (
+                map(),
+                vec![PathStep::Field("a".into()), PathStep::Field("b".into())],
+                AssignOp::Set,
+                Err("daemon.afkd:4: no key \"a\""),
+            ),
+            (
+                map(),
+                vec![PathStep::Field("n".into())],
                 AssignOp::Add,
-                Val::Int(1),
-            )
-            .unwrap_err();
-        assert_eq!(message, "daemon.afkd:4: no key \"n\"");
+                Err("daemon.afkd:4: no key \"n\""),
+            ),
+            (
+                Val::List(vec![Val::Int(1)]),
+                vec![PathStep::Index(-1)],
+                AssignOp::Set,
+                Err("daemon.afkd:4: index -1 is out of range for a list of 1 item"),
+            ),
+            (
+                Val::List(vec![Val::Int(1)]),
+                vec![PathStep::Index(1)],
+                AssignOp::Set,
+                Err("daemon.afkd:4: index 1 is out of range for a list of 1 item"),
+            ),
+        ];
+        for (value, path, op, expected) in rows {
+            let mut frame = frame_with("v", value);
+            let got = frame
+                .assign("v", &path, op, Val::Int(1))
+                .map(|()| frame.get("v").cloned().unwrap())
+                .map_err(|fault| fault.reason);
+            assert_eq!(got, expected.map_err(str::to_string), "{path:?}");
+        }
     }
 }

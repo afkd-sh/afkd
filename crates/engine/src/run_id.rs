@@ -86,138 +86,76 @@ mod tests {
         }
     }
 
-    /// The natural (no-conflict) name for a given kind — `exists` always false.
-    fn natural(now: StampTime, kind: &RunKind<'_>) -> String {
-        run_id(now, kind, |_| false)
-    }
-
-    /// The conflicted name — `exists` always true, forcing the `-<ms>` insert.
-    fn conflicted(now: StampTime, kind: &RunKind<'_>) -> String {
-        run_id(now, kind, |_| true)
-    }
-
+    /// ADR-0050 §5's example rows, each as (now, kind, natural name, conflicted name).
+    /// On a conflict the `ms` sits immediately after `hhmmss`: before `-<kind>` for a
+    /// unit, before `-m` for a manual run, last for an interval. Every component renders
+    /// fixed-width with no colon or space, so a name is safe as a path component (unlike
+    /// the colon-bearing log stamp).
     #[test]
-    fn unit_driven_normal_names_match_the_grammar_rows() {
-        // ADR-0050 §5 unit-driven "normal" example rows.
-        assert_eq!(
-            natural(
+    fn run_names_match_the_grammar() {
+        let unit = |kind, id: &str, attempt| RunKind::Unit {
+            kind,
+            id: id.into(),
+            attempt,
+        };
+        let rows = [
+            (
                 at(9, 0, 0, 338),
-                &RunKind::Unit {
-                    kind: "issue",
-                    id: "42".into(),
-                    attempt: 1
-                }
+                unit("issue", "42", 1),
+                "260708-090000-issue-42-1",
+                "260708-090000-338-issue-42-1",
             ),
-            "260708-090000-issue-42-1"
-        );
-        assert_eq!(
-            natural(
+            (
                 at(9, 30, 0, 0),
-                &RunKind::Unit {
-                    kind: "pr",
-                    id: "7".into(),
-                    attempt: 1
-                }
+                unit("pr", "7", 1),
+                "260708-093000-pr-7-1",
+                "260708-093000-000-pr-7-1",
             ),
-            "260708-093000-pr-7-1"
-        );
-        assert_eq!(
-            natural(
+            (
                 at(10, 10, 0, 0),
-                &RunKind::Unit {
-                    kind: "mr",
-                    id: "15".into(),
-                    attempt: 1
-                }
+                unit("mr", "15", 1),
+                "260708-101000-mr-15-1",
+                "260708-101000-000-mr-15-1",
             ),
-            "260708-101000-mr-15-1"
-        );
-        assert_eq!(
-            natural(
-                at(6, 52, 12, 0),
-                &RunKind::Unit {
-                    kind: "card",
-                    id: "9Ywonlbz".into(),
-                    attempt: 1
-                }
-            ),
-            "260708-065212-card-9Ywonlbz-1"
-        );
-        // A second attempt lands its 1-based counter in the attempt slot.
-        assert_eq!(
-            natural(
-                at(10, 45, 0, 0),
-                &RunKind::Unit {
-                    kind: "issue",
-                    id: "42".into(),
-                    attempt: 2
-                }
-            ),
-            "260708-104500-issue-42-2"
-        );
-    }
-
-    #[test]
-    fn unit_driven_conflict_inserts_ms_before_the_kind() {
-        // ADR-0050 §5: the `ms` sits immediately after `hhmmss`, before `-<kind>`.
-        assert_eq!(
-            conflicted(
-                at(9, 0, 0, 338),
-                &RunKind::Unit {
-                    kind: "issue",
-                    id: "42".into(),
-                    attempt: 1
-                }
-            ),
-            "260708-090000-338-issue-42-1"
-        );
-        assert_eq!(
-            conflicted(
+            (
                 at(6, 52, 12, 503),
-                &RunKind::Unit {
-                    kind: "card",
-                    id: "9Ywonlbz".into(),
-                    attempt: 1
-                }
+                unit("card", "9Ywonlbz", 1),
+                "260708-065212-card-9Ywonlbz-1",
+                "260708-065212-503-card-9Ywonlbz-1",
             ),
-            "260708-065212-503-card-9Ywonlbz-1"
-        );
-    }
-
-    /// Every component renders fixed-width with no colons or spaces (ADR-0050 §5),
-    /// distinct from the colon-bearing log stamp.
-    #[test]
-    fn run_id_components_are_filesystem_safe() {
-        let id = conflicted(at(9, 5, 3, 42), &RunKind::Interval);
-        assert_eq!(id, "260708-090503-042");
-        // No colon or space anywhere — safe as a path component.
-        assert!(!id.contains(':') && !id.contains(' '));
-    }
-
-    #[test]
-    fn interval_normal_and_conflict() {
-        // ADR-0050 §5 interval rows: no kind/id/attempt; `ms` on conflict.
-        assert_eq!(
-            natural(at(14, 30, 0, 521), &RunKind::Interval),
-            "260708-143000"
-        );
-        assert_eq!(
-            conflicted(at(14, 30, 0, 521), &RunKind::Interval),
-            "260708-143000-521"
-        );
-    }
-
-    #[test]
-    fn manual_normal_and_conflict_put_ms_before_the_m() {
-        // ADR-0050 §5 manual rows: `-m` in the attempt slot; `ms` BEFORE the `-m`.
-        assert_eq!(
-            natural(at(15, 2, 33, 882), &RunKind::Manual),
-            "260708-150233-m"
-        );
-        assert_eq!(
-            conflicted(at(15, 2, 33, 882), &RunKind::Manual),
-            "260708-150233-882-m"
-        );
+            // A second attempt lands its 1-based counter in the attempt slot.
+            (
+                at(10, 45, 0, 0),
+                unit("issue", "42", 2),
+                "260708-104500-issue-42-2",
+                "260708-104500-000-issue-42-2",
+            ),
+            (
+                at(14, 30, 0, 521),
+                RunKind::Interval,
+                "260708-143000",
+                "260708-143000-521",
+            ),
+            (
+                at(9, 5, 3, 42),
+                RunKind::Interval,
+                "260708-090503",
+                "260708-090503-042",
+            ),
+            (
+                at(15, 2, 33, 882),
+                RunKind::Manual,
+                "260708-150233-m",
+                "260708-150233-882-m",
+            ),
+        ];
+        for (now, kind, natural, conflicted) in rows {
+            let names = (run_id(now, &kind, |_| false), run_id(now, &kind, |_| true));
+            assert_eq!(names, (natural.to_string(), conflicted.to_string()));
+            for name in [natural, conflicted] {
+                assert!(!name.contains(':') && !name.contains(' '), "{name}");
+            }
+        }
     }
 
     #[test]

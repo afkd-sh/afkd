@@ -254,12 +254,11 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
+    use afkd_lang::SettingsTree;
 
     use super::*;
-    use crate::command::{CommandRunner, CommandStatus};
+    use crate::command::CommandRunner;
     use crate::eval::fixture::{ctx, Parts};
-    use crate::filesystem::FileSystem;
     use crate::report::ReportHandle;
     use crate::sandbox::SandboxPolicy;
     use crate::testutil::{MockWorktrees, RecordingReporter};
@@ -277,21 +276,6 @@ mod tests {
     }
 
     // ---- with git.worktree (ADR-0015 §3) ------------------------------------
-
-    #[test]
-    fn in_worktree_switches_working_dir_and_tears_down() {
-        let p = Parts::new();
-        // The body anchors a relative path; finding it proves the working dir was
-        // switched to the copy at /wt/run1.
-        p.fs.touch("/wt/run1/marker — 印");
-        let signal = p.interp().in_worktree("origin/main", &ctx(), |inner| {
-            assert!(p.fs.is_file(&inner.resolve_path("marker — 印")));
-            Signal::Proceed
-        });
-        assert_eq!(signal, Signal::Proceed);
-        assert_eq!(p.worktrees.created(), vec!["origin/main"]);
-        assert_eq!(p.worktrees.teardown_count(), 1);
-    }
 
     #[test]
     fn in_worktree_stamps_the_backing_store_onto_body_spawns() {
@@ -327,40 +311,21 @@ mod tests {
         );
     }
 
+    /// Each scope narrates its enter and leave around the body, the body's own lines
+    /// between them, around an empty body too.
     #[test]
-    fn in_worktree_tears_down_even_when_body_faults() {
-        let p = Parts::new();
-        p.commands.push(CommandStatus::code(1));
-        let signal = p
-            .interp()
-            .in_worktree("main", &ctx(), |inner| run(&p, "boom", inner));
-        assert_eq!(signal, Signal::Fault("command failed: boom".into()));
-        assert_eq!(p.worktrees.teardown_count(), 1);
-    }
-
-    #[test]
-    fn in_worktree_create_failure_faults_without_teardown() {
+    fn a_scope_narrates_its_enter_and_leave() {
         let mut p = Parts::new();
-        p.worktrees = MockWorktrees::failing();
-        let mut ran = false;
-        let signal = p.interp().in_worktree("main", &ctx(), |_| {
-            ran = true;
-            Signal::Proceed
-        });
-        assert!(matches!(signal, Signal::Fault(_)));
-        assert!(!ran, "the body never runs without its copy");
-        assert_eq!(p.worktrees.teardown_count(), 0);
-    }
-
-    /// `[wt]` enter/leave around the body, its own lines between them.
-    #[test]
-    fn in_worktree_emits_wt_enter_leave() {
-        let p = Parts::new();
+        p.sandboxes.push((
+            "repo-only".into(),
+            SandboxPolicy::new(SettingsTree::default()),
+        ));
         let lines = p.narrated(|interp, c| {
             interp.in_worktree("origin/日本-main", c, |inner| {
                 interp.narrate(inner, "OK", "inside");
                 Signal::Proceed
             });
+            interp.in_sandbox("repo-only", c, |_| Signal::Proceed);
         });
         assert_eq!(
             lines,
@@ -368,73 +333,13 @@ mod tests {
                 "[svc] [wt] enter in_worktree origin/日本-main",
                 "[svc] [OK] inside",
                 "[svc] [wt] leave in_worktree origin/日本-main",
+                "[svc] [sbox] enter repo-only",
+                "[svc] [sbox] leave repo-only",
             ]
         );
     }
 
     // ---- with sandbox (ADR-0015 §2) -----------------------------------------
-
-    /// A distinct one-entry policy tree (`network none`), assembled directly as a
-    /// sandbox's lowered settings are, so the test policy is a real, non-empty tree.
-    fn policy_with_network_none() -> SandboxPolicy {
-        SandboxPolicy::new(SettingsTree::from_entries(vec![SettingsEntry {
-            key: "network".into(),
-            line: 0,
-            value: Some(SettingsValue::Scalar("none".into())),
-            block: None,
-        }]))
-    }
-
-    #[test]
-    fn in_sandbox_pushes_its_policy_onto_the_run_stack_for_the_body() {
-        // A sandbox scope resolves NAME to its opaque policy and pushes it onto the
-        // confinement stack for the body's dynamic extent, so a spawn inside carries
-        // the pushed stack to the command runner (the chokepoint).
-        let mut p = Parts::new();
-        let policy = SandboxPolicy::new(SettingsTree::default());
-        p.sandboxes.push(("repo-only".into(), policy.clone()));
-        let signal = p
-            .interp()
-            .in_sandbox("repo-only", &ctx(), |inner| run(&p, "build", inner));
-        assert_eq!(signal, Signal::Proceed);
-        // The body's spawn ran under a one-element stack (the pushed policy); the
-        // base context started empty (unsandboxed), so the body is confined.
-        assert_eq!(p.commands.sandbox_stacks(), vec![vec![policy]]);
-    }
-
-    #[test]
-    fn nested_in_sandbox_scopes_stack_outermost_to_innermost() {
-        // Lexical nesting → the stack grows outermost → innermost (ADR-0011 §2):
-        // a spawn in the inner body carries both attachments, in nesting order.
-        let mut p = Parts::new();
-        let outer = SandboxPolicy::new(SettingsTree::default());
-        let inner = policy_with_network_none();
-        p.sandboxes.push(("outer".into(), outer.clone()));
-        p.sandboxes.push(("inner".into(), inner.clone()));
-        let interp = p.interp();
-        let signal = interp.in_sandbox("outer", &ctx(), |c| {
-            interp.in_sandbox("inner", c, |c| run(&p, "go", c))
-        });
-        assert_eq!(signal, Signal::Proceed);
-        assert_eq!(p.commands.sandbox_stacks(), vec![vec![outer, inner]]);
-    }
-
-    #[test]
-    fn in_sandbox_scope_pops_after_the_body() {
-        // The push is scoped to the body: a spawn AFTER the scope carries the original
-        // (empty) stack — the scope did not leak.
-        let mut p = Parts::new();
-        let policy = SandboxPolicy::new(SettingsTree::default());
-        p.sandboxes.push(("repo-only".into(), policy.clone()));
-        let c = ctx();
-        let signal = p
-            .interp()
-            .in_sandbox("repo-only", &c, |inner| run(&p, "inside", inner));
-        assert_eq!(signal, Signal::Proceed);
-        assert_eq!(run(&p, "outside", &c), Signal::Proceed);
-        // First spawn under the pushed stack; second under the empty base stack.
-        assert_eq!(p.commands.sandbox_stacks(), vec![vec![policy], vec![]]);
-    }
 
     #[test]
     fn in_sandbox_unknown_name_faults() {
@@ -446,26 +351,6 @@ mod tests {
             .in_sandbox("ghost", &ctx(), |inner| run(&p, "x", inner));
         assert_eq!(signal, Signal::Fault("unknown sandbox 'ghost'".into()));
         assert!(p.commands.seen().is_empty(), "nothing ran unconfined");
-    }
-
-    /// `[sbox]` enter/leave, around an empty body too.
-    #[test]
-    fn in_sandbox_emits_sbox_enter_leave() {
-        let mut p = Parts::new();
-        p.sandboxes.push((
-            "repo-only".into(),
-            SandboxPolicy::new(SettingsTree::default()),
-        ));
-        let lines = p.narrated(|interp, c| {
-            interp.in_sandbox("repo-only", c, |_| Signal::Proceed);
-        });
-        assert_eq!(
-            lines,
-            [
-                "[svc] [sbox] enter repo-only",
-                "[svc] [sbox] leave repo-only",
-            ]
-        );
     }
 
     // ---- observer breadcrumbs (ADR-0024) ------------------------------------

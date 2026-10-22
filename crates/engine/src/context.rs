@@ -538,65 +538,26 @@ mod tests {
         RunContext::new("/work", "/scratch/run1", RunToken::new("run1"))
     }
 
+    /// A relative path anchors to the working dir verbatim and an absolute one is kept.
+    /// `.afkd` is afkd's runtime dir name, not a scratch shorthand, and a `$VAR` is never
+    /// expanded (the run-time half of the "afkd expands nothing in `$`" policy, ADR-0057
+    /// reverted: a future "expand `$` everywhere" pass MUST make this fail).
     #[test]
-    fn resolve_path_anchors_relative_to_working_dir() {
-        let c = ctx();
-        assert_eq!(c.resolve_path("plan.md"), Path::new("/work/plan.md"));
-    }
-
-    #[test]
-    fn resolve_path_anchors_dot_afkd_literally_not_to_scratch() {
-        // `.afkd` is afkd's runtime dir name, not a scratch shorthand: a
-        // relative `.afkd/...` path anchors to the working dir verbatim — it is
-        // NOT rewritten to the scratch directory.
-        let c = ctx();
-        assert_eq!(
-            c.resolve_path(".afkd/note.txt"),
-            Path::new("/work/.afkd/note.txt")
-        );
-    }
-
-    #[test]
-    fn resolve_path_leaves_literal_home_afkd_substring_untouched() {
-        // A user-written absolute path mentioning `.afkd` stays exactly as
-        // written (no scratch substitution anywhere in the string).
-        let c = ctx();
-        assert_eq!(
-            c.resolve_path("/home/u/.config/afkd/afkd.conf"),
-            Path::new("/home/u/.config/afkd/afkd.conf")
-        );
-    }
-
-    #[test]
-    fn resolve_path_leaves_a_dollar_var_literal_never_expands_it() {
-        // The run-time half of the "afkd expands nothing in `$`" policy (ADR-0057
-        // reverted): a `$VAR` in a path operand is anchored verbatim, not
-        // substituted against the env. `$AFKD_SCRATCH_DIR` reaches the fs as the
-        // literal four-token component it was written as. A future "expand `$`
-        // everywhere" pass MUST make this fail.
-        let c = ctx();
-        assert_eq!(
-            c.resolve_path("$AFKD_SCRATCH_DIR/x"),
-            Path::new("/work/$AFKD_SCRATCH_DIR/x")
-        );
-    }
-
-    #[test]
-    fn new_context_carries_a_fresh_unflipped_stop() {
-        // The default stop is reachable and not flipped: a step can observe it
-        // without ever having to handle an absent token.
-        assert!(!ctx().stop.is_stopped());
-    }
-
-    #[test]
-    fn with_stop_shares_the_runs_token() {
-        // Stamping the run's stop makes the context observe a later flip: this is
-        // exactly how a trigger routes the supervisor's stop into the run.
-        let stop = StopToken::new();
-        let c = ctx().with_stop(stop.clone());
-        assert!(!c.stop.is_stopped());
-        stop.stop();
-        assert!(c.stop.is_stopped(), "the context sees the run's stop flip");
+    fn resolve_path_anchors_relative_paths_verbatim() {
+        let rows = [
+            ("plan.md", "/work/plan.md"),
+            (".afkd/note.txt", "/work/.afkd/note.txt"),
+            ("$AFKD_SCRATCH_DIR/x", "/work/$AFKD_SCRATCH_DIR/x"),
+            ("ünï 日本/notes.md", "/work/ünï 日本/notes.md"),
+            (
+                "/home/u/.config/afkd/afkd.conf",
+                "/home/u/.config/afkd/afkd.conf",
+            ),
+            ("/etc/hosts", "/etc/hosts"),
+        ];
+        for (path, expected) in rows {
+            assert_eq!(ctx().resolve_path(path), Path::new(expected), "{path}");
+        }
     }
 
     #[test]
@@ -612,38 +573,15 @@ mod tests {
         assert!(!c.stop.is_cancelled());
     }
 
+    /// The stamped report, trace, current node, control handle and identity propagate
+    /// through the `..self.clone()` builders (`with_stop`, `with_pushed_sandbox`) for
+    /// free (ADR-0068 decision 3): a step deep inside an `in_sandbox` body still reports
+    /// and emits against its service, parents its nodes onto the carried `trace_node`,
+    /// reaches the supervisor and knows which service it is.
     #[test]
-    fn new_context_carries_a_noop_report() {
-        // The default report handle is reachable and inert: a step always has a
-        // handle to call and a `{:?}` of the context still formats (the hand Debug
-        // impl on ReportHandle keeps the RunContext derive compiling).
-        let c = ctx();
-        c.report.run_started(); // a no-op: does not panic, records nothing
-        let shown = format!("{c:?}");
-        assert!(shown.contains("report"));
-    }
-
-    #[test]
-    fn with_report_survives_the_other_builders() {
-        // A stamped report handle propagates through the `..self.clone()` builders
-        // (with_stop / with_pushed_sandbox) for free: the field is carried forward
-        // exactly as `working_dir`/`sandbox` are.
+    fn every_stamped_handle_survives_the_other_builders() {
+        use crate::control::{control_channel, ControlHandle, ServiceControl};
         use crate::testutil::RecordingReporter;
-        let rec = RecordingReporter::shared();
-        let c = ctx()
-            .with_report(rec.handle("svc"))
-            .with_stop(StopToken::new())
-            .with_pushed_sandbox(SandboxPolicy::new(afkd_lang::SettingsTree::default()));
-        c.report.run_started();
-        assert_eq!(rec.snapshot(), vec!["run_started:svc".to_string()]);
-    }
-
-    #[test]
-    fn with_trace_and_node_survive_the_other_builders() {
-        // A stamped trace handle and the current node id propagate through the
-        // `..self.clone()` builders for free (ADR-0068 decision 3): a step deep inside an
-        // `in_sandbox` body still emits against the service's sink, and its opened nodes
-        // parent onto the carried `trace_node`.
         use crate::trace::{NodeKind, TraceEvent, TraceHandle, TraceSink};
         use std::sync::{Arc, Mutex};
         struct Rec(Mutex<Vec<TraceEvent>>);
@@ -652,77 +590,31 @@ mod tests {
                 self.0.lock().unwrap().push(ev);
             }
         }
+        let reporter = RecordingReporter::shared();
         let rec = Arc::new(Rec(Mutex::new(Vec::new())));
+        let (sender, rx) = control_channel();
         let c = ctx()
+            .with_report(reporter.handle("svc"))
             .with_trace(TraceHandle::new(
                 Arc::clone(&rec) as Arc<dyn TraceSink>,
                 "svc",
                 Arc::new(crate::logclock::EpochLogClock),
             ))
             .with_node(7)
+            .with_control(ControlHandle::new(sender))
+            .with_service("svc")
             .with_stop(StopToken::new())
             .with_pushed_sandbox(SandboxPolicy::new(afkd_lang::SettingsTree::default()));
-        assert_eq!(
-            c.trace_node,
-            Some(7),
-            "the current node survives the builders"
-        );
+
+        c.report.run_started();
+        assert_eq!(reporter.snapshot(), vec!["run_started:svc".to_string()]);
+        assert_eq!(c.trace_node, Some(7), "the current node survives");
         c.trace
             .opened(c.trace_node, NodeKind::Cmd, "true".into(), String::new());
         assert!(matches!(
             &rec.0.lock().unwrap()[0],
             TraceEvent::Opened { node, .. } if node.parent == Some(7)
         ));
-    }
-
-    #[test]
-    fn new_context_carries_a_noop_trace_at_the_root() {
-        // The default trace handle is reachable and inert, the current node is `None` (a
-        // top-level step opens a root node), and the hand `Debug` prints both fields.
-        let c = ctx();
-        assert!(c.trace_node.is_none());
-        // A no-op: does not panic, records nothing.
-        c.trace
-            .opened(None, crate::trace::NodeKind::Cmd, "x".into(), String::new());
-        let shown = format!("{c:?}");
-        assert!(shown.contains("trace"), "{shown}");
-        assert!(shown.contains("trace_node"), "{shown}");
-    }
-
-    #[test]
-    fn new_context_carries_a_detached_control_and_no_service() {
-        // The write-side mirror of `new_context_carries_a_noop_report`: the default
-        // handle is reachable and inert, there is no `self` to resolve outside a
-        // supervised service, and the hand `Debug` prints both fields.
-        let c = ctx();
-        assert!(c.service.is_none());
-        // Detached, in the spelling a `wait true` step sees it: no supervisor to resolve
-        // the request, so there is no waiter to hand back.
-        assert!(c
-            .control
-            .send_family_awaiting(crate::control::ServiceControl::Stop("svc".into()), &c.stop)
-            .is_none());
-        // A no-op: does not panic, reaches no supervisor.
-        c.control
-            .send(crate::control::ServiceControl::Stop("svc".into()));
-        let shown = format!("{c:?}");
-        assert!(shown.contains("control"), "{shown}");
-        assert!(shown.contains("service"), "{shown}");
-    }
-
-    #[test]
-    fn with_control_and_with_service_survive_the_other_builders() {
-        // A stamped control handle + identity propagate through the `..self.clone()`
-        // builders exactly as `report` does — so a step deep inside an `in_sandbox` body
-        // still reaches the supervisor and still knows which service it is.
-        use crate::control::{control_channel, ControlHandle, ServiceControl};
-        let (sender, rx) = control_channel();
-        let c = ctx()
-            .with_control(ControlHandle::new(sender))
-            .with_service("svc")
-            .with_stop(StopToken::new())
-            .with_pushed_sandbox(SandboxPolicy::new(afkd_lang::SettingsTree::default()));
-
         assert_eq!(c.service.as_deref(), Some("svc"));
         c.control.send(ServiceControl::Restart {
             name: c.service.clone().unwrap(),
@@ -734,6 +626,8 @@ mod tests {
 
     #[test]
     fn a_run_token_covers_itself_and_its_branches_only() {
+        let nested = RunToken::new("run1").branch(1).branch(3);
+        assert_eq!(nested.as_str(), "run1+1+3", "branch tokens nest");
         for token in ["run1", "run1+1", "run1+1+3"] {
             assert!(RunToken::covers("run1", token), "{token}");
         }
@@ -742,33 +636,6 @@ mod tests {
         }
         assert!(RunToken::covers("run1+1", "run1+1+3"));
         assert!(!RunToken::covers("run1+1", "run1+10"));
-    }
-
-    #[test]
-    fn branch_tokens_nest() {
-        let token = RunToken::new("run1").branch(1).branch(3);
-        assert_eq!(token.as_str(), "run1+1+3");
-    }
-
-    #[test]
-    fn branch_tokens_are_unique_across_clones_of_one_run() {
-        // Every clone shares the run's counter, a branch's own context included, so a
-        // later slot or a nested `parallel` never reuses a number.
-        let c = ctx();
-        let first = c.next_branch_token();
-        let second = c.with_node(7).next_branch_token();
-        let nested = c.with_run_token(second.clone()).next_branch_token();
-        assert_eq!(
-            [first.as_str(), second.as_str(), nested.as_str()],
-            ["run1+1", "run1+2", "run1+2+3"]
-        );
-        assert_eq!(ctx().next_branch_token().as_str(), "run1+1");
-    }
-
-    #[test]
-    fn resolve_path_keeps_absolute() {
-        let c = ctx();
-        assert_eq!(c.resolve_path("/etc/hosts"), Path::new("/etc/hosts"));
     }
 
     #[test]

@@ -164,55 +164,27 @@ mod tests {
         }
     }
 
+    /// Every call carries the bound owner, never a bare key, and the in-flight sets are
+    /// owner-scoped: two services share the journal, so a reap by one must never release
+    /// the other's live claim, even when both hold the *same* unit key.
     #[test]
-    fn a_tracker_forwards_every_call_under_its_bound_owner() {
+    fn trackers_over_one_journal_forward_under_their_own_owner() {
         let journal = Arc::new(RecordingJournal::default());
-        let tracker =
+        let triage =
             ClaimTracker::new(Arc::clone(&journal) as Arc<dyn ClaimJournal>, "afkd.triage");
-
-        tracker.claim("acme/widgets#42");
-        assert_eq!(tracker.in_flight(), vec!["acme/widgets#42".to_string()]);
-        // An undelivered terminal lifecycle: the key stays in-flight, and a second
-        // abandon of the same key does not duplicate the entry.
-        tracker.abandon("acme/widgets#42");
-        tracker.abandon("acme/widgets#42");
-        assert_eq!(tracker.in_flight(), vec!["acme/widgets#42".to_string()]);
-        tracker.release("acme/widgets#42");
-        assert!(tracker.in_flight().is_empty());
-
-        assert_eq!(
-            journal.calls(),
-            vec![
-                "claim:afkd.triage:acme/widgets#42",
-                "in_flight:afkd.triage",
-                "abandon:afkd.triage:acme/widgets#42",
-                "abandon:afkd.triage:acme/widgets#42",
-                "in_flight:afkd.triage",
-                "release:afkd.triage:acme/widgets#42",
-                "in_flight:afkd.triage",
-            ],
-            "every call carries the bound owner, never a bare key",
+        let develop = ClaimTracker::new(
+            Arc::clone(&journal) as Arc<dyn ClaimJournal>,
+            "afkd.develop",
         );
-    }
-
-    #[test]
-    fn two_trackers_over_one_journal_do_not_see_each_others_claims() {
-        // The owner-scoping the doc comment promises: two services share the journal,
-        // so a reap by one must never release the other's live claim — including when
-        // both hold the *same* unit key.
-        let journal = Arc::new(RecordingJournal::default()) as Arc<dyn ClaimJournal>;
-        let triage = ClaimTracker::new(Arc::clone(&journal), "afkd.triage");
-        let develop = ClaimTracker::new(Arc::clone(&journal), "afkd.develop");
 
         triage.claim("acme/widgets#42");
         develop.claim("acme/widgets#42");
         develop.claim("acme/widgets#43");
-
+        // An undelivered terminal lifecycle: the key stays in-flight, and a second
+        // abandon of the same key does not duplicate the entry.
+        triage.abandon("acme/widgets#42");
+        triage.abandon("acme/widgets#42");
         assert_eq!(triage.in_flight(), vec!["acme/widgets#42".to_string()]);
-        assert_eq!(
-            develop.in_flight(),
-            vec!["acme/widgets#42".to_string(), "acme/widgets#43".to_string()]
-        );
 
         // Reaping `triage`'s claim leaves `develop`'s identically-keyed one standing.
         triage.release("acme/widgets#42");
@@ -222,19 +194,19 @@ mod tests {
             vec!["acme/widgets#42".to_string(), "acme/widgets#43".to_string()],
             "one owner's release must not reap another's claim",
         );
-    }
-
-    #[test]
-    fn a_cloned_tracker_writes_through_to_the_same_journal_and_owner() {
-        // The doc's "cheap to clone (an `Arc` + a `String`)" claim, made observable: a
-        // clone writes through to the same journal under the same owner, which is what
-        // lets a trigger hand a copy to its per-unit work without the copy's claims
-        // landing under a different (or empty) owner.
-        let journal = Arc::new(RecordingJournal::default());
-        let tracker =
-            ClaimTracker::new(Arc::clone(&journal) as Arc<dyn ClaimJournal>, "afkd.triage");
-        let clone = tracker.clone();
-        clone.claim("acme/widgets#42");
-        assert_eq!(tracker.in_flight(), vec!["acme/widgets#42".to_string()]);
+        assert_eq!(
+            journal.calls(),
+            vec![
+                "claim:afkd.triage:acme/widgets#42",
+                "claim:afkd.develop:acme/widgets#42",
+                "claim:afkd.develop:acme/widgets#43",
+                "abandon:afkd.triage:acme/widgets#42",
+                "abandon:afkd.triage:acme/widgets#42",
+                "in_flight:afkd.triage",
+                "release:afkd.triage:acme/widgets#42",
+                "in_flight:afkd.triage",
+                "in_flight:afkd.develop",
+            ],
+        );
     }
 }

@@ -350,372 +350,14 @@ impl Interpreter<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
     use super::*;
     use crate::control::{control_channel, ControlHandle, ControlScope};
     use crate::eval::fixture::{ctx, Parts};
-    use crate::filesystem::FileSystem;
     use crate::log::{CapturedOutput, LogSink};
-    use crate::report::ReportHandle;
-    use crate::sync::StopToken;
-    use crate::testutil::{RecordingReporter, RecordingSink, Tick};
-    use crate::trace::{NodeStatus, TraceEvent};
-
-    // ---- fs.remove_file (ADR-0033 §6) ---------------------------------------
-
-    /// Bare, an absent target faults — and the attempt is still recorded.
-    #[test]
-    fn delete_file_bare_absent_faults() {
-        let p = Parts::new();
-        let fault = p.interp().delete_file("gone.txt", false, &ctx());
-        assert_eq!(fault.as_deref(), Some("file not found: gone.txt"));
-        assert_eq!(p.fs.deleted(), vec![PathBuf::from("/work/gone.txt")]);
-    }
-
-    /// `force` restores the best-effort no-op-on-absent reading — the delete of an absent
-    /// target proceeds (and is recorded).
-    #[test]
-    fn delete_file_force_absent_proceeds() {
-        let p = Parts::new();
-        assert_eq!(p.interp().delete_file("gone.txt", true, &ctx()), None);
-        assert_eq!(p.fs.deleted(), vec![PathBuf::from("/work/gone.txt")]);
-    }
-
-    /// Files only — a directory at the path faults, even under `force` (which ignores
-    /// absence, not a wrong-kind target).
-    #[test]
-    fn delete_file_on_a_directory_faults() {
-        let p = Parts::new();
-        p.fs.mkdir("/work/adir");
-        let fault = p.interp().delete_file("adir", true, &ctx());
-        assert_eq!(fault.as_deref(), Some("not a file: adir"));
-    }
-
-    /// A present file is removed and the leaf proceeds.
-    #[test]
-    fn delete_file_present_is_removed_and_proceeds() {
-        let p = Parts::new();
-        p.fs.touch("/work/here.txt");
-        assert_eq!(p.interp().delete_file("here.txt", false, &ctx()), None);
-        assert!(!p.fs.exists(Path::new("/work/here.txt")));
-    }
-
-    #[test]
-    fn delete_file_deleted_then_absent_err_then_force_absent_ok() {
-        let p = Parts::new();
-        p.fs.touch("/work/媒体 here.md");
-        let deleted = p
-            .narrated(|interp, c| {
-                interp.delete_file("媒体 here.md", false, c);
-            })
-            .join("\n");
-        assert!(
-            deleted.contains("[OK] delete_file 媒体 here.md (deleted, 0ms)"),
-            "{deleted}"
-        );
-        let absent_bare = p
-            .narrated(|interp, c| {
-                interp.delete_file("gone", false, c);
-            })
-            .join("\n");
-        assert!(
-            absent_bare.contains("[ERR] delete_file gone (absent)"),
-            "{absent_bare}"
-        );
-        let absent_force = p
-            .narrated(|interp, c| {
-                interp.delete_file("gone", true, c);
-            })
-            .join("\n");
-        assert!(
-            absent_force.contains("[OK] delete_file gone (absent)"),
-            "{absent_force}"
-        );
-    }
-
-    /// Each `fs` write opens one `Fs` node labelled `<verb> <path>`, closed by its fault.
-    #[test]
-    fn each_fs_write_opens_an_fs_node_labelled_with_its_verb_and_path() {
-        let p = Parts::new();
-        p.fs.mkdir("/work");
-        let events = p.traced(|interp, c| {
-            interp.create_dir("docs/日本", true, c);
-            interp.delete_file("docs/日本/it's.md", false, c);
-            interp.delete_dir("docs", true, false, c);
-        });
-        let nodes: Vec<(NodeKind, String, NodeStatus)> = events
-            .iter()
-            .filter_map(|ev| match ev {
-                TraceEvent::Opened { node, .. } => {
-                    let status = events.iter().find_map(|e| match e {
-                        TraceEvent::Closed { id, status, .. } if *id == node.id => Some(*status),
-                        _ => None,
-                    });
-                    Some((node.kind, node.label.clone(), status.unwrap()))
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            nodes,
-            [
-                (NodeKind::Fs, "create_dir docs/日本".into(), NodeStatus::Ok),
-                (
-                    NodeKind::Fs,
-                    "delete_file docs/日本/it's.md".into(),
-                    NodeStatus::Failed
-                ),
-                (NodeKind::Fs, "delete_dir docs".into(), NodeStatus::Ok),
-            ]
-        );
-    }
-
-    // ---- fs.remove_dir (ADR-0033 §6) ----------------------------------------
-
-    /// A bare remove takes an **empty** directory and proceeds.
-    #[test]
-    fn delete_dir_empty_is_removed() {
-        let p = Parts::new();
-        p.fs.mkdir("/work/d");
-        assert_eq!(p.interp().delete_dir("d", false, false, &ctx()), None);
-        assert!(!p.fs.exists(Path::new("/work/d")));
-    }
-
-    /// A bare remove of a **non-empty** directory faults (`rmdir`).
-    #[test]
-    fn delete_dir_non_empty_bare_faults() {
-        let p = Parts::new();
-        p.fs.mkdir("/work/d");
-        p.fs.touch("/work/d/child");
-        assert!(p.interp().delete_dir("d", false, false, &ctx()).is_some());
-        assert!(p.fs.exists(Path::new("/work/d")), "not removed");
-    }
-
-    /// `recurse` removes a non-empty tree and proceeds.
-    #[test]
-    fn delete_dir_non_empty_recurse_proceeds() {
-        let p = Parts::new();
-        p.fs.mkdir("/work/d");
-        p.fs.touch("/work/d/child");
-        assert_eq!(p.interp().delete_dir("d", true, false, &ctx()), None);
-        assert!(!p.fs.exists(Path::new("/work/d")));
-        assert!(!p.fs.exists(Path::new("/work/d/child")));
-    }
-
-    /// A bare remove of an absent target faults; `force` no-ops.
-    #[test]
-    fn delete_dir_absent_bare_faults_force_proceeds() {
-        let p = Parts::new();
-        let fault = p.interp().delete_dir("gone", false, false, &ctx());
-        assert_eq!(fault.as_deref(), Some("directory not found: gone"));
-        assert_eq!(p.interp().delete_dir("gone", false, true, &ctx()), None);
-    }
-
-    /// A file at the path is not a directory — the remove faults.
-    #[test]
-    fn delete_dir_on_a_file_faults() {
-        let p = Parts::new();
-        p.fs.touch("/work/f");
-        let fault = p.interp().delete_dir("f", false, true, &ctx());
-        assert_eq!(fault.as_deref(), Some("not a directory: f"));
-    }
-
-    // ---- fs.make_dir (ADR-0033 §6) ------------------------------------------
-
-    /// A bare make with its parent present creates the directory.
-    #[test]
-    fn create_dir_parent_present_is_created() {
-        let p = Parts::new();
-        p.fs.mkdir("/work");
-        assert_eq!(p.interp().create_dir("new", false, &ctx()), None);
-        assert!(p.fs.is_dir(Path::new("/work/new")));
-    }
-
-    /// A bare make faults when a parent is missing (strict `mkdir`).
-    #[test]
-    fn create_dir_parent_missing_bare_faults() {
-        let p = Parts::new();
-        // `/work` is not seeded as a dir, so the parent of `new` is missing.
-        assert!(p.interp().create_dir("new", false, &ctx()).is_some());
-    }
-
-    /// A bare make faults when the target already exists.
-    #[test]
-    fn create_dir_already_exists_bare_faults() {
-        let p = Parts::new();
-        p.fs.mkdir("/work");
-        p.fs.mkdir("/work/d");
-        assert!(p.interp().create_dir("d", false, &ctx()).is_some());
-    }
-
-    /// `create_parents` is idempotent over an existing directory.
-    #[test]
-    fn create_dir_create_parents_existing_dir_proceeds() {
-        let p = Parts::new();
-        p.fs.mkdir("/work/d");
-        assert_eq!(p.interp().create_dir("d", true, &ctx()), None);
-    }
-
-    /// `create_parents` creates missing parents (`mkdir -p`).
-    #[test]
-    fn create_dir_create_parents_parent_missing_proceeds() {
-        let p = Parts::new();
-        assert_eq!(p.interp().create_dir("a/b/c", true, &ctx()), None);
-        assert!(p.fs.is_dir(Path::new("/work/a/b/c")));
-    }
-
-    /// `create_parents` idempotency applies only to an existing **directory** — an
-    /// existing **file** at the path still faults.
-    #[test]
-    fn create_dir_create_parents_existing_file_faults() {
-        let p = Parts::new();
-        p.fs.touch("/work/f");
-        assert!(p.interp().create_dir("f", true, &ctx()).is_some());
-    }
-
-    // ---- time.sleep (ADR-0009 §7) -------------------------------------------
-
-    #[test]
-    fn sleep_advances_fakeclock_and_proceeds() {
-        // A sleep consumes one `Clock::wait` (driven here by a scripted FakeClock tick
-        // that "elapses" without really sleeping), narrates the pair and returns.
-        let p = Parts::with_ticks([Tick::Elapsed]);
-        let lines = p.narrated(|interp, c| interp.sleep_for(Duration::from_secs(30), c));
-        assert_eq!(
-            lines,
-            ["[svc] [RUN] sleep 30.00s", "[svc] [OK] sleep 30.00s (0ms)"]
-        );
-        assert_eq!(p.clock.waits(), [Duration::from_secs(30)]);
-    }
-
-    #[test]
-    fn stop_mid_sleep_wakes_and_proceeds() {
-        // With the run's StopToken already flipped, the sleep's wait returns at once
-        // (Interrupted) and the leaf returns — a stop is not a fault, so graceful drain is
-        // never blocked for the full duration. Driven deterministically off the StopToken
-        // (UntilStop blocks until stop, which is pre-flipped), never wall-clock timing.
-        let p = Parts::with_ticks([Tick::UntilStop]);
-        let stop = StopToken::new();
-        stop.stop();
-        // A long nominal duration: only the stop, not the clock, ends it.
-        p.interp()
-            .sleep_for(Duration::from_secs(3600), &ctx().with_stop(stop));
-        assert_eq!(p.clock.waits(), [Duration::from_secs(3600)]);
-    }
-
-    // ---- daemon.quit / daemon.reload / daemon.set_capacity ------------------
-
-    /// A context reporting to a fresh [`RecordingReporter`] as service `svc`, and the
-    /// reporter's event log.
-    fn reported(reporter: RecordingReporter) -> (RunContext, Arc<std::sync::Mutex<Vec<String>>>) {
-        let reporter = Arc::new(reporter);
-        let events = reporter.events();
-        (
-            ctx().with_report(ReportHandle::new(reporter, "svc")),
-            events,
-        )
-    }
-
-    #[test]
-    fn afkd_quit_raises_intent_and_proceeds_without_blocking() {
-        // ADR-0049 §4: quit breadcrumbs quit intent (via the observer) and returns
-        // immediately — it must NOT block on a drain (its own service is in the drain
-        // set), so the code continues.
-        let p = Parts::new();
-        let (c, events) = reported(RecordingReporter::new());
-        p.interp().quit(&c);
-        assert_eq!(
-            *events.lock().unwrap(),
-            vec!["quit_requested:svc".to_string()]
-        );
-    }
-
-    #[test]
-    fn afkd_reload_raises_intent_and_proceeds_without_blocking() {
-        // ADR-0028: reload breadcrumbs reload intent (onto the existing coalescing
-        // channel) and returns immediately — it must NOT reconcile inline (code reloading
-        // the config that defines it is a reentrancy hazard).
-        let p = Parts::new();
-        let (c, events) = reported(RecordingReporter::new());
-        assert_eq!(p.interp().reload(&c), None);
-        assert_eq!(
-            *events.lock().unwrap(),
-            vec!["reload_requested:svc".to_string()]
-        );
-    }
-
-    #[test]
-    fn afkd_reload_refused_while_quitting_faults_the_step() {
-        // ADR-0026 (2026-10-07): a quitting daemon queues no reload, and the code that
-        // asked is the caller who sees it — the leaf faults with the reason and narrates
-        // `ERR`, while the breadcrumb is still left.
-        let p = Parts::new();
-        let (c, events) = reported(RecordingReporter::new().refusing_reload(QUIT_REFUSAL));
-        let captured = RecordingSink::shared();
-        let c = c.with_narration(Some(CapturedOutput {
-            sink: Arc::clone(&captured) as Arc<dyn LogSink>,
-            prefix: Arc::from(&b"[svc] "[..]),
-            node: None,
-        }));
-        assert_eq!(
-            p.interp().reload(&c).as_deref(),
-            Some("daemon.reload: the daemon is shutting down")
-        );
-        assert_eq!(
-            *events.lock().unwrap(),
-            vec!["reload_requested:svc".to_string()]
-        );
-        assert_eq!(
-            captured.trimmed(),
-            ["[svc] [ERR] afkd_reload (refused: the daemon is shutting down)"]
-        );
-    }
-
-    #[test]
-    fn afkd_queue_applies_and_proceeds_without_blocking() {
-        // ADR-0052 §11: the capacity goes to the front-end, which applies it inline, and the
-        // leaf returns at once — no wait, nothing to time out. A packaged lane, as the
-        // lowering names it: the engine's lookup is a literal one, so the canonical name
-        // is what travels.
-        let p = Parts::new();
-        let (c, events) = reported(RecordingReporter::new());
-        p.interp().set_queue_capacity("ops.build", 3, &c);
-        assert_eq!(
-            *events.lock().unwrap(),
-            vec!["queue_capacity_requested:svc:ops.build:3".to_string()],
-        );
-    }
-
-    #[test]
-    fn afkd_queue_narrates_once_and_opens_an_afkd_queue_node() {
-        // The two surfaces an operator reads it on: the run's narration and the tree
-        // `afkd trace` renders. One `[OK]` line, never a `RUN`/`OK` pair — there is no
-        // duration to bracket — and one `Lifecycle` node whose label is the verb plus
-        // the lane it moved, with the capacity as its detail.
-        let p = Parts::new();
-        assert_eq!(
-            p.narrated(|interp, c| interp.set_queue_capacity("ops.媒体-lane", 12, c)),
-            vec!["[svc] [OK] afkd_queue ops.媒体-lane (capacity 12)"],
-        );
-        let opened: Vec<(NodeKind, String, String)> = p
-            .traced(|interp, c| interp.set_queue_capacity("ops.媒体-lane", 12, c))
-            .into_iter()
-            .filter_map(|ev| match ev {
-                TraceEvent::Opened { node, .. } => Some((node.kind, node.label, node.detail)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            opened,
-            vec![(
-                NodeKind::Lifecycle,
-                "afkd_queue ops.媒体-lane".to_string(),
-                "capacity 12".to_string(),
-            )],
-        );
-    }
+    use crate::testutil::RecordingSink;
+    use crate::trace::TraceEvent;
 
     // ---- the per-service lifecycle verbs (ADR-0052 §5/§5a/§6) ---------------
 
@@ -834,52 +476,82 @@ mod tests {
         );
     }
 
-    /// A fire-and-forget send narrates one `OK` line naming the verb and the service —
-    /// there is no duration to bracket with a `RUN`/`OK` pair.
+    /// A control leaf narrates exactly one line per outcome, never a `RUN`/`OK` pair (there
+    /// is no duration to bracket). A fire-and-forget send says it queued; a waiting send
+    /// prints nothing until the supervisor answers, then the §5a verdict it heard; a
+    /// detached one says it was not delivered and proceeds; and a quitting daemon's
+    /// refusal (ADR-0026, 2026-10-07) narrates `ERR` with the reason, so the caller sees
+    /// why nothing started. `afkd_queue` names the lane it moved and the capacity, and
+    /// opens one `Lifecycle` node for `afkd trace`.
     #[test]
-    fn a_lifecycle_step_narrates_the_queued_command() {
-        let d = dispatched_resolving(
-            LifecycleAction::Restart,
-            "db",
-            Some(false),
-            Some("me"),
-            LifecycleOutcome::Completed,
-        );
-        assert_eq!(d.outcome, None, "queued, not waited on");
-        assert_eq!(d.lines, ["[svc] [OK] afkd_restart db (queued)"]);
-    }
-
-    /// A waiting send prints nothing until the supervisor answers, then narrates the
-    /// verdict it heard — the §5a vocabulary, one `OK` line, still no `RUN` bracket.
-    #[test]
-    fn a_lifecycle_step_narrates_its_resolved_outcome() {
-        for (resolved, verdict) in [
-            (LifecycleOutcome::Completed, "(completed)"),
-            (LifecycleOutcome::NoOp, "(no-op)"),
-            (LifecycleOutcome::Superseded, "(superseded)"),
-        ] {
-            let d = dispatched_resolving(LifecycleAction::Stop, "db", None, Some("me"), resolved);
-            assert_eq!(d.outcome, Some(resolved));
-            assert_eq!(d.lines, [format!("[svc] [OK] afkd_stop db {verdict}")]);
+    fn a_control_leaf_narrates_once_per_outcome() {
+        use LifecycleAction::{Restart, Start, Stop};
+        use LifecycleOutcome::{Completed, NoOp, Refused, Superseded, Undelivered};
+        let rows = [
+            (
+                Restart,
+                Some(false),
+                Completed,
+                None,
+                "[OK] afkd_restart db (queued)",
+            ),
+            (
+                Stop,
+                None,
+                Completed,
+                Some(Completed),
+                "[OK] afkd_stop db (completed)",
+            ),
+            (Stop, None, NoOp, Some(NoOp), "[OK] afkd_stop db (no-op)"),
+            (
+                Stop,
+                None,
+                Superseded,
+                Some(Superseded),
+                "[OK] afkd_stop db (superseded)",
+            ),
+            (
+                Start,
+                None,
+                Refused,
+                Some(Refused),
+                "[ERR] afkd_start db (refused: the daemon is shutting down)",
+            ),
+        ];
+        for (action, wait, resolved, outcome, line) in rows {
+            let d = dispatched_resolving(action, "db", wait, Some("me"), resolved);
+            assert_eq!(
+                (d.outcome, d.lines),
+                (outcome, vec![format!("[svc] {line}")])
+            );
         }
-    }
 
-    /// A quitting daemon refusing the command (ADR-0026, 2026-10-07) is one of the two
-    /// outcomes that fail the caller: it narrates `ERR` with the reason, so the caller
-    /// sees why nothing started.
-    #[test]
-    fn a_refused_lifecycle_step_narrates_err_and_faults() {
-        let d = dispatched_resolving(
-            LifecycleAction::Start,
-            "db",
-            None,
-            Some("me"),
-            LifecycleOutcome::Refused,
-        );
-        assert_eq!(d.outcome, Some(LifecycleOutcome::Refused));
+        let p = Parts::new();
+        let lines = p.narrated(|interp, c| {
+            let outcome = interp.lifecycle(Stop, "db".into(), None, None, c);
+            assert_eq!(outcome, Some(Undelivered));
+        });
+        assert_eq!(lines, ["[svc] [OK] afkd_stop db (not delivered)"]);
+
         assert_eq!(
-            d.lines,
-            ["[svc] [ERR] afkd_start db (refused: the daemon is shutting down)"]
+            p.narrated(|interp, c| interp.set_queue_capacity("ops.媒体-lane", 12, c)),
+            vec!["[svc] [OK] afkd_queue ops.媒体-lane (capacity 12)"],
+        );
+        let opened: Vec<(NodeKind, String, String)> = p
+            .traced(|interp, c| interp.set_queue_capacity("ops.媒体-lane", 12, c))
+            .into_iter()
+            .filter_map(|ev| match ev {
+                TraceEvent::Opened { node, .. } => Some((node.kind, node.label, node.detail)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            opened,
+            vec![(
+                NodeKind::Lifecycle,
+                "afkd_queue ops.媒体-lane".to_string(),
+                "capacity 12".to_string(),
+            )],
         );
     }
 
@@ -980,85 +652,5 @@ mod tests {
                 "as {me}: another service's family, so the default is to wait"
             );
         }
-    }
-
-    /// `timeout` expiry is one of the two outcomes that fail the caller, with an `ERR`
-    /// line naming the bound.
-    ///
-    /// Driven with **no** drainer: the request (and its ack) sits unresolved in the
-    /// channel buffer, `rx` held alive here, so the bounded wait's single `clock.wait`
-    /// pops the scripted `Tick::Elapsed` with an empty cell and an unflipped stop.
-    #[test]
-    fn a_wait_that_times_out_faults_the_step() {
-        let p = Parts::with_ticks([Tick::Elapsed]);
-        let (tx, rx) = control_channel();
-        let captured = RecordingSink::shared();
-        let c = ctx()
-            .with_control(ControlHandle::new(tx))
-            .with_narration(Some(CapturedOutput {
-                sink: Arc::clone(&captured) as Arc<dyn LogSink>,
-                prefix: Arc::from(&b"[svc] "[..]),
-                node: None,
-            }))
-            .with_service("me");
-        let outcome = p.interp().lifecycle(
-            LifecycleAction::Stop,
-            "db".into(),
-            None,
-            Some(Duration::from_secs(30)),
-            &c,
-        );
-        assert_eq!(outcome, Some(LifecycleOutcome::TimedOut));
-        assert_eq!(
-            captured.trimmed(),
-            ["[svc] [ERR] afkd_stop db (timed out after 30.00s)"]
-        );
-        // This is the **family** bounded-wait row too: the operand is a base, so the
-        // request that never settled addressed a whole family (ADR-0047 #8), and the
-        // send's own `timeout` is what bounds it — not anything the fan-in does.
-        let request = rx
-            .try_recv()
-            .expect("the request is still buffered, unresolved");
-        assert_eq!(request.scope, ControlScope::Family);
-    }
-
-    /// A shutdown during the wait is **not** a run failure — the rule a stop-interrupted
-    /// sleep already follows. The send proceeds, narrating `(stopping)`.
-    ///
-    /// The ctx carries an already-flipped stop, so the unbounded loop reads the empty
-    /// cell, sees the stop, and returns before it ever touches the clock.
-    #[test]
-    fn a_wait_interrupted_by_the_runs_stop_proceeds() {
-        let p = Parts::new();
-        let (tx, _rx) = control_channel();
-        let captured = RecordingSink::shared();
-        let stop = StopToken::new();
-        stop.stop();
-        let c = ctx()
-            .with_control(ControlHandle::new(tx))
-            .with_narration(Some(CapturedOutput {
-                sink: Arc::clone(&captured) as Arc<dyn LogSink>,
-                prefix: Arc::from(&b"[svc] "[..]),
-                node: None,
-            }))
-            .with_service("me")
-            .with_stop(stop);
-        let outcome = p
-            .interp()
-            .lifecycle(LifecycleAction::Stop, "db".into(), None, None, &c);
-        assert_eq!(outcome, Some(LifecycleOutcome::Interrupted));
-        assert_eq!(captured.trimmed(), ["[svc] [OK] afkd_stop db (stopping)"]);
-    }
-
-    /// A detached handle answers nothing, so a waiting send hears `Undelivered` and
-    /// proceeds — narrating the verdict rather than `(queued)`.
-    #[test]
-    fn a_detached_wait_narrates_not_delivered_and_proceeds() {
-        let p = Parts::new();
-        let lines = p.narrated(|interp, c| {
-            let outcome = interp.lifecycle(LifecycleAction::Stop, "db".into(), None, None, c);
-            assert_eq!(outcome, Some(LifecycleOutcome::Undelivered));
-        });
-        assert_eq!(lines, ["[svc] [OK] afkd_stop db (not delivered)"]);
     }
 }

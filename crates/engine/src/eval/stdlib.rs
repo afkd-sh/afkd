@@ -675,50 +675,62 @@ fn std_section(ns: &str, name: &str) -> &'static str {
 mod tests {
     use super::*;
 
+    /// Each io failure as `fs.read_file` and `fs.write_file` name it: (kind, read reason,
+    /// write reason). A missing path is a missing file to a read but a missing directory to
+    /// a write, and an unknown error keeps its own text.
     #[test]
-    fn read_reason_names_each_failure() {
-        let reason = |kind| read_reason(&io::Error::from(kind));
-        assert_eq!(reason(io::ErrorKind::NotFound), "no such file");
-        assert_eq!(reason(io::ErrorKind::PermissionDenied), "permission denied");
-        assert_eq!(reason(io::ErrorKind::IsADirectory), "is a directory");
-        assert_eq!(reason(io::ErrorKind::InvalidData), "not UTF-8 text");
-        assert_eq!(
-            read_reason(&io::Error::other("disk on fire")),
-            "disk on fire"
-        );
-    }
-
-    #[test]
-    fn write_reason_names_each_failure() {
-        let reason = |kind| write_reason(&io::Error::from(kind));
-        assert_eq!(reason(io::ErrorKind::NotFound), "no such directory");
-        assert_eq!(reason(io::ErrorKind::PermissionDenied), "permission denied");
-        assert_eq!(reason(io::ErrorKind::IsADirectory), "is a directory");
-        assert_eq!(
-            write_reason(&io::Error::other("disk on fire")),
-            "disk on fire"
-        );
-    }
-
-    #[test]
-    fn parse_int_reads_a_trimmed_whole_number() {
-        for (text, want) in [
-            (" 42\n", 42),
-            ("\t-7\r\n", -7),
-            ("\u{a0}5\u{3000}", 5),
-            ("+5", 5),
-            ("-0", 0),
-            ("007", 7),
-            ("1_000_000", 1_000_000),
-            ("9223372036854775807", i64::MAX),
-            ("-9223372036854775808", i64::MIN),
-        ] {
-            assert_eq!(parse_int(text), Ok(want), "{text:?}");
+    fn read_and_write_reasons_name_each_failure() {
+        let rows = [
+            (
+                io::Error::from(io::ErrorKind::NotFound),
+                "no such file",
+                "no such directory",
+            ),
+            (
+                io::Error::from(io::ErrorKind::PermissionDenied),
+                "permission denied",
+                "permission denied",
+            ),
+            (
+                io::Error::from(io::ErrorKind::IsADirectory),
+                "is a directory",
+                "is a directory",
+            ),
+            (
+                io::Error::from(io::ErrorKind::InvalidData),
+                "not UTF-8 text",
+                "invalid data",
+            ),
+            (
+                io::Error::other("disk on fire"),
+                "disk on fire",
+                "disk on fire",
+            ),
+        ];
+        for (err, read, write) in rows {
+            assert_eq!(
+                (read_reason(&err), write_reason(&err)),
+                (read.to_string(), write.to_string()),
+                "{err:?}"
+            );
         }
     }
 
+    /// `strconv.parse_int`: a trimmed whole number in range reads; anything but one
+    /// number is not a number, and a number past `i64` is out of range.
     #[test]
-    fn parse_int_refuses_anything_but_one_number() {
+    fn parse_int_reads_one_trimmed_whole_number() {
+        let mut rows: Vec<(&str, Result<i64, &str>)> = vec![
+            (" 42\n", Ok(42)),
+            ("\t-7\r\n", Ok(-7)),
+            ("\u{a0}5\u{3000}", Ok(5)),
+            ("+5", Ok(5)),
+            ("-0", Ok(0)),
+            ("007", Ok(7)),
+            ("1_000_000", Ok(1_000_000)),
+            ("9223372036854775807", Ok(i64::MAX)),
+            ("-9223372036854775808", Ok(i64::MIN)),
+        ];
         for text in [
             "",
             "   \n",
@@ -742,7 +754,7 @@ mod tests {
             "日本 42",
             "42\n43",
         ] {
-            assert_eq!(parse_int(text), Err(NOT_A_NUMBER), "{text:?}");
+            rows.push((text, Err(NOT_A_NUMBER)));
         }
         for text in [
             "9223372036854775808",
@@ -750,36 +762,33 @@ mod tests {
             "99999999999999999999",
             " 99_999_999_999_999_999_999\n",
         ] {
-            assert_eq!(parse_int(text), Err(OUT_OF_RANGE), "{text:?}");
+            rows.push((text, Err(OUT_OF_RANGE)));
+        }
+        for (text, expected) in rows {
+            assert_eq!(parse_int(text), expected, "{text:?}");
         }
     }
 
+    /// `strconv.parse_float`: a trimmed finite number reads (`-0.0` keeps its sign); a
+    /// non-finite spelling or a non-number is not a number, and one past `f64` is out of
+    /// range.
     #[test]
-    fn parse_float_reads_a_trimmed_finite_number() {
-        for (text, want) in [
-            ("1.5", 1.5),
-            (".5", 0.5),
-            ("1e3", 1000.0),
-            ("1E3", 1000.0),
-            ("-2.5e-3", -0.0025),
-            ("+0.25", 0.25),
-            ("42", 42.0),
-            ("1.", 1.0),
-            (" 0.75\n", 0.75),
-            ("\u{a0}3.25\r\n", 3.25),
-            ("1_000.5", 1000.5),
-            ("1e1_0", 1e10),
-            ("1e-400", 0.0),
-        ] {
-            assert_eq!(parse_float(text).map(Float::get), Ok(want), "{text:?}");
-        }
-        let negative_zero = parse_float("-0.0").unwrap();
-        assert!(negative_zero.get().is_sign_negative());
-        assert_eq!(negative_zero.to_string(), "-0.0");
-    }
-
-    #[test]
-    fn parse_float_refuses_non_finite_and_non_numbers() {
+    fn parse_float_reads_one_trimmed_finite_number() {
+        let mut rows: Vec<(&str, Result<f64, &str>)> = vec![
+            ("1.5", Ok(1.5)),
+            (".5", Ok(0.5)),
+            ("1e3", Ok(1000.0)),
+            ("1E3", Ok(1000.0)),
+            ("-2.5e-3", Ok(-0.0025)),
+            ("+0.25", Ok(0.25)),
+            ("42", Ok(42.0)),
+            ("1.", Ok(1.0)),
+            (" 0.75\n", Ok(0.75)),
+            ("\u{a0}3.25\r\n", Ok(3.25)),
+            ("1_000.5", Ok(1000.5)),
+            ("1e1_0", Ok(1e10)),
+            ("1e-400", Ok(0.0)),
+        ];
         for text in [
             "",
             " \t ",
@@ -810,11 +819,17 @@ mod tests {
             "１.５",
             "日本 4.2",
         ] {
-            assert_eq!(parse_float(text), Err(NOT_A_NUMBER), "{text:?}");
+            rows.push((text, Err(NOT_A_NUMBER)));
         }
         for text in ["1e309", "-1e309", " 1_0e308\n"] {
-            assert_eq!(parse_float(text), Err(OUT_OF_RANGE), "{text:?}");
+            rows.push((text, Err(OUT_OF_RANGE)));
         }
+        for (text, expected) in rows {
+            assert_eq!(parse_float(text).map(Float::get), expected, "{text:?}");
+        }
+        let negative_zero = parse_float("-0.0").unwrap();
+        assert!(negative_zero.get().is_sign_negative());
+        assert_eq!(negative_zero.to_string(), "-0.0");
     }
 
     #[test]

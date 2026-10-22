@@ -248,53 +248,89 @@ pub fn write_lock<T>(m: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
 mod tests {
     use super::*;
 
+    /// One row per sequence of flips on a parent and its child, and the four flags after:
+    /// (parent stopped, parent cancelled, child stopped, child cancelled). A stop
+    /// (abandon) flips both levels; a wind-down (drain) flips `stopped` only. Both
+    /// cascade down to a child, whether it was born before or after (a branch stamped
+    /// after the run stopped is born flipped), and a later stop still reaches a wound-down
+    /// child. Nothing propagates up: a child's stop (the block cancelling its siblings on
+    /// the first fault) leaves the run's own token as it was. A stopped child's wait
+    /// returns at once.
     #[test]
-    fn stop_token_reports_and_wakes() {
-        let token = StopToken::new();
-        assert!(!token.is_stopped());
-        // Already flipped => immediate Interrupted, no real waiting.
-        token.stop();
-        assert!(token.is_stopped());
-        assert_eq!(
-            token.wait_timeout(Duration::from_secs(3600)),
-            WaitOutcome::Interrupted
-        );
-    }
+    fn a_stop_tree_propagates_down_and_never_up() {
+        #[derive(Clone, Copy, Debug)]
+        enum Op {
+            Born,
+            ParentStop,
+            ParentWindDown,
+            ChildStop,
+        }
+        use Op::*;
+        type Flags = (bool, bool, bool, bool);
+        let rows: &[(&[Op], Flags)] = &[
+            (&[Born], (false, false, false, false)),
+            (&[Born, ParentStop], (true, true, true, true)),
+            (&[Born, ChildStop], (false, false, true, true)),
+            (&[ParentStop, Born], (true, true, true, true)),
+            (&[Born, ParentWindDown], (true, false, true, false)),
+            (
+                &[Born, ParentWindDown, ParentWindDown],
+                (true, false, true, false),
+            ),
+            (
+                &[Born, ParentWindDown, ParentStop],
+                (true, true, true, true),
+            ),
+            (&[ParentWindDown, Born], (true, false, true, false)),
+            (
+                &[ParentWindDown, Born, ParentStop],
+                (true, true, true, true),
+            ),
+            (
+                &[ParentWindDown, Born, ChildStop],
+                (true, false, true, true),
+            ),
+        ];
+        for (ops, expected) in rows {
+            let parent = StopToken::new();
+            let mut child = None;
+            for op in *ops {
+                match op {
+                    Born => child = Some(parent.child()),
+                    ParentStop => parent.stop(),
+                    ParentWindDown => parent.wind_down(),
+                    ChildStop => child.as_ref().unwrap().stop(),
+                }
+            }
+            let child = child.unwrap();
+            let flags = (
+                parent.is_stopped(),
+                parent.is_cancelled(),
+                child.is_stopped(),
+                child.is_cancelled(),
+            );
+            assert_eq!(flags, *expected, "{ops:?}");
+            if child.is_stopped() {
+                assert_eq!(
+                    child.wait_timeout(Duration::from_secs(3600)),
+                    WaitOutcome::Interrupted,
+                    "{ops:?}"
+                );
+            }
+        }
 
-    #[test]
-    fn stop_token_clone_shares_flag() {
-        let a = StopToken::new();
-        let b = a.clone();
-        a.stop();
-        assert!(b.is_stopped());
-    }
-
-    #[test]
-    fn parent_stop_propagates_into_a_child() {
-        // A child flips — and its waiters wake — when the parent flips (ADR-0009
-        // §8): graceful shutdown propagates into an `in_parallel`'s branches.
+        // The cascade reaches a grandchild, and the link survives a wind-down so an
+        // abandon after a drain still reaches a `parallel` block's branches. A cancel
+        // drops the links.
         let parent = StopToken::new();
         let child = parent.child();
-        assert!(!child.is_stopped());
+        let grandchild = child.child();
+        parent.wind_down();
+        assert!(grandchild.is_stopped() && !grandchild.is_cancelled());
+        assert_eq!(lock(&parent.inner.state).children.len(), 1, "still linked");
         parent.stop();
-        assert!(child.is_stopped());
-        // A child wait returns Interrupted at once now the parent (hence child) is
-        // flipped — the same wait a branch's `sleep` blocks on.
-        assert_eq!(
-            child.wait_timeout(Duration::from_secs(3600)),
-            WaitOutcome::Interrupted
-        );
-    }
-
-    #[test]
-    fn a_child_can_be_flipped_without_touching_the_parent() {
-        // The block flips the child to cancel siblings on the first fault; the
-        // parent run stop must stay un-flipped (the run is not shutting down).
-        let parent = StopToken::new();
-        let child = parent.child();
-        child.stop();
-        assert!(child.is_stopped());
-        assert!(!parent.is_stopped(), "the parent run stop is untouched");
+        assert!(grandchild.is_cancelled());
+        assert!(lock(&parent.inner.state).children.is_empty());
     }
 
     #[test]
@@ -332,67 +368,58 @@ mod tests {
     }
 
     #[test]
-    fn a_child_of_an_already_stopped_parent_starts_stopped() {
-        // Stamping a branch under a child after the run already stopped must not
-        // lose the stop: the child is born flipped.
-        let parent = StopToken::new();
-        parent.stop();
-        let child = parent.child();
-        assert!(child.is_stopped());
-        assert!(child.is_cancelled());
-    }
-
-    #[test]
-    fn wait_timeout_elapses_when_not_flipped() {
-        // The token is never flipped, so a real (short, capped) wait runs the
-        // blocking branch and returns Elapsed once the deadline passes — the
-        // "interval ran normally" path a service loop takes between runs.
+    fn wait_timeout_wakes_mid_wait_when_flipped() {
+        // Never flipped, a real (short, capped) wait runs the blocking branch and returns
+        // Elapsed once the deadline passes: the "interval ran normally" path a service
+        // loop takes between runs.
         let token = StopToken::new();
         assert_eq!(
             token.wait_timeout(Duration::from_millis(20)),
             WaitOutcome::Elapsed
         );
-        assert!(!token.is_stopped());
-    }
 
-    #[test]
-    fn wait_timeout_wakes_mid_wait_when_flipped() {
-        // A flip from another thread cuts a pending wait short — the
-        // graceful-shutdown-during-a-pending-interval path. Sequenced with a second,
-        // test-owned token rather than a sleep: the waiter flips `ready` in the two
-        // instructions before it enters `wait_timeout`, and this thread blocks on
+        // A flip from another thread, a stop or a drain's wind-down, cuts a pending wait
+        // short: the graceful-shutdown-during-a-pending-interval path. Sequenced with a
+        // second, test-owned token rather than a sleep: the waiter flips `ready` in the
+        // two instructions before it enters `wait_timeout`, and this thread blocks on
         // `ready` (production API throughout, no polling).
         //
         // Two honest limits, so nobody reads more into this than it proves. (a) The
-        // handshake does not *guarantee* the blocking branch is taken: if `other.stop()`
-        // wins the race to the flag, `wait_timeout` returns `Interrupted` on the
-        // fast path instead. That branch's coverage belongs to the sibling
-        // `wait_timeout_elapses_when_not_flipped`, which can never take the fast path;
-        // the contract here is "a flip cuts a pending wait short". (b) That contract is
-        // asserted rather than assumed by bounding the waiter's wall-clock span well
-        // below the 3600s timeout, so a regression that let the wait run to term fails
-        // loudly instead of hanging CI for an hour.
-        let token = StopToken::new();
-        let other = token.clone();
-        let ready = StopToken::new();
-        let entered = ready.clone();
-        let waiter = std::thread::spawn(move || {
-            entered.stop();
-            let started = std::time::Instant::now();
-            // A long timeout the flip below must cut short well before it elapses.
-            (
-                token.wait_timeout(Duration::from_secs(3600)),
-                started.elapsed(),
-            )
-        });
-        ready.wait_timeout(Duration::from_secs(3600));
-        other.stop();
-        let (outcome, waited) = waiter.join().unwrap();
-        assert_eq!(outcome, WaitOutcome::Interrupted);
-        assert!(
-            waited < Duration::from_secs(60),
-            "the flip cut the wait short, it did not run to term: {waited:?}"
-        );
+        // handshake does not *guarantee* the blocking branch is taken: if the flip wins
+        // the race to the flag, `wait_timeout` returns `Interrupted` on the fast path
+        // instead; the Elapsed leg above is the one that can never take it. The contract
+        // here is "a flip cuts a pending wait short". (b) That contract is asserted
+        // rather than assumed by bounding the waiter's wall-clock span well below the
+        // 3600s timeout, so a regression that let the wait run to term fails loudly
+        // instead of hanging CI for an hour.
+        type Flip = (&'static str, fn(&StopToken));
+        let flips: [Flip; 2] = [
+            ("stop", StopToken::stop),
+            ("wind_down", StopToken::wind_down),
+        ];
+        for (label, flip) in flips {
+            let token = StopToken::new();
+            let other = token.clone();
+            let ready = StopToken::new();
+            let entered = ready.clone();
+            let waiter = std::thread::spawn(move || {
+                entered.stop();
+                let started = std::time::Instant::now();
+                // A long timeout the flip below must cut short well before it elapses.
+                (
+                    token.wait_timeout(Duration::from_secs(3600)),
+                    started.elapsed(),
+                )
+            });
+            ready.wait_timeout(Duration::from_secs(3600));
+            flip(&other);
+            let (outcome, waited) = waiter.join().unwrap();
+            assert_eq!(outcome, WaitOutcome::Interrupted, "{label}");
+            assert!(
+                waited < Duration::from_secs(60),
+                "{label}: the flip cut the wait short, it did not run to term: {waited:?}"
+            );
+        }
     }
 
     #[test]
@@ -429,111 +456,5 @@ mod tests {
             read_lock(&rw).as_slice(),
             ["alpha".to_string(), "beta".to_string()]
         );
-    }
-
-    #[test]
-    fn debug_reports_the_flags() {
-        // The Debug impl prints only the current flag values, both levels.
-        let token = StopToken::new();
-        assert!(format!("{token:?}").contains("stopped: false, cancelled: false"));
-        token.wind_down();
-        assert!(format!("{token:?}").contains("stopped: true, cancelled: false"));
-        token.stop();
-        assert!(format!("{token:?}").contains("stopped: true, cancelled: true"));
-    }
-
-    #[test]
-    fn stop_flips_both_levels() {
-        // An abandon gives up the work in hand: it winds down and cancels.
-        let token = StopToken::new();
-        assert!(!token.is_cancelled());
-        token.stop();
-        assert!(token.is_stopped());
-        assert!(token.is_cancelled());
-    }
-
-    #[test]
-    fn wind_down_flips_stopped_not_cancelled_and_wakes_waiters() {
-        // A drain: nothing new starts and a pending wait returns at once, but the
-        // run in flight is not cancelled. Sequenced with a test-owned `ready`
-        // token, as `wait_timeout_wakes_mid_wait_when_flipped` is.
-        let token = StopToken::new();
-        let other = token.clone();
-        let ready = StopToken::new();
-        let entered = ready.clone();
-        let waiter = std::thread::spawn(move || {
-            entered.stop();
-            let started = std::time::Instant::now();
-            (
-                token.wait_timeout(Duration::from_secs(3600)),
-                started.elapsed(),
-            )
-        });
-        ready.wait_timeout(Duration::from_secs(3600));
-        other.wind_down();
-        let (outcome, waited) = waiter.join().unwrap();
-        assert_eq!(outcome, WaitOutcome::Interrupted);
-        assert!(waited < Duration::from_secs(60), "{waited:?}");
-        assert!(other.is_stopped());
-        assert!(!other.is_cancelled(), "a wind-down never cancels");
-        // A wind-down after a wind-down is a no-op, and a stop still cancels.
-        other.wind_down();
-        assert!(!other.is_cancelled());
-        other.stop();
-        assert!(other.is_cancelled());
-    }
-
-    #[test]
-    fn a_wind_down_cascades_into_a_child_and_a_later_stop_still_cancels_it() {
-        // A drain or a service stop on the run's token winds a `parallel` block's
-        // branches down too, and an abandon after it must still reach them: the
-        // link survives the wind-down.
-        let parent = StopToken::new();
-        let child = parent.child();
-        let grandchild = child.child();
-        parent.wind_down();
-        for token in [&child, &grandchild] {
-            assert!(token.is_stopped());
-            assert!(!token.is_cancelled());
-            assert_eq!(
-                token.wait_timeout(Duration::from_secs(3600)),
-                WaitOutcome::Interrupted
-            );
-        }
-        assert_eq!(lock(&parent.inner.state).children.len(), 1, "still linked");
-        parent.stop();
-        assert!(child.is_cancelled());
-        assert!(grandchild.is_cancelled());
-        assert!(
-            lock(&parent.inner.state).children.is_empty(),
-            "a cancel drops the links"
-        );
-    }
-
-    #[test]
-    fn a_child_of_a_wound_down_parent_is_born_wound_down_not_cancelled() {
-        // A `parallel` block that starts during a drain: its branches launch
-        // (not cancelled), but their waits return early (wound down), and the
-        // child is linked so the parent's later cancel reaches it.
-        let parent = StopToken::new();
-        parent.wind_down();
-        let child = parent.child();
-        assert!(child.is_stopped());
-        assert!(!child.is_cancelled());
-        parent.stop();
-        assert!(child.is_cancelled());
-    }
-
-    #[test]
-    fn a_child_stop_leaves_a_wound_down_parent_uncancelled() {
-        // The block's sibling cancel during a drain cancels its own branches
-        // only: the run stays wound down, not cancelled.
-        let parent = StopToken::new();
-        parent.wind_down();
-        let child = parent.child();
-        child.stop();
-        assert!(child.is_cancelled());
-        assert!(parent.is_stopped());
-        assert!(!parent.is_cancelled());
     }
 }

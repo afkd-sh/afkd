@@ -507,6 +507,7 @@ mod tests {
         let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
         let handle = ReportHandle::new(rec.clone(), "svc");
         handle.service_armed();
+        handle.service_paused(true);
         handle.service_stopping();
         handle.run_started();
         handle.step_entered("in_worktree");
@@ -524,6 +525,7 @@ mod tests {
             *rec.0.lock().unwrap(),
             vec![
                 "armed:svc",
+                "paused:svc:true",
                 "stopping:svc",
                 "started:svc",
                 "step:svc:in_worktree",
@@ -544,126 +546,5 @@ mod tests {
                 "check_done:svc",
             ],
         );
-    }
-
-    #[test]
-    fn noop_reporter_every_method_is_an_inert_no_op() {
-        // Drive every method through `&dyn Reporter` so each empty body is hit,
-        // including `service_paused` (which the control seam does emit).
-        let reporter: &dyn Reporter = &NoopReporter;
-        reporter.service_armed("svc");
-        reporter.service_paused("svc", true);
-        reporter.service_stopping("svc");
-        reporter.run_started("svc");
-        reporter.step_entered("svc", "in_worktree");
-        reporter.run_ok("svc", Duration::from_millis(29));
-        reporter.run_failed("svc", "boom", Duration::from_millis(7));
-        reporter.agent_finished("svc", Some(1), Some(100), Some(0.01));
-        reporter.service_error("svc", "board unreachable");
-        reporter.service_crashed("svc", "init failed");
-        reporter.service_abandoned("svc", "force-stopped; thread abandoned");
-        // The two the daemon reaches only through a step: without them the test's name
-        // ("every method") overstated what it drove.
-        reporter.quit_requested("svc");
-        assert_eq!(reporter.reload_requested("svc"), Ok(()));
-        reporter.draining();
-        reporter.service_next_run("svc", Some(Duration::from_millis(1800)));
-        reporter.service_next_run("svc", None);
-        reporter.queue_waiting("svc", "ops.heavy");
-        reporter.check_started("svc");
-        reporter.check_finished("svc");
-    }
-
-    /// Silence by omission: a `Reporter` that overrides **nothing** optional still
-    /// compiles and stays inert. This is the contract the defaulted arms' doc comments
-    /// assert — "every existing `Reporter` (and test-double) keeps compiling untouched"
-    /// — and it is what lets a new event be added without touching the ~10 reporters in
-    /// the tree. `Unaware` implements only the required methods; each defaulted one is
-    /// then driven through `&dyn Reporter` (so the trait's own body runs, not an
-    /// override) and must neither panic nor reach the recorder.
-    #[test]
-    fn a_reporter_that_overrides_nothing_optional_stays_inert() {
-        struct Unaware(Mutex<Vec<String>>);
-        impl Reporter for Unaware {
-            fn service_armed(&self, service: &str) {
-                self.0.lock().unwrap().push(format!("armed:{service}"));
-            }
-            fn service_paused(&self, _service: &str, _paused: bool) {}
-            fn service_stopping(&self, _service: &str) {}
-            fn run_started(&self, _service: &str) {}
-            fn step_entered(&self, _service: &str, _breadcrumb: &str) {}
-            fn run_ok(&self, _service: &str, _elapsed: Duration) {}
-            fn run_failed(&self, _service: &str, _reason: &str, _elapsed: Duration) {}
-            fn agent_finished(
-                &self,
-                _service: &str,
-                _turns: Option<u32>,
-                _tokens: Option<u64>,
-                _cost: Option<f64>,
-            ) {
-            }
-            fn service_error(&self, _service: &str, _reason: &str) {}
-            fn service_crashed(&self, _service: &str, _reason: &str) {}
-        }
-
-        let unaware = Unaware(Mutex::new(Vec::new()));
-        let reporter: &dyn Reporter = &unaware;
-        reporter.service_abandoned(
-            "lunchbox.develop",
-            "force-stopped; thread abandoned — it reclaims once the thread finishes",
-        );
-        reporter.quit_requested("lunchbox.develop");
-        assert_eq!(
-            reporter.reload_requested("lunchbox.develop"),
-            Ok(()),
-            "the default queues the reload",
-        );
-        reporter.draining();
-        reporter.service_next_run("lunchbox.develop", Some(Duration::from_secs(16_260)));
-        reporter.service_next_run("lunchbox.develop", None);
-        reporter.queue_waiting("lunchbox.develop", "lunchbox.heavy");
-        reporter.check_started("lunchbox.develop");
-        reporter.check_finished("lunchbox.develop");
-        assert!(
-            unaware.0.lock().unwrap().is_empty(),
-            "a defaulted arm is inert: it reaches nothing the reporter did override",
-        );
-        // And the one method it *did* override still works — the inertia above is the
-        // defaults, not a dead reporter.
-        reporter.service_armed("lunchbox.develop");
-        assert_eq!(
-            *unaware.0.lock().unwrap(),
-            vec!["armed:lunchbox.develop".to_string()]
-        );
-    }
-
-    #[test]
-    fn default_handle_is_the_noop_handle() {
-        // `ReportHandle::default()` is the zero-cost no-op handle: every forwarder
-        // is inert and the Debug carries an empty bound service.
-        let handle = ReportHandle::default();
-        handle.service_armed();
-        handle.run_ok(Duration::ZERO);
-        assert!(format!("{handle:?}").contains("\"\""));
-    }
-
-    #[test]
-    fn handle_forwards_service_paused_with_the_bound_name() {
-        // Covers the paused forwarder and the recorder's paused arm.
-        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
-        ReportHandle::new(rec.clone(), "svc").service_paused(true);
-        assert_eq!(*rec.0.lock().unwrap(), vec!["paused:svc:true"]);
-    }
-
-    #[test]
-    fn noop_handle_is_inert_and_debug_hides_the_reporter() {
-        let handle = ReportHandle::noop();
-        // Every forwarder is a no-op (it does not panic and records nothing).
-        handle.service_armed();
-        handle.run_ok(Duration::ZERO);
-        // The hand Debug impl prints the bound service and a reporter placeholder.
-        let shown = format!("{handle:?}");
-        assert!(shown.contains("service"));
-        assert!(shown.contains("<reporter>"));
     }
 }

@@ -112,62 +112,41 @@ mod tests {
         }
     }
 
+    /// Every call carries the bound owner, never a bare gap, and the records are
+    /// owner-scoped: `instances` copies and two unrelated timed services share one journal,
+    /// so one's arm write (or clear) must never move the other's due instant, even when
+    /// both are due the same gap.
     #[test]
-    fn a_tracker_forwards_every_call_under_its_bound_owner() {
+    fn trackers_over_one_journal_forward_under_their_own_owner() {
         let journal = Arc::new(RecordingJournal::default());
-        let tracker = DueTracker::new(Arc::clone(&journal) as Arc<dyn DueJournal>, "afkd.report");
+        let report = DueTracker::new(Arc::clone(&journal) as Arc<dyn DueJournal>, "reports.1");
+        let sweep = DueTracker::new(Arc::clone(&journal) as Arc<dyn DueJournal>, "reports.2");
 
-        assert_eq!(tracker.due_in(), None, "nothing recorded yet");
-        tracker.set_due_in(Duration::from_secs(3600));
-        assert_eq!(tracker.due_in(), Some(Duration::from_secs(3600)));
-
-        assert_eq!(
-            journal.calls(),
-            vec![
-                "due_in:afkd.report",
-                "set:afkd.report:3600s",
-                "due_in:afkd.report",
-            ],
-            "every call carries the bound owner, never a bare gap",
-        );
-    }
-
-    #[test]
-    fn two_trackers_over_one_journal_keep_separate_records() {
-        // The owner-scoping the doc comment promises: `instances` copies and two
-        // unrelated timed services share one journal, so one's arm write must never
-        // move the other's due instant — including when both are due the same gap.
-        let journal = Arc::new(RecordingJournal::default()) as Arc<dyn DueJournal>;
-        let report = DueTracker::new(Arc::clone(&journal), "reports.1");
-        let sweep = DueTracker::new(Arc::clone(&journal), "reports.2");
-
+        assert_eq!(report.due_in(), None, "nothing recorded yet");
         report.set_due_in(Duration::from_secs(60));
         sweep.set_due_in(Duration::from_secs(60));
         report.set_due_in(Duration::ZERO);
-
         assert_eq!(report.due_in(), Some(Duration::ZERO));
         assert_eq!(
             sweep.due_in(),
             Some(Duration::from_secs(60)),
             "one owner's re-anchor must not move another's record",
         );
+        assert_eq!(
+            journal.calls(),
+            vec![
+                "due_in:reports.1",
+                "set:reports.1:60s",
+                "set:reports.2:60s",
+                "set:reports.1:0s",
+                "due_in:reports.1",
+                "due_in:reports.2",
+            ],
+        );
 
-        // A clear is owner-scoped too — the stop edge must not wipe a sibling.
+        // A clear is owner-scoped too: the stop edge must not wipe a sibling.
         journal.clear("reports.1");
         assert_eq!(report.due_in(), None);
         assert_eq!(sweep.due_in(), Some(Duration::from_secs(60)));
-    }
-
-    #[test]
-    fn a_cloned_tracker_writes_through_to_the_same_journal_and_owner() {
-        // "Cheap to clone (an `Arc` + a `String`)", made observable: a clone writes
-        // through to the same journal under the same owner, which is what lets a
-        // trigger hand a copy to its drive loop without the record landing under a
-        // different (or empty) owner.
-        let journal = Arc::new(RecordingJournal::default());
-        let tracker = DueTracker::new(Arc::clone(&journal) as Arc<dyn DueJournal>, "afkd.report");
-        let clone = tracker.clone();
-        clone.set_due_in(Duration::from_secs(90));
-        assert_eq!(tracker.due_in(), Some(Duration::from_secs(90)));
     }
 }

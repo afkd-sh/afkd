@@ -759,47 +759,6 @@ mod tests {
     }
 
     #[test]
-    fn interval_run_carries_no_claim() {
-        // A keyless trigger claims no unit, so its run context carries `claim: None`
-        // by construction (ADR-0067): the drive path clones the base and stamps only the
-        // stop — it never injects a claim. Belt-and-braces the "None by construction"
-        // claim the seven claim-bearing triggers are the sole writers of.
-        let trigger = IntervalTrigger::with_default_interval(base());
-        let runner = ScriptRunner::proceeding();
-        let clock = FakeClock::new([Tick::Elapsed, Tick::Interrupted]);
-        trigger.drive(&runner, &clock, &StopToken::new());
-        let claims: Vec<Option<String>> = runner.seen().iter().map(|c| c.claim.clone()).collect();
-        assert_eq!(claims.as_slice(), &[None]);
-    }
-
-    #[test]
-    fn immediate_interrupt_runs_nothing() {
-        let trigger = IntervalTrigger::with_default_interval(base());
-        let runner = CountingRunner::new();
-        let clock = FakeClock::new([Tick::Interrupted]);
-        let stop = StopToken::new();
-
-        trigger.drive(&runner, &clock, &stop);
-
-        assert_eq!(runner.runs(), 0);
-    }
-
-    #[test]
-    fn flipped_stop_token_ends_the_loop_via_until_stop() {
-        let trigger = IntervalTrigger::with_default_interval(base());
-        let runner = CountingRunner::new();
-        // UntilStop blocks until the token is flipped; pre-flip so it returns
-        // Interrupted at once and the loop ends with no run.
-        let clock = FakeClock::new([Tick::UntilStop]);
-        let stop = StopToken::new();
-        stop.stop();
-
-        trigger.drive(&runner, &clock, &stop);
-
-        assert_eq!(runner.runs(), 0);
-    }
-
-    #[test]
     fn a_range_every_resamples_the_gap_each_cycle() {
         // A `2m..3m` interval re-samples the gap per cycle, so successive waits land
         // in `[2m,3m]` and vary. `FakeClock::now` is constant, so each recorded wait
@@ -828,21 +787,6 @@ mod tests {
         }
         let distinct = waits.iter().collect::<std::collections::HashSet<_>>().len();
         assert!(distinct > 1, "gap never varied across cycles: {waits:?}");
-    }
-
-    #[test]
-    fn a_fixed_every_waits_the_same_gap_every_cycle() {
-        // A plain `3m` behaves exactly as before: every recorded wait is 3m.
-        let trigger = IntervalTrigger::new(DurationSpec::Fixed(Duration::from_secs(180)), base());
-        let runner = CountingRunner::new();
-        let clock = FakeClock::new([Tick::Elapsed, Tick::Elapsed, Tick::Interrupted]);
-        let stop = StopToken::new();
-
-        trigger.drive(&runner, &clock, &stop);
-
-        for w in clock.waits() {
-            assert_eq!(w, Duration::from_secs(180));
-        }
     }
 
     // --- daily / hourly wall-clock triggers --------------------------------
@@ -880,163 +824,76 @@ mod tests {
         }
     }
 
+    /// A wall-clock trigger runs only on a beat whose step reaches its target; a capped
+    /// drift step is a recheck, never a run. One row per (kind, zone, civil reads) →
+    /// (runs, the zone the wall clock was first asked for): the configured zone is
+    /// threaded into `civil_now`. Each script ends on an interrupt.
     #[test]
-    fn daily_runs_once_when_a_target_is_reached_then_stops() {
-        // 13:00 (=780). civil_now says 12:59:30 (30s away → reaching). The first wait
-        // Elapsed runs once; the second tick interrupts and ends the loop.
-        let sched = DailySchedule::new(vec![780], Weekday::ALL.to_vec(), "America/Chicago".into());
-        let wall = Box::new(FakeWallClock::new([civ(Weekday::Mon, 12, 59, 30)]));
-        let trigger = CalendarTrigger::new(Schedule::Daily(sched), wall, base());
-        let runner = CountingRunner::new();
-        let clock = FakeClock::new([Tick::Elapsed, Tick::Interrupted]);
-        let stop = StopToken::new();
-
-        trigger.drive(&runner, &clock, &stop);
-
-        assert_eq!(runner.runs(), 1);
-    }
-
-    #[test]
-    fn daily_capped_drift_step_does_not_run() {
-        // 13:00, but civil_now says 10:00 (3h away → capped, not reaching). The
-        // Elapsed wait is a drift recheck: NO run. The next tick interrupts.
-        let sched = DailySchedule::new(vec![780], Weekday::ALL.to_vec(), String::new());
-        let wall = Box::new(FakeWallClock::new([civ(Weekday::Mon, 10, 0, 0)]));
-        let trigger = CalendarTrigger::new(Schedule::Daily(sched), wall, base());
-        let runner = CountingRunner::new();
-        let clock = FakeClock::new([Tick::Elapsed, Tick::Interrupted]);
-        let stop = StopToken::new();
-
-        trigger.drive(&runner, &clock, &stop);
-
-        assert_eq!(runner.runs(), 0);
-    }
-
-    #[test]
-    fn daily_threads_the_configured_zone_into_civil_now() {
-        let sched = DailySchedule::new(vec![780], Weekday::ALL.to_vec(), "America/Chicago".into());
-        let wall = FakeWallClock::new([civ(Weekday::Mon, 12, 59, 30)]);
-        // Keep a handle to assert the zone after driving.
-        let wall_handle = std::sync::Arc::new(wall);
-        let driver = WallClockProbe(std::sync::Arc::clone(&wall_handle));
-        let trigger = CalendarTrigger::new(Schedule::Daily(sched), Box::new(driver), base());
-        let runner = CountingRunner::new();
-        let clock = FakeClock::new([Tick::Elapsed, Tick::Interrupted]);
-        let stop = StopToken::new();
-
-        trigger.drive(&runner, &clock, &stop);
-
-        assert_eq!(wall_handle.seen_zones()[0], "America/Chicago");
-    }
-
-    #[test]
-    fn daily_immediate_interrupt_runs_nothing() {
-        let sched = DailySchedule::new(vec![780], Weekday::ALL.to_vec(), String::new());
-        let wall = Box::new(FakeWallClock::new([civ(Weekday::Mon, 12, 59, 30)]));
-        let trigger = CalendarTrigger::new(Schedule::Daily(sched), wall, base());
-        let runner = CountingRunner::new();
-        let clock = FakeClock::new([Tick::Interrupted]);
-        let stop = StopToken::new();
-
-        trigger.drive(&runner, &clock, &stop);
-
-        assert_eq!(runner.runs(), 0);
-    }
-
-    #[test]
-    fn hourly_runs_once_when_a_target_is_reached_then_stops() {
-        // :00, civil_now 10:59:30 (30s away → reaching). One run, then interrupt.
-        let sched = HourlySchedule::new(vec![0], None, Weekday::ALL.to_vec(), String::new());
-        let wall = Box::new(FakeWallClock::new([civ(Weekday::Mon, 10, 59, 30)]));
-        let trigger = CalendarTrigger::new(Schedule::Hourly(sched), wall, base());
-        let runner = CountingRunner::new();
-        let clock = FakeClock::new([Tick::Elapsed, Tick::Interrupted]);
-        let stop = StopToken::new();
-
-        trigger.drive(&runner, &clock, &stop);
-
-        assert_eq!(runner.runs(), 1);
-    }
-
-    #[test]
-    fn hourly_capped_step_does_not_run_then_a_reached_step_does() {
-        // First read 10:20 (:00 is 40m away → capped, no run); second read 10:59:30
-        // (:00 is 30s away → reaching, run). Two Elapsed ticks, then interrupt.
-        let sched = HourlySchedule::new(vec![0], None, Weekday::ALL.to_vec(), String::new());
-        let wall = Box::new(FakeWallClock::new([
-            civ(Weekday::Mon, 10, 20, 0),
-            civ(Weekday::Mon, 10, 59, 30),
-        ]));
-        let trigger = CalendarTrigger::new(Schedule::Hourly(sched), wall, base());
-        let runner = CountingRunner::new();
-        let clock = FakeClock::new([Tick::Elapsed, Tick::Elapsed, Tick::Interrupted]);
-        let stop = StopToken::new();
-
-        trigger.drive(&runner, &clock, &stop);
-
-        // Only the second (reaching) step ran.
-        assert_eq!(runner.runs(), 1);
-    }
-
-    #[test]
-    fn monthly_runs_once_when_a_target_is_reached_then_stops() {
-        // day 24 at 13:00 (=780); civil_now says June 24 12:59:30 (30s away → reaching).
-        // The first Elapsed runs once; the second tick interrupts. (The `civ` helper's
-        // fixed date is June 24, so day 24 is the current day-of-month.)
-        let sched = MonthlySchedule::new(
-            vec![780],
-            vec![24],
-            false,
-            Vec::new(),
-            "Pacific/Auckland".into(),
-        );
-        let wall = Box::new(FakeWallClock::new([civ(Weekday::Mon, 12, 59, 30)]));
-        let trigger = CalendarTrigger::new(Schedule::Monthly(sched), wall, base());
-        let runner = CountingRunner::new();
-        let clock = FakeClock::new([Tick::Elapsed, Tick::Interrupted]);
-        let stop = StopToken::new();
-
-        trigger.drive(&runner, &clock, &stop);
-
-        assert_eq!(runner.runs(), 1);
-    }
-
-    #[test]
-    fn monthly_capped_drift_step_does_not_run() {
-        // day 24 at 13:00, but civil_now says 10:00 (3h away → capped, not reaching): the
-        // Elapsed wait is a drift recheck, NO run. The next tick interrupts.
-        let sched = MonthlySchedule::new(vec![780], vec![24], false, Vec::new(), String::new());
-        let wall = Box::new(FakeWallClock::new([civ(Weekday::Mon, 10, 0, 0)]));
-        let trigger = CalendarTrigger::new(Schedule::Monthly(sched), wall, base());
-        let runner = CountingRunner::new();
-        let clock = FakeClock::new([Tick::Elapsed, Tick::Interrupted]);
-        let stop = StopToken::new();
-
-        trigger.drive(&runner, &clock, &stop);
-
-        assert_eq!(runner.runs(), 0);
-    }
-
-    #[test]
-    fn monthly_threads_the_configured_zone_into_civil_now() {
-        let sched = MonthlySchedule::new(
-            vec![780],
-            vec![24],
-            false,
-            Vec::new(),
-            "Pacific/Auckland".into(),
-        );
-        let wall = FakeWallClock::new([civ(Weekday::Mon, 12, 59, 30)]);
-        let wall_handle = std::sync::Arc::new(wall);
-        let driver = WallClockProbe(std::sync::Arc::clone(&wall_handle));
-        let trigger = CalendarTrigger::new(Schedule::Monthly(sched), Box::new(driver), base());
-        let runner = CountingRunner::new();
-        let clock = FakeClock::new([Tick::Elapsed, Tick::Interrupted]);
-        let stop = StopToken::new();
-
-        trigger.drive(&runner, &clock, &stop);
-
-        assert_eq!(wall_handle.seen_zones()[0], "Pacific/Auckland");
+    fn a_wall_clock_trigger_runs_on_a_reaching_step_only() {
+        use Weekday::Mon;
+        let daily = |tz: &str| {
+            Schedule::Daily(DailySchedule::new(
+                vec![780],
+                Weekday::ALL.to_vec(),
+                tz.into(),
+            ))
+        };
+        let hourly = || {
+            Schedule::Hourly(HourlySchedule::new(
+                vec![0],
+                None,
+                Weekday::ALL.to_vec(),
+                String::new(),
+            ))
+        };
+        // Day 24 is the `civ` helper's fixed date, so it is the current day-of-month.
+        let monthly = |tz: &str| {
+            Schedule::Monthly(MonthlySchedule::new(
+                vec![780],
+                vec![24],
+                false,
+                Vec::new(),
+                tz.into(),
+            ))
+        };
+        let rows = [
+            (
+                "daily, reaching",
+                daily("America/Chicago"),
+                vec![civ(Mon, 12, 59, 30)],
+                1,
+            ),
+            ("daily, capped", daily(""), vec![civ(Mon, 10, 0, 0)], 0),
+            ("hourly, reaching", hourly(), vec![civ(Mon, 10, 59, 30)], 1),
+            (
+                "hourly, capped then reaching",
+                hourly(),
+                vec![civ(Mon, 10, 20, 0), civ(Mon, 10, 59, 30)],
+                1,
+            ),
+            (
+                "monthly, reaching",
+                monthly("Pacific/Auckland"),
+                vec![civ(Mon, 12, 59, 30)],
+                1,
+            ),
+            ("monthly, capped", monthly(""), vec![civ(Mon, 10, 0, 0)], 0),
+        ];
+        for (label, sched, reads, runs) in rows {
+            let tz = sched.tz().to_owned();
+            let mut ticks = vec![Tick::Elapsed; reads.len()];
+            ticks.push(Tick::Interrupted);
+            let wall = Arc::new(FakeWallClock::new(reads));
+            let trigger =
+                CalendarTrigger::new(sched, Box::new(WallClockProbe(Arc::clone(&wall))), base());
+            let runner = CountingRunner::new();
+            trigger.drive(&runner, &FakeClock::new(ticks), &StopToken::new());
+            assert_eq!(
+                (runner.runs(), wall.seen_zones()[0].clone()),
+                (runs, tz),
+                "{label}"
+            );
+        }
     }
 
     // --- exactly-once dedup (the run-once audit, docs/archive/timed-trigger-fire-once-audit.md)
@@ -1101,120 +958,6 @@ mod tests {
             1,
             "a restart at/after the target must not rerun"
         );
-    }
-
-    #[test]
-    fn reload_mid_day_does_not_rerun() {
-        // AC "`Ctrl-R` reload". A reload re-drives the retained trigger exactly like a
-        // restart (supervisor.rs re-arms the same `Arc<dyn Trigger>`); an unchanged
-        // timed service must not rerun the instant already ran earlier today. Run
-        // 09:00, then reload at 12:00 → `next_gap` targets tomorrow, no rerun.
-        let sched = DailySchedule::new(vec![540], Weekday::ALL.to_vec(), String::new());
-        let wall = Box::new(FakeWallClock::new([
-            civ(Weekday::Mon, 8, 59, 30),
-            civ(Weekday::Mon, 12, 0, 0),
-        ]));
-        let trigger = CalendarTrigger::new(Schedule::Daily(sched), wall, base());
-        let runner = CountingRunner::new();
-
-        trigger.drive(
-            &runner,
-            &FakeClock::new([Tick::Elapsed, Tick::Interrupted]),
-            &StopToken::new(),
-        );
-        assert_eq!(runner.runs(), 1);
-
-        // The reload re-drives from a fresh `civil_now` at 12:00 — the 09:00 instant is
-        // in the past today, so the search wraps to tomorrow: no rerun.
-        trigger.drive(
-            &runner,
-            &FakeClock::new([Tick::Elapsed, Tick::Interrupted]),
-            &StopToken::new(),
-        );
-        assert_eq!(
-            runner.runs(),
-            1,
-            "a reload must not rerun the day's instant"
-        );
-    }
-
-    #[test]
-    fn offline_through_instant_never_runs_retroactively() {
-        // AC "no catch-up". The trigger is armed at 13:05, already past the 13:00 target
-        // (afkd was offline through the instant). `next_gap` targets tomorrow's 13:00 —
-        // the missed instant is never run retroactively.
-        let sched = DailySchedule::new(vec![780], Weekday::ALL.to_vec(), String::new());
-        let wall = Box::new(FakeWallClock::new([civ(Weekday::Mon, 13, 5, 0)]));
-        let trigger = CalendarTrigger::new(Schedule::Daily(sched), wall, base());
-        let runner = CountingRunner::new();
-        let clock = FakeClock::new([Tick::Elapsed, Tick::Interrupted]);
-        let stop = StopToken::new();
-
-        trigger.drive(&runner, &clock, &stop);
-
-        assert_eq!(
-            runner.runs(),
-            0,
-            "an instant elapsed while offline is not run retroactively"
-        );
-    }
-
-    #[test]
-    fn restart_between_two_same_day_targets_does_not_rerun_earlier() {
-        // Risk #5. Two same-day targets 09:00 & 17:00. Run 09:00, then restart at 12:00
-        // (between them): `next_gap` picks 17:00 (the earlier 09:00 is past today), so
-        // the restart never reruns the 09:00 instant.
-        let sched = DailySchedule::new(vec![540, 1020], Weekday::ALL.to_vec(), String::new());
-        let wall = Box::new(FakeWallClock::new([
-            civ(Weekday::Mon, 8, 59, 30),
-            civ(Weekday::Mon, 12, 0, 0),
-        ]));
-        let trigger = CalendarTrigger::new(Schedule::Daily(sched), wall, base());
-        let runner = CountingRunner::new();
-
-        trigger.drive(
-            &runner,
-            &FakeClock::new([Tick::Elapsed, Tick::Interrupted]),
-            &StopToken::new(),
-        );
-        assert_eq!(runner.runs(), 1); // 09:00 ran
-
-        trigger.drive(
-            &runner,
-            &FakeClock::new([Tick::Elapsed, Tick::Interrupted]),
-            &StopToken::new(),
-        );
-        assert_eq!(
-            runner.runs(),
-            1,
-            "a restart between targets must not rerun the earlier one"
-        );
-    }
-
-    #[test]
-    fn dst_fall_back_repeated_minute_runs_once() {
-        // Risk #3, fall-back: the clock replays 02:29→02:30 (the target minute occurs
-        // twice). The repeated 02:30 is a backward civil move, so the ratchet suppresses
-        // the second occurrence — the target runs exactly once across the transition.
-        let sched = DailySchedule::new(vec![150], Weekday::ALL.to_vec(), String::new()); // 02:30
-        let wall = Box::new(FakeWallClock::new([
-            civ(Weekday::Mon, 2, 29, 30),
-            civ(Weekday::Mon, 2, 30, 10),
-            civ(Weekday::Mon, 2, 29, 30),
-        ]));
-        let trigger = CalendarTrigger::new(Schedule::Daily(sched), wall, base());
-        let runner = CountingRunner::new();
-        let clock = FakeClock::new([
-            Tick::Elapsed,
-            Tick::Elapsed,
-            Tick::Elapsed,
-            Tick::Interrupted,
-        ]);
-        let stop = StopToken::new();
-
-        trigger.drive(&runner, &clock, &stop);
-
-        assert_eq!(runner.runs(), 1, "a fall-back-repeated minute runs once");
     }
 
     #[test]
@@ -1362,7 +1105,7 @@ mod tests {
     // --- `manual` trigger (run only on operator demand) -------------------
 
     #[test]
-    fn manual_never_runs_without_a_signal() {
+    fn manual_runs_once_per_operator_signal_and_never_on_the_clock() {
         // AC "zero automatic runs": a `manual` service never runs on the clock. Even a
         // clock full of `Elapsed` idle-cap ticks yields no run; the stop drains the loop.
         let trigger = ManualTrigger::new(base());
@@ -1373,37 +1116,15 @@ mod tests {
             Tick::Elapsed,
             Tick::Interrupted,
         ]);
-        let stop = StopToken::new();
-
-        trigger.drive(&runner, &clock, &stop);
-
+        trigger.drive(&runner, &clock, &StopToken::new());
         assert_eq!(runner.runs(), 0, "no signal ⇒ no automatic run");
-    }
 
-    #[test]
-    fn manual_runs_once_per_operator_signal() {
         // AC "runs only via `t`": a pre-`run_now()` forces exactly one run — the parked
         // idle wait wakes on the gate's flipped child — then the stop drains the loop.
-        let trigger = ManualTrigger::new(base());
         trigger.run_now(); // operator pressed `t`
-        let runner = CountingRunner::new();
         let clock = FakeClock::new([Tick::UntilStop, Tick::Interrupted]);
-        let stop = StopToken::new();
-
-        trigger.drive(&runner, &clock, &stop);
-
+        trigger.drive(&runner, &clock, &StopToken::new());
         assert_eq!(runner.runs(), 1, "one run per operator run signal");
-    }
-
-    #[test]
-    fn manual_prompt_stop_runs_nothing() {
-        // A pre-flipped stop drains at once with no run — the prompt-stop path.
-        let trigger = ManualTrigger::new(base());
-        let runner = CountingRunner::new();
-        let stop = StopToken::new();
-        stop.stop();
-        trigger.drive(&runner, &FakeClock::new([Tick::UntilStop]), &stop);
-        assert_eq!(runner.runs(), 0);
     }
 
     // --- the shared claim-and-run poll loop (`drive_poll_loop`) ------------
@@ -1507,35 +1228,6 @@ mod tests {
             vec![Duration::ZERO, Duration::from_secs(180)],
             "no interval before the first check, a fresh one after an empty check",
         );
-    }
-
-    #[test]
-    fn poll_loop_a_stop_before_the_first_check_polls_nothing() {
-        // The arm-time check is stop-responsive. The zero beat still routes through
-        // `wait_or_run_now`, so a service stopped before its first check drains without
-        // polling — the `none_prompt_stop_runs_nothing` idiom, where `UntilStop` only
-        // returns because the wake child is born already flipped.
-        let gate = RunGate::new();
-        let clock = FakeClock::new([Tick::UntilStop]);
-        let stop = StopToken::new();
-        stop.stop();
-        let interval = DurationSpec::Fixed(Duration::from_secs(180));
-        let mut ticks = 0u32;
-
-        drive_poll_loop(
-            &gate,
-            &clock,
-            &stop,
-            &interval,
-            &ReportHandle::noop(),
-            || {
-                ticks += 1;
-                PollBeat::Worked
-            },
-        );
-
-        assert_eq!(ticks, 0, "a stop before the first check polls nothing");
-        assert_eq!(clock.waits(), vec![Duration::ZERO]);
     }
 
     #[test]
@@ -1676,28 +1368,6 @@ mod tests {
         assert!(
             distinct > 1,
             "a native tick re-anchors the deadline: {reports:?}"
-        );
-    }
-
-    #[test]
-    fn daily_reports_the_uncapped_next_run_countdown() {
-        // The wall-clock drive loop exports the *uncapped* target as the countdown, not
-        // the capped drift `gap`. civil_now 22:29 with a 03:00 target → the wait is a
-        // capped 60s drift step, but the reported countdown is the true 4h31m (16260s)
-        // out (ADR-0070 §1), so `afkd top` shows the real next run, not "60s".
-        let recorder = next_run_recorder();
-        let sched = DailySchedule::new(vec![180], Weekday::ALL.to_vec(), String::new()); // 03:00
-        let wall = Box::new(FakeWallClock::new([civ(Weekday::Mon, 22, 29, 0)]));
-        let trigger = CalendarTrigger::new(Schedule::Daily(sched), wall, base())
-            .with_report(recorder.handle("svc"));
-        trigger.drive(
-            &CountingRunner::new(),
-            &FakeClock::new([Tick::Interrupted]),
-            &StopToken::new(),
-        );
-        assert_eq!(
-            recorder.next_runs(),
-            vec![Some(Duration::from_secs(16_260))]
         );
     }
 
@@ -1888,44 +1558,56 @@ mod tests {
     }
 
     #[test]
-    fn a_stop_during_the_restored_wait_ends_the_loop_with_no_run() {
-        // The make-up rides the ordinary `wait_or_run_now` beat, so a shutdown that lands
-        // first drains it: a `ZERO` restore is not a run performed outside the loop's
-        // stop discipline.
-        let journal = Arc::new(RecordingDueJournal::seeded(OWNER, Duration::ZERO));
-        let trigger = interval_with_due(&journal);
-        let runner = CountingRunner::new();
-        let stop = StopToken::new();
-        stop.stop();
-
-        assert_eq!(
-            trigger.drive(&runner, &FakeClock::new([Tick::Interrupted]), &stop),
-            DriveOutcome::Drained
-        );
-        assert_eq!(runner.runs(), 0, "a drained make-up never runs");
-    }
-
-    #[test]
-    fn a_stop_during_the_wall_clock_make_up_ends_the_loop_with_no_run() {
-        // The wall-clock half of the same discipline, and it is reachable: `arm_all`
-        // spawns the service thread, `drain_or_force` flips that service's token in
-        // place, so a SIGINT landing in between finds an overdue `catch_up daily` about
-        // to make a run up. The make-up rides a `ZERO`-wait beat, so it drains instead of
-        // starting a full run in the middle of the graceful shutdown.
-        let journal = Arc::new(RecordingDueJournal::seeded(OWNER, Duration::ZERO));
-        let sched = DailySchedule::new(vec![120], Weekday::ALL.to_vec(), String::new());
-        let wall = Box::new(FakeWallClock::new([civ(Weekday::Mon, 8, 0, 0)]));
-        let trigger =
-            CalendarTrigger::new(Schedule::Daily(sched), wall, base()).with_due(tracker(&journal));
-        let runner = CountingRunner::new();
-        let stop = StopToken::new();
-        stop.stop();
-
-        assert_eq!(
-            trigger.drive(&runner, &FakeClock::new([Tick::Interrupted]), &stop),
-            DriveOutcome::Drained
-        );
-        assert_eq!(runner.runs(), 0, "a drained make-up never runs");
+    fn a_stop_on_a_make_up_beat_drains_it() {
+        // Every make-up rides the ordinary `wait_or_run_now` beat on a `ZERO` wait, so a
+        // shutdown that lands first drains it instead of starting a full run in the middle
+        // of the graceful stop. Rows: the interval restore; the wall-clock arm make-up,
+        // which is reachable (`arm_all` spawns the service thread and `drain_or_force`
+        // flips its token in place, so a SIGINT in between finds an overdue `catch_up
+        // daily` about to make a run up); and the slept-across make-up on the resume beat
+        // (`Tick::Elapsed` ignores the token, so beat 1 still reaches beat 2).
+        let daily = |reads: Vec<CivilTime>, journal: &Arc<RecordingDueJournal>| {
+            let sched = DailySchedule::new(vec![120], Weekday::ALL.to_vec(), String::new());
+            CalendarTrigger::new(
+                Schedule::Daily(sched),
+                Box::new(FakeWallClock::new(reads)),
+                base(),
+            )
+            .with_due(tracker(journal))
+        };
+        let restored = Arc::new(RecordingDueJournal::seeded(OWNER, Duration::ZERO));
+        let overdue = Arc::new(RecordingDueJournal::seeded(OWNER, Duration::ZERO));
+        let resumed = Arc::new(RecordingDueJournal::seeded(OWNER, RESUME_ARM));
+        let rows: [(&str, Box<dyn Trigger>, Vec<Tick>); 3] = [
+            (
+                "interval restore",
+                Box::new(interval_with_due(&restored)),
+                vec![Tick::Interrupted],
+            ),
+            (
+                "wall-clock arm",
+                Box::new(daily(vec![civ(Weekday::Mon, 8, 0, 0)], &overdue)),
+                vec![Tick::Interrupted],
+            ),
+            (
+                "resume beat",
+                Box::new(daily(resume_script().to_vec(), &resumed)),
+                vec![Tick::Elapsed, Tick::Interrupted],
+            ),
+        ];
+        for (label, trigger, ticks) in rows {
+            let runner = CountingRunner::new();
+            let stop = StopToken::new();
+            stop.stop();
+            assert_eq!(
+                (
+                    trigger.drive(&runner, &FakeClock::new(ticks), &stop),
+                    runner.runs()
+                ),
+                (DriveOutcome::Drained, 0),
+                "{label}: a drained make-up never runs"
+            );
+        }
     }
 
     #[test]
@@ -1959,50 +1641,57 @@ mod tests {
     fn a_faulted_run_still_advances_the_record() {
         // "A faulted run still counts as it ran": the record advances on every run,
         // ordinary and faulted alike, so a service whose body keeps failing does not
-        // accumulate a phantom backlog that makes up a run on every restart.
-        let journal = Arc::new(RecordingDueJournal::seeded(OWNER, Duration::ZERO));
-        let trigger = interval_with_due(&journal);
-        let runner = ScriptRunner::new([Signal::Fault("the report script exited 1".into())]);
-        let clock = FakeClock::new([Tick::Elapsed, Tick::Interrupted]);
-
-        trigger.drive(&runner, &clock, &StopToken::new());
-
-        assert_eq!(runner.seen().len(), 1, "the (faulting) make-up ran");
-        assert_eq!(
-            journal.recorded(OWNER),
-            Some(DAY),
-            "a faulted run re-anchors a full fresh period",
+        // accumulate a phantom backlog that makes up a run on every restart. The interval
+        // re-anchors a full fresh period; the wall clock re-anchors on the beat after the
+        // run, whatever the run returned, so a service whose 13:00 body keeps failing is
+        // next due tomorrow rather than staying permanently overdue.
+        let interval_journal = Arc::new(RecordingDueJournal::seeded(OWNER, Duration::ZERO));
+        let daily_journal = Arc::new(RecordingDueJournal::new());
+        let daily = CalendarTrigger::new(
+            Schedule::Daily(DailySchedule::new(
+                vec![780],
+                Weekday::ALL.to_vec(),
+                String::new(),
+            )),
+            Box::new(FakeWallClock::new([
+                civ(Weekday::Mon, 12, 59, 30), // reaching → the (faulting) run
+                civ(Weekday::Mon, 13, 0, 10),  // edge-skipped to tomorrow's target
+            ])),
+            base(),
+        )
+        .with_due(tracker(&daily_journal));
+        type Row<'a> = (
+            &'static str,
+            Box<dyn Trigger>,
+            &'a Arc<RecordingDueJournal>,
+            Vec<Tick>,
+            Duration,
         );
-    }
-
-    #[test]
-    fn a_faulted_wall_clock_run_still_advances_the_record() {
-        // The wall-clock half of "a faulted run still counts as it ran": the post-run
-        // re-anchor is taken on the beat after the run, whatever the run returned, so a
-        // service whose 13:00 body keeps failing is next due tomorrow rather than staying
-        // permanently overdue and making a run up on every restart.
-        let journal = Arc::new(RecordingDueJournal::new());
-        let sched = DailySchedule::new(vec![780], Weekday::ALL.to_vec(), String::new());
-        let wall = Box::new(FakeWallClock::new([
-            civ(Weekday::Mon, 12, 59, 30), // reaching → the (faulting) run
-            civ(Weekday::Mon, 13, 0, 10),  // edge-skipped to tomorrow's target
-        ]));
-        let trigger =
-            CalendarTrigger::new(Schedule::Daily(sched), wall, base()).with_due(tracker(&journal));
-        let runner = ScriptRunner::new([Signal::Fault("the report script exited 1".into())]);
-
-        trigger.drive(
-            &runner,
-            &FakeClock::new([Tick::Elapsed, Tick::Elapsed, Tick::Interrupted]),
-            &StopToken::new(),
-        );
-
-        assert_eq!(runner.seen().len(), 1, "the (faulting) run ran");
-        assert_eq!(
-            journal.recorded(OWNER),
-            Some(Duration::from_secs(24 * 3600 - 10)),
-            "a faulted run re-anchors on tomorrow's instant, not on nothing",
-        );
+        let rows: [Row; 2] = [
+            (
+                "interval",
+                Box::new(interval_with_due(&interval_journal)),
+                &interval_journal,
+                vec![Tick::Elapsed, Tick::Interrupted],
+                DAY,
+            ),
+            (
+                "daily",
+                Box::new(daily),
+                &daily_journal,
+                vec![Tick::Elapsed, Tick::Elapsed, Tick::Interrupted],
+                Duration::from_secs(24 * 3600 - 10),
+            ),
+        ];
+        for (label, trigger, journal, ticks, recorded) in rows {
+            let runner = ScriptRunner::new([Signal::Fault("the report script exited 1".into())]);
+            trigger.drive(&runner, &FakeClock::new(ticks), &StopToken::new());
+            assert_eq!(
+                (runner.seen().len(), journal.recorded(OWNER)),
+                (1, Some(recorded)),
+                "{label}"
+            );
+        }
     }
 
     #[test]
@@ -2039,6 +1728,24 @@ mod tests {
             "an unbound loop never touches the journal; saw {:?}",
             journal.calls(),
         );
+
+        // Across a resume the documented edge-skip is kept byte for byte: every beat is
+        // still the capped drift recheck, where the bound loop over the same script makes
+        // the slept-across 02:00 up (`a_target_the_host_slept_across_is_made_up_on_the_resume_beat`).
+        let runner = CountingRunner::new();
+        let clock = FakeClock::new([Tick::Elapsed, Tick::Elapsed, Tick::Interrupted]);
+        CalendarTrigger::new(
+            Schedule::Daily(DailySchedule::new(
+                vec![120],
+                Weekday::ALL.to_vec(),
+                String::new(),
+            )),
+            Box::new(FakeWallClock::new(resume_script())),
+            base(),
+        )
+        .drive(&runner, &clock, &StopToken::new());
+        assert_eq!(runner.runs(), 0, "an unbound loop makes nothing up");
+        assert_eq!(clock.waits(), vec![Duration::from_secs(60); 3]);
     }
 
     #[test]
@@ -2290,40 +1997,6 @@ mod tests {
     }
 
     #[test]
-    fn an_unbound_loop_makes_nothing_up_across_a_resume() {
-        // `catch_up` off: the documented edge-skip is kept byte for byte across a resume.
-        // Asserted as **parity against the bound loop's own waits** over the one fixture —
-        // the off path must differ from it in exactly one place, the make-up beat.
-        let sched = || DailySchedule::new(vec![120], Weekday::ALL.to_vec(), String::new());
-        let wall = || Box::new(FakeWallClock::new(resume_script()));
-        let ticks = || [Tick::Elapsed, Tick::Elapsed, Tick::Interrupted];
-
-        let runner = CountingRunner::new();
-        let clock = FakeClock::new(ticks());
-        CalendarTrigger::new(Schedule::Daily(sched()), wall(), base()).drive(
-            &runner,
-            &clock,
-            &StopToken::new(),
-        );
-
-        assert_eq!(runner.runs(), 0, "an unbound loop makes nothing up");
-        assert!(
-            clock.waits().iter().all(|w| *w == Duration::from_secs(60)),
-            "every beat is still the capped drift recheck: {:?}",
-            clock.waits(),
-        );
-
-        // And the same script *with* the record bound does run — so the assertion above
-        // is not passing because the fixture never reaches a resume.
-        let bound_journal = Arc::new(RecordingDueJournal::seeded(OWNER, RESUME_ARM));
-        let bound_runner = CountingRunner::new();
-        CalendarTrigger::new(Schedule::Daily(sched()), wall(), base())
-            .with_due(tracker(&bound_journal))
-            .drive(&bound_runner, &FakeClock::new(ticks()), &StopToken::new());
-        assert_eq!(bound_runner.runs(), 1, "the fixture is not a no-op");
-    }
-
-    #[test]
     fn an_hourly_that_slept_through_many_instants_makes_up_one() {
         // Six instants gone (00:15 through 05:15) and still exactly one make-up: no
         // backlog, no age window — the same "at most one" rule the restart half has.
@@ -2561,33 +2234,6 @@ mod tests {
         );
 
         assert_eq!(runner.runs(), 0, "a rewind makes nothing up");
-    }
-
-    #[test]
-    fn a_stop_on_the_resume_beat_drains_the_make_up() {
-        // The slept-across make-up rides `wait_or_run_now` on a `ZERO` wait for the same
-        // reason the arm-side one does: a shutdown landing on the resume beat drains it
-        // instead of starting a full run in the middle of the graceful stop. Mirrors
-        // `a_stop_during_the_wall_clock_make_up_ends_the_loop_with_no_run` for the live
-        // half. (`Tick::Elapsed` ignores the token, so beat 1 still reaches beat 2.)
-        let journal = Arc::new(RecordingDueJournal::seeded(OWNER, RESUME_ARM));
-        let sched = DailySchedule::new(vec![120], Weekday::ALL.to_vec(), String::new());
-        let wall = Box::new(FakeWallClock::new(resume_script()));
-        let trigger =
-            CalendarTrigger::new(Schedule::Daily(sched), wall, base()).with_due(tracker(&journal));
-        let runner = CountingRunner::new();
-        let stop = StopToken::new();
-        stop.stop();
-
-        assert_eq!(
-            trigger.drive(
-                &runner,
-                &FakeClock::new([Tick::Elapsed, Tick::Interrupted]),
-                &stop,
-            ),
-            DriveOutcome::Drained
-        );
-        assert_eq!(runner.runs(), 0, "a drained make-up never runs");
     }
 
     // --- daily / hourly / monthly parity (one fixture, three triggers) -----

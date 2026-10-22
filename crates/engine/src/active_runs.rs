@@ -74,39 +74,50 @@ impl ActiveRuns {
 mod tests {
     use super::*;
 
+    /// Each row registers then deregisters `(service, token)` pairs in order, and reads
+    /// `tokens_for` per service after: a deregister removes only the first matching token,
+    /// touches no other service, and is a no-op for a service that never registered.
     #[test]
-    fn tokens_for_reads_a_registered_run() {
-        let runs = ActiveRuns::new();
-        assert!(runs.tokens_for("svc").is_empty());
-        runs.register("svc", "tok-1");
-        assert_eq!(runs.tokens_for("svc"), vec!["tok-1".to_string()]);
-    }
-
-    #[test]
-    fn deregister_removes_only_the_first_matching_token() {
-        let runs = ActiveRuns::new();
-        runs.register("svc", "tok");
-        runs.register("svc", "tok");
-        runs.deregister("svc", "tok");
-        assert_eq!(runs.tokens_for("svc"), vec!["tok".to_string()]);
-        runs.deregister("svc", "tok");
-        assert!(runs.tokens_for("svc").is_empty());
-    }
-
-    #[test]
-    fn services_are_isolated() {
-        let runs = ActiveRuns::new();
-        runs.register("a", "tok-a");
-        runs.register("b", "tok-b");
-        runs.deregister("a", "tok-a");
-        assert!(runs.tokens_for("a").is_empty());
-        assert_eq!(runs.tokens_for("b"), vec!["tok-b".to_string()]);
-    }
-
-    #[test]
-    fn deregister_of_an_unknown_service_is_a_noop() {
-        let runs = ActiveRuns::new();
-        runs.deregister("ghost", "tok"); // must not panic
-        assert!(runs.tokens_for("ghost").is_empty());
+    fn deregister_removes_one_matching_token_of_its_own_service() {
+        type Pairs = &'static [(&'static str, &'static str)];
+        type Tokens = &'static [(&'static str, &'static [&'static str])];
+        let rows: &[(&str, Pairs, Pairs, Tokens)] = &[
+            (
+                "a twice-registered token leaves one copy",
+                &[("svc", "tok"), ("svc", "tok")],
+                &[("svc", "tok")],
+                &[("svc", &["tok"])],
+            ),
+            (
+                "the second deregister empties it",
+                &[("svc", "tok"), ("svc", "tok")],
+                &[("svc", "tok"), ("svc", "tok")],
+                &[("svc", &[])],
+            ),
+            (
+                "services are isolated",
+                &[("a", "tok-a"), ("b", "tok-b")],
+                &[("a", "tok-a")],
+                &[("a", &[]), ("b", &["tok-b"])],
+            ),
+            (
+                "an unknown service is a no-op",
+                &[],
+                &[("ghost", "tok")],
+                &[("ghost", &[])],
+            ),
+        ];
+        for (label, registered, deregistered, expect) in rows {
+            let runs = ActiveRuns::new();
+            for (svc, tok) in *registered {
+                runs.register(svc, tok);
+            }
+            for (svc, tok) in *deregistered {
+                runs.deregister(svc, tok);
+            }
+            for (svc, tokens) in *expect {
+                assert_eq!(runs.tokens_for(svc), tokens.to_vec(), "{label}: {svc}");
+            }
+        }
     }
 }

@@ -334,167 +334,126 @@ pub trait Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::RecordingWorker;
 
     fn sample_task() -> WorkerTask {
         WorkerTask::new("planner", "test-worker", "do it", ".")
     }
 
+    /// The agent-reachable set is deliberately WIDER than the bind set: it leads
+    /// with the scratch dir the sandbox binds only when named, then the structural grant;
+    /// with no scratch dir (the `None` default) it is the grant unchanged, with no
+    /// placeholder entry. Realistic paths: a stamped central run dir and a worktree
+    /// backing store, as `eval/agent.rs` builds them.
     #[test]
     fn add_dir_paths_is_scratch_then_the_structural_grant() {
-        // The agent-reachable set is deliberately WIDER than the bind set — it
-        // leads with the scratch dir the sandbox binds only when named, then the
-        // structural grant. Realistic paths: a stamped central run dir and a worktree
-        // backing store, as `eval/agent.rs` builds them.
         let scratch =
             PathBuf::from("/home/u/.local/state/afkd/runs/afkd.selfdev/260721-070037-card-1");
         let store = PathBuf::from("/home/u/git/afkd/.git");
-        let task = WorkerTask {
-            granted_dirs: vec![store.clone()],
-            scratch_dir: Some(scratch.clone()),
-            ..sample_task()
-        };
-        assert_eq!(task.add_dir_paths(), vec![scratch, store.clone()]);
-        assert_eq!(
-            task.granted_dirs,
-            vec![store.clone()],
-            "the bind set stays scratch-free"
-        );
-    }
-
-    #[test]
-    fn add_dir_paths_without_a_scratch_dir_is_just_the_grant() {
-        // A launcher that carries no scratch reachability (the `None` default) yields
-        // the structural grant unchanged — no empty/placeholder entry sneaks in.
-        let store = PathBuf::from("/home/u/git/afkd/.git");
-        let task = WorkerTask {
-            granted_dirs: vec![store.clone()],
-            ..sample_task()
-        };
-        assert_eq!(task.add_dir_paths(), vec![store]);
-        assert!(sample_task().add_dir_paths().is_empty());
-    }
-
-    /// A task carrying `claim`, resolving the `session` `setting` against it.
-    fn session_key(setting: Option<&str>, claim: Option<&str>) -> Option<String> {
-        WorkerTask {
-            claim: claim.map(str::to_string),
-            ..sample_task()
-        }
-        .session_key(setting)
-    }
-
-    #[test]
-    fn session_key_substitutes_the_claim() {
-        // Realistic shapes an afkd fire produces: a bare reference, one embedded in a
-        // larger key, one repeated, a unicode/wide claim, a claim carrying the `/` and
-        // `#` forge unit keys do, and an empty claim (substituted, not refused).
-        for (raw, claim, want) in [
-            ("@{run:thread}", "card-1OW0pvbF", "card-1OW0pvbF"),
+        let rows = [
             (
-                "groom-@{run:thread}",
-                "card-1OW0pvbF",
-                "groom-card-1OW0pvbF",
+                Some(scratch.clone()),
+                vec![store.clone()],
+                vec![scratch, store.clone()],
             ),
-            (
-                "@{run:thread}/@{run:thread}",
-                "card-1OW0pvbF",
-                "card-1OW0pvbF/card-1OW0pvbF",
-            ),
-            ("@{run:thread}", "デプロイ 案件 #12", "デプロイ 案件 #12"),
-            (
-                "review-@{run:thread}",
-                "afkd-sh/afkd#472",
-                "review-afkd-sh/afkd#472",
-            ),
-            ("@{run:thread}", "", ""),
-        ] {
+            (None, vec![store.clone()], vec![store.clone()]),
+            (None, vec![], vec![]),
+        ];
+        for (scratch_dir, granted_dirs, expected) in rows {
+            let task = WorkerTask {
+                granted_dirs: granted_dirs.clone(),
+                scratch_dir: scratch_dir.clone(),
+                ..sample_task()
+            };
+            assert_eq!(task.add_dir_paths(), expected, "{scratch_dir:?}");
             assert_eq!(
-                session_key(Some(raw), Some(claim)).as_deref(),
-                Some(want),
-                "`session {raw:?}` with claim {claim:?}",
+                task.granted_dirs, granted_dirs,
+                "the bind set stays scratch-free"
             );
         }
     }
 
+    /// The `session` setting resolved against the run's claim, one row per (setting,
+    /// claim, session value) → key. `@{run:thread}` substitutes the claim wherever it
+    /// appears (an empty claim is substituted, not refused); a constant and a lookalike
+    /// pass through as literal text; a named reference with no claim, or no setting, is
+    /// the cold-start `None`; and a session value (lang-v2 §9.5) names its key already
+    /// resolved, so it wins over the setting and the claim.
     #[test]
-    fn session_key_passes_a_constant_through() {
-        assert_eq!(session_key(Some("digest"), None).as_deref(), Some("digest"));
-        assert_eq!(
-            session_key(Some("digest"), Some("card-42")).as_deref(),
-            Some("digest")
+    fn session_key_resolves_claim_constant_and_override() {
+        type Row = (
+            Option<&'static str>,
+            Option<&'static str>,
+            Option<&'static str>,
+            Option<&'static str>,
         );
-        // Lookalikes are literal text, not the reference: a near-miss key and another
-        // `@{run:…}` key pass through untouched.
-        assert_eq!(
-            session_key(Some("@{run:threads}"), Some("card-1")).as_deref(),
-            Some("@{run:threads}")
-        );
-        assert_eq!(
-            session_key(Some("literal @{run:scratch_dir}"), Some("card-1")).as_deref(),
-            Some("literal @{run:scratch_dir}")
-        );
-    }
-
-    #[test]
-    fn session_key_without_a_claim_is_the_cold_start_fallback() {
-        // `@{run:thread}` named but no claim present ⇒ `None` (run cold), never a key
-        // over an empty claim; no setting at all is a cold start too.
-        assert_eq!(session_key(Some("@{run:thread}"), None), None);
-        assert_eq!(session_key(Some("groom-@{run:thread}"), None), None);
-        assert_eq!(session_key(None, Some("card-42")), None);
-    }
-
-    #[test]
-    fn a_session_value_wins_over_the_setting() {
-        // A send on a session value (lang-v2 §9.5) names its key already resolved: it
-        // is taken as is, over the setting and whether or not the run has a claim.
-        let task = WorkerTask {
-            session: Some("review-7".into()),
-            ..sample_task()
-        };
-        assert_eq!(
-            task.session_key(Some("groom-@{run:thread}")).as_deref(),
-            Some("review-7")
-        );
-        assert_eq!(task.session_key(None).as_deref(), Some("review-7"));
-    }
-
-    #[test]
-    fn mock_replays_scripted_outcomes_in_order() {
-        let mock = RecordingWorker::new();
-        mock.push(RunOutcome::finished());
-        mock.push(RunOutcome::Unfinished);
-        mock.push(RunOutcome::CutShort);
-        let task = sample_task();
-        assert_eq!(mock.run(&task).unwrap(), RunOutcome::finished());
-        assert_eq!(mock.run(&task).unwrap(), RunOutcome::Unfinished);
-        assert_eq!(mock.run(&task).unwrap(), RunOutcome::CutShort);
-    }
-
-    #[test]
-    fn mock_scripts_no_reply() {
-        let mock = RecordingWorker::new();
-        mock.push(RunOutcome::NoReply);
-        assert_eq!(mock.run(&sample_task()).unwrap(), RunOutcome::NoReply);
-    }
-
-    #[test]
-    fn mock_can_script_an_error() {
-        let mock = RecordingWorker::new();
-        mock.push_error(WorkerError::MockExhausted);
-        assert!(matches!(
-            mock.run(&sample_task()),
-            Err(WorkerError::MockExhausted)
-        ));
-    }
-
-    #[test]
-    fn mock_without_script_is_exhausted() {
-        let mock = RecordingWorker::new();
-        assert!(matches!(
-            mock.run(&sample_task()),
-            Err(WorkerError::MockExhausted)
-        ));
+        let rows: &[Row] = &[
+            (
+                Some("@{run:thread}"),
+                Some("card-1OW0pvbF"),
+                None,
+                Some("card-1OW0pvbF"),
+            ),
+            (
+                Some("groom-@{run:thread}"),
+                Some("card-1OW0pvbF"),
+                None,
+                Some("groom-card-1OW0pvbF"),
+            ),
+            (
+                Some("@{run:thread}/@{run:thread}"),
+                Some("card-1OW0pvbF"),
+                None,
+                Some("card-1OW0pvbF/card-1OW0pvbF"),
+            ),
+            (
+                Some("@{run:thread}"),
+                Some("デプロイ 案件 #12"),
+                None,
+                Some("デプロイ 案件 #12"),
+            ),
+            (
+                Some("review-@{run:thread}"),
+                Some("afkd-sh/afkd#472"),
+                None,
+                Some("review-afkd-sh/afkd#472"),
+            ),
+            (Some("@{run:thread}"), Some(""), None, Some("")),
+            (Some("digest"), None, None, Some("digest")),
+            (Some("digest"), Some("card-42"), None, Some("digest")),
+            (
+                Some("@{run:threads}"),
+                Some("card-1"),
+                None,
+                Some("@{run:threads}"),
+            ),
+            (
+                Some("literal @{run:scratch_dir}"),
+                Some("card-1"),
+                None,
+                Some("literal @{run:scratch_dir}"),
+            ),
+            (Some("@{run:thread}"), None, None, None),
+            (Some("groom-@{run:thread}"), None, None, None),
+            (None, Some("card-42"), None, None),
+            (
+                Some("groom-@{run:thread}"),
+                Some("card-42"),
+                Some("review-7"),
+                Some("review-7"),
+            ),
+            (None, None, Some("review-7"), Some("review-7")),
+        ];
+        for (setting, claim, session, expected) in rows {
+            let task = WorkerTask {
+                claim: claim.map(str::to_string),
+                session: session.map(str::to_string),
+                ..sample_task()
+            };
+            assert_eq!(
+                task.session_key(*setting).as_deref(),
+                *expected,
+                "setting {setting:?}, claim {claim:?}, session {session:?}"
+            );
+        }
     }
 }

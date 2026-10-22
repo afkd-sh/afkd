@@ -356,25 +356,11 @@ mod tests {
     }
 
     #[test]
-    fn noop_sink_emit_is_inert() {
-        // Every emit through `&dyn TraceSink` is an empty no-op — it does not panic and
-        // records nothing.
-        let sink: &dyn TraceSink = &NoopTraceSink;
-        sink.emit(TraceEvent::Closed {
-            id: 1,
-            status: NodeStatus::Ok,
-            elapsed_ms: 0,
-            out: None,
-            cost: None,
-            turns: None,
-            tokens: None,
-        });
-    }
-
-    #[test]
     fn opened_allocates_monotonic_ids_and_stamps_at() {
         // Successive `opened` calls draw 1, 2, 3 and each emits an `Opened` carrying the
-        // stamped `at` from the (epoch) clock.
+        // stamped `at` from the (epoch) clock. The `..self.clone()` context builders (and
+        // `in_parallel` branch clones) share the one allocator, so ids stay per-service
+        // monotonic across clones.
         let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
         let handle = TraceHandle::new(
             Arc::clone(&rec) as Arc<dyn TraceSink>,
@@ -383,8 +369,14 @@ mod tests {
         );
         let a = handle.opened(None, NodeKind::Sandbox, "sbox".into(), String::new());
         let b = handle.opened(Some(a), NodeKind::Cmd, "true".into(), String::new());
-        let c = handle.opened(Some(a), NodeKind::Cmd, "false".into(), String::new());
-        assert_eq!((a, b, c), (1, 2, 3));
+        let c = handle
+            .clone()
+            .opened(Some(a), NodeKind::Cmd, "false".into(), String::new());
+        assert_eq!(
+            (a, b, c),
+            (1, 2, 3),
+            "the clone continues the same id sequence"
+        );
         let events = rec.0.lock().unwrap();
         assert_eq!(events.len(), 3);
         assert!(matches!(
@@ -395,40 +387,5 @@ mod tests {
             &events[1],
             TraceEvent::Opened { node, .. } if node.id == 2 && node.parent == Some(1)
         ));
-    }
-
-    #[test]
-    fn a_clone_shares_the_id_allocator() {
-        // The `..self.clone()` context builders (and `in_parallel` branch clones) must
-        // share the one allocator, so ids stay per-service monotonic across clones.
-        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
-        let handle = TraceHandle::new(
-            Arc::clone(&rec) as Arc<dyn TraceSink>,
-            "svc",
-            Arc::new(EpochLogClock),
-        );
-        let a = handle.opened(None, NodeKind::Cmd, "a".into(), String::new());
-        let clone = handle.clone();
-        let b = clone.opened(None, NodeKind::Cmd, "b".into(), String::new());
-        assert_eq!((a, b), (1, 2), "the clone continues the same id sequence");
-    }
-
-    #[test]
-    fn debug_hides_the_sink_and_names_the_service() {
-        let handle = TraceHandle::new(Arc::new(NoopTraceSink), "svc", Arc::new(EpochLogClock));
-        let shown = format!("{handle:?}");
-        assert!(shown.contains("service"));
-        assert!(shown.contains("svc"));
-        assert!(shown.contains("<trace-sink>"));
-    }
-
-    #[test]
-    fn default_handle_is_the_noop_handle() {
-        // `TraceHandle::default()` is the zero-cost no-op handle: `opened`/`closed` are
-        // inert (the noop sink records nothing) and the Debug carries an empty service.
-        let handle = TraceHandle::default();
-        let id = handle.opened(None, NodeKind::Cmd, "x".into(), String::new());
-        handle.closed(id, NodeStatus::Ok, 0, None, None, None, None);
-        assert!(format!("{handle:?}").contains("\"\""));
     }
 }

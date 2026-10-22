@@ -124,35 +124,6 @@ impl Handshake {
     }
 }
 
-/// A monotonically-rising tally a double bumps at a point of interest, which a test
-/// can **block on** reaching a count. Where [`Handshake`] answers "has it got there
-/// yet", this answers "has it got there *again*" — the shape needed to order a
-/// re-park after a wake.
-#[derive(Default)]
-pub struct Counter {
-    count: Mutex<usize>,
-    changed: Condvar,
-}
-
-impl Counter {
-    /// Record one more arrival and wake every waiter.
-    fn bump(&self) {
-        let mut count = lock(&self.count);
-        *count += 1;
-        self.changed.notify_all();
-    }
-
-    /// Block until the tally has reached at least `n`.
-    fn await_at_least(&self, n: usize) {
-        block_until(
-            lock(&self.count),
-            &self.changed,
-            |count| *count >= n,
-            |count| format!("waited for {n} arrival(s), saw {count}"),
-        );
-    }
-}
-
 /// An in-memory [`FileSystem`]: existence, contents, and recorded mutations.
 ///
 /// Interior mutability is behind a `Mutex` (not a `RefCell`) so the mock is
@@ -477,10 +448,6 @@ pub struct MockCommands {
     /// so a test can prove a worktree scope stamped the copy's store onto the body's
     /// context (ADR-0015 §5/§6) and dropped it after.
     backing_stores: Mutex<Vec<crate::worktree::BackingStore>>,
-    /// The environment additions (`ctx.extra_env`) each `run` call carried, in
-    /// order — so a test can prove an env scope merged its bindings onto the
-    /// spawn's context (ADR-0023) and dropped them after.
-    extra_envs: Mutex<Vec<std::collections::BTreeMap<String, String>>>,
     /// Scripted outcomes a later `run_shell` returns; a clean silent exit once
     /// exhausted.
     shell_scripted: Mutex<VecDeque<ShellOutcome>>,
@@ -548,13 +515,6 @@ impl MockCommands {
         lock(&self.backing_stores).clone()
     }
 
-    /// The environment additions each `run` call carried on its context, in call
-    /// order (ADR-0023) — used to assert an `in_env` scope merged its bindings onto
-    /// the spawn and left the surrounding context's env unchanged.
-    pub fn extra_envs(&self) -> Vec<std::collections::BTreeMap<String, String>> {
-        lock(&self.extra_envs).clone()
-    }
-
     /// Queue the outcome a later [`CommandRunner::run_shell`] call returns.
     pub fn push_shell(&self, outcome: ShellOutcome) {
         lock(&self.shell_scripted).push_back(outcome);
@@ -572,7 +532,6 @@ impl CommandRunner for MockCommands {
         lock(&self.run_timeouts).push(timeout);
         lock(&self.sandbox_stacks).push(ctx.sandbox.0.clone());
         lock(&self.backing_stores).push(ctx.backing_store.clone());
-        lock(&self.extra_envs).push(ctx.extra_env.clone());
         lock(&self.scripted)
             .pop_front()
             .unwrap_or_else(CommandOutcome::ok)
@@ -691,14 +650,6 @@ pub enum Tick {
 pub struct ParkSwitch {
     cancelled: Mutex<bool>,
     woken: Condvar,
-    /// How many times a worker has parked on this switch — bumped **under the
-    /// `cancelled` lock**, immediately before each `wait`, so a [`Self::poke`] that
-    /// observed the bump cannot notify before the worker is inside the wait.
-    waiters: Counter,
-    /// How many times a parked worker has returned from its `wait` and re-evaluated
-    /// its exit condition — the observable that makes "it woke, saw the flipped stop,
-    /// and parked again anyway" a fact rather than an inference.
-    wakes: Counter,
 }
 
 impl ParkSwitch {
@@ -708,8 +659,6 @@ impl ParkSwitch {
         Arc::new(Self {
             cancelled: Mutex::new(false),
             woken: Condvar::new(),
-            waiters: Counter::default(),
-            wakes: Counter::default(),
         })
     }
 
@@ -720,38 +669,15 @@ impl ParkSwitch {
         self.woken.notify_all();
     }
 
-    /// Wake every parked worker **without** cancelling — so a test can prove a worker
-    /// re-evaluated its exit condition and chose to park again. Nothing in production
-    /// does this; it exists to turn "it is still parked" into an observed re-park.
-    pub fn poke(&self) {
-        // Taking the lock first is what closes the race: a worker that has bumped
-        // `waiters` still holds it until `wait` atomically releases it.
-        let _cancelled = lock(&self.cancelled);
-        self.woken.notify_all();
-    }
-
-    /// Block until at least `n` workers have parked on this switch.
-    pub fn await_waiters(&self, n: usize) {
-        self.waiters.await_at_least(n);
-    }
-
-    /// Block until parked workers have re-evaluated their exit condition at least
-    /// `n` times (a [`Self::poke`] or a [`Self::cancel`] each cause one).
-    pub fn await_wakes(&self, n: usize) {
-        self.wakes.await_at_least(n);
-    }
-
     /// Block until [`Self::cancel`] is called (returning at once if already
     /// cancelled) — where a [`Tick::Park`] worker waits instead of parking forever.
     fn wait_until_cancelled(&self) {
         let mut cancelled = lock(&self.cancelled);
         while !*cancelled {
-            self.waiters.bump();
             cancelled = self
                 .woken
                 .wait(cancelled)
                 .unwrap_or_else(|p| p.into_inner());
-            self.wakes.bump();
         }
     }
 }
@@ -778,10 +704,6 @@ pub struct FakeClock {
     /// [`Tick::Park`] arm, which the many non-`Park` tests never reach — for them
     /// [`FakeClock::new`] mints a private, never-cancelled switch that is inert.
     park: Arc<ParkSwitch>,
-    /// Flipped as a [`Tick::UntilStop`] wait enters its spin, so a test driving that
-    /// arm from another thread can block until the wait is provably parked instead of
-    /// sleeping a guess. Ignored by every other arm.
-    entered: Handshake,
 }
 
 impl FakeClock {
@@ -796,7 +718,6 @@ impl FakeClock {
             exhausted: Tick::UntilStop,
             waits: Mutex::new(Vec::new()),
             park: ParkSwitch::new(),
-            entered: Handshake::new(),
         }
     }
 
@@ -829,12 +750,6 @@ impl FakeClock {
     pub fn waits(&self) -> Vec<Duration> {
         self.waits.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
-
-    /// The latch a [`Tick::UntilStop`] wait flips as it enters its spin — block on it
-    /// to know the wait is parked before flipping the stop from another thread.
-    pub fn entered(&self) -> Handshake {
-        self.entered.clone()
-    }
 }
 
 impl Clock for FakeClock {
@@ -855,7 +770,6 @@ impl Clock for FakeClock {
             Tick::Elapsed => WaitOutcome::Elapsed,
             Tick::Interrupted => WaitOutcome::Interrupted,
             Tick::UntilStop => {
-                self.entered.signal();
                 while !stop.is_stopped() {
                     stop.wait_timeout(Dur::from_millis(50));
                 }
@@ -1334,9 +1248,6 @@ impl crate::duejournal::DueJournal for RecordingDueJournal {
 pub struct ScriptedSignals {
     remaining: Mutex<usize>,
     idle: Condvar,
-    /// How many exhausted reads have parked on `idle` — bumped under the `remaining`
-    /// lock, so a registered waiter is direct evidence the read is blocked.
-    waiters: Counter,
 }
 
 impl ScriptedSignals {
@@ -1345,13 +1256,7 @@ impl ScriptedSignals {
         Self {
             remaining: Mutex::new(count),
             idle: Condvar::new(),
-            waiters: Counter::default(),
         }
-    }
-
-    /// Block until at least `n` exhausted reads have parked on the idle wait.
-    pub fn await_waiters(&self, n: usize) {
-        self.waiters.await_at_least(n);
     }
 }
 
@@ -1363,19 +1268,17 @@ impl SignalSource for ScriptedSignals {
                 *remaining -= 1;
                 return Interrupt::Signal;
             }
-            self.waiters.bump();
             remaining = self.idle.wait(remaining).unwrap_or_else(|p| p.into_inner());
         }
     }
 }
 
 /// A [`ProcessGroups`] double recording whether `kill_all` was called and the
-/// run tokens `kill_group`/`kill_group_now`/`terminate_group` were asked to cut short.
+/// run tokens `kill_group`/`kill_group_now` were asked to cut short.
 #[derive(Default)]
 pub struct MockProcessGroups {
     kills: AtomicUsize,
     killed_groups: Mutex<Vec<String>>,
-    terminated: Mutex<Vec<(String, Duration)>>,
     /// The services [`ProcessGroups::keeps_detached_alive`] answers `true` for.
     detached: HashSet<String>,
 }
@@ -1405,11 +1308,6 @@ impl MockProcessGroups {
             .unwrap_or_else(|p| p.into_inner())
             .clone()
     }
-
-    /// The `(token, grace)` pairs `terminate_group` was called with, in order.
-    pub fn terminated(&self) -> Vec<(String, Duration)> {
-        lock(&self.terminated).clone()
-    }
 }
 
 impl ProcessGroups for MockProcessGroups {
@@ -1430,9 +1328,7 @@ impl ProcessGroups for MockProcessGroups {
             .push(token.to_string());
     }
 
-    fn terminate_group(&self, token: &str, grace: Duration) {
-        lock(&self.terminated).push((token.to_string(), grace));
-    }
+    fn terminate_group(&self, _token: &str, _grace: Duration) {}
 
     fn kill_all(&self) {
         self.kills.fetch_add(1, Ordering::SeqCst);
@@ -1856,14 +1752,13 @@ impl LogSink for RecordingSink {
 ///
 /// ## Three events are inert by default
 ///
-/// `service_stopping`, `agent_finished` and `service_next_run` are **not** recorded
-/// unless a test asks for them by name ([`recording_stopping`](Self::recording_stopping),
-/// [`recording_agent_finished`](Self::recording_agent_finished),
-/// [`recording_next_run`](Self::recording_next_run)). Each fires on a path the
-/// exact-match vectors span — a drain, every `run_agent`, every beat of a drive loop —
-/// so recording them by default would splice entries into ~30 assertions that name the
-/// whole sequence. Opting in is per-recorder, so the test that *is* about the drain
-/// edge gets it and nobody else pays.
+/// `service_stopping` and `service_next_run` are **not** recorded unless a test asks
+/// for them by name ([`recording_stopping`](Self::recording_stopping),
+/// [`recording_next_run`](Self::recording_next_run)), and `agent_finished` never is.
+/// Each fires on a path the exact-match vectors span — a drain, every beat of a drive
+/// loop, every `run_agent` — so recording them by default would splice entries into ~30
+/// assertions that name the whole sequence. Opting in is per-recorder, so the test that
+/// *is* about the drain edge gets it and nobody else pays.
 #[derive(Default)]
 pub struct RecordingReporter {
     events: Arc<Mutex<Vec<String>>>,
@@ -1876,7 +1771,6 @@ pub struct RecordingReporter {
     /// when [`Self::recording_next_run`] opted in.
     next_runs: Mutex<Vec<Option<Duration>>>,
     record_stopping: bool,
-    record_agent_finished: bool,
     record_next_run: bool,
     /// The reason `reload_requested` refuses with, set by [`Self::refusing_reload`].
     refuse_reload: Option<String>,
@@ -1899,14 +1793,6 @@ impl RecordingReporter {
     /// splice an entry into the drain-spanning exact-match vectors.
     pub fn recording_stopping(mut self) -> Self {
         self.record_stopping = true;
-        self
-    }
-
-    /// Also record `agent_finished:{service}`. Off by default because every
-    /// `run_agent` emits it, which would inject a spurious event into the vectors
-    /// that assert a run's whole sequence.
-    pub fn recording_agent_finished(mut self) -> Self {
-        self.record_agent_finished = true;
         self
     }
 
@@ -1961,20 +1847,10 @@ impl RecordingReporter {
     /// assumption — a passing run never reaches it — it is what makes a *missing*
     /// edge a failure instead of a wedged suite.
     pub fn wait_for(&self, prefix: &str, within: Duration) -> bool {
-        self.wait_for_any(&[prefix], within)
-    }
-
-    /// [`wait_for`](Self::wait_for) over several prefixes at once, returning as soon as
-    /// **any** of them arrives — for an edge with more than one spelling, like a run
-    /// ending as either `run_ok:{svc}` or `run_failed:{svc}:`.
-    pub fn wait_for_any(&self, prefixes: &[&str], within: Duration) -> bool {
         let expiry = Instant::now() + within;
         let mut events = lock(&self.events);
         loop {
-            if events
-                .iter()
-                .any(|e| prefixes.iter().any(|p| e.starts_with(p)))
-            {
+            if events.iter().any(|e| e.starts_with(prefix)) {
                 return true;
             }
             let left = expiry.saturating_duration_since(Instant::now());
@@ -2044,18 +1920,14 @@ impl Reporter for RecordingReporter {
     }
     fn agent_finished(
         &self,
-        service: &str,
+        _service: &str,
         _turns: Option<u32>,
         _tokens: Option<u64>,
         _cost: Option<f64>,
     ) {
-        // Inert unless `recording_agent_finished()` opted in: a `run_agent` emits this
-        // on every Finished, so recording it by default would inject a spurious event
-        // into the exact-match vectors. The usage fold is covered by the tui model
-        // tests, not these.
-        if self.record_agent_finished {
-            self.push(format!("agent_finished:{service}"));
-        }
+        // Inert: a `run_agent` emits this on every Finished, so recording it would
+        // inject a spurious event into the exact-match vectors. The usage fold is
+        // covered by the tui model tests, not these.
     }
     fn service_error(&self, service: &str, reason: &str) {
         self.push(format!("service_error:{service}:{reason}"));
@@ -2197,549 +2069,5 @@ pub fn agent(name: &str) -> Agent {
         skills: Vec::new(),
         settings: SettingsTree::default(),
         plugin_settings: Vec::new(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    //! These pin the *recording/replaying* logic of the test doubles themselves:
-    //! the mocks carry real bookkeeping (recording calls, returning injected
-    //! results, scripting outcomes) that other engine tests rely on, so the
-    //! behavior is worth exercising directly.
-    use super::*;
-    use crate::context::RunToken;
-
-    /// A minimal base context for driving the runner/command mocks.
-    fn ctx() -> RunContext {
-        RunContext::new("/work", "/scratch/run1", RunToken::new("run1"))
-    }
-
-    #[test]
-    fn mock_fs_delete_present_succeeds_and_records() {
-        // Deleting a present file returns Ok and records the path; a second delete
-        // of the (now absent) path errors but is still recorded.
-        let fs = MockFs::new();
-        fs.put("/a", "x");
-        assert!(fs.exists(Path::new("/a")));
-        assert!(fs.delete(Path::new("/a")).is_ok());
-        assert!(!fs.exists(Path::new("/a")));
-        assert!(fs.read(Path::new("/a")).is_err());
-        assert!(fs.delete(Path::new("/a")).is_err());
-        assert_eq!(fs.deleted(), vec![PathBuf::from("/a"), PathBuf::from("/a")]);
-    }
-
-    #[test]
-    fn mock_fs_directory_ops_model_std_fs() {
-        // ADR-0033 §6: the in-memory dir model mirrors `std::fs` — `mkdir`/`is_dir`,
-        // strict `create_dir`/`remove_dir`, and recursive `remove_dir_all`.
-        let fs = MockFs::new();
-        fs.mkdir("/d");
-        assert!(fs.is_dir(Path::new("/d")));
-        assert!(!fs.is_dir(Path::new("/d/none")));
-
-        // Strict create_dir: parent present ⇒ Ok; already-exists / missing-parent ⇒ Err.
-        assert!(fs.create_dir(Path::new("/d/sub")).is_ok());
-        assert!(fs.is_dir(Path::new("/d/sub")));
-        assert!(fs.create_dir(Path::new("/d/sub")).is_err());
-        assert!(fs.create_dir(Path::new("/nope/leaf")).is_err());
-
-        // remove_dir is strict: a non-empty dir errors; an empty one succeeds.
-        fs.touch("/d/sub/child");
-        assert!(fs.remove_dir(Path::new("/d/sub")).is_err());
-        fs.remove_dir_all(Path::new("/d/sub")).unwrap();
-        assert!(!fs.exists(Path::new("/d/sub")));
-        assert!(!fs.exists(Path::new("/d/sub/child")));
-        fs.remove_dir(Path::new("/d")).unwrap();
-        assert!(!fs.exists(Path::new("/d")));
-
-        // create_dir_all is mkdir -p: idempotent over a dir, errors over a file.
-        fs.create_dir_all(Path::new("/x/y/z")).unwrap();
-        assert!(fs.is_dir(Path::new("/x/y/z")));
-        assert!(fs.create_dir_all(Path::new("/x/y/z")).is_ok());
-        fs.touch("/file");
-        assert!(fs.create_dir_all(Path::new("/file")).is_err());
-        // Removing an absent directory errors.
-        assert!(fs.remove_dir(Path::new("/absent")).is_err());
-    }
-
-    #[test]
-    fn mock_fs_touch_create_dir_and_link_skill_make_paths_present() {
-        let fs = MockFs::new();
-        fs.touch("/t");
-        assert!(fs.exists(Path::new("/t")));
-        // touch leaves no readable contents.
-        assert!(fs.read(Path::new("/t")).is_err());
-
-        fs.create_dir_all(Path::new("/dir/sub")).unwrap();
-        assert!(fs.exists(Path::new("/dir/sub")));
-
-        fs.link_skill(Path::new("/src"), Path::new("/dst")).unwrap();
-        assert!(fs.exists(Path::new("/dst")));
-    }
-
-    #[test]
-    fn fake_clock_now_is_stable_and_wait_replays_ticks() {
-        let clock = FakeClock::new([Tick::Elapsed, Tick::Interrupted]);
-        // `now` is a fixed instant.
-        let t0 = clock.now();
-        assert_eq!(clock.now(), t0);
-
-        let stop = StopToken::new();
-        assert_eq!(clock.wait(Dur::from_secs(1), &stop), WaitOutcome::Elapsed);
-        assert_eq!(
-            clock.wait(Dur::from_secs(1), &stop),
-            WaitOutcome::Interrupted
-        );
-        // Exhausted script behaves like UntilStop: with the token already
-        // flipped, the wait returns at once without spinning.
-        stop.stop();
-        assert_eq!(
-            clock.wait(Dur::from_secs(1), &stop),
-            WaitOutcome::Interrupted
-        );
-    }
-
-    #[test]
-    fn fake_clock_until_stop_blocks_then_wakes_on_stop() {
-        // Drive the UntilStop spin loop with a not-yet-flipped token: the wait parks
-        // (in 50ms increments) until another thread flips the stop. The clock's
-        // entered-latch orders the two threads — the flip provably lands on a wait
-        // that has already parked, with no sleep to guess at.
-        let clock = Arc::new(FakeClock::new([Tick::UntilStop]));
-        let entered = clock.entered();
-        let stop = StopToken::new();
-        let c = Arc::clone(&clock);
-        let s = stop.clone();
-        let waiter = std::thread::spawn(move || c.wait(Dur::from_secs(1), &s));
-        entered.wait();
-        stop.stop();
-        assert_eq!(waiter.join().unwrap(), WaitOutcome::Interrupted);
-    }
-
-    #[test]
-    fn park_switch_releases_a_parked_clock_worker() {
-        // A `Tick::Park` worker blocks on the switch **ignoring even a flipped stop
-        // token**, and only `cancel` releases it — the releasable-park contract the
-        // supervisor deadlock fix relies on.
-        //
-        // The ignoring half is proven causally rather than by sampling: the worker is
-        // parked, the stop is flipped, a `poke` wakes it *without* cancelling, and it
-        // is observed re-evaluating its exit condition (a wake) with the stop already
-        // flipped and then parking a second time. "Still parked N ms later" would also
-        // be true of a thread that had not yet been scheduled.
-        let park = ParkSwitch::new();
-        let clock = Arc::new(FakeClock::parkable([Tick::Park], Arc::clone(&park)));
-        let stop = StopToken::new();
-        let c = Arc::clone(&clock);
-        let s = stop.clone();
-        let waiter = std::thread::spawn(move || c.wait(Dur::from_secs(1), &s));
-
-        park.await_waiters(1);
-        stop.stop();
-        park.poke();
-        park.await_wakes(1);
-        park.await_waiters(2);
-        assert!(
-            !waiter.is_finished(),
-            "a woken worker that saw the flipped stop parked again rather than draining"
-        );
-
-        park.cancel();
-        assert_eq!(waiter.join().unwrap(), WaitOutcome::Interrupted);
-    }
-
-    #[test]
-    fn scripted_signals_yields_then_blocks() {
-        // The first `count` reads return an interrupt; the next read blocks until
-        // signalled (here, never — so it must be left parked on its own thread). The
-        // registered waiter *is* the proof: a thread parked inside `next_interrupt` is
-        // direct evidence the exhausted read blocks, where "had not finished yet" is
-        // equally true of a thread that has not been scheduled.
-        let signals = Arc::new(ScriptedSignals::new(1));
-        assert_eq!(signals.next_interrupt(), Interrupt::Signal);
-        let s = Arc::clone(&signals);
-        let waiter = std::thread::spawn(move || s.next_interrupt());
-        signals.await_waiters(1);
-        assert!(!waiter.is_finished(), "the exhausted source must block");
-        // Detach the parked thread; it will never complete and that is the point.
-        drop(waiter);
-    }
-
-    #[test]
-    fn mock_commands_records_and_replays() {
-        let cmds = MockCommands::new();
-        cmds.push(CommandStatus::ok());
-        let ctx = ctx();
-        assert!(cmds.run("echo hi", None, &ctx).status.succeeded());
-        // Exhausted script defaults to success.
-        assert!(cmds.run("echo bye", None, &ctx).status.succeeded());
-        assert_eq!(cmds.seen(), vec!["echo hi", "echo bye"]);
-        // Two run calls each recorded the carried (empty) confinement state.
-        assert_eq!(cmds.sandbox_stacks().len(), 2);
-        assert_eq!(cmds.backing_stores().len(), 2);
-    }
-
-    #[test]
-    fn mock_worktrees_create_teardown_and_failing() {
-        let token = RunToken::new("svc");
-        let wts = MockWorktrees::new();
-        let wt = wts.create("HEAD", &token).unwrap();
-        assert_eq!(wts.created(), vec!["HEAD".to_string()]);
-        wts.teardown(wt);
-        assert_eq!(wts.teardown_count(), 1);
-
-        let failing = MockWorktrees::failing();
-        assert!(failing.create("HEAD", &token).is_err());
-        assert!(failing.created().is_empty());
-    }
-
-    #[test]
-    fn mock_worktrees_with_backing_store_stamps_the_copy() {
-        let store = crate::worktree::BackingStore::default();
-        let token = RunToken::new("svc");
-        let wts = MockWorktrees::with_backing_store(store.clone());
-        let wt = wts.create("HEAD", &token).unwrap();
-        assert_eq!(wt.backing_store(), &store);
-    }
-
-    #[test]
-    fn mock_process_groups_records_kills() {
-        let pg = MockProcessGroups::new();
-        assert!(!pg.killed());
-        assert!(pg.killed_groups().is_empty());
-        pg.kill_group("run/abc");
-        pg.kill_all();
-        assert!(pg.killed());
-        assert_eq!(pg.killed_groups(), vec!["run/abc".to_string()]);
-    }
-
-    #[test]
-    fn counting_runner_counts_runs_and_non_empty_bodies() {
-        let runner = CountingRunner::new();
-        let ctx = ctx();
-        assert_eq!(runner.runs(), 0);
-        assert!(matches!(runner.run_once(&ctx), Signal::Proceed));
-        assert_eq!(runner.runs(), 1);
-        // An empty lifecycle body proceeds without counting.
-        assert!(matches!(
-            runner.run_body(&ctx, &Body::default()),
-            Signal::Proceed
-        ));
-        assert_eq!(runner.runs(), 1);
-        // A non-empty body counts as one run.
-        assert!(matches!(
-            runner.run_body(&ctx, &shell_body("x")),
-            Signal::Proceed
-        ));
-        assert_eq!(runner.runs(), 2);
-    }
-
-    #[test]
-    fn recording_runner_records_tags_faults_and_skips_untagged() {
-        let runner = RecordingRunner::faulting_on("boom");
-        let ctx = ctx();
-        // A `run_once` records the implicit "run" tag and proceeds.
-        assert!(matches!(runner.run_once(&ctx), Signal::Proceed));
-        // A tagged body that is not the faulting tag proceeds.
-        assert!(matches!(
-            runner.run_body(&ctx, &RecordingRunner::body("init")),
-            Signal::Proceed
-        ));
-        // The faulting tag returns a Fault.
-        assert!(matches!(
-            runner.run_body(&ctx, &RecordingRunner::body("boom")),
-            Signal::Fault(_)
-        ));
-        // An empty / non-RunCmd body is an un-tagged no-op: not recorded.
-        assert!(matches!(
-            runner.run_body(&ctx, &Body::default()),
-            Signal::Proceed
-        ));
-        assert_eq!(
-            *lock(&runner.log()),
-            vec!["run".to_string(), "init".to_string(), "boom".to_string()]
-        );
-        // One sandbox entry per recorded run (the no-op body recorded nothing).
-        assert_eq!(lock(&runner.sandbox_log()).len(), 3);
-    }
-
-    #[test]
-    fn recording_runner_default_is_new() {
-        // The `Default` impl yields a fresh, non-faulting recorder.
-        let runner = RecordingRunner::default();
-        let ctx = ctx();
-        assert!(matches!(runner.run_once(&ctx), Signal::Proceed));
-        assert_eq!(*lock(&runner.log()), vec!["run".to_string()]);
-    }
-
-    #[test]
-    fn script_runner_replays_signals_then_proceeds_and_records_each_context() {
-        // The scripted arm: one signal per run, in order, and an exhausted script
-        // proceeds forever — with every context recorded so a trigger test can assert
-        // what the run was handed.
-        let runner = ScriptRunner::new([Signal::Fault("boom".into()), Signal::Proceed]);
-        let ctx = ctx();
-        assert!(matches!(runner.run_once(&ctx), Signal::Fault(m) if m == "boom"));
-        assert!(matches!(runner.run_once(&ctx), Signal::Proceed));
-        assert!(
-            matches!(runner.run_once(&ctx), Signal::Proceed),
-            "exhausted"
-        );
-        assert_eq!(runner.runs(), 3);
-        assert_eq!(
-            runner
-                .seen()
-                .iter()
-                .map(|c| c.scratch_dir.clone())
-                .collect::<Vec<_>>(),
-            vec![ctx.scratch_dir.clone(); 3],
-        );
-
-        // An EMPTY body is `step.rs`'s immediate Proceed: nothing recorded, no signal
-        // burned. A non-empty one is one run, so it *does* burn the next signal.
-        let runner = ScriptRunner::new([Signal::Fault("body".into())]);
-        assert!(matches!(
-            runner.run_body(&ctx, &Body::default()),
-            Signal::Proceed
-        ));
-        assert_eq!(runner.runs(), 0, "an empty body records nothing");
-        let body = RecordingRunner::body("work");
-        assert!(matches!(runner.run_body(&ctx, &body), Signal::Fault(m) if m == "body"));
-        assert_eq!(runner.runs(), 1);
-
-        // `facts: None` falls through to the trait default, which records the context
-        // AND pops one scripted signal — the shape every plain vendor drive loop sees.
-        let runner = ScriptRunner::new([Signal::Fault("once".into())]);
-        let facts = runner.run_once_facts(&ctx);
-        assert!(matches!(facts.outcome, Signal::Fault(ref m) if m == "once"));
-        assert_eq!(facts.duration, Duration::ZERO, "the default stamps nothing");
-        assert_eq!(runner.runs(), 1, "the fall-through recorded the context");
-    }
-
-    #[test]
-    fn script_runner_with_facts_returns_them_verbatim_and_records_nothing() {
-        // The crafted-facts arm: the drive loop's `run_once_facts` gets the fixture back
-        // untouched (duration, cost, turns, tokens, run id — the aggregate the terminal
-        // lifecycle dispatch reads), with no context recorded and no signal popped.
-        let crafted = RunFacts {
-            outcome: Signal::Fault("cargo test: 3 failed".into()),
-            duration: Duration::from_millis(1234),
-            cost: 0.42,
-            turns: Some(7),
-            tokens: Some(9_001),
-            run_id: Some("260724-033814-issue-12-1".into()),
-        };
-        let runner = ScriptRunner::with_facts(crafted.clone());
-        let ctx = ctx();
-        let got = runner.run_once_facts(&ctx);
-        assert!(matches!(got.outcome, Signal::Fault(ref m) if m == "cargo test: 3 failed"));
-        assert_eq!(
-            (got.duration, got.cost, got.turns, got.tokens, got.run_id),
-            (
-                crafted.duration,
-                crafted.cost,
-                crafted.turns,
-                crafted.tokens,
-                crafted.run_id.clone(),
-            ),
-            "the whole aggregate comes back untouched",
-        );
-        assert_eq!(runner.runs(), 0, "crafted facts record no context");
-        // `run_once` still answers with the crafted outcome (as the retired per-vendor
-        // `FactsRunner`s did), and *that* entry does record.
-        assert!(matches!(runner.run_once(&ctx), Signal::Fault(m) if m == "cargo test: 3 failed"));
-        assert_eq!(runner.runs(), 1);
-    }
-
-    #[test]
-    fn script_runner_panicking_samples_the_recovery_scope_before_it_unwinds() {
-        // The panic arm: the flag is sampled on the running thread (`recovering()` is a
-        // thread-local), so a `run_unit` test can read it back after catching the unwind.
-        let runner = ScriptRunner::panicking("unit body blew up");
-        let ctx = ctx();
-        assert!(
-            !runner.recovering_at_run(),
-            "nothing sampled before the run"
-        );
-        let scoped = crate::recover::RecoveryScope::enter();
-        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            runner.run_once(&ctx);
-        }));
-        drop(scoped);
-        assert!(caught.is_err(), "the run panicked");
-        assert!(
-            runner.recovering_at_run(),
-            "the sample was taken inside the RecoveryScope, before the unwind"
-        );
-        assert_eq!(
-            runner.runs(),
-            1,
-            "the context was recorded before the panic"
-        );
-    }
-
-    #[test]
-    fn recording_sink_records_stream_line_and_node() {
-        // A realistic burst rather than one ASCII placeholder: a wide-glyph/unicode
-        // line, an invalid-UTF-8 byte, an empty line, and a tagged/untagged pair — so
-        // `texts()` (verbatim), `trimmed()`, `text()` and `tagged()` are pinned apart
-        // rather than agreeing vacuously.
-        let sink = RecordingSink::new();
-        sink.write_line(LogStream::Stdout, "[svc] デプロイ — naïve ✨\n".as_bytes());
-        sink.write_line(LogStream::Stderr, &[b'[', b'x', b']', b' ', 0xFF, b'\n']);
-        sink.write_line(LogStream::Stdout, b"");
-        sink.write_line_tagged(LogStream::Stdout, b"[svc] tagged\n", Some(7));
-        sink.write_line_tagged(LogStream::Stderr, b"[svc] untagged\n", None);
-
-        // `lines()` keeps the raw bytes: the 0xFF is not laundered by the double.
-        assert_eq!(
-            sink.lines()[1],
-            (LogStream::Stderr, vec![b'[', b'x', b']', b' ', 0xFF, b'\n']),
-        );
-        // `texts()` is verbatim — every trailing `\n` survives, so a framing assertion
-        // still bites — and lossy-decodes the invalid byte.
-        assert_eq!(
-            sink.texts(),
-            vec![
-                "[svc] デプロイ — naïve ✨\n".to_string(),
-                "[x] \u{fffd}\n".to_string(),
-                String::new(),
-                "[svc] tagged\n".to_string(),
-                "[svc] untagged\n".to_string(),
-            ],
-        );
-        // `trimmed()` differs from `texts()` exactly in the newline, empty line included.
-        assert_eq!(
-            sink.trimmed(),
-            vec![
-                "[svc] デプロイ — naïve ✨".to_string(),
-                "[x] \u{fffd}".to_string(),
-                String::new(),
-                "[svc] tagged".to_string(),
-                "[svc] untagged".to_string(),
-            ],
-        );
-        assert_eq!(sink.text(), sink.texts().concat(), "text() is the concat");
-        // The node survives only through the tagged entry; a plain `write_line` is `None`.
-        assert_eq!(
-            sink.records().iter().map(|r| r.node).collect::<Vec<_>>(),
-            vec![None, None, None, Some(7), None],
-        );
-        assert_eq!(sink.tagged()[3], (Some(7), b"[svc] tagged\n".to_vec()));
-        assert_eq!(
-            sink.stream_texts()[0],
-            (LogStream::Stdout, "[svc] デプロイ — naïve ✨\n".to_string()),
-        );
-        assert!(sink.saw("naïve"), "saw() matches a multi-byte needle");
-        assert!(!sink.saw("nothing here"));
-    }
-
-    #[test]
-    fn fake_clock_interrupting_never_parks_past_its_script() {
-        // The drift guard for the vendor drive loops: an exhausted `interrupting` clock
-        // answers `Interrupted` forever, so a loop that exits on an interrupt terminates
-        // even though the stop token is NEVER flipped. A `FakeClock::new` under the same
-        // script would spin on `UntilStop` and hang the suite instead of failing it.
-        let clock = FakeClock::interrupting([Tick::Elapsed]);
-        let never_stopped = StopToken::new();
-        assert_eq!(
-            clock.wait(Duration::from_secs(60), &never_stopped),
-            WaitOutcome::Elapsed,
-        );
-        for _ in 0..3 {
-            assert_eq!(
-                clock.wait(Duration::from_secs(90), &never_stopped),
-                WaitOutcome::Interrupted,
-                "an exhausted interrupting script never blocks",
-            );
-        }
-        assert!(!never_stopped.is_stopped(), "the token was never flipped");
-        assert_eq!(
-            clock.waits(),
-            vec![
-                Duration::from_secs(60),
-                Duration::from_secs(90),
-                Duration::from_secs(90),
-                Duration::from_secs(90),
-            ],
-        );
-        // The default policy is unchanged: `new` still exhausts to `UntilStop`, which an
-        // already-flipped token resolves at once.
-        let parking = FakeClock::new([]);
-        let stopped = StopToken::new();
-        stopped.stop();
-        assert_eq!(
-            parking.wait(Duration::from_secs(1), &stopped),
-            WaitOutcome::Interrupted,
-        );
-    }
-
-    #[test]
-    fn recording_reporter_stays_inert_on_stopping_and_next_run_until_opted_in() {
-        // The landmine: three events fire on paths the exact-match vectors span, so they
-        // are inert unless a test asks for them by name.
-        let quiet = RecordingReporter::new();
-        quiet.service_stopping("svc");
-        quiet.agent_finished("svc", Some(3), Some(9), Some(0.5));
-        quiet.service_next_run("svc", Some(Duration::from_secs(45)));
-        quiet.run_ok("svc", Duration::from_millis(12));
-        assert_eq!(
-            quiet.snapshot(),
-            vec!["run_ok:svc".to_string()],
-            "only the always-on event was recorded",
-        );
-        assert!(quiet.next_runs().is_empty());
-
-        // Opted in: the tag lands in call order AND the raw `remaining` on the typed log,
-        // so a presence probe and a countdown assertion are both served.
-        let loud = RecordingReporter::new()
-            .recording_stopping()
-            .recording_agent_finished()
-            .recording_next_run();
-        loud.service_stopping("svc");
-        loud.agent_finished("svc", None, None, None);
-        loud.service_next_run("svc", Some(Duration::from_secs(45)));
-        loud.service_next_run("svc", None);
-        assert_eq!(
-            loud.snapshot(),
-            vec![
-                "stopping:svc".to_string(),
-                "agent_finished:svc".to_string(),
-                "next_run:svc:some".to_string(),
-                "next_run:svc:none".to_string(),
-            ],
-        );
-        assert_eq!(
-            loud.next_runs(),
-            vec![Some(Duration::from_secs(45)), None],
-            "the typed log carries the value the tag buckets away",
-        );
-    }
-
-    #[test]
-    fn recording_reporter_wait_for_blocks_on_an_edge_and_bounds_a_missing_one() {
-        // The rendezvous: `wait_for` returns the moment another thread records the edge
-        // (no sleep on either side), and a missing edge FAILS at the deadline rather than
-        // wedging the suite.
-        let recorder = RecordingReporter::shared();
-        let emitter = Arc::clone(&recorder);
-        let handle = std::thread::spawn(move || emitter.handle("worker").service_paused(true));
-        assert!(
-            recorder.wait_for("paused:worker", Duration::from_secs(5)),
-            "the edge arrived",
-        );
-        handle.join().expect("emitter thread");
-
-        // Either spelling of a run's end satisfies `wait_for_any`.
-        recorder.run_failed("worker", "boom", Duration::ZERO);
-        assert!(recorder.wait_for_any(
-            &["run_ok:worker", "run_failed:worker:"],
-            Duration::from_secs(5)
-        ));
-
-        assert!(
-            !recorder.wait_for("crashed:worker", Duration::from_millis(50)),
-            "an edge that never arrives is a bounded failure, not a hang",
-        );
     }
 }

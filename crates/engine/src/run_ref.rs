@@ -166,6 +166,7 @@ mod tests {
         // live run, so a key added to CONTEXT_KEYS tomorrow gets a stand-in for free —
         // and fails HERE if it ever renders nothing, rather than resurfacing as a
         // `doctor` failure on every config that names it.
+        let existed = probe_scratch_dir().exists();
         let map = probe_context();
         for key in CONTEXT_KEYS {
             assert!(
@@ -189,23 +190,13 @@ mod tests {
             map.get("name").map(String::as_str),
             Some("afkd-doctor-probe")
         );
-    }
-
-    #[test]
-    fn probe_context_names_a_dir_it_never_creates() {
-        // ADR-0014 §4: `doctor` writes nothing, so the stand-in is a path — building the
+        // ADR-0014 §4: `doctor` writes nothing, so the stand-in is a path: building the
         // map performs no filesystem call at all. Guarded on the path being absent to
         // begin with, so a stray dir left by another process cannot flake the suite.
-        let path = probe_scratch_dir();
-        if path.exists() {
-            return;
-        }
-        let _ = probe_context();
-        let _ = probe_context();
         assert!(
-            !path.exists(),
+            existed || !scratch.exists(),
             "building the probe context must not create {}",
-            path.display()
+            scratch.display()
         );
     }
 }

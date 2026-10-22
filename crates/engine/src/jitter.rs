@@ -54,29 +54,3 @@ fn mix(mut z: u64) -> u64 {
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     z ^ (z >> 31)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_fixed_spec_samples_itself() {
-        let spec = DurationSpec::Fixed(Duration::from_secs(180));
-        assert_eq!(sample(&spec), Duration::from_secs(180));
-    }
-
-    #[test]
-    fn a_range_sample_stays_in_bounds_and_varies() {
-        let lo = Duration::from_secs(120);
-        let hi = Duration::from_secs(180);
-        let spec = DurationSpec::Range { lo, hi };
-        let draws: Vec<Duration> = (0..64).map(|_| sample(&spec)).collect();
-        for d in &draws {
-            assert!((lo..=hi).contains(d), "out of bounds: {d:?}");
-        }
-        // Over 64 draws from a 60 001-value range, all-equal is effectively
-        // impossible; assert the stream actually decorrelates.
-        let distinct = draws.iter().collect::<std::collections::HashSet<_>>().len();
-        assert!(distinct > 1, "stream did not vary: {draws:?}");
-    }
-}

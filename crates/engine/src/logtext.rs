@@ -142,47 +142,62 @@ pub fn sanitize_console_bytes(line: &[u8]) -> Vec<u8> {
 mod tests {
     use super::*;
 
+    /// One row per input shape. Nothing that can move a cursor or repaint a cell
+    /// survives, the framing is kept exactly (a `\r\n` loses only the `\r`, a C0; an
+    /// unterminated tail stays unterminated), non-UTF-8 decodes lossily, and printable text
+    /// (RTL script, combining marks, VS16, emoji, a long line) passes through unchanged.
     #[test]
-    fn console_bytes_drop_escapes_and_controls_keeping_the_terminator() {
-        // The hostile shapes a tracker title can carry, on one line — an SGR pair, an
-        // unterminated CSI, an OSC introducer with its BEL, an embedded `\r`, a DEL and a
-        // tab. Nothing that can move a cursor or repaint a cell may survive; the readable
-        // residue must.
-        let input = "[kanban] claimed card \"\x1b[31mRED\x1b[0m \x1b]0;pwned\x07 a\rb \x7f x\ty\x1b[38;2;1;2;3\"\n";
-        let out = sanitize_console_bytes(input.as_bytes());
-        let text = String::from_utf8(out).expect("sanitized console bytes stay UTF-8");
-
-        assert!(!text.contains('\x1b'), "no ESC survives: {text:?}");
-        assert!(
-            !text[..text.len() - 1]
-                .chars()
-                .any(|c| (c as u32) < 0x20 || c == '\x7f'),
-            "no C0/DEL survives except the terminator: {text:?}",
-        );
-        assert!(text.ends_with('\n'), "the terminator is kept: {text:?}");
-        // The residue reads: the CSI parameters are gone wholesale, the OSC payload is left
-        // as inert printable text, the embedded `\r` collapses, the tab is one space, and
-        // the unterminated CSI takes the rest of the line.
-        assert_eq!(text, "[kanban] claimed card \"RED ]0;pwned ab  x y\n");
-    }
-
-    #[test]
-    fn console_bytes_are_one_buffer_with_every_terminator_kept() {
-        // Framing is preserved exactly — a multi-line write stays multi-line, a
-        // `\r\n` terminator loses only the `\r` (a C0), an unterminated tail stays
-        // unterminated, and an empty write stays a zero-byte write.
-        assert_eq!(
-            sanitize_console_bytes(b"[web] a\n\x1b[32mb\x1b[0m\nc"),
-            b"[web] a\nb\nc".to_vec(),
-        );
-        assert_eq!(sanitize_console_bytes(b"crlf\r\n"), b"crlf\n".to_vec());
-        assert_eq!(sanitize_console_bytes(b""), Vec::<u8>::new());
-        assert_eq!(sanitize_console_bytes(b"\n\n"), b"\n\n".to_vec());
-        // Non-UTF-8 child bytes decode lossily rather than panicking or passing through.
-        assert_eq!(
-            sanitize_console_bytes(&[b'a', 0xFF, b'b', b'\n']),
-            "a\u{fffd}b\n".as_bytes().to_vec(),
-        );
+    fn console_bytes_drop_escapes_and_controls_and_keep_the_rest() {
+        let long = "x".repeat(4096);
+        let hostile: &[u8] = b"[kanban] claimed card \"\x1b[31mRED\x1b[0m \x1b]0;pwned\x07 a\rb \x7f x\ty\x1b[38;2;1;2;3\"\n";
+        let rows: Vec<(&str, &[u8], Vec<u8>)> = vec![
+            // The CSI parameters go wholesale, the OSC payload is left as inert text, the
+            // embedded `\r` collapses, the tab is one space, and the unterminated CSI takes
+            // the rest of the line.
+            (
+                "hostile title",
+                hostile,
+                b"[kanban] claimed card \"RED ]0;pwned ab  x y\n".to_vec(),
+            ),
+            (
+                "multi-line",
+                b"[web] a\n\x1b[32mb\x1b[0m\nc",
+                b"[web] a\nb\nc".to_vec(),
+            ),
+            ("crlf", b"crlf\r\n", b"crlf\n".to_vec()),
+            ("empty", b"", Vec::new()),
+            ("blank lines", b"\n\n", b"\n\n".to_vec()),
+            (
+                "non-utf-8",
+                &[b'a', 0xFF, b'b', b'\n'],
+                "a\u{fffd}b\n".into(),
+            ),
+            ("cjk", "日本語テキスト".as_bytes(), "日本語テキスト".into()),
+            (
+                "rtl script",
+                "مرحبا بالعالم".as_bytes(),
+                "مرحبا بالعالم".into(),
+            ),
+            (
+                "combining acute",
+                "e\u{0301}clair".as_bytes(),
+                "e\u{0301}clair".into(),
+            ),
+            (
+                "vs16 (Mn, kept)",
+                "warning \u{26A0}\u{FE0F} disk".as_bytes(),
+                "warning \u{26A0}\u{FE0F} disk".into(),
+            ),
+            ("emoji", "shipped 🚀 ok".as_bytes(), "shipped 🚀 ok".into()),
+            ("long", long.as_bytes(), long.clone().into()),
+        ];
+        for (label, input, expected) in rows {
+            assert_eq!(
+                String::from_utf8_lossy(&sanitize_console_bytes(input)),
+                String::from_utf8_lossy(&expected),
+                "{label}"
+            );
+        }
     }
 
     #[test]
@@ -228,24 +243,6 @@ mod tests {
                 "U+{:04X} must not reach a rendered cell",
                 c as u32,
             );
-        }
-    }
-
-    #[test]
-    fn printable_unicode_survives_sanitizing() {
-        // The transform must not become a mojibake generator. RTL
-        // *script* is not an RTL *override*, a combining mark and VS16 are `Mn` (not `Cf`),
-        // and a long line is passed through whole.
-        let long = "x".repeat(4096);
-        for s in [
-            "日本語テキスト",
-            "مرحبا بالعالم",
-            "e\u{0301}clair",                // combining acute
-            "warning \u{26A0}\u{FE0F} disk", // VS16 (Mn, kept)
-            "shipped 🚀 ok",
-            &long,
-        ] {
-            assert_eq!(sanitize_log_line(s), s, "printable text passes unchanged");
         }
     }
 }

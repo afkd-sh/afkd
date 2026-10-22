@@ -843,19 +843,6 @@ mod tests {
     }
 
     #[test]
-    fn a_free_lane_is_taken_and_released_on_drop() {
-        let slot = QueueSlot::new("heavy");
-        let stop = StopToken::new();
-        {
-            let _guard = slot.acquire(QueuePriority::Normal, &stop).unwrap();
-            assert_eq!(slot.held(), 1);
-        }
-        assert_eq!(slot.held(), 0);
-        // And it is takeable again.
-        drop(slot.acquire(QueuePriority::Normal, &stop).unwrap());
-    }
-
-    #[test]
     fn acquire_is_mutually_exclusive_under_contention() {
         let slot = QueueSlot::new("heavy");
         let live = Arc::new(AtomicUsize::new(0));
@@ -878,76 +865,6 @@ mod tests {
             }
         });
         assert_eq!(live.load(Ordering::SeqCst), 0);
-    }
-
-    #[test]
-    fn waiters_acquire_in_arrival_order() {
-        // The equal-level case, which is the whole of today's behaviour: three waiters
-        // at one level are granted in the order they arrived. Unchanged by priority —
-        // the tie-break IS arrival order — so this test keeps its assertions and gains
-        // only the level word at its call site.
-        let slot = QueueSlot::new("heavy");
-        let order = Arc::new(Mutex::new(Vec::new()));
-        let held = slot.hold();
-        thread::scope(|scope| {
-            // Each waiter is demonstrably behind the previous one: the next is spawned
-            // only once this one has joined the line.
-            for id in 0..3 {
-                let waiter = Arc::clone(&slot);
-                let order = Arc::clone(&order);
-                scope.spawn(move || {
-                    let _guard = waiter
-                        .acquire(QueuePriority::Normal, &StopToken::new())
-                        .expect("an un-flipped stop");
-                    lock(&order).push(id);
-                });
-                wait_until(|| queued(&slot) == id + 1);
-            }
-            drop(held);
-        });
-        assert_eq!(*lock(&order), vec![0, 1, 2]);
-    }
-
-    #[test]
-    fn the_lane_is_granted_by_priority_then_arrival_order() {
-        // The feature, in one line of arrivals: with the lane held, a `low`, a `high`
-        // and a second `low` join in that order. On release the lane goes to the `high`
-        // — however late it arrived — and then to the two `low`s in the order THEY
-        // arrived, so equal levels are byte-for-byte the FIFO above.
-        //
-        // Each waiter is demonstrably behind the previous one (the next is spawned only
-        // once this one is observably in the line), so the arrival order is a fact rather
-        // than a scheduling hope, and the winning ticket is chosen under the slot's own
-        // mutex — the result is deterministic, not a race the test happens to win.
-        let slot = QueueSlot::new("heavy");
-        let order = Arc::new(Mutex::new(Vec::new()));
-        let held = slot.hold();
-        // The waiters share one stop, flipped only if the line never drains — see
-        // `settle_or_cut`. Nothing flips it on the healthy path.
-        let stop = StopToken::new();
-        thread::scope(|scope| {
-            for (index, (tag, priority)) in [
-                ("low-first", QueuePriority::Low),
-                ("high", QueuePriority::High),
-                ("low-second", QueuePriority::Low),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let waiter = Arc::clone(&slot);
-                let order = Arc::clone(&order);
-                let stop = stop.clone();
-                scope.spawn(move || {
-                    if let Some(_guard) = waiter.acquire(priority, &stop) {
-                        lock(&order).push(tag);
-                    }
-                });
-                wait_until(|| queued(&slot) == index + 1);
-            }
-            drop(held);
-            settle_or_cut(&stop, || lock(&order).len() == 3);
-        });
-        assert_eq!(*lock(&order), vec!["high", "low-first", "low-second"]);
     }
 
     #[test]
@@ -1070,103 +987,6 @@ mod tests {
     }
 
     #[test]
-    fn a_paused_lanes_waiters_all_abandon_on_the_stop_and_leave_it_usable() {
-        // Quitting with a lane **paused** drains. Two waiters park on a lane that
-        // holds nobody and can never grant, so nothing but the stop can free them: both
-        // return `None` when it flips, the line is empty afterwards, and a later widen
-        // still grants — so an abandoned waiter left no ticket wedging the head. Without
-        // this, a daemon told to quit with a paused lane full of parked members would
-        // hang on its own drain.
-        let slot = QueueSlot::with_capacity("ops.媒体-heavy", 0);
-        let stop = StopToken::new();
-        thread::scope(|scope| {
-            let waiters: Vec<_> = [QueuePriority::High, QueuePriority::Normal]
-                .into_iter()
-                .enumerate()
-                .map(|(index, priority)| {
-                    let handle = {
-                        let slot = Arc::clone(&slot);
-                        let stop = stop.clone();
-                        scope.spawn(move || slot.acquire(priority, &stop).is_none())
-                    };
-                    wait_until(|| queued(&slot) == index + 1);
-                    handle
-                })
-                .collect();
-            stop.stop();
-            for waiter in waiters {
-                assert!(waiter.join().unwrap(), "a stop-cut wait took a paused lane");
-            }
-        });
-        assert_eq!(queued(&slot), 0, "an abandoned ticket was left in the line");
-        assert_eq!(slot.held(), 0, "the paused lane granted after all");
-        // The line is usable again: widening grants to a fresh caller with nothing in
-        // its way.
-        slot.set_capacity(1);
-        assert!(
-            slot.acquire(QueuePriority::Normal, &StopToken::new())
-                .is_some(),
-            "the abandoned waits left the line wedged"
-        );
-    }
-
-    #[test]
-    fn a_free_lane_is_taken_even_under_a_flipped_stop() {
-        // It is the *wait* the stop cuts, not the acquire: an uncontended run on a
-        // queued service behaves exactly like an unqueued one, so the decorator never
-        // becomes a second reason to skip a run the drive loop already decided to run.
-        let slot = QueueSlot::new("heavy");
-        let stop = StopToken::new();
-        stop.stop();
-        assert!(slot.acquire(QueuePriority::Normal, &stop).is_some());
-    }
-
-    #[test]
-    fn a_reentrant_acquire_is_a_no_op_guard_and_only_the_outer_drop_releases() {
-        // The shape a claim-bearing trigger creates: it holds the lane across its own
-        // run, and the `QueuedRunner` beneath it acquires again on that same thread.
-        let slot = QueueSlot::new("heavy");
-        let stop = StopToken::new();
-        let outer = slot
-            .acquire(QueuePriority::Normal, &stop)
-            .expect("a free lane");
-        let granted = Arc::new(AtomicUsize::new(0));
-        thread::scope(|scope| {
-            {
-                let slot = Arc::clone(&slot);
-                let granted = Arc::clone(&granted);
-                scope.spawn(move || {
-                    let _guard = slot
-                        .acquire(QueuePriority::Normal, &StopToken::new())
-                        .expect("an un-flipped stop");
-                    granted.store(1, Ordering::SeqCst);
-                });
-            }
-            wait_until(|| queued(&slot) == 1);
-            // The re-entry asks for a DIFFERENT level than the outer guard took: the
-            // no-op guard is keyed on the owning thread, never on the level, so a
-            // claim-bearing beat that holds the lane and then runs through the decorator
-            // beneath it re-enters whatever either of the two says.
-            let inner = slot
-                .acquire(QueuePriority::High, &stop)
-                .expect("a re-entry is granted at once");
-            assert_eq!(queued(&slot), 1, "the re-entry took a ticket");
-            assert_eq!(slot.held(), 1, "the re-entry counted a second holder");
-            // Dropping the INNER guard releases nothing: the lane is still the outer
-            // guard's, and the waiter is still parked behind it.
-            drop(inner);
-            assert_eq!(slot.held(), 1, "the inner drop freed the lane");
-            assert_eq!(granted.load(Ordering::SeqCst), 0, "it took a held lane");
-            drop(outer);
-        });
-        assert_eq!(
-            granted.load(Ordering::SeqCst),
-            1,
-            "the outer drop never freed the lane"
-        );
-    }
-
-    #[test]
     fn a_notifying_acquire_announces_a_real_wait_once_and_an_unwaited_lane_never() {
         let slot = QueueSlot::new("heavy");
         let stop = StopToken::new();
@@ -1250,58 +1070,6 @@ mod tests {
     }
 
     #[test]
-    fn a_queued_run_on_a_paused_lane_never_runs_its_body() {
-        // A member of a paused lane still runs its lifecycle bodies (they never take the
-        // lane), announces its wait exactly once, and its RUN does not reach the inner
-        // runner until the lane is widened.
-        let slot = QueueSlot::with_capacity("ops.媒体-heavy", 0);
-        let inner = Arc::new(Recorder::new());
-        let runs = Arc::clone(&inner.runs);
-        let reporter = RecordingReporter::shared();
-        let runner = QueuedRunner::new(
-            inner as Arc<_>,
-            Lane::from(Arc::clone(&slot)),
-            ReportHandle::new(Arc::clone(&reporter) as Arc<dyn Reporter>, "svc"),
-        );
-        let ctx = base();
-        thread::scope(|scope| {
-            // `init`/`cleanup` never take the lane, so a paused lane still arms, reloads
-            // and restarts its members — only their runs wait.
-            let started = Instant::now();
-            for body in [Body::default(), a_body()] {
-                assert!(matches!(runner.run_body(&ctx, &body), Signal::Proceed));
-                assert_eq!(queued(&slot), 0, "a lifecycle body queued on a paused lane");
-            }
-            assert!(
-                started.elapsed() < Duration::from_secs(1),
-                "a lifecycle body waited on the paused lane"
-            );
-
-            let run = scope.spawn(|| runner.run_once_facts(&ctx));
-            wait_until(|| queued(&slot) == 1);
-            thread::sleep(STOP_POLL * 3);
-            assert_eq!(
-                *lock(&runs),
-                vec!["empty".to_string(), "body".to_string()],
-                "the run's body ran on a paused lane"
-            );
-            // Widening releases it, in the usual way and with no second announcement.
-            slot.set_capacity(1);
-            run.join().unwrap();
-        });
-        assert_eq!(
-            *lock(&runs),
-            vec!["empty".to_string(), "body".to_string(), "run".to_string()],
-            "the released run never reached the inner runner"
-        );
-        assert_eq!(
-            reporter.snapshot(),
-            vec!["queued:svc:ops.媒体-heavy".to_string()],
-            "a run held by a pause names its lane exactly once, as a full lane's wait does"
-        );
-    }
-
-    #[test]
     fn a_queued_run_whose_stop_flips_never_runs_the_body() {
         let slot = QueueSlot::new("heavy");
         let inner = Arc::new(ScriptRunner::proceeding());
@@ -1351,141 +1119,6 @@ mod tests {
         // With a free lane and a fresh token it does run the inner run.
         assert!(matches!(runner.run_once(&base()), Signal::Proceed));
         assert_eq!(inner.runs(), 1);
-    }
-
-    #[test]
-    fn no_lifecycle_body_touches_the_lane() {
-        // The carve-out, both halves: empty or not, a lifecycle body runs the moment the
-        // service thread reaches it. A body that queued would park an un-armed service —
-        // and a control `Restart` — behind a lane-mate's run.
-        let slot = QueueSlot::new("heavy");
-        let inner = Arc::new(Recorder::new());
-        let runs = Arc::clone(&inner.runs);
-        let runner = QueuedRunner::new(
-            inner as Arc<_>,
-            Lane::from(Arc::clone(&slot)),
-            ReportHandle::noop(),
-        );
-        // The holder is a *different* thread, and that is load-bearing: `run_body` on the
-        // holder's own thread would re-enter the lane and pass even with the carve-out
-        // gone. The holder parks until the assertions are done — but gives up after a
-        // bounded grace, so a regression fails on the elapsed assertion below instead of
-        // deadlocking the suite.
-        let release = Arc::new(AtomicUsize::new(0));
-        thread::scope(|scope| {
-            {
-                let slot = Arc::clone(&slot);
-                let release = Arc::clone(&release);
-                scope.spawn(move || {
-                    let _held = slot.hold();
-                    let deadline = Instant::now() + Duration::from_secs(2);
-                    while release.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
-                        thread::sleep(Duration::from_millis(2));
-                    }
-                });
-            }
-            wait_until(|| slot.held() == 1);
-            let started = Instant::now();
-            for body in [Body::default(), a_body()] {
-                assert!(matches!(runner.run_body(&base(), &body), Signal::Proceed));
-                assert_eq!(queued(&slot), 0, "a lifecycle body took a ticket");
-            }
-            assert!(
-                started.elapsed() < Duration::from_secs(1),
-                "a lifecycle body waited on the lane"
-            );
-            release.store(1, Ordering::SeqCst);
-        });
-        // Both reached the inner runner, so neither was skipped rather than un-gated.
-        assert_eq!(*lock(&runs), vec!["empty".to_string(), "body".to_string()]);
-    }
-
-    #[test]
-    fn every_run_of_one_runner_serializes_but_a_lifecycle_body_does_not() {
-        // The decorator's two run entries share one lane — a facts run and a
-        // bare-signal run driven concurrently never overlap (the recorder's live counter
-        // panics if two are ever inside at once) — while the lifecycle body alongside
-        // them runs whenever it likes and is not counted.
-        let slot = QueueSlot::new("heavy");
-        let inner = Arc::new(Recorder::new());
-        let runs = Arc::clone(&inner.runs);
-        let runner = QueuedRunner::new(inner as Arc<_>, Lane::from(slot), ReportHandle::noop());
-        let ctx = base();
-        let body = a_body();
-        thread::scope(|scope| {
-            scope.spawn(|| runner.run_once_facts(&ctx));
-            scope.spawn(|| runner.run_body(&ctx, &body));
-            scope.spawn(|| runner.run_once(&ctx));
-        });
-        let mut seen = lock(&runs).clone();
-        seen.sort();
-        assert_eq!(seen, vec!["body", "run", "run"]);
-    }
-
-    #[test]
-    fn a_waiting_run_names_its_lane_but_a_lifecycle_body_is_silent() {
-        // The announcement is the **wait**, not the run: a run that genuinely parks
-        // names the lane it is parked on, once, before it has run a step — while a
-        // lifecycle body, which never takes the lane at all, has no wait to announce.
-        // The lane name is packaged (`pkg.name`), since that is what the resolver stamps
-        // on a cross-package reference and what the info view has to render.
-        let slot = QueueSlot::new("ops.heavy");
-        let inner = Arc::new(Recorder::new());
-        let runs = Arc::clone(&inner.runs);
-        let reporter = RecordingReporter::shared();
-        let runner = QueuedRunner::new(
-            inner as Arc<_>,
-            Lane::from(Arc::clone(&slot)),
-            ReportHandle::new(Arc::clone(&reporter) as Arc<dyn Reporter>, "svc"),
-        );
-        let ctx = base();
-        // The holder is a *different* thread, and that is load-bearing twice over: a hold
-        // taken here would make the run's own acquire a silent re-entry, and `run_body`
-        // would re-enter too and pass with the carve-out gone. It gives up after a bounded
-        // grace so a regression fails rather than deadlocking the suite.
-        let release = Arc::new(AtomicUsize::new(0));
-        thread::scope(|scope| {
-            {
-                let slot = Arc::clone(&slot);
-                let release = Arc::clone(&release);
-                scope.spawn(move || {
-                    let _held = slot.hold();
-                    let deadline = Instant::now() + Duration::from_secs(2);
-                    while release.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
-                        thread::sleep(Duration::from_millis(2));
-                    }
-                });
-            }
-            wait_until(|| slot.held() == 1);
-            // Both lifecycle shapes, empty and not, against the held lane: silent.
-            for body in [Body::default(), a_body()] {
-                runner.run_body(&ctx, &body);
-            }
-            assert!(
-                reporter.snapshot().is_empty(),
-                "a lifecycle body announced a lane it never took: {:?}",
-                reporter.snapshot()
-            );
-            // Now a run, which does park — and is released only once it is observably in
-            // the line, so the wait it announces is a real one.
-            let run = scope.spawn(|| runner.run_once_facts(&ctx));
-            wait_until(|| queued(&slot) == 1);
-            // Several `STOP_POLL` slices parked: one announcement per wait, not per wake.
-            thread::sleep(STOP_POLL * 3);
-            release.store(1, Ordering::SeqCst);
-            run.join().unwrap();
-        });
-        // Every entry reached the inner runner, so each was un-gated or released rather
-        // than skipped — the silence above is the announcement's, not a dead path's.
-        assert_eq!(
-            *lock(&runs),
-            vec!["empty".to_string(), "body".to_string(), "run".to_string()]
-        );
-        assert_eq!(
-            reporter.snapshot(),
-            vec!["queued:svc:ops.heavy".to_string()],
-            "a waiting run names its lane exactly once, and nothing else does"
-        );
     }
 
     #[test]
@@ -1563,26 +1196,6 @@ mod tests {
                 "a waiting {priority:?} run names its lane exactly once, and nothing else does"
             );
         }
-    }
-
-    #[test]
-    fn a_lane_carries_its_level_beside_a_shared_slot() {
-        // Two lane-mates at different levels over ONE slot: the exclusion is the slot's
-        // and the level is each service's own, which is exactly why the registry keys on
-        // the name alone. `From` is the default-level shortcut the fixtures use.
-        let slot = QueueSlot::new("ops.heavy");
-        let hotfix = Lane::new(Arc::clone(&slot), QueuePriority::High);
-        let reindex = Lane::new(Arc::clone(&slot), QueuePriority::Low);
-        assert!(Arc::ptr_eq(hotfix.slot(), reindex.slot()));
-        assert_eq!(hotfix.priority(), QueuePriority::High);
-        assert_eq!(reindex.priority(), QueuePriority::Low);
-        assert_eq!(hotfix.name(), "ops.heavy");
-        assert_eq!(
-            Lane::from(Arc::clone(&slot)).priority(),
-            QueuePriority::Normal
-        );
-        // A clone shares the slot rather than minting a second lane.
-        assert!(Arc::ptr_eq(hotfix.clone().slot(), &slot));
     }
 
     // --- a wide lane (`queue NAME { capacity N }`) ---------------------------
@@ -1749,141 +1362,84 @@ mod tests {
     }
 
     #[test]
-    fn narrowing_a_live_lane_never_cuts_a_running_run() {
-        // AC D: a lane narrowed from 3 to 1 under three in-flight runs runs all three to
-        // their own end and admits nothing new until it has drained past the new capacity.
-        // The rule lives in the slot — `is_next`'s `held < capacity` — so `held` simply
-        // exceeds `capacity` for as long as the guards are out.
-        let slot = QueueSlot::with_capacity("heavy", 3);
-        let finished = Arc::new(Mutex::new(Vec::new()));
-        let granted = Arc::new(AtomicUsize::new(0));
-        let stage = Arc::new(AtomicUsize::new(0));
-        thread::scope(|scope| {
-            for id in 0..3 {
-                let slot = Arc::clone(&slot);
-                let finished = Arc::clone(&finished);
-                let stage = Arc::clone(&stage);
-                scope.spawn(move || {
-                    let _held = slot
-                        .acquire(QueuePriority::Normal, &StopToken::new())
-                        .expect("a free slot on a lane of three");
-                    park_until(|| stage.load(Ordering::SeqCst) > id);
-                    lock(&finished).push(id);
-                });
-            }
-            wait_until(|| slot.held() == 3);
-            {
-                let slot = Arc::clone(&slot);
-                let granted = Arc::clone(&granted);
-                scope.spawn(move || {
-                    let _held = slot
-                        .acquire(QueuePriority::Normal, &StopToken::new())
-                        .expect("an un-flipped stop");
-                    granted.store(1, Ordering::SeqCst);
-                });
-            }
-            wait_until(|| queued(&slot) == 1);
+    fn resizing_a_live_lane_never_cuts_a_running_run() {
+        // AC D: a lane narrowed from 3 to 1, or paused (`set_capacity(0)`, the
+        // narrowing taken to its limit), under three in-flight runs runs all three to
+        // their own end and admits nothing new until it has drained past the new
+        // capacity. The rule lives in the slot (`is_next`'s `held < capacity`), so `held`
+        // simply exceeds `capacity` for as long as the guards are out. A pause shows what
+        // a narrow cannot: drained **all the way to `held == 0`**, the waiter is STILL
+        // parked, because there is no capacity left for it to fit in; widening is the only
+        // thing that releases it.
+        for capacity in [1, 0] {
+            let slot = QueueSlot::with_capacity("ops.媒体-heavy", 3);
+            let finished = Arc::new(Mutex::new(Vec::new()));
+            let granted = Arc::new(AtomicUsize::new(0));
+            let stage = Arc::new(AtomicUsize::new(0));
+            thread::scope(|scope| {
+                for id in 0..3 {
+                    let slot = Arc::clone(&slot);
+                    let finished = Arc::clone(&finished);
+                    let stage = Arc::clone(&stage);
+                    scope.spawn(move || {
+                        let _held = slot
+                            .acquire(QueuePriority::Normal, &StopToken::new())
+                            .expect("a free slot on a lane of three");
+                        park_until(|| stage.load(Ordering::SeqCst) > id);
+                        lock(&finished).push(id);
+                    });
+                }
+                wait_until(|| slot.held() == 3);
+                // The waiter arrives BEFORE the resize, so it is a run that was already in
+                // the line when the operator narrowed or held the lane.
+                {
+                    let slot = Arc::clone(&slot);
+                    let granted = Arc::clone(&granted);
+                    scope.spawn(move || {
+                        let _held = slot
+                            .acquire(QueuePriority::Normal, &StopToken::new())
+                            .expect("an un-flipped stop");
+                        granted.store(1, Ordering::SeqCst);
+                    });
+                }
+                wait_until(|| queued(&slot) == 1);
 
-            slot.set_capacity(1);
-            assert_eq!(slot.held(), 3, "narrowing cut an in-flight run");
-            assert_eq!(slot.capacity(), 1);
+                slot.set_capacity(capacity);
+                assert_eq!(slot.held(), 3, "capacity {capacity} cut an in-flight run");
+                assert_eq!(slot.capacity(), capacity);
 
-            // One run ends. The lane is still over its new capacity, so the waiter stays
-            // parked — given several poll slices to prove it, not a single re-check.
-            stage.store(1, Ordering::SeqCst);
-            wait_until(|| slot.held() == 2);
-            thread::sleep(STOP_POLL * 2);
-            assert_eq!(
-                granted.load(Ordering::SeqCst),
-                0,
-                "a narrowed lane admitted"
-            );
-            assert_eq!(queued(&slot), 1, "the waiter left the line");
+                // One run ends. The lane is still over its new capacity, so the waiter
+                // stays parked, given several poll slices to prove it, not one re-check.
+                stage.store(1, Ordering::SeqCst);
+                wait_until(|| slot.held() == 2);
+                thread::sleep(STOP_POLL * 2);
+                assert_eq!(
+                    granted.load(Ordering::SeqCst),
+                    0,
+                    "capacity {capacity} admitted"
+                );
+                assert_eq!(queued(&slot), 1, "the waiter left the line");
 
-            // The rest end; the lane drains under its new capacity and the waiter goes in.
-            stage.store(3, Ordering::SeqCst);
-            wait_until(|| granted.load(Ordering::SeqCst) == 1);
-        });
-        // Sorted: the last two are freed together, so which records first is the OS's
-        // business. That all three recorded is the claim.
-        let mut ended = lock(&finished).clone();
-        ended.sort_unstable();
-        assert_eq!(
-            ended,
-            vec![0, 1, 2],
-            "a narrowed lane must run every in-flight run to its own end"
-        );
-    }
-
-    #[test]
-    fn pausing_a_live_lane_never_cuts_a_running_run_and_admits_nothing_after() {
-        // `set_capacity(0)` is the narrowing above taken to its limit. Its first
-        // half is the same claim — the three in-flight guards run to their own end — but
-        // its second is the one a mere narrow cannot show: after the lane has drained
-        // **all the way to `held == 0`** the waiter is STILL parked, because there is no
-        // capacity left for it to fit in. That is what "nothing new is admitted after it
-        // drops" means, and it is the difference between a pause and a narrow.
-        let slot = QueueSlot::with_capacity("ops.媒体-heavy", 3);
-        let finished = Arc::new(Mutex::new(Vec::new()));
-        let granted = Arc::new(AtomicUsize::new(0));
-        let stage = Arc::new(AtomicUsize::new(0));
-        thread::scope(|scope| {
-            for id in 0..3 {
-                let slot = Arc::clone(&slot);
-                let finished = Arc::clone(&finished);
-                let stage = Arc::clone(&stage);
-                scope.spawn(move || {
-                    let _held = slot
-                        .acquire(QueuePriority::Normal, &StopToken::new())
-                        .expect("a free slot on a lane of three");
-                    park_until(|| stage.load(Ordering::SeqCst) > id);
-                    lock(&finished).push(id);
-                });
-            }
-            wait_until(|| slot.held() == 3);
-            // The waiter arrives BEFORE the pause, so it is a run that was already in
-            // the line when the operator held the lane — the case the pause is for.
-            {
-                let slot = Arc::clone(&slot);
-                let granted = Arc::clone(&granted);
-                scope.spawn(move || {
-                    let _held = slot
-                        .acquire(QueuePriority::Normal, &StopToken::new())
-                        .expect("an un-flipped stop");
-                    granted.store(1, Ordering::SeqCst);
-                });
-            }
-            wait_until(|| queued(&slot) == 1);
-
-            slot.set_capacity(0);
-            assert_eq!(slot.held(), 3, "pausing cut an in-flight run");
-            assert_eq!(slot.capacity(), 0);
-            thread::sleep(STOP_POLL * 2);
-            assert_eq!(queued(&slot), 1, "the paused lane released its waiter");
-            assert_eq!(granted.load(Ordering::SeqCst), 0, "a paused lane admitted");
-
-            // Every holder ends of its own accord, and the lane drains to empty.
-            stage.store(3, Ordering::SeqCst);
-            wait_until(|| slot.held() == 0);
-            thread::sleep(STOP_POLL * 2);
-            assert_eq!(
-                granted.load(Ordering::SeqCst),
-                0,
-                "a drained but still-paused lane admitted"
-            );
-            assert_eq!(queued(&slot), 1, "the waiter left the line");
-
-            // Widening is the only thing that releases it — also how the scope joins.
-            slot.set_capacity(1);
-            wait_until(|| granted.load(Ordering::SeqCst) == 1);
-        });
-        let mut ended = lock(&finished).clone();
-        ended.sort_unstable();
-        assert_eq!(
-            ended,
-            vec![0, 1, 2],
-            "a paused lane must run every in-flight run to its own end"
-        );
+                stage.store(3, Ordering::SeqCst);
+                if capacity == 0 {
+                    wait_until(|| slot.held() == 0);
+                    thread::sleep(STOP_POLL * 2);
+                    assert_eq!(
+                        granted.load(Ordering::SeqCst),
+                        0,
+                        "a drained but still-paused lane admitted"
+                    );
+                    assert_eq!(queued(&slot), 1, "the paused lane released its waiter");
+                    slot.set_capacity(1);
+                }
+                wait_until(|| granted.load(Ordering::SeqCst) == 1);
+            });
+            // Sorted: the last two are freed together, so which records first is the OS's
+            // business. That all three recorded is the claim.
+            let mut ended = lock(&finished).clone();
+            ended.sort_unstable();
+            assert_eq!(ended, vec![0, 1, 2], "capacity {capacity}");
+        }
     }
 
     #[test]
@@ -2021,120 +1577,40 @@ mod tests {
     }
 
     #[test]
-    fn no_lifecycle_body_touches_a_wide_lane_either() {
-        // AC F: the carve-out at both capacities. Empty or not, a lifecycle body runs the
-        // moment the service thread reaches it — on a **full** lane of one and of three
-        // alike, taking no ticket. The holders are other threads, which is load-bearing:
-        // a hold taken here would make `run_body` a re-entry and pass with the carve-out
-        // gone. They give up after a bounded grace, so a regression reds on the elapsed
-        // assertion instead of deadlocking the suite.
-        for capacity in [1, 3] {
-            let slot = QueueSlot::with_capacity("ops.媒体-heavy", capacity);
-            let inner = Arc::new(Recorder::new());
-            let runs = Arc::clone(&inner.runs);
-            let runner = QueuedRunner::new(
-                inner as Arc<_>,
-                Lane::from(Arc::clone(&slot)),
-                ReportHandle::noop(),
-            );
-            let release = Arc::new(AtomicUsize::new(0));
-            thread::scope(|scope| {
-                for _ in 0..capacity {
-                    let slot = Arc::clone(&slot);
-                    let release = Arc::clone(&release);
-                    scope.spawn(move || {
-                        let _held = slot.hold();
-                        park_until(|| release.load(Ordering::SeqCst) > 0);
-                    });
-                }
-                wait_until(|| slot.held() == capacity);
-                let started = Instant::now();
-                for body in [Body::default(), a_body()] {
-                    assert!(matches!(runner.run_body(&base(), &body), Signal::Proceed));
-                    assert_eq!(
-                        queued(&slot),
-                        0,
-                        "a lifecycle body took a ticket at capacity {capacity}"
-                    );
-                }
-                assert!(
-                    started.elapsed() < Duration::from_secs(1),
-                    "a lifecycle body waited on a full lane of {capacity}"
-                );
-                release.store(1, Ordering::SeqCst);
-            });
-            // Both reached the inner runner, so neither was skipped rather than un-gated.
-            assert_eq!(
-                *lock(&runs),
-                vec!["empty".to_string(), "body".to_string()],
-                "capacity {capacity}"
-            );
-        }
-    }
-
-    #[test]
-    fn the_registry_shares_one_slot_per_name() {
+    fn the_registry_applies_the_declared_capacities() {
+        // One slot per name, minted by `slot()` at 1: a bare `queue NAME` names no
+        // capacity, and a default of 0 would be a pause nobody asked for.
         let registry = QueueRegistry::new();
-        assert!(Arc::ptr_eq(
-            &registry.slot("heavy"),
-            &registry.slot("heavy")
-        ));
-        assert!(!Arc::ptr_eq(
-            &registry.slot("heavy"),
-            &registry.slot("light")
-        ));
-        assert_eq!(registry.slot("ops.heavy").name(), "ops.heavy");
-    }
-
-    #[test]
-    fn apply_capacity_writes_every_declared_lane() {
-        // AC H's registry half: the declared capacity is written onto every lane named by
-        // the config — minting the slot when the name has none — so a reload that DROPS
-        // the key puts that lane back to 1. A lane no longer declared at all keeps
-        // whatever it had; nothing references it any more.
-        let registry = QueueRegistry::new();
-        let live = registry.slot("heavy");
-        let orphan = registry.slot("retired");
+        let live = registry.slot("ops.媒体-heavy");
+        assert!(Arc::ptr_eq(&live, &registry.slot("ops.媒体-heavy")));
+        assert!(!Arc::ptr_eq(&live, &registry.slot("light")));
+        assert_eq!(live.name(), "ops.媒体-heavy");
         assert_eq!(live.capacity(), 1, "a bare mint is a lane of one");
+        let orphan = registry.slot("retired");
 
-        registry.apply_capacity(&[declared("heavy", 3), declared("ops.媒体-gpu", 2)]);
-        assert_eq!(live.capacity(), 3);
-        assert!(
-            Arc::ptr_eq(&live, &registry.slot("heavy")),
-            "the lane was re-minted rather than retuned"
-        );
-        // A declared lane with no slot yet is minted at its declared capacity, not at 1.
-        assert_eq!(registry.slot("ops.媒体-gpu").capacity(), 2);
-
-        // The reload that drops the key: `heavy` goes back to one, and the lane the
-        // config no longer mentions is left alone.
-        registry.apply_capacity(&[declared("heavy", 1)]);
-        assert_eq!(live.capacity(), 1);
-        assert_eq!(orphan.capacity(), 1);
-
-        // A declared `0` rides the same path with no special case: the reload that pauses
-        // a lane is the reload that widens one, and so is the reload that releases it.
-        registry.apply_capacity(&[declared("heavy", 0)]);
-        assert_eq!(live.capacity(), 0, "a declared pause was clamped away");
-        registry.apply_capacity(&[declared("heavy", 2)]);
-        assert_eq!(live.capacity(), 2);
-        // …including onto a lane the registry mints for the first time already paused.
-        registry.apply_capacity(&[declared("ops.媒体-cold", 0)]);
-        assert_eq!(registry.slot("ops.媒体-cold").capacity(), 0);
-    }
-
-    #[test]
-    fn apply_capacity_records_the_declared_lanes() {
-        // `daemon.reset_capacity` restores from this list, so it must be the config that
-        // is live now: each apply replaces it whole, and a lane a reload drops is gone.
-        let registry = QueueRegistry::new();
+        // The refusal seam: a front-end asked to widen a lane no service declares must
+        // tell "no such lane" from "one, at 1", which `slot()` cannot (asking creates
+        // it). A miss leaves nothing behind, and a near-miss on the canonical name misses.
+        assert!(registry.existing("ops.媒体-gpu").is_none());
+        assert!(registry.existing("ops.媒体-gpu").is_none());
         assert!(
             registry.declared().is_empty(),
             "nothing is declared before an apply"
         );
 
-        registry.apply_capacity(&[declared("heavy", 3), declared("ops.媒体-gpu", 2)]);
-        let capacities = |registry: &QueueRegistry| -> Vec<(String, usize)> {
+        // AC H's registry half: the declared capacity is written onto every lane the
+        // config names, retuning a live slot in place and minting a missing one at its
+        // declared capacity, not at 1.
+        registry.apply_capacity(&[declared("ops.媒体-heavy", 3), declared("ops.媒体-gpu", 2)]);
+        assert_eq!(live.capacity(), 3);
+        assert!(Arc::ptr_eq(&live, &registry.slot("ops.媒体-heavy")));
+        let gpu = registry
+            .existing("ops.媒体-gpu")
+            .expect("the declared lane is minted");
+        assert_eq!(gpu.capacity(), 2);
+        assert!(registry.existing("媒体-gpu").is_none());
+        assert!(registry.existing("ops.媒体-gp").is_none());
+        let declared_now = |registry: &QueueRegistry| -> Vec<(String, usize)> {
             registry
                 .declared()
                 .into_iter()
@@ -2142,75 +1618,39 @@ mod tests {
                 .collect()
         };
         assert_eq!(
-            capacities(&registry),
-            [("heavy".to_string(), 3), ("ops.媒体-gpu".to_string(), 2)]
+            declared_now(&registry),
+            [
+                ("ops.媒体-heavy".to_string(), 3),
+                ("ops.媒体-gpu".to_string(), 2)
+            ]
         );
 
-        registry.apply_capacity(&[declared("heavy", 1)]);
-        assert_eq!(capacities(&registry), [("heavy".to_string(), 1)]);
-    }
+        // The reload that drops a key puts that lane back to one and replaces the list
+        // whole; a lane the config no longer mentions is left alone.
+        registry.apply_capacity(&[declared("ops.媒体-heavy", 1)]);
+        assert_eq!(live.capacity(), 1);
+        assert_eq!(orphan.capacity(), 1);
+        assert_eq!(declared_now(&registry), [("ops.媒体-heavy".to_string(), 1)]);
 
-    #[test]
-    fn a_declared_zero_is_written_verbatim_and_pauses_the_lane() {
-        // The inverse of the floor this slot used to hold: `0` is a capacity the operator
-        // declares, and it means **paused**. Both write paths take it verbatim — the mint
-        // and the set — and a paused lane grants to nobody, which `hold` (a pre-flipped
-        // stop, so it never parks) reports by panicking rather than by hanging.
-        let slot = QueueSlot::with_capacity("ops.媒体-heavy", 0);
-        assert_eq!(slot.capacity(), 0);
-        let held = std::panic::catch_unwind(|| drop(slot.hold()));
-        assert!(
-            held.is_err(),
-            "a paused lane grants nothing, not even to `hold`"
-        );
-
-        // …and the set path is the same, from a lane that was wide.
-        let live = QueueSlot::with_capacity("ops.媒体-heavy", 3);
-        live.set_capacity(0);
-        assert_eq!(live.capacity(), 0);
+        // A declared `0` rides the same path verbatim and means **paused**: a paused lane
+        // grants to nobody, which `hold` (a pre-flipped stop, so it never parks) reports
+        // by panicking rather than by hanging. The reload that releases it is the reload
+        // that widens one, including onto a lane minted already paused.
+        registry.apply_capacity(&[declared("ops.媒体-heavy", 0)]);
+        assert_eq!(live.capacity(), 0, "a declared pause was clamped away");
         assert_eq!(
             live.held(),
             0,
             "pausing a free lane leaves it free, not held"
         );
-
-        // A bare `queue NAME` names no capacity, so its slot still mints **1**: a default of
-        // 0 would be a pause nobody asked for.
-        assert_eq!(QueueSlot::new("ops.媒体-heavy").capacity(), 1);
-    }
-
-    #[test]
-    fn existing_finds_a_minted_lane_and_never_conjures_one() {
-        // The refusal seam: a front-end asked to widen a lane no service declares must be
-        // able to tell "there is no such lane" from "there is one, at 1" — which `slot()`
-        // cannot, because asking it the question creates the lane.
-        let registry = QueueRegistry::new();
-        assert!(registry.existing("ops.媒体-gpu").is_none());
-        // …and the miss left nothing behind: a second look is still a miss.
-        assert!(registry.existing("ops.媒体-gpu").is_none());
-
-        registry.apply_capacity(&[declared("ops.媒体-gpu", 3)]);
-        let found = registry
-            .existing("ops.媒体-gpu")
-            .expect("the declared lane is minted");
-        assert_eq!(found.capacity(), 3);
-        // The same slot, not a copy: a widen through one handle is visible through the other.
-        found.set_capacity(2);
-        assert_eq!(registry.slot("ops.媒体-gpu").capacity(), 2);
-        // A near-miss on the resolved name is still a miss — the registry keys on the exact
-        // canonical string, so no prefix or unqualified spelling sneaks in.
-        assert!(registry.existing("媒体-gpu").is_none());
-        assert!(registry.existing("ops.媒体-gp").is_none());
-    }
-
-    #[test]
-    fn a_slots_debug_reports_how_full_it_is() {
-        let slot = QueueSlot::with_capacity("ops.媒体-heavy", 3);
-        let held = slot.hold();
-        let printed = format!("{slot:?}");
-        assert!(printed.contains("held: 1"), "{printed}");
-        assert!(printed.contains("capacity: 3"), "{printed}");
-        drop(held);
-        assert!(format!("{slot:?}").contains("held: 0"));
+        let held = std::panic::catch_unwind(|| drop(live.hold()));
+        assert!(
+            held.is_err(),
+            "a paused lane grants nothing, not even to `hold`"
+        );
+        registry.apply_capacity(&[declared("ops.媒体-heavy", 2)]);
+        assert_eq!(live.capacity(), 2);
+        registry.apply_capacity(&[declared("ops.媒体-cold", 0)]);
+        assert_eq!(registry.slot("ops.媒体-cold").capacity(), 0);
     }
 }

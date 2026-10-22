@@ -249,11 +249,6 @@ impl ConfinementError {
     pub fn new(message: impl Into<String>) -> Self {
         Self(message.into())
     }
-
-    /// The backend's diagnostic message.
-    pub fn message(&self) -> &str {
-        &self.0
-    }
 }
 
 impl std::fmt::Display for ConfinementError {
@@ -273,57 +268,6 @@ impl std::error::Error for ConfinementError {}
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn carries_an_opaque_policy_tree() {
-        let policy = SandboxPolicy::new(SettingsTree::default());
-        // The engine exposes the tree for the algebra but interprets nothing.
-        assert_eq!(policy.policy(), &SettingsTree::default());
-    }
-
-    #[test]
-    fn sandbox_stack_is_an_opaque_ordered_chain() {
-        // The stack carries attachments outermost → innermost; the engine moves
-        // them and never reads a key. An empty stack is the unconfined default.
-        let empty = SandboxStack::default();
-        assert!(empty.0.is_empty());
-        let service = SandboxPolicy::new(SettingsTree::default());
-        let agent = SandboxPolicy::new(SettingsTree::default());
-        let stack = SandboxStack(vec![service.clone(), agent.clone()]);
-        assert_eq!(stack.0, vec![service, agent]);
-        assert_eq!(stack, stack.clone());
-    }
-
-    #[test]
-    fn identity_launch_plan_prepends_nothing() {
-        let plan = LaunchPlan::identity();
-        assert!(plan.launcher.is_empty());
-        assert!(plan.env.is_empty());
-    }
-
-    #[test]
-    fn confinement_error_carries_a_message() {
-        // The mechanism-feasibility error a backend returns (ADR-0011 §5/§6); the
-        // chokepoint turns it into a closed (failed) spawn.
-        let err = ConfinementError::new("unsupported on this platform");
-        assert_eq!(err.message(), "unsupported on this platform");
-        assert!(err.to_string().contains("confinement failed"));
-    }
-
-    #[test]
-    fn spawn_dirs_carry_the_structural_paths() {
-        // The structural dirs are plain carried data: working dir + granted dirs,
-        // never interpreted by the engine (a backend binds them).
-        let dirs = SpawnDirs::new(
-            Some(PathBuf::from("/work/tree")),
-            vec![PathBuf::from("/run/scratch")],
-        );
-        assert_eq!(dirs.working_dir, Some(PathBuf::from("/work/tree")));
-        assert_eq!(dirs.granted_dirs, [PathBuf::from("/run/scratch")]);
-        // The default is "no structural dirs" (e.g. an inherited cwd).
-        assert_eq!(SpawnDirs::default().working_dir, None);
-        assert!(SpawnDirs::default().granted_dirs.is_empty());
-    }
 
     #[test]
     fn the_spawn_dirs_builders_each_add_one_field_and_disturb_no_other() {

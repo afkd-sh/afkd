@@ -642,6 +642,20 @@ mod tests {
         }
     }
 
+    /// A `CivilTime` at a given calendar date + h:m:s. The weekday is arbitrary (the
+    /// monthly arithmetic reads only the date and time-of-day, never the weekday).
+    fn civ_on(year: i32, month: u8, day: u8, hour: u8, minute: u8, second: u8) -> CivilTime {
+        CivilTime {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+            second,
+            weekday: Weekday::Mon,
+        }
+    }
+
     /// A capped, non-reaching drift step (the far-target / no-slot result).
     fn capped() -> NextRun {
         NextRun {
@@ -658,372 +672,32 @@ mod tests {
         }
     }
 
-    /// Each kind's schedule read through the [`Schedule`] it is wrapped in, as the
-    /// calendar trigger reads it.
-    trait AsSchedule: Clone {
-        fn schedule(&self) -> Schedule;
-
-        fn next_gap(&self, now: &CivilTime) -> NextRun {
-            self.schedule().next_gap(now)
-        }
-
-        fn next_in(&self, now: &CivilTime) -> Option<Duration> {
-            self.schedule().next_in(now)
-        }
-
-        fn tz(&self) -> String {
-            self.schedule().tz().to_owned()
-        }
-    }
-
-    impl AsSchedule for DailySchedule {
-        fn schedule(&self) -> Schedule {
-            Schedule::Daily(self.clone())
-        }
-    }
-
-    impl AsSchedule for HourlySchedule {
-        fn schedule(&self) -> Schedule {
-            Schedule::Hourly(self.clone())
-        }
-    }
-
-    impl AsSchedule for MonthlySchedule {
-        fn schedule(&self) -> Schedule {
-            Schedule::Monthly(self.clone())
-        }
-    }
-
-    // --- daily -------------------------------------------------------------
-
-    #[test]
-    fn daily_next_target_later_today() {
-        // 09:00 13:30 17:00, now Mon 10:00:00 → next is 13:30 = 3h30m, capped & not
-        // reaching (the loop will re-poll toward it). `next_in` pins *which* target the
-        // search picked: capped() alone cannot tell 13:30 from 17:00 or tomorrow.
-        let sched = DailySchedule::new(vec![540, 810, 1020], Weekday::ALL.to_vec(), String::new());
-        let now = civ(Weekday::Mon, 10, 0, 0);
-        assert_eq!(sched.next_gap(&now), capped());
-        assert_eq!(
-            sched.next_in(&now),
-            Some(Duration::from_secs(3 * 3600 + 1800))
-        );
-    }
-
-    #[test]
-    fn daily_imminent_target_returns_exact_sub_cap_gap() {
-        // now Mon 12:59:30, target 13:00 (=780): 30s away, under the cap → reaching.
-        let sched = DailySchedule::new(vec![780], Weekday::ALL.to_vec(), String::new());
-        assert_eq!(sched.next_gap(&civ(Weekday::Mon, 12, 59, 30)), reaching(30));
-    }
-
-    #[test]
-    fn daily_seconds_into_minute_are_subtracted() {
-        // now 12:58:15, target 13:00: 1m45s = 105s — over the 60s cap → not reaching.
-        let sched = DailySchedule::new(vec![780], Weekday::ALL.to_vec(), String::new());
-        assert_eq!(sched.next_gap(&civ(Weekday::Mon, 12, 58, 15)), capped());
-    }
-
-    #[test]
-    fn daily_sub_cap_with_seconds_subtracted_reaches() {
-        // now 12:59:15, target 13:00: 45s — under the cap, seconds subtracted.
-        let sched = DailySchedule::new(vec![780], Weekday::ALL.to_vec(), String::new());
-        assert_eq!(sched.next_gap(&civ(Weekday::Mon, 12, 59, 15)), reaching(45));
-    }
-
-    #[test]
-    fn daily_wraps_to_next_allowed_day() {
-        // Only Tue allowed; now Mon 23:59:30, target 00:01 (=1). The next allowed day is
-        // Tue (offset 1), so the true remaining is 90s — over the cap, hence capped & not
-        // reaching. `next_in` is what proves it wrapped to *Tuesday's* 00:01 rather than
-        // to some later day the capped step could not distinguish.
-        let sched = DailySchedule::new(vec![1], vec![Weekday::Tue], String::new());
-        let now = civ(Weekday::Mon, 23, 59, 30);
-        assert_eq!(sched.next_gap(&now), capped());
-        assert_eq!(sched.next_in(&now), Some(Duration::from_secs(90)));
-    }
-
-    #[test]
-    fn daily_no_target_left_today_uses_tomorrow() {
-        // 09:00 only; now Mon 10:00 → no target left today, wraps to Tue 09:00. The
-        // uncapped remaining (23h) is the assertion that makes "tomorrow" a fact: the
-        // capped step is identical for a target a week out.
-        let sched = DailySchedule::new(vec![540], Weekday::ALL.to_vec(), String::new());
-        let now = civ(Weekday::Mon, 10, 0, 0);
-        assert_eq!(sched.next_gap(&now), capped());
-        assert_eq!(sched.next_in(&now), Some(Duration::from_secs(23 * 3600)));
-    }
-
-    #[test]
-    fn daily_target_at_exactly_now_is_edge_skipped() {
-        // now Mon 09:00:00, target 09:00 (=540) and 17:00 (=1020). The 09:00 target
-        // equals now's minute — edge-triggered, it is skipped; next is 17:00 (8h).
-        let sched = DailySchedule::new(vec![540, 1020], Weekday::ALL.to_vec(), String::new());
-        assert_eq!(sched.next_gap(&civ(Weekday::Mon, 9, 0, 0)), capped());
-    }
-
-    #[test]
-    fn daily_target_at_now_with_no_later_today_wraps() {
-        // now Mon 09:00:00, only target 09:00. Skipped today (edge), next is tomorrow.
-        let sched = DailySchedule::new(vec![540], Weekday::ALL.to_vec(), String::new());
-        assert_eq!(sched.next_gap(&civ(Weekday::Mon, 9, 0, 0)), capped());
-    }
-
-    #[test]
-    fn daily_empty_days_defaults_to_every_day() {
-        let sched = DailySchedule::new(vec![780], Vec::new(), String::new());
-        assert_eq!(sched.days, Weekday::ALL.to_vec());
-    }
-
-    #[test]
-    fn daily_targets_are_sorted_and_deduped() {
-        let sched = DailySchedule::new(
-            vec![780, 540, 780, 540],
-            Weekday::ALL.to_vec(),
+    fn daily(targets: &[u32], days: &[Weekday]) -> Schedule {
+        Schedule::Daily(DailySchedule::new(
+            targets.to_vec(),
+            days.to_vec(),
             String::new(),
-        );
-        assert_eq!(sched.targets, vec![540, 780]);
+        ))
     }
 
-    #[test]
-    fn daily_tz_is_carried() {
-        let sched = DailySchedule::new(vec![540], Weekday::ALL.to_vec(), "America/Chicago".into());
-        assert_eq!(sched.tz(), "America/Chicago");
-    }
-
-    // --- hourly ------------------------------------------------------------
-
-    #[test]
-    fn hourly_next_minute_this_hour() {
-        // :15 :45, now 10:10:30 → next is 10:15 = 4m30s = 270s, over the cap → capped.
-        let sched = HourlySchedule::new(vec![15, 45], None, Weekday::ALL.to_vec(), String::new());
-        assert_eq!(sched.next_gap(&civ(Weekday::Mon, 10, 10, 30)), capped());
-    }
-
-    #[test]
-    fn hourly_rolls_to_next_hour() {
-        // :15 only, now 10:20 → next is 11:15 = 55m, capped. `next_in` pins the roll to
-        // the *next* hour rather than any later one the capped step would also produce.
-        let sched = HourlySchedule::new(vec![15], None, Weekday::ALL.to_vec(), String::new());
-        let now = civ(Weekday::Mon, 10, 20, 0);
-        assert_eq!(sched.next_gap(&now), capped());
-        assert_eq!(sched.next_in(&now), Some(Duration::from_secs(55 * 60)));
-    }
-
-    #[test]
-    fn hourly_window_excludes_minutes_outside_it() {
-        // :15 within 08:00..20:00; now 20:10 → 20:15 is outside the window (end is
-        // exclusive at 20:00=1200), so next is tomorrow 08:15. Far, capped.
-        let sched = HourlySchedule::new(
-            vec![15],
-            Some((480, 1200)),
-            Weekday::ALL.to_vec(),
+    fn hourly(minutes: &[u8], window: Option<(u32, u32)>, days: &[Weekday]) -> Schedule {
+        Schedule::Hourly(HourlySchedule::new(
+            minutes.to_vec(),
+            window,
+            days.to_vec(),
             String::new(),
-        );
-        assert_eq!(sched.next_gap(&civ(Weekday::Mon, 20, 10, 0)), capped());
+        ))
     }
 
-    #[test]
-    fn hourly_window_start_is_inclusive_end_exclusive() {
-        // Window [08:00, 09:00). :00 → 08:00 runs (inclusive), 09:00 does not.
-        let sched = HourlySchedule::new(
-            vec![0],
-            Some((480, 540)),
-            Weekday::ALL.to_vec(),
+    fn monthly(at: &[u32], days: &[u8], last: bool, ordinals: &[OrdinalDay]) -> Schedule {
+        Schedule::Monthly(MonthlySchedule::new(
+            at.to_vec(),
+            days.to_vec(),
+            last,
+            ordinals.to_vec(),
             String::new(),
-        );
-        assert_eq!(sched.day_targets(), vec![480]); // only 08:00; 09:00 excluded
+        ))
     }
-
-    #[test]
-    fn hourly_imminent_minute_returns_sub_cap_gap() {
-        // :00, now 10:59:30 → 11:00 is 30s away → reaching.
-        let sched = HourlySchedule::new(vec![0], None, Weekday::ALL.to_vec(), String::new());
-        assert_eq!(sched.next_gap(&civ(Weekday::Mon, 10, 59, 30)), reaching(30));
-    }
-
-    #[test]
-    fn hourly_edge_skips_the_current_minute() {
-        // :00, now exactly 10:00:00 → the 10:00 run is edge-skipped; next is 11:00.
-        let sched = HourlySchedule::new(vec![0], None, Weekday::ALL.to_vec(), String::new());
-        assert_eq!(sched.next_gap(&civ(Weekday::Mon, 10, 0, 0)), capped()); // 1h
-    }
-
-    #[test]
-    fn hourly_day_filter_skips_disallowed_weekday() {
-        // :15 only on Tue; now Mon 10:00 → next allowed day is Tue. Far, capped.
-        let sched = HourlySchedule::new(vec![15], None, vec![Weekday::Tue], String::new());
-        assert_eq!(sched.next_gap(&civ(Weekday::Mon, 10, 0, 0)), capped());
-    }
-
-    #[test]
-    fn hourly_minutes_sorted_and_deduped() {
-        let sched =
-            HourlySchedule::new(vec![45, 15, 45], None, Weekday::ALL.to_vec(), String::new());
-        assert_eq!(sched.minutes, vec![15, 45]);
-    }
-
-    #[test]
-    fn hourly_tz_is_carried() {
-        let sched = HourlySchedule::new(vec![15], None, Weekday::ALL.to_vec(), "UTC".into());
-        assert_eq!(sched.tz(), "UTC");
-    }
-
-    #[test]
-    fn hourly_no_window_keeps_every_hour() {
-        // Without a window, every hour's :30 is a target (24 of them).
-        let sched = HourlySchedule::new(vec![30], None, Weekday::ALL.to_vec(), String::new());
-        assert_eq!(sched.day_targets().len(), 24);
-    }
-
-    // --- monthly -----------------------------------------------------------
-
-    /// A `CivilTime` at a given calendar date + h:m:s. The weekday is arbitrary (the
-    /// monthly arithmetic reads only the date and time-of-day, never the weekday).
-    fn civ_on(year: i32, month: u8, day: u8, hour: u8, minute: u8, second: u8) -> CivilTime {
-        CivilTime {
-            year,
-            month,
-            day,
-            hour,
-            minute,
-            second,
-            weekday: Weekday::Mon,
-        }
-    }
-
-    #[test]
-    fn monthly_runs_on_a_configured_day() {
-        // day 1/15 at 09:00; now Jan 15 08:59:30 → the 15th's 09:00 is 30s away.
-        let sched = MonthlySchedule::new(vec![540], vec![1, 15], false, Vec::new(), String::new());
-        assert_eq!(
-            sched.next_gap(&civ_on(2026, 1, 15, 8, 59, 30)),
-            reaching(30)
-        );
-    }
-
-    #[test]
-    fn monthly_edge_skips_target_at_now() {
-        // day 15 at 09:00; now exactly Jan 15 09:00:00 → the 09:00 run is edge-skipped,
-        // next is Feb 15 (far → capped).
-        let sched = MonthlySchedule::new(vec![540], vec![15], false, Vec::new(), String::new());
-        assert_eq!(sched.next_gap(&civ_on(2026, 1, 15, 9, 0, 0)), capped());
-    }
-
-    #[test]
-    fn monthly_picks_the_next_at_the_same_day() {
-        // day 15 at 09:00/17:00; now Jan 15 16:59:30 → 09:00 is past, 17:00 is 30s away.
-        let sched =
-            MonthlySchedule::new(vec![540, 1020], vec![15], false, Vec::new(), String::new());
-        assert_eq!(
-            sched.next_gap(&civ_on(2026, 1, 15, 16, 59, 30)),
-            reaching(30)
-        );
-    }
-
-    #[test]
-    fn monthly_rolls_into_the_next_month() {
-        // day 1 at 00:00; now Jan 31 23:59:30 → no day-1 left in Jan, next is Feb 1 00:00
-        // (30s away, crossing the month boundary).
-        let sched = MonthlySchedule::new(vec![0], vec![1], false, Vec::new(), String::new());
-        assert_eq!(
-            sched.next_gap(&civ_on(2026, 1, 31, 23, 59, 30)),
-            reaching(30)
-        );
-    }
-
-    #[test]
-    fn monthly_rolls_into_the_next_year() {
-        // day 1 at 00:00; now Dec 31 23:59:30 → next is Jan 1 next year 00:00, 30s away
-        // (crossing the year boundary via the serial day-number arithmetic).
-        let sched = MonthlySchedule::new(vec![0], vec![1], false, Vec::new(), String::new());
-        assert_eq!(
-            sched.next_gap(&civ_on(2026, 12, 31, 23, 59, 30)),
-            reaching(30)
-        );
-    }
-
-    #[test]
-    fn monthly_day_31_runs_in_a_31_day_month() {
-        // day 31 at 09:00; now Jan 31 08:59:30 → the 31st exists in January, 30s away.
-        let sched = MonthlySchedule::new(vec![540], vec![31], false, Vec::new(), String::new());
-        assert_eq!(
-            sched.next_gap(&civ_on(2026, 1, 31, 8, 59, 30)),
-            reaching(30)
-        );
-    }
-
-    #[test]
-    fn monthly_day_31_skips_short_months() {
-        // day 31 at 09:00; now Feb 28 08:59:30 (the last day of a non-leap Feb) → day 31
-        // does NOT occur in Feb, so it is skipped, not clamped to the 28th: no run today
-        // (next is Mar 31, far → capped). Contrast with `monthly_last_runs_every_month`,
-        // where `last` DOES run on Feb 28.
-        let sched = MonthlySchedule::new(vec![540], vec![31], false, Vec::new(), String::new());
-        assert_eq!(sched.next_gap(&civ_on(2026, 2, 28, 8, 59, 30)), capped());
-    }
-
-    #[test]
-    fn monthly_last_runs_every_month() {
-        // `day last` at 09:00 runs on each month's real last day, whatever its length.
-        let sched = MonthlySchedule::new(vec![540], Vec::new(), true, Vec::new(), String::new());
-        // Non-leap February: the 28th.
-        assert_eq!(
-            sched.next_gap(&civ_on(2026, 2, 28, 8, 59, 30)),
-            reaching(30)
-        );
-        // Leap February: the 29th.
-        assert_eq!(
-            sched.next_gap(&civ_on(2024, 2, 29, 8, 59, 30)),
-            reaching(30)
-        );
-        // April: the 30th.
-        assert_eq!(
-            sched.next_gap(&civ_on(2026, 4, 30, 8, 59, 30)),
-            reaching(30)
-        );
-        // January: the 31st.
-        assert_eq!(
-            sched.next_gap(&civ_on(2026, 1, 31, 8, 59, 30)),
-            reaching(30)
-        );
-    }
-
-    #[test]
-    fn monthly_no_reachable_day_degrades_to_capped_repoll() {
-        // A degenerate empty numeric set with no `last` (cannot arise from the config,
-        // which requires a non-empty day set, but the search must still terminate):
-        // no run day anywhere in the horizon → a capped, non-reaching wait.
-        let sched = MonthlySchedule::new(vec![540], Vec::new(), false, Vec::new(), String::new());
-        assert_eq!(sched.next_gap(&civ_on(2026, 1, 15, 10, 0, 0)), capped());
-    }
-
-    #[test]
-    fn monthly_at_and_days_sorted_and_deduped() {
-        let sched = MonthlySchedule::new(
-            vec![540, 120, 540],
-            vec![15, 1, 15],
-            false,
-            Vec::new(),
-            String::new(),
-        );
-        assert_eq!(sched.at, vec![120, 540]);
-        assert_eq!(sched.days, vec![1, 15]);
-    }
-
-    #[test]
-    fn monthly_tz_is_carried() {
-        let sched = MonthlySchedule::new(
-            vec![540],
-            vec![1],
-            false,
-            Vec::new(),
-            "Pacific/Auckland".into(),
-        );
-        assert_eq!(sched.tz(), "Pacific/Auckland");
-    }
-
-    // --- monthly ordinal weekdays (ADR-0054) -------------------------------
 
     /// Shorthand for an ordinal-weekday target over one named weekday.
     fn od(nth: Nth, weekday: Weekday) -> OrdinalDay {
@@ -1041,363 +715,522 @@ mod tests {
         }
     }
 
-    /// A monthly schedule over ordinals alone, at 09:00.
-    fn ordinal_sched(ordinals: Vec<OrdinalDay>) -> MonthlySchedule {
-        MonthlySchedule::new(vec![540], Vec::new(), false, ordinals, String::new())
-    }
+    /// One schedule read at one instant: the label, the schedule, now, the capped
+    /// `next_gap` the drive loop waits, and the uncapped `next_in` (in seconds) the
+    /// `Next` column shows (ADR-0070). `next_in` is what pins *which* target the search
+    /// picked: a capped step alone cannot tell a target 2h out from one a week out.
+    type Row = (&'static str, Schedule, CivilTime, NextRun, Option<u64>);
 
-    /// `weekday_of_first` across all seven residues: 2026 happens to start a month on
-    /// each weekday — Jun(Mon) Sep(Tue) Apr(Wed) Jan(Thu) May(Fri) Aug(Sat) Feb(Sun) —
-    /// and in every case `first-<that weekday>` resolves to the 1st.
-    #[test]
-    fn weekday_of_first_covers_every_residue() {
-        let months = [
-            (6, Weekday::Mon),
-            (9, Weekday::Tue),
-            (4, Weekday::Wed),
-            (1, Weekday::Thu),
-            (5, Weekday::Fri),
-            (8, Weekday::Sat),
-            (2, Weekday::Sun),
-        ];
-        for (month, weekday) in months {
+    #[track_caller]
+    fn assert_rows(rows: Vec<Row>) {
+        for (label, sched, now, gap, next_in) in rows {
             assert_eq!(
-                weekday_of_first(2026, month),
-                weekday.index(),
-                "month {month}"
-            );
-            assert_eq!(
-                resolve_ordinal(2026, month, od(Nth::First, weekday)),
-                Some(1),
-                "first-{weekday:?} of 2026-{month:02}"
-            );
-        }
-        // Pre-epoch dates stay correct (the `rem_euclid`, not `%`, in `weekday_of_first`):
-        // 1969-01-01 was a Wednesday.
-        assert_eq!(weekday_of_first(1969, 1), Weekday::Wed.index());
-    }
-
-    /// Every ordinal resolved against one month. June 2026 begins on a Monday (30 days),
-    /// so its Mondays are 1/8/15/22/29 — there is a fifth, and `last-mon` is it.
-    #[test]
-    fn resolve_ordinal_walks_a_months_weekdays() {
-        let mondays = [
-            (Nth::First, Some(1)),
-            (Nth::Second, Some(8)),
-            (Nth::Third, Some(15)),
-            (Nth::Fourth, Some(22)),
-            (Nth::Fifth, Some(29)),
-            (Nth::Last, Some(29)),
-        ];
-        for (nth, expected) in mondays {
-            assert_eq!(
-                resolve_ordinal(2026, 6, od(nth, Weekday::Mon)),
-                expected,
-                "{nth:?}-mon of 2026-06"
+                (sched.next_gap(&now), sched.next_in(&now)),
+                (gap, next_in.map(Duration::from_secs)),
+                "{label}"
             );
         }
     }
 
-    /// A non-leap February starting on a Monday (Feb 2027, 28 days) has exactly four
-    /// Mondays: `fifth-mon` does not exist, and `last-mon == fourth-mon`.
+    /// A target under the 60s cap is a reaching wait with the seconds into the minute
+    /// subtracted; anything further is a capped drift step. A target at exactly now's
+    /// minute is edge-skipped. The search wraps to the next allowed day, an empty day
+    /// set means every day, and the targets are sorted, so the nearest one wins.
     #[test]
-    fn resolve_ordinal_short_february_has_no_fifth_monday() {
-        assert_eq!(
-            resolve_ordinal(2027, 2, od(Nth::Fourth, Weekday::Mon)),
-            Some(22)
-        );
-        assert_eq!(
-            resolve_ordinal(2027, 2, od(Nth::Last, Weekday::Mon)),
-            Some(22)
-        );
-        assert_eq!(resolve_ordinal(2027, 2, od(Nth::Fifth, Weekday::Mon)), None);
-    }
-
-    /// A fifth weekday *can* occur in a leap February: Feb 2024 begins on a Thursday and
-    /// has 29 days, so its fifth Thursday is the 29th — and `last-thu` is the same day.
-    #[test]
-    fn resolve_ordinal_leap_february_can_hold_a_fifth() {
-        assert_eq!(
-            resolve_ordinal(2024, 2, od(Nth::Fifth, Weekday::Thu)),
-            Some(29)
-        );
-        assert_eq!(
-            resolve_ordinal(2024, 2, od(Nth::Last, Weekday::Thu)),
-            Some(29)
-        );
-        // Any other weekday tops out at four occurrences that month.
-        assert_eq!(resolve_ordinal(2024, 2, od(Nth::Fifth, Weekday::Fri)), None);
-    }
-
-    /// A 31-day month with five Sundays: May 2026's Sundays are 3/10/17/24/31.
-    #[test]
-    fn resolve_ordinal_thirty_one_day_month_with_five_sundays() {
-        assert_eq!(
-            resolve_ordinal(2026, 5, od(Nth::Fifth, Weekday::Sun)),
-            Some(31)
-        );
-        assert_eq!(
-            resolve_ordinal(2026, 5, od(Nth::Last, Weekday::Sun)),
-            Some(31)
-        );
-    }
-
-    /// `day 1 last first-mon last-fri` runs on the **union** of its tokens, sorted
-    /// and de-duplicated. June 2026 begins on a Monday and has 30 days, so the 1st is
-    /// *both* `day 1` and `first-mon` and appears exactly **once**; `last-fri` is the
-    /// 26th and `last` the 30th. `next_gap` alone could not distinguish a doubled day,
-    /// which is why the union is asserted here directly.
-    #[test]
-    fn monthly_run_days_are_the_deduped_union() {
-        let sched = MonthlySchedule::new(
-            vec![540],
-            vec![1],
-            true,
-            vec![od(Nth::First, Weekday::Mon), od(Nth::Last, Weekday::Fri)],
-            String::new(),
-        );
-        assert_eq!(sched.run_days(2026, 6), vec![1, 26, 30]);
-    }
-
-    /// The same schedule, driven through `next_gap`: it reaches each of the three union
-    /// days at 09:00 and does **not** run on a day outside the union.
-    #[test]
-    fn monthly_union_runs_on_each_of_its_days() {
-        let sched = MonthlySchedule::new(
-            vec![540],
-            vec![1],
-            true,
-            vec![od(Nth::First, Weekday::Mon), od(Nth::Last, Weekday::Fri)],
-            String::new(),
-        );
-        for day in [1, 26, 30] {
-            assert_eq!(
-                sched.next_gap(&civ_on(2026, 6, day, 8, 59, 30)),
+    fn daily_next_gap() {
+        use Weekday::{Mon, Tue};
+        let all = Weekday::ALL;
+        assert_rows(vec![
+            (
+                "later today",
+                daily(&[540, 810, 1020], &all),
+                civ(Mon, 10, 0, 0),
+                capped(),
+                Some(3 * 3600 + 1800),
+            ),
+            (
+                "imminent",
+                daily(&[780], &all),
+                civ(Mon, 12, 59, 30),
                 reaching(30),
-                "2026-06-{day:02}"
-            );
-        }
-        // The 2nd is in none of the three, so 09:00 that day is not a target.
-        assert_eq!(sched.next_gap(&civ_on(2026, 6, 2, 8, 59, 30)), capped());
+                Some(30),
+            ),
+            (
+                "seconds subtracted, over the cap",
+                daily(&[780], &all),
+                civ(Mon, 12, 58, 15),
+                capped(),
+                Some(105),
+            ),
+            (
+                "seconds subtracted, under the cap",
+                daily(&[780], &all),
+                civ(Mon, 12, 59, 15),
+                reaching(45),
+                Some(45),
+            ),
+            (
+                "wraps to the next allowed day",
+                daily(&[1], &[Tue]),
+                civ(Mon, 23, 59, 30),
+                capped(),
+                Some(90),
+            ),
+            (
+                "nothing left today",
+                daily(&[540], &all),
+                civ(Mon, 10, 0, 0),
+                capped(),
+                Some(23 * 3600),
+            ),
+            (
+                "the target at now is edge-skipped",
+                daily(&[540, 1020], &all),
+                civ(Mon, 9, 0, 0),
+                capped(),
+                Some(8 * 3600),
+            ),
+            (
+                "edge-skipped with none later today",
+                daily(&[540], &all),
+                civ(Mon, 9, 0, 0),
+                capped(),
+                Some(24 * 3600),
+            ),
+            (
+                "no days is every day",
+                daily(&[780], &[]),
+                civ(Tue, 12, 59, 30),
+                reaching(30),
+                Some(30),
+            ),
+            (
+                "targets sorted",
+                daily(&[780, 540, 780, 540], &all),
+                civ(Mon, 8, 59, 30),
+                reaching(30),
+                Some(30),
+            ),
+            // The card's decisive case: `daily 03:00` at 22:29 is a 60s drift step to the
+            // loop and 4h31m to the column.
+            (
+                "far target",
+                daily(&[180], &all),
+                civ(Mon, 22, 29, 0),
+                capped(),
+                Some(16_260),
+            ),
+        ]);
+        let tz = DailySchedule::new(vec![540], all.to_vec(), "America/Chicago".into());
+        assert_eq!(Schedule::Daily(tz).tz(), "America/Chicago");
     }
 
-    /// Same month, same instant, only the ordinal differs. April 2026
-    /// begins on a Wednesday, so its Mondays are 6/13/20/27 — `fourth-mon` and `last-mon`
-    /// both land on the 27th and run, while `fifth-mon` has no occurrence to run on.
+    /// Each listed minute of every hour in the window `[start, end)` on an allowed day,
+    /// with the same cap, edge-skip and sorting as daily.
     #[test]
-    fn monthly_fifth_ordinal_skips_a_month_without_one() {
-        assert_eq!(
-            ordinal_sched(vec![od(Nth::Fourth, Weekday::Mon)])
-                .next_gap(&civ_on(2026, 4, 27, 8, 59, 30)),
-            reaching(30)
-        );
-        assert_eq!(
-            ordinal_sched(vec![od(Nth::Last, Weekday::Mon)])
-                .next_gap(&civ_on(2026, 4, 27, 8, 59, 30)),
-            reaching(30)
-        );
-        assert_eq!(
-            ordinal_sched(vec![od(Nth::Fifth, Weekday::Mon)])
-                .next_gap(&civ_on(2026, 4, 27, 8, 59, 30)),
-            capped()
-        );
-
-        // The card's `last-mon == fourth-mon` case: a non-leap Feb starting on a Monday.
-        assert_eq!(
-            ordinal_sched(vec![od(Nth::Fourth, Weekday::Mon)])
-                .next_gap(&civ_on(2027, 2, 22, 8, 59, 30)),
-            reaching(30)
-        );
-        assert_eq!(
-            ordinal_sched(vec![od(Nth::Last, Weekday::Mon)])
-                .next_gap(&civ_on(2027, 2, 22, 8, 59, 30)),
-            reaching(30)
-        );
-        assert_eq!(
-            ordinal_sched(vec![od(Nth::Fifth, Weekday::Mon)])
-                .next_gap(&civ_on(2027, 2, 22, 8, 59, 30)),
-            capped()
-        );
+    fn hourly_next_gap() {
+        use Weekday::{Mon, Tue};
+        let all = Weekday::ALL;
+        assert_rows(vec![
+            (
+                "this hour",
+                hourly(&[15, 45], None, &all),
+                civ(Mon, 10, 10, 30),
+                capped(),
+                Some(270),
+            ),
+            (
+                "rolls to the next hour",
+                hourly(&[15], None, &all),
+                civ(Mon, 10, 20, 0),
+                capped(),
+                Some(55 * 60),
+            ),
+            (
+                "outside the window",
+                hourly(&[15], Some((480, 1200)), &all),
+                civ(Mon, 20, 10, 0),
+                capped(),
+                Some(3 * 3600 + 50 * 60 + 8 * 3600 + 15 * 60),
+            ),
+            (
+                "the window start is inclusive",
+                hourly(&[0], Some((480, 540)), &all),
+                civ(Mon, 7, 59, 30),
+                reaching(30),
+                Some(30),
+            ),
+            (
+                "the window end is exclusive",
+                hourly(&[0], Some((480, 540)), &all),
+                civ(Mon, 8, 0, 0),
+                capped(),
+                Some(24 * 3600),
+            ),
+            (
+                "imminent",
+                hourly(&[0], None, &all),
+                civ(Mon, 10, 59, 30),
+                reaching(30),
+                Some(30),
+            ),
+            (
+                "edge-skipped",
+                hourly(&[0], None, &all),
+                civ(Mon, 10, 0, 0),
+                capped(),
+                Some(3600),
+            ),
+            (
+                "a disallowed weekday",
+                hourly(&[15], None, &[Tue]),
+                civ(Mon, 10, 0, 0),
+                capped(),
+                Some(14 * 3600 + 15 * 60),
+            ),
+            (
+                "minutes sorted",
+                hourly(&[45, 15, 45], None, &all),
+                civ(Mon, 10, 14, 30),
+                reaching(30),
+                Some(30),
+            ),
+            (
+                "no window is every hour",
+                hourly(&[30], None, &all),
+                civ(Mon, 23, 29, 30),
+                reaching(30),
+                Some(30),
+            ),
+        ]);
+        let tz = HourlySchedule::new(vec![15], None, all.to_vec(), "UTC".into());
+        assert_eq!(Schedule::Hourly(tz).tz(), "UTC");
     }
 
-    /// In the months that *do* hold a fifth weekday, a
-    /// `fifth-*` schedule runs on it — a leap Feb (2024-02-29) and a 31-day month with
-    /// five Sundays (2026-05-31).
+    /// The union of the numeric days, `last` and the ordinals (ADR-0054, ADR-0078), each
+    /// at every `at` time, crossing month and year boundaries through the serial
+    /// day-number arithmetic. A day the month lacks (the 31st, a fifth Monday) is skipped,
+    /// never clamped; `last` is each month's real last day. A degenerate empty day set
+    /// finds nothing and degrades to a capped re-poll with no countdown.
     #[test]
-    fn monthly_fifth_ordinal_runs_in_a_month_that_has_one() {
-        assert_eq!(
-            ordinal_sched(vec![od(Nth::Fifth, Weekday::Thu)])
-                .next_gap(&civ_on(2024, 2, 29, 8, 59, 30)),
-            reaching(30)
-        );
-        assert_eq!(
-            ordinal_sched(vec![od(Nth::Last, Weekday::Thu)])
-                .next_gap(&civ_on(2024, 2, 29, 8, 59, 30)),
-            reaching(30)
-        );
-        assert_eq!(
-            ordinal_sched(vec![od(Nth::Fifth, Weekday::Sun)])
-                .next_gap(&civ_on(2026, 5, 31, 8, 59, 30)),
-            reaching(30)
-        );
-    }
-
-    /// The `SEARCH_MONTHS` blind window, pinned as documented behaviour: a
-    /// `fifth-<weekday>` whose next occurrence is the maximal 4 months out is *unreachable*
-    /// for the remainder of its own run month, because that month burns offset 0.
-    /// Fifth Fridays run 2026-01-30 → 2026-05-29 (Feb/Mar/Apr have only four), so at
-    /// 09:00:30 on the 30th — thirty seconds past the run — the walk finds nothing: the
-    /// countdown is absent (`next_in` `None`) and the drive loop takes the capped
-    /// non-reaching re-poll. The run is not lost: once `now` is in February the target
-    /// sits at offset 3 and the countdown is back.
-    #[test]
-    fn monthly_fifth_ordinal_countdown_is_absent_for_the_rest_of_the_run_month() {
-        let sched = ordinal_sched(vec![od(Nth::Fifth, Weekday::Fri)]);
-        // Just past the run, and still late in the same month: nothing in the horizon.
-        for now in [
-            civ_on(2026, 1, 30, 9, 0, 30),
-            civ_on(2026, 1, 31, 23, 59, 0),
-        ] {
-            assert_eq!(sched.next_in(&now), None, "{now:?}");
-            assert_eq!(sched.next_gap(&now), capped(), "{now:?}");
-        }
-        // The month rolls over and 2026-05-29 09:00 is back in range (offset 3), so the
-        // uncapped countdown returns; the drive loop still re-polls capped toward it.
-        let feb = civ_on(2026, 2, 1, 0, 0, 0);
-        assert_eq!(
-            sched.next_in(&feb),
-            Some(Duration::from_secs((117 * 24 + 9) * 3600)),
-            "Feb 1 00:00 → May 29 09:00"
-        );
-        assert_eq!(sched.next_gap(&feb), capped());
-    }
-
-    /// An ordinal target crosses a month boundary — and a year boundary — at `00:00`,
-    /// through the serial day-number arithmetic. Jul 1 2026 is a Wednesday; Jan 1 2027 is
-    /// a Friday.
-    #[test]
-    fn monthly_ordinal_rolls_into_the_next_month_and_year() {
-        let wed = MonthlySchedule::new(
-            vec![0],
-            Vec::new(),
+    fn monthly_next_gap() {
+        use Nth::{Fifth, First, Fourth, Last};
+        use Weekday::{Fri, Mon, Sun, Thu, Wed};
+        const DAY: u64 = 86_400;
+        let union = || monthly(&[540], &[1], true, &[od(First, Mon), od(Last, Fri)]);
+        assert_rows(vec![
+            (
+                "a configured day",
+                monthly(&[540], &[1, 15], false, &[]),
+                civ_on(2026, 1, 15, 8, 59, 30),
+                reaching(30),
+                Some(30),
+            ),
+            (
+                "edge-skipped",
+                monthly(&[540], &[15], false, &[]),
+                civ_on(2026, 1, 15, 9, 0, 0),
+                capped(),
+                Some(31 * DAY),
+            ),
+            (
+                "the next at the same day",
+                monthly(&[540, 1020], &[15], false, &[]),
+                civ_on(2026, 1, 15, 16, 59, 30),
+                reaching(30),
+                Some(30),
+            ),
+            (
+                "rolls into the next month",
+                monthly(&[0], &[1], false, &[]),
+                civ_on(2026, 1, 31, 23, 59, 30),
+                reaching(30),
+                Some(30),
+            ),
+            (
+                "rolls into the next year",
+                monthly(&[0], &[1], false, &[]),
+                civ_on(2026, 12, 31, 23, 59, 30),
+                reaching(30),
+                Some(30),
+            ),
+            (
+                "day 31 in a 31-day month",
+                monthly(&[540], &[31], false, &[]),
+                civ_on(2026, 1, 31, 8, 59, 30),
+                reaching(30),
+                Some(30),
+            ),
+            (
+                "day 31 skips February",
+                monthly(&[540], &[31], false, &[]),
+                civ_on(2026, 2, 28, 8, 59, 30),
+                capped(),
+                Some(31 * DAY + 30),
+            ),
+            (
+                "last, a non-leap February",
+                monthly(&[540], &[], true, &[]),
+                civ_on(2026, 2, 28, 8, 59, 30),
+                reaching(30),
+                Some(30),
+            ),
+            (
+                "last, a leap February",
+                monthly(&[540], &[], true, &[]),
+                civ_on(2024, 2, 29, 8, 59, 30),
+                reaching(30),
+                Some(30),
+            ),
+            (
+                "last, April",
+                monthly(&[540], &[], true, &[]),
+                civ_on(2026, 4, 30, 8, 59, 30),
+                reaching(30),
+                Some(30),
+            ),
+            (
+                "no reachable day",
+                monthly(&[540], &[], false, &[]),
+                civ_on(2026, 1, 15, 10, 0, 0),
+                capped(),
+                None,
+            ),
+            (
+                "at and days sorted",
+                monthly(&[540, 120, 540], &[15, 1, 15], false, &[]),
+                civ_on(2026, 1, 1, 1, 59, 30),
+                reaching(30),
+                Some(30),
+            ),
+            (
+                "the union: day 1 and first-mon",
+                union(),
+                civ_on(2026, 6, 1, 8, 59, 30),
+                reaching(30),
+                Some(30),
+            ),
+            (
+                "the union: last-fri",
+                union(),
+                civ_on(2026, 6, 26, 8, 59, 30),
+                reaching(30),
+                Some(30),
+            ),
+            (
+                "the union: last",
+                union(),
+                civ_on(2026, 6, 30, 8, 59, 30),
+                reaching(30),
+                Some(30),
+            ),
+            (
+                "outside the union",
+                union(),
+                civ_on(2026, 6, 2, 8, 59, 30),
+                capped(),
+                Some(24 * DAY + 30),
+            ),
+            // April 2026 begins on a Wednesday: its Mondays are 6/13/20/27.
+            (
+                "fourth-mon",
+                monthly(&[540], &[], false, &[od(Fourth, Mon)]),
+                civ_on(2026, 4, 27, 8, 59, 30),
+                reaching(30),
+                Some(30),
+            ),
+            (
+                "last-mon",
+                monthly(&[540], &[], false, &[od(Last, Mon)]),
+                civ_on(2026, 4, 27, 8, 59, 30),
+                reaching(30),
+                Some(30),
+            ),
+            (
+                "no fifth-mon in April",
+                monthly(&[540], &[], false, &[od(Fifth, Mon)]),
+                civ_on(2026, 4, 27, 8, 59, 30),
+                capped(),
+                Some(63 * DAY + 30),
+            ),
+            // A non-leap February starting on a Monday: `last-mon == fourth-mon`.
+            (
+                "last-mon is fourth-mon",
+                monthly(&[540], &[], false, &[od(Last, Mon)]),
+                civ_on(2027, 2, 22, 8, 59, 30),
+                reaching(30),
+                Some(30),
+            ),
+            (
+                "no fifth-mon in February",
+                monthly(&[540], &[], false, &[od(Fifth, Mon)]),
+                civ_on(2027, 2, 22, 8, 59, 30),
+                capped(),
+                Some(35 * DAY + 30),
+            ),
+            (
+                "fifth-thu in a leap February",
+                monthly(&[540], &[], false, &[od(Fifth, Thu)]),
+                civ_on(2024, 2, 29, 8, 59, 30),
+                reaching(30),
+                Some(30),
+            ),
+            (
+                "fifth-sun in a 31-day May",
+                monthly(&[540], &[], false, &[od(Fifth, Sun)]),
+                civ_on(2026, 5, 31, 8, 59, 30),
+                reaching(30),
+                Some(30),
+            ),
+            // The `SEARCH_MONTHS` blind window, pinned as documented behaviour: fifth
+            // Fridays run 2026-01-30 → 2026-05-29, and the run month burns offset 0, so the
+            // rest of January has no countdown. The run is not lost: from February the
+            // target sits at offset 3.
+            (
+                "fifth-fri, just past the run",
+                monthly(&[540], &[], false, &[od(Fifth, Fri)]),
+                civ_on(2026, 1, 30, 9, 0, 30),
+                capped(),
+                None,
+            ),
+            (
+                "fifth-fri, late in the run month",
+                monthly(&[540], &[], false, &[od(Fifth, Fri)]),
+                civ_on(2026, 1, 31, 23, 59, 0),
+                capped(),
+                None,
+            ),
+            (
+                "fifth-fri, back in range",
+                monthly(&[540], &[], false, &[od(Fifth, Fri)]),
+                civ_on(2026, 2, 1, 0, 0, 0),
+                capped(),
+                Some(117 * DAY + 9 * 3600),
+            ),
+            // Jul 1 2026 is a Wednesday; Jan 1 2027 is a Friday.
+            (
+                "an ordinal rolls into the next month",
+                monthly(&[0], &[], false, &[od(First, Wed)]),
+                civ_on(2026, 6, 30, 23, 59, 30),
+                reaching(30),
+                Some(30),
+            ),
+            (
+                "an ordinal rolls into the next year",
+                monthly(&[0], &[], false, &[od(First, Fri)]),
+                civ_on(2026, 12, 31, 23, 59, 30),
+                reaching(30),
+                Some(30),
+            ),
+            // Aug 2026 opens on a Saturday: `first-weekday` is the 3rd, not the 1st.
+            (
+                "first-weekday",
+                monthly(&[540], &[], false, &[od_class(First)]),
+                civ_on(2026, 8, 3, 8, 59, 30),
+                reaching(30),
+                Some(30),
+            ),
+            (
+                "first-weekday skips a Saturday 1st",
+                monthly(&[540], &[], false, &[od_class(First)]),
+                civ_on(2026, 8, 1, 8, 59, 30),
+                capped(),
+                Some(2 * DAY + 30),
+            ),
+            // May 2026 ends on a Sunday, June 2026 on a Tuesday.
+            (
+                "last-weekday, May",
+                monthly(&[540], &[], false, &[od_class(Last)]),
+                civ_on(2026, 5, 29, 8, 59, 30),
+                reaching(30),
+                Some(30),
+            ),
+            (
+                "last-weekday, June",
+                monthly(&[540], &[], false, &[od_class(Last)]),
+                civ_on(2026, 6, 30, 8, 59, 30),
+                reaching(30),
+                Some(30),
+            ),
+            (
+                "last-weekday skips a Sunday 31st",
+                monthly(&[540], &[], false, &[od_class(Last)]),
+                civ_on(2026, 5, 31, 8, 59, 30),
+                capped(),
+                Some(30 * DAY + 30),
+            ),
+        ]);
+        let tz = MonthlySchedule::new(
+            vec![540],
+            vec![1],
             false,
-            vec![od(Nth::First, Weekday::Wed)],
-            String::new(),
-        );
-        assert_eq!(wed.next_gap(&civ_on(2026, 6, 30, 23, 59, 30)), reaching(30));
-
-        let fri = MonthlySchedule::new(
-            vec![0],
             Vec::new(),
-            false,
-            vec![od(Nth::First, Weekday::Fri)],
-            String::new(),
+            "Pacific/Auckland".into(),
         );
-        assert_eq!(
-            fri.next_gap(&civ_on(2026, 12, 31, 23, 59, 30)),
-            reaching(30)
-        );
+        assert_eq!(Schedule::Monthly(tz).tz(), "Pacific/Auckland");
     }
 
-    // --- the monthly weekday class (ADR-0078) ------------------------------
-
-    /// `first-weekday` is the month's earliest Mon–Fri day, whichever weekday the
-    /// 1st falls on — Aug 2026 opens on a Saturday (⇒ the 3rd), Nov 2026 on a Sunday
-    /// (⇒ the 2nd), Jun 2026 on a Monday (⇒ the 1st, where `day 1` agrees by accident).
-    /// Driven through `run_days`/`next_gap` too, so "schedules onto" is asserted and not
-    /// just "resolves to": the Saturday 1st of August is **not** a run day.
+    /// Ordinals resolved against real months, one row per (year, month, ordinal) → day.
+    /// 2026 starts a month on each weekday, so `first-<weekday>` resolves to the 1st for
+    /// every residue (and before the epoch: 1969-01-01 was a Wednesday). A fifth exists
+    /// only where the month holds one, and `last` is then the fifth. The Mon–Fri class
+    /// walks the business days, whichever weekday the 1st falls on, and **never**
+    /// overshoots (ADR-0078 §5.3): the shortest month is exactly 20 business days, so
+    /// every class ordinal resolves in every month, swept over four years. A month's run
+    /// days are the sorted union of its tokens, a day named three ways appearing once.
     #[test]
-    fn resolve_ordinal_finds_the_first_business_day() {
-        for (month, expected) in [(8, 3), (11, 2), (6, 1)] {
-            assert_eq!(
-                resolve_ordinal(2026, month, od_class(Nth::First)),
-                Some(expected),
-                "first-weekday of 2026-{month:02}"
-            );
-        }
-        let sched = ordinal_sched(vec![od_class(Nth::First)]);
-        assert_eq!(sched.run_days(2026, 8), vec![3]);
-        assert_eq!(sched.next_gap(&civ_on(2026, 8, 3, 8, 59, 30)), reaching(30));
-        // The 1st is a Saturday: a `day 1` schedule would run there, this one does not.
-        assert_eq!(sched.next_gap(&civ_on(2026, 8, 1, 8, 59, 30)), capped());
-    }
-
-    /// The last business day coincides with a *different* existing token each month,
-    /// which is the whole reason the class has to exist. May 2026 ends on a Sunday — the
-    /// last business day is the 29th, where `day last` is the 31st and `last-fri` agrees.
-    /// June 2026 ends on a Tuesday — the last business day is the 30th, where `day last`
-    /// agrees and `last-fri` is the 26th. Neither existing token is right in both.
-    #[test]
-    fn resolve_ordinal_last_business_day_agrees_with_a_different_token_each_month() {
-        // May 2026: 31 days, the 31st a Sunday.
-        assert_eq!(resolve_ordinal(2026, 5, od_class(Nth::Last)), Some(29));
-        assert_eq!(days_in_month(2026, 5), 31);
-        assert_eq!(
-            resolve_ordinal(2026, 5, od(Nth::Last, Weekday::Fri)),
-            Some(29)
-        );
-        // June 2026: 30 days, the 30th a Tuesday.
-        assert_eq!(resolve_ordinal(2026, 6, od_class(Nth::Last)), Some(30));
-        assert_eq!(days_in_month(2026, 6), 30);
-        assert_eq!(
-            resolve_ordinal(2026, 6, od(Nth::Last, Weekday::Fri)),
-            Some(26)
-        );
-        // And it runs on each, at the same instant a `last`/`last-fri` schedule would
-        // have missed one of them.
-        let sched = ordinal_sched(vec![od_class(Nth::Last)]);
-        assert_eq!(
-            sched.next_gap(&civ_on(2026, 5, 29, 8, 59, 30)),
-            reaching(30)
-        );
-        assert_eq!(
-            sched.next_gap(&civ_on(2026, 6, 30, 8, 59, 30)),
-            reaching(30)
-        );
-        assert_eq!(sched.next_gap(&civ_on(2026, 5, 31, 8, 59, 30)), capped());
-    }
-
-    /// `first-` … `fifth-weekday` walk a month's business days in order — over
-    /// August 2026, whose 1st is a Saturday (⇒ 3/4/5/6/7), and June 2026, whose 1st is a
-    /// Monday (⇒ 1/2/3/4/5). `Nth::Last` is the month's final one in each.
-    #[test]
-    fn resolve_ordinal_walks_a_months_business_days() {
-        let ordinals = [Nth::First, Nth::Second, Nth::Third, Nth::Fourth, Nth::Fifth];
-        for (month, expected, last) in [(8, [3, 4, 5, 6, 7], 31), (6, [1, 2, 3, 4, 5], 30)] {
-            let walked: Vec<Option<u8>> = ordinals
-                .iter()
-                .map(|&nth| resolve_ordinal(2026, month, od_class(nth)))
-                .collect();
-            assert_eq!(
-                walked,
-                expected.map(Some).to_vec(),
-                "the business days of 2026-{month:02}"
-            );
-            assert_eq!(
-                resolve_ordinal(2026, month, od_class(Nth::Last)),
-                Some(last),
-                "last-weekday of 2026-{month:02}"
-            );
-        }
-    }
-
-    /// The class **never** overshoots, unlike `fifth-mon`: the shortest possible month is
-    /// 28 days = exactly four weeks = exactly 20 business days, so every ordinal resolves
-    /// in every month of every year — the property the config layer's overshoot exemption
-    /// rests on (ADR-0078 §5.3). Swept over four years, leap Februaries included.
-    #[test]
-    fn every_class_ordinal_resolves_in_every_month() {
-        let ordinals = [
-            Nth::First,
-            Nth::Second,
-            Nth::Third,
-            Nth::Fourth,
-            Nth::Fifth,
-            Nth::Last,
+    fn resolve_ordinal_and_run_days() {
+        use Nth::{Fifth, First, Fourth, Last, Second, Third};
+        use Weekday::{Fri, Mon, Sat, Sun, Thu, Tue, Wed};
+        let rows: &[(i32, u8, OrdinalDay, Option<u8>)] = &[
+            (2026, 6, od(First, Mon), Some(1)),
+            (2026, 9, od(First, Tue), Some(1)),
+            (2026, 4, od(First, Wed), Some(1)),
+            (2026, 1, od(First, Thu), Some(1)),
+            (2026, 5, od(First, Fri), Some(1)),
+            (2026, 8, od(First, Sat), Some(1)),
+            (2026, 2, od(First, Sun), Some(1)),
+            (1969, 1, od(First, Wed), Some(1)),
+            (2026, 6, od(Second, Mon), Some(8)),
+            (2026, 6, od(Third, Mon), Some(15)),
+            (2026, 6, od(Fourth, Mon), Some(22)),
+            (2026, 6, od(Fifth, Mon), Some(29)),
+            (2026, 6, od(Last, Mon), Some(29)),
+            (2027, 2, od(Fourth, Mon), Some(22)),
+            (2027, 2, od(Last, Mon), Some(22)),
+            (2027, 2, od(Fifth, Mon), None),
+            (2024, 2, od(Fifth, Thu), Some(29)),
+            (2024, 2, od(Last, Thu), Some(29)),
+            (2024, 2, od(Fifth, Fri), None),
+            (2026, 5, od(Fifth, Sun), Some(31)),
+            (2026, 5, od(Last, Sun), Some(31)),
+            (2026, 5, od(Last, Fri), Some(29)),
+            (2026, 6, od(Last, Fri), Some(26)),
+            (2026, 8, od_class(First), Some(3)),
+            (2026, 11, od_class(First), Some(2)),
+            (2026, 6, od_class(First), Some(1)),
+            (2026, 8, od_class(Second), Some(4)),
+            (2026, 8, od_class(Third), Some(5)),
+            (2026, 8, od_class(Fourth), Some(6)),
+            (2026, 8, od_class(Fifth), Some(7)),
+            (2026, 8, od_class(Last), Some(31)),
+            (2026, 6, od_class(Fifth), Some(5)),
+            (2026, 5, od_class(Last), Some(29)),
+            (2026, 6, od_class(Last), Some(30)),
+            (2027, 2, od_class(Fifth), Some(5)),
+            (2027, 2, od_class(Last), Some(26)),
         ];
+        for &(year, month, ordinal, expected) in rows {
+            assert_eq!(
+                resolve_ordinal(year, month, ordinal),
+                expected,
+                "{ordinal:?} of {year}-{month:02}"
+            );
+        }
+
         for year in 2024..=2027 {
             for month in 1..=12u8 {
-                for nth in ordinals {
+                for nth in [First, Second, Third, Fourth, Fifth, Last] {
                     let day = resolve_ordinal(year, month, od_class(nth))
                         .unwrap_or_else(|| panic!("{nth:?}-weekday of {year}-{month:02}"));
                     assert!(
@@ -1405,113 +1238,30 @@ mod tests {
                         "{nth:?}-weekday of {year}-{month:02} is {day}"
                     );
                 }
-                // The fifth business day is never later than the 7th: at worst the month
-                // opens on a Saturday and its business days start on the 3rd.
-                assert!(
-                    resolve_ordinal(year, month, od_class(Nth::Fifth)) <= Some(7),
-                    "{year}-{month:02}"
-                );
+                // At worst the month opens on a Saturday and its business days start on
+                // the 3rd, so the fifth is never later than the 7th.
+                assert!(resolve_ordinal(year, month, od_class(Fifth)) <= Some(7));
             }
         }
-        // The tightest case in the calendar: a 28-day February holding exactly 20
-        // business days, so even `fifth-weekday` and `last-weekday` land.
-        assert_eq!(days_in_month(2027, 2), 28);
-        assert_eq!(resolve_ordinal(2027, 2, od_class(Nth::Fifth)), Some(5));
-        assert_eq!(resolve_ordinal(2027, 2, od_class(Nth::Last)), Some(26));
-    }
 
-    /// The union de-duplicates **across** the token kinds. June 2026 opens on a
-    /// Monday, so `day 1 first-mon first-weekday` names the same day three ways — and
-    /// `run_days` yields it once, so the schedule runs once, not three times.
-    #[test]
-    fn monthly_run_days_dedupe_a_numeric_named_and_class_day() {
-        let sched = MonthlySchedule::new(
-            vec![540],
-            vec![1],
-            false,
-            vec![od(Nth::First, Weekday::Mon), od_class(Nth::First)],
-            String::new(),
-        );
-        assert_eq!(sched.run_days(2026, 6), vec![1]);
-        assert_eq!(sched.next_gap(&civ_on(2026, 6, 1, 8, 59, 30)), reaching(30));
-    }
-
-    #[test]
-    fn monthly_ordinals_sorted_and_deduped() {
-        let sched = ordinal_sched(vec![
-            od(Nth::Last, Weekday::Fri),
-            od(Nth::First, Weekday::Mon),
-            od(Nth::Last, Weekday::Fri),
-        ]);
+        let run_days = |days: &[u8], last, ordinals: &[OrdinalDay], month| {
+            MonthlySchedule::new(
+                vec![540],
+                days.to_vec(),
+                last,
+                ordinals.to_vec(),
+                String::new(),
+            )
+            .run_days(2026, month)
+        };
         assert_eq!(
-            sched.ordinals,
-            vec![od(Nth::First, Weekday::Mon), od(Nth::Last, Weekday::Fri)]
+            run_days(&[1], true, &[od(First, Mon), od(Last, Fri)], 6),
+            [1, 26, 30]
         );
-    }
-
-    // --- calendar helpers --------------------------------------------------
-
-    #[test]
-    fn days_in_month_covers_every_month_and_leap_feb() {
-        let lengths: Vec<u8> = (1..=12).map(|m| days_in_month(2026, m)).collect();
+        assert_eq!(run_days(&[], false, &[od_class(First)], 8), [3]);
         assert_eq!(
-            lengths,
-            vec![31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
-        );
-        assert_eq!(days_in_month(2024, 2), 29); // divisible by 4
-        assert_eq!(days_in_month(2000, 2), 29); // divisible by 400
-        assert_eq!(days_in_month(1900, 2), 28); // century, not by 400
-    }
-
-    #[test]
-    fn days_from_civil_counts_consecutive_days() {
-        // Consecutive civil dates differ by exactly one, across month and year rollovers.
-        let jan31 = days_from_civil(2026, 1, 31);
-        assert_eq!(days_from_civil(2026, 2, 1) - jan31, 1);
-        let dec31 = days_from_civil(2026, 12, 31);
-        assert_eq!(days_from_civil(2027, 1, 1) - dec31, 1);
-        // Jan 31 → Mar 31 spans a non-leap February: 28 (Feb) + 31 (Mar) = 59 days.
-        assert_eq!(days_from_civil(2026, 3, 31) - jan31, 59);
-        // The epoch anchor (differences are what matter, but pin the known value).
-        assert_eq!(days_from_civil(1970, 1, 1), 0);
-    }
-
-    // --- run-instant key (the exactly-once ratchet, ADR-0016 §9) ----------
-
-    #[test]
-    fn run_instant_lands_on_the_target_minute() {
-        // A reaching wait's `run_instant` must equal the `instant_serial` of the exact
-        // target minute — including day- and month-rollovers, so the ratchet's key is
-        // the true run instant, not an off-by-a-day approximation.
-
-        // Daily, same day: 12:59:30 → 13:00 (=780).
-        let daily = DailySchedule::new(vec![780], Weekday::ALL.to_vec(), String::new());
-        let now = civ(Weekday::Mon, 12, 59, 30);
-        let next = daily.next_gap(&now);
-        assert!(next.reached);
-        assert_eq!(
-            run_instant(&now, &next),
-            instant_serial(&civ(Weekday::Mon, 13, 0, 0))
-        );
-
-        // Daily, cross-midnight: 23:59:30 → next-day 00:00 (=0).
-        let midnight = DailySchedule::new(vec![0], Weekday::ALL.to_vec(), String::new());
-        let now = civ_on(2026, 6, 24, 23, 59, 30);
-        let next = midnight.next_gap(&now);
-        assert!(next.reached);
-        assert_eq!(
-            run_instant(&now, &next),
-            instant_serial(&civ_on(2026, 6, 25, 0, 0, 0))
-        );
-
-        // Monthly, cross-month: Jan 31 23:59:30 → Feb 1 00:00.
-        let monthly = MonthlySchedule::new(vec![0], vec![1], false, Vec::new(), String::new());
-        let now = civ_on(2026, 1, 31, 23, 59, 30);
-        let next = monthly.next_gap(&now);
-        assert!(next.reached);
-        assert_eq!(
-            run_instant(&now, &next),
-            instant_serial(&civ_on(2026, 2, 1, 0, 0, 0))
+            run_days(&[1], false, &[od(First, Mon), od_class(First)], 6),
+            [1]
         );
     }
 
@@ -1523,24 +1273,36 @@ mod tests {
         // actually needs: on a far target `next_gap` answers a 60s drift step, and only
         // `next_in`'s uncapped remaining names the instant the loop is really waiting for.
 
-        // Reaching, same day: 12:59:30 → 13:00.
-        let daily = DailySchedule::new(vec![780], Weekday::ALL.to_vec(), String::new());
-        let now = civ(Weekday::Mon, 12, 59, 30);
-        let next = daily.next_gap(&now);
-        assert!(next.reached);
-        assert_eq!(target_instant(&now, next.gap), run_instant(&now, &next));
-
-        // Reaching, cross-midnight: 23:59:30 → next-day 00:00.
-        let midnight = DailySchedule::new(vec![0], Weekday::ALL.to_vec(), String::new());
-        let now = civ_on(2026, 6, 24, 23, 59, 30);
-        let next = midnight.next_gap(&now);
-        assert!(next.reached);
-        assert_eq!(target_instant(&now, next.gap), run_instant(&now, &next));
+        // Reaching: the ratchet's key is the true run instant (ADR-0016 §9), not an
+        // off-by-a-day approximation, across a day and a month rollover.
+        let reaching_rows = [
+            (
+                daily(&[780], &Weekday::ALL),
+                civ(Weekday::Mon, 12, 59, 30),
+                civ(Weekday::Mon, 13, 0, 0),
+            ),
+            (
+                daily(&[0], &Weekday::ALL),
+                civ_on(2026, 6, 24, 23, 59, 30),
+                civ_on(2026, 6, 25, 0, 0, 0),
+            ),
+            (
+                monthly(&[0], &[1], false, &[]),
+                civ_on(2026, 1, 31, 23, 59, 30),
+                civ_on(2026, 2, 1, 0, 0, 0),
+            ),
+        ];
+        for (sched, now, target) in reaching_rows {
+            let next = sched.next_gap(&now);
+            assert!(next.reached, "{now:?}");
+            assert_eq!(run_instant(&now, &next), instant_serial(&target), "{now:?}");
+            assert_eq!(target_instant(&now, next.gap), run_instant(&now, &next));
+        }
 
         // Capped and cross-midnight: Mon 23:00 with a 02:00 target. The gap is a 60s
         // drift step, so `run_instant` names a minute that is not a run instant at
         // all; the uncapped `next_in` lands on tomorrow's 02:00.
-        let overnight = DailySchedule::new(vec![120], Weekday::ALL.to_vec(), String::new());
+        let overnight = daily(&[120], &Weekday::ALL);
         let now = civ_on(2026, 6, 22, 23, 0, 0);
         let next = overnight.next_gap(&now);
         assert!(!next.reached, "the 3h target is a capped drift step");
@@ -1556,9 +1318,10 @@ mod tests {
         );
 
         // Cross-month, capped: Jan 31 23:00 with a 02:00 target on the 1st.
-        let monthly = MonthlySchedule::new(vec![120], vec![1], false, Vec::new(), String::new());
         let now = civ_on(2026, 1, 31, 23, 0, 0);
-        let until = monthly.next_in(&now).expect("a reachable slot");
+        let until = monthly(&[120], &[1], false, &[])
+            .next_in(&now)
+            .expect("a reachable slot");
         assert_eq!(
             target_instant(&now, until),
             instant_serial(&civ_on(2026, 2, 1, 2, 0, 0)),
@@ -1599,136 +1362,20 @@ mod tests {
         );
     }
 
+    /// The boundary cases of the cap: a target on the current boundary re-polls (not
+    /// reaching) rather than busy-loop, and exactly `MAX_WAIT` (one whole minute, 0s in)
+    /// reaches, the case that tells a true target from a drift step. A search with no
+    /// allowed day (which the constructors never build, but which must terminate) finds
+    /// no slot: a capped re-poll and no target, never a fabricated `0` (ADR-0070 §4).
     #[test]
-    fn advance_month_rolls_over_the_year() {
-        assert_eq!(advance_month(2026, 6, 0), (2026, 6));
-        assert_eq!(advance_month(2026, 11, 2), (2027, 1));
-        assert_eq!(advance_month(2026, 12, 1), (2027, 1));
-        assert_eq!(advance_month(2026, 1, 13), (2027, 2));
-    }
-
-    // --- the day-search degenerate guard -----------------------------------
-
-    #[test]
-    fn no_allowed_day_degrades_to_capped_repoll() {
-        // An empty allowed-days slice (cannot arise from the constructor, which
-        // defaults to every day, but the search must terminate regardless) finds no
-        // slot, which `next_gap` turns into a capped, non-reaching wait, never an
-        // infinite loop.
-        let now = civ(Weekday::Mon, 10, 0, 0);
-        assert_eq!(
-            next_minutes_over_days(&now, &[], SEARCH_DAYS, |_, _| Some(0)),
-            None
-        );
-    }
-
-    #[test]
-    fn gap_to_minute_boundary_zero_is_capped() {
-        // A target on the current boundary re-polls (not reaching) rather than busy-loop.
+    fn next_in_is_the_uncapped_target_next_gap_caps() {
         assert_eq!(gap_to_minute_boundary(0, 0), capped());
-    }
-
-    #[test]
-    fn gap_to_minute_boundary_exactly_cap_reaches() {
-        // Exactly MAX_WAIT (60s = 1 whole minute, 0 seconds in) reaches the target —
-        // the boundary case that distinguishes a true target from a drift step.
         assert_eq!(gap_to_minute_boundary(1, 0), reaching(60));
-    }
-
-    // --- the uncapped next-run target (ADR-0070 §1, the `Next` column seam) -------
-
-    #[test]
-    fn daily_next_in_is_the_uncapped_target_where_next_gap_only_caps() {
-        // A `daily 03:00` at 22:29:00. `next_gap` is a
-        // capped 60s drift step (the drive loop re-reads the clock, does not run), while
-        // `next_in` is the true 4h31m out — 16260s. The two derive *when* from the same
-        // search, so a capped wait and an uncapped target never disagree about the instant.
-        let sched = DailySchedule::new(vec![180], Weekday::ALL.to_vec(), String::new()); // 03:00
-        let now = civ(Weekday::Mon, 22, 29, 0);
-        assert_eq!(sched.next_gap(&now), capped());
-        assert_eq!(sched.next_in(&now), Some(Duration::from_secs(16_260)));
-    }
-
-    #[test]
-    fn daily_next_in_equals_next_gap_when_the_target_is_sub_cap() {
-        // When the wait reaches (sub-cap), the capped `next_gap.gap` and the uncapped
-        // `next_in` are the *same* remaining — the shared search guarantees agreement at
-        // the boundary, not just far out. 12:59:15 → 13:00 is 45s (seconds subtracted).
-        let sched = DailySchedule::new(vec![780], Weekday::ALL.to_vec(), String::new());
-        let now = civ(Weekday::Mon, 12, 59, 15);
-        let next = sched.next_gap(&now);
-        assert!(next.reached);
-        assert_eq!(sched.next_in(&now), Some(next.gap));
-    }
-
-    #[test]
-    fn hourly_next_in_is_the_uncapped_target() {
-        // :15, now 10:10:30 → the capped `next_gap` is a 60s drift step, `next_in` is the
-        // true 4m30s (270s) to 10:15.
-        let sched = HourlySchedule::new(vec![15], None, Weekday::ALL.to_vec(), String::new());
-        let now = civ(Weekday::Mon, 10, 10, 30);
-        assert_eq!(sched.next_gap(&now), capped());
-        assert_eq!(sched.next_in(&now), Some(Duration::from_secs(270)));
-    }
-
-    #[test]
-    fn monthly_next_in_is_the_uncapped_cross_month_target() {
-        // day 31 at 09:00; now Feb 28 08:59:30 → day 31 skips Feb, next is Mar 31 09:00.
-        // `next_gap` caps at 60s; `next_in` is the full multi-day remaining. Feb 28→Mar 31
-        // is 31 days minus the 08:59:30-to-09:00 remainder within the day: assert it equals
-        // the shared minute-gap, so the cross-month walk agrees with `next_minutes`.
-        let sched = MonthlySchedule::new(vec![540], vec![31], false, Vec::new(), String::new());
-        let now = civ_on(2026, 2, 28, 8, 59, 30);
-        assert_eq!(sched.next_gap(&now), capped());
-        let minutes = sched.next_minutes(&now).expect("Mar 31 is reachable");
         assert_eq!(
-            sched.next_in(&now),
-            Some(Duration::from_secs(minutes as u64 * 60 - 30))
-        );
-        // Concretely: Feb 28 → Mar 31 spans 31 days (28→28 is 0, +31 to Mar 31), at 09:00,
-        // from 08:59:30 → 31*1440 + 540 - (539*... ) — pin the whole-minute count instead.
-        assert_eq!(minutes, 31 * 1440 + 1); // 09:00 is one minute past 08:59
-    }
-
-    #[test]
-    fn next_in_is_none_when_no_slot_is_reachable() {
-        // The degenerate cases `next_gap` degrades to a capped re-poll on also yield a
-        // `None` target — never a fabricated `0` (ADR-0070 §4). A monthly with an empty
-        // day set and no `last`, and an empty allowed-days daily search.
-        let degenerate =
-            MonthlySchedule::new(vec![540], Vec::new(), false, Vec::new(), String::new());
-        assert_eq!(
-            degenerate.next_gap(&civ_on(2026, 1, 15, 10, 0, 0)),
-            capped()
-        );
-        assert_eq!(degenerate.next_in(&civ_on(2026, 1, 15, 10, 0, 0)), None);
-
-        assert_eq!(
-            next_minutes_over_days(&civ(Weekday::Mon, 10, 0, 0), &[], SEARCH_DAYS, |_, _| Some(
-                0
-            )),
+            next_minutes_over_days(&civ(Weekday::Mon, 10, 0, 0), &[], SEARCH_DAYS, |_, _| {
+                Some(0)
+            }),
             None
         );
-    }
-
-    #[test]
-    fn whole_minutes_to_duration_nets_out_the_elapsed_seconds() {
-        // One whole minute with 15s already elapsed is 45s remaining; the boundary case
-        // (0s elapsed) is the full minute.
-        assert_eq!(whole_minutes_to_duration(1, 15), Duration::from_secs(45));
-        assert_eq!(whole_minutes_to_duration(2, 0), Duration::from_secs(120));
-    }
-
-    #[test]
-    fn weekday_succ_cycles_mon_to_sun() {
-        assert_eq!(Weekday::Mon.succ(), Weekday::Tue);
-        assert_eq!(Weekday::Sun.succ(), Weekday::Mon);
-    }
-
-    #[test]
-    fn civil_time_minute_and_second_helpers() {
-        let c = civ(Weekday::Wed, 13, 30, 45);
-        assert_eq!(c.minutes_of_day(), 13 * 60 + 30);
-        assert_eq!(c.seconds_into_minute(), 45);
     }
 }

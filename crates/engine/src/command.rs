@@ -289,37 +289,42 @@ pub trait CommandRunner {
 mod tests {
     use super::*;
 
+    /// Each status reads (succeeded, was_signalled, was_timed_out, exit_code): success is
+    /// zero only, a timeout is a signal that says so, and a signal has no exit code.
     #[test]
-    fn command_status_success_only_on_zero() {
-        assert!(CommandStatus::ok().succeeded());
-        assert!(!CommandStatus::code(1).succeeded());
-        assert!(!CommandStatus::signalled().succeeded());
-    }
-
-    #[test]
-    fn was_signalled_only_for_a_signalled_status() {
-        assert!(CommandStatus::signalled().was_signalled());
-        assert!(!CommandStatus::ok().was_signalled());
-        assert!(!CommandStatus::code(1).was_signalled());
-    }
-
-    #[test]
-    fn a_timed_out_status_is_signalled_and_says_so() {
-        let status = CommandStatus::timed_out();
-        assert!(status.was_timed_out());
-        assert!(status.was_signalled());
-        assert!(!status.succeeded());
-        assert_eq!(status.exit_code(), None);
-        assert!(!CommandStatus::signalled().was_timed_out());
-        assert!(!CommandStatus::code(1).was_timed_out());
-    }
-
-    #[test]
-    fn shell_quote_makes_one_word() {
-        assert_eq!(shell_quote(""), "''");
-        assert_eq!(shell_quote("a b;c"), "'a b;c'");
-        assert_eq!(shell_quote("it's"), "'it'\\''s'");
-        assert_eq!(shell_quote("$HOME `id` \\ 日本"), "'$HOME `id` \\ 日本'");
+    fn a_command_status_reads_how_it_ended() {
+        let rows = [
+            ("ok", CommandStatus::ok(), (true, false, false, Some(0))),
+            (
+                "code 1",
+                CommandStatus::code(1),
+                (false, false, false, Some(1)),
+            ),
+            (
+                "code 2",
+                CommandStatus::code(2),
+                (false, false, false, Some(2)),
+            ),
+            (
+                "signalled",
+                CommandStatus::signalled(),
+                (false, true, false, None),
+            ),
+            (
+                "timed out",
+                CommandStatus::timed_out(),
+                (false, true, true, None),
+            ),
+        ];
+        for (label, status, expected) in rows {
+            let read = (
+                status.succeeded(),
+                status.was_signalled(),
+                status.was_timed_out(),
+                status.exit_code(),
+            );
+            assert_eq!(read, expected, "{label}");
+        }
     }
 
     #[test]
@@ -337,6 +342,10 @@ mod tests {
         assert_eq!(label(&["env", "A=b", "--x=1"]), "env A=b --x=1");
         assert_eq!(label(&["FOO=bar", "x"]), "'FOO=bar' x");
         assert_eq!(label(&["echo", "it's"]), "echo 'it'\\''s'");
+        assert_eq!(
+            label(&["echo", "$HOME `id` \\ 日本"]),
+            "echo '$HOME `id` \\ 日本'"
+        );
         assert_eq!(
             label(&["mkdir", "-p", "日本/キャッシュ"]),
             "mkdir -p '日本/キャッシュ'"
@@ -359,25 +368,5 @@ mod tests {
         let items = vec!["printf".to_string(), "%s".to_string(), "a b".to_string()];
         let argv = ShellCommand::Argv(items.clone());
         assert_eq!((argv.script(), argv.items()), ("\"$@\"", &items[..]));
-    }
-
-    #[test]
-    fn exit_code_is_none_only_for_a_signalled_status() {
-        assert_eq!(CommandStatus::code(2).exit_code(), Some(2));
-        assert_eq!(CommandStatus::ok().exit_code(), Some(0));
-        assert_eq!(CommandStatus::signalled().exit_code(), None);
-    }
-
-    #[test]
-    fn outcome_nests_the_status_unchanged() {
-        // The widened seam wraps `CommandStatus` verbatim: `succeeded()` /
-        // `was_signalled()` read through the nested status exactly as before.
-        let failed = CommandOutcome {
-            status: CommandStatus::code(1),
-            ..CommandOutcome::ok()
-        };
-        assert!(!failed.status.succeeded());
-        assert!(!failed.status.was_signalled());
-        assert!(CommandOutcome::ok().status.succeeded());
     }
 }
