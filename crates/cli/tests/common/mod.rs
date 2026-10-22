@@ -404,16 +404,6 @@ pub(crate) fn client_home(password: Option<&str>) -> TempDir {
     dir
 }
 
-/// A working directory whose `name` config file holds `config` — for the
-/// `run PATH` case (ADR-0018), where the config is deliberately NOT the default,
-/// so only an explicit positional can locate it (the positional overrides the
-/// `$HOME` default, so these tests need no controlled home).
-pub(crate) fn dir_with_named_config(name: &str, config: &str) -> TempDir {
-    let dir = TempDir::new().expect("tempdir");
-    std::fs::write(dir.path().join(name), config).expect("write config");
-    dir
-}
-
 /// The read/write **master** end of a pseudo-terminal whose slave is the spawned
 /// child's stdin. Owns the master fd; writing to it delivers keystrokes to the TUI
 /// exactly as a terminal would (crossterm reads key events from stdin when stdin is
@@ -1742,12 +1732,4 @@ pub(crate) fn serve_index_with_status(body: &str, status: &str) -> IndexServer {
         stop,
         server: Some(server),
     }
-}
-
-/// A loopback port nothing is listening on: "the network is unavailable", locally and
-/// deterministically. The port really existed and is now closed, so a connection to it is
-/// refused rather than left hanging on a firewall.
-pub(crate) fn closed_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-    listener.local_addr().expect("addr").port()
 }

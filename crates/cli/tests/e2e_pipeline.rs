@@ -1,5 +1,5 @@
-//! End-to-end **trigger → agent → skill** pipeline tests: the one seam the rest of
-//! the suite proves only in halves. `e2e_skills.rs` drives a bundled skill
+//! End-to-end **trigger → agent → skill** pipeline test: the one seam the rest of
+//! the suite proves only in halves. `cli.rs`'s telegram tests drive a bundled skill
 //! *standalone*; the engine's fake-`Worker` unit tests (`interp-seam`) exercise
 //! agent sends in-process. Nothing else spawns the real binary and watches a trigger
 //! **run an agent that runs to completion and, through that agent, reaches a skill** —
@@ -23,8 +23,8 @@
 //!
 //! Every bot interaction goes through `common::loopback` (the skill pointed at
 //! `127.0.0.1:PORT` via its `TELEGRAM_API_BASE` seam); the agent side is the PATH stub —
-//! no real `claude`, model, or network. Each test **gates on `python3`** (skips loudly
-//! via [`python3_available`], the `e2e_skills` idiom) so a python-less CI image stays
+//! no real `claude`, model, or network. The test **gates on `python3`** (skips loudly
+//! via [`python3_available`]) so a python-less CI image stays
 //! green. As in the other e2e suites, the config uses the **sentinel-guard** idiom so
 //! only the first run does work, invariant to how many times the interval runs.
 
@@ -42,7 +42,7 @@ const SUCCESS_ENVELOPE: &str =
     r#"{"type":"result","subtype":"success","is_error":false,"result":"done","num_turns":1}"#;
 
 /// The message the stubbed agent's skill sends to the bot — the observable side effect
-/// each test asserts. Spelled with no character the urlencoded form body would escape,
+/// the test asserts. Spelled with no character the urlencoded form body would escape,
 /// so the loopback's body needle reads it verbatim.
 const MESSAGE: &str = "pipeline-reply-from-the-stub-agent";
 
@@ -149,11 +149,12 @@ fn run_pipeline(
     out
 }
 
-/// The sentinel-guarded body that sends to the agent then touches the completion marker.
-/// The marker is touched **after** the send returns, so once it exists the agent
-/// (and thus the skill's message POST) has completed. Only the first run does work.
+/// The sentinel-guarded body that sends to the agent, writes `after.txt`, then touches the
+/// completion marker. The marker is touched **after** the send returns, so once it exists
+/// the agent (and thus the skill's message POST) has completed. Only the first run does work.
 const SEND_BODY: &str = r#"    if sh("test ! -f done.marker").ok {
       poster <- "post the reply"
+      $ echo proceeded > after.txt
       $ touch done.marker
     }
 "#;
@@ -162,6 +163,10 @@ const SEND_BODY: &str = r#"    if sh("test ! -f done.marker").ok {
 /// `on_run` body sends to `poster`, and the stubbed agent reaches `send_message.py`,
 /// which POSTs the message. Asserts the message landed (the POST body) — proving the
 /// whole chain through the real binary.
+///
+/// `Finished → Proceed` flows through the whole binary too: the step **after** the
+/// send runs. `after.txt` only appears if the send proceeded (a fault would abort the body
+/// before it) — the runtime counterpart to the engine's finished-send-proceeds tests.
 #[test]
 fn trigger_run_sends_to_an_agent_that_reaches_a_skill() {
     if !python3_available() {
@@ -179,38 +184,9 @@ fn trigger_run_sends_to_an_agent_that_reaches_a_skill() {
         bot.saw_body("POST", "/sendMessage", &format!("text={MESSAGE}")),
         "the agent reached the skill, which POSTed the message to the bot"
     );
-}
-
-/// `Finished → Proceed` flows through the whole binary: the step **after**
-/// the send runs. The body writes `after.txt` between the send and the marker;
-/// its content only appears if the send proceeded (a fault would abort the body
-/// before it). The runtime counterpart to the engine's finished-send-proceeds tests.
-#[test]
-fn an_agent_send_runs_to_completion_and_the_sequence_proceeds() {
-    if !python3_available() {
-        eprintln!("skipping: python3 not available");
-        return;
-    }
-    let bot = bot();
-    let stub = stub_claude_dir(MESSAGE);
-    let body = r#"    if sh("test ! -f done.marker").ok {
-      poster <- "post the reply"
-      $ echo proceeded > after.txt
-      $ touch done.marker
-    }
-"#;
-    let dir = dir_for_pipeline(body);
-
-    let out = run_pipeline(dir.path(), stub.path(), &bot, DONE);
-
-    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
     assert_eq!(
         read_trimmed(dir.path(), "after.txt"),
         "proceeded",
         "the step after the send ran (Finished → Proceed through the binary)"
-    );
-    assert!(
-        bot.saw_body("POST", "/sendMessage", &format!("text={MESSAGE}")),
-        "the run genuinely reached the skill before proceeding"
     );
 }

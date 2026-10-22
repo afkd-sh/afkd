@@ -1398,7 +1398,7 @@ fn first_sigint_while_busy_lets_the_run_finish_then_exits_zero() {
     // lands), then marks "finished". We wait for "started", send ONE SIGINT, and assert
     // exit 0 with `finished.marker` PRESENT: the drain waited for the whole run, not just
     // the running command. (That a service stop drains a run the same way is
-    // `e2e_plugin_hooks`' `a_service_stop_lets_the_run_in_flight_its_on_done_and_on_stop_finish`;
+    // `e2e_plugin_hooks`' `afkd_stop_mid_step_lets_the_claimed_run_land_and_on_done_move_the_card`;
     // that a drain also runs each service's `on_stop` is `e2e_lifecycle`'s
     // `one_interrupt_runs_every_services_on_stop_once`.)
     let home = home_with_config(

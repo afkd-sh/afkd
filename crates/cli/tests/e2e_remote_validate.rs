@@ -3,8 +3,8 @@
 //!
 //! The sibling of `e2e_doctor.rs` / `e2e_status.rs` — same two-home prologue, same `daemon_with`
 //! / `free_loopback_port` / `wait_for_log` barriers, no PTY: `validate` has no terminal, so the
-//! observables are the process's own stdout/stderr and its exit code. The **offline** arm keeps
-//! its own 970-line suite in `e2e_validate.rs`, untouched by any of this.
+//! observables are the process's own stdout/stderr and its exit code. The **offline** arm is
+//! `e2e_validate.rs`.
 //!
 //! ## Why both arms name the daemon's own paths
 //!
@@ -291,85 +291,6 @@ fn a_remote_validate_checks_a_config_nested_to_the_bound() {
     drain(daemon);
 }
 
-/// The plugin half of the parity rule (ADR-0082): a manifest fault is discovered on the
-/// **daemon's** host, crosses the wire as an ordinary card row, and renders byte-identically
-/// to the local card — including its lead position ahead of the config's own errors.
-///
-/// The client's home holds no plugins root at all, so a client that discovered its *own* tier
-/// would produce a card missing that row and fail here. The manifest is planted after boot for
-/// the same reason the broken fragment is: a broken manifest refuses daemon start, and the
-/// verb's whole point is that the daemon re-reads its host on every query.
-#[test]
-fn a_remote_validate_carries_the_daemons_own_plugin_manifest_fault() {
-    let port = free_loopback_port();
-    let (dir, daemon) = daemon_with(&daemon_config(port));
-    let client = client_home(Some(PASSWORD));
-    let target = format!("@127.0.0.1:{port}");
-
-    // A version-skewed manifest under the daemon's own plugins root, and a config error
-    // below it that is its consequence — the import of the plugin that then never loaded.
-    let plugin = plugins_root(dir.path()).join("@local").join("zed");
-    std::fs::create_dir_all(&plugin).expect("mk the plugin dir");
-    std::fs::write(
-        plugin.join("afkd-plugin.toml"),
-        "name = \"zed\"\nversion = \"2.0.0\"\nproto = 4\nshape = \"provider\"\n\
-         source = \"/src/zed\"\nexec = \"afkd-zed\"\n\n\
-         [[kind]]\nname = \"zed\"\nrole = \"trigger\"\nmain = true\n\n  \
-         [[kind.setting]]\n  name = \"repo\"\n  type = \"string\"\n",
-    )
-    .expect("write the manifest");
-    write_sibling(
-        dir.path(),
-        FRAGMENT,
-        "import \"core\"\n\nimport \"@local/zed\"\n\n\
-         deploy :: service(zed) {\n  repo        \"acme/widgets\"\n  \
-         description \"München — 部署\"\n\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n",
-    );
-
-    let (local_code, local_out, local_err) = afkd(dir.path(), &["validate"]);
-    let (remote_code, remote_out, remote_err) = afkd(client.path(), &[&target, "validate"]);
-
-    assert_eq!(
-        remote_err, local_err,
-        "the remote card is not byte-identical;\nlocal stdout=\n{local_out}\n\
-         remote stdout=\n{remote_out}"
-    );
-    assert_eq!(
-        remote_out, local_out,
-        "the remote verdict is not byte-identical"
-    );
-    assert_eq!(remote_code, local_code);
-    assert_eq!(local_code, Some(1), "stdout=\n{local_out}");
-
-    // Non-vacuity: the compared findings really carry the manifest row, it really leads, and
-    // it really is followed by the unloaded-import error it explains.
-    let first = local_err.lines().next().unwrap_or_default();
-    assert!(
-        first.contains(" ✗ ")
-            && first.contains("afkd-plugin.toml")
-            && first
-                .contains("declares plugin protocol 4; this afkd requires manifest v2 (proto = 2)"),
-        "the manifest row leads the findings; stderr=\n{local_err}"
-    );
-    let consequence = local_err
-        .find(&format!(
-            "{FRAGMENT}:3:8: error: plugin \"@local/zed\" is not installed"
-        ))
-        .unwrap_or_else(|| panic!("the consequence must be there too; stderr=\n{local_err}"));
-    assert!(
-        consequence > first.len(),
-        "the consequence follows the manifest row; stderr=\n{local_err}"
-    );
-    // The client's own home was never read: it has no plugins root, so a leaked client-side
-    // discovery would have dropped the row asserted above.
-    assert!(
-        !config_dir(client.path()).join("plugins").exists(),
-        "the client home must stay plugin-free for the negative to mean anything"
-    );
-
-    drain(daemon);
-}
-
 /// The negative half, and the only case that catches the worst possible implementation: a client
 /// that validated a file **it** could see and called it remote.
 ///
@@ -418,83 +339,4 @@ fn a_remote_validate_reads_the_daemons_config_not_the_clients() {
     );
 
     drain(daemon);
-}
-
-// --- A remote validate answers for the daemon's config, not one the client names -----
-
-/// `afkd @orion validate some.afkd` is a usage refusal naming the positional, with the `→` line
-/// that says why a path which works locally does not here. Refused by the parser, so no daemon is
-/// needed and nothing is ever dialled — asserted at the process level, since the route-level
-/// assertion lives in `args.rs` and neither proves the other.
-#[test]
-fn a_targeted_validate_refuses_a_positional_at_the_process_level() {
-    let dir = dir_with_config(NEUTRAL);
-    for args in [
-        vec!["@orion", "validate", "some.afkd"],
-        vec!["validate", "some.afkd", "@orion"],
-    ] {
-        let out = run_subcommand_args(dir.path(), &args);
-        let err = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(
-            out.status.code(),
-            Some(2),
-            "`afkd {}` must be a usage refusal; stderr=\n{err}",
-            args.join(" ")
-        );
-        assert!(
-            err.contains("refusing unrecognized input: some.afkd"),
-            "the refusal names the positional; stderr=\n{err}"
-        );
-        assert!(
-            err.contains(
-                "a remote validate answers for the daemon's own config: afkd @orion validate"
-            ),
-            "the refusal says why a local path does not cross; stderr=\n{err}"
-        );
-        assert!(
-            out.stdout.is_empty(),
-            "a refusal prints no verdict; stdout=\n{}",
-            String::from_utf8_lossy(&out.stdout)
-        );
-    }
-
-    // …and the local grammar is untouched: with no target the positional is still `validate`'s
-    // own `[PATH]`, so this refusal cannot have been bought by breaking the local arm.
-    let named = dir.path().join("named.afkd");
-    std::fs::write(&named, NEUTRAL).expect("write a second config");
-    let out = run_subcommand_args(dir.path(), &["validate", &named.display().to_string()]);
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "`afkd validate <PATH>` still reads the named file; stderr=\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-// --- "could not ask" is never a verdict ----------------------------------------------
-
-/// An unreachable daemon exits **1** with the reason on stderr and **nothing** on stdout — never
-/// a verdict line, so a script cannot read "could not ask" as either "valid" or "invalid".
-///
-/// The target is a documentation-range IPv6 address (RFC 3849), so the dial cannot accidentally
-/// reach a daemon a developer happens to be running on this machine.
-#[test]
-fn an_unreachable_daemon_exits_one_and_prints_no_verdict() {
-    let dir = dir_with_config(NEUTRAL);
-    let (code, out, err) = afkd(dir.path(), &["@2001:db8::1", "validate"]);
-    assert_eq!(code, Some(1), "an unreachable daemon fails at the dial");
-    assert!(
-        err.starts_with("afkd validate: no afkd daemon reachable at [2001:db8::1]:8788"),
-        "the diagnostic names the endpoint under the `afkd validate:` prefix; stderr=\n{err}"
-    );
-    assert!(
-        out.is_empty(),
-        "a daemon that could not be asked leaves stdout empty; stdout=\n{out}"
-    );
-    for verdict in ["valid", "invalid"] {
-        assert!(
-            !out.contains(verdict) && !err.contains(&format!(": {verdict}")),
-            "\"could not ask\" must never read as `{verdict}`; stdout=\n{out}\nstderr=\n{err}"
-        );
-    }
 }

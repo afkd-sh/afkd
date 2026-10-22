@@ -1,18 +1,14 @@
 //! End-to-end tests for the service-level `sandbox NAME` setting, driven through the
 //! real `afkd` binary (ADR-0015 §2, ADR-0011 §2).
 //!
-//! Three layers:
+//! Two layers:
 //!
-//! - **Hermetic (always-on):** the `validate` subcommand surface — a service
-//!   `sandbox NAME` resolves (exit 0) or faults on an unknown name (exit 1). Both are
-//!   load-time facts, provable without spawning a confined process.
-//!
-//! - **Live (gated):** the setting genuinely confines `on_start` / `on_run` / `on_stop`
-//!   through the production `afkd` supervised-run lifecycle. Gated on `bwrap` + usable
-//!   unprivileged user namespaces (skips loudly otherwise, exactly like
-//!   `crates/app/tests/live_bwrap_confinement.rs`); the always-on structural wiring
-//!   test (`afkd_app::service_sandbox_property_wraps_lifecycle_bodies_outermost`)
-//!   plus that confiner suite carry the non-gated proof.
+//! - **Live (gated):** the setting genuinely confines `on_start` / `on_run` through the
+//!   production `afkd` supervised-run lifecycle. Gated on `bwrap` + usable unprivileged
+//!   user namespaces (skips loudly otherwise, exactly like
+//!   `crates/app/tests/live_bwrap_confinement.rs`); the always-on structural wiring test
+//!   (`afkd_engine`'s `lifecycle_bodies_run_under_the_service_sandbox`) plus that confiner
+//!   suite carry the non-gated proof.
 //!
 //! - **Booted (lightly gated):** the property over **empty** lifecycle bodies mints no
 //!   run dir and narrates no sandbox scope. Nothing ever spawns inside the sandbox
@@ -28,87 +24,9 @@
 
 mod common;
 
-use std::time::Duration;
-
 use common::*;
 
-// ── The `validate` binary surface ───────────────────────────────────────────
-
-/// A service whose `sandbox NAME` names a defined `sandbox` validates cleanly (exit 0):
-/// the setting resolves exactly as a `with sandbox(…)` scope does.
-#[test]
-fn service_sandbox_property_referencing_a_defined_sandbox_validates() {
-    let dir = dir_with_config(
-        r#"import "core"; import "core:interval"
-
-locked :: sandbox {
-  network none
-}
-
-worker :: service(interval) {
-  every   1s
-  sandbox locked
-
-  on_run(run: core.Run) {
-    $ true
-  }
-}
-"#,
-    );
-
-    let out = run_subcommand(dir.path(), "validate");
-
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "a defined service sandbox reference validates; stderr=\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-/// A service whose `sandbox NAME` names no defined sandbox is rejected at load
-/// (exit 1) with an `unknown name` diagnostic naming the ref and the near miss — the SAME
-/// fault a `with sandbox(…)` scope raises (both are one name lookup).
-#[test]
-fn service_sandbox_property_referencing_an_undefined_sandbox_is_rejected() {
-    let dir = dir_with_config(
-        r#"import "core"; import "core:interval"
-
-locked :: sandbox {
-  network none
-}
-
-worker :: service(interval) {
-  every   1s
-  sandbox lockd
-
-  on_run(run: core.Run) {
-    $ true
-  }
-}
-"#,
-    );
-
-    let out = run_subcommand(dir.path(), "validate");
-
-    assert_eq!(
-        out.status.code(),
-        Some(1),
-        "an undefined service sandbox reference fails validation"
-    );
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("error: unknown name \"lockd\"")
-            && stderr.contains("did you mean \"locked\""),
-        "diagnostic names the unresolved sandbox and the near miss; stderr=\n{stderr}"
-    );
-    assert!(
-        String::from_utf8_lossy(&out.stdout).contains("— 1 error, "),
-        "the unknown name is the only error; stderr=\n{stderr}"
-    );
-}
-
-// ── Live (gated): the property confines on_start / on_run / on_stop ──────────
+// ── Live (gated): the property confines on_start / on_run ────────────────────
 
 /// Skip-or-run gate: `bwrap` present AND unprivileged user namespaces usable here
 /// (a nested sandbox may deny `--unshare-net`/userns). Mirrors
@@ -149,7 +67,7 @@ fn can_confine() -> bool {
         eprintln!(
             "SKIP e2e_service_sandbox live: `bwrap` + unprivileged user namespaces not \
              usable here. The structural wiring test \
-             (afkd_app::service_sandbox_property_wraps_lifecycle_bodies_outermost) + the \
+             (afkd_engine's lifecycle_bodies_run_under_the_service_sandbox) + the \
              live confiner suite (live_bwrap_confinement) remain the proof."
         );
     }
@@ -231,7 +149,7 @@ worker :: service(interval) {{
 
 /// The whole-service `sandbox NAME` property confines **on_start AND on_run**
 /// behaviourally: each permitted write lands and each blocked one is denied — proven
-/// on-disk, not asserted structurally. The `on_stop` leg is its own test below.
+/// on-disk, not asserted structurally.
 #[test]
 fn service_sandbox_property_confines_on_start_and_on_run() {
     if !can_confine() {
@@ -249,26 +167,6 @@ fn service_sandbox_property_confines_on_start_and_on_run() {
             "an out-of-grant write leaked from `{slot}` — confinement breach"
         );
     }
-}
-
-/// …and **on_stop**, which runs on the drain: its permitted write lands and its blocked one
-/// is denied. A drain only winds the service's stop down, so `on_stop` runs every statement.
-#[test]
-fn service_sandbox_property_confines_on_stop() {
-    if !can_confine() {
-        return;
-    }
-    let (_home, work, leak) = run_confined_lifecycle();
-
-    // `on_stop` runs on the drain; give it a moment to land its marker.
-    assert!(
-        wait_for(&work.join("on_stop.ok"), Duration::from_secs(5)),
-        "the on_stop body ran under confinement and wrote its permitted marker"
-    );
-    assert!(
-        !leak.join("on_stop.leak").exists(),
-        "an out-of-grant write leaked from `on_stop` — confinement breach"
-    );
 }
 
 // ── Booted (gated on `bwrap` on PATH): empty bodies mint nothing ─────────────

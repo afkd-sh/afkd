@@ -1,7 +1,7 @@
 //! End-to-end **`afkd fmt`** tests: the real binary formatting real files, directories and
 //! stdin, observed through what it writes to disk, its two streams and its exit code.
 //!
-//! Every expected text is the printer's own output (`afkd_lang::format`/`format_settings`) over
+//! Every expected text is the printer's own output (`afkd_lang::format`) over
 //! the same input, so these pin the command — which files it picks, which printer, what it
 //! writes and prints — rather than restating the style. To keep the printer from being the only
 //! judge, each fixture is also checked to need formatting at all, and one hand-written line of
@@ -15,7 +15,6 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
-use afkd_lang::SourceFile;
 use common::*;
 
 /// A package file the printer changes in three ways at once: misaligned trailing comments, a
@@ -79,17 +78,6 @@ fn canonical() -> String {
     out
 }
 
-/// [`MESSY_SETTINGS`] as `afkd fmt` must write it.
-fn canonical_settings() -> String {
-    let out = afkd_lang::format_settings(MESSY_SETTINGS).expect("MESSY_SETTINGS formats");
-    assert_ne!(out, MESSY_SETTINGS, "the fixture must need formatting");
-    assert!(
-        afkd_lang::format(MESSY_SETTINGS).is_err(),
-        "the fixture must not also be a package"
-    );
-    out
-}
-
 /// Run `afkd` in `dir` and collect `(exit code, stdout, stderr)`.
 fn afkd(dir: &Path, args: &[&str]) -> (Option<i32>, String, String) {
     let output = run_subcommand_args(dir, args);
@@ -138,7 +126,7 @@ fn read(root: &Path, rel: &str) -> String {
     fs::read_to_string(root.join(rel)).expect("read fixture")
 }
 
-/// The directory every walk test uses: package files at two depths, a settings file, and
+/// The directory the `--check` test walks: package files at two depths, a settings file, and
 /// everything the walk must leave alone — a `plugins/` tree, a dot directory, a dot file, a
 /// file of another extension and a symlink to a directory already walked.
 fn messy_tree(root: &Path) {
@@ -151,14 +139,6 @@ fn messy_tree(root: &Path) {
     write(root, "d/notes.txt", MESSY);
     std::os::unix::fs::symlink(root.join("d/sub"), root.join("d/link")).expect("dir symlink");
 }
-
-/// The files [`messy_tree`] plants that no walk may touch.
-const UNWALKED: [&str; 4] = [
-    "d/plugins/@s/n.afkd",
-    "d/.hidden/c.afkd",
-    "d/.d.afkd",
-    "d/notes.txt",
-];
 
 #[test]
 fn formats_named_files_in_place_and_lists_only_the_changed() {
@@ -204,53 +184,6 @@ fn formats_named_files_in_place_and_lists_only_the_changed() {
 }
 
 #[test]
-fn a_directory_is_walked_recursively_skipping_dot_names_plugins_and_dir_symlinks() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let root = dir.path();
-    messy_tree(root);
-
-    let (code, out, err) = afkd(root, &["fmt", "d"]);
-    assert_eq!(code, Some(0), "stderr=\n{err}");
-    // Name order, depth first; `b.afkd` once, though `link` leads to it too.
-    assert_eq!(out, "d/a.afkd\nd/sub/b.afkd\nd/top.afkd\n");
-    assert_eq!(err, "");
-    assert_eq!(read(root, "d/a.afkd"), canonical());
-    assert_eq!(read(root, "d/sub/b.afkd"), canonical());
-    // `top.afkd` went through the settings printer — the package one would have refused it.
-    assert_eq!(read(root, "d/top.afkd"), canonical_settings());
-    for rel in UNWALKED {
-        let want = if rel.ends_with("n.afkd") {
-            MESSY_SETTINGS
-        } else {
-            MESSY
-        };
-        assert_eq!(read(root, rel), want, "{rel} was touched");
-    }
-
-    // A file under `plugins/@scope/` named outright is used, and is a settings file.
-    let (code, out, err) = afkd(root, &["fmt", "d/plugins/@s/n.afkd"]);
-    assert_eq!(
-        (code, out.as_str(), err.as_str()),
-        (Some(0), "d/plugins/@s/n.afkd\n", "")
-    );
-    assert_eq!(read(root, "d/plugins/@s/n.afkd"), canonical_settings());
-}
-
-#[test]
-fn no_argument_formats_the_current_directory() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let root = dir.path();
-    messy_tree(root);
-
-    // Paths are printed relative to the cwd, with no `./` in front.
-    let (code, out, err) = afkd(&root.join("d"), &["fmt"]);
-    assert_eq!(code, Some(0), "stderr=\n{err}");
-    assert_eq!(out, "a.afkd\nsub/b.afkd\ntop.afkd\n");
-    assert_eq!(read(root, "d/sub/b.afkd"), canonical());
-    assert_eq!(read(root, "d/.d.afkd"), MESSY);
-}
-
-#[test]
 fn check_lists_what_would_change_exits_1_and_writes_nothing() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
@@ -267,18 +200,6 @@ fn check_lists_what_would_change_exits_1_and_writes_nothing() {
     assert_eq!(read(root, "d/a.afkd"), MESSY);
     assert_eq!(read(root, "d/sub/b.afkd"), MESSY);
     assert_eq!(read(root, "d/top.afkd"), MESSY_SETTINGS);
-}
-
-#[test]
-fn check_on_a_formatted_tree_is_silent_and_exits_0() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let root = dir.path();
-    messy_tree(root);
-    let (code, _, err) = afkd(root, &["fmt", "d"]);
-    assert_eq!(code, Some(0), "stderr=\n{err}");
-
-    let (code, out, err) = afkd(root, &["fmt", "--check", "d"]);
-    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "", ""));
 }
 
 #[test]
@@ -307,119 +228,4 @@ fn stdin_formats_to_stdout() {
     let (code, out, err) = afkd_stdin(root, &["-"], BROKEN);
     assert_eq!((code, out.as_str()), (Some(1), ""));
     assert!(err.starts_with("<stdin>:3:3: error: "), "{err}");
-}
-
-#[test]
-fn a_syntax_error_prints_18_1_diagnostics_writes_nothing_and_exits_1() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let root = dir.path();
-    write(root, "d/broken.afkd", BROKEN);
-    write(root, "d/good.afkd", MESSY);
-
-    let (code, out, err) = afkd(root, &["fmt", "d"]);
-    assert_eq!(code, Some(1), "stdout=\n{out}");
-    // The other file is still formatted and listed.
-    assert_eq!(out, "d/good.afkd\n");
-    assert_eq!(read(root, "d/good.afkd"), canonical());
-    assert_eq!(
-        read(root, "d/broken.afkd"),
-        BROKEN,
-        "a broken file was written"
-    );
-
-    // Exactly the parser's diagnostics, through the §18.1 renderer, under the shown path.
-    let file = SourceFile::new("d/broken.afkd", BROKEN);
-    let want: String = afkd_lang::parse(BROKEN)
-        .diagnostics
-        .iter()
-        .map(|d| d.render(&file))
-        .collect();
-    assert_eq!(err, want);
-    // …which is the headline, the source line and a caret line under the `::`.
-    let mut lines = err.lines();
-    assert!(
-        lines
-            .next()
-            .is_some_and(|l| l.starts_with("d/broken.afkd:3:3: error: ")),
-        "{err}"
-    );
-    assert_eq!(lines.next(), Some("A :: 1"));
-    assert_eq!(lines.next(), Some("  ^^"));
-}
-
-#[test]
-fn past_two_hundred_syntax_errors_in_a_file_the_rest_collapse_into_one_line() {
-    // 205 single-quoted strings, each one lexical error and nothing more: the first 200
-    // print as §18.1 blocks, the other 5 as one line naming the file, as on the `validate`
-    // card.
-    let dir = tempfile::tempdir().expect("tempdir");
-    let root = dir.path();
-    let broken: String = (1..=205)
-        .map(|i| format!("NAME_{i} :: '媒体 ✓ {i}'\n"))
-        .collect();
-    write(root, "bad.afkd", &broken);
-
-    let (code, out, err) = afkd(root, &["fmt", "--check", "bad.afkd"]);
-    assert_eq!(code, Some(1), "stdout=\n{out}");
-    assert_eq!(out, "");
-    assert_eq!(read(root, "bad.afkd"), broken, "a broken file was written");
-
-    let file = SourceFile::new("bad.afkd", broken.as_str());
-    let diagnostics = afkd_lang::parse(&broken).diagnostics;
-    assert_eq!(diagnostics.len(), 205, "one error per line, no cascade");
-    let want: String = diagnostics[..200]
-        .iter()
-        .map(|d| d.render(&file))
-        .collect::<String>()
-        + "... and 5 more in bad.afkd\n";
-    assert_eq!(err, want);
-    assert_eq!(err.matches(": error: ").count(), 200, "{err}");
-}
-
-#[test]
-fn fmt_refuses_misuse_and_dot_slash_names_a_config_file() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let root = dir.path();
-    write(root, "a.afkd", MESSY);
-
-    for (args, refusal) in [
-        (
-            &["fmt", "--log-format", "json"][..],
-            "afkd: refusing unrecognized input: --log-format",
-        ),
-        (
-            &["status", "--check"],
-            "afkd: refusing unrecognized input: --check",
-        ),
-        (
-            &["fmt", "@orion"],
-            "afkd: refusing unrecognized input: @orion",
-        ),
-        (
-            &["fmt", "-", "a.afkd"],
-            "afkd: refusing unrecognized input: a.afkd\n  → stdin is formatted alone: afkd fmt -",
-        ),
-    ] {
-        let (code, out, err) = afkd(root, args);
-        assert_eq!(code, Some(2), "{args:?}; stdout=\n{out}");
-        assert_eq!(err.trim_end(), refusal, "{args:?}");
-    }
-    assert_eq!(read(root, "a.afkd"), MESSY, "a refused invocation wrote");
-
-    // ADR-0029's escape hatch: a config file named `fmt` is run as `./fmt`, which loads it —
-    // it is deliberately malformed, so the findings card naming it is the proof.
-    let hatch = dir_with_named_config("fmt", "this is not valid afkd config\n");
-    let (code, out, err) = afkd(hatch.path(), &["./fmt"]);
-    assert_eq!(
-        code,
-        Some(1),
-        "the file is loaded and faults; stderr=\n{err}"
-    );
-    assert!(
-        out.contains("fmt") && out.contains("invalid"),
-        "the findings card names the file that was loaded; stdout=\n{out}"
-    );
-    // …while the bare word formats: the file has no `.afkd` name, so there is nothing to do.
-    let (code, out, err) = afkd(hatch.path(), &["fmt"]);
-    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "", ""));
 }

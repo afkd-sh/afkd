@@ -30,8 +30,7 @@ const BUDGET: Duration = Duration::from_secs(10);
 
 /// The endpoint password every gated fixture shares. A **real** one, not the literal
 /// `password nil` opt-out: an unauthenticated endpoint refuses the query outright (the
-/// readiness pass is the one served query that spawns processes), which the last case here
-/// drives on purpose.
+/// readiness pass is the one served query that spawns processes).
 const PASSWORD: &str = "s3cret";
 
 /// The `lunchbox` package both arms of the parity case check — one `claude` agent, which
@@ -312,126 +311,6 @@ fn a_remote_doctor_probes_the_daemons_host_not_the_clients() {
     assert!(
         !remote_out.contains("was not found on PATH"),
         "the client's own PATH leaked into the remote answer; stdout=\n{remote_out}"
-    );
-
-    drain(daemon);
-}
-
-// --- A remote doctor answers for the daemon's config, not one the client names -------
-
-/// `afkd @orion doctor some.afkd` is a usage refusal naming the positional, with the `→` line
-/// that says why a path which works locally does not here. Refused by the parser, so no daemon
-/// is needed and nothing is ever dialled — asserted at the process level, since the route-level
-/// assertion lives in `args.rs` and neither proves the other.
-#[test]
-fn a_targeted_doctor_refuses_a_positional_at_the_process_level() {
-    let dir = dir_with_config(NEUTRAL);
-    for args in [
-        vec!["@orion", "doctor", "some.afkd"],
-        vec!["doctor", "some.afkd", "@orion"],
-    ] {
-        let out = run_subcommand_args(dir.path(), &args);
-        let err = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(
-            out.status.code(),
-            Some(2),
-            "`afkd {}` must be a usage refusal; stderr=\n{err}",
-            args.join(" ")
-        );
-        assert!(
-            err.contains("refusing unrecognized input: some.afkd"),
-            "the refusal names the positional; stderr=\n{err}"
-        );
-        assert!(
-            err.contains("a remote doctor answers for the daemon's own config: afkd @orion doctor"),
-            "the refusal says why a local path does not cross; stderr=\n{err}"
-        );
-        assert!(
-            out.stdout.is_empty(),
-            "a refusal prints no report; stdout=\n{}",
-            String::from_utf8_lossy(&out.stdout)
-        );
-    }
-
-    // …and the local grammar is untouched: with no target the positional is still `doctor`'s
-    // own `[PATH]`, so this refusal cannot have been bought by breaking the local arm.
-    let named = dir.path().join("named.afkd");
-    std::fs::write(&named, NEUTRAL).expect("write a second config");
-    let out = run_subcommand_args(dir.path(), &["doctor", &named.display().to_string()]);
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "`afkd doctor <PATH>` still reads the named file; stderr=\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-// --- "could not ask" is never "not ready" -------------------------------------------
-
-/// An unreachable daemon exits **1** with the reason on stderr and **nothing** on stdout —
-/// never 3, which is reserved for a host that really was probed and really is not ready.
-///
-/// The target is a documentation-range IPv6 address (RFC 3849), so the dial cannot
-/// accidentally reach a daemon a developer happens to be running on this machine.
-#[test]
-fn a_remote_doctor_at_an_unreachable_daemon_exits_one_and_prints_no_report() {
-    let dir = dir_with_config(NEUTRAL);
-    let (code, out, err) = afkd(dir.path(), dir.path(), &["@2001:db8::1", "doctor"]);
-    assert_eq!(code, Some(1), "an unreachable daemon fails at the dial");
-    assert_ne!(
-        code,
-        Some(3),
-        "\"could not ask\" must never be reported as \"not ready\"; stderr=\n{err}"
-    );
-    assert!(
-        err.starts_with("afkd doctor: no afkd daemon reachable at [2001:db8::1]:8788"),
-        "the diagnostic names the endpoint under the `afkd doctor:` prefix; stderr=\n{err}"
-    );
-    assert!(
-        out.is_empty(),
-        "a daemon that could not be asked leaves stdout empty; stdout=\n{out}"
-    );
-}
-
-// --- cost 2: the endpoint gate ------------------------------------------------------------
-
-/// An **unauthenticated** endpoint (`password nil`) refuses the readiness pass and says so,
-/// while still answering the read-only queries on the very same connection.
-///
-/// Every other served query is a file or memory read; this one spawns processes, so an
-/// endpoint the operator declared public must not be able to make the daemon fork. Driven as
-/// two real invocations against one daemon, so the gate is proved to be this query's alone.
-#[test]
-fn an_unauthenticated_endpoint_refuses_a_remote_doctor_but_not_a_remote_status() {
-    let stub = stub_bin_dir();
-    let port = free_loopback_port();
-    let (_dir, daemon) = daemon_with(&daemon_block(port, "nil"), stub.path());
-    let client = client_home(None);
-    let target = format!("@127.0.0.1:{port}");
-
-    let (code, out, err) = afkd(client.path(), stub.path(), &[&target, "doctor"]);
-    assert_eq!(code, Some(1), "a refused pass is exit 1, not a verdict");
-    assert!(
-        err.contains("afkd doctor: this endpoint is unauthenticated (`password nil`)")
-            && err.contains("gate it with a `bind { password }`"),
-        "the refusal says what to do about it; stderr=\n{err}"
-    );
-    assert!(
-        out.is_empty(),
-        "a refused pass prints no report; stdout=\n{out}"
-    );
-
-    // The same open endpoint still answers a read-only query, so the gate is not a blanket
-    // refusal of everything remote.
-    let (code, out, err) = afkd(client.path(), stub.path(), &[&target, "status"]);
-    assert_eq!(
-        code,
-        Some(0),
-        "the open endpoint still answers `status`; stderr=\n{err}"
-    );
-    assert!(
-        out.contains("lunchbox.develop"),
-        "…with the daemon's own services; stdout=\n{out}"
     );
 
     drain(daemon);

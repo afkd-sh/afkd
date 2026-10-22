@@ -84,29 +84,9 @@ pub(crate) struct LoopbackBuilder {
 }
 
 impl LoopbackBuilder {
-    /// Answer `GET path` (query-stripped, exact) with `200` and the JSON `body`.
-    pub(crate) fn get(self, path: &str, body: &str) -> Self {
-        self.route("GET", path, 200, body)
-    }
-
     /// Answer `POST path` with `200` and `body`.
     pub(crate) fn post(self, path: &str, body: &str) -> Self {
         self.route("POST", path, 200, body)
-    }
-
-    /// Answer `PATCH path` with `200` and `body`.
-    pub(crate) fn patch(self, path: &str, body: &str) -> Self {
-        self.route("PATCH", path, 200, body)
-    }
-
-    /// Answer `PUT path` with `200` and `body`.
-    pub(crate) fn put(self, path: &str, body: &str) -> Self {
-        self.route("PUT", path, 200, body)
-    }
-
-    /// Answer `DELETE path` with `200` and `body`.
-    pub(crate) fn delete(self, path: &str, body: &str) -> Self {
-        self.route("DELETE", path, 200, body)
     }
 
     /// Answer `method path` with an explicit `status` and `body` (for error paths).
@@ -241,16 +221,8 @@ impl Loopback {
             .clone()
     }
 
-    /// Whether any captured request matches `method` and whose path contains
-    /// `path_contains`.
-    pub(crate) fn saw(&self, method: &str, path_contains: &str) -> bool {
-        self.captured()
-            .iter()
-            .any(|c| c.method == method && c.path().contains(path_contains))
-    }
-
     /// Whether any captured request matches `method`, path, and whose body
-    /// contains `body_contains` (e.g. a claim `PATCH` carrying the assignee).
+    /// contains `body_contains` (e.g. a `sendMessage` POST carrying its text).
     pub(crate) fn saw_body(&self, method: &str, path_contains: &str, body_contains: &str) -> bool {
         self.captured().iter().any(|c| {
             c.method == method && c.path().contains(path_contains) && c.body.contains(body_contains)

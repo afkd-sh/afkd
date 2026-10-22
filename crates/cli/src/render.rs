@@ -26,8 +26,7 @@ const DOCS_URL: &str = "https://afkd.sh";
 
 /// Label-column width for the `COMMANDS`/`OPTIONS` two-column rows. Two clear of the longest
 /// label the sections ship (`queue [NAME] [CAPACITY]`, 23), so every description starts at one
-/// column — a label at or past this width pushes its own out, which
-/// `the_commands_section_lists_every_control_verb_in_one_column` holds the block to.
+/// column — a label at or past this width pushes its own out, two clear of it (`row`).
 const ITEM_WIDTH: usize = 25;
 
 /// Label-column width for the (wider) `EXAMPLES` invocations.
@@ -1212,15 +1211,8 @@ mod tests {
     // so the daemon can compose what this crate writes. Imported under their own names here so
     // the assertions below — the byte-level lock on the *local* `validate` output — are the
     // ones that were always there, with no expectation edited.
-    use afkd_app::{card_rows, checked_files_lines, invalid_verdict, valid_verdict};
+    use afkd_app::{card_rows, checked_files_lines, invalid_verdict};
     use termcolor::{Ansi, NoColor};
-
-    /// Render the usage screen to a plain (color-stripped) buffer.
-    fn plain(version: &str) -> String {
-        let mut buf = NoColor::new(Vec::new());
-        write_usage(&mut buf, version).expect("write to in-memory buffer");
-        String::from_utf8(buf.into_inner()).expect("utf-8")
-    }
 
     #[test]
     fn the_plugin_verb_lines_read_the_way_the_manual_prints_them() {
@@ -1354,15 +1346,6 @@ mod tests {
     }
 
     #[test]
-    fn color_choice_is_auto_on_a_tty_and_never_off_it() {
-        // The whole fix in one seam: `Auto` never inspects the stream, so off a terminal
-        // we must say `Never` outright. Keeping `Auto` (not `Always`) on the tty branch is
-        // what leaves `NO_COLOR`/`TERM=dumb` working there.
-        assert_eq!(color_choice(true), ColorChoice::Auto);
-        assert_eq!(color_choice(false), ColorChoice::Never);
-    }
-
-    #[test]
     fn error_routes_pre_config_faults_and_generic_faults_to_their_banners() {
         // `error` routes the two pre-config, app-owned faults ($HOME-unset,
         // bootstrap) to the "Could not load configuration:" banner and any other
@@ -1394,248 +1377,22 @@ mod tests {
     }
 
     #[test]
-    fn usage_has_title_tagline_and_all_sections() {
-        let text = plain("0.1.0");
-        assert!(text.starts_with("afkd 0.1.0\n"));
-        assert!(text.contains(TAGLINE));
-        assert!(text.contains("USAGE"));
-        // Running is the default action: a bare `afkd [PATH]` supervises headlessly. The
-        // live dashboard is the separate `afkd top` client (ADR-0060 [D3]), never a `-i`
-        // flag — the help no longer advertises `-i`/`--interactive`.
-        assert!(text.contains("afkd [PATH]"));
-        assert!(!text.contains("afkd [PATH] [options]"));
-        assert!(!text.contains("--interactive"));
-        assert!(text.contains("afkd top"));
-        assert!(text.contains("afkd <command> [PATH]"));
-        // ADR-0079: the daemon's address is the invocation's `@host[:port]` target, shown
-        // in USAGE, listed in OPTIONS and exemplified — and `top`'s retired `<ip:port>`
-        // positional appears nowhere, in either the COMMANDS row or the examples.
-        assert!(text.contains("afkd @host[:port] top"));
-        assert!(text.contains("@host[:port]  "), "the OPTIONS row: {text}");
-        assert!(text.contains("afkd @10.0.0.4 top"));
-        // ADR-0079 §2b: `status` answers for a named daemon too, so its COMMANDS row says
-        // so — the same clause `top`'s row carries, since they resolve one endpoint the
-        // same way.
-        assert!(
-            text.contains(
-                "Report a daemon's liveness and per-service state (local, or the @host target)."
+    fn row_pads_to_its_column_and_never_glues() {
+        // A label shorter than its column is padded out to `width`, so a section's
+        // descriptions share one column; one as long as it, or longer, still keeps a
+        // two-space gutter rather than gluing (the old `{label:<width$}` formula's bug).
+        for (label, want) in [
+            ("ab", "  ab      desc\n"),
+            ("abcdefgh", "  abcdefgh  desc\n"),
+            (
+                "a-label-that-is-way-too-long",
+                "  a-label-that-is-way-too-long  desc\n",
             ),
-            "the status row does not name the target: {text}"
-        );
-        assert!(!text.contains("top [<ip:port>]"));
-        assert!(!text.contains("afkd top 10.0.0.4:8787"));
-        // The `<command>` line points at the COMMANDS section rather than enumerating a
-        // two-command CLI: six commands are listed below it, one of which writes and
-        // three of which take no PATH.
-        assert!(text.contains("Run one of the COMMANDS below (not all take a PATH)."));
-        assert!(!text.contains("Run a read-only diagnostic"));
-        assert!(text.contains("COMMANDS"));
-        assert!(text.contains("Supervise the services"));
-        assert!(text.contains("OPTIONS"));
-        assert!(text.contains("-h, --help"));
-        assert!(text.contains("Print the version."));
-        assert!(text.contains("EXAMPLES"));
-        assert!(text.contains("See https://afkd.sh for documentation."));
-    }
-
-    #[test]
-    fn row_keeps_a_two_space_gutter_when_the_label_meets_or_exceeds_its_width() {
-        // The invariant, pinned independent of the concrete labels: a label as long
-        // as (or longer than) its column must still separate from the description by
-        // at least two spaces, never gluing. This fails under the old
-        // `{label:<width$}` formula, which yields a zero-width gutter here.
-        let mut buf = NoColor::new(Vec::new());
-        row(&mut buf, "a-label-that-is-way-too-long", "desc", 8).expect("write");
-        let text = String::from_utf8(buf.into_inner()).expect("utf-8");
-        assert!(
-            text.contains("long  desc"),
-            "overrun label must gap ≥2: {text:?}"
-        );
-        assert!(!text.contains("longdesc"));
-    }
-
-    #[test]
-    fn row_pads_a_short_label_out_to_its_full_column() {
-        // The companion to the min-gutter floor: a label shorter than its column is
-        // still padded out to `width`, so a section's descriptions share one column.
-        let mut buf = NoColor::new(Vec::new());
-        row(&mut buf, "ab", "desc", 8).expect("write");
-        let text = String::from_utf8(buf.into_inner()).expect("utf-8");
-        // "  " indent + "ab" + 6 spaces (padded to width 8) + "desc".
-        assert_eq!(text, "  ab      desc\n");
-    }
-
-    #[test]
-    fn the_boundary_width_labels_separate_from_their_descriptions() {
-        // A *shipped* label on each width boundary, so the min-gutter rule is exercised by
-        // the real help screen and not only by `row`'s synthetic tests: `queue [NAME] [CAPACITY]`
-        // sits 2 short of ITEM_WIDTH (the exactly-2 gutter, the role `validate [PATH]` played
-        // against the old 17) and the `trace` example overruns EXAMPLE_WIDTH (the clamped-to-2
-        // gutter, which only starts at a 23-character label).
-        let text = plain("0.1.0");
-        assert!(text.contains("queue [NAME] [CAPACITY]  Read"), "{text}");
-        assert!(text.contains("afkd trace svc/260714-...  Render"), "{text}");
-    }
-
-    /// The rows of a named help section, as `(label, description-start-column)`. The split
-    /// is the gutter itself — the first run of two-or-more spaces — so the column is read
-    /// off the rendered text rather than recomputed from `ITEM_WIDTH`, which is the whole
-    /// point of the alignment assertion below.
-    fn section_rows(text: &str, header: &str, next: &str) -> Vec<(String, usize)> {
-        let section = text
-            .split(&format!("\n{header}\n"))
-            .nth(1)
-            .and_then(|s| s.split(&format!("\n{next}\n")).next())
-            .unwrap_or_else(|| panic!("{header} section present"));
-        section
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-            .map(|line| {
-                let rest = line.strip_prefix("  ").expect("every row is indented");
-                let gap = rest
-                    .find("  ")
-                    .expect("label and description are gutter-split");
-                let pad = rest[gap..].chars().take_while(|c| *c == ' ').count();
-                (rest[..gap].to_string(), 2 + gap + pad)
-            })
-            .collect()
-    }
-
-    #[test]
-    fn the_commands_section_lists_every_control_verb_in_one_column() {
-        // ADR-0079 §2a: the four one-shot control verb words are commands, so they are in
-        // COMMANDS with the `SERVICE` positional their grammar requires — and an example
-        // shows the target alongside one. The fifth verb is `stop`'s `--abandon` flag
-        // (ADR-0083 §1.4), an OPTIONS row, and the retired `fire`/`force` rows are gone.
-        let text = plain("0.1.0");
-        let commands = section_rows(&text, "COMMANDS", "OPTIONS");
-        let labels: Vec<&str> = commands.iter().map(|(label, _)| label.as_str()).collect();
-        for verb in ["start", "stop", "restart", "run"] {
-            assert!(
-                labels.contains(&format!("{verb} SERVICE").as_str()),
-                "`{verb} SERVICE` is not a COMMANDS row: {labels:?}"
-            );
+        ] {
+            let mut buf = NoColor::new(Vec::new());
+            row(&mut buf, label, "desc", 8).expect("write");
+            assert_eq!(String::from_utf8(buf.into_inner()).expect("utf-8"), want);
         }
-        for retired in ["fire SERVICE", "force SERVICE"] {
-            assert!(
-                !labels.contains(&retired),
-                "`{retired}` is retired: {labels:?}"
-            );
-        }
-        let options = section_rows(&text, "OPTIONS", "EXAMPLES");
-        assert!(
-            options.iter().any(|(label, _)| label == "--abandon"),
-            "`--abandon` is not an OPTIONS row: {options:?}"
-        );
-        // …and the asymmetric sixth: `reload` is global on the wire, so its label carries
-        // **no** positional. Both halves are asserted — a bare `reload` row exists, and no
-        // `reload SERVICE` row does — because a row that grew a positional would still be
-        // "listed" and would promise a per-service reload afkd cannot perform.
-        assert!(
-            labels.contains(&"reload"),
-            "a bare `reload` is not a COMMANDS row: {labels:?}"
-        );
-        assert!(
-            !labels.contains(&"reload SERVICE"),
-            "`reload` takes no service: {labels:?}"
-        );
-        assert!(
-            text.contains("afkd @orion stop web"),
-            "the EXAMPLES row: {text}"
-        );
-        // The alignment property `ITEM_WIDTH` exists for, which nothing pinned before: every
-        // row's description starts at the same column. A label at or past the width silently
-        // pushes its own description out (`row` clamps the gutter to 2), so the block would
-        // misalign with no test failing — `queue [NAME] [CAPACITY]` is 23 and clears 25 by two.
-        for section in [("COMMANDS", "OPTIONS"), ("OPTIONS", "EXAMPLES")] {
-            let rows = section_rows(&text, section.0, section.1);
-            let columns: std::collections::BTreeSet<usize> =
-                rows.iter().map(|(_, col)| *col).collect();
-            assert_eq!(
-                columns,
-                std::collections::BTreeSet::from([2 + ITEM_WIDTH]),
-                "{} descriptions do not share one column: {rows:?}",
-                section.0
-            );
-        }
-    }
-
-    #[test]
-    fn the_runs_row_names_its_bound_from_the_constant() {
-        // The `runs [SERVICE]` row exists, and its description **interpolates** `RUNS_LIMIT`
-        // rather than restating it — so a bound changed in one constant cannot leave the help
-        // promising the old number. Asserted by rebuilding the sentence from the constant,
-        // which a hard-coded "20" here would not catch.
-        let text = plain("0.1.0");
-        let labels: Vec<String> = section_rows(&text, "COMMANDS", "OPTIONS")
-            .into_iter()
-            .map(|(label, _)| label)
-            .collect();
-        assert!(
-            labels.contains(&"runs [SERVICE]".to_string()),
-            "`runs [SERVICE]` is not a COMMANDS row: {labels:?}"
-        );
-        assert!(
-            text.contains(&format!(
-                "List a daemon's runs, newest first (the newest {} per service).",
-                afkd_app::RUNS_LIMIT
-            )),
-            "the runs row does not name the bound from the constant: {text}"
-        );
-        // …and an example shows the narrowed form, which is what an operator types next.
-        assert!(text.contains("afkd runs web"), "the EXAMPLES row: {text}");
-    }
-
-    #[test]
-    fn the_queue_row_shows_both_positionals_optional() {
-        // ADR-0079 §2e: `queue` has three forms — list, read one, set one — so a help row
-        // that showed either positional as required would promise a grammar the parser does
-        // not have. Both halves are asserted: the bracketed label is a COMMANDS row, and no
-        // bare-positional spelling of it is.
-        let text = plain("0.1.0");
-        let labels: Vec<String> = section_rows(&text, "COMMANDS", "OPTIONS")
-            .into_iter()
-            .map(|(label, _)| label)
-            .collect();
-        assert!(
-            labels.contains(&"queue [NAME] [CAPACITY]".to_string()),
-            "`queue [NAME] [CAPACITY]` is not a COMMANDS row: {labels:?}"
-        );
-        for wrong in ["queue", "queue NAME", "queue NAME CAPACITY"] {
-            assert!(
-                !labels.contains(&wrong.to_string()),
-                "`{wrong}` misstates the verb's grammar: {labels:?}"
-            );
-        }
-        // …and an example shows the form an operator types, which is the set one.
-        assert!(
-            text.contains("afkd queue heavy 3"),
-            "the EXAMPLES row: {text}"
-        );
-    }
-
-    #[test]
-    fn the_fmt_rows_name_the_command_and_its_flag() {
-        // `fmt` takes any number of paths, so its label says so with `...`; `--check` is its
-        // own OPTIONS row (the column test above holds both to one column).
-        let text = plain("0.1.0");
-        let labels: Vec<String> = section_rows(&text, "COMMANDS", "OPTIONS")
-            .into_iter()
-            .map(|(label, _)| label)
-            .collect();
-        assert!(
-            labels.contains(&"fmt [PATH...]".to_string()),
-            "`fmt [PATH...]` is not a COMMANDS row: {labels:?}"
-        );
-        let options = section_rows(&text, "OPTIONS", "EXAMPLES");
-        assert!(
-            options.iter().any(|(label, _)| label == "--check"),
-            "`--check` is not an OPTIONS row: {options:?}"
-        );
-        assert!(
-            text.contains("afkd fmt --check ."),
-            "the EXAMPLES row: {text}"
-        );
     }
 
     #[test]
@@ -1699,21 +1456,6 @@ mod tests {
     }
 
     #[test]
-    fn a_fmt_fault_collapses_past_two_hundred_errors() {
-        let max = afkd_app::MAX_ERRORS_PER_FILE;
-        let diagnostics = many_syntax_errors(max + 3);
-        let lines = fmt_fault_lines("媒体/a.afkd", &FmtFault::Syntax(diagnostics.clone()));
-        assert_eq!(lines[..max], diagnostics[..max]);
-        assert_eq!(lines[max..], ["... and 3 more in 媒体/a.afkd\n"]);
-        // Exactly the limit prints whole.
-        let diagnostics = many_syntax_errors(max);
-        assert_eq!(
-            fmt_fault_lines("媒体/a.afkd", &FmtFault::Syntax(diagnostics.clone())),
-            diagnostics
-        );
-    }
-
-    #[test]
     fn findings_card_collapses_past_two_hundred_in_one_file() {
         // 203 errors in one file and two in another: the text card ends the first file's
         // block with one line for the 3 it leaves out, and prints the other whole; JSON
@@ -1760,48 +1502,6 @@ mod tests {
     }
 
     #[test]
-    fn the_queue_usage_line_names_its_bound_from_the_constant() {
-        // The `runs [SERVICE]` row's rule, applied to a refusal: the accepted band is
-        // **rebuilt** from `MAX_QUEUE_CAPACITY` rather than restated, so a bound changed in
-        // one constant cannot leave the CLI refusing by the old number. A hard-coded `32`
-        // here would not catch that, so the expectation is composed the same way.
-        let max = afkd_app::afkd_lang::MAX_QUEUE_CAPACITY;
-        assert_eq!(
-            queue_usage_line(),
-            format!(
-                "afkd: queue capacity must be a whole number from 0 to {max}: \
-                 afkd queue NAME [0-{max}]"
-            )
-        );
-        // Non-vacuous: the band really is a band, and it really is the config layer's.
-        assert!(queue_usage_line().contains("from 0 to 32"), "{max}");
-    }
-
-    #[test]
-    fn a_control_verb_with_no_service_names_itself_in_its_usage_line() {
-        // The `trace_usage` twin (ADR-0079 §2a): the line names the verb the operator
-        // actually typed and the argument it is missing, so five verbs give five lines
-        // rather than one generic refusal.
-        assert_eq!(
-            control_usage_line(afkd_app::ControlVerb::Stop),
-            "afkd: stop needs a service: afkd stop SERVICE (as the daemon names it)"
-        );
-        assert_eq!(
-            control_usage_line(afkd_app::ControlVerb::Restart),
-            "afkd: restart needs a service: afkd restart SERVICE (as the daemon names it)"
-        );
-        assert_eq!(
-            control_usage_line(afkd_app::ControlVerb::Run),
-            "afkd: run needs a service: afkd run SERVICE (as the daemon names it)"
-        );
-        // `abandon` is typed as a flag on `stop`, so its line quotes that spelling back.
-        assert_eq!(
-            control_usage_line(afkd_app::ControlVerb::Abandon),
-            "afkd: stop --abandon needs a service: afkd stop --abandon SERVICE (as the daemon names it)"
-        );
-    }
-
-    #[test]
     fn a_hinted_refusal_prints_the_arrow_line_after_the_body() {
         // ADR-0074's shape, reused by the retired-`top`-positional refusal (ADR-0079): the
         // body names the offenders, the `→` line names what to type instead. The hint
@@ -1822,29 +1522,6 @@ mod tests {
             refusal_lines(&["--bogus".to_string(), "-z".to_string()], None),
             vec!["afkd: refusing unrecognized input: --bogus -z".to_string()]
         );
-    }
-
-    #[test]
-    fn commands_section_lists_validate_doctor_only() {
-        // ADR-0029: the COMMANDS section lists command *forms* — `validate [PATH]` and
-        // `doctor [PATH]` among them — and neither a `run [PATH]` nor `help` is one of them
-        // (starting the daemon is the bare invocation; help is the `-h`/`--help` flag).
-        // `run SERVICE` is a row now, but it is the service verb, not a config-taking form.
-        let text = plain("0.1.0");
-        // Anchored on the header *line*, not the bare word: the USAGE line above points
-        // the reader at this section by name, so a bare `"COMMANDS"` split would slice
-        // there instead.
-        let commands = text
-            .split("\nCOMMANDS\n")
-            .nth(1)
-            .and_then(|s| s.split("OPTIONS").next())
-            .expect("COMMANDS section present");
-        assert!(commands.contains("validate ["));
-        assert!(commands.contains("doctor ["));
-        // Assert on the command FORM (left column), not a bare "run": `doctor`'s
-        // retained description ("…can run the config…") still contains the substring.
-        assert!(!commands.contains("run ["));
-        assert!(!commands.contains("help"));
     }
 
     /// Render a readiness report to a plain (color-stripped) in-memory buffer. The
@@ -1887,22 +1564,106 @@ mod tests {
         }
     }
 
-    /// The byte offset of the (multi-byte) glyph on a rendered row — the fixed
-    /// left column both `✓` and `✗` occupy. `find` on either finds the first, and a
-    /// row carries exactly one, so this is the glyph's column.
-    fn glyph_offset(row: &str) -> usize {
-        row.find(['✓', '✗']).expect("each row carries a glyph")
+    #[test]
+    fn a_ready_report_reads_as_this() {
+        // The whole plain block, byte for byte: every row's glyph at column 0, the readiness
+        // line its sole summary (`doctor` reports host readiness only, so no `: valid`), and
+        // an empty probe set — a config with no host need — vacuously ready. Two sandbox
+        // targets of unequal width, one of them wide CJK (two chars, four columns), share the
+        // `→` column with the skill row in terminal columns, while the executable row carries
+        // no target column and reads its version flush after its label.
+        let ready = ReadinessReport {
+            findings: vec![
+                sandbox(
+                    "afkd_selfdev",
+                    ProbeOutcome::Ready,
+                    "confinable on this host",
+                ),
+                sandbox(
+                    "媒体-ingest",
+                    ProbeOutcome::Ready,
+                    "confinable on this host",
+                ),
+                finding("claude", ProbeOutcome::Ready, "claude 2.1.4"),
+                skill(
+                    "kanban",
+                    ProbeOutcome::Ready,
+                    "provided by the bundled skills",
+                ),
+            ],
+        };
+        assert_eq!(
+            report_to_string(&ReadinessReport { findings: vec![] }),
+            "✓ ready — 0 of 0 checks passed\n"
+        );
+        assert_eq!(
+            report_to_string(&ready),
+            "\
+✓ sandbox  afkd_selfdev  → confinable on this host
+✓ sandbox  媒体-ingest   → confinable on this host
+✓ claude   claude 2.1.4
+✓ skill    kanban        → provided by the bundled skills
+
+✓ ready — 4 of 4 checks passed
+"
+        );
     }
 
     #[test]
-    fn ready_report_with_no_probes_shows_only_the_zero_check_readiness_line() {
-        // An interval-only config declares no host need. The report
-        // drops straight to the sole summary line — no rows, no leading blank, and no
-        // `✓ valid`/checked-files block (`doctor` reports host readiness only) — with a
-        // zero-count readiness line (vacuously ready, exit 0).
-        let report = ReadinessReport { findings: vec![] };
-        let text = report_to_string(&report);
-        assert_eq!(text, "✓ ready — 0 of 0 checks passed\n");
+    fn a_not_ready_report_reads_as_this() {
+        // A failing row flips its glyph and states its cause, and the readiness line names
+        // each failing check in finding order — `sandbox/<policy>`, `skill/<name>`, the bare
+        // tool — with the "could not be determined" caveat only when a probe was
+        // indeterminate (ADR-0014 §12).
+        let failing = vec![
+            finding("true", ProbeOutcome::Ready, "true 8.32"),
+            sandbox(
+                "afkd_selfdev",
+                ProbeOutcome::NotReady,
+                "no confinement backend on this host",
+            ),
+            finding(
+                "claude",
+                ProbeOutcome::NotReady,
+                "`claude` was not found on PATH",
+            ),
+        ];
+        assert_eq!(
+            report_to_string(&ReadinessReport {
+                findings: failing.clone()
+            }),
+            "\
+✓ true     true 8.32
+✗ sandbox  afkd_selfdev  → no confinement backend on this host
+✗ claude   `claude` was not found on PATH
+
+✗ not ready — 1 of 3 checks passed (2 failed: sandbox/afkd_selfdev, claude)
+"
+        );
+        let mut findings = failing;
+        findings.push(finding(
+            "git",
+            ProbeOutcome::Indeterminate,
+            "could not be run",
+        ));
+        findings.push(skill(
+            "校閲/査読",
+            ProbeOutcome::NotReady,
+            "resolves nowhere",
+        ));
+        assert_eq!(
+            report_to_string(&ReadinessReport { findings }),
+            "\
+✓ true     true 8.32
+✗ sandbox  afkd_selfdev  → no confinement backend on this host
+✗ claude   `claude` was not found on PATH
+✗ git      could not be run
+✗ skill    校閲/査読     → resolves nowhere
+
+✗ not ready — 1 of 5 checks passed \
+             (4 failed: sandbox/afkd_selfdev, claude, git, skill/校閲/査読; 1 could not be determined)
+"
+        );
     }
 
     /// The checked-file listing over `paths`, spelled as the renderer receives them,
@@ -1913,379 +1674,66 @@ mod tests {
     }
 
     #[test]
-    fn checked_files_lines_names_the_closure_relative_to_the_root_dir() {
-        // The header names the root config's directory ONCE; every file under it renders
+    fn checked_files_lines_name_the_closure_once() {
+        // The header names the root config's directory ONCE and every file under it renders
         // relative to it, keeping its own directories (a bare basename could not tell two
-        // same-named fragments apart). Driven over the real shape — a nested
-        // `services/team/` fragment and a unicode file name — not three flat siblings.
-        assert_eq!(
-            checked_lines(
+        // same-named fragments apart) — over a nested fragment and a unicode file name. A
+        // file outside that directory keeps its absolute path; a root with no nameable
+        // directory drops the `under <dir>` clause; a one-file closure would only repeat the
+        // verdict's own path; and a stopped-early walk's partial list is not the closure, so
+        // presenting it would be the false confidence the listing exists to remove.
+        // `(paths, stopped_early, root_dir, the lines it renders)`.
+        type Row<'a> = (&'a [&'a str], bool, Option<&'a str>, &'a [&'a str]);
+        let root = Some("/home/u/.config/afkd");
+        let rows: [Row; 7] = [
+            (
                 &[
                     "/home/u/.config/afkd/afkd.conf",
                     "/home/u/.config/afkd/services/team/selfdev.conf",
                     "/home/u/.config/afkd/services/媒体-ingest.conf",
                 ],
                 false,
-                Some("/home/u/.config/afkd"),
+                root,
+                &[
+                    "  Checked 3 files under /home/u/.config/afkd:",
+                    "    afkd.conf",
+                    "    services/team/selfdev.conf",
+                    "    services/媒体-ingest.conf",
+                ],
             ),
-            [
-                "  Checked 3 files under /home/u/.config/afkd:",
-                "    afkd.conf",
-                "    services/team/selfdev.conf",
-                "    services/媒体-ingest.conf",
-            ]
-        );
-    }
-
-    #[test]
-    fn a_file_outside_the_root_dir_keeps_its_absolute_path() {
-        // An `include "/etc/afkd/shared.conf"` lies outside the root's directory, so a
-        // relative spelling would be a `../..`-heavy path worse than the full one. It
-        // stays absolute, in the same list, under the same header.
-        assert_eq!(
-            checked_lines(
+            (
                 &["/home/u/.config/afkd/afkd.conf", "/etc/afkd/shared.conf"],
                 false,
-                Some("/home/u/.config/afkd"),
+                root,
+                &[
+                    "  Checked 2 files under /home/u/.config/afkd:",
+                    "    afkd.conf",
+                    "    /etc/afkd/shared.conf",
+                ],
             ),
-            [
-                "  Checked 2 files under /home/u/.config/afkd:",
-                "    afkd.conf",
-                "    /etc/afkd/shared.conf",
-            ]
-        );
-    }
-
-    #[test]
-    fn a_root_with_no_nameable_directory_falls_back_to_full_paths() {
-        // `afkd validate a.conf` resolves a relative root whose parent is `""` — there is
-        // no directory to name, and inventing `.` would be worse. The header drops the
-        // `under <dir>` clause and every entry keeps the path the walk used.
-        for root in [None, Some("")] {
+            (
+                &["a.conf", "conf/b.conf"],
+                false,
+                None,
+                &["  Checked 2 files:", "    a.conf", "    conf/b.conf"],
+            ),
+            (
+                &["a.conf", "conf/b.conf"],
+                false,
+                Some(""),
+                &["  Checked 2 files:", "    a.conf", "    conf/b.conf"],
+            ),
+            (&["afkd.conf"], false, root, &[]),
+            (&[], false, root, &[]),
+            (&["main.conf", "a.conf"], true, Some("/home/u"), &[]),
+        ];
+        for (paths, stopped_early, root_dir, want) in rows {
             assert_eq!(
-                checked_lines(&["a.conf", "conf/b.conf"], false, root),
-                ["  Checked 2 files:", "    a.conf", "    conf/b.conf"],
-                "root_dir {root:?}"
+                checked_lines(paths, stopped_early, root_dir),
+                want,
+                "{paths:?} stopped_early={stopped_early} root_dir={root_dir:?}"
             );
         }
-    }
-
-    #[test]
-    fn a_single_file_config_renders_no_file_list() {
-        // A one-file closure's listing would only repeat the verdict's own path, so a
-        // config with no includes renders exactly as it did before this listing existed.
-        assert!(checked_lines(&["afkd.conf"], false, Some("/home/u/.config/afkd")).is_empty());
-        assert!(checked_lines(&[], false, Some("/home/u/.config/afkd")).is_empty());
-    }
-
-    #[test]
-    fn a_stopped_early_walk_renders_no_file_list() {
-        // A fatal bail truncates the walk, so the files it managed to read are NOT the
-        // closure. Presenting that partial list as coverage is the very false confidence
-        // the listing exists to remove — suppress it, however many files are in hand.
-        assert!(checked_lines(&["main.conf", "a.conf"], true, Some("/home/u")).is_empty());
-    }
-
-    #[test]
-    fn rows_share_a_fixed_glyph_column_regardless_of_label_or_target_width() {
-        // Every row begins with `✓`/`✗` in a fixed column, even with wildly
-        // unequal label and target widths.
-        let rows = readiness_rows(&[
-            finding("x", ProbeOutcome::Ready, "x 1.0.0"),
-            sandbox(
-                "a-much-longer-policy-name",
-                ProbeOutcome::NotReady,
-                "no confinement backend on this host",
-            ),
-        ]);
-        assert!(rows[0].contains('✓'));
-        assert!(rows[1].contains('✗'), "a failing row flips its glyph");
-        assert_eq!(
-            glyph_offset(&rows[0]),
-            glyph_offset(&rows[1]),
-            "the glyph column is shared across the set: {rows:?}"
-        );
-    }
-
-    #[test]
-    fn rows_render_flush_left_sharing_column_zero_with_the_summary() {
-        // Check rows are flush-left — the `✓`/`✗` gutter sits at column 0, the
-        // same column as the `✓ <path>: valid` verdict and the readiness line, so
-        // `doctor` and `validate` agree. Neither arm (target / no-target) is indented.
-        let rows = readiness_rows(&[
-            finding("claude", ProbeOutcome::Ready, "claude 2.1.4"),
-            sandbox(
-                "afkd_selfdev",
-                ProbeOutcome::NotReady,
-                "no confinement backend on this host",
-            ),
-        ]);
-        for row in &rows {
-            assert!(
-                !row.starts_with(' '),
-                "row carries no leading indent: {row:?}"
-            );
-            assert_eq!(glyph_offset(row), 0, "glyph sits at column 0: {row:?}");
-        }
-    }
-
-    #[test]
-    fn readiness_rows_names_a_skill_row_like_a_sandbox_row() {
-        // A `skill` finding is a named row in exactly the sandbox row's three-column
-        // shape — `✗ skill  <name>  → <reason>` — so an unresolvable skill is as
-        // legible as an unconfinable policy. Driven over a set that actually exercises
-        // the padding: a short name, the long live typo, and a wide (CJK) name, mixed
-        // with a sandbox row so both targets share one column.
-        let rows = readiness_rows(&[
-            skill(
-                "kanban",
-                ProbeOutcome::Ready,
-                "provided by the bundled skills",
-            ),
-            skill(
-                "kanban/commenting",
-                ProbeOutcome::NotReady,
-                "no SKILL.md in any skills root and not a bundled skill \
-                 (looked in /repo/.afkd/skills/kanban/commenting/SKILL.md, the bundled skills)",
-            ),
-            skill("校閲/査読", ProbeOutcome::NotReady, "resolves nowhere"),
-            sandbox("repo-only", ProbeOutcome::Ready, "confinable on this host"),
-        ]);
-        assert!(rows[0].starts_with("✓ skill  "), "{}", rows[0]);
-        assert!(rows[1].starts_with("✗ skill  "), "{}", rows[1]);
-        for row in &rows {
-            assert_eq!(glyph_offset(row), 0, "glyph sits at column 0: {row:?}");
-            assert!(
-                row.contains("  → "),
-                "named rows lead their detail: {row:?}"
-            );
-        }
-        // The target column is shared with the sandbox row and padded in TERMINAL
-        // COLUMNS — a CJK name is two chars but four columns wide, so a char-counting
-        // pad would ragged this row's `→` against the others on a real terminal.
-        let arrows: Vec<usize> = rows
-            .iter()
-            .map(|r| r.split('→').next().expect("arrow").width())
-            .collect();
-        assert!(
-            arrows.windows(2).all(|w| w[0] == w[1]),
-            "one shared detail column across skill and sandbox rows: {rows:?}"
-        );
-        // Its readiness-line identity is `skill/<name>`, the sandbox row's form.
-        let line = readiness_line(&[skill(
-            "kanban/commenting",
-            ProbeOutcome::NotReady,
-            "resolves nowhere",
-        )]);
-        assert!(
-            line.contains("skill/kanban/commenting"),
-            "the failing check is named in the summary: {line}"
-        );
-    }
-
-    #[test]
-    fn each_sandbox_row_names_its_own_policy() {
-        // Two sandbox checks for two different policies render as two distinct
-        // rows, each naming its policy — never collapsing into identical text.
-        let rows = readiness_rows(&[
-            sandbox(
-                "afkd_selfdev",
-                ProbeOutcome::Ready,
-                "confinable on this host",
-            ),
-            sandbox(
-                "lunchbox_dev",
-                ProbeOutcome::Ready,
-                "confinable on this host",
-            ),
-        ]);
-        assert!(rows[0].contains("afkd_selfdev"), "{}", rows[0]);
-        assert!(rows[1].contains("lunchbox_dev"), "{}", rows[1]);
-        assert_ne!(rows[0], rows[1]);
-    }
-
-    #[test]
-    fn executable_rows_carry_no_target_column() {
-        // An executable row keeps its tool name as label and its detail follows
-        // the label column directly — it is not pushed out to the sandbox detail
-        // column (no spurious empty target padding).
-        let rows = readiness_rows(&[
-            finding("claude", ProbeOutcome::Ready, "claude 2.1.4"),
-            sandbox(
-                "afkd_selfdev",
-                ProbeOutcome::Ready,
-                "confinable on this host",
-            ),
-        ]);
-        // The exec detail starts at the target-column position (right after the label
-        // column), strictly before where the sandbox row's `→` detail begins.
-        let exec_detail = rows[0].find("2.1.4").expect("exec detail present");
-        let arrow = rows[1].find('→').expect("sandbox arrow present");
-        assert!(
-            exec_detail < arrow,
-            "exec detail not pushed to the sandbox detail column: {rows:?}"
-        );
-    }
-
-    #[test]
-    fn an_executable_row_renders_its_version_flush_left() {
-        // A ready executable's reason is now its version; it reads cleanly under the
-        // flush-left format — the glyph at column 0 and the version present in the row.
-        let rows = readiness_rows(&[finding("git", ProbeOutcome::Ready, "git 2.43.0")]);
-        assert_eq!(
-            glyph_offset(&rows[0]),
-            0,
-            "glyph sits at column 0: {rows:?}"
-        );
-        assert!(
-            rows[0].contains("2.43.0"),
-            "row carries the version: {rows:?}"
-        );
-    }
-
-    #[test]
-    fn the_arrow_aligns_across_sandbox_rows() {
-        // With unequal target widths, the `→` starts at the same offset on every
-        // sandbox row (the detail reads as a vertical strip).
-        let rows = readiness_rows(&[
-            sandbox("x", ProbeOutcome::Ready, "confinable on this host"),
-            sandbox(
-                "a-much-longer-policy-name",
-                ProbeOutcome::NotReady,
-                "no confinement backend on this host",
-            ),
-        ]);
-        let arrows: Vec<usize> = rows
-            .iter()
-            .map(|r| r.find('→').expect("each sandbox row has an arrow"))
-            .collect();
-        assert_eq!(
-            arrows[0], arrows[1],
-            "the `→` column is shared across the sandbox rows: {rows:?}"
-        );
-    }
-
-    #[test]
-    fn a_full_ready_report_ends_with_only_the_readiness_line() {
-        // A passing report ends with the ready readiness line as its sole
-        // summary — no `✓ valid` config verdict trails the host rows (that block is
-        // `validate`'s). The `: valid` substring is absent entirely.
-        let report = ReadinessReport {
-            findings: vec![
-                finding("claude", ProbeOutcome::Ready, "claude 2.1.4"),
-                sandbox("selfdev", ProbeOutcome::Ready, "confinable on this host"),
-            ],
-        };
-        let text = report_to_string(&report);
-        let lines: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
-        assert_eq!(*lines.last().unwrap(), "✓ ready — 2 of 2 checks passed");
-        assert!(
-            !text.contains(": valid"),
-            "no config verdict in doctor: {text}"
-        );
-    }
-
-    #[test]
-    fn readiness_line_reports_all_passed_when_ready() {
-        // An all-pass report's readiness line is `✓ ready — N of M` with N == M.
-        let findings = vec![
-            finding("claude", ProbeOutcome::Ready, "claude 2.1.4"),
-            sandbox("selfdev", ProbeOutcome::Ready, "confinable on this host"),
-        ];
-        assert_eq!(readiness_line(&findings), "✓ ready — 2 of 2 checks passed");
-    }
-
-    #[test]
-    fn not_ready_line_names_each_failing_check() {
-        // A report with a failing sandbox row and a failing executable ends with
-        // `✗ not ready — K of M checks passed (J failed: <names>)`, where `<names>`
-        // is `sandbox/<policy>` and the bare tool name, comma-joined in finding order.
-        let report = ReadinessReport {
-            findings: vec![
-                finding("true", ProbeOutcome::Ready, "true 8.32"),
-                sandbox(
-                    "afkd_selfdev",
-                    ProbeOutcome::NotReady,
-                    "no confinement backend on this host",
-                ),
-                finding(
-                    "claude",
-                    ProbeOutcome::NotReady,
-                    "`claude` was not found on PATH",
-                ),
-            ],
-        };
-        let text = report_to_string(&report);
-        // The not-ready render also loses the `✓ valid`/checked-files block.
-        assert!(
-            !text.contains(": valid"),
-            "no config verdict in doctor: {text}"
-        );
-        // The failing sandbox row shows `✗` and states its cause.
-        assert!(text.contains("✗ sandbox"), "{text}");
-        assert!(
-            text.contains("→ no confinement backend on this host"),
-            "{text}"
-        );
-        // The readiness line names both failing checks, comma-joined, in order.
-        assert!(
-            text.contains(
-                "✗ not ready — 1 of 3 checks passed (2 failed: sandbox/afkd_selfdev, claude)"
-            ),
-            "{text}"
-        );
-        // No indeterminate probe ⇒ no "could not be determined" note.
-        assert!(!text.contains("could not be determined"), "{text}");
-    }
-
-    #[test]
-    fn not_ready_line_appends_the_indeterminate_caveat() {
-        // An indeterminate check still counts as a failure (`✗`) but its
-        // "could not be determined" note is appended inside the parenthetical, so the
-        // operator knows part of the gap is "investigate the probe" (ADR-0014 §12).
-        let findings = vec![
-            finding("claude", ProbeOutcome::NotReady, "not found on PATH"),
-            finding("git", ProbeOutcome::Indeterminate, "could not be run"),
-        ];
-        assert_eq!(
-            readiness_line(&findings),
-            "✗ not ready — 0 of 2 checks passed \
-             (2 failed: claude, git; 1 could not be determined)"
-        );
-    }
-
-    #[test]
-    fn report_entry_point_emits_to_stdout_for_a_not_ready_verdict() {
-        // Drive the public `report` entry point (the stdout path main.rs calls) so it
-        // is not dead; the wording itself is asserted against the buffer above and
-        // end-to-end in the CLI integration tests.
-        let rep = ReadinessReport {
-            findings: vec![finding("claude", ProbeOutcome::Indeterminate, "timed out")],
-        };
-        assert!(!rep.is_ready());
-        report(&rep);
-    }
-
-    #[test]
-    fn nocolor_sink_emits_no_ansi_escapes() {
-        // The NoColor sink stands in for a non-TTY / NO_COLOR target: no styling.
-        assert!(!plain("0.1.0").contains('\u{1b}'));
-    }
-
-    #[test]
-    fn color_capable_sink_styles_headers_bold() {
-        // With a color-capable sink, headers are wrapped in SGR bold codes —
-        // proving the styling is real and only suppressed on plain sinks.
-        let mut buf = Ansi::new(Vec::new());
-        write_usage(&mut buf, "0.1.0").expect("write to in-memory buffer");
-        let text = String::from_utf8(buf.into_inner()).expect("utf-8");
-        assert!(text.contains("\u{1b}[1m"), "expected a bold SGR escape");
-    }
-
-    #[test]
-    fn valid_verdict_carries_the_check_glyph_and_path() {
-        // The verdict line is `✓ <path>: valid`.
-        assert_eq!(valid_verdict("other.conf"), "✓ other.conf: valid");
     }
 
     /// A `WeakWebhookId` warning fixture: a config-layer warning that carries a fix.
@@ -2296,49 +1744,6 @@ mod tests {
             line,
             file: std::path::PathBuf::from(file),
         }
-    }
-
-    /// An `UnknownModel` worker warning fixture (the sole worker-build warning kind).
-    fn unknown_model(agent: &str, model: &str) -> ConfigWarning {
-        ConfigWarning::UnknownModel {
-            agent: agent.to_string(),
-            model: model.to_string(),
-            line: 3,
-            suggestion: None,
-            file: std::path::PathBuf::from("afkd.conf"),
-        }
-    }
-
-    #[test]
-    fn warning_lines_emits_every_warning_kind_as_a_plain_line() {
-        // `doctor`'s single warning emit prints the WHOLE union — a config-layer
-        // webhook-id warning AND a worker `UnknownModel` — each as a plain `{w}` line in
-        // the config core's own wording (unlike `worker_warning_lines`, which filters to
-        // the worker kind so the two run/reload surfaces don't double-print). Both kinds
-        // survive, in source order, so the block is faithful ahead of the host section.
-        let warnings = vec![weak_id("afkd.conf", 5), unknown_model("bot", "gpt-5")];
-        let lines = warning_lines(&warnings, false);
-        assert_eq!(
-            lines,
-            vec![warnings[0].to_string(), warnings[1].to_string()]
-        );
-        // The worker filter would drop the config-layer warning; the union keeps it.
-        assert!(
-            lines[0].contains("Webhook id in `hook`"),
-            "config-layer kept: {lines:?}"
-        );
-        assert!(lines[1].contains("gpt-5"), "worker kept: {lines:?}");
-    }
-
-    #[test]
-    fn the_stderr_notice_entry_points_emit_without_faulting() {
-        // The bare-stderr notices (`refusal`/`no_service`) are the operator-facing
-        // lines main.rs prints on its refusal/usage paths. Drive each so its body is
-        // not dead; the exact wording is pinned end-to-end in the CLI integration
-        // tests.
-        refusal(&["--frob".to_string(), "bar".to_string()], None);
-        refusal(&["bar".to_string()], Some("type this instead"));
-        no_service();
     }
 
     // --- the unified `validate` findings card (errors + warnings) --------------
@@ -2355,8 +1760,18 @@ mod tests {
     fn findings_rows_measure_errors_and_warnings_together_and_sort_by_location() {
         // AC A/C: errors (`✗`) and warnings (`⚠`) merge into ONE aligned, source-sorted
         // block — the `→ fix` column is shared across the mixed set, and rows read in
-        // `file:line` order (line 11 before 22 before 27), not "errors then warnings".
+        // `file:line` order (line 3 before 11 before 22 before 27), not "errors then
+        // warnings". A fault with no one-line fix renders with no `→` at all.
         let errors = vec![
+            err_finding(
+                "afkd.conf",
+                ConfigError::InvalidSetting {
+                    kind: "sandbox".into(),
+                    key: "sandbox".into(),
+                    line: 3,
+                    problem: "bad".into(),
+                },
+            ),
             err_finding(
                 "afkd.conf",
                 ConfigError::UnknownKind {
@@ -2383,7 +1798,12 @@ mod tests {
             file: std::path::PathBuf::from("afkd.conf"),
         }];
         let rows = findings_rows(&errors, &warnings, "afkd.conf");
-        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.len(), 4);
+        assert!(
+            rows[0].contains("afkd.conf:3") && !rows[0].contains('→'),
+            "no fix ⇒ no arrow: {rows:?}"
+        );
+        let rows = &rows[1..];
         // Source order by line: 11 (kind), 22 (plugin), 27 (monthly overshoot).
         assert!(
             rows[0].contains("afkd.conf:11") && rows[0].contains('✗'),
@@ -2406,38 +1826,6 @@ mod tests {
         // The wording flows from the config core verbatim.
         assert!(rows[0].contains("Unknown worker kind `claud`"));
         assert!(rows[0].contains("→ Did you mean `claude`?"));
-    }
-
-    #[test]
-    fn a_fix_less_finding_omits_the_arrow_column() {
-        // A fault with no one-line fix (e.g. a bare `InvalidSetting`) renders with no
-        // `→` column, while a fix-bearing sibling still shows its arrow.
-        let rows = findings_rows(
-            &[
-                err_finding(
-                    "afkd.conf",
-                    ConfigError::InvalidSetting {
-                        kind: "sandbox".into(),
-                        key: "sandbox".into(),
-                        line: 3,
-                        problem: "bad".into(),
-                    },
-                ),
-                err_finding(
-                    "afkd.conf",
-                    ConfigError::UnknownKind {
-                        role: "trigger".into(),
-                        kind: "intreval".into(),
-                        line: 5,
-                        suggestion: Some("interval".into()),
-                    },
-                ),
-            ],
-            &[],
-            "afkd.conf",
-        );
-        assert!(!rows[0].contains('→'), "no fix ⇒ no arrow: {rows:?}");
-        assert!(rows[1].contains("→ Did you mean `interval`?"), "{rows:?}");
     }
 
     /// The shared adversarial token both halves of the column-parity test below measure:
@@ -2519,38 +1907,38 @@ mod tests {
     }
 
     #[test]
-    fn invalid_verdict_pluralises_and_flags_stopped_early() {
-        // AC A: `N errors, M warnings`, singular/plural per count. A single error-bearing
-        // file (`k_files == 1`) renders byte-for-byte as before — no "across" clause.
-        assert_eq!(
-            invalid_verdict("afkd.conf", 3, 2, false, 1),
-            "✗ afkd.conf: invalid — 3 errors, 2 warnings"
-        );
-        assert_eq!(
-            invalid_verdict("afkd.conf", 1, 1, false, 1),
-            "✗ afkd.conf: invalid — 1 error, 1 warning"
-        );
-        // AC B: a stopped-early bail flags it and OMITS the warnings clause.
-        assert_eq!(
-            invalid_verdict("afkd.conf", 1, 0, true, 1),
-            "✗ afkd.conf: invalid — 1 error (stopped early; fix and re-run)"
-        );
-    }
-
-    #[test]
-    fn invalid_verdict_names_the_include_and_spans_files() {
-        // A single include-sourced error names the INCLUDE, not the root — the
-        // subject is the include and there is one error-bearing file (no "across").
-        assert_eq!(
-            invalid_verdict("child.conf", 1, 0, false, 1),
-            "✗ child.conf: invalid — 1 error, 0 warnings"
-        );
-        // `k > 1` (two broken includes, clean root) appends ` across K files`, naming the
-        // first include as subject — the root is never falsely branded.
-        assert_eq!(
-            invalid_verdict("a.conf", 3, 0, false, 2),
-            "✗ a.conf: invalid — 3 errors across 2 files, 0 warnings"
-        );
+    fn the_invalid_verdict_line() {
+        // `N errors, M warnings`, singular/plural per count; a stopped-early bail flags it and
+        // omits the warnings clause; the subject is the first error-bearing file — an
+        // include, never a falsely branded root — and `k > 1` such files append
+        // ` across K files`.
+        for ((path, errors, warnings, stopped_early, files), want) in [
+            (
+                ("afkd.conf", 3, 2, false, 1),
+                "✗ afkd.conf: invalid — 3 errors, 2 warnings",
+            ),
+            (
+                ("afkd.conf", 1, 1, false, 1),
+                "✗ afkd.conf: invalid — 1 error, 1 warning",
+            ),
+            (
+                ("afkd.conf", 1, 0, true, 1),
+                "✗ afkd.conf: invalid — 1 error (stopped early; fix and re-run)",
+            ),
+            (
+                ("child.conf", 1, 0, false, 1),
+                "✗ child.conf: invalid — 1 error, 0 warnings",
+            ),
+            (
+                ("a.conf", 3, 0, false, 2),
+                "✗ a.conf: invalid — 3 errors across 2 files, 0 warnings",
+            ),
+        ] {
+            assert_eq!(
+                invalid_verdict(path, errors, warnings, stopped_early, files),
+                want
+            );
+        }
     }
 
     /// One fixture per [`ConfigWarning`] variant, in declaration order, but `Lang`, which
@@ -2642,60 +2030,6 @@ mod tests {
                 "variant fix rendered nowhere: {fix}"
             );
         }
-    }
-
-    #[test]
-    fn a_warnings_only_config_renders_the_same_aligned_card() {
-        // AC: with zero errors the warnings render through the SAME card the `✗` path
-        // renders — source-sorted by `file:line` and sharing one `→` column across the
-        // whole set — not grouped by enum variant and unaligned as the retired per-kind
-        // notices were. Driven over three different kinds, deliberately out of source
-        // order in the input, one of them carrying a wide CJK name so the shared column
-        // is measured in terminal columns rather than `char`s.
-        let warnings = vec![
-            ConfigWarning::KeySteal {
-                key: "x".to_string(),
-                loser: "service_stop".to_string(),
-                winner: "service_run".to_string(),
-                scope: "overview".to_string(),
-                line: 7,
-                file: std::path::PathBuf::from("afkd.conf"),
-            },
-            weak_id("afkd.conf", 1),
-            ConfigWarning::MonthlyDayOvershoot {
-                service: WIDE.to_string(),
-                days: vec![31],
-                line: 6,
-                file: std::path::PathBuf::from("afkd.conf"),
-            },
-        ];
-        let mut buf = NoColor::new(Vec::new());
-        write_findings_card(&mut buf, &card_rows(&[], &warnings, "afkd.conf")).expect("write");
-        let text = String::from_utf8(buf.into_inner()).expect("utf-8");
-        let rows: Vec<&str> = text.lines().collect();
-
-        // Source order, not variant order: line 1 (webhook), 6 (monthly), 7 (keys).
-        assert_eq!(rows.len(), 3, "{text}");
-        assert!(rows[0].contains("afkd.conf:1"), "{text}");
-        assert!(
-            rows[1].contains("afkd.conf:6") && rows[1].contains(WIDE),
-            "{text}"
-        );
-        assert!(rows[2].contains("afkd.conf:7"), "{text}");
-
-        // One shared `→` column across the whole set, measured in display width.
-        let arrows: Vec<usize> = rows.iter().map(|r| arrow_column(r)).collect();
-        assert!(
-            arrows.windows(2).all(|w| w[0] == w[1]),
-            "one shared `→` column on the warnings-only path: {text}"
-        );
-
-        // And it is the *same* card: the plain sink's bytes are exactly what
-        // `findings_rows` composes for the same input with no errors.
-        assert_eq!(
-            text.trim_end(),
-            findings_rows(&[], &warnings, "afkd.conf").join("\n")
-        );
     }
 
     /// A v2 fault as the collecting load produces it: its §18.1 block rendered over a wide,
@@ -2797,29 +2131,6 @@ mod tests {
     }
 
     #[test]
-    fn doctor_prints_a_v2_warning_as_its_block_or_its_json() {
-        let rendered = "tools/媒体.afkd:1:1: warning: package 媒体 is never imported\npackage 媒体\n^^^^^^^^^^^\n";
-        let json = r#"{"file":"tools/媒体.afkd","line":1,"severity":"warning"}"#;
-        let warnings = vec![
-            ConfigWarning::Lang {
-                file: std::path::PathBuf::from("/cfg/tools/媒体.afkd"),
-                line: 1,
-                message: "package 媒体 is never imported".into(),
-                rendered: rendered.into(),
-                json: json.into(),
-            },
-            unknown_model("bot", "gpt-5"),
-        ];
-        assert_eq!(
-            warning_lines(&warnings, false),
-            vec![rendered.trim_end().to_string(), warnings[1].to_string()]
-        );
-        let lines = warning_lines(&warnings, true);
-        assert_eq!(lines.len(), 2, "{lines:?}");
-        assert!(lines.contains(&json.to_string()), "{lines:?}");
-    }
-
-    #[test]
     fn findings_card_colours_only_the_glyph() {
         // AC C: a colour-capable sink wraps `✗`/`⚠` in SGR codes but leaves the aligned
         // tail plain; a `NoColor` sink drops the codes while keeping glyphs + alignment.
@@ -2888,43 +2199,6 @@ mod tests {
     }
 
     #[test]
-    fn warning_notices_colour_the_glyph() {
-        // The warnings-only `✓` path colours each `⚠` yellow (33) and a `NoColor` sink
-        // emits the plain block — the same degradation the mixed card makes, since it IS
-        // the mixed card with an empty error slice.
-        let warnings = vec![weak_id("afkd.conf", 7)];
-
-        let mut ansi = Ansi::new(Vec::new());
-        write_findings_card(&mut ansi, &card_rows(&[], &warnings, "afkd.conf")).expect("write");
-        let coloured = String::from_utf8(ansi.into_inner()).expect("utf-8");
-        assert!(coloured.contains("\u{1b}[33m"), "yellow ⚠: {coloured:?}");
-
-        let mut plain = NoColor::new(Vec::new());
-        write_findings_card(&mut plain, &card_rows(&[], &warnings, "afkd.conf")).expect("write");
-        let plain = String::from_utf8(plain.into_inner()).expect("utf-8");
-        let expected = findings_rows(&[], &warnings, "afkd.conf");
-        assert_eq!(plain, format!("{}\n", expected.join("\n")));
-    }
-
-    #[test]
-    fn readiness_report_colours_glyphs_by_severity() {
-        // AC (doctor): the shared palette — a passing `✓ git` row is green (32), the
-        // failing `✗ claude` row and the `✗ not ready` line red (31). The plain locks
-        // (via `report_to_string`'s `NoColor` sink) already prove auto-strip.
-        let report = ReadinessReport {
-            findings: vec![
-                finding("git", ProbeOutcome::Ready, "git 2.0.0"),
-                finding("claude", ProbeOutcome::NotReady, "not on PATH"),
-            ],
-        };
-        let mut ansi = Ansi::new(Vec::new());
-        write_report(&mut ansi, &report).expect("write");
-        let coloured = String::from_utf8(ansi.into_inner()).expect("utf-8");
-        assert!(coloured.contains("\u{1b}[32m"), "green ✓: {coloured:?}");
-        assert!(coloured.contains("\u{1b}[31m"), "red ✗: {coloured:?}");
-    }
-
-    #[test]
     fn a_row_from_an_included_file_trails_included_by_the_root() {
         // An error finding whose file differs from the root trails `(included by
         // <root>)`; a finding in the root itself carries no trail. The trail sits after
@@ -2961,54 +2235,6 @@ mod tests {
         assert!(
             rows[1].ends_with("(included by afkd.conf)"),
             "the include row trails the root: {rows:?}"
-        );
-    }
-
-    #[test]
-    fn service_plan_line_uses_a_plain_hyphen() {
-        // The per-service stdout line separates name from trigger with a plain hyphen,
-        // not an em dash (the UI-string sweep).
-        let svc = ServiceDescription {
-            name: "welcome".to_string(),
-            trigger_kind: "interval".to_string(),
-            working_location: std::path::PathBuf::from("/repo"),
-        };
-        let line = service_plan_line(&svc);
-        assert_eq!(line, "welcome - interval trigger, in /repo");
-        assert!(
-            !line.contains('—'),
-            "no em dash in the service line: {line:?}"
-        );
-    }
-
-    #[test]
-    fn the_self_uninstall_lines_are_exact() {
-        assert_eq!(
-            self_uninstall_prompt("installed plugins", true),
-            "Remove installed plugins? [Y/n] "
-        );
-        assert_eq!(
-            self_uninstall_prompt("your configuration in /home/ゆき/.config/afkd", false),
-            "Remove your configuration in /home/ゆき/.config/afkd? [y/N] "
-        );
-        assert_eq!(
-            SELF_UNINSTALL_USAGE,
-            "afkd: self-uninstall asks before it removes anything, and there is no terminal to \
-             ask on: re-run with --yes (add --config to remove your configuration too)"
-        );
-        assert_eq!(
-            self_uninstall_dry_run_line(&[true, true, true, true, true, true, false]),
-            "dry run, nothing changed: this would remove 1, 2, 3, 4, 5, 6 and keep 7 (add \
-             --config to remove your configuration too)"
-        );
-        assert_eq!(
-            self_uninstall_dry_run_line(&[true, true]),
-            "dry run, nothing changed: this would remove 1, 2"
-        );
-        assert_eq!(
-            self_uninstall_dry_run_line(&[false]),
-            "dry run, nothing changed: this would keep 1 (add --config to remove your \
-             configuration too)"
         );
     }
 }

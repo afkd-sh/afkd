@@ -37,7 +37,7 @@ use afkd_engine::wallclock::{CivilTime, UnixClock, UnixTime, WallClock, Weekday}
 
 /// The environment variable that overrides the wall-clock instant. This is a
 /// **test affordance**, not a user-facing feature: it exists solely so the
-/// `daily`/`hourly` end-to-end tests (`crates/cli/tests/e2e_run.rs`) can pin the
+/// `daily` end-to-end test (`crates/cli/tests/e2e_run.rs`) can pin the
 /// spawned binary's civil "now" at/just-before a scheduled boundary, making a
 /// scheduled run deterministic and fast without waiting real wall-clock hours.
 ///

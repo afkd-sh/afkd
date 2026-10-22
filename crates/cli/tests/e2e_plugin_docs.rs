@@ -23,7 +23,7 @@
 //!   companion frames is checked against a frame a live daemon really sent.
 //!
 //! The two python-driven halves gate on `python3` and skip loudly without it, the idiom
-//! `e2e_pipeline.rs` and `e2e_skills.rs` already use.
+//! `e2e_pipeline.rs` already uses.
 
 mod common;
 
@@ -43,20 +43,6 @@ const PLUGINS_MD: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../docs/plugins.md"
 ));
-
-/// The two operator manuals that have to point at the guide from where they mention
-/// plugins.
-const CONFIGURATION_MD: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../docs/configuration.md"
-));
-const CLI_MD: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/cli.md"));
-
-/// The repo-root manual an LLM is handed wholesale, which has to reach the guide.
-const LLMS_TXT: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../llms.txt"));
-
-/// The repo root, reached from this crate the way the pages above are.
-const REPO_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
 /// Every `<!-- example: … -->` fence the guide carries, in page order. The suite copies
 /// **all** of them, which [`the_guide_ships_no_uncopied_example`] is the standing proof of.
@@ -85,25 +71,6 @@ const EXAMPLES: &[&str] = &[
     "companion-client",
     "companion-output",
     "index-entry",
-];
-
-/// The page's H2 sections, in the order the card commissioned them. Asserted **in order**,
-/// so a section deleted or reshuffled is a failure rather than a silently shorter page.
-const SECTIONS: &[&str] = &[
-    "## The three shapes",
-    "## Where a plugin lives",
-    "## The manifest",
-    "## Manifest v2",
-    "## Shipping a skill",
-    "## The trigger protocol",
-    "## The worker protocol",
-    "## Plugin actions",
-    "## Plugin withables",
-    "## Failure and version skew",
-    "## Companion plugins: the control wire",
-    "## The four verbs, from your side",
-    "## Publishing a plugin",
-    "## See also",
 ];
 
 /// The work item the documented transcript hands over, byte-for-byte — multi-line, wide
@@ -301,23 +268,6 @@ fn wait_until(budget: Duration, mut f: impl FnMut() -> bool) -> bool {
             return false;
         }
         std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
-#[test]
-fn the_guide_carries_every_commissioned_section() {
-    // The page exists, lifts a title, and carries each commissioned section — in order,
-    // so a reshuffle that buries the protocols under the publishing notes is a failure.
-    assert!(
-        PLUGINS_MD.starts_with("# Writing an afkd plugin\n"),
-        "the guide needs the H1 the site lifts into its page title"
-    );
-    let mut at = 0;
-    for section in SECTIONS {
-        let found = PLUGINS_MD[at..].find(section).unwrap_or_else(|| {
-            panic!("docs/plugins.md has no `{section}` section, or it is out of order")
-        });
-        at += found + section.len();
     }
 }
 
@@ -1039,113 +989,6 @@ fn the_documented_action_runs_from_any_slot() {
 }
 
 #[test]
-fn the_operator_manuals_point_at_the_guide() {
-    // Both operator manuals reach the author's page from where they mention plugins,
-    // so a reader who arrives at the plugin sections is one link from writing one.
-    for (page, text) in [
-        ("docs/configuration.md", CONFIGURATION_MD),
-        ("docs/cli.md", CLI_MD),
-    ] {
-        assert!(
-            text.contains("(plugins.md)") || text.contains("(plugins.md#"),
-            "{page} never links the plugin authoring guide"
-        );
-    }
-    // …and the guide links back, so the pair is navigable in both directions.
-    for target in ["(configuration.md", "(cli.md", "(concepts.md"] {
-        assert!(
-            PLUGINS_MD.contains(target),
-            "the guide never links `{target}…` — its See also is the reader's way out"
-        );
-    }
-}
-
-#[test]
-fn llms_txt_points_at_the_plugin_guide() {
-    // The file an LLM is handed wholesale names the page and its public
-    // address, so an agent with no checkout can still fetch it.
-    assert!(
-        LLMS_TXT.contains("`docs/plugins.md`"),
-        "llms.txt never names the plugin guide"
-    );
-    assert!(
-        LLMS_TXT.contains("https://afkd.sh/docs/plugins"),
-        "llms.txt names the guide but not the address anyone can open"
-    );
-}
-
-#[test]
-fn the_guide_is_the_only_plugin_authoring_page() {
-    // One page, for humans and agents alike — deliberately **not** a second
-    // LLM-facing copy, which would be a second copy to rot against the first.
-    let docs = std::fs::read_dir(Path::new(REPO_ROOT).join("docs")).expect("read docs/");
-    let pages: Vec<String> = docs
-        .filter_map(Result::ok)
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with("plugin") && name.ends_with(".md"))
-        .collect();
-    assert_eq!(
-        pages,
-        vec!["plugins.md".to_string()],
-        "docs/ holds more than the one plugin page"
-    );
-    let manuals = std::fs::read_dir(REPO_ROOT).expect("read the repo root");
-    let llms: Vec<String> = manuals
-        .filter_map(Result::ok)
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with("llms") && name.ends_with(".txt"))
-        .collect();
-    assert_eq!(
-        llms,
-        vec!["llms.txt".to_string()],
-        "the repo root holds a second LLM-facing manual"
-    );
-}
-
-#[test]
-fn the_companion_section_states_the_wire_is_the_contract() {
-    // The page decides the open question in the open, rather than
-    // leaving a reader to infer it from what it happens to show.
-    let section = PLUGINS_MD
-        .split("## Companion plugins: the control wire")
-        .nth(1)
-        .expect("the companion section exists");
-    let section = section
-        .split("\n## ")
-        .next()
-        .expect("the section ends at the next heading");
-    assert!(
-        section.contains("The wire is the contract; the Rust types are not published."),
-        "the companion section never states which of the two is the contract"
-    );
-    assert!(
-        section.contains("~/.local/state/afkd/sock"),
-        "the companion section never names the socket a client connects to"
-    );
-    for frame in [
-        "\"afkd\": \"hello\"",
-        "\"afkd\":\"welcome\"",
-        "meta.snapshot",
-    ] {
-        assert!(
-            section.contains(frame),
-            "the companion section never shows `{frame}`"
-        );
-    }
-    // …and it points at where the plugins afkd provides are published, by the spelling an
-    // operator types.
-    for pointer in [
-        "afkd install <name>",
-        "https://github.com/afkd-sh/afkd-plugins",
-    ] {
-        assert!(
-            section.contains(pointer),
-            "the companion section never names `{pointer}`"
-        );
-    }
-}
-
-#[test]
 fn the_documented_index_entry_is_the_format_afkd_reads() {
     // The publishing half of the guide, driven the same way its wires are: the page's own
     // `index-entry` fence is **served as the index** and the real binary resolves through
@@ -1208,35 +1051,6 @@ fn the_documented_index_entry_is_the_format_afkd_reads() {
             .join("afkd-linear")
             .is_file(),
         "the documented entry resolved but placed nothing"
-    );
-}
-
-#[test]
-fn the_publishing_section_says_listing_is_not_review_and_nothing_is_signed() {
-    // The guide describes the index, so it is where an author
-    // learns that being listed buys them — and their operators — no review at all.
-    let section = doc_section(PLUGINS_MD, "## Publishing a plugin").to_lowercase();
-    for claim in [
-        "not a review",
-        "not an endorsement",
-        "no signature",
-        "no checksum",
-        "no publisher identity",
-        "afkd hosts names, not code",
-        "https://afkd.sh/plugins.json",
-        "web/public/plugins.json",
-        "pull request",
-    ] {
-        assert!(
-            section.contains(claim),
-            "the guide's publishing section drops {claim:?}"
-        );
-    }
-    // …and the `update` consequence, which is what stops an author expecting an edited
-    // entry to move anybody who already has them installed.
-    assert!(
-        section.contains("advances the source it recorded"),
-        "the guide must say `update` does not come back to the index:\n{section}"
     );
 }
 

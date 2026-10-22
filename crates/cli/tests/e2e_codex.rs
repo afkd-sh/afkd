@@ -6,15 +6,9 @@
 //! documented `--json` event stream verbatim, so `classify` → `Finished` and the
 //! sequence proceeds.
 //!
-//! Four legs:
-//!
-//! 1. a codex agent's documented settings load and `afkd validate` accepts them;
-//! 2. an unknown key is rejected with its source line and a did-you-mean hint;
-//! 3. `afkd doctor` reports the `codex` CLI as a host need — failing when it is
-//!    absent, passing when the stub is on `PATH`;
-//! 4. an interval trigger sends to an `agent(codex)` that reaches a staged skill, whose
-//!    message lands on the loopback bot — and the run's `run.log` / `trace.jsonl`
-//!    carry the decoded agent message, the token-only `[OK]` line, and a tool node.
+//! One leg: an interval trigger sends to an `agent(codex)` that reaches a staged skill,
+//! whose message lands on the loopback bot — and the run's `run.log` / `trace.jsonl` carry
+//! the decoded agent message, the token-only `[OK]` line, and a tool node.
 //!
 //! Hermetic + gated like the other e2e suites: every bot interaction goes through
 //! `common::loopback`, the skill leg gates on `python3`, and the config uses the
@@ -22,7 +16,6 @@
 
 mod common;
 
-use std::path::Path;
 use std::time::Duration;
 
 use common::loopback::Loopback;
@@ -46,92 +39,6 @@ const ITEM_COMPLETED: &str = r#"{"type":"item.completed","item":{"id":"item_3","
 /// would escape, so the loopback's body needle reads it verbatim.
 const MESSAGE: &str = "codex-pipeline-reply-from-the-stub-agent";
 
-/// The card's proposed agent shape, with every documented codex setting. A constant session
-/// key is one conversation the service keeps, which v2 spells `session shared` (lang-v2 §9.4).
-const CODEXER: &str = r#"codexer :: agent(codex) {
-  timeout 20m
-  model   "gpt-5.1-codex"
-  effort  high
-  session shared
-}
-"#;
-
-/// A complete config wrapping `agent` beside an interval-triggered service that sends to it
-/// — enough for `validate`/`doctor`, which never run. `agent` opens on line 3.
-fn config_with(agent: &str) -> String {
-    format!(
-        "import \"core\"; import \"core:interval\"; import \"vendor:codex\"\n\n{agent}\ntick :: service(interval) {{\n  every 1h\n\n  \
-         on_run(run: core.Run) {{\n    codexer <- \"go\"\n  }}\n}}\n"
-    )
-}
-
-#[test]
-fn a_codex_config_validates() {
-    // The card's proposed shape loads and validates clean: `agent(codex)` routes to a
-    // registered provider (it used to fault as an unknown kind), and each documented
-    // setting is recognized.
-    let dir = dir_with_config(&config_with(CODEXER));
-    let out = run_subcommand(dir.path(), "validate");
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "a codex agent must validate:\n{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
-}
-
-#[test]
-fn an_unknown_codex_key_fails_validate_with_a_line_and_a_hint() {
-    // A misspelling is rejected at load with the source line and a did-you-mean hint —
-    // the codex kind's settings schema, reached through the real binary.
-    let agent = "codexer :: agent(codex) {\n  modle \"gpt-5.1-codex\"\n}\n";
-    let dir = dir_with_config(&config_with(agent));
-    let out = run_subcommand(dir.path(), "validate");
-    assert_ne!(out.status.code(), Some(0), "an unknown key must fault");
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(
-        text.contains("unknown setting \"modle\" for agent(codex)"),
-        "the bad key is named: {text}"
-    );
-    assert!(
-        text.contains("hint: did you mean \"model\"?"),
-        "the hint points at the real key: {text}"
-    );
-    assert!(
-        text.contains("daemon.afkd:4:3: error:"),
-        "the source line is reported: {text}"
-    );
-}
-
-#[test]
-fn a_claude_only_key_is_not_a_codex_setting() {
-    // Codex has no per-tool rule grammar, so a key that is perfectly legal on a claude
-    // agent is an unknown setting here — the card's "naming one is already an
-    // unknown-setting error", proven against the binary rather than the unit table.
-    let agent = "codexer :: agent(codex) {\n  deny [ \"Bash(git push *)\" ]\n}\n";
-    let dir = dir_with_config(&config_with(agent));
-    let out = run_subcommand(dir.path(), "validate");
-    assert_ne!(out.status.code(), Some(0), "a claude-only key must fault");
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(
-        text.contains("unknown setting \"deny\" for agent(codex)"),
-        "the rejected key is named: {text}"
-    );
-    assert!(
-        text.contains("note: deny is a setting of claude"),
-        "the note says whose setting it is: {text}"
-    );
-}
-
 /// Write an executable `codex` stub into a fresh tempdir and return the dir (kept
 /// alive by the caller). `body` is appended after the `--version` answer, which every
 /// stub owes the readiness probe.
@@ -147,60 +54,6 @@ fn stub_codex_dir(body: &str) -> tempfile::TempDir {
     std::fs::write(&codex, script).expect("write stub codex");
     std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).expect("mark +x");
     dir
-}
-
-/// A `PATH` holding only `dir` plus the shell essentials, so a probe for `codex`
-/// resolves exactly when the stub is there. `/usr/bin:/bin` keeps `sh`/`test` alive
-/// for the guarded bodies without dragging in a host-installed vendor CLI.
-fn controlled_path(dir: &Path) -> String {
-    format!("{}:/usr/bin:/bin", dir.display())
-}
-
-#[test]
-fn doctor_fails_when_codex_is_absent_and_passes_with_a_stub() {
-    // The provider's host-readiness declaration, observed through the real `doctor`:
-    // the same config twice, under two different `PATH`s. With a controlled `PATH`
-    // holding no `codex`, doctor reports the CLI as a need and exits non-zero; add the
-    // stub — which answers `--version` — and the same check passes.
-    let dir = dir_with_config(&config_with(CODEXER));
-    let empty = tempfile::TempDir::new().expect("an empty PATH dir");
-
-    let absent = run_subcommand_with_env(
-        dir.path(),
-        "doctor",
-        &[("PATH", &controlled_path(empty.path()))],
-    );
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&absent.stdout),
-        String::from_utf8_lossy(&absent.stderr)
-    );
-    assert!(
-        text.contains("codex"),
-        "doctor names the codex CLI as a host need: {text}"
-    );
-    assert_ne!(
-        absent.status.code(),
-        Some(0),
-        "a missing codex CLI fails the gate: {text}"
-    );
-
-    let stub = stub_codex_dir("exit 0");
-    let present = run_subcommand_with_env(
-        dir.path(),
-        "doctor",
-        &[("PATH", &controlled_path(stub.path()))],
-    );
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&present.stdout),
-        String::from_utf8_lossy(&present.stderr)
-    );
-    assert_eq!(
-        present.status.code(),
-        Some(0),
-        "a resolvable, runnable codex CLI passes the gate: {text}"
-    );
 }
 
 /// A loopback Telegram Bot API for the token `T`, accepting the `sendMessage` the

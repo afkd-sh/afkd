@@ -693,9 +693,11 @@ struct HelloReply {
 #[cfg(test)]
 mod tests {
     //! The seams that need no child: the restart policy's ladder and park, the env seam's
-    //! fallback, and `reconcile`'s three-way diff over hand-built specs.
+    //! fallback, and `reconcile`'s three-way diff over hand-built specs — and one run of the
+    //! supervision loop itself over real children that will not stay up.
 
     use super::*;
+    use crate::LogFormat;
 
     fn spec(name: &str, settings: serde_json::Value) -> CompanionSpec {
         CompanionSpec {
@@ -725,6 +727,100 @@ mod tests {
             ],
             "1s doubling, and the park is at exactly {FAILURE_BOUND}"
         );
+    }
+
+    /// The policy above, driven through the real supervision loop: two children that will
+    /// not stay up — one answers `hello` and exits (a run that ended), one exits without
+    /// answering (a start that failed). Each is restarted on the doubling backoff held at its
+    /// ceiling, then parked with a line naming the count and the way back, and nothing
+    /// restarts it after. Millisecond limits, so the ladder is climbed in under a second.
+    #[test]
+    fn a_child_that_keeps_exiting_is_restarted_then_parked() {
+        let home = tempfile::TempDir::new().expect("tempdir");
+        let daemon = Arc::new(DaemonLog::start(
+            home.path(),
+            LogFormat::Console,
+            Arc::new(afkd_system::SystemLogClock::new()),
+        ));
+        let limits = Limits {
+            call_deadline: Duration::from_secs(5),
+            backoff_base: Duration::from_millis(50),
+            backoff_ceiling: Duration::from_millis(200),
+            survival: Duration::from_secs(5),
+            stdin_grace: Duration::from_secs(1),
+        };
+        let set = Companions::new(
+            &home.path().join("sock"),
+            &ChildProcessGroups::new(),
+            &daemon,
+            limits,
+        );
+        let children = [
+            (
+                "@acme/greeter",
+                format!(
+                    "read hello\necho '{{\"ok\":true,\"proto\":{}}}'\n",
+                    crate::plugins::PROTO_V2
+                ),
+                "exited",
+            ),
+            ("@acme/mute", "exit 0\n".to_string(), "start failed"),
+        ];
+        for (name, body, _) in &children {
+            let dir = home.path().join(name);
+            std::fs::create_dir_all(&dir).expect("mk the plugin dir");
+            let exec = dir.join("run");
+            std::fs::write(&exec, format!("#!/bin/sh\n{body}")).expect("write the child");
+            let mut perms = std::fs::metadata(&exec).expect("stat").permissions();
+            std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+            std::fs::set_permissions(&exec, perms).expect("chmod");
+            set.start(CompanionSpec {
+                name: name.to_string(),
+                exec,
+                dir,
+                proto: crate::plugins::PROTO_V2,
+                settings: serde_json::json!({}),
+            });
+        }
+        let log_path = home.path().join(crate::paths::DAEMON_LOG_FILENAME);
+        let read_log = || std::fs::read_to_string(&log_path).unwrap_or_default();
+        let parked = |log: &str, name: &str| {
+            log.contains(&format!(
+                "companion {name}: parked (5 consecutive failures with no 5s of uptime \
+                 between them; a reload re-arms it)"
+            ))
+        };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !children.iter().all(|(name, ..)| parked(&read_log(), name)) {
+            assert!(Instant::now() < deadline, "never parked:\n{}", read_log());
+            thread::sleep(Duration::from_millis(20));
+        }
+        // Several ceilings later, the park still holds.
+        thread::sleep(Duration::from_millis(600));
+        let log = read_log();
+        set.stop_all();
+
+        for (name, _, ended) in &children {
+            // A spawn can lose a race with a parallel test's fork (`ETXTBSY`) and read as a
+            // failed start, but only the first: the rest of the ladder shows how each ended.
+            assert!(
+                log.contains(&format!("companion {name}: {ended} (")),
+                "{name}:\n{log}"
+            );
+            let delays: Vec<&str> = log
+                .lines()
+                .filter_map(|line| {
+                    line.split(&format!("companion {name}: restarting (in "))
+                        .nth(1)
+                })
+                .filter_map(|rest| rest.split(')').next())
+                .collect();
+            assert_eq!(
+                delays,
+                ["50ms", "100ms", "200ms", "200ms"],
+                "{name} doubles to its ceiling, then parks:\n{log}"
+            );
+        }
     }
 
     /// The ceiling holds rather than overshooting it — a companion nobody notices must not

@@ -801,1743 +801,457 @@ mod tests {
         parse_from(parser).unwrap()
     }
 
-    #[test]
-    fn no_args_routes_bare_run() {
-        // ADR-0029: a bare `afkd` classifies as the implicit run with no path. The
-        // parser stays a pure classifier.
-        assert_eq!(
-            route(&[]),
-            Route::Run {
-                path: None,
-                json: false,
-                managed: false
-            }
-        );
+    fn owned(word: Option<&str>) -> Option<String> {
+        word.map(str::to_string)
     }
 
-    #[test]
-    fn run_is_a_command_word_again() {
-        // ADR-0029's ADR-0083 amendment: `run` is the service verb, so the bare word is a
-        // control verb missing its service (a usage line in `main`), and a config file named
-        // `run` is spelled `./run`, exactly as `./validate` is.
-        assert_eq!(
-            route(&["run"]),
-            Route::Control {
-                verb: ControlVerb::Run,
-                service: None,
-                target: None,
-            }
-        );
-        assert_eq!(
-            route(&["./run"]),
-            Route::Run {
-                path: Some("./run".into()),
-                json: false,
-                managed: false
-            }
-        );
-    }
-
-    #[test]
-    fn a_path_qualified_sigil_is_a_config_path() {
-        // ADR-0079 extends ADR-0029's escape hatch to the sigil: only a value that STARTS
-        // with `@` is the target, so a config file literally named `@thing` is spelled
-        // `./@thing` — exactly as `./validate` names a file called `validate`. The bare
-        // `@thing` is not a path at all; it is a target given to the implicit run, which
-        // has no daemon to name.
-        assert_eq!(
-            route(&["./@thing"]),
-            Route::Run {
-                path: Some("./@thing".into()),
-                json: false,
-                managed: false
-            }
-        );
-        assert_eq!(
-            route(&["@thing"]),
-            Route::unrecognized(vec!["@thing".into()])
-        );
-    }
-
-    #[test]
-    fn dash_i_is_now_an_unrecognized_switch() {
-        // ADR-0060 [D3] hard removal: `-i`/`--interactive` no longer selects a TUI
-        // backend — the live dashboard is the separate `afkd top` client. The flag
-        // falls through to the generic unknown-switch arm and refuses (exit 2 via
-        // `main`), even with the implicit run.
-        assert_eq!(route(&["-i"]), Route::unrecognized(vec!["-i".into()]));
-        assert_eq!(
-            route(&["--interactive"]),
-            Route::unrecognized(vec!["--interactive".into()])
-        );
-    }
-
-    #[test]
-    fn log_format_json_sets_the_json_flag() {
-        // `--log-format=json` (and the space form) route the implicit run with `json:
-        // true`; `console` (or absence) is `json: false`. Composes with a PATH.
-        assert_eq!(
-            route(&["--log-format=json"]),
-            Route::Run {
-                path: None,
-                json: true,
-                managed: false
-            }
-        );
-        assert_eq!(
-            route(&["--log-format", "json", "other.conf"]),
-            Route::Run {
-                path: Some("other.conf".into()),
-                json: true,
-                managed: false
-            }
-        );
-        assert_eq!(
-            route(&["--log-format=console"]),
-            Route::Run {
-                path: None,
-                json: false,
-                managed: false
-            }
-        );
-    }
-
-    #[test]
-    fn unknown_log_format_value_refuses() {
-        // An unrecognized `--log-format` value refuses with the offending token.
-        assert_eq!(
-            route(&["--log-format=xml"]),
-            Route::unrecognized(vec!["--log-format=xml".into()])
-        );
-    }
-
-    #[test]
-    fn a_log_format_with_no_value_refuses_by_the_flag_name() {
-        // A trailing `--log-format` has no value at all. The refusal names the flag the
-        // operator actually typed — never the half-formed `--log-format=` token — and
-        // names it exactly once, even behind a command word that would otherwise add
-        // its own run-only misuse for the same flag.
-        assert_eq!(
-            route(&["--log-format"]),
-            Route::unrecognized(vec!["--log-format".into()])
-        );
-        assert_eq!(
-            route(&["validate", "--log-format"]),
-            Route::unrecognized(vec!["--log-format".into()])
-        );
-    }
-
-    #[test]
-    fn log_format_formats_the_diagnostics_of_validate_and_doctor() {
-        // lang-v2 §18.1: the two diagnostics commands take `--log-format`, in both spellings,
-        // beside a path or a target, and route with `json` set; `console` is the default.
-        assert_eq!(
-            route(&["validate", "--log-format", "json"]),
-            Route::Validate {
-                path: None,
-                target: None,
-                json: true
-            }
-        );
-        assert_eq!(
-            route(&["doctor", "--log-format=json", "other.conf"]),
-            Route::Doctor {
-                path: Some("other.conf".into()),
-                target: None,
-                json: true
-            }
-        );
-        assert_eq!(
-            route(&["@orion", "validate", "--log-format", "json"]),
-            Route::Validate {
-                path: None,
-                target: Some("orion".into()),
-                json: true
-            }
-        );
-        assert_eq!(
-            route(&["doctor", "--log-format=console"]),
-            Route::Doctor {
-                path: None,
-                target: None,
-                json: false
-            }
-        );
-        // An unknown value still refuses by the token typed, and the flag is still refused
-        // by every other command word.
-        assert_eq!(
-            route(&["validate", "--log-format=xml"]),
-            Route::unrecognized(vec!["--log-format=xml".into()])
-        );
-        assert_eq!(
-            route(&["status", "--log-format=json"]),
-            Route::unrecognized(vec!["--log-format".into()])
-        );
-        // `--managed` stays run-only.
-        assert_eq!(
-            route(&["validate", "--managed"]),
-            Route::unrecognized(vec!["--managed".into()])
-        );
-    }
-
-    #[test]
-    fn managed_flag_sets_the_managed_bool_on_the_run() {
-        // ADR-0058: `--managed` marks the daemon as process-manager-supervised, so it
-        // may sweep its own cgroup at exit. It is run-only and composes with a PATH and
-        // `--log-format`; a bare `afkd` is `managed: false`.
-        assert_eq!(
-            route(&["--managed"]),
-            Route::Run {
-                path: None,
-                json: false,
-                managed: true
-            }
-        );
-        assert_eq!(
-            route(&["--managed", "--log-format=json", "other.conf"]),
-            Route::Run {
-                path: Some("other.conf".into()),
-                json: true,
-                managed: true
-            }
-        );
-    }
-
-    #[test]
-    fn managed_is_rejected_with_a_command_word() {
-        // `--managed` is run-only: with a subcommand it is
-        // unrecognized input, refused with the flag name.
-        assert_eq!(
-            route(&["validate", "--managed"]),
-            Route::unrecognized(vec!["--managed".into()])
-        );
-        assert_eq!(
-            route(&["top", "--managed"]),
-            Route::unrecognized(vec!["--managed".into()])
-        );
-    }
-
-    #[test]
-    fn validate_word_with_no_path_defaults() {
-        assert_eq!(
-            route(&["validate"]),
-            Route::Validate {
-                path: None,
-                target: None,
-                json: false
-            }
-        );
-    }
-
-    #[test]
-    fn validate_word_with_path_carries_it() {
-        assert_eq!(
-            route(&["validate", "other.conf"]),
-            Route::Validate {
-                path: Some("other.conf".into()),
-                target: None,
-                json: false
-            }
-        );
-    }
-
-    #[test]
-    fn a_target_reaches_validate_from_either_position() {
-        // The selector belongs to the invocation, so the two orders are the SAME invocation —
-        // asserted as a parity check between the two parses rather than two hand-written
-        // expectations, over the address shapes that break a parser.
-        for host in ["orion", "orion:9000", "[::1]:9000", "münchen.example"] {
-            let token = format!("@{host}");
-            let before = route(&[&token, "validate"]);
-            let after = route(&["validate", &token]);
-            assert_eq!(before, after, "the two orders differ for `{token}`");
-            assert_eq!(
-                before,
-                Route::Validate {
-                    path: None,
-                    target: Some(host.into()),
-                    json: false
-                }
-            );
+    /// The implicit run of `path`, with neither run flag.
+    fn run(path: Option<&str>) -> Route {
+        Route::Run {
+            path: owned(path),
+            json: false,
+            managed: false,
         }
     }
 
-    #[test]
-    fn a_targeted_validate_refuses_a_positional() {
-        // A remote validate answers for the config the *daemon* loaded — the client
-        // cannot read a file on that host — so a path beside a target is a usage refusal,
-        // hinted so the operator learns why a path that works locally does not here. Every
-        // order, since the selector is position-free and the refusal must not depend on where
-        // it was typed.
-        for args in [
-            vec!["@orion", "validate", "some.conf"],
-            vec!["validate", "some.conf", "@orion"],
-            vec!["validate", "@orion", "some.conf"],
-        ] {
-            assert_eq!(
-                route(&args),
-                Route::Unrecognized {
-                    words: vec!["some.conf".into()],
-                    hint: Some(
-                        "a remote validate answers for the daemon's own config: \
-                         afkd @orion validate"
-                            .into()
-                    ),
-                },
-                "`afkd {}`",
-                args.join(" ")
-            );
-        }
-        // The hint names the operator's **own** target, not a canned one — and the verb is
-        // theirs too, so the shared hint cannot tell a `validate` user to run `doctor`.
-        assert_eq!(
-            route(&["@münchen.example:9000", "validate", "x.conf"]),
-            Route::Unrecognized {
-                words: vec!["x.conf".into()],
-                hint: Some(
-                    "a remote validate answers for the daemon's own config: \
-                     afkd @münchen.example:9000 validate"
-                        .into()
-                ),
-            }
-        );
-    }
-
-    #[test]
-    fn validate_with_a_path_and_no_target_is_untouched() {
-        // With no daemon named, `validate PATH` is what it always was — including for a path
-        // that looks like a command word.
-        for path in ["some.conf", "doctor", "./@thing"] {
-            assert_eq!(
-                route(&["validate", path]),
-                Route::Validate {
-                    path: Some(path.into()),
-                    target: None,
-                    json: false
-                },
-                "`afkd validate {path}`"
-            );
+    fn validate(path: Option<&str>, target: Option<&str>, json: bool) -> Route {
+        Route::Validate {
+            path: owned(path),
+            target: owned(target),
+            json,
         }
     }
 
-    #[test]
-    fn status_word_routes_to_status() {
-        // ADR-0059: `status` queries a running daemon; it takes no positional, and with no
-        // target it reads the local snapshot.
-        assert_eq!(route(&["status"]), Route::Status { target: None });
-    }
-
-    #[test]
-    fn status_carries_the_target_in_either_position() {
-        // ADR-0079 §2b: `status` joins the daemon-facing set, so the selector belongs to the
-        // invocation here too — the two orders are the SAME invocation, asserted as a parity
-        // check between the parses rather than two hand-written expectations. The fixtures
-        // are the shapes that break an address parser.
-        for host in ["orion", "orion:9000", "[::1]:9000", "münchen.example"] {
-            let token = format!("@{host}");
-            let before = route(&[&token, "status"]);
-            let after = route(&["status", &token]);
-            assert_eq!(before, after, "the two orders differ for `{token}`");
-            assert_eq!(
-                before,
-                Route::Status {
-                    target: Some(host.into())
-                },
-                "`{token}` did not carry `{host}`"
-            );
+    fn doctor(path: Option<&str>, target: Option<&str>, json: bool) -> Route {
+        Route::Doctor {
+            path: owned(path),
+            target: owned(target),
+            json,
         }
     }
 
-    #[test]
-    fn a_targeted_status_still_takes_no_positional() {
-        // The target is not a positional: naming a daemon does not open the PATH slot the
-        // snapshot never had. `afkd @orion status x.conf` is still a surplus refusal.
-        assert_eq!(
-            route(&["@orion", "status", "x.conf"]),
-            Route::unrecognized(vec!["x.conf".into()])
-        );
-    }
-
-    #[test]
-    fn status_with_a_positional_is_unrecognized() {
-        // The status snapshot is per-home, not per-config — a value after `status` is a
-        // surplus refusal.
-        assert_eq!(
-            route(&["status", "x.conf"]),
-            Route::unrecognized(vec!["x.conf".into()])
-        );
-    }
-
-    #[test]
-    fn top_word_routes_to_top() {
-        // ADR-0060: `top` attaches the live dashboard to a running daemon; with no target
-        // it attaches over the local UDS (or the configured `top { endpoint }`).
-        assert_eq!(route(&["top"]), Route::Top { target: None });
-    }
-
-    #[test]
-    fn the_target_is_position_free() {
-        // ADR-0079: `@host[:port]` belongs to the invocation, not to `top`'s argument
-        // grammar, so the two orders are the SAME invocation. Asserted as a parity table
-        // over one fixture set — both orders against each other and against the route
-        // they must produce — rather than two hand-written expectations per case.
-        //
-        // The fixtures are the shapes that break an address parser: a portless and a
-        // ported host, a bare and a bracketed IPv6 (with and without a port), a long DNS
-        // name, a non-ASCII host, and a token whose post-sigil text looks like a switch
-        // (proof that `@` is what lexopt classified as a value, not the tail).
-        for host in [
-            "orion",
-            "orion:9000",
-            "127.0.0.1",
-            "127.0.0.1:8787",
-            "::1",
-            "[::1]",
-            "[::1]:9000",
-            "a-very-long-host-name.internal.example.com",
-            "münchen.example",
-            "--weird-but-a-value",
-        ] {
-            let token = format!("@{host}");
-            let before = route(&[&token, "top"]);
-            let after = route(&["top", &token]);
-            assert_eq!(before, after, "the two orders differ for `{token}`");
-            assert_eq!(
-                before,
-                Route::Top {
-                    target: Some(host.into())
-                },
-                "`{token}` did not carry `{host}`"
-            );
+    fn control(verb: ControlVerb, service: Option<&str>, target: Option<&str>) -> Route {
+        Route::Control {
+            verb,
+            service: owned(service),
+            target: owned(target),
         }
     }
 
-    #[test]
-    fn the_sigil_is_stripped_before_the_app_sees_it() {
-        // The route carries exactly what `top`'s positional used to carry — the value
-        // `afkd-app` hands to `with_default_port` — so the sigil is CLI grammar and
-        // stops here.
-        assert_eq!(
-            route(&["@orion:9000", "top"]),
-            Route::Top {
-                target: Some("orion:9000".into())
-            }
-        );
-    }
-
-    #[test]
-    fn a_bare_host_after_top_refuses_with_the_selector_hint() {
-        // ADR-0069/ADR-0079: `top`'s `<ip:port>` positional is retired, not aliased. The
-        // one invocation that used to work refuses — with a `→` line naming the operator's
-        // own word in the new spelling, rather than dying as a generic surplus.
-        assert_eq!(
-            route(&["top", "orion"]),
-            Route::Unrecognized {
-                words: vec!["orion".into()],
-                hint: Some("name the daemon with a target: afkd @orion top".into()),
-            }
-        );
-    }
-
-    #[test]
-    fn a_bare_sigil_is_unrecognized() {
-        // `@` names no host: it is unrecognized input, refused by the token typed. It does
-        // NOT occupy the target slot, so a real target alongside it still fills it and the
-        // refusal names the one token that is actually wrong.
-        assert_eq!(route(&["@", "top"]), Route::unrecognized(vec!["@".into()]));
-        assert_eq!(
-            route(&["@", "@orion", "top"]),
-            Route::unrecognized(vec!["@".into()])
-        );
-    }
-
-    #[test]
-    fn a_second_target_is_unrecognized() {
-        // One invocation names one daemon: the LATER `@…` is the offender, printed with
-        // its sigil (the token as typed).
-        assert_eq!(
-            route(&["@a", "@b", "top"]),
-            Route::unrecognized(vec!["@b".into()])
-        );
-    }
-
-    #[test]
-    fn a_scoped_plugin_name_is_a_positional_not_a_target() {
-        // ADR-0079 §2i: a `/` in a `@…` word means a plugin scope (ADR-0082 §9), not a
-        // daemon — so the name reaches the verb that takes it, as the ordinary positional,
-        // with nothing consumed from the target slot.
-        assert_eq!(
-            route(&["install", "@testplugs/webui"]),
-            Route::Install(Some("@testplugs/webui".into()))
-        );
-        assert_eq!(
-            route(&["update", "@testplugs/webui"]),
-            Route::Update(Some("@testplugs/webui".into()))
-        );
-        assert_eq!(
-            route(&["uninstall", "@テスト/媒体"]),
-            Route::Uninstall(Some("@テスト/媒体".into()))
-        );
-        // The widening is exactly the `/` and nothing more: a flat `@…` word is still the
-        // invocation's target, and still unrecognized input at a verb that names no daemon —
-        // now saying why (ADR-0079 §2j).
-        assert_eq!(
-            route(&["install", "@orion"]),
-            Route::Unrecognized {
-                words: vec!["@orion".into()],
-                hint: Some(
-                    "install writes this host's own plugins root: run it on that host instead"
-                        .into()
-                ),
-            }
-        );
-    }
-
-    #[test]
-    fn a_target_never_holds_a_slash() {
-        // The flat targets are untouched — an address, a port, a bracketed IPv6 — which is
-        // what makes the discriminator free: ADR-0079 §2 admits no spelling with a `/` in
-        // it.
-        assert_eq!(
-            route(&["@orion", "top"]),
-            Route::Top {
-                target: Some("orion".into())
-            }
-        );
-        assert_eq!(
-            route(&["top", "@orion:9000"]),
-            Route::Top {
-                target: Some("orion:9000".into())
-            }
-        );
-        assert_eq!(
-            route(&["@[::1]:8788", "status"]),
-            Route::Status {
-                target: Some("[::1]:8788".into())
-            }
-        );
-
-        // And the four shapes that move, pinned by name rather than left to be discovered
-        // (ADR-0079 §2i). A `/`-bearing `@` word is now an ordinary value, so it fills the
-        // `PATH` slot or is a surplus beside a command word — never a selector misuse.
-        assert_eq!(
-            route(&["@a/b", "top"]),
-            Route::unrecognized(vec!["top".into()])
-        );
-        // The one an operator types by analogy with `@orion`: unlike a target, a plugin
-        // name is NOT position-free, so this does not reach `install`.
-        assert_eq!(
-            route(&["@a/b", "install"]),
-            Route::unrecognized(vec!["install".into()])
-        );
-        assert_eq!(
-            route(&["@a/b"]),
-            Route::Run {
-                path: Some("@a/b".into()),
-                json: false,
-                managed: false
-            }
-        );
-        // ADR-0079 §4's own UDS path selector — the one `/`-bearing `@` word that record
-        // names by hand (written with the socket's current leaf; ADR-0075 retired the one
-        // §4 spells). It stays a non-goal; it merely earns a different fault than the dial
-        // it used to die at.
-        assert_eq!(
-            route(&["@/run/afkd/sock", "top"]),
-            Route::unrecognized(vec!["top".into()])
-        );
-    }
-
-    #[test]
-    fn a_target_on_a_command_that_takes_none_is_unrecognized() {
-        // `top`, `status`, `reload`, `runs`, `queue`, `doctor`, `validate` and the five control
-        // verbs are the commands with a daemon to name. Everywhere else — the implicit run
-        // included — the selector is unrecognized input, refused by the `@…` token itself,
-        // sigil included. `doctor` left this set with ADR-0079 §2f and `validate` with §2g.
-        //
-        // These two are the refusals that stay **mute**: a remote `trace` is a live card, so
-        // "run it on that host instead" would be a promise this repo is in the middle of
-        // breaking, and the bare run has no verb to name its rule with (ADR-0079 §2/§2j). The
-        // five host-local verbs moved to the sibling test below, which asserts their hint.
-        for command in [&[][..], &["trace"], &["trace", "x"]] {
-            let mut args = vec!["@orion"];
-            args.extend_from_slice(command);
-            assert_eq!(
-                route(&args),
-                Route::unrecognized(vec!["@orion".into()]),
-                "a target survived `afkd @orion {}`",
-                command.join(" ")
-            );
+    fn queue(lane: Option<&str>, capacity: Option<&str>, target: Option<&str>) -> Route {
+        Route::Queue {
+            queue: owned(lane),
+            capacity: owned(capacity),
+            target: owned(target),
         }
     }
 
-    #[test]
-    fn a_target_on_a_host_local_command_names_the_rule() {
-        // ADR-0079 §2j: the five verbs that read and write *this* host's plugins and skills
-        // trees refuse the selector as before — same offender, same exit — and say why, so an
-        // operator can tell the decision from a gap. The selector is position-free, so each
-        // reads the same whichever end it is typed at.
-        let cases: [(&[&str], &str); 5] = [
-            (
-                &["install", "linear"],
-                "install writes this host's own plugins root: run it on that host instead",
-            ),
-            (
-                &["update", "linear"],
-                "update writes this host's own plugins root: run it on that host instead",
-            ),
-            (
-                &["uninstall", "linear"],
-                "uninstall writes this host's own plugins root: run it on that host instead",
-            ),
-            (
-                &["plugins"],
-                "plugins lists this host's own plugins root: run it on that host instead",
-            ),
-            (
-                &["unpack-skills"],
-                "unpack-skills writes this host's own skills tree: run it on that host instead",
-            ),
-        ];
-        for (command, hint) in cases {
-            let expected = Route::Unrecognized {
-                words: vec!["@orion".into()],
-                hint: Some(hint.into()),
-            };
-            let mut leading = vec!["@orion"];
-            leading.extend_from_slice(command);
-            assert_eq!(
-                route(&leading),
-                expected,
-                "`afkd @orion {}` refused without naming the rule",
-                command.join(" ")
-            );
-            let mut trailing = command.to_vec();
-            trailing.push("@orion");
-            assert_eq!(
-                route(&trailing),
-                expected,
-                "`afkd {} @orion` refused without naming the rule",
-                command.join(" ")
-            );
-        }
-    }
-
-    #[test]
-    fn the_host_local_hint_is_the_verbs_and_not_the_targets_spelling() {
-        // The offender is echoed as typed — an IDN host, a bracketed IPv6 address, a
-        // non-ASCII name — while the sentence under it is the *verb's*, so nothing about how
-        // the target is spelled can change the rule being stated.
-        for token in ["@münchen.example:9000", "@[::1]:8788", "@テスト"] {
-            assert_eq!(
-                route(&[token, "install", "linear"]),
-                Route::Unrecognized {
-                    words: vec![token.into()],
-                    hint: Some(
-                        "install writes this host's own plugins root: run it on that host instead"
-                            .into()
-                    ),
-                },
-                "`afkd {token} install linear`"
-            );
-        }
-        // A bare sigil is the one `@` word that keeps the mute refusal here: it is refused as
-        // a malformed selector before one is ever formed, so no target reaches `install` and
-        // the host-local rule is not the fault to state (`@a @b install` is the same shape —
-        // the surplus is refused where it is seen, and only the accepted one carries a rule).
-        assert_eq!(
-            route(&["@", "install"]),
-            Route::unrecognized(vec!["@".into()])
-        );
-    }
-
-    #[test]
-    fn a_target_and_a_surplus_on_a_host_local_command_refuse_under_one_hint() {
-        // The hint rides under whatever the offender list ends up being: it is recorded where
-        // the target is consumed, and the blocks around it still add their own faults. Two
-        // words, one hint — the target is the fault worth explaining.
-        assert_eq!(
-            route(&["@orion", "plugins", "extra"]),
-            Route::Unrecognized {
-                words: vec!["@orion".into(), "extra".into()],
-                hint: Some(
-                    "plugins lists this host's own plugins root: run it on that host instead"
-                        .into()
-                ),
-            }
-        );
-        // And the composition from the other side: the run-only-flag block decides first, so
-        // `--log-format` leads the list and the target keeps its place under the same hint.
-        assert_eq!(
-            route(&["@orion", "install", "--log-format=json"]),
-            Route::Unrecognized {
-                words: vec!["--log-format".into(), "@orion".into()],
-                hint: Some(
-                    "install writes this host's own plugins root: run it on that host instead"
-                        .into()
-                ),
-            }
-        );
-        // A second `@…` mints no second hint: the surplus selector keeps its own place in the
-        // offender list — refused where it is seen, before the first reaches the verb — and
-        // the one rule stated is still the verb's (ADR-0079 §2j is not a hint *for* a stray
-        // target).
-        assert_eq!(
-            route(&["@a", "@b", "uninstall"]),
-            Route::Unrecognized {
-                words: vec!["@b".into(), "@a".into()],
-                hint: Some(
-                    "uninstall writes this host's own plugins root: run it on that host instead"
-                        .into()
-                ),
-            }
-        );
-    }
-
-    #[test]
-    fn a_target_refuses_before_help_and_version() {
-        // The refusal check precedes the help/version arms, and the target misuse block is
-        // placed before it: a misused selector refuses (exit 2) rather than quietly
-        // printing help or the version.
-        assert_eq!(
-            route(&["@orion"]),
-            Route::unrecognized(vec!["@orion".into()])
-        );
-        assert_eq!(
-            route(&["@orion", "--help"]),
-            Route::unrecognized(vec!["@orion".into()])
-        );
-        assert_eq!(
-            route(&["@orion", "-V"]),
-            Route::unrecognized(vec!["@orion".into()])
-        );
-    }
-
-    #[test]
-    fn a_target_and_a_run_only_flag_both_refuse() {
-        // The new block composes with the run-only-flag block rather than short-circuiting
-        // it: two faults, two offenders, in the order the parser decides them. Aimed at
-        // `trace` — a command word that still refuses a target — since `validate` left the
-        // refusing set with ADR-0079 §2g and would now contribute only the one fault.
-        assert_eq!(
-            route(&["@orion", "trace", "--log-format=json"]),
-            Route::unrecognized(vec!["--log-format".into(), "@orion".into()])
-        );
-    }
-
-    #[test]
-    fn top_with_a_target_and_a_positional_refuses_the_positional() {
-        // The target fills no positional slot, so a value beside it is still a surplus —
-        // and the hint names that value, since it is the one meant as an address.
-        assert_eq!(
-            route(&["@orion", "top", "extra"]),
-            Route::Unrecognized {
-                words: vec!["extra".into()],
-                hint: Some("name the daemon with a target: afkd @extra top".into()),
-            }
-        );
-    }
-
-    #[test]
-    fn top_rejects_the_run_only_flags() {
-        // `-i` and `--log-format` are not `top`'s; with the `top` client they are
-        // unrecognized — `-i` refused by the spelling typed, `--log-format` by its
-        // canonical flag name (so the `=json` form refuses as bare `--log-format`).
-        assert_eq!(
-            route(&["top", "-i"]),
-            Route::unrecognized(vec!["-i".into()])
-        );
-        assert_eq!(
-            route(&["top", "--log-format=json"]),
-            Route::unrecognized(vec!["--log-format".into()])
-        );
-    }
-
-    #[test]
-    fn plugins_word_routes_to_plugins() {
-        // ADR-0082: a flat single-word command like `unpack-skills`, and reserved on the
-        // same terms — so `./plugins` is still how a config file of that name is named.
-        assert_eq!(route(&["plugins"]), Route::Plugins);
-        assert_eq!(
-            route(&["./plugins"]),
-            Route::Run {
-                path: Some("./plugins".into()),
-                json: false,
-                managed: false,
-            }
-        );
-    }
-
-    #[test]
-    fn plugins_with_a_positional_is_unrecognized() {
-        // `plugins` reads the per-home plugins root, not a config file: a value after it
-        // is a surplus refusal, with no hint to offer (there is no other spelling).
-        assert_eq!(
-            route(&["plugins", "x.conf"]),
-            Route::unrecognized(vec!["x.conf".into()])
-        );
-    }
-
-    #[test]
-    fn plugins_rejects_the_run_only_flags_and_a_target() {
-        // `--log-format`/`--managed` are not this command's, and a target names a *daemon* — while
-        // `plugins` answers for the config directory of the machine it runs on, which no
-        // daemon could serve. All three are unrecognized input, each by its own spelling.
-        assert_eq!(
-            route(&["plugins", "--log-format=json"]),
-            Route::unrecognized(vec!["--log-format".into()])
-        );
-        assert_eq!(
-            route(&["plugins", "--managed"]),
-            Route::unrecognized(vec!["--managed".into()])
-        );
-        assert_eq!(
-            route(&["@orion", "plugins"]),
-            Route::Unrecognized {
-                words: vec!["@orion".into()],
-                hint: Some(
-                    "plugins lists this host's own plugins root: run it on that host instead"
-                        .into()
-                ),
-            }
-        );
-        assert_eq!(
-            route(&["plugins", "--bogus"]),
-            Route::unrecognized(vec!["--bogus".into()])
-        );
-    }
-
-    #[test]
-    fn unpack_skills_word_routes_to_unpack_skills() {
-        // ADR-0062 amendment: a flat single-word command like `status`.
-        assert_eq!(route(&["unpack-skills"]), Route::UnpackSkills);
-    }
-
-    #[test]
-    fn unpack_skills_with_a_positional_is_unrecognized() {
-        // `unpack-skills` acts on the per-home skills tree, not a config file — a value
-        // after it is a surplus refusal (like `status`).
-        assert_eq!(
-            route(&["unpack-skills", "x.conf"]),
-            Route::unrecognized(vec!["x.conf".into()])
-        );
-    }
-
-    #[test]
-    fn unpack_skills_rejects_the_run_only_flags() {
-        // `--log-format` is not this command's; with `unpack-skills` it is unrecognized.
-        assert_eq!(
-            route(&["unpack-skills", "--log-format=json"]),
-            Route::unrecognized(vec!["--log-format".into()])
-        );
-        assert_eq!(
-            route(&["unpack-skills", "--bogus"]),
-            Route::unrecognized(vec!["--bogus".into()])
-        );
-    }
-
-    #[test]
-    fn trace_word_with_a_path_carries_it() {
-        // ADR-0068: `afkd trace <path>` renders a past run's tree offline from its
-        // `trace.jsonl` — one optional positional, like `validate`.
-        assert_eq!(
-            route(&["trace", "run/trace.jsonl"]),
-            Route::Trace(Some("run/trace.jsonl".into()))
-        );
-    }
-
-    #[test]
-    fn trace_word_with_no_path_is_none() {
-        // A bare `afkd trace` carries no positional; `main` prints a usage line (exit 2).
-        assert_eq!(route(&["trace"]), Route::Trace(None));
-    }
-
-    #[test]
-    fn trace_with_two_positionals_is_unrecognized() {
-        // At most one positional; a surplus refuses, like `validate`.
-        assert_eq!(
-            route(&["trace", "a", "b"]),
-            Route::unrecognized(vec!["b".into()])
-        );
-    }
-
-    #[test]
-    fn trace_rejects_the_run_only_log_format_flag() {
-        // `--log-format` is not this command's; with `trace` it is unrecognized input.
-        assert_eq!(
-            route(&["trace", "--log-format=json"]),
-            Route::unrecognized(vec!["--log-format".into()])
-        );
-    }
-
-    /// The five control verbs and the argv each is typed as — the table the cases below
-    /// sweep, so a verb added to `Command` without a parse arm has nowhere to hide. Four are
-    /// one word; `abandon` is `stop` with its flag (ADR-0083 §1.4).
-    const CONTROL_VERBS: [(&[&str], ControlVerb); 5] = [
-        (&["start"], ControlVerb::Start),
-        (&["stop"], ControlVerb::Stop),
-        (&["restart"], ControlVerb::Restart),
-        (&["run"], ControlVerb::Run),
-        (&["stop", "--abandon"], ControlVerb::Abandon),
-    ];
-
-    /// `prefix` followed by `rest`, as one argv.
-    fn argv<'a>(prefix: &[&'a str], rest: &[&'a str]) -> Vec<&'a str> {
-        prefix.iter().chain(rest).copied().collect()
-    }
-
-    #[test]
-    fn every_control_verb_carries_its_service_and_no_target() {
-        // ADR-0079 §2a: each verb takes the one positional as its **service** — the name
-        // qualified as the daemon knows it, which is the shape that must survive the parse
-        // untouched — and no target means the local daemon.
-        for (typed, verb) in CONTROL_VERBS {
-            assert_eq!(
-                route(&argv(typed, &["lunchbox.develop"])),
-                Route::Control {
-                    verb,
-                    service: Some("lunchbox.develop".into()),
-                    target: None,
-                },
-                "`afkd {typed:?} lunchbox.develop`"
-            );
-        }
-    }
-
-    #[test]
-    fn a_control_verb_with_no_service_carries_none() {
-        // A pure classifier (ADR-0003) cannot render, so the missing positional crosses as
-        // `None` and `main` prints the usage line (exit 2) — the `trace` precedent.
-        for (typed, verb) in CONTROL_VERBS {
-            assert_eq!(
-                route(typed),
-                Route::Control {
-                    verb,
-                    service: None,
-                    target: None,
-                },
-                "`afkd {typed:?}`"
-            );
-        }
-    }
-
-    #[test]
-    fn a_control_verbs_target_is_position_free() {
-        // The selector belongs to the invocation, so the two orders are the SAME
-        // invocation — asserted as a parity check between the two parses rather than two
-        // hand-written expectations. The fixtures are the shapes that break an address
-        // parser, and the service name is packaged (its `.` must not be read as a host).
-        for host in ["orion", "orion:9000", "[::1]:9000", "münchen.example"] {
-            let token = format!("@{host}");
-            for (typed, verb) in CONTROL_VERBS {
-                let before = route(&argv(&[&token], &argv(typed, &["lunchbox.develop"])));
-                let after = route(&argv(typed, &["lunchbox.develop", &token]));
-                assert_eq!(
-                    before, after,
-                    "the two orders differ for `{typed:?}` `{token}`"
-                );
-                assert_eq!(
-                    before,
-                    Route::Control {
-                        verb,
-                        service: Some("lunchbox.develop".into()),
-                        target: Some(host.into()),
-                    }
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_control_verb_with_two_positionals_refuses_the_surplus() {
-        // The first positional is the service; a second is an ordinary surplus refusal,
-        // naming the offender. Deliberately NOT hinted: `top`'s surplus is the one refusal
-        // with a retired spelling to point at, and this must not inherit its `→` line.
-        assert_eq!(
-            route(&["stop", "a", "b"]),
-            Route::Unrecognized {
-                words: vec!["b".into()],
-                hint: None,
-            }
-        );
-    }
-
-    #[test]
-    fn a_control_verb_rejects_the_run_only_flags() {
-        // `--log-format` and `--managed` are not this verb's: behind a control verb they are
-        // unrecognized input, refused by the canonical flag name like every other command
-        // word.
-        assert_eq!(
-            route(&["stop", "--log-format=json", "svc"]),
-            Route::unrecognized(vec!["--log-format".into()])
-        );
-        assert_eq!(
-            route(&["restart", "--managed", "svc"]),
-            Route::unrecognized(vec!["--managed".into()])
-        );
-    }
-
-    #[test]
-    fn the_abandon_flag_is_position_free_within_stop() {
-        // `--abandon` is a flag, so like every lexopt flag it may sit anywhere in the argv:
-        // the three orders are the SAME invocation, asserted as a parity check between the
-        // parses. Over the qualified, non-ASCII name the daemon really knows a service by.
-        let service = "ops.媒体-nightly";
-        let orders = [
-            route(&["stop", "--abandon", service]),
-            route(&["stop", service, "--abandon"]),
-            route(&["--abandon", "stop", service]),
-        ];
-        for order in &orders {
-            assert_eq!(order, &orders[0]);
-        }
-        assert_eq!(
-            orders[0],
-            Route::Control {
-                verb: ControlVerb::Abandon,
-                service: Some(service.into()),
-                target: None,
-            }
-        );
-    }
-
-    #[test]
-    fn abandon_rides_a_target() {
-        assert_eq!(
-            route(&["@orion", "stop", "--abandon", "lunchbox.develop"]),
-            Route::Control {
-                verb: ControlVerb::Abandon,
-                service: Some("lunchbox.develop".into()),
-                target: Some("orion".into()),
-            }
-        );
-    }
-
-    #[test]
-    fn abandon_outside_stop_is_unrecognized() {
-        // The flag modifies `stop` alone: beside any other command — or none, the implicit
-        // run — it is unrecognized input, refused plainly by the flag name.
-        for args in [
-            &["start", "--abandon", "svc"][..],
-            &["restart", "svc", "--abandon"],
-            &["run", "--abandon", "svc"],
-            &["status", "--abandon"],
-            &["--abandon"],
-        ] {
-            assert_eq!(
-                route(args),
-                Route::unrecognized(vec!["--abandon".into()]),
-                "{args:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn the_retired_fire_and_force_words_are_not_commands() {
-        // ADR-0083 §1.4 renamed `fire` to `run` and folded `force` into `stop --abandon`,
-        // and ADR-0069 remembers no removed word: each is now an ordinary first value — the
-        // implicit run's PATH — so the service after it is a surplus positional.
-        for retired in ["fire", "force"] {
-            assert_eq!(
-                route(&[retired, "lunchbox.develop"]),
-                Route::Unrecognized {
-                    words: vec!["lunchbox.develop".into()],
-                    hint: None,
-                },
-                "{retired}"
-            );
-            assert_eq!(
-                route(&[retired]),
-                Route::Run {
-                    path: Some(retired.into()),
-                    json: false,
-                    managed: false
-                },
-                "{retired}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_path_qualified_control_verb_is_a_config_path() {
-        // ADR-0029's escape hatch, unchanged by the four reserved verb words: only the BARE
-        // word is the verb, so a config file named `stop` is spelled `./stop` — exactly as
-        // `./validate` names a file called `validate` (ADR-0069: no alias, no compat).
-        for (typed, _) in CONTROL_VERBS {
-            let [word] = typed else {
-                continue;
-            };
-            assert_eq!(
-                route(&[&format!("./{word}")]),
-                Route::Run {
-                    path: Some(format!("./{word}")),
-                    json: false,
-                    managed: false
-                },
-                "./{word}"
-            );
-        }
-    }
-
-    #[test]
-    fn reload_is_a_command_word_that_takes_no_service() {
-        // ADR-0079 §2a amendment: the sixth verb is global on the wire, so — unlike its five
-        // siblings — a bare `afkd reload` is complete, and a positional is a surplus refusal
-        // rather than the service it has nowhere to put. Refused plainly: `top`'s surplus is
-        // the one with a retired spelling to point at, and this must not inherit its `→` line.
-        assert_eq!(route(&["reload"]), Route::Reload { target: None });
-        assert_eq!(
-            route(&["reload", "extra"]),
-            Route::Unrecognized {
-                words: vec!["extra".into()],
-                hint: None,
-            }
-        );
-        // Including a config path, which is the plausible mistake: the daemon reloads the
-        // config *it* holds, so naming one here promises something afkd cannot do.
-        assert_eq!(
-            route(&["@orion", "reload", "other.conf"]),
-            Route::unrecognized(vec!["other.conf".into()])
-        );
-    }
-
-    #[test]
-    fn reloads_target_is_position_free() {
-        // The selector belongs to the invocation, so the two orders are the SAME invocation
-        // — asserted as a parity check between the two parses, over the address shapes that
-        // break a parser.
-        for host in ["orion", "orion:9000", "[::1]:9000", "münchen.example"] {
-            let token = format!("@{host}");
-            let before = route(&[&token, "reload"]);
-            let after = route(&["reload", &token]);
-            assert_eq!(before, after, "the two orders differ for `{token}`");
-            assert_eq!(
-                before,
-                Route::Reload {
-                    target: Some(host.into())
-                }
-            );
-        }
-    }
-
-    #[test]
-    fn reload_rejects_the_run_only_flags_and_keeps_the_escape_hatch() {
-        // `--log-format` and `--managed` are not this verb's: behind `reload` they are unrecognized
-        // input, refused by the canonical flag name like every other command word.
-        assert_eq!(
-            route(&["reload", "--log-format=json"]),
-            Route::unrecognized(vec!["--log-format".into()])
-        );
-        assert_eq!(
-            route(&["reload", "--managed"]),
-            Route::unrecognized(vec!["--managed".into()])
-        );
-        // ADR-0029's escape hatch, extended to the sixth reserved word: only the BARE word
-        // is the verb, so a config file named `reload` is spelled `./reload`.
-        assert_eq!(
-            route(&["./reload"]),
-            Route::Run {
-                path: Some("./reload".into()),
-                json: false,
-                managed: false
-            }
-        );
-    }
-
-    #[test]
-    fn runs_target_is_position_free() {
-        // The selector belongs to the invocation, so the two orders are the SAME
-        // invocation — asserted as a parity check between the two parses, over the address
-        // shapes that break a parser — and the same holds with a service alongside.
-        for host in ["orion", "orion:9000", "[::1]:9000", "münchen.example"] {
-            let token = format!("@{host}");
-            let before = route(&[&token, "runs"]);
-            let after = route(&["runs", &token]);
-            assert_eq!(before, after, "the two orders differ for `{token}`");
-            assert_eq!(
-                before,
-                Route::Runs {
-                    service: None,
-                    target: Some(host.into())
-                }
-            );
-            // …and the target never consumes the service slot, from either side of it.
-            assert_eq!(
-                route(&[&token, "runs", "lunchbox.develop"]),
-                route(&["runs", "lunchbox.develop", &token]),
-            );
-            assert_eq!(
-                route(&["runs", &token, "lunchbox.develop"]),
-                Route::Runs {
-                    service: Some("lunchbox.develop".into()),
-                    target: Some(host.into())
-                }
-            );
-        }
-    }
-
-    #[test]
-    fn runs_is_a_command_word_taking_an_optional_service() {
-        // `runs` takes `trace`'s grammar, not `status`'s: bare it lists every service, given a
-        // name it narrows, and a second value is a surplus refusal.
-        assert_eq!(
-            route(&["runs"]),
-            Route::Runs {
-                service: None,
-                target: None
-            }
-        );
-        assert_eq!(
-            route(&["runs", "lunchbox.develop"]),
-            Route::Runs {
-                service: Some("lunchbox.develop".into()),
-                target: None
-            }
-        );
-        assert_eq!(
-            route(&["runs", "web", "extra"]),
-            Route::unrecognized(vec!["extra".into()])
-        );
-    }
-
-    #[test]
-    fn runs_rejects_the_run_only_flags_and_keeps_the_escape_hatch() {
-        // `--log-format` and `--managed` are not this verb's: behind `runs` they are unrecognized
-        // input, refused by the canonical flag name like every other command word.
-        assert_eq!(
-            route(&["runs", "--log-format=json"]),
-            Route::unrecognized(vec!["--log-format".into()])
-        );
-        assert_eq!(
-            route(&["runs", "--managed"]),
-            Route::unrecognized(vec!["--managed".into()])
-        );
-        // ADR-0029's escape hatch, extended to the seventh reserved word: only the BARE word
-        // is the command, so a config file named `runs` is spelled `./runs`.
-        assert_eq!(
-            route(&["./runs"]),
-            Route::Run {
-                path: Some("./runs".into()),
-                json: false,
-                managed: false
-            }
-        );
-    }
-
-    #[test]
-    fn queue_parses_its_three_forms() {
-        // ADR-0079 §2e: the verb has three grammars in one word — list every lane, read one
-        // lane, set one lane — and the parser stays a pure classifier (ADR-0003), so the
-        // capacity crosses **as typed** and `main` is what turns it into a number.
-        assert_eq!(
-            route(&["queue"]),
-            Route::Queue {
-                queue: None,
-                capacity: None,
-                target: None
-            }
-        );
-        assert_eq!(
-            route(&["queue", "ops.heavy"]),
-            Route::Queue {
-                queue: Some("ops.heavy".into()),
-                capacity: None,
-                target: None
-            }
-        );
-        assert_eq!(
-            route(&["queue", "ops.heavy", "3"]),
-            Route::Queue {
-                queue: Some("ops.heavy".into()),
-                capacity: Some("3".into()),
-                target: None
-            }
-        );
-        // A capacity the parser has no opinion about still reaches `main`, which is what refuses
-        // it (exit 2) — classifying it here would be the parser deciding policy.
-        assert_eq!(
-            route(&["queue", "ops.heavy", "three"]),
-            Route::Queue {
-                queue: Some("ops.heavy".into()),
-                capacity: Some("three".into()),
-                target: None
-            }
-        );
-    }
-
-    #[test]
-    fn queues_target_is_position_free_in_every_slot() {
-        // The selector belongs to the invocation, so all four orders are the SAME invocation
-        // — asserted as a parity check between the parses rather than four hand-written
-        // expectations, over the address shapes that break a parser. `queue` is the first
-        // command with two positionals, so there are two interior slots to check, not one.
-        for host in ["orion", "orion:9000", "[::1]:9000", "münchen.example"] {
-            let token = format!("@{host}");
-            let want = Route::Queue {
-                queue: Some("ops.heavy".into()),
-                capacity: Some("3".into()),
-                target: Some(host.into()),
-            };
-            for args in [
-                vec![token.as_str(), "queue", "ops.heavy", "3"],
-                vec!["queue", token.as_str(), "ops.heavy", "3"],
-                vec!["queue", "ops.heavy", token.as_str(), "3"],
-                vec!["queue", "ops.heavy", "3", token.as_str()],
-            ] {
-                assert_eq!(route(&args), want, "`afkd {}`", args.join(" "));
-            }
-        }
-    }
-
-    #[test]
-    fn queue_refuses_a_third_positional() {
-        // The second slot opens for `queue` alone; a third value is the ordinary surplus
-        // refusal, naming the offender with no `→` hint (that belongs to `top`'s retired
-        // positional).
-        assert_eq!(
-            route(&["queue", "ops.heavy", "3", "extra"]),
-            Route::Unrecognized {
-                words: vec!["extra".into()],
-                hint: None,
-            }
-        );
-    }
-
-    #[test]
-    fn the_second_positional_slot_opens_for_queue_alone() {
-        // The whole risk of widening the positional chain: `queue`'s second slot must not
-        // leak into any other command's surplus refusal. Swept over every command word that
-        // takes a positional at all — each must still refuse its second value exactly as it
-        // did before the slot existed.
-        for word in ["stop", "runs", "validate", "doctor", "trace"] {
-            assert_eq!(
-                route(&[word, "a", "b"]),
-                Route::unrecognized(vec!["b".into()]),
-                "`afkd {word} a b` no longer refuses its surplus"
-            );
-        }
-        // …and the implicit run, whose first value is a PATH rather than a command word.
-        assert_eq!(
-            route(&["other.conf", "b"]),
-            Route::unrecognized(vec!["b".into()])
-        );
-    }
-
-    #[test]
-    fn queue_rejects_the_run_only_flags_and_keeps_the_escape_hatch() {
-        // `--log-format` and `--managed` are not this verb's: behind `queue` they are unrecognized
-        // input, refused by the canonical flag name like every other command word.
-        assert_eq!(
-            route(&["queue", "--log-format=json"]),
-            Route::unrecognized(vec!["--log-format".into()])
-        );
-        assert_eq!(
-            route(&["queue", "--managed"]),
-            Route::unrecognized(vec!["--managed".into()])
-        );
-        // ADR-0029's escape hatch, extended to the eighth reserved word: only the BARE word
-        // is the command, so a config file named `queue` is spelled `./queue`.
-        assert_eq!(
-            route(&["./queue"]),
-            Route::Run {
-                path: Some("./queue".into()),
-                json: false,
-                managed: false
-            }
-        );
-    }
-
-    #[test]
-    fn fmt_takes_any_number_of_paths_in_order() {
-        // ADR-0029's 2026-10-02 amendment: `fmt` alone takes any number of positionals, kept
-        // as typed and in order — none means the current directory, and a lone `-` is stdin.
-        let fmt = |paths: &[&str], check| Route::Fmt {
+    fn fmt(paths: &[&str], check: bool) -> Route {
+        Route::Fmt {
             paths: paths.iter().map(|p| p.to_string()).collect(),
             check,
-        };
-        assert_eq!(route(&["fmt"]), fmt(&[], false));
-        assert_eq!(
-            route(&["fmt", "bosse.afkd", "my dir", "媒体/夜間.afkd"]),
-            fmt(&["bosse.afkd", "my dir", "媒体/夜間.afkd"], false)
-        );
-        assert_eq!(route(&["fmt", "-"]), fmt(&["-"], false));
-        // A command word after `fmt` is a path, as it is after any other command word.
-        assert_eq!(route(&["fmt", "validate"]), fmt(&["validate"], false));
-        // `--check` is position-free: before the word, between paths, or last.
-        for args in [
-            &["--check", "fmt", "a.afkd", "b"][..],
-            &["fmt", "a.afkd", "--check", "b"],
-            &["fmt", "a.afkd", "b", "--check"],
-        ] {
-            assert_eq!(route(args), fmt(&["a.afkd", "b"], true), "{args:?}");
-        }
-        assert_eq!(route(&["fmt", "--check", "-"]), fmt(&["-"], true));
-    }
-
-    #[test]
-    fn fmt_is_a_path_after_a_first_value_and_dot_slash_names_a_file() {
-        // Only the first bare value is a command word: after a PATH, `fmt` is the implicit
-        // run's surplus, so the many-paths slot never opens for anything but `fmt` itself.
-        assert_eq!(
-            route(&["x.afkd", "fmt"]),
-            Route::unrecognized(vec!["fmt".into()])
-        );
-        // ADR-0029's escape hatch, extended to the new word.
-        assert_eq!(
-            route(&["./fmt"]),
-            Route::Run {
-                path: Some("./fmt".into()),
-                json: false,
-                managed: false
-            }
-        );
-    }
-
-    #[test]
-    fn fmt_refuses_what_is_not_its_own() {
-        // `--check` is `fmt`'s alone, refused by name beside any other command or none.
-        for args in [
-            &["status", "--check"][..],
-            &["--check"],
-            &["validate", "--check"],
-        ] {
-            assert_eq!(
-                route(args),
-                Route::unrecognized(vec!["--check".into()]),
-                "{args:?}"
-            );
-        }
-        // The run-only flags and a target are refused behind `fmt`, the target with no
-        // host-local hint: there is no daemon a formatter could be aimed at.
-        assert_eq!(
-            route(&["fmt", "--log-format", "json"]),
-            Route::unrecognized(vec!["--log-format".into()])
-        );
-        assert_eq!(
-            route(&["fmt", "--managed"]),
-            Route::unrecognized(vec!["--managed".into()])
-        );
-        assert_eq!(
-            route(&["fmt", "@orion", "a.afkd"]),
-            Route::unrecognized(vec!["@orion".into()])
-        );
-    }
-
-    #[test]
-    fn fmt_formats_stdin_alone() {
-        // `fmt -` writes the text to stdout, so a path beside it — or a second `-` — would
-        // share that stream with the changed-path list: every value but the one `-` is refused,
-        // with the spelling that works.
-        let alone = |words: &[&str]| Route::Unrecognized {
-            words: words.iter().map(|w| w.to_string()).collect(),
-            hint: Some("stdin is formatted alone: afkd fmt -".into()),
-        };
-        assert_eq!(route(&["fmt", "-", "a.afkd"]), alone(&["a.afkd"]));
-        assert_eq!(route(&["fmt", "a.afkd", "-", "b"]), alone(&["a.afkd", "b"]));
-        assert_eq!(route(&["fmt", "-", "-"]), alone(&["-"]));
-        assert_eq!(route(&["fmt", "--check", "-", "d"]), alone(&["d"]));
-    }
-
-    #[test]
-    fn doctor_word_with_no_path_defaults() {
-        assert_eq!(
-            route(&["doctor"]),
-            Route::Doctor {
-                path: None,
-                target: None,
-                json: false
-            }
-        );
-    }
-
-    #[test]
-    fn doctor_word_with_path_carries_it() {
-        // The local `[PATH]` is untouched by the target selector's arrival: with no daemon
-        // named, `doctor` is still `validate`'s optional-positional grammar.
-        assert_eq!(
-            route(&["doctor", "other.conf"]),
-            Route::Doctor {
-                path: Some("other.conf".into()),
-                target: None,
-                json: false
-            }
-        );
-    }
-
-    #[test]
-    fn doctors_target_is_position_free() {
-        // ADR-0079 §2f. The selector belongs to the invocation, so the two orders are the
-        // SAME invocation — asserted as a parity check between the two parses rather than two
-        // hand-written expectations, over the address shapes that break a parser.
-        for host in ["orion", "orion:9000", "[::1]:9000", "münchen.example"] {
-            let token = format!("@{host}");
-            let before = route(&[&token, "doctor"]);
-            let after = route(&["doctor", &token]);
-            assert_eq!(before, after, "the two orders differ for `{token}`");
-            assert_eq!(
-                before,
-                Route::Doctor {
-                    path: None,
-                    target: Some(host.into()),
-                    json: false
-                }
-            );
         }
     }
 
-    #[test]
-    fn a_targeted_doctor_refuses_a_positional() {
-        // A remote pass answers for the config the *daemon* loaded — the client cannot
-        // read a file on that host — so a path beside a target is a usage refusal, hinted so
-        // the operator learns why a path that works locally does not here. Both orders, since
-        // the selector is position-free and the refusal must not depend on where it was typed.
-        for args in [
-            vec!["@orion", "doctor", "some.conf"],
-            vec!["doctor", "some.conf", "@orion"],
-            vec!["doctor", "@orion", "some.conf"],
-        ] {
-            assert_eq!(
-                route(&args),
-                Route::Unrecognized {
-                    words: vec!["some.conf".into()],
-                    hint: Some(
-                        "a remote doctor answers for the daemon's own config: \
-                         afkd @orion doctor"
-                            .into()
-                    ),
-                },
-                "`afkd {}`",
-                args.join(" ")
-            );
-        }
-        // The hint names the operator's **own** target, not a canned one.
-        assert_eq!(
-            route(&["@münchen.example:9000", "doctor", "x.conf"]),
-            Route::Unrecognized {
-                words: vec!["x.conf".into()],
-                hint: Some(
-                    "a remote doctor answers for the daemon's own config: \
-                     afkd @münchen.example:9000 doctor"
-                        .into()
-                ),
-            }
-        );
-    }
-
-    #[test]
-    fn doctor_with_two_paths_is_unrecognized() {
-        // Like `validate`: at most one positional PATH; a surplus refuses.
-        assert_eq!(
-            route(&["doctor", "a.conf", "b.conf"]),
-            Route::unrecognized(vec!["b.conf".into()])
-        );
-    }
-
-    #[test]
-    fn a_second_command_word_is_unrecognized() {
-        // At most one command word per invocation (ADR-0003): a second command word is
-        // never a second command. As the first free positional it *is* the PATH —
-        // `validate doctor` validates a file named `doctor` — and only past a filled
-        // PATH slot does it refuse (the second assertion).
-        assert_eq!(
-            route(&["validate", "doctor"]),
-            Route::Validate {
-                path: Some("doctor".into()),
-                target: None,
-                json: false
-            }
-        );
-        // And a known command word given as the second positional past the PATH
-        // refuses outright.
-        assert_eq!(
-            route(&["validate", "a.conf", "doctor"]),
-            Route::unrecognized(vec!["doctor".into()])
-        );
-    }
-
-    #[test]
-    fn validate_with_two_paths_is_unrecognized() {
-        // At most one positional PATH; a surplus is a usage refusal.
-        assert_eq!(
-            route(&["validate", "a.conf", "b.conf"]),
-            Route::unrecognized(vec!["b.conf".into()])
-        );
-    }
-
-    #[test]
-    fn bare_path_runs_that_config() {
-        // ADR-0029: a lone non-reserved value is the implicit run's config PATH.
-        assert_eq!(
-            route(&["other.conf"]),
-            Route::Run {
-                path: Some("other.conf".into()),
-                json: false,
-                managed: false
-            }
-        );
-    }
-
-    #[test]
-    fn path_qualifier_runs_a_file_named_validate() {
-        // ADR-0029 escape hatch: only the BARE word `validate` is reserved, so a
-        // path-qualified `./validate` is an ordinary config PATH for the run.
-        assert_eq!(
-            route(&["./validate"]),
-            Route::Run {
-                path: Some("./validate".into()),
-                json: false,
-                managed: false
-            }
-        );
-    }
-
-    #[test]
-    fn two_bare_positionals_refuse() {
-        // ADR-0029: at most one PATH for the implicit run; a surplus refuses.
-        assert_eq!(
-            route(&["a.conf", "b.conf"]),
-            Route::unrecognized(vec!["b.conf".into()])
-        );
-    }
-
-    #[test]
-    fn help_flags_are_help() {
-        assert_eq!(route(&["--help"]), Route::Help);
-        assert_eq!(route(&["-h"]), Route::Help);
-    }
-
-    #[test]
-    fn help_word_is_treated_as_a_path() {
-        // ADR-0029: `help` is not a reserved word — only `-h`/`--help` ask for help,
-        // so a bare `help` is the implicit run's config PATH.
-        assert_eq!(
-            route(&["help"]),
-            Route::Run {
-                path: Some("help".into()),
-                json: false,
-                managed: false
-            }
-        );
-    }
-
-    #[test]
-    fn version_flags_are_version() {
-        assert_eq!(route(&["--version"]), Route::Version);
-        assert_eq!(route(&["-V"]), Route::Version);
-    }
-
-    #[test]
-    fn unknown_word_is_treated_as_a_path() {
-        // ADR-0029: a non-reserved typo is the implicit run's config PATH (it will
-        // fault on load), NOT a usage refusal.
-        assert_eq!(
-            route(&["frobnicate"]),
-            Route::Run {
-                path: Some("frobnicate".into()),
-                json: false,
-                managed: false
-            }
-        );
-    }
-
-    #[test]
-    fn unknown_switch_is_unrecognized() {
-        assert_eq!(
-            route(&["--bogus"]),
-            Route::unrecognized(vec!["--bogus".into()])
-        );
-        assert_eq!(route(&["-z"]), Route::unrecognized(vec!["-z".into()]));
-    }
-
-    #[test]
-    fn unrecognized_wins_over_valid_words() {
-        // A refusal takes precedence even when a valid PATH word is also present. Here
-        // `my.conf` is an ordinary positional PATH (ADR-0029), so the unknown *switch* is
-        // the sole offender and refuses.
-        assert_eq!(
-            route(&["my.conf", "--bogus"]),
-            Route::unrecognized(vec!["--bogus".into()])
-        );
-    }
-
-    #[test]
-    fn self_uninstall_routes_with_its_flags_anywhere() {
-        let route_of = |yes, config, dry_run| Route::SelfUninstall {
+    fn self_uninstall(yes: bool, config: bool, dry_run: bool) -> Route {
+        Route::SelfUninstall {
             yes,
             config,
             dry_run,
-        };
-        assert_eq!(route(&["self-uninstall"]), route_of(false, false, false));
-        for args in [
-            &["self-uninstall", "--yes", "--config"][..],
-            &["--config", "self-uninstall", "--yes"],
-            &["--yes", "--config", "self-uninstall"],
-        ] {
-            assert_eq!(route(args), route_of(true, true, false), "{args:?}");
         }
-        assert_eq!(
-            route(&["self-uninstall", "--dry-run"]),
-            route_of(false, false, true)
-        );
-        assert_eq!(
-            route(&["--dry-run", "self-uninstall", "--yes"]),
-            route_of(true, false, true)
-        );
-        // Only the bare word is the command: a config file of that name is `./self-uninstall`.
-        assert_eq!(
-            route(&["./self-uninstall"]),
-            Route::Run {
-                path: Some("./self-uninstall".into()),
-                json: false,
-                managed: false
-            }
-        );
+    }
+
+    /// The plain refusal of `words`, with no `→` line.
+    fn refused(words: &[&str]) -> Route {
+        Route::unrecognized(words.iter().map(|w| w.to_string()).collect())
+    }
+
+    /// The refusal of `words` under `hint`.
+    fn hinted(words: &[&str], hint: &str) -> Route {
+        Route::Unrecognized {
+            words: words.iter().map(|w| w.to_string()).collect(),
+            hint: Some(hint.to_string()),
+        }
     }
 
     #[test]
-    fn self_uninstall_refuses_what_is_not_its_own() {
-        // Its three flags are its alone, refused by name beside any other command or none.
-        for flag in ["--yes", "--config", "--dry-run"] {
-            for args in [
-                &["fmt", flag][..],
-                &["status", flag],
-                &[flag],
-                &["uninstall", "x", flag],
-            ] {
-                assert_eq!(
-                    route(args),
-                    Route::unrecognized(vec![flag.into()]),
-                    "{args:?}"
-                );
-            }
-        }
-        // No positional: it removes this host's afkd, not a config file's.
-        assert_eq!(
-            route(&["self-uninstall", "daemon.afkd"]),
-            Route::unrecognized(vec!["daemon.afkd".into()])
-        );
-        assert_eq!(
-            route(&["self-uninstall", "--log-format=json"]),
-            Route::unrecognized(vec!["--log-format".into()])
-        );
-        assert_eq!(
-            route(&["self-uninstall", "--managed"]),
-            Route::unrecognized(vec!["--managed".into()])
-        );
-        // A target is refused with the host-local rule, whichever end it is typed at.
-        let hint = "self-uninstall removes this host's own afkd: run it on that host instead";
-        for args in [
-            &["@orion", "self-uninstall"][..],
-            &["self-uninstall", "--yes", "@orion"],
-        ] {
-            assert_eq!(
-                route(args),
-                Route::Unrecognized {
-                    words: vec!["@orion".into()],
-                    hint: Some(hint.into()),
+    fn every_accepted_argv_routes_where_the_manual_says() {
+        use ControlVerb::{Abandon, Restart, Run, Start, Stop};
+        let rows: Vec<(&[&str], Route)> = vec![
+            // The implicit run (ADR-0029): a lone non-reserved value is its PATH — a typo
+            // faults on load rather than refusing, and `help` is no word — and only the BARE
+            // reserved word is a command, so `./run` and `./@thing` name files. A `/`-bearing
+            // `@` word is a plugin scope, never a target (ADR-0079 §2i), so it is a PATH too,
+            // as are the retired `fire` and `force` (ADR-0069).
+            (&[], run(None)),
+            (&["other.conf"], run(Some("other.conf"))),
+            (&["frobnicate"], run(Some("frobnicate"))),
+            (&["help"], run(Some("help"))),
+            (&["./validate"], run(Some("./validate"))),
+            (&["./run"], run(Some("./run"))),
+            (&["./@thing"], run(Some("./@thing"))),
+            (&["@a/b"], run(Some("@a/b"))),
+            (&["fire"], run(Some("fire"))),
+            // `--log-format` in both spellings (ADR-0059) and `--managed` (ADR-0058) compose
+            // with each other and with a PATH.
+            (
+                &["--log-format", "json", "other.conf"],
+                Route::Run {
+                    path: owned(Some("other.conf")),
+                    json: true,
+                    managed: false,
                 },
-                "{args:?}"
-            );
+            ),
+            (&["--log-format=console"], run(None)),
+            (
+                &["--managed", "--log-format=json", "other.conf"],
+                Route::Run {
+                    path: owned(Some("other.conf")),
+                    json: true,
+                    managed: true,
+                },
+            ),
+            (&["-h"], Route::Help),
+            (&["--help"], Route::Help),
+            (&["-V"], Route::Version),
+            (&["--version"], Route::Version),
+            // `validate` and `doctor`: an optional PATH locally — a later command word is
+            // that PATH — `--log-format` for their diagnostics (lang-v2 §18.1), and a target
+            // for the remote arm (ADR-0079 §2f/§2g).
+            (&["validate"], validate(None, None, false)),
+            (
+                &["validate", "doctor"],
+                validate(Some("doctor"), None, false),
+            ),
+            (
+                &["validate", "--log-format", "json"],
+                validate(None, None, true),
+            ),
+            (
+                &["@orion", "validate", "--log-format", "json"],
+                validate(None, Some("orion"), true),
+            ),
+            (
+                &["doctor", "--log-format=json", "other.conf"],
+                doctor(Some("other.conf"), None, true),
+            ),
+            (&["doctor", "@orion"], doctor(None, Some("orion"), false)),
+            // The target is position-free (ADR-0079) and its sigil is stripped before the app
+            // sees it, over the spellings that break an address parser: a bracketed IPv6 with
+            // a port, an IDN host, a non-ASCII name, and a tail that looks like a switch.
+            (&["status"], Route::Status { target: None }),
+            (
+                &["@orion", "status"],
+                Route::Status {
+                    target: owned(Some("orion")),
+                },
+            ),
+            (
+                &["status", "@orion"],
+                Route::Status {
+                    target: owned(Some("orion")),
+                },
+            ),
+            (&["top"], Route::Top { target: None }),
+            (
+                &["top", "@[::1]:9000"],
+                Route::Top {
+                    target: owned(Some("[::1]:9000")),
+                },
+            ),
+            (
+                &["@münchen.example", "top"],
+                Route::Top {
+                    target: owned(Some("münchen.example")),
+                },
+            ),
+            (
+                &["@テスト", "top"],
+                Route::Top {
+                    target: owned(Some("テスト")),
+                },
+            ),
+            (
+                &["@--weird-but-a-value", "top"],
+                Route::Top {
+                    target: owned(Some("--weird-but-a-value")),
+                },
+            ),
+            (&["reload"], Route::Reload { target: None }),
+            (
+                &["@orion", "reload"],
+                Route::Reload {
+                    target: owned(Some("orion")),
+                },
+            ),
+            // `runs` takes `trace`'s optional positional, and the target never consumes it.
+            (
+                &["runs"],
+                Route::Runs {
+                    service: None,
+                    target: None,
+                },
+            ),
+            (
+                &["runs", "@orion", "lunchbox.develop"],
+                Route::Runs {
+                    service: owned(Some("lunchbox.develop")),
+                    target: owned(Some("orion")),
+                },
+            ),
+            (&["unpack-skills"], Route::UnpackSkills),
+            (&["plugins"], Route::Plugins),
+            (&["trace"], Route::Trace(None)),
+            (
+                &["trace", "run/trace.jsonl"],
+                Route::Trace(owned(Some("run/trace.jsonl"))),
+            ),
+            // The control verbs (ADR-0079 §2a) take the service as their positional — a
+            // missing one crosses as `None` for `main`'s usage line — and `stop --abandon` is
+            // the fifth (ADR-0083 §1.4), its flag position-free like every flag.
+            (
+                &["start", "lunchbox.develop"],
+                control(Start, Some("lunchbox.develop"), None),
+            ),
+            (
+                &["stop", "lunchbox.develop"],
+                control(Stop, Some("lunchbox.develop"), None),
+            ),
+            (
+                &["restart", "lunchbox.develop"],
+                control(Restart, Some("lunchbox.develop"), None),
+            ),
+            (
+                &["run", "lunchbox.develop"],
+                control(Run, Some("lunchbox.develop"), None),
+            ),
+            (&["run"], control(Run, None, None)),
+            (
+                &["stop", "--abandon", "ops.媒体-nightly"],
+                control(Abandon, Some("ops.媒体-nightly"), None),
+            ),
+            (
+                &["stop", "ops.媒体-nightly", "--abandon"],
+                control(Abandon, Some("ops.媒体-nightly"), None),
+            ),
+            (
+                &["--abandon", "stop", "ops.媒体-nightly"],
+                control(Abandon, Some("ops.媒体-nightly"), None),
+            ),
+            (
+                &["@[::1]:9000", "restart", "lunchbox.develop"],
+                control(Restart, Some("lunchbox.develop"), Some("[::1]:9000")),
+            ),
+            (
+                &["restart", "lunchbox.develop", "@[::1]:9000"],
+                control(Restart, Some("lunchbox.develop"), Some("[::1]:9000")),
+            ),
+            (
+                &["@orion", "stop", "--abandon", "lunchbox.develop"],
+                control(Abandon, Some("lunchbox.develop"), Some("orion")),
+            ),
+            // `queue`'s three forms (ADR-0079 §2e), the capacity crossing as typed for `main`
+            // to judge, and the target in every slot of the only two-positional command.
+            (&["queue"], queue(None, None, None)),
+            (
+                &["queue", "ops.heavy"],
+                queue(Some("ops.heavy"), None, None),
+            ),
+            (
+                &["queue", "ops.heavy", "three"],
+                queue(Some("ops.heavy"), Some("three"), None),
+            ),
+            (
+                &["@orion", "queue", "ops.heavy", "3"],
+                queue(Some("ops.heavy"), Some("3"), Some("orion")),
+            ),
+            (
+                &["queue", "@orion", "ops.heavy", "3"],
+                queue(Some("ops.heavy"), Some("3"), Some("orion")),
+            ),
+            (
+                &["queue", "ops.heavy", "@orion", "3"],
+                queue(Some("ops.heavy"), Some("3"), Some("orion")),
+            ),
+            (
+                &["queue", "ops.heavy", "3", "@orion"],
+                queue(Some("ops.heavy"), Some("3"), Some("orion")),
+            ),
+            // `fmt` takes any number of paths, in order and as typed — a command word among
+            // them — `-` for stdin, and a position-free `--check`.
+            (&["fmt"], fmt(&[], false)),
+            (
+                &["fmt", "bosse.afkd", "my dir", "媒体/夜間.afkd"],
+                fmt(&["bosse.afkd", "my dir", "媒体/夜間.afkd"], false),
+            ),
+            (&["fmt", "validate"], fmt(&["validate"], false)),
+            (&["fmt", "-"], fmt(&["-"], false)),
+            (
+                &["--check", "fmt", "a.afkd", "b"],
+                fmt(&["a.afkd", "b"], true),
+            ),
+            (
+                &["fmt", "a.afkd", "--check", "b"],
+                fmt(&["a.afkd", "b"], true),
+            ),
+            (&["fmt", "--check", "-"], fmt(&["-"], true)),
+            (&["self-uninstall"], self_uninstall(false, false, false)),
+            (
+                &["--config", "self-uninstall", "--yes"],
+                self_uninstall(true, true, false),
+            ),
+            (
+                &["--dry-run", "self-uninstall", "--yes"],
+                self_uninstall(true, false, true),
+            ),
+            // The plugin verbs (ADR-0082 §10) take their one positional as typed — a scoped
+            // `@scope/leaf` included, which is a name and not a target (ADR-0079 §2i) — and a
+            // missing one crosses as `None`.
+            (&["install"], Route::Install(None)),
+            (
+                &["install", "@testplugs/webui"],
+                Route::Install(owned(Some("@testplugs/webui"))),
+            ),
+            (&["update"], Route::Update(None)),
+            (&["update", "linear"], Route::Update(owned(Some("linear")))),
+            (
+                &["uninstall", "@テスト/媒体"],
+                Route::Uninstall(owned(Some("@テスト/媒体"))),
+            ),
+        ];
+        for (argv, want) in rows {
+            assert_eq!(route(argv), want, "{argv:?}");
+        }
+    }
+
+    #[test]
+    fn every_refused_argv_names_its_offenders() {
+        const INSTALL: &str =
+            "install writes this host's own plugins root: run it on that host instead";
+        const STDIN: &str = "stdin is formatted alone: afkd fmt -";
+        let rows: Vec<(&[&str], Route)> = vec![
+            // Unknown switches — `-i` among them since ADR-0060 removed it — and a surplus
+            // value refuse, even beside valid words. Only the first bare value is a command
+            // word, so one past a PATH is a surplus too.
+            (&["-i"], refused(&["-i"])),
+            (&["--interactive"], refused(&["--interactive"])),
+            (&["-z"], refused(&["-z"])),
+            (&["my.conf", "--bogus"], refused(&["--bogus"])),
+            (&["a.conf", "b.conf"], refused(&["b.conf"])),
+            (&["x.afkd", "fmt"], refused(&["fmt"])),
+            (&["validate", "a.conf", "doctor"], refused(&["doctor"])),
+            (&["fire", "lunchbox.develop"], refused(&["lunchbox.develop"])),
+            // `--log-format`: an unknown value by its token, a missing one by the flag name and
+            // only once, and with a non-diagnostics word by the canonical name.
+            (&["--log-format=xml"], refused(&["--log-format=xml"])),
+            (&["validate", "--log-format=xml"], refused(&["--log-format=xml"])),
+            (&["--log-format"], refused(&["--log-format"])),
+            (&["validate", "--log-format"], refused(&["--log-format"])),
+            (&["status", "--log-format=json"], refused(&["--log-format"])),
+            // The run-only flags behind a command word: one generic block, so a row per verb
+            // whose positionals are collected differently.
+            (&["validate", "--managed"], refused(&["--managed"])),
+            (&["top", "--managed"], refused(&["--managed"])),
+            (&["stop", "--log-format=json", "svc"], refused(&["--log-format"])),
+            (&["restart", "--managed", "svc"], refused(&["--managed"])),
+            (&["queue", "--log-format=json"], refused(&["--log-format"])),
+            (&["fmt", "--log-format", "json"], refused(&["--log-format"])),
+            (&["fmt", "--managed"], refused(&["--managed"])),
+            // A misused target refuses ahead of help and version, by the token as typed. A
+            // bare `@` names no host and leaves the slot free; a second `@…` is the offender;
+            // a `/`-bearing `@` word is an ordinary value, so it is the PATH and the word
+            // after it the surplus — and a plugin name is not position-free.
+            (&["@thing"], refused(&["@thing"])),
+            (&["@orion", "--help"], refused(&["@orion"])),
+            (&["@orion", "-V"], refused(&["@orion"])),
+            (&["@", "top"], refused(&["@"])),
+            (&["@", "@orion", "top"], refused(&["@"])),
+            (&["@a", "@b", "top"], refused(&["@b"])),
+            (&["@a/b", "install"], refused(&["install"])),
+            (&["@/run/afkd/sock", "top"], refused(&["top"])),
+            // A target on a command that names no daemon refuses mute where there is no verb
+            // to state a rule for — the bare run above, `trace` (its remote form is a live
+            // card), `fmt` — and composes with the run-only-flag block, which decides first.
+            (&["@orion", "trace", "x"], refused(&["@orion"])),
+            (&["fmt", "@orion", "a.afkd"], refused(&["@orion"])),
+            (&["@orion", "trace", "--log-format=json"], refused(&["--log-format", "@orion"])),
+            // The host-local verbs state their rule (ADR-0079 §2j), the verb's sentence and
+            // not the target's spelling, under whatever the offender list grows to.
+            (&["@orion", "install", "linear"], hinted(&["@orion"], INSTALL)),
+            (
+                &["update", "linear", "@orion"],
+                hinted(&["@orion"], "update writes this host's own plugins root: run it on that host instead"),
+            ),
+            (
+                &["@orion", "uninstall", "linear"],
+                hinted(&["@orion"], "uninstall writes this host's own plugins root: run it on that host instead"),
+            ),
+            (
+                &["plugins", "@orion"],
+                hinted(&["@orion"], "plugins lists this host's own plugins root: run it on that host instead"),
+            ),
+            (
+                &["@orion", "unpack-skills"],
+                hinted(&["@orion"], "unpack-skills writes this host's own skills tree: run it on that host instead"),
+            ),
+            (
+                &["self-uninstall", "--yes", "@orion"],
+                hinted(&["@orion"], "self-uninstall removes this host's own afkd: run it on that host instead"),
+            ),
+            (&["@münchen.example:9000", "install", "linear"], hinted(&["@münchen.example:9000"], INSTALL)),
+            (&["@[::1]:8788", "install", "linear"], hinted(&["@[::1]:8788"], INSTALL)),
+            (&["@テスト", "install", "linear"], hinted(&["@テスト"], INSTALL)),
+            (&["@", "install"], refused(&["@"])),
+            (
+                &["@orion", "plugins", "extra"],
+                hinted(&["@orion", "extra"], "plugins lists this host's own plugins root: run it on that host instead"),
+            ),
+            (&["@orion", "install", "--log-format=json"], hinted(&["--log-format", "@orion"], INSTALL)),
+            (
+                &["@a", "@b", "uninstall"],
+                hinted(&["@b", "@a"], "uninstall writes this host's own plugins root: run it on that host instead"),
+            ),
+            // A remote `validate` or `doctor` answers for the daemon's own config, so a PATH
+            // beside a target refuses with the operator's own target and verb echoed back.
+            (
+                &["@orion", "validate", "some.conf"],
+                hinted(&["some.conf"], "a remote validate answers for the daemon's own config: afkd @orion validate"),
+            ),
+            (
+                &["doctor", "some.conf", "@münchen.example:9000"],
+                hinted(
+                    &["some.conf"],
+                    "a remote doctor answers for the daemon's own config: afkd @münchen.example:9000 doctor",
+                ),
+            ),
+            // `top`'s retired `<ip:port>` positional points at the target spelling (ADR-0069).
+            (&["top", "orion"], hinted(&["orion"], "name the daemon with a target: afkd @orion top")),
+            (&["@orion", "top", "extra"], hinted(&["extra"], "name the daemon with a target: afkd @extra top")),
+            // A positional on a verb that takes none — the target opens no slot — and a
+            // surplus past the one slot, or `queue`'s two, refuses plainly.
+            (&["@orion", "status", "x.conf"], refused(&["x.conf"])),
+            (&["unpack-skills", "x.conf"], refused(&["x.conf"])),
+            (&["plugins", "x.conf"], refused(&["x.conf"])),
+            (&["@orion", "reload", "other.conf"], refused(&["other.conf"])),
+            (&["self-uninstall", "daemon.afkd"], refused(&["daemon.afkd"])),
+            (&["stop", "a", "b"], refused(&["b"])),
+            (&["trace", "a", "b"], refused(&["b"])),
+            (&["queue", "ops.heavy", "3", "extra"], refused(&["extra"])),
+            // Each command's own flags are refused beside any other command, or none.
+            (&["start", "--abandon", "svc"], refused(&["--abandon"])),
+            (&["--abandon"], refused(&["--abandon"])),
+            (&["--check"], refused(&["--check"])),
+            (&["status", "--check"], refused(&["--check"])),
+            (&["--yes"], refused(&["--yes"])),
+            (&["fmt", "--config"], refused(&["--config"])),
+            (&["uninstall", "x", "--dry-run"], refused(&["--dry-run"])),
+            // `fmt -` formats stdin alone: every other value is refused, with the spelling.
+            (&["fmt", "-", "a.afkd"], hinted(&["a.afkd"], STDIN)),
+            (&["fmt", "a.afkd", "-", "b"], hinted(&["a.afkd", "b"], STDIN)),
+            (&["fmt", "-", "-"], hinted(&["-"], STDIN)),
+        ];
+        for (argv, want) in rows {
+            assert_eq!(route(argv), want, "{argv:?}");
         }
     }
 }

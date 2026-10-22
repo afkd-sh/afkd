@@ -829,36 +829,40 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_reply_takes_each_questions_default() {
-        let (got, prompt) = answers(&QUESTIONS, "\n\n\n\n\n\n\n");
-        assert_eq!(got, [true, true, true, false, true, true, false]);
+    fn a_reply_answers_by_default_case_blind_or_no_at_eof() {
+        // Each row: how many of the questions are asked, what is typed, the answers, and how
+        // many prompts were printed. An empty reply takes each question's default; a reply is
+        // case-blind and anything else asks again — `maybe` re-asks the third, and the
+        // whitespace reply then takes its default; and the end of input answers no for the
+        // rest, after asking once more.
+        let rows: [(usize, &str, &[bool], usize); 4] = [
+            (
+                7,
+                "\n\n\n\n\n\n\n",
+                &[true, true, true, false, true, true, false],
+                7,
+            ),
+            (4, "yes\nN\nmaybe\n  \t\nY\n", &[true, false, true, true], 5),
+            (
+                7,
+                "y\n",
+                &[true, false, false, false, false, false, false],
+                2,
+            ),
+            (2, "", &[false, false], 1),
+        ];
+        for (asked, typed, want, prompts) in rows {
+            let (got, prompt) = answers(&QUESTIONS[..asked], typed);
+            assert_eq!(got, want, "{typed:?}");
+            assert_eq!(prompt.matches("Remove ").count(), prompts, "{prompt}");
+        }
+        // Each prompt names its question and capitalises its default.
+        let (_, prompt) = answers(&QUESTIONS, "\n\n\n\n\n\n\n");
         assert!(prompt
             .starts_with("Remove run worktrees and afkd/run/ branches in /srv/ノート? [Y/n] "));
         assert!(
             prompt.contains("Remove the systemd user unit afkd.service, which runs afkd? [y/N] ")
         );
         assert!(prompt.ends_with("Remove your configuration in /home/ゆき/.config/afkd? [y/N] "));
-    }
-
-    #[test]
-    fn answers_are_case_blind_and_anything_else_asks_again() {
-        let (got, prompt) = answers(&QUESTIONS[..4], "yes\nN\nmaybe\n  \t\nY\n");
-        // `maybe` re-asks the third; the blank (whitespace) reply then takes its default.
-        assert_eq!(got, [true, false, true, true]);
-        assert_eq!(
-            prompt.matches("Remove installed plugins? [Y/n] ").count(),
-            2,
-            "{prompt}"
-        );
-    }
-
-    #[test]
-    fn the_end_of_input_answers_no_for_the_rest() {
-        let (got, prompt) = answers(&QUESTIONS, "y\n");
-        assert_eq!(got, [true, false, false, false, false, false, false]);
-        // Asked once more, then never again.
-        assert_eq!(prompt.matches("Remove ").count(), 2, "{prompt}");
-        let (got, _) = answers(&QUESTIONS[..2], "");
-        assert_eq!(got, [false, false]);
     }
 }

@@ -276,7 +276,7 @@ const RETIRED_SOCKET_LEAF: &str = "afkd.sock";
 const RETIRED_DATA_FAMILY: &[&str] = &[".local/share/afkd", "XDG_DATA_HOME"];
 
 /// The test files that must still **spell** the retired socket leaf, because their whole
-/// job is to assert its *absence*: the two inverted `e2e_headless` guards ("the daemon
+/// job is to assert its *absence*: the inverted `e2e_headless` guard ("the daemon
 /// creates no file named `afkd.sock`") and the `common` helper doc that says which leaf it
 /// returns and which it does not. Named individually so the carve-out is a stated decision
 /// rather than a blanket "tests are exempt" — [`the_sweep_guards_are_not_vacuous`] proves each
@@ -4555,10 +4555,10 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
     record(out.status.code(), "doctor on an unprovisioned host");
 
     // 130 — the forced quit: a run wedged in a long `sleep` cannot drain, so the second
-    // interrupt escalates (the `e2e_lifecycle` idiom, gated on the daemon's own notice so
-    // the two signals arrive as distinct events). The marker and the sleep share one `$`
-    // line: a stop lands at a statement boundary, so an interrupt sent on the marker must
-    // find the run already inside its sleep.
+    // interrupt escalates, gated on the daemon's own drain notice so the two signals arrive
+    // as distinct events. The marker and the sleep share one `$` line: a stop lands at a
+    // statement boundary, so an interrupt sent on the marker must find the run already
+    // inside its sleep.
     let wedged = dir_with_config(
         r#"import "core"
 import "core:interval"

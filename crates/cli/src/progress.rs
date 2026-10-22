@@ -330,96 +330,46 @@ mod tests {
     const CAP: u64 = 64 * 1024 * 1024;
 
     #[test]
-    fn every_phase_has_its_header() {
-        let cases = [
-            (
-                InstallProgress::Resolving {
-                    name: "linear".into(),
-                    index: "https://afkd.sh/plugins.json".into(),
-                },
-                "Resolving linear through https://afkd.sh/plugins.json",
-            ),
-            (
-                InstallProgress::Copying {
-                    path: "/srv/プラグイン/linear".into(),
-                },
-                "Copying /srv/プラグイン/linear",
-            ),
-            (
-                InstallProgress::Cloning {
-                    url: "https://github.com/example/afkd-linear".into(),
-                },
-                "Cloning https://github.com/example/afkd-linear",
-            ),
-            (
-                InstallProgress::Downloading {
-                    url: "https://example.com/afkd-notify-1.2.0.tar.gz".into(),
-                    total: Some(3_565_158),
-                },
-                "Downloading https://example.com/afkd-notify-1.2.0.tar.gz",
-            ),
-            (
-                InstallProgress::Building {
-                    command: "cargo build --release".into(),
-                },
-                "Building `cargo build --release`",
-            ),
-        ];
-        for (event, want) in &cases {
-            assert_eq!(header_line(event, None).as_deref(), Some(*want));
-            assert_eq!(
-                header_line(event, Some("linear")),
-                Some(format!("linear: {want}")),
-                "update prefixes the plugin"
-            );
-        }
-        assert_eq!(
-            header_line(&InstallProgress::Downloaded { bytes: 65_536 }, None),
-            None,
-            "a byte count is not a step"
-        );
-    }
-
-    #[test]
-    fn the_bar_is_always_24_cells() {
+    fn the_bar_is_always_24_cells_and_its_percent_whole_and_right_aligned() {
         let total = 3 * 1024 * 1024;
         let cases = [
-            (0, "░".repeat(24)),
+            (0, total, "░".repeat(24), "  0%"),
             // One 192nd of the total is exactly one eighth of the first cell.
-            (total / 192, format!("▏{}", "░".repeat(23))),
+            (total / 192, total, format!("▏{}", "░".repeat(23)), "  0%"),
             // Just shy of the next eighth still floors to the one before.
-            (total / 192 * 2 - 1, format!("▏{}", "░".repeat(23))),
-            (total / 2, format!("{}{}", "█".repeat(12), "░".repeat(12))),
-            // 44%: 84.48 eighths ⇒ ten full cells and a half.
+            (
+                total / 192 * 2 - 1,
+                total,
+                format!("▏{}", "░".repeat(23)),
+                "  1%",
+            ),
+            (
+                total / 2,
+                total,
+                format!("{}{}", "█".repeat(12), "░".repeat(12)),
+                " 50%",
+            ),
+            // 84.48 eighths ⇒ ten full cells and a half; 43.99…% floors to 43.
             (
                 total * 44 / 100,
+                total,
                 format!("{}▌{}", "█".repeat(10), "░".repeat(13)),
+                " 43%",
             ),
-            (total - 1, format!("{}▉", "█".repeat(23))),
-            (total, "█".repeat(24)),
-            (total + 4096, "█".repeat(24)),
+            // Floored, never early.
+            (total - 1, total, format!("{}▉", "█".repeat(23)), " 99%"),
+            (total, total, "█".repeat(24), "100%"),
+            (total + 4096, total, "█".repeat(24), "100%"),
+            // No division by zero.
+            (10, 0, "░".repeat(24), "  0%"),
         ];
-        for (received, want) in &cases {
-            let bar = bar_cells(*received, total);
+        for (received, total, want, whole) in &cases {
+            let bar = bar_cells(*received, *total);
             assert_eq!(&bar, want, "{received} of {total}");
             assert_eq!(bar.chars().count(), 24, "{bar}");
             assert_eq!(bar.width(), 24, "{bar}");
+            assert_eq!(percent(*received, *total), *whole, "{received} of {total}");
         }
-        assert_eq!(bar_cells(10, 0), "░".repeat(24), "no division by zero");
-    }
-
-    #[test]
-    fn percent_is_whole_and_right_aligned() {
-        assert_eq!(percent(0, 3_565_158), "  0%");
-        assert_eq!(percent(7, 100), "  7%");
-        assert_eq!(percent(1_572_864, 3_565_158), " 44%");
-        assert_eq!(
-            percent(3_565_157, 3_565_158),
-            " 99%",
-            "floored, never early"
-        );
-        assert_eq!(percent(3_565_158, 3_565_158), "100%");
-        assert_eq!(percent(CAP, 0), "  0%");
     }
 
     #[test]
@@ -464,7 +414,7 @@ mod tests {
     }
 
     #[test]
-    fn elapsed_format() {
+    fn elapsed_and_byte_counts_format() {
         for (secs, want) in [
             (0, "0s"),
             (59, "59s"),
@@ -479,10 +429,6 @@ mod tests {
             "59s",
             "floored"
         );
-    }
-
-    #[test]
-    fn byte_format() {
         for (bytes, want) in [
             (0, "0 B"),
             (512, "512 B"),

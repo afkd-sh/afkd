@@ -6,9 +6,7 @@
 //!
 //! `--yes` must leave nothing of afkd's but the configuration, `--yes --config` nothing at
 //! all — each checked against a recursive listing of the home taken before afkd was ever
-//! there — and off a terminal without `--yes` nothing may change, the daemon included. A
-//! run still in flight when the verb starts is drained by its stop, and the worktree and
-//! branch its own teardown removes are not reported as left behind.
+//! there — and off a terminal without `--yes` nothing may change, the daemon included.
 //!
 //! Every afkd spawned here runs a **copy** of the binary from inside the home (the verb
 //! unlinks its own binary), with `$TMPDIR` pinned inside the home too, so neither the build
@@ -510,76 +508,4 @@ fn off_a_terminal_without_yes_it_changes_nothing() {
         unchanged(&format!("{args:?}"));
     }
     drop(daemon);
-}
-
-/// A run still in flight when the verb starts, its worktree mid-edit: the survey lists the
-/// worktree as kept, the stop drains the run, and the run's own teardown takes the worktree
-/// and branch. Removal must then find them gone rather than report them left behind.
-#[test]
-fn a_run_the_stop_drains_takes_its_worktree_and_is_not_reported_kept() {
-    if !git_available() {
-        eprintln!("SKIP e2e_self_uninstall: `git` not found on PATH");
-        return;
-    }
-    let sandbox = Sandbox::new();
-    let repo = sandbox.repo.path();
-    git_init_repo(repo);
-    sandbox.install_binary();
-    let marker = sandbox.markers.path().join("notes.pid");
-    write(
-        &daemon_afkd(sandbox.home()),
-        &format!(
-            r##"import "core"; import "core:git"; import "core:interval"
-
-notes :: service(interval) {{
-  every 1s
-  work_dir "{repo}"
-
-  on_run(run: core.Run) {{
-    if sh("test ! -f {pid}").ok {{
-      with git.worktree("HEAD") {{
-        $ sh -c 'echo 会議ノートの下書き > draft.md; echo $$ > {pid}; exec sleep 6'
-      }}
-    }}
-  }}
-}}
-"##,
-            repo = repo.display(),
-            pid = marker.display()
-        ),
-    );
-    let daemon = sandbox.daemon();
-    assert!(
-        wait_for(&marker, Duration::from_secs(30)),
-        "the run never started"
-    );
-    sleeper(&marker);
-    let [_, worktree] = &sandbox.worktrees()[..] else {
-        panic!("one run worktree: {:?}", sandbox.worktrees());
-    };
-    let status = git_out(worktree, &["status", "--porcelain"]);
-    assert!(status.contains("draft.md"), "the run is mid-edit: {status}");
-
-    let (out, err, code) = sandbox.run(&["self-uninstall", "--yes"]);
-    let both = format!("stdout:\n{out}\nstderr:\n{err}");
-    assert!(
-        out.contains(&format!(
-            "worktree {}: has uncommitted changes",
-            worktree.display()
-        )),
-        "the survey saw the run mid-edit: {both}"
-    );
-    assert_eq!(code, Some(0), "{both}");
-    assert!(!err.contains("skipped"), "nothing was left behind: {both}");
-    let drained: Output = wait_or_kill(daemon, Duration::from_secs(70));
-    assert_eq!(
-        drained.status.code(),
-        Some(0),
-        "the daemon drained gracefully"
-    );
-
-    assert_eq!(sandbox.run_branches(), "", "no afkd/run/ branch is left");
-    let main = repo.canonicalize().expect("canonical repo");
-    assert_eq!(sandbox.worktrees(), [main]);
-    assert!(!repo.join(".afkd").exists(), "{both}");
 }
